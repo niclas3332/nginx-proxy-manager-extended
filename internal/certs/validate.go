@@ -8,7 +8,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"net/mail"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,15 +20,11 @@ import (
 
 const (
 	maxDomains     = 100
-	maxDomainLen   = 253
 	maxNameRunes   = 100
 	maxEmailLen    = 254
 	maxValueLen    = 16 << 10
 	maxCustomBytes = 64 << 10
 )
-
-// Same allow-list as hosts: applied after IDNA conversion to lowercase ASCII.
-var domainRe = regexp.MustCompile(`^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$`)
 
 func invalid(field, reason string) error { return &hosts.ValidationError{Field: field, Reason: reason} }
 
@@ -63,8 +58,8 @@ func (c *Certificate) Validate() error {
 		if err != nil {
 			return err
 		}
-		if len(n) > maxDomainLen || !domainRe.MatchString(n) {
-			return invalid(field, "not a valid domain name")
+		if err := hosts.ValidDomain(field, n); err != nil {
+			return err
 		}
 		wildcard = wildcard || strings.HasPrefix(n, "*.")
 		out = append(out, n)

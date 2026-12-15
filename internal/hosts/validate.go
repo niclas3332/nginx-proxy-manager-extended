@@ -75,7 +75,8 @@ func NormalizeDomain(field, s string) (string, error) {
 	return ascii, nil
 }
 
-func validDomain(field, s string) error {
+// ValidDomain checks an already normalized domain (see NormalizeDomain) against the allow-list.
+func ValidDomain(field, s string) error {
 	if len(s) > maxDomainLen || !domainRe.MatchString(s) {
 		return invalid(field, "not a valid domain name")
 	}
@@ -286,7 +287,7 @@ func (h *Host) Validate() error {
 			return invalid("domains", "must contain 1 to 100 domains")
 		}
 		for i, d := range h.Domains {
-			if err := validDomain(fieldIdx("domains", i), d); err != nil {
+			if err := ValidDomain(fieldIdx("domains", i), d); err != nil {
 				return err
 			}
 		}
