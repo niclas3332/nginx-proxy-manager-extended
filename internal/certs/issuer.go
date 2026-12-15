@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"sync"
 	"time"
 
 	"github.com/go-acme/lego/v4/certcrypto"
@@ -61,9 +60,21 @@ type LegoIssuer struct {
 	HTTPClient *http.Client // nil = lego default; tests inject the Pebble CA
 }
 
-// acmeMu serialises all ACME work. lego reads DNS credentials from the process environment,
-// so the environment may only be set while this mutex is held.
-var acmeMu sync.Mutex
+// acmeSem (capacity 1) serialises all ACME work. lego reads DNS credentials from the process
+// environment, so the environment may only be set while it is held. A channel instead of a mutex
+// lets a waiting caller give up when its context ends.
+var acmeSem = make(chan struct{}, 1)
+
+func acquire(ctx context.Context) error {
+	select {
+	case acmeSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func release() { <-acmeSem }
 
 var keyTypes = map[string]certcrypto.KeyType{
 	"ec256":   certcrypto.EC256,
@@ -86,33 +97,44 @@ func checkValues(provider string, values map[string]string) error {
 	return nil
 }
 
-// setEnv sets the values and returns the function that unsets exactly those names.
-// The caller holds acmeMu and has run checkValues.
-func setEnv(values map[string]string) (unset func(), err error) {
-	set := make([]string, 0, len(values))
-	unset = func() {
-		for _, name := range set {
-			_ = os.Unsetenv(name)
+// setEnv sets the values and returns the function that restores the previous state of exactly those
+// names (the old value, or unset). The caller holds acmeSem and has run checkValues.
+func setEnv(values map[string]string) (restore func(), err error) {
+	type old struct {
+		name, value string
+		had         bool
+	}
+	var olds []old
+	restore = func() {
+		for _, o := range olds {
+			if o.had {
+				_ = os.Setenv(o.name, o.value)
+			} else {
+				_ = os.Unsetenv(o.name)
+			}
 		}
 	}
 	for name, v := range values {
+		prev, had := os.LookupEnv(name)
+		olds = append(olds, old{name, prev, had})
 		if err := os.Setenv(name, v); err != nil {
-			unset()
+			restore()
 			return func() {}, fmt.Errorf("set dns setting %q: %w", name, err)
 		}
-		set = append(set, name)
 	}
-	return unset, nil
+	return restore, nil
 }
 
-// CheckDNSProvider checks that lego accepts the values for the provider. It creates the provider and
-// discards it; nothing is sent to the DNS service.
-func CheckDNSProvider(provider string, values map[string]string) error {
+// CheckDNSProvider only constructs the lego provider from the values and discards it. It waits for
+// the ACME lock until ctx ends.
+func CheckDNSProvider(ctx context.Context, provider string, values map[string]string) error {
 	if err := checkValues(provider, values); err != nil {
 		return err
 	}
-	acmeMu.Lock()
-	defer acmeMu.Unlock()
+	if err := acquire(ctx); err != nil {
+		return err
+	}
+	defer release()
 	unset, err := setEnv(values)
 	if err != nil {
 		return err
@@ -145,7 +167,8 @@ func (l *LegoIssuer) caURL(staging bool) string {
 }
 
 // Issue obtains a certificate. lego's Obtain takes no context and cannot be cancelled once started;
-// ctx is checked before the order begins and before the account is saved.
+// ctx ends the wait for the ACME lock and is checked before Obtain. A newly registered account is
+// saved even if ctx ends meanwhile, so it is not lost.
 func (l *LegoIssuer) Issue(ctx context.Context, req IssueRequest) (Issued, error) {
 	kt, ok := keyTypes[req.KeyType]
 	if !ok {
@@ -160,11 +183,10 @@ func (l *LegoIssuer) Issue(ctx context.Context, req IssueRequest) (Issued, error
 		}
 	}
 
-	acmeMu.Lock()
-	defer acmeMu.Unlock()
-	if err := ctx.Err(); err != nil {
+	if err := acquire(ctx); err != nil {
 		return Issued{}, err
 	}
+	defer release()
 	if req.Challenge == ChallengeDNS {
 		unset, err := setEnv(req.Values)
 		if err != nil {
@@ -214,7 +236,7 @@ func (l *LegoIssuer) Issue(ctx context.Context, req IssueRequest) (Issued, error
 			return Issued{}, fmt.Errorf("register acme account: %w", err)
 		}
 		user.reg = reg
-		if err := l.saveAccount(ctx, caURL, user); err != nil {
+		if err := l.saveAccount(context.WithoutCancel(ctx), caURL, user); err != nil {
 			return Issued{}, err
 		}
 	}

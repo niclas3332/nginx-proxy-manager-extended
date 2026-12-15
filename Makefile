@@ -12,7 +12,7 @@ test-pg:
 	NPME_TEST_POSTGRES_DSN="postgres://postgres:test@localhost:55432/postgres?sslmode=disable" go test -race ./...
 
 pebble-up:
-	docker run -d --rm --name npme-test-pebble -e PEBBLE_VA_ALWAYS_VALID=1 -p 127.0.0.1:14000:14000 ghcr.io/letsencrypt/pebble
+	docker run -d --rm --name npme-test-pebble -e PEBBLE_VA_ALWAYS_VALID=1 -e PEBBLE_VA_NOSLEEP=1 -p 127.0.0.1:14000:14000 ghcr.io/letsencrypt/pebble:2.10.3
 	@until curl -sk -o /dev/null https://127.0.0.1:14000/dir; do sleep 1; done
 
 pebble-down:

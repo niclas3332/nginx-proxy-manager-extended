@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
@@ -95,5 +96,16 @@ func TestDNSEnvIsCleared(t *testing.T) {
 	}
 	if os.Getenv("CF_DNS_API_TOKEN") != "" || os.Getenv("NOT_IN_CATALOG") != "" {
 		t.Fatal("env set although validation failed")
+	}
+}
+
+func TestCheckDNSProviderWaitIsCancellable(t *testing.T) {
+	acmeSem <- struct{}{}
+	defer release()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	err := CheckDNSProvider(ctx, "cloudflare", map[string]string{"CF_DNS_API_TOKEN": "x"})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("got %v, want DeadlineExceeded", err)
 	}
 }

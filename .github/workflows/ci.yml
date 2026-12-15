@@ -24,9 +24,10 @@ jobs:
           --health-timeout 5s
           --health-retries 10
       pebble:
-        image: ghcr.io/letsencrypt/pebble
+        image: ghcr.io/letsencrypt/pebble:2.10.3
         env:
           PEBBLE_VA_ALWAYS_VALID: "1"
+          PEBBLE_VA_NOSLEEP: "1"
         ports:
           - 14000:14000
     steps:
