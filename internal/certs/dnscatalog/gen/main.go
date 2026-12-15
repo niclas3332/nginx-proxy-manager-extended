@@ -19,6 +19,10 @@
 //	AKAMAI_EDGERC                    (description: path to the .edgerc file)
 //	HYPERONE_PASSPORT_LOCATION       (description: passport file location)
 //	INFOBLOX_CA_CERTIFICATE          (description: path to the CA certificate)
+//
+// Providers without any credential field left after exclusion are dropped, as they
+// cannot be configured (exec would run a command from the process env, manual asks
+// on stdin). Dropped in lego v4.35.2: exec, hyperone, manual.
 package main
 
 import (
@@ -106,9 +110,13 @@ func run() error {
 		if d.Code == "" {
 			return fmt.Errorf("%s: no Code", f)
 		}
+		creds := fields(d.Configuration.Credentials)
+		if len(creds) == 0 {
+			continue
+		}
 		all = append(all, provider{
 			Code: d.Code, Name: d.Name, URL: d.URL,
-			Credentials: fields(d.Configuration.Credentials),
+			Credentials: creds,
 			Additional:  fields(d.Configuration.Additional),
 		})
 	}

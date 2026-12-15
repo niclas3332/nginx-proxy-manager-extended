@@ -25,6 +25,11 @@ func TestCatalogMatchesLego(t *testing.T) {
 			}
 		}
 	}
+	for _, code := range []string{"exec", "manual", "hyperone"} {
+		if _, ok := Get(code); ok {
+			t.Errorf("%s has no usable credentials and must not be in the catalog", code)
+		}
+	}
 	cf, ok := Get("cloudflare")
 	if !ok || !cf.HasField("CF_DNS_API_TOKEN") {
 		t.Fatal("cloudflare must have credential CF_DNS_API_TOKEN")

@@ -2296,13 +2296,6 @@
     ]
   },
   {
-    "code": "exec",
-    "name": "External program",
-    "url": "/dns/exec",
-    "credentials": [],
-    "additional": []
-  },
-  {
     "code": "exoscale",
     "name": "Exoscale",
     "url": "https://www.exoscale.com/",
@@ -3000,38 +2993,6 @@
       {
         "name": "HURRICANE_SEQUENCE_INTERVAL",
         "description": "Time between sequential requests in seconds (Default: 60)"
-      }
-    ]
-  },
-  {
-    "code": "hyperone",
-    "name": "HyperOne",
-    "url": "https://www.hyperone.com",
-    "credentials": [],
-    "additional": [
-      {
-        "name": "HYPERONE_API_URL",
-        "description": "Allows to pass custom API Endpoint to be used in the challenge (default https://api.hyperone.com/v2)"
-      },
-      {
-        "name": "HYPERONE_HTTP_TIMEOUT",
-        "description": "API request timeout in seconds (Default: 30)"
-      },
-      {
-        "name": "HYPERONE_LOCATION_ID",
-        "description": "Specifies location (region) to be used in API calls. (default pl-waw-1)"
-      },
-      {
-        "name": "HYPERONE_POLLING_INTERVAL",
-        "description": "Time between DNS propagation check in seconds (Default: 60)"
-      },
-      {
-        "name": "HYPERONE_PROPAGATION_TIMEOUT",
-        "description": "Maximum waiting time for DNS propagation in seconds (Default: 2)"
-      },
-      {
-        "name": "HYPERONE_TTL",
-        "description": "The TTL of the TXT record used for the DNS challenge in seconds (Default: 120)"
       }
     ]
   },
@@ -3920,13 +3881,6 @@
         "description": "The TTL of the TXT record used for the DNS challenge in seconds (Default: 120)"
       }
     ]
-  },
-  {
-    "code": "manual",
-    "name": "Manual",
-    "url": "",
-    "credentials": [],
-    "additional": []
   },
   {
     "code": "metaname",
