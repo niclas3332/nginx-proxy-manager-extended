@@ -1,6 +1,7 @@
 package certs
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rsa"
@@ -156,7 +157,10 @@ func ParseCustom(certPEM, keyPEM string) (Certificate, error) {
 		if err != nil {
 			return Certificate{}, invalid("certificate", "not a valid certificate")
 		}
-		if weakSignature(crt.SignatureAlgorithm) {
+		// The signature of a self-signed root in the bundle is never checked by clients (OpenSSL skips it too),
+		// so only the leaf and intermediates must use a strong signature.
+		selfSignedRoot := leaf != nil && bytes.Equal(crt.RawIssuer, crt.RawSubject)
+		if weakSignature(crt.SignatureAlgorithm) && !selfSignedRoot {
 			return Certificate{}, invalid("certificate", "a certificate of the chain is signed with "+
 				crt.SignatureAlgorithm.String()+", which is not secure; use a certificate signed with SHA-256 or better")
 		}
