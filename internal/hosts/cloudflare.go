@@ -13,7 +13,8 @@ var cloudflareIPsFile string
 // CloudflareRanges are the Cloudflare IPv4 and IPv6 prefixes embedded at build time.
 var CloudflareRanges = mustParseCloudflareRanges(cloudflareIPsFile)
 
-const maxCloudflareRanges = 500
+// MaxCloudflareRanges is the most prefixes a Cloudflare range set may have.
+const MaxCloudflareRanges = 500
 
 // ParseCloudflareRanges parses a body with one CIDR prefix per line. Blank lines are ignored,
 // every other line must be a valid prefix, and 1..500 prefixes are required.
@@ -39,8 +40,8 @@ func ParseCloudflareRanges(body string) ([]string, error) {
 	if len(out) == 0 {
 		return nil, fmt.Errorf("no prefixes found")
 	}
-	if len(out) > maxCloudflareRanges {
-		return nil, fmt.Errorf("too many prefixes (%d, max %d)", len(out), maxCloudflareRanges)
+	if len(out) > MaxCloudflareRanges {
+		return nil, fmt.Errorf("too many prefixes (%d, max %d)", len(out), MaxCloudflareRanges)
 	}
 	return out, nil
 }

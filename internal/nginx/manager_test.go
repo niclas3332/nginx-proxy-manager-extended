@@ -128,3 +128,34 @@ func TestDiffShowsChangedLinesOnly(t *testing.T) {
 		t.Errorf("diff leaks hash or shows unchanged file:\n%s", g2.Diff)
 	}
 }
+
+func TestActiveFiles(t *testing.T) {
+	dir := t.TempDir()
+	m := NewManager(dir, &fakeTester{})
+	if name, files, err := m.ActiveFiles(); err != nil || name != "" || len(files) != 0 || m.ActiveName() != "" {
+		t.Fatalf("no generation: %q %v %v", name, files, err)
+	}
+	g, err := m.Prepare(context.Background(), func(genDir string) (Files, error) {
+		return Files{
+			"nginx.conf":  []byte("include " + genDir + "/http/*.conf;\n"),
+			"http/a.conf": []byte("server {\n}\n"),
+			"htpasswd/x":  []byte("alice:$2a$10$hash\n"),
+		}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Activate(g); err != nil {
+		t.Fatal(err)
+	}
+	name, files, err := m.ActiveFiles()
+	if err != nil || name != filepath.Base(g.Dir) || m.ActiveName() != name {
+		t.Fatalf("%q %v", name, err)
+	}
+	if _, ok := files["htpasswd/x"]; ok || len(files) != 2 {
+		t.Fatalf("files %v", files)
+	}
+	if got := string(files["nginx.conf"]); got != "include <gen>/http/*.conf;\n" {
+		t.Fatalf("nginx.conf %q", got)
+	}
+}

@@ -143,7 +143,7 @@ func registerProxyProfiles(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "update-proxy-profile", Method: http.MethodPut, Path: "/api/v1/proxy-profiles/{id}",
 		Summary:     "Replace a proxy profile",
-		Description: "Needs settings:write. The body replaces the whole profile. The ID in the path wins.",
+		Description: "Needs settings:write. The body replaces the whole profile. The ID in the path wins. Disabling a profile removes real-IP handling from the hosts that use it; their IP rules then see the proxy's address.",
 		Tags:        []string{"proxy-profiles"},
 	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateProxyProfileInput) (*proxyProfileChangeOutput, error) {
 		p, _ := authz.FromContext(ctx)

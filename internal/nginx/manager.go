@@ -104,21 +104,24 @@ func (m *Manager) currentDir() string {
 	return filepath.Clean(target)
 }
 
-func readGeneration(dir string) Files {
+func readGeneration(dir string) (Files, error) {
 	files := Files{}
-	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !d.Type().IsRegular() {
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !d.Type().IsRegular() {
 			return nil
 		}
 		b, err := os.ReadFile(p)
 		if err != nil {
-			return nil
+			return err
 		}
 		rel, _ := filepath.Rel(dir, p)
 		files[filepath.ToSlash(rel)] = b
 		return nil
 	})
-	return files
+	return files, err
 }
 
 // diff builds the unified diff of the new files against the current generation. The generation dir is
@@ -127,7 +130,7 @@ func (m *Manager) diff(newDir string, newFiles Files) string {
 	var old Files
 	oldDir := m.currentDir()
 	if oldDir != "" {
-		old = readGeneration(oldDir)
+		old, _ = readGeneration(oldDir) // best effort: the diff is informational
 	}
 	norm := func(b []byte, dir string) string {
 		if dir == "" {
@@ -260,8 +263,20 @@ func (m *Manager) Discard(g *Generation) {
 	_ = os.RemoveAll(g.Dir)
 }
 
+// ActiveName returns the name of the active generation, or "" if there is none.
+func (m *Manager) ActiveName() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	dir := m.currentDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Base(dir)
+}
+
 // ActiveFiles returns the name of the active generation and its files without htpasswd/*. The absolute
 // generation dir in the content is replaced by "<gen>", as in the diff. Without an active generation it returns no files.
+// Any read error is returned: a partial config is never returned.
 func (m *Manager) ActiveFiles() (name string, files Files, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -269,11 +284,12 @@ func (m *Manager) ActiveFiles() (name string, files Files, err error) {
 	if dir == "" {
 		return "", Files{}, nil
 	}
-	if _, err := os.Stat(dir); err != nil {
+	all, err := readGeneration(dir)
+	if err != nil {
 		return "", nil, err
 	}
 	files = Files{}
-	for rel, b := range readGeneration(dir) {
+	for rel, b := range all {
 		if strings.HasPrefix(rel, "htpasswd/") {
 			continue
 		}

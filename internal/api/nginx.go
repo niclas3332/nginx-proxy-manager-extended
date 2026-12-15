@@ -51,13 +51,8 @@ func registerNginx(h huma.API, d Deps) {
 		if d.Nginx == nil || d.Nginx.Manager == nil {
 			return nil, nginxUnavailable()
 		}
-		name, _, err := d.Nginx.Manager.ActiveFiles()
-		if err != nil {
-			d.Log.Error("read active nginx generation", "error", err)
-			return nil, internalError()
-		}
 		out := &nginxStatusOutput{}
-		out.Body.Generation = name
+		out.Body.Generation = d.Nginx.Manager.ActiveName()
 		if sup := d.Nginx.Supervisor; sup != nil {
 			st := sup.Status()
 			out.Body.Running, out.Body.PID, out.Body.Restarts, out.Body.LastExit = st.Running, st.PID, st.Restarts, st.LastExit

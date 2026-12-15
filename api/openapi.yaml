@@ -2231,7 +2231,7 @@ paths:
       tags:
         - proxy-profiles
     put:
-      description: Needs settings:write. The body replaces the whole profile. The ID in the path wins.
+      description: Needs settings:write. The body replaces the whole profile. The ID in the path wins. Disabling a profile removes real-IP handling from the hosts that use it; their IP rules then see the proxy's address.
       operationId: update-proxy-profile
       parameters:
         - in: path

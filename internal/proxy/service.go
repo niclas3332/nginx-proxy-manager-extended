@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"sync"
 
@@ -506,6 +507,64 @@ func (s *Service) ListProxyProfiles(ctx context.Context) ([]hosts.ProxyProfile, 
 
 func (s *Service) GetProxyProfile(ctx context.Context, id string) (hosts.ProxyProfile, error) {
 	return s.repo.GetProxyProfile(ctx, s.s.DB, id)
+}
+
+// RefreshCloudflareRanges sets the CIDRs of every cloudflare profile with AutoUpdate to ranges when they differ.
+// Each profile is read, compared and written in one locked transaction, so a concurrent edit is never overwritten
+// with stale data. It returns the number of updated profiles; failed profiles are skipped and the first error is returned.
+func (s *Service) RefreshCloudflareRanges(ctx context.Context, a Actor, ranges []string) (updated int, err error) {
+	all, err := s.repo.ListProxyProfiles(ctx, s.s.DB)
+	if err != nil {
+		return 0, err
+	}
+	for _, listed := range all {
+		if listed.Kind != "cloudflare" || !listed.AutoUpdate {
+			continue
+		}
+		changed := false
+		_, perr := s.run(ctx, a, false, func(tx *sql.Tx) (change, error) {
+			old, err := s.repo.GetProxyProfile(ctx, tx, listed.ID)
+			if err != nil {
+				return change{}, err
+			}
+			if old.Kind != "cloudflare" || !old.AutoUpdate || sameCIDRs(old.CIDRs, ranges) {
+				return change{}, errNoChange
+			}
+			p := old
+			p.CIDRs = slices.Clone(ranges)
+			if err := p.Validate(); err != nil {
+				return change{}, err
+			}
+			if err := s.repo.UpdateProxyProfile(ctx, tx, &p); err != nil {
+				return change{}, err
+			}
+			changed = true
+			return change{action: "proxy_profile.updated", kind: "proxy_profile", id: p.ID, before: old, after: p}, nil
+		})
+		if changed && (perr == nil || errors.Is(perr, ErrActivateFailed)) {
+			updated++
+		}
+		if perr != nil && err == nil {
+			err = perr
+		}
+	}
+	return updated, err
+}
+
+// sameCIDRs compares two CIDR sets, ignoring order, duplicates and spelling.
+func sameCIDRs(a, b []string) bool {
+	norm := func(in []string) []string {
+		out := make([]string, 0, len(in))
+		for _, s := range in {
+			if p, err := netip.ParsePrefix(s); err == nil {
+				s = p.Masked().String()
+			}
+			out = append(out, s)
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	return slices.Equal(norm(a), norm(b))
 }
 
 // result builds the Result. On ErrActivateFailed the change is committed, so the item is returned with the error.

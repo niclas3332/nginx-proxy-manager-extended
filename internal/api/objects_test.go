@@ -1,10 +1,12 @@
 package api
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 )
 
 var csrfHdr = map[string]string{"X-NPME-Request": "1"}
@@ -58,5 +60,33 @@ func TestProxyProfileNeedsSettingsWrite(t *testing.T) {
 		`{"name":"p","kind":"generic","header":"X-Forwarded-For","cidrs":["10.0.0.0/8"],"enabled":true}`, bearer, "")
 	if rec.Code != 403 {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+// Grants on a single host must not pass the checks that need host "*".
+func TestWildcardScopeChecks(t *testing.T) {
+	f := newFixture(t)
+	d := f.deps
+	d.Nginx = &nginx.Controller{Manager: nginx.NewManager(filepath.Join(t.TempDir(), "nginx"), nil)}
+	h, _ := New(d)
+	f2 := *f
+	f2.handler = h
+
+	one := func(scope authz.Scope) map[string]string {
+		return tokenWith(t, &f2, authz.Grant{Scope: scope, Kind: authz.KindHost, ID: "some-host"})
+	}
+	for _, c := range []struct {
+		name, method, path, body string
+		hdr                      map[string]string
+	}{
+		{"create access list", "POST", "/api/v1/access-lists", `{"name":"a","satisfy":"all"}`, one(authz.ScopeHostsWrite)},
+		{"create network", "POST", "/api/v1/networks", `{"name":"n","cidrs":["10.0.0.0/8"]}`, one(authz.ScopeHostsWrite)},
+		{"delete network", "DELETE", "/api/v1/networks/x", "", one(authz.ScopeHostsDelete)},
+		{"nginx config", "GET", "/api/v1/nginx/config", "", one(authz.ScopeHostsSnippets)},
+	} {
+		rec := f2.do(c.method, c.path, c.body, c.hdr, "")
+		if rec.Code != 403 || decode(t, rec)["code"] != "missing_scope" {
+			t.Errorf("%s: %d %s", c.name, rec.Code, rec.Body)
+		}
 	}
 }

@@ -215,7 +215,7 @@ func snippetSet(h hosts.Host) []string {
 func missingScope(scope authz.Scope) error {
 	return Err(http.StatusForbidden, "missing_scope",
 		fmt.Sprintf("Missing scope %q.", scope),
-		fmt.Sprintf("This token needs the %q scope on this host.", scope))
+		fmt.Sprintf("Ask for a token with the %q scope on the needed resources.", scope))
 }
 
 func actorOf(ctx context.Context, ip string) proxy.Actor {
