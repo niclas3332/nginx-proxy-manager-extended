@@ -282,6 +282,12 @@ func (h *Host) Validate() error {
 		if h.AccessListID != "" {
 			return invalid("access_list_id", "not allowed for stream hosts")
 		}
+		if h.CertificateID != "" {
+			return invalid("certificate_id", "not allowed for stream hosts")
+		}
+		if h.TLS != (TLSOptions{}) {
+			return invalid("tls", "not allowed for stream hosts")
+		}
 	} else {
 		if len(h.Domains) < 1 || len(h.Domains) > maxDomains {
 			return invalid("domains", "must contain 1 to 100 domains")
@@ -312,6 +318,22 @@ func (h *Host) Validate() error {
 		if err := validID("access_list_id", h.AccessListID); err != nil {
 			return err
 		}
+	}
+	if err := validOptionalID("certificate_id", h.CertificateID); err != nil {
+		return err
+	}
+	if h.CertificateID == "" {
+		switch {
+		case h.TLS.ForceHTTPS:
+			return invalid("tls.force_https", "needs a certificate_id")
+		case h.TLS.HSTS:
+			return invalid("tls.hsts", "needs a certificate_id")
+		case h.TLS.HSTSSubdomains:
+			return invalid("tls.hsts_subdomains", "needs a certificate_id")
+		}
+	}
+	if h.TLS.HSTSSubdomains && !h.TLS.HSTS {
+		return invalid("tls.hsts_subdomains", "needs hsts")
 	}
 	if len(h.ProxyProfileIDs) > maxIDs {
 		return invalid("proxy_profile_ids", "at most 50 profiles")

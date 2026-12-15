@@ -65,7 +65,10 @@ func startNginx(t *testing.T, resolver string, prepare func(n *realNginx)) *real
 	log := slog.New(slog.NewTextHandler(testWriter{t}, nil))
 	mgr := nginx.NewManager(filepath.Join(dir, "nginx"), &nginx.ExecTester{Bin: bin, RunDir: runDir})
 	sup := nginx.NewSupervisor(bin, runDir, mgr.CurrentConf, log)
-	opts := nginx.Options{RunDir: runDir, HTTPPort: freePort(t), Resolver: resolver}
+	opts := nginx.Options{
+		RunDir: runDir, HTTPPort: freePort(t), HTTPSPort: freePort(t), Resolver: resolver,
+		CertsDir: filepath.Join(dir, "certs"), ACMEWebroot: filepath.Join(dir, "acme"),
+	}
 	if _, err := os.Stat(streamModule); err == nil {
 		opts.StreamModule = streamModule
 	}

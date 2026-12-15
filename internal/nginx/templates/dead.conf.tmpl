@@ -5,7 +5,10 @@ server {
 {{- end}}
     server_name {{.Names}};
 {{- template "guards" .}}
+{{template "acme" .}}
 
-    return 404;
+    location / {
+        return 404;
+    }
 {{- template "snippet" .}}
 }

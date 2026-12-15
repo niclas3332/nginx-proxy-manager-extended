@@ -37,8 +37,20 @@ type Host struct {
 	AccessListID string
 	Network      NetworkPolicy
 	// ProxyProfileIDs: nil = all enabled profiles; empty = none.
-	ProxyProfileIDs      []string
+	ProxyProfileIDs []string
+	// CertificateID is "" for none; not allowed for stream. TLS is rendered only once the certificate has a PEM.
+	CertificateID        string
+	TLS                  TLSOptions
 	CreatedAt, UpdatedAt time.Time
+}
+
+// TLSOptions are the HTTPS settings of a host. ForceHTTPS, HSTS and HSTSSubdomains need a CertificateID,
+// HSTSSubdomains needs HSTS. The JSON tags are the stored form (hosts.tls_json).
+type TLSOptions struct {
+	ForceHTTPS     bool `json:"force_https"`
+	HTTP2          bool `json:"http2"`
+	HSTS           bool `json:"hsts"`
+	HSTSSubdomains bool `json:"hsts_subdomains"`
 }
 
 // ProxyConfig forwards requests to an upstream. Scheme is http or https.
@@ -128,6 +140,8 @@ type State struct {
 	AccessLists []AccessList
 	Networks    []Network
 	Profiles    []ProxyProfile
+	// ReadyCerts holds the IDs of certificates that have a PEM. Hosts with other certificate IDs render HTTP-only.
+	ReadyCerts map[string]bool
 }
 
 // LocalCIDRs are the private, loopback and link-local ranges (a copy of adminnet.DefaultCIDRs).

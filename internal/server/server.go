@@ -113,10 +113,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	ipv6 := canBindIPv6()
 	log.Info("nginx options", "http_port", cfg.HTTPPort, "ipv6", ipv6, "resolver", cfg.Resolver, "stream_module", cfg.StreamModule)
-	opts := nginx.Options{RunDir: runDir, HTTPPort: cfg.HTTPPort, IPv6: ipv6, Resolver: cfg.Resolver, StreamModule: cfg.StreamModule}
 	nginxDir, err := filepath.Abs(filepath.Join(cfg.DataDir, "nginx"))
 	if err != nil {
 		return fmt.Errorf("NPME_DATA_DIR: %w", err)
+	}
+	// HTTPS port and the certificate and ACME directories are fixed for now (configurable in a later step).
+	opts := nginx.Options{
+		RunDir: runDir, HTTPPort: cfg.HTTPPort, HTTPSPort: 8443, IPv6: ipv6, Resolver: cfg.Resolver, StreamModule: cfg.StreamModule,
+		CertsDir: filepath.Join(filepath.Dir(nginxDir), "certs"), ACMEWebroot: filepath.Join(filepath.Dir(nginxDir), "acme"),
 	}
 	if cfg.Nginx {
 		check := opts

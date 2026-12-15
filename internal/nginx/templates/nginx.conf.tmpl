@@ -48,6 +48,23 @@ http {
         default upgrade;
         ''      close;
     }
+
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:npme_ssl:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+
+    map $uri $npme_acme { ~^/\.well-known/acme-challenge/[A-Za-z0-9_-]+$ 1; default 0; }
+    geo $realip_remote_addr $npme_trusted_proxy {
+        default 0;
+{{- range .TrustedProxies}}
+        {{.}} 1;
+{{- end}}
+    }
+    map "$npme_trusted_proxy:$http_x_forwarded_proto" $npme_proto { "1:https" https; "1:http" http; default $scheme; }
+    map "$npme_proto:$npme_acme" $npme_need_https { "http:0" 1; default 0; }
 {{- if .Resolver}}
 
     resolver {{.Resolver}} valid=10s;
@@ -61,6 +78,11 @@ http {
         {{.}} 1;
 {{- end}}
     }
+
+    map "${{.Var}}$npme_acme" ${{.DenyVar}} {
+        "00" 1;
+        default 0;
+    }
 {{- end}}
 
     server {
@@ -69,7 +91,20 @@ http {
         listen [::]:{{.HTTPPort}} default_server;
 {{- end}}
         server_name _;
-        return 404;
+{{template "acme" .}}
+
+        location / {
+            return 404;
+        }
+    }
+
+    server {
+        listen {{.HTTPSPort}} ssl default_server;
+{{- if .IPv6}}
+        listen [::]:{{.HTTPSPort}} ssl default_server;
+{{- end}}
+        server_name _;
+        ssl_reject_handshake on;
     }
 
     include {{.GenDir}}/http/*.conf;

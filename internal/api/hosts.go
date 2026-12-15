@@ -57,6 +57,13 @@ type networkBody struct {
 	Deny       string   `json:"deny,omitempty" example:"403" doc:"403, 404 or close; default 403"`
 }
 
+type tlsBody struct {
+	ForceHTTPS     bool `json:"force_https" required:"false" doc:"Redirect HTTP to HTTPS. Needs certificate_id."`
+	HTTP2          bool `json:"http2" required:"false"`
+	HSTS           bool `json:"hsts" required:"false" doc:"Send Strict-Transport-Security (two years). Needs certificate_id."`
+	HSTSSubdomains bool `json:"hsts_subdomains" required:"false" doc:"Add includeSubDomains to HSTS. Needs hsts."`
+}
+
 // HostFields are the fields of a host that a client can write.
 type HostFields struct {
 	Name         string        `json:"name" minLength:"1" example:"Shop"`
@@ -67,7 +74,10 @@ type HostFields struct {
 	Stream       *streamBody   `json:"stream,omitempty" doc:"Set if and only if kind is stream"`
 	Snippet      string        `json:"snippet,omitempty" doc:"Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets; an update without the scope that changes it, also to empty, is rejected with 403."`
 	AccessListID string        `json:"access_list_id,omitempty"`
-	Network      networkBody   `json:"network"`
+	// CertificateID: HTTPS is rendered once the certificate has been issued; until then the host is HTTP-only.
+	CertificateID string      `json:"certificate_id,omitempty" doc:"Certificate for HTTPS. Not allowed for stream hosts. The host is HTTP-only until the certificate has been issued."`
+	TLS           tlsBody     `json:"tls,omitempty" doc:"Not allowed for stream hosts"`
+	Network       networkBody `json:"network"`
 	// ProxyProfileIDs: omitted or null means all enabled profiles; an empty list means none.
 	ProxyProfileIDs []string `json:"proxy_profile_ids,omitempty" nullable:"true" doc:"Omitted or null: all enabled proxy profiles. Empty list: none."`
 }

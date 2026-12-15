@@ -106,7 +106,7 @@ type hostConfig struct {
 	Stream   *StreamConfig
 }
 
-const hostCols = "id, kind, name, enabled, config_json, snippet, access_list_id, network_json, proxy_profiles_json, created_at, updated_at"
+const hostCols = "id, kind, name, enabled, config_json, snippet, access_list_id, network_json, proxy_profiles_json, certificate_id, tls_json, created_at, updated_at"
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -116,9 +116,10 @@ func scanHost(sc scanner) (Host, error) {
 		kind                    string
 		enabled                 int
 		cfgJSON, netJSON, pJSON string
+		tlsJSON                 string
 		created, updated        int64
 	)
-	if err := sc.Scan(&h.ID, &kind, &h.Name, &enabled, &cfgJSON, &h.Snippet, &h.AccessListID, &netJSON, &pJSON, &created, &updated); err != nil {
+	if err := sc.Scan(&h.ID, &kind, &h.Name, &enabled, &cfgJSON, &h.Snippet, &h.AccessListID, &netJSON, &pJSON, &h.CertificateID, &tlsJSON, &created, &updated); err != nil {
 		return Host{}, err
 	}
 	var cfg hostConfig
@@ -130,6 +131,9 @@ func scanHost(sc scanner) (Host, error) {
 	}
 	if err := json.Unmarshal([]byte(pJSON), &h.ProxyProfileIDs); err != nil {
 		return Host{}, fmt.Errorf("host %s: decode proxy profiles: %w", h.ID, err)
+	}
+	if err := json.Unmarshal([]byte(tlsJSON), &h.TLS); err != nil {
+		return Host{}, fmt.Errorf("host %s: decode tls: %w", h.ID, err)
 	}
 	h.Kind, h.Enabled = Kind(kind), enabled != 0
 	h.Domains, h.Proxy, h.Redirect, h.Stream = cfg.Domains, cfg.Proxy, cfg.Redirect, cfg.Stream
@@ -207,14 +211,17 @@ func (r *Repo) claimDomains(ctx context.Context, q DBTX, h *Host) error {
 	return nil
 }
 
-func hostJSON(h *Host) (cfg, netw, profiles string, err error) {
+func hostJSON(h *Host) (cfg, netw, profiles, tls string, err error) {
 	if cfg, err = toJSON(hostConfig{Domains: h.Domains, Proxy: h.Proxy, Redirect: h.Redirect, Stream: h.Stream}); err != nil {
 		return
 	}
 	if netw, err = toJSON(h.Network); err != nil {
 		return
 	}
-	profiles, err = toJSON(h.ProxyProfileIDs)
+	if profiles, err = toJSON(h.ProxyProfileIDs); err != nil {
+		return
+	}
+	tls, err = toJSON(h.TLS)
 	return
 }
 
@@ -223,7 +230,7 @@ func (r *Repo) CreateHost(ctx context.Context, q DBTX, h *Host) error {
 	if err := newID(&h.ID); err != nil {
 		return err
 	}
-	cfg, netw, profiles, err := hostJSON(h)
+	cfg, netw, profiles, tls, err := hostJSON(h)
 	if err != nil {
 		return err
 	}
@@ -231,8 +238,8 @@ func (r *Repo) CreateHost(ctx context.Context, q DBTX, h *Host) error {
 		return err
 	}
 	now := r.stamp()
-	if _, err := r.exec(ctx, q, "INSERT INTO hosts ("+hostCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		h.ID, string(h.Kind), h.Name, boolInt(h.Enabled), cfg, h.Snippet, h.AccessListID, netw, profiles, now.UnixMilli(), now.UnixMilli()); err != nil {
+	if _, err := r.exec(ctx, q, "INSERT INTO hosts ("+hostCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		h.ID, string(h.Kind), h.Name, boolInt(h.Enabled), cfg, h.Snippet, h.AccessListID, netw, profiles, h.CertificateID, tls, now.UnixMilli(), now.UnixMilli()); err != nil {
 		return err
 	}
 	if err := r.claimDomains(ctx, q, h); err != nil {
@@ -252,7 +259,7 @@ func (r *Repo) UpdateHost(ctx context.Context, q DBTX, h *Host) error {
 	if err != nil {
 		return err
 	}
-	cfg, netw, profiles, err := hostJSON(h)
+	cfg, netw, profiles, tls, err := hostJSON(h)
 	if err != nil {
 		return err
 	}
@@ -260,8 +267,8 @@ func (r *Repo) UpdateHost(ctx context.Context, q DBTX, h *Host) error {
 		return err
 	}
 	now := r.stamp()
-	if _, err := r.exec(ctx, q, "UPDATE hosts SET kind = ?, name = ?, enabled = ?, config_json = ?, snippet = ?, access_list_id = ?, network_json = ?, proxy_profiles_json = ?, updated_at = ? WHERE id = ?",
-		string(h.Kind), h.Name, boolInt(h.Enabled), cfg, h.Snippet, h.AccessListID, netw, profiles, now.UnixMilli(), h.ID); err != nil {
+	if _, err := r.exec(ctx, q, "UPDATE hosts SET kind = ?, name = ?, enabled = ?, config_json = ?, snippet = ?, access_list_id = ?, network_json = ?, proxy_profiles_json = ?, certificate_id = ?, tls_json = ?, updated_at = ? WHERE id = ?",
+		string(h.Kind), h.Name, boolInt(h.Enabled), cfg, h.Snippet, h.AccessListID, netw, profiles, h.CertificateID, tls, now.UnixMilli(), h.ID); err != nil {
 		return err
 	}
 	if _, err := r.exec(ctx, q, "DELETE FROM host_domains WHERE host_id = ?", h.ID); err != nil {
@@ -648,7 +655,38 @@ func (r *Repo) LoadState(ctx context.Context, q DBTX) (State, error) {
 	if st.Profiles, err = r.ListProxyProfiles(ctx, q); err != nil {
 		return State{}, err
 	}
+	if st.ReadyCerts, err = r.readyCerts(ctx, q); err != nil {
+		return State{}, err
+	}
 	return st, nil
+}
+
+// readyCerts returns the IDs of certificates that have a PEM.
+func (r *Repo) readyCerts(ctx context.Context, q DBTX) (map[string]bool, error) {
+	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT id FROM certificates WHERE cert_pem <> ''"))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+// CertificateExists reports whether a certificate with the ID exists (ready or not).
+func (r *Repo) CertificateExists(ctx context.Context, q DBTX, id string) (bool, error) {
+	var found string
+	err := q.QueryRowContext(ctx, r.s.Rebind("SELECT id FROM certificates WHERE id = ?"), id).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // SeedDefaults creates the Cloudflare proxy profile once (kv marker "hosts.seeded").

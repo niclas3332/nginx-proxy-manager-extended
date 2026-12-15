@@ -1,0 +1,98 @@
+package nginx
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+)
+
+// TestRenderedTLSConfigPasses runs "nginx -t" on a rendered config with TLS hosts. It skips when nginx is not
+// on PATH, unless NPME_TEST_NGINX=1 (then it fails).
+func TestRenderedTLSConfigPasses(t *testing.T) {
+	bin, err := exec.LookPath("nginx")
+	if err != nil {
+		if os.Getenv("NPME_TEST_NGINX") == "1" {
+			t.Fatalf("NPME_TEST_NGINX=1 but nginx is not on PATH: %v", err)
+		}
+		t.Skip("nginx is not on PATH (set NPME_TEST_NGINX=1 to require it)")
+	}
+	dir := t.TempDir()
+	certDir := filepath.Join(dir, "certs", "cert-1")
+	if err := os.MkdirAll(certDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "app.example.com"}, DNSNames: []string{"app.example.com"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+	}, &x509.Certificate{}, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePEM := func(name, typ string, b []byte) {
+		if err := os.WriteFile(filepath.Join(certDir, name), pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: b}), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePEM("fullchain.pem", "CERTIFICATE", der)
+	writePEM("privkey.pem", "EC PRIVATE KEY", keyDER)
+
+	o := Options{
+		GenDir: filepath.Join(dir, "gen"), RunDir: filepath.Join(dir, "run"), HTTPPort: 8080, HTTPSPort: 8443, IPv6: true,
+		CertsDir: filepath.Join(dir, "certs"), ACMEWebroot: filepath.Join(dir, "acme"),
+	}
+	proxy := proxyHost(idA, "10.0.0.5")
+	proxy.CertificateID = "cert-1"
+	proxy.TLS = hosts.TLSOptions{ForceHTTPS: true, HTTP2: true, HSTS: true, HSTSSubdomains: true}
+	proxy.Network = hosts.NetworkPolicy{Mode: "local", Deny: "404"}
+	redirect := proxyHost(idB, "")
+	redirect.Kind, redirect.Proxy, redirect.Domains = hosts.KindRedirect, nil, []string{"old.example.com"}
+	redirect.Redirect = &hosts.RedirectConfig{Scheme: "auto", Domain: "example.org", Code: 301}
+	redirect.CertificateID = "cert-1"
+	redirect.TLS = hosts.TLSOptions{ForceHTTPS: true}
+	dead := proxyHost("0190ab12-0000-7000-8000-00000000000c", "")
+	dead.Kind, dead.Proxy, dead.Domains = hosts.KindDead, nil, []string{"dead.example.com"}
+	dead.CertificateID = "cert-1"
+	dead.TLS = hosts.TLSOptions{HTTP2: true}
+	st := hosts.State{
+		Hosts:      []hosts.Host{proxy, redirect, dead},
+		Profiles:   []hosts.ProxyProfile{{ID: "p1", Name: "p1", Kind: "custom", Header: "X-Forwarded-For", CIDRs: []string{"10.1.0.0/16", "fd00::/8"}, Enabled: true}},
+		ReadyCerts: map[string]bool{"cert-1": true},
+	}
+	files, err := Render(st, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range files {
+		path := filepath.Join(o.GenDir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tester := &ExecTester{Bin: bin, RunDir: o.RunDir}
+	if err := tester.Test(context.Background(), filepath.Join(o.GenDir, "nginx.conf")); err != nil {
+		t.Fatalf("nginx -t: %v", err)
+	}
+}

@@ -1,4 +1,21 @@
+{{define "acme"}}
+    location ^~ /.well-known/acme-challenge/ {
+        auth_basic off;
+        allow all;
+        default_type text/plain;
+        root {{.ACMERoot}};
+        try_files $uri =404;
+    }
+{{- end}}
+
 {{define "guards"}}
+{{- with .TLS}}
+    ssl_certificate {{.Cert}};
+    ssl_certificate_key {{.Key}};
+    {{- if .HTTP2}}
+    http2 on;
+    {{- end}}
+{{- end}}
 {{- with .RealIP}}
     {{- range .CIDRs}}
     set_real_ip_from {{.}};
@@ -9,9 +26,19 @@
     {{- end}}
 {{- end}}
 {{- if .NetVar}}
-    if (${{.NetVar}} = 0) {
+    if (${{.NetVar}}) {
         return {{.NetReturn}};
     }
+{{- end}}
+{{- with .TLS}}
+    {{- if .ForceHTTPS}}
+    if ($npme_need_https) {
+        return 301 https://$host$request_uri;
+    }
+    {{- end}}
+    {{- if .HSTS}}
+    add_header Strict-Transport-Security "{{.HSTS}}" always;
+    {{- end}}
 {{- end}}
 {{- if .BlockExploits}}
     if ($request_uri ~* "(\.\./|%2e%2e|<script|%3cscript|union(%20|\+)+select|/etc/passwd|/\.git(/|$))") {

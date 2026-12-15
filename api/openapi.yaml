@@ -418,6 +418,9 @@ components:
       properties:
         access_list_id:
           type: string
+        certificate_id:
+          description: Certificate for HTTPS. Not allowed for stream hosts. The host is HTTP-only until the certificate has been issued.
+          type: string
         created_at:
           format: date-time
           type: string
@@ -463,6 +466,9 @@ components:
         stream:
           $ref: "#/components/schemas/StreamBody"
           description: Set if and only if kind is stream
+        tls:
+          $ref: "#/components/schemas/TlsBody"
+          description: Not allowed for stream hosts
         updated_at:
           format: date-time
           type: string
@@ -510,6 +516,9 @@ components:
           type: string
         access_list_id:
           type: string
+        certificate_id:
+          description: Certificate for HTTPS. Not allowed for stream hosts. The host is HTTP-only until the certificate has been issued.
+          type: string
         domains:
           description: Not allowed for stream hosts
           items:
@@ -551,6 +560,9 @@ components:
         stream:
           $ref: "#/components/schemas/StreamBody"
           description: Set if and only if kind is stream
+        tls:
+          $ref: "#/components/schemas/TlsBody"
+          description: Not allowed for stream hosts
       required:
         - name
         - kind
@@ -1219,6 +1231,21 @@ components:
         - protocol
         - forward_host
         - forward_port
+      type: object
+    TlsBody:
+      additionalProperties: false
+      properties:
+        force_https:
+          description: Redirect HTTP to HTTPS. Needs certificate_id.
+          type: boolean
+        hsts:
+          description: Send Strict-Transport-Security (two years). Needs certificate_id.
+          type: boolean
+        hsts_subdomains:
+          description: Add includeSubDomains to HSTS. Needs hsts.
+          type: boolean
+        http2:
+          type: boolean
       type: object
     TokenBody:
       additionalProperties: false

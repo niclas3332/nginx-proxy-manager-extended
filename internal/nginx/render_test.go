@@ -14,7 +14,10 @@ const (
 )
 
 func opts() Options {
-	return Options{GenDir: "/data/nginx/gens/1", RunDir: "/tmp/npme", HTTPPort: 8080, IPv6: true, Resolver: "127.0.0.11"}
+	return Options{
+		GenDir: "/data/nginx/gens/1", RunDir: "/tmp/npme", HTTPPort: 8080, HTTPSPort: 8443, IPv6: true, Resolver: "127.0.0.11",
+		CertsDir: "/data/certs", ACMEWebroot: "/data/acme",
+	}
 }
 
 func proxyHost(id, host string) hosts.Host {
@@ -83,7 +86,7 @@ func TestRenderNetworkRestriction(t *testing.T) {
 	f := mustRender(t, hosts.State{Hosts: []hosts.Host{h}}, opts())
 	mustContain(t, "nginx.conf", string(f["nginx.conf"]), "geo $npme_net_0190ab12_0000_7000_8000_00000000000a {", "192.168.0.0/16 1;",
 		"variables_hash_bucket_size 128;", "variables_hash_max_size 4096;")
-	mustContain(t, "host", string(f["http/"+idA+".conf"]), "if ($npme_net_0190ab12_0000_7000_8000_00000000000a = 0) {", "return 444;")
+	mustContain(t, "host", string(f["http/"+idA+".conf"]), "if ($npme_deny_0190ab12_0000_7000_8000_00000000000a) {", "return 444;")
 }
 
 func TestRenderRealIPHeaderRules(t *testing.T) {
@@ -152,7 +155,7 @@ func TestRenderAccessList(t *testing.T) {
 	rd.Redirect = &hosts.RedirectConfig{Scheme: "auto", Domain: "example.org", Code: 301}
 	rf := mustRender(t, hosts.State{Hosts: []hosts.Host{rd}, AccessLists: []hosts.AccessList{al}}, opts())
 	rtext := string(rf["http/"+idB+".conf"])
-	mustContain(t, "redirect", rtext, "@npme_redirect", "auth_basic_user_file", "return 301 $scheme://example.org;")
+	mustContain(t, "redirect", rtext, "@npme_redirect", "auth_basic_user_file", "return 301 $npme_proto://example.org;")
 	if strings.Contains(rtext, "\n    return 30") {
 		t.Errorf("redirect must not have a server-level return:\n%s", rtext)
 	}
@@ -183,5 +186,59 @@ func TestRenderStream(t *testing.T) {
 	o.StreamModule = ""
 	if _, err := Render(hosts.State{Hosts: []hosts.Host{h}}, o); !errors.Is(err, ErrStreamUnsupported) || !errors.Is(err, hosts.ErrInvalid) {
 		t.Fatalf("err = %v, want ErrStreamUnsupported", err)
+	}
+}
+
+func TestRenderTLS(t *testing.T) {
+	h := proxyHost(idA, "10.0.0.5")
+	h.CertificateID = "cert-1"
+	h.TLS = hosts.TLSOptions{ForceHTTPS: true, HTTP2: true, HSTS: true, HSTSSubdomains: true}
+	st := hosts.State{Hosts: []hosts.Host{h}, ReadyCerts: map[string]bool{"cert-1": true}}
+	f := mustRender(t, st, opts())
+	text := string(f["http/"+idA+".conf"])
+	mustContain(t, "ready host", text, "listen 8443 ssl;", "listen [::]:8443 ssl;",
+		"ssl_certificate /data/certs/cert-1/fullchain.pem;", "ssl_certificate_key /data/certs/cert-1/privkey.pem;",
+		"http2 on;", "if ($npme_need_https) {", "return 301 https://$host$request_uri;",
+		`add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;`,
+		"location ^~ /.well-known/acme-challenge/ {", "root /data/acme;")
+	mustContain(t, "nginx.conf", string(f["nginx.conf"]), "ssl_reject_handshake on;", "listen 8443 ssl default_server;", "ssl_session_cache shared:npme_ssl:10m;")
+
+	st.ReadyCerts = map[string]bool{} // certificate without PEM yet, or unknown
+	text = string(mustRender(t, st, opts())["http/"+idA+".conf"])
+	for _, bad := range []string{" ssl", "http2", "npme_need_https", "Strict-Transport-Security"} {
+		if strings.Contains(text, bad) {
+			t.Errorf("not-ready host contains %q:\n%s", bad, text)
+		}
+	}
+	mustContain(t, "not-ready host", text, "location ^~ /.well-known/acme-challenge/ {", "listen 8080;")
+}
+
+func TestRenderACMEAndProto(t *testing.T) {
+	h := proxyHost(idA, "10.0.0.5")
+	h.Network = hosts.NetworkPolicy{Mode: "local", Deny: "404"}
+	rd := proxyHost(idB, "")
+	rd.Kind, rd.Proxy = hosts.KindRedirect, nil
+	rd.Redirect = &hosts.RedirectConfig{Scheme: "auto", Domain: "example.org", Code: 301}
+	rd.Domains = []string{"old.example.com"}
+	profiles := []hosts.ProxyProfile{
+		{ID: "p1", Name: "p1", Kind: "custom", Header: "X-Forwarded-For", CIDRs: []string{"10.1.0.0/16"}, Enabled: true},
+		{ID: "p2", Name: "p2", Kind: "custom", Header: "X-Forwarded-For", CIDRs: []string{"10.2.0.0/16"}, Enabled: true},
+		{ID: "p3", Name: "p3", Kind: "custom", Header: "X-Forwarded-For", CIDRs: []string{"10.3.0.0/16"}, Enabled: false},
+	}
+	f := mustRender(t, hosts.State{Hosts: []hosts.Host{h, rd}, Profiles: profiles}, opts())
+	mustContain(t, "proxy host", string(f["http/"+idA+".conf"]),
+		"if ($npme_deny_0190ab12_0000_7000_8000_00000000000a) {", "return 404;",
+		"proxy_set_header X-Forwarded-Proto $npme_proto;")
+	text := string(f["http/"+idA+".conf"])
+	if i, j := strings.Index(text, "acme-challenge"), strings.Index(text, "location /"); i < 0 || j < 0 || i > j {
+		t.Errorf("ACME location must come before the others:\n%s", text)
+	}
+	mustContain(t, "redirect", string(f["http/"+idB+".conf"]), "return 301 $npme_proto://example.org;", "location ^~ /.well-known/acme-challenge/ {")
+	mustContain(t, "nginx.conf", string(f["nginx.conf"]),
+		`map "$npme_net_0190ab12_0000_7000_8000_00000000000a$npme_acme" $npme_deny_0190ab12_0000_7000_8000_00000000000a {`, `"00" 1;`,
+		"geo $realip_remote_addr $npme_trusted_proxy {", "10.1.0.0/16 1;", "10.2.0.0/16 1;",
+		`map "$npme_trusted_proxy:$http_x_forwarded_proto" $npme_proto {`, `map "$npme_proto:$npme_acme" $npme_need_https {`)
+	if strings.Contains(string(f["nginx.conf"]), "10.3.0.0/16") {
+		t.Errorf("disabled profile must not be trusted")
 	}
 }

@@ -144,3 +144,47 @@ func TestHostKindConfigMustMatch(t *testing.T) {
 		t.Errorf("stream deny must stay untouched, got %q", stream.Network.Deny)
 	}
 }
+
+func TestHostTLSValidate(t *testing.T) {
+	tests := []struct {
+		name  string
+		field string // "" = valid
+		mut   func(h *Host)
+	}{
+		{name: "force https without certificate", field: "tls.force_https", mut: func(h *Host) { h.TLS.ForceHTTPS = true }},
+		{name: "hsts without certificate", field: "tls.hsts", mut: func(h *Host) { h.TLS.HSTS = true }},
+		{name: "subdomains without hsts", field: "tls.hsts_subdomains", mut: func(h *Host) { h.CertificateID = "c1"; h.TLS.HSTSSubdomains = true }},
+		{name: "bad certificate id", field: "certificate_id", mut: func(h *Host) { h.CertificateID = "C;1" }},
+		{name: "all options", mut: func(h *Host) {
+			h.CertificateID = "c1"
+			h.TLS = TLSOptions{ForceHTTPS: true, HTTP2: true, HSTS: true, HSTSSubdomains: true}
+		}},
+		{name: "tls on stream", field: "tls", mut: func(h *Host) {
+			h.Kind, h.Proxy, h.Domains = KindStream, nil, nil
+			h.Stream = &StreamConfig{Port: 2222, Protocol: "tcp", Host: "10.0.0.1", ForwardPort: 22}
+			h.TLS.HTTP2 = true
+		}},
+		{name: "certificate on stream", field: "certificate_id", mut: func(h *Host) {
+			h.Kind, h.Proxy, h.Domains = KindStream, nil, nil
+			h.Stream = &StreamConfig{Port: 2222, Protocol: "tcp", Host: "10.0.0.1", ForwardPort: 22}
+			h.CertificateID = "c1"
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := validProxy()
+			tc.mut(h)
+			err := h.Validate()
+			if tc.field == "" {
+				if err != nil {
+					t.Fatalf("Validate: %v", err)
+				}
+				return
+			}
+			var ve *ValidationError
+			if !errors.As(err, &ve) || ve.Field != tc.field {
+				t.Fatalf("err = %v, want ValidationError on %s", err, tc.field)
+			}
+		})
+	}
+}

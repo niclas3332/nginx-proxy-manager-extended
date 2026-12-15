@@ -29,6 +29,9 @@ type Options struct {
 	GenDir       string // absolute dir the files will be written to (used in include paths)
 	RunDir       string // pid, temp paths, cache
 	HTTPPort     int
+	HTTPSPort    int    // must differ from HTTPPort
+	CertsDir     string // absolute; certificates live in <CertsDir>/<id>/{fullchain,privkey}.pem
+	ACMEWebroot  string // absolute; HTTP-01 challenge files, served under /.well-known/acme-challenge/
 	IPv6         bool
 	Resolver     string // "" = no resolver: name upstreams use plain proxy_pass
 	StreamModule string // path to ngx_stream_module.so; "" = stream unsupported
@@ -54,16 +57,22 @@ var (
 
 // Validate checks the options as Render does. GenDir must be set (any absolute path of a generation).
 func (o Options) Validate() error {
-	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes} {
+	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes} {
 		if p != "" && !pathOptRe.MatchString(p) {
 			return fmt.Errorf("nginx options: %s contains characters that are not allowed in a config path", name)
 		}
 	}
-	if !filepath.IsAbs(o.GenDir) || !filepath.IsAbs(o.RunDir) {
-		return errors.New("nginx options: GenDir and RunDir must be absolute paths")
+	if !filepath.IsAbs(o.GenDir) || !filepath.IsAbs(o.RunDir) || !filepath.IsAbs(o.CertsDir) || !filepath.IsAbs(o.ACMEWebroot) {
+		return errors.New("nginx options: GenDir, RunDir, CertsDir and ACMEWebroot must be absolute paths")
 	}
 	if o.HTTPPort < 1 || o.HTTPPort > 65535 {
 		return errors.New("nginx options: HTTPPort must be between 1 and 65535")
+	}
+	if o.HTTPSPort < 1 || o.HTTPSPort > 65535 {
+		return errors.New("nginx options: HTTPSPort must be between 1 and 65535")
+	}
+	if o.HTTPSPort == o.HTTPPort {
+		return errors.New("nginx options: HTTPSPort and HTTPPort must differ")
 	}
 	if o.Resolver != "" && !resolverOptRe.MatchString(o.Resolver) {
 		return errors.New("nginx options: Resolver contains characters that are not allowed")
@@ -73,14 +82,27 @@ func (o Options) Validate() error {
 
 // --- template data ---
 
+// geoView is a network restriction: geo Var is 1 for allowed clients; map DenyVar is 1 for a denied request that is
+// not an ACME challenge (nginx "if" takes a single variable, so the combination needs its own map).
 type geoView struct {
-	Var   string
-	CIDRs []string
+	Var     string
+	DenyVar string
+	CIDRs   []string
 }
 
 type mainView struct {
 	Options
-	Geos []geoView
+	ACMERoot       string
+	Geos           []geoView
+	TrustedProxies []string // union of the CIDRs of all enabled proxy profiles
+}
+
+// tlsView is the HTTPS part of a server block, set only for hosts with a ready certificate.
+type tlsView struct {
+	Cert, Key  string
+	HTTP2      bool
+	ForceHTTPS bool
+	HSTS       string // header value; "" = no HSTS
 }
 
 type realIPView struct {
@@ -125,6 +147,8 @@ type serverView struct {
 	Locations     []locationView
 	Return        string
 	Snippet       string
+	ACMERoot      string
+	TLS           *tlsView
 }
 
 type streamView struct {
@@ -223,12 +247,32 @@ func Render(st hosts.State, o Options) (Files, error) {
 		}
 	}
 
+	trusted, err := r.trustedProxies()
+	if err != nil {
+		return nil, err
+	}
 	var buf bytes.Buffer
-	if err := tmpl.ExecuteTemplate(&buf, "nginx.conf.tmpl", mainView{Options: o, Geos: r.geos}); err != nil {
+	if err := tmpl.ExecuteTemplate(&buf, "nginx.conf.tmpl", mainView{Options: o, ACMERoot: o.ACMEWebroot, Geos: r.geos, TrustedProxies: trusted}); err != nil {
 		return nil, err
 	}
 	r.files["nginx.conf"] = buf.Bytes()
 	return r.files, nil
+}
+
+// trustedProxies returns the masked union of the CIDRs of all enabled proxy profiles. Only requests that come
+// directly from these addresses may set X-Forwarded-Proto.
+func (r *renderer) trustedProxies() ([]string, error) {
+	var raw []string
+	for _, p := range r.st.Profiles {
+		if !p.Enabled {
+			continue
+		}
+		if err := p.Validate(); err != nil {
+			return nil, fmt.Errorf("proxy profile %q: %w", p.ID, err)
+		}
+		raw = append(raw, p.CIDRs...)
+	}
+	return maskedCIDRs(raw)
 }
 
 func (r *renderer) execute(name, file string, data any) error {
@@ -245,13 +289,28 @@ func (r *renderer) renderHost(h hosts.Host) error {
 		return r.renderStream(h)
 	}
 	v := serverView{
-		ID:      h.ID,
-		Names:   strings.Join(h.Domains, " "),
-		Snippet: trimSnippet(h.Snippet),
-		Listens: []string{strconv.Itoa(r.o.HTTPPort)},
+		ID:       h.ID,
+		Names:    strings.Join(h.Domains, " "),
+		Snippet:  trimSnippet(h.Snippet),
+		Listens:  []string{strconv.Itoa(r.o.HTTPPort)},
+		ACMERoot: r.o.ACMEWebroot,
 	}
 	if r.o.IPv6 {
 		v.Listens = append(v.Listens, "[::]:"+strconv.Itoa(r.o.HTTPPort))
+	}
+	if h.CertificateID != "" && r.st.ReadyCerts[h.CertificateID] {
+		dir := r.o.CertsDir + "/" + h.CertificateID
+		v.TLS = &tlsView{Cert: dir + "/fullchain.pem", Key: dir + "/privkey.pem", HTTP2: h.TLS.HTTP2, ForceHTTPS: h.TLS.ForceHTTPS}
+		if h.TLS.HSTS {
+			v.TLS.HSTS = "max-age=63072000"
+			if h.TLS.HSTSSubdomains {
+				v.TLS.HSTS += "; includeSubDomains"
+			}
+		}
+		v.Listens = append(v.Listens, strconv.Itoa(r.o.HTTPSPort)+" ssl")
+		if r.o.IPv6 {
+			v.Listens = append(v.Listens, "[::]:"+strconv.Itoa(r.o.HTTPSPort)+" ssl")
+		}
 	}
 
 	var err error
@@ -264,9 +323,9 @@ func (r *renderer) renderHost(h hosts.Host) error {
 		return err
 	}
 	if restricted {
-		v.NetVar = "npme_net_" + hostVar(h.ID)
+		v.NetVar = "npme_deny_" + hostVar(h.ID)
 		v.NetReturn = map[string]string{"": "403", "403": "403", "404": "404", "close": "444"}[h.Network.Deny]
-		r.geos = append(r.geos, geoView{Var: v.NetVar, CIDRs: cidrs})
+		r.geos = append(r.geos, geoView{Var: "npme_net_" + hostVar(h.ID), DenyVar: v.NetVar, CIDRs: cidrs})
 	}
 	var clearAuth bool
 	if v.ACL, clearAuth, err = r.accessList(h); err != nil {
@@ -300,7 +359,7 @@ func (r *renderer) renderHost(h hosts.Host) error {
 		rd := h.Redirect
 		scheme := rd.Scheme
 		if scheme == "auto" {
-			scheme = "$scheme"
+			scheme = "$npme_proto"
 		}
 		dom := rd.Domain
 		if a, err := netip.ParseAddr(dom); err == nil && a.Is6() {
@@ -329,8 +388,8 @@ func (r *renderer) renderStream(h hosts.Host) error {
 		return fmt.Errorf("%w (host %s)", ErrStreamUnsupported, h.ID)
 	}
 	s := h.Stream
-	if s.Protocol != "udp" && s.Port == r.o.HTTPPort {
-		return &hosts.ValidationError{Field: "stream.port", Reason: "port is used by the HTTP listener"}
+	if s.Protocol != "udp" && (s.Port == r.o.HTTPPort || s.Port == r.o.HTTPSPort) {
+		return &hosts.ValidationError{Field: "stream.port", Reason: "port is used by the HTTP or HTTPS listener"}
 	}
 	v := streamView{ID: h.ID, Snippet: trimSnippet(h.Snippet), Target: hostPort(s.Host, s.ForwardPort)}
 	for _, proto := range []string{"tcp", "udp"} {

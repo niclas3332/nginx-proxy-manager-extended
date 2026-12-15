@@ -5,6 +5,7 @@ server {
 {{- end}}
     server_name {{.Names}};
 {{- template "guards" .}}
+{{template "acme" .}}
 
     location / {
         try_files /npme-nonexistent @npme_redirect;

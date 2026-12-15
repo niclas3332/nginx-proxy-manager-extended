@@ -307,6 +307,21 @@ func isLocalTarget(ctx context.Context, host string) bool {
 	return false
 }
 
+// checkCertificate rejects an unknown certificate_id. It reads through tx: with SQLite s.DB would wait for the tx.
+func (s *Service) checkCertificate(ctx context.Context, tx *sql.Tx, h *hosts.Host) error {
+	if h.CertificateID == "" {
+		return nil
+	}
+	ok, err := s.repo.CertificateExists(ctx, tx, h.CertificateID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return &hosts.ValidationError{Field: "certificate_id", Reason: "unknown certificate " + h.CertificateID}
+	}
+	return nil
+}
+
 func (s *Service) CreateHost(ctx context.Context, a Actor, h hosts.Host, dryRun bool) (Result[hosts.Host], error) {
 	h.ID = ""
 	if err := h.Normalize(); err != nil {
@@ -316,6 +331,9 @@ func (s *Service) CreateHost(ctx context.Context, a Actor, h hosts.Host, dryRun 
 		return Result[hosts.Host]{}, err
 	}
 	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
+		if err := s.checkCertificate(ctx, tx, &h); err != nil {
+			return change{}, err
+		}
 		if err := s.repo.CreateHost(ctx, tx, &h); err != nil {
 			return change{}, err
 		}
@@ -335,6 +353,9 @@ func (s *Service) UpdateHost(ctx context.Context, a Actor, id string, h hosts.Ho
 	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
 		old, err := s.repo.GetHost(ctx, tx, id)
 		if err != nil {
+			return change{}, err
+		}
+		if err := s.checkCertificate(ctx, tx, &h); err != nil {
 			return change{}, err
 		}
 		if err := s.repo.UpdateHost(ctx, tx, &h); err != nil {
