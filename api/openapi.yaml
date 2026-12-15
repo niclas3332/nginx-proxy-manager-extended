@@ -307,6 +307,7 @@ components:
         - updated_at
         - name
         - kind
+        - network
       type: object
     HostChangeBody:
       additionalProperties: false
@@ -386,6 +387,7 @@ components:
       required:
         - name
         - kind
+        - network
       type: object
     ListHostsOutputBody:
       additionalProperties: false
@@ -1086,12 +1088,12 @@ paths:
               $ref: "#/components/schemas/HostInputBody"
         required: true
       responses:
-        "200":
+        "201":
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/HostChangeBody"
-          description: OK
+          description: Created
         default:
           content:
             application/problem+json:

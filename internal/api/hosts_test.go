@@ -82,6 +82,27 @@ func TestSnippetNeedsScope(t *testing.T) {
 	if rec := f.do("POST", "/api/v1/hosts", hostJSON("a", "a.example.com", ""), bearer, ""); rec.Code != 201 {
 		t.Fatalf("without snippet: %d %s", rec.Code, rec.Body)
 	}
+
+	// Update: the snippet rule applies only when a snippet changes.
+	locBody := func(path string) string {
+		return `{"name":"loc","kind":"proxy","domains":["loc.example.com"],"network":{"mode":"everyone"},` +
+			`"proxy":{"scheme":"http","forward_host":"app","forward_port":8080,` +
+			`"locations":[{"path":"` + path + `","snippet":"add_header X 1;"}]}}`
+	}
+	rec = f.do("POST", "/api/v1/hosts", locBody("/a"), map[string]string{"X-NPME-Request": "1"}, f.sessionCookie(t))
+	if rec.Code != 201 {
+		t.Fatalf("session create: %d %s", rec.Code, rec.Body)
+	}
+	url := "/api/v1/hosts/" + decode(t, rec)["host"].(map[string]any)["id"].(string)
+	if rec := f.do("PUT", url, locBody("/a"), bearer, ""); rec.Code != 200 {
+		t.Fatalf("unchanged snippet: %d %s", rec.Code, rec.Body)
+	}
+	for _, u := range []string{url, url + "?dry_run=true"} {
+		rec := f.do("PUT", u, locBody("/b"), bearer, "")
+		if rec.Code != 403 || decode(t, rec)["code"] != "missing_scope" {
+			t.Fatalf("changed snippet %s: %d %s", u, rec.Code, rec.Body)
+		}
+	}
 }
 
 func TestHostDryRun(t *testing.T) {

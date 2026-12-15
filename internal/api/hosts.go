@@ -67,7 +67,7 @@ type HostFields struct {
 	Stream       *streamBody   `json:"stream,omitempty" doc:"Set if and only if kind is stream"`
 	Snippet      string        `json:"snippet,omitempty" doc:"Raw nginx text inside the server block. Needs the hosts:snippets scope."`
 	AccessListID string        `json:"access_list_id,omitempty"`
-	Network      networkBody   `json:"network" required:"false"`
+	Network      networkBody   `json:"network"`
 	// ProxyProfileIDs: omitted or null means all enabled profiles; an empty list means none.
 	ProxyProfileIDs []string `json:"proxy_profile_ids,omitempty" nullable:"true" doc:"Omitted or null: all enabled proxy profiles. Empty list: none."`
 }
@@ -199,7 +199,7 @@ func hostResponse(h hosts.Host) hostBody {
 func snippetSet(h hosts.Host) []string {
 	var out []string
 	if h.Snippet != "" {
-		out = append(out, "server\x00"+h.Snippet)
+		out = append(out, "server\x00"+string(h.Kind)+"\x00"+h.Snippet)
 	}
 	if h.Proxy != nil {
 		for _, l := range h.Proxy.Locations {
@@ -252,7 +252,6 @@ func proxyError(log *slog.Logger, err error, notFoundCode string) error {
 		return Err(http.StatusNotFound, notFoundCode, "Not found.",
 			"List the objects with the matching GET endpoint to find the ID.")
 	case errors.Is(err, proxy.ErrActivateFailed):
-		log.Error("activate nginx config", "error", err)
 		return Err(http.StatusInternalServerError, "nginx_reload_failed",
 			"The change is saved, but nginx did not load it.",
 			"The change is saved, but nginx did not load it. Check the nginx logs; the next successful change applies it again.")
@@ -310,12 +309,13 @@ func registerHosts(h huma.API, d Deps) {
 	})
 
 	Register(h, huma.Operation{
-		OperationID: "create-host",
-		Method:      http.MethodPost,
-		Path:        "/api/v1/hosts",
-		Summary:     "Create a host",
-		Description: "Answers 201, or 200 with dry_run=true (nothing is saved). The response has the nginx config diff.",
-		Tags:        []string{"hosts"},
+		OperationID:   "create-host",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/hosts",
+		Summary:       "Create a host",
+		Description:   "Answers 201, or 200 with dry_run=true (nothing is saved). The response has the nginx config diff.",
+		Tags:          []string{"hosts"},
+		DefaultStatus: http.StatusCreated,
 	}, OpMeta{Scope: authz.ScopeHostsWrite}, func(ctx context.Context, in *createHostInput) (*hostChangeOutput, error) {
 		p, _ := authz.FromContext(ctx)
 		if !p.Can(authz.ScopeHostsWrite, authz.KindHost, "*") {
