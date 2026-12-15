@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
@@ -106,6 +108,16 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if adminPort != 0 && adminPort == cfg.HTTPPort {
 		return fmt.Errorf("NPME_HTTP_PORT and NPME_ADMIN_LISTEN use the same port %d", adminPort)
 	}
+	if adminPort != 0 && adminPort == cfg.HTTPSPort {
+		return fmt.Errorf("NPME_HTTPS_PORT and NPME_ADMIN_LISTEN use the same port %d", adminPort)
+	}
+	if cfg.HTTPSPort != 0 && cfg.HTTPSPort == cfg.HTTPPort {
+		return fmt.Errorf("NPME_HTTP_PORT and NPME_HTTPS_PORT use the same port %d", cfg.HTTPPort)
+	}
+	if os.Getuid() == 0 {
+		log.Warn("npme runs as root: the nginx workers then run as another user and cannot reach the admin socket, " +
+			"so an admin host answers 502. Run npme as a non-root user.")
+	}
 	runDir, err := filepath.Abs(cfg.RunDir)
 	if err != nil {
 		return fmt.Errorf("NPME_RUN_DIR: %w", err)
@@ -117,22 +129,28 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		return fmt.Errorf("seed defaults: %w", err)
 	}
 	ipv6 := canBindIPv6()
-	log.Info("nginx options", "http_port", cfg.HTTPPort, "ipv6", ipv6, "resolver", cfg.Resolver, "stream_module", cfg.StreamModule)
-	nginxDir, err := filepath.Abs(filepath.Join(cfg.DataDir, "nginx"))
+	log.Info("nginx options", "http_port", cfg.HTTPPort, "https_port", cfg.HTTPSPort, "ipv6", ipv6, "resolver", cfg.Resolver, "stream_module", cfg.StreamModule)
+	dataDir, err := filepath.Abs(cfg.DataDir)
 	if err != nil {
 		return fmt.Errorf("NPME_DATA_DIR: %w", err)
 	}
-	// HTTPS port and the certificate and ACME directories are fixed for now (configurable in a later step).
+	nginxDir := filepath.Join(dataDir, "nginx")
+	certsDir, acmeDir := filepath.Join(dataDir, "certs"), filepath.Join(dataDir, "acme")
+	// certs holds private keys (only npme and nginx, same user); nginx serves the challenge files from acme.
+	for dir, mode := range map[string]os.FileMode{certsDir: 0o700, acmeDir: 0o755} {
+		if err := os.MkdirAll(dir, mode); err != nil {
+			return fmt.Errorf("create %s: %w", dir, err)
+		}
+	}
 	opts := nginx.Options{
-		RunDir: runDir, HTTPPort: cfg.HTTPPort, HTTPSPort: 8443, IPv6: ipv6, Resolver: cfg.Resolver, StreamModule: cfg.StreamModule,
-		CertsDir: filepath.Join(filepath.Dir(nginxDir), "certs"), ACMEWebroot: filepath.Join(filepath.Dir(nginxDir), "acme"),
-		AdminSocket: adminSocket,
+		RunDir: runDir, HTTPPort: cfg.HTTPPort, HTTPSPort: cfg.HTTPSPort, IPv6: ipv6, Resolver: cfg.Resolver, StreamModule: cfg.StreamModule,
+		CertsDir: certsDir, ACMEWebroot: acmeDir, AdminSocket: adminSocket,
 	}
 	if cfg.Nginx {
 		check := opts
 		check.GenDir = filepath.Join(nginxDir, "gens", "0") // the real generation dirs differ only in the last element
 		if err := check.Validate(); err != nil {
-			return fmt.Errorf("check NPME_HTTP_PORT, NPME_RESOLVER, NPME_RUN_DIR, NPME_NGINX_STREAM_MODULE and NPME_DATA_DIR: %w", err)
+			return fmt.Errorf("check NPME_HTTP_PORT, NPME_HTTPS_PORT, NPME_RESOLVER, NPME_RUN_DIR, NPME_NGINX_STREAM_MODULE and NPME_DATA_DIR: %w", err)
 		}
 	}
 	var (
@@ -148,11 +166,24 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		applier = proxy.NginxApplier(&nginx.Controller{Manager: nginx.NewManager(nginxDir, noTest{}), Options: opts})
 	}
 	auditLog := audit.NewLogger(st, now)
-	svc := proxy.NewService(st, repo, applier, auditLog, []int{cfg.HTTPPort, adminPort})
+	svc := proxy.NewService(st, repo, applier, auditLog, []int{cfg.HTTPPort, cfg.HTTPSPort, adminPort})
 	svc.SetLogger(log)
 	svc.SetAdminPort(adminPort)
 
-	// nginx and the Cloudflare refresh stop after the admin server has shut down (deferred, before st.Close).
+	certRepo := certs.NewRepo(st, box, now)
+	issuer := &certs.LegoIssuer{Accounts: certRepo, Webroot: acmeDir, CAURL: cfg.ACMECAURL}
+	certsSvc := certs.NewService(st, certRepo, issuer, certsDir, svc, auditLog, now)
+	certsSvc.SetLogger(log)
+	if u, err := url.Parse(cfg.ACMECAURL); err == nil && cfg.ACMECAURL != "" {
+		log.Info("NPME_ACME_CA_URL replaces Let's Encrypt for all certificates", "url", u.Redacted())
+	}
+	// nginx loads the certificate files of every ready certificate: write them before nginx starts.
+	if err := certsSvc.Sync(ctx); err != nil {
+		return fmt.Errorf("write certificate files to %s: %w", certsDir, err)
+	}
+
+	// nginx, the Cloudflare refresh and the certificate worker stop after the admin server has shut down
+	// (deferred, before st.Close).
 	bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
 	var bg sync.WaitGroup
 	defer func() {
@@ -162,8 +193,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if cfg.Nginx {
 		startNginx(ctx, bgCtx, &bg, svc, ctl, log)
 		bg.Go(func() { proxy.RefreshCloudflare(bgCtx, svc, fetchCloudflare, 0, log) })
+		bg.Go(func() { certsSvc.Run(bgCtx) })
 	} else {
-		log.Warn("NPME_NGINX=off: nginx is not started, only the admin API runs")
+		log.Warn("NPME_NGINX=off: nginx is not started, only the admin API runs; certificates are not ordered or renewed")
 	}
 
 	apiHandler, _ := api.New(api.Deps{
@@ -176,6 +208,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Tokens:   authz.NewTokens(st, now),
 		Audit:    auditLog,
 		Proxy:    svc,
+		Certs:    certsSvc,
 		Nginx:    ctl,
 		Now:      now,
 		Log:      log,

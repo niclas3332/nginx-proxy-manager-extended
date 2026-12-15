@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -30,6 +31,8 @@ type Config struct {
 	LogLevel       slog.Level
 
 	HTTPPort     int    // public HTTP port of nginx
+	HTTPSPort    int    // public HTTPS port of nginx
+	ACMECAURL    string // ACME directory for all certificates; "" = Let's Encrypt
 	NginxBin     string // nginx binary
 	StreamModule string // path of ngx_stream_module.so; "" = no stream hosts
 	Resolver     string // DNS resolver for upstreams given by name; "" = none
@@ -64,11 +67,20 @@ func Load(getenv func(string) string) (Config, error) {
 		cfg.Resolver = firstNameserver("/etc/resolv.conf")
 	}
 
-	port, err := strconv.Atoi(valueOr(getenv("NPME_HTTP_PORT"), "8080"))
-	if err != nil || port < 1 || port > 65535 {
-		return Config{}, fmt.Errorf("invalid NPME_HTTP_PORT %q (use a port from 1 to 65535)", getenv("NPME_HTTP_PORT"))
+	var err error
+	if cfg.HTTPPort, err = loadPort(getenv, "NPME_HTTP_PORT", "8080"); err != nil {
+		return Config{}, err
 	}
-	cfg.HTTPPort = port
+	if cfg.HTTPSPort, err = loadPort(getenv, "NPME_HTTPS_PORT", "8443"); err != nil {
+		return Config{}, err
+	}
+	if s := getenv("NPME_ACME_CA_URL"); s != "" {
+		u, err := url.Parse(s)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return Config{}, fmt.Errorf("invalid NPME_ACME_CA_URL %q (use an https URL of an ACME directory)", s)
+		}
+		cfg.ACMECAURL = s
+	}
 
 	switch s := valueOr(getenv("NPME_NGINX"), "on"); s {
 	case "on":
@@ -118,6 +130,15 @@ func firstNameserver(path string) string {
 		}
 	}
 	return ""
+}
+
+// loadPort reads a port from 1 to 65535 from the env var name (def if empty).
+func loadPort(getenv func(string) string, name, def string) (int, error) {
+	port, err := strconv.Atoi(valueOr(getenv(name), def))
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("invalid %s %q (use a port from 1 to 65535)", name, getenv(name))
+	}
+	return port, nil
 }
 
 func valueOr(v, def string) string {

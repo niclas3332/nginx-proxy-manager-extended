@@ -20,7 +20,7 @@ RUN apt-get update \
     && chmod 1777 /tmp/npme
 COPY --from=build /out/npme /usr/local/bin/npme
 VOLUME /data
-EXPOSE 8080 8081
+EXPOSE 8080 8443 8081
 HEALTHCHECK CMD ["/usr/local/bin/npme","healthcheck"]
 USER 10001
 ENTRYPOINT ["/usr/bin/tini","--","/usr/local/bin/npme"]
