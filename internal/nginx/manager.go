@@ -132,6 +132,11 @@ func (m *Manager) diff(newDir string, newFiles Files) string {
 	if oldDir != "" {
 		old, _ = readGeneration(oldDir) // best effort: the diff is informational
 	}
+	return diffFiles(old, oldDir, newFiles, newDir)
+}
+
+// diffFiles builds the unified diff of newFiles against old. oldDir and newDir are replaced by a placeholder.
+func diffFiles(old Files, oldDir string, newFiles Files, newDir string) string {
 	norm := func(b []byte, dir string) string {
 		if dir == "" {
 			return string(b)

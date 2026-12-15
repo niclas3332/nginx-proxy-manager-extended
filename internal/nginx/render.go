@@ -36,6 +36,9 @@ type Options struct {
 	Resolver     string // "" = no resolver: name upstreams use plain proxy_pass
 	StreamModule string // path to ngx_stream_module.so; "" = stream unsupported
 	MimeTypes    string // path; "" = minimal inline types
+	// RedactSnippets renders every custom snippet as a "# snippet hidden" comment. For diffs shown to callers
+	// without hosts:snippets; never for a config that nginx loads.
+	RedactSnippets bool
 }
 
 // Files maps relative paths ("nginx.conf", "http/<host-id>.conf", "stream/<host-id>.conf", "htpasswd/<acl-id>") to content.
@@ -176,6 +179,15 @@ func isIP(host string) bool {
 
 func trimSnippet(s string) string { return strings.TrimRight(s, "\r\n") }
 
+// snippet is the text a snippet renders as: itself, or a placeholder comment when snippets are redacted.
+func (r *renderer) snippet(s string) string {
+	s = trimSnippet(s)
+	if s != "" && r.o.RedactSnippets {
+		return "    # snippet hidden"
+	}
+	return s
+}
+
 // bracketIPv6 puts IPv6 addresses of a resolver list in brackets: nginx reads "resolver ::1" as host ":" port "1".
 func bracketIPv6(resolver string) string {
 	fields := strings.Fields(resolver)
@@ -291,7 +303,7 @@ func (r *renderer) renderHost(h hosts.Host) error {
 	v := serverView{
 		ID:       h.ID,
 		Names:    strings.Join(h.Domains, " "),
-		Snippet:  trimSnippet(h.Snippet),
+		Snippet:  r.snippet(h.Snippet),
 		Listens:  []string{strconv.Itoa(r.o.HTTPPort)},
 		ACMERoot: r.o.ACMEWebroot,
 	}
@@ -345,7 +357,7 @@ func (r *renderer) renderHost(h hosts.Host) error {
 			v.Locations = append(v.Locations, c)
 		}
 		for _, l := range p.Locations {
-			lv := locationView{Match: l.Path, Upstream: main.Upstream, Websockets: p.Websockets, ClearAuth: clearAuth, CFHeader: cf, HostID: h.ID, Snippet: trimSnippet(l.Snippet)}
+			lv := locationView{Match: l.Path, Upstream: main.Upstream, Websockets: p.Websockets, ClearAuth: clearAuth, CFHeader: cf, HostID: h.ID, Snippet: r.snippet(l.Snippet)}
 			if p.Caching {
 				lv.Match = "^~ " + l.Path // a prefix location must beat the static file regex
 			}
@@ -391,7 +403,7 @@ func (r *renderer) renderStream(h hosts.Host) error {
 	if s.Protocol != "udp" && (s.Port == r.o.HTTPPort || s.Port == r.o.HTTPSPort) {
 		return &hosts.ValidationError{Field: "stream.port", Reason: "port is used by the HTTP or HTTPS listener"}
 	}
-	v := streamView{ID: h.ID, Snippet: trimSnippet(h.Snippet), Target: hostPort(s.Host, s.ForwardPort)}
+	v := streamView{ID: h.ID, Snippet: r.snippet(h.Snippet), Target: hostPort(s.Host, s.ForwardPort)}
 	for _, proto := range []string{"tcp", "udp"} {
 		if s.Protocol != proto && s.Protocol != "both" {
 			continue

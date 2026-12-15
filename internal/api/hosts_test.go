@@ -22,6 +22,14 @@ func (a *fakeApplier) Prepare(context.Context, hosts.State) (proxy.Pending, erro
 	return fakePending{}, nil
 }
 
+// RedactedDiff renders for real so that tests can check what the diff shows.
+func (a *fakeApplier) RedactedDiff(before, after hosts.State) (string, error) {
+	c := nginx.Controller{Manager: nginx.NewManager("/nonexistent/npme", nil), Options: nginx.Options{
+		RunDir: "/run/npme", HTTPPort: 8080, HTTPSPort: 8443, CertsDir: "/certs", ACMEWebroot: "/acme",
+	}}
+	return c.RedactedDiff(before, after)
+}
+
 func (fakePending) Diff() string    { return "fake diff" }
 func (fakePending) Activate() error { return nil }
 func (fakePending) Discard()        {}
@@ -122,8 +130,53 @@ func TestSnippetNeedsScope(t *testing.T) {
 	}
 	// Responses (host and diff) show no snippet text to a caller without hosts:snippets.
 	rec = f.do("POST", url+"/disable?dry_run=true", "", bearer, "")
-	if rec.Code != 200 || strings.Contains(rec.Body.String(), "add_header") || decode(t, rec)["diff"] != hiddenDiff {
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "add_header") || strings.Contains(decode(t, rec)["diff"].(string), "snippet") && !strings.Contains(decode(t, rec)["diff"].(string), "snippet hidden") {
 		t.Fatalf("disable dry run: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestUpdateKeepsHiddenSnippet(t *testing.T) {
+	f := newFixture(t)
+	bearer := tokenWith(t, f, authz.Grant{Scope: authz.ScopeHostsWrite, Kind: authz.KindAll, ID: "*"})
+	body := func(name, snippet string) string {
+		return `{"name":"` + name + `","kind":"proxy","domains":["keep.example.com"],"snippet":"` + snippet + `","network":{"mode":"everyone"},` +
+			`"proxy":{"scheme":"http","forward_host":"app","forward_port":8080}}`
+	}
+	rec := f.do("POST", "/api/v1/hosts", body("keep", "add_header X 1;"), map[string]string{"X-NPME-Request": "1"}, f.sessionCookie(t))
+	if rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	id := decode(t, rec)["host"].(map[string]any)["id"].(string)
+	if rec := f.do("PUT", "/api/v1/hosts/"+id, body("renamed", ""), bearer, ""); rec.Code != 200 {
+		t.Fatalf("update: %d %s", rec.Code, rec.Body)
+	}
+	h, err := f.deps.Proxy.GetHost(context.Background(), id)
+	if err != nil || h.Name != "renamed" || h.Snippet != "add_header X 1;" {
+		t.Fatalf("stored host: %+v %v", h, err)
+	}
+}
+
+func TestRedactedDiff(t *testing.T) {
+	f := newFixture(t)
+	bearer := tokenWith(t, f, authz.Grant{Scope: authz.ScopeHostsWrite, Kind: authz.KindAll, ID: "*"})
+	csrf := map[string]string{"X-NPME-Request": "1"}
+	cookie := f.sessionCookie(t)
+	rec := f.do("POST", "/api/v1/access-lists", `{"name":"acl","satisfy":"any","rules":[{"action":"allow","cidr":"10.0.0.0/8"}]}`, csrf, cookie)
+	if rec.Code != 201 {
+		t.Fatalf("acl: %d %s", rec.Code, rec.Body)
+	}
+	aclID := decode(t, rec)["access_list"].(map[string]any)["id"].(string)
+	rec = f.do("POST", "/api/v1/hosts", hostJSON("a", "a.example.com", `,"snippet":"return 418;","access_list_id":"`+aclID+`"`), csrf, cookie)
+	if rec.Code != 201 {
+		t.Fatalf("host: %d %s", rec.Code, rec.Body)
+	}
+	rec = f.do("PUT", "/api/v1/access-lists/"+aclID, `{"name":"acl","satisfy":"any","rules":[{"action":"allow","cidr":"192.168.0.0/16"}]}`, bearer, "")
+	if rec.Code != 200 {
+		t.Fatalf("update acl: %d %s", rec.Code, rec.Body)
+	}
+	diff, _ := decode(t, rec)["diff"].(string)
+	if diff == "" || strings.Contains(diff, "return 418") {
+		t.Fatalf("diff: %q", diff)
 	}
 }
 

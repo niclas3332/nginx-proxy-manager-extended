@@ -35,6 +35,8 @@ var ErrActivateFailed = errors.New("config committed but activation failed")
 // Applier renders a state into a tested, not yet active config.
 type Applier interface {
 	Prepare(ctx context.Context, st hosts.State) (Pending, error)
+	// RedactedDiff is the config diff between two states with every snippet hidden.
+	RedactedDiff(before, after hosts.State) (string, error)
 }
 
 // Pending is a prepared config.
@@ -48,6 +50,8 @@ type Pending interface {
 type Actor struct {
 	Principal authz.Principal
 	IP        string
+	// HideSnippets: the returned diff is computed from renders with snippets hidden (caller lacks hosts:snippets).
+	HideSnippets bool
 }
 
 // Result is the outcome of a mutation. Diff is the unified config diff (empty if nothing changed).
@@ -61,6 +65,10 @@ type nginxApplier struct{ c *nginx.Controller }
 
 // NginxApplier adapts an nginx.Controller to Applier.
 func NginxApplier(c *nginx.Controller) Applier { return nginxApplier{c} }
+
+func (a nginxApplier) RedactedDiff(before, after hosts.State) (string, error) {
+	return a.c.RedactedDiff(before, after)
+}
 
 func (a nginxApplier) Prepare(ctx context.Context, st hosts.State) (Pending, error) {
 	p, err := a.c.Prepare(ctx, st)
@@ -131,6 +139,12 @@ func (s *Service) run(ctx context.Context, a Actor, dryRun bool, fn func(tx *sql
 	if err != nil {
 		return "", err
 	}
+	var stateBefore hosts.State
+	if a.HideSnippets {
+		if stateBefore, err = s.repo.LoadState(ctx, tx); err != nil {
+			return "", err
+		}
+	}
 	ch, err := fn(tx)
 	if errors.Is(err, errNoChange) {
 		return "", nil
@@ -150,6 +164,12 @@ func (s *Service) run(ctx context.Context, a Actor, dryRun bool, fn func(tx *sql
 		return "", err
 	}
 	diff := p.Diff()
+	if a.HideSnippets {
+		if diff, err = s.ap.RedactedDiff(stateBefore, st); err != nil {
+			p.Discard()
+			return "", err
+		}
+	}
 	if dryRun {
 		p.Discard()
 		return diff, nil // deferred Rollback drops the changes

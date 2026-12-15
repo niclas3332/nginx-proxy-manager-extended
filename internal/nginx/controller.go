@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
@@ -55,3 +56,20 @@ func (p *Pending) Activate() error {
 
 // Discard removes the generation without activating it.
 func (p *Pending) Discard() { p.c.Manager.Discard(p.gen) }
+
+// RedactedDiff renders both states in memory with every snippet hidden and returns their unified diff.
+// Nothing is written and nginx is not involved.
+func (c *Controller) RedactedDiff(before, after hosts.State) (string, error) {
+	o := c.Options
+	o.GenDir = filepath.Join(c.Manager.dir, "gens", "redacted")
+	o.RedactSnippets = true
+	a, err := Render(before, o)
+	if err != nil {
+		return "", err
+	}
+	b, err := Render(after, o)
+	if err != nil {
+		return "", err
+	}
+	return diffFiles(a, o.GenDir, b, o.GenDir), nil
+}

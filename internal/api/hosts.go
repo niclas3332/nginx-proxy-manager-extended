@@ -23,7 +23,7 @@ type locationBody struct {
 	ForwardScheme string `json:"scheme,omitempty" doc:"http or https; set together with forward_host and forward_port to override the upstream"`
 	ForwardHost   string `json:"forward_host,omitempty"`
 	ForwardPort   int    `json:"forward_port,omitempty"`
-	Snippet       string `json:"snippet,omitempty" doc:"Raw nginx text for this location. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets; an update without the scope that changes it, also to empty, is rejected with 403."`
+	Snippet       string `json:"snippet,omitempty" doc:"Raw nginx text for this location. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403."`
 }
 
 type proxyBody struct {
@@ -72,7 +72,7 @@ type HostFields struct {
 	Proxy        *proxyBody    `json:"proxy,omitempty" doc:"Set if and only if kind is proxy"`
 	Redirect     *redirectBody `json:"redirect,omitempty" doc:"Set if and only if kind is redirect"`
 	Stream       *streamBody   `json:"stream,omitempty" doc:"Set if and only if kind is stream"`
-	Snippet      string        `json:"snippet,omitempty" doc:"Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets; an update without the scope that changes it, also to empty, is rejected with 403."`
+	Snippet      string        `json:"snippet,omitempty" doc:"Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403."`
 	AccessListID string        `json:"access_list_id,omitempty"`
 	// CertificateID: HTTPS is rendered once the certificate has been issued; until then the host is HTTP-only.
 	CertificateID string      `json:"certificate_id,omitempty" doc:"Certificate for HTTPS. Not allowed for stream hosts. The host is HTTP-only until the certificate has been issued."`
@@ -236,6 +236,29 @@ func snippetSet(h hosts.Host) []string {
 	return out
 }
 
+// keepSnippets fills empty snippets of model from stored: the host snippet, and the snippet of the stored
+// location with the same path. A caller without hosts:snippets cannot see them, so empty means "unchanged".
+func keepSnippets(model *hosts.Host, stored hosts.Host) {
+	if model.Snippet == "" {
+		model.Snippet = stored.Snippet
+	}
+	if model.Proxy == nil || stored.Proxy == nil {
+		return
+	}
+	for i := range model.Proxy.Locations {
+		l := &model.Proxy.Locations[i]
+		if l.Snippet != "" {
+			continue
+		}
+		for _, sl := range stored.Proxy.Locations {
+			if sl.Path == l.Path {
+				l.Snippet = sl.Snippet
+				break
+			}
+		}
+	}
+}
+
 func missingScope(scope authz.Scope) error {
 	return Err(http.StatusForbidden, "missing_scope",
 		fmt.Sprintf("Missing scope %q.", scope),
@@ -244,7 +267,7 @@ func missingScope(scope authz.Scope) error {
 
 func actorOf(ctx context.Context, ip string) proxy.Actor {
 	p, _ := authz.FromContext(ctx)
-	return proxy.Actor{Principal: p, IP: ip}
+	return proxy.Actor{Principal: p, IP: ip, HideSnippets: !p.Can(authz.ScopeHostsSnippets, authz.KindHost, "*")}
 }
 
 // proxyError maps an error of the proxy service to an API problem. notFoundCode is the code for hosts.ErrNotFound
@@ -294,18 +317,10 @@ func proxyError(log *slog.Logger, err error, notFoundCode string) error {
 	return internalError()
 }
 
-// hiddenDiff replaces the config diff when it could show snippet text the caller may not see.
-const hiddenDiff = "(diff hidden: the host has custom snippets and the caller lacks hosts:snippets)"
-
-// hostChange builds the response of a host mutation. stored is the host before the change (nil if not loaded).
-func hostChange(ctx context.Context, res proxy.Result[hosts.Host], stored *hosts.Host) hostChangeBody {
+// hostChange builds the response of a host mutation. The diff is already redacted by the service when needed.
+func hostChange(ctx context.Context, res proxy.Result[hosts.Host]) hostChangeBody {
 	p, _ := authz.FromContext(ctx)
-	diff := res.Diff
-	if !p.Can(authz.ScopeHostsSnippets, authz.KindHost, res.Item.ID) &&
-		(len(snippetSet(res.Item)) > 0 || (stored != nil && len(snippetSet(*stored)) > 0)) {
-		diff = hiddenDiff
-	}
-	return hostChangeBody{Host: hostResponse(p, res.Item), Diff: diff, DryRun: res.DryRun}
+	return hostChangeBody{Host: hostResponse(p, res.Item), Diff: res.Diff, DryRun: res.DryRun}
 }
 
 func registerHosts(h huma.API, d Deps) {
@@ -378,7 +393,7 @@ func registerHosts(h huma.API, d Deps) {
 		if in.DryRun {
 			status = http.StatusOK
 		}
-		return &hostChangeOutput{Status: status, Body: hostChange(ctx, res, nil)}, nil
+		return &hostChangeOutput{Status: status, Body: hostChange(ctx, res)}, nil
 	})
 
 	Register(h, huma.Operation{
@@ -402,6 +417,9 @@ func registerHosts(h huma.API, d Deps) {
 			enabled = *in.Body.Enabled
 		}
 		model := hostModel(in.Body, enabled)
+		if !p.Can(authz.ScopeHostsSnippets, authz.KindHost, in.ID) {
+			keepSnippets(&model, stored)
+		}
 		if !slices.Equal(snippetSet(stored), snippetSet(model)) && !p.Can(authz.ScopeHostsSnippets, authz.KindHost, in.ID) {
 			return nil, missingScope(authz.ScopeHostsSnippets)
 		}
@@ -409,7 +427,7 @@ func registerHosts(h huma.API, d Deps) {
 		if err != nil {
 			return nil, proxyError(d.Log, err, "host_not_found")
 		}
-		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res, &stored)}, nil
+		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res)}, nil
 	})
 
 	Register(h, huma.Operation{
@@ -427,7 +445,7 @@ func registerHosts(h huma.API, d Deps) {
 		if err != nil {
 			return nil, proxyError(d.Log, err, "host_not_found")
 		}
-		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res, nil)}, nil
+		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res)}, nil
 	})
 
 	for _, op := range []struct {
@@ -449,7 +467,7 @@ func registerHosts(h huma.API, d Deps) {
 			if err != nil {
 				return nil, proxyError(d.Log, err, "host_not_found")
 			}
-			return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res, nil)}, nil
+			return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res)}, nil
 		})
 	}
 }

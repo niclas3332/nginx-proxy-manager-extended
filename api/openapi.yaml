@@ -777,7 +777,7 @@ components:
           $ref: "#/components/schemas/RedirectBody"
           description: Set if and only if kind is redirect
         snippet:
-          description: Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets; an update without the scope that changes it, also to empty, is rejected with 403.
+          description: Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403.
           type: string
         stream:
           $ref: "#/components/schemas/StreamBody"
@@ -871,7 +871,7 @@ components:
           $ref: "#/components/schemas/RedirectBody"
           description: Set if and only if kind is redirect
         snippet:
-          description: Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets; an update without the scope that changes it, also to empty, is rejected with 403.
+          description: Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403.
           type: string
         stream:
           $ref: "#/components/schemas/StreamBody"
@@ -1049,7 +1049,7 @@ components:
           description: http or https; set together with forward_host and forward_port to override the upstream
           type: string
         snippet:
-          description: Raw nginx text for this location. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets; an update without the scope that changes it, also to empty, is rejected with 403.
+          description: Raw nginx text for this location. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403.
           type: string
       required:
         - path

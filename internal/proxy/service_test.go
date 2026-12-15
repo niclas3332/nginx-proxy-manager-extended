@@ -25,6 +25,10 @@ type fakeApplier struct {
 
 type fakePending struct{ a *fakeApplier }
 
+func (f *fakeApplier) RedactedDiff(before, after hosts.State) (string, error) {
+	return "redacted diff", nil
+}
+
 func (f *fakeApplier) Prepare(ctx context.Context, st hosts.State) (Pending, error) {
 	f.prepared++
 	if f.err != nil {
