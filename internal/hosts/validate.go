@@ -56,9 +56,9 @@ func itoa(i int) string {
 	return string(b[n:])
 }
 
-// normalizeDomain trims spaces, lowercases and converts to punycode. A leading "*." is kept.
+// NormalizeDomain trims spaces, lowercases and converts to punycode. A leading "*." is kept.
 // Only plain spaces are trimmed, so a trailing newline stays and is rejected later.
-func normalizeDomain(field, s string) (string, error) {
+func NormalizeDomain(field, s string) (string, error) {
 	s = strings.Trim(s, " ")
 	wild := strings.HasPrefix(s, "*.")
 	if wild {
@@ -208,7 +208,7 @@ func (h *Host) Normalize() error {
 	if len(h.Domains) > 0 {
 		out := make([]string, 0, len(h.Domains))
 		for i, d := range h.Domains {
-			n, err := normalizeDomain(fieldIdx("domains", i), d)
+			n, err := NormalizeDomain(fieldIdx("domains", i), d)
 			if err != nil {
 				return err
 			}
