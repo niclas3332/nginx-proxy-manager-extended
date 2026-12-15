@@ -33,8 +33,8 @@ var (
 	hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?)*$`)
 	pathRe     = regexp.MustCompile(`^/[A-Za-z0-9._~\-/]*$`)
 	usernameRe = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
-	// idRe matches UUIDs and similar identifiers.
-	idRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+	// idRe matches UUIDs and similar identifiers. Lower case only: nginx variable names are case-insensitive.
+	idRe = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 )
 
 func inList(s string, list ...string) bool { return slices.Contains(list, s) }
@@ -331,12 +331,20 @@ func (p *ProxyConfig) validate() error {
 	if len(p.Locations) > maxLocations {
 		return invalid("proxy.locations", "at most 50 locations")
 	}
+	paths := map[string]bool{}
 	for i := range p.Locations {
 		l := &p.Locations[i]
 		f := "proxy.locations[" + itoa(i) + "]"
 		if len(l.Path) > maxPathLen || !pathRe.MatchString(l.Path) {
 			return invalid(f+".path", "must start with / and contain only letters, digits and ._~-/ (max 256)")
 		}
+		if l.Path == "/" {
+			return invalid(f+".path", "/ is the default location of the host")
+		}
+		if paths[l.Path] {
+			return invalid(f+".path", "duplicate path")
+		}
+		paths[l.Path] = true
 		if l.Host != "" || l.Scheme != "" || l.Port != 0 {
 			if !inList(l.Scheme, "http", "https") {
 				return invalid(f+".scheme", "must be http or https")

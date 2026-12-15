@@ -14,7 +14,7 @@
     }
 {{- end}}
 {{- if .BlockExploits}}
-    if ($request_uri ~* "(\.\./|%2e%2e|<script|%3cscript|union(%20|\+)+select|/etc/passwd|\.git/)") {
+    if ($request_uri ~* "(\.\./|%2e%2e|<script|%3cscript|union(%20|\+)+select|/etc/passwd|/\.git(/|$))") {
         return 403;
     }
 {{- end}}

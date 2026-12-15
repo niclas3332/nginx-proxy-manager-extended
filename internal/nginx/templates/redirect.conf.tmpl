@@ -6,6 +6,12 @@ server {
     server_name {{.Names}};
 {{- template "guards" .}}
 
-    return {{.Return}};
+    location / {
+        try_files /npme-nonexistent @npme_redirect;
+    }
+
+    location @npme_redirect {
+        return {{.Return}};
+    }
 {{- template "snippet" .}}
 }

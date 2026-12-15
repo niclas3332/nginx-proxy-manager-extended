@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -57,8 +58,8 @@ func (o Options) validate() error {
 			return fmt.Errorf("nginx options: %s contains characters that are not allowed in a config path", name)
 		}
 	}
-	if o.GenDir == "" || o.RunDir == "" {
-		return errors.New("nginx options: GenDir and RunDir are required")
+	if !filepath.IsAbs(o.GenDir) || !filepath.IsAbs(o.RunDir) {
+		return errors.New("nginx options: GenDir and RunDir must be absolute paths")
 	}
 	if o.HTTPPort < 1 || o.HTTPPort > 65535 {
 		return errors.New("nginx options: HTTPPort must be between 1 and 65535")
@@ -105,7 +106,9 @@ type locationView struct {
 	Upstream   upstreamView
 	Websockets bool
 	ClearAuth  bool
+	CFHeader   bool // forward the verified real IP as CF-Connecting-IP
 	Cache      bool
+	HostID     string
 	Snippet    string
 }
 
@@ -239,7 +242,8 @@ func (r *renderer) renderHost(h hosts.Host) error {
 	}
 
 	var err error
-	if v.RealIP, err = r.realIP(h); err != nil {
+	var cf bool
+	if v.RealIP, cf, err = r.realIP(h); err != nil {
 		return err
 	}
 	cidrs, restricted, err := r.networkCIDRs(h.Network)
@@ -260,7 +264,7 @@ func (r *renderer) renderHost(h hosts.Host) error {
 	case hosts.KindProxy:
 		p := h.Proxy
 		v.BlockExploits = p.BlockExploits
-		main := locationView{Match: "/", Upstream: r.upstream(p.Scheme, p.Host, p.Port), Websockets: p.Websockets, ClearAuth: clearAuth}
+		main := locationView{Match: "/", Upstream: r.upstream(p.Scheme, p.Host, p.Port), Websockets: p.Websockets, ClearAuth: clearAuth, CFHeader: cf, HostID: h.ID}
 		v.Locations = append(v.Locations, main)
 		if p.Caching {
 			c := main
@@ -269,7 +273,7 @@ func (r *renderer) renderHost(h hosts.Host) error {
 			v.Locations = append(v.Locations, c)
 		}
 		for _, l := range p.Locations {
-			lv := locationView{Match: l.Path, Upstream: main.Upstream, Websockets: p.Websockets, ClearAuth: clearAuth, Snippet: trimSnippet(l.Snippet)}
+			lv := locationView{Match: l.Path, Upstream: main.Upstream, Websockets: p.Websockets, ClearAuth: clearAuth, CFHeader: cf, HostID: h.ID, Snippet: trimSnippet(l.Snippet)}
 			if p.Caching {
 				lv.Match = "^~ " + l.Path // a prefix location must beat the static file regex
 			}
@@ -312,6 +316,9 @@ func (r *renderer) renderStream(h hosts.Host) error {
 		return fmt.Errorf("%w (host %s)", ErrStreamUnsupported, h.ID)
 	}
 	s := h.Stream
+	if s.Protocol != "udp" && s.Port == r.o.HTTPPort {
+		return &hosts.ValidationError{Field: "stream.port", Reason: "port is used by the HTTP listener"}
+	}
 	v := streamView{ID: h.ID, Snippet: trimSnippet(h.Snippet), Target: hostPort(s.Host, s.ForwardPort)}
 	for _, proto := range []string{"tcp", "udp"} {
 		if s.Protocol != proto && s.Protocol != "both" {
@@ -367,7 +374,7 @@ func (r *renderer) networkCIDRs(p hosts.NetworkPolicy) (cidrs []string, restrict
 }
 
 // realIP builds the real-IP block from the host's profiles (nil IDs = all enabled profiles).
-func (r *renderer) realIP(h hosts.Host) (*realIPView, error) {
+func (r *renderer) realIP(h hosts.Host) (*realIPView, bool, error) {
 	var profiles []hosts.ProxyProfile
 	if h.ProxyProfileIDs == nil {
 		for _, p := range r.st.Profiles {
@@ -379,7 +386,7 @@ func (r *renderer) realIP(h hosts.Host) (*realIPView, error) {
 		for i, id := range h.ProxyProfileIDs {
 			idx := slices.IndexFunc(r.st.Profiles, func(p hosts.ProxyProfile) bool { return p.ID == id })
 			if idx < 0 {
-				return nil, &hosts.ValidationError{Field: fmt.Sprintf("proxy_profile_ids[%d]", i), Reason: "unknown proxy profile " + id}
+				return nil, false, &hosts.ValidationError{Field: fmt.Sprintf("proxy_profile_ids[%d]", i), Reason: "unknown proxy profile " + id}
 			}
 			if r.st.Profiles[idx].Enabled {
 				profiles = append(profiles, r.st.Profiles[idx])
@@ -390,20 +397,20 @@ func (r *renderer) realIP(h hosts.Host) (*realIPView, error) {
 	var raw []string
 	for _, p := range profiles {
 		if err := p.Validate(); err != nil {
-			return nil, fmt.Errorf("proxy profile %q: %w", p.ID, err)
+			return nil, false, fmt.Errorf("proxy profile %q: %w", p.ID, err)
 		}
 		headers[p.Header] = true
 		raw = append(raw, p.CIDRs...)
 	}
 	if len(headers) == 0 || len(raw) == 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 	if headers["X-Real-IP"] && len(headers) > 1 {
-		return nil, ErrProfilesConflict
+		return nil, false, ErrProfilesConflict
 	}
 	cidrs, err := maskedCIDRs(raw)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	v := &realIPView{CIDRs: cidrs}
 	switch {
@@ -414,7 +421,7 @@ func (r *renderer) realIP(h hosts.Host) (*realIPView, error) {
 	default:
 		v.Header = "X-Real-IP"
 	}
-	return v, nil
+	return v, headers["CF-Connecting-IP"], nil
 }
 
 // accessList builds the access part of a server block and the htpasswd file. clearAuth is true when the

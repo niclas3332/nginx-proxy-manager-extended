@@ -18,11 +18,17 @@
 {{- if .Upstream.HTTPS}}
         proxy_ssl_server_name on;
 {{- end}}
+{{- if .CFHeader}}
+        proxy_set_header CF-Connecting-IP $remote_addr;
+{{- else}}
+        proxy_set_header CF-Connecting-IP "";
+{{- end}}
 {{- if .ClearAuth}}
         proxy_set_header Authorization "";
 {{- end}}
 {{- if .Cache}}
         proxy_cache npme_cache;
+        proxy_cache_key "{{.HostID}}$scheme$host$request_uri";
         proxy_cache_valid 200 301 302 30m;
 {{- end}}
 {{- if .Snippet}}

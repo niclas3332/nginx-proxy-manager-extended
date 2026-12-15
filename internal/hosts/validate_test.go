@@ -33,6 +33,8 @@ func TestHostValidationRejectsInjection(t *testing.T) {
 		{name: "forward host semicolon", field: "proxy.forward_host", mut: func(h *Host) { h.Proxy.Host = "x;y" }},
 		{name: "forward host quote", field: "proxy.forward_host", mut: func(h *Host) { h.Proxy.Host = `x"y` }},
 		{name: "ipv6 zone", field: "proxy.forward_host", mut: func(h *Host) { h.Proxy.Host = "fe80::1%eth0" }},
+		{name: "path root", field: "proxy.locations[0].path", mut: func(h *Host) { h.Proxy.Locations[0].Path = "/" }},
+		{name: "path duplicate", field: "proxy.locations[1].path", mut: func(h *Host) { h.Proxy.Locations = append(h.Proxy.Locations, Location{Path: "/api"}) }},
 		{name: "path space", field: "proxy.locations[0].path", mut: func(h *Host) { h.Proxy.Locations[0].Path = "/a b" }},
 		{name: "path semicolon", field: "proxy.locations[0].path", mut: func(h *Host) { h.Proxy.Locations[0].Path = "/a;" }},
 		{name: "path brace", field: "proxy.locations[0].path", mut: func(h *Host) { h.Proxy.Locations[0].Path = "/a{" }},

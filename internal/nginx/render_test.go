@@ -56,13 +56,16 @@ func TestRenderProxyHost(t *testing.T) {
 	h := proxyHost(idA, "10.0.0.5")
 	h.Proxy.Websockets = true
 	h.Snippet = "add_header X-Test 1;"
+	h.Proxy.Caching = true
+	h.Proxy.BlockExploits = true
 	n := proxyHost(idB, "web")
 	n.Domains = []string{"web.example.com"}
 	n.Proxy.Port = 3000
 	f := mustRender(t, hosts.State{Hosts: []hosts.Host{n, h}}, opts())
 
 	a := string(f["http/"+idA+".conf"])
-	mustContain(t, "ip host", a, "proxy_pass http://10.0.0.5:8080;", "Connection $connection_upgrade", "server_name app.example.com;")
+	mustContain(t, "ip host", a, "proxy_pass http://10.0.0.5:8080;", "Connection $connection_upgrade", "server_name app.example.com;",
+		`proxy_cache_key "`+idA+`$scheme$host$request_uri";`, `/\.git(/|$)`, `proxy_set_header CF-Connecting-IP "";`)
 	if i, j := strings.Index(a, "location /"), strings.Index(a, "add_header X-Test 1;"); i < 0 || j < i {
 		t.Errorf("snippet must come after location /:\n%s", a)
 	}
@@ -93,7 +96,7 @@ func TestRenderRealIPHeaderRules(t *testing.T) {
 		want     []string
 		err      error
 	}{
-		{"cf only", []hosts.ProxyProfile{cf}, []string{"real_ip_header CF-Connecting-IP;", "set_real_ip_from 173.245.48.0/20;"}, nil},
+		{"cf only", []hosts.ProxyProfile{cf}, []string{"real_ip_header CF-Connecting-IP;", "set_real_ip_from 173.245.48.0/20;", "proxy_set_header CF-Connecting-IP $remote_addr;"}, nil},
 		{"cf and xff", []hosts.ProxyProfile{cf, xff}, []string{"real_ip_header X-Forwarded-For;", "real_ip_recursive on;"}, nil},
 		{"xri and cf", []hosts.ProxyProfile{xri, cf}, nil, ErrProfilesConflict},
 	}
@@ -139,6 +142,15 @@ func TestRenderAccessList(t *testing.T) {
 	mustContain(t, "host", string(f["http/"+idA+".conf"]),
 		"satisfy any;", "allow 10.0.0.0/8;", "deny all;",
 		"auth_basic_user_file /data/nginx/gens/1/htpasswd/acl-1;", `proxy_set_header Authorization "";`)
+	rd := proxyHost(idB, "")
+	rd.Kind, rd.Proxy, rd.AccessListID = hosts.KindRedirect, nil, "acl-1"
+	rd.Redirect = &hosts.RedirectConfig{Scheme: "auto", Domain: "example.org", Code: 301}
+	rf := mustRender(t, hosts.State{Hosts: []hosts.Host{rd}, AccessLists: []hosts.AccessList{al}}, opts())
+	rtext := string(rf["http/"+idB+".conf"])
+	mustContain(t, "redirect", rtext, "@npme_redirect", "auth_basic_user_file", "return 301 $scheme://example.org;")
+	if strings.Contains(rtext, "\n    return 30") {
+		t.Errorf("redirect must not have a server-level return:\n%s", rtext)
+	}
 	if got := string(f["htpasswd/acl-1"]); got != "alice:$2a$10$abcdefghijklmnopqrstuv\n" {
 		t.Errorf("htpasswd = %q", got)
 	}
@@ -155,6 +167,13 @@ func TestRenderStream(t *testing.T) {
 	f := mustRender(t, hosts.State{Hosts: []hosts.Host{h}}, o)
 	mustContain(t, "stream", string(f["stream/"+idA+".conf"]), "listen 5353 udp;", "proxy_pass [fd00::5]:53;")
 	mustContain(t, "nginx.conf", string(f["nginx.conf"]), "load_module /usr/lib/nginx/modules/ngx_stream_module.so;", "stream {\n    variables_hash_bucket_size 128;")
+
+	clash := h
+	clash.Stream = &hosts.StreamConfig{Port: 8080, Protocol: "both", Host: "10.0.0.1", ForwardPort: 53}
+	var ve *hosts.ValidationError
+	if _, err := Render(hosts.State{Hosts: []hosts.Host{clash}}, o); !errors.As(err, &ve) || ve.Field != "stream.port" {
+		t.Fatalf("err = %v, want stream.port ValidationError", err)
+	}
 
 	o.StreamModule = ""
 	if _, err := Render(hosts.State{Hosts: []hosts.Host{h}}, o); !errors.Is(err, ErrStreamUnsupported) || !errors.Is(err, hosts.ErrInvalid) {
