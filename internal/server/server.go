@@ -99,6 +99,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if err != nil {
 		return fmt.Errorf("NPME_ADMIN_LISTEN %q: %w", cfg.AdminListen, err)
 	}
+	if adminPort != 0 && adminPort == cfg.HTTPPort {
+		return fmt.Errorf("NPME_HTTP_PORT and NPME_ADMIN_LISTEN use the same port %d", adminPort)
+	}
 	runDir, err := filepath.Abs(cfg.RunDir)
 	if err != nil {
 		return fmt.Errorf("NPME_RUN_DIR: %w", err)
@@ -111,7 +114,17 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	ipv6 := canBindIPv6()
 	log.Info("nginx options", "http_port", cfg.HTTPPort, "ipv6", ipv6, "resolver", cfg.Resolver, "stream_module", cfg.StreamModule)
 	opts := nginx.Options{RunDir: runDir, HTTPPort: cfg.HTTPPort, IPv6: ipv6, Resolver: cfg.Resolver, StreamModule: cfg.StreamModule}
-	nginxDir := filepath.Join(cfg.DataDir, "nginx")
+	nginxDir, err := filepath.Abs(filepath.Join(cfg.DataDir, "nginx"))
+	if err != nil {
+		return fmt.Errorf("NPME_DATA_DIR: %w", err)
+	}
+	if cfg.Nginx {
+		check := opts
+		check.GenDir = filepath.Join(nginxDir, "gens", "0") // the real generation dirs differ only in the last element
+		if err := check.Validate(); err != nil {
+			return fmt.Errorf("check NPME_HTTP_PORT, NPME_RESOLVER, NPME_RUN_DIR, NPME_NGINX_STREAM_MODULE and NPME_DATA_DIR: %w", err)
+		}
+	}
 	var (
 		ctl     *nginx.Controller // nil with NPME_NGINX=off
 		applier proxy.Applier
@@ -126,6 +139,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	auditLog := audit.NewLogger(st, now)
 	svc := proxy.NewService(st, repo, applier, auditLog, []int{cfg.HTTPPort, adminPort})
+	svc.SetLogger(log)
 
 	// nginx and the Cloudflare refresh stop after the admin server has shut down (deferred, before st.Close).
 	bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))

@@ -137,12 +137,23 @@ func (n *realNginx) get(t *testing.T, host string, hdr map[string]string) int {
 	return resp.StatusCode
 }
 
-// expect waits until a request answers with want: a reload switches workers asynchronously.
+// expect waits until requests answer with want for at least 300 ms: a reload switches workers asynchronously,
+// and old workers can still accept a connection for a moment after a new worker answered.
 func (n *realNginx) expect(t *testing.T, host string, hdr map[string]string, want int) {
 	t.Helper()
-	var got int
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-		if got = n.get(t, host, hdr); got == want {
+	var (
+		got   int
+		since time.Time // start of the first request of the current run of wanted answers
+	)
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		start := time.Now()
+		if got = n.get(t, host, hdr); got != want {
+			since = time.Time{}
+			continue
+		}
+		if since.IsZero() {
+			since = start
+		} else if start.Sub(since) >= 300*time.Millisecond {
 			return
 		}
 	}

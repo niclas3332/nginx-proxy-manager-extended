@@ -52,7 +52,8 @@ var (
 	cachedExt = `~* \.(css|js|mjs|png|jpe?g|gif|ico|svg|webp|avif|woff2?|ttf)$`
 )
 
-func (o Options) validate() error {
+// Validate checks the options as Render does. GenDir must be set (any absolute path of a generation).
+func (o Options) Validate() error {
 	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes} {
 		if p != "" && !pathOptRe.MatchString(p) {
 			return fmt.Errorf("nginx options: %s contains characters that are not allowed in a config path", name)
@@ -188,7 +189,7 @@ type renderer struct {
 // Render turns the state into nginx config files. Disabled hosts are not rendered.
 // Every rendered host and every object it references is validated first; errors wrap hosts.ErrInvalid.
 func Render(st hosts.State, o Options) (Files, error) {
-	if err := o.validate(); err != nil {
+	if err := o.Validate(); err != nil {
 		return nil, err
 	}
 	o.Resolver = bracketIPv6(o.Resolver)

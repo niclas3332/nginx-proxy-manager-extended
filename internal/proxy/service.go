@@ -81,6 +81,9 @@ func NewService(s *store.Store, repo *hosts.Repo, ap Applier, a *audit.Logger, r
 	return &Service{s: s, repo: repo, ap: ap, audit: a, reserved: slices.Clone(reserved), log: slog.Default()}
 }
 
+// SetLogger sets the logger (default slog.Default()). Call it before the service is used.
+func (s *Service) SetLogger(l *slog.Logger) { s.log = l }
+
 // errNoChange is returned by a mutation function that has nothing to do: no render, no audit.
 var errNoChange = errors.New("no change")
 
