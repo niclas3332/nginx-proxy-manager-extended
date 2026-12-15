@@ -31,9 +31,9 @@ func Parse(cidrs []string) (*Allowlist, error) {
 	return a, nil
 }
 
-// Allowed reports whether addr is in the allowlist. IPv4-mapped IPv6 addresses are unmapped first.
+// Allowed reports whether addr is in the allowlist. IPv4-mapped IPv6 addresses are unmapped and zones are dropped first.
 func (a *Allowlist) Allowed(addr netip.Addr) bool {
-	addr = addr.Unmap()
+	addr = addr.Unmap().WithZone("")
 	for _, p := range a.prefixes {
 		if p.Contains(addr) {
 			return true

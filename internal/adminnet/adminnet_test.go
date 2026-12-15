@@ -50,3 +50,24 @@ func TestParseInvalidCIDR(t *testing.T) {
 		t.Errorf("err = %v, want error naming not-a-cidr", err)
 	}
 }
+
+func TestAllowedZonedLinkLocal(t *testing.T) {
+	a, err := Parse(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.Allowed(netip.MustParseAddr("fe80::1%eth0")) {
+		t.Error("zoned fe80::1 should be allowed")
+	}
+	nextCalled := false
+	h := a.Middleware(
+		http.HandlerFunc(func(http.ResponseWriter, *http.Request) { nextCalled = true }),
+		func(w http.ResponseWriter, r *http.Request) {},
+	)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "[fe80::1%eth0]:1"
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if !nextCalled {
+		t.Error("zoned link-local client was denied by middleware")
+	}
+}
