@@ -3,7 +3,9 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -36,12 +38,16 @@ type Deps struct {
 	Tokens   *authz.Tokens
 	Audit    *audit.Logger
 	Now      func() time.Time
+	Log      *slog.Logger // nil uses slog.Default()
 }
 
 // New builds the API handler and the huma API that operations register on.
 func New(d Deps) (http.Handler, huma.API) {
 	if d.Now == nil {
 		d.Now = time.Now
+	}
+	if d.Log == nil {
+		d.Log = slog.Default()
 	}
 	cfg := huma.DefaultConfig("nginx-proxy-manager-extended API", version.Version)
 	cfg.OpenAPIPath = "/api/v1/openapi"
@@ -68,7 +74,13 @@ func authMiddleware(d Deps) func(huma.Context, func(huma.Context)) {
 			}
 		}
 
-		p, fromCookie := resolvePrincipal(ctx, d)
+		p, fromCookie, err := resolvePrincipal(ctx, d)
+		if err != nil {
+			d.Log.Error("resolve credentials", "error", err)
+			writeProblem(ctx, Err(http.StatusInternalServerError, "internal_error",
+				"Internal error.", "Try again later; if it persists, check the server logs."))
+			return
+		}
 		if p.Kind == "" {
 			if !meta.Public {
 				writeProblem(ctx, Err(http.StatusUnauthorized, "unauthenticated",
@@ -102,36 +114,43 @@ func authMiddleware(d Deps) func(huma.Context, func(huma.Context)) {
 }
 
 // resolvePrincipal returns the zero Principal when no valid credential is present.
-func resolvePrincipal(ctx huma.Context, d Deps) (p authz.Principal, fromCookie bool) {
+// A non-nil error means the backend failed; the credential state is unknown.
+func resolvePrincipal(ctx huma.Context, d Deps) (p authz.Principal, fromCookie bool, err error) {
 	reqCtx := ctx.Context()
 	if hv := ctx.Header("Authorization"); hv != "" {
 		token, ok := strings.CutPrefix(hv, "Bearer ")
 		if !ok || d.Tokens == nil {
-			return authz.Principal{}, false
+			return authz.Principal{}, false, nil
 		}
 		p, err := d.Tokens.Authenticate(reqCtx, strings.TrimSpace(token), clientIP(ctx))
-		if err != nil {
-			return authz.Principal{}, false
+		if errors.Is(err, authz.ErrTokenInvalid) {
+			return authz.Principal{}, false, nil
 		}
-		return p, false
+		return p, false, err
 	}
-	c, err := huma.ReadCookie(ctx, sessionCookie)
-	if err != nil || c.Value == "" || d.Sessions == nil {
-		return authz.Principal{}, false
+	c, cerr := huma.ReadCookie(ctx, sessionCookie)
+	if cerr != nil || c.Value == "" || d.Sessions == nil {
+		return authz.Principal{}, false, nil
 	}
 	sess, err := d.Sessions.Lookup(reqCtx, c.Value)
+	if errors.Is(err, auth.ErrSessionInvalid) {
+		return authz.Principal{}, false, nil
+	}
 	if err != nil {
-		return authz.Principal{}, false
+		return authz.Principal{}, false, err
 	}
 	label := ""
 	if d.Users != nil {
 		u, err := d.Users.GetByID(reqCtx, sess.UserID)
+		if errors.Is(err, auth.ErrNotFound) {
+			return authz.Principal{}, false, nil
+		}
 		if err != nil {
-			return authz.Principal{}, false
+			return authz.Principal{}, false, err
 		}
 		label = u.Username
 	}
-	return authz.SessionPrincipal(sess.UserID, label), true
+	return authz.SessionPrincipal(sess.UserID, label), true, nil
 }
 
 func isMutating(method string) bool {

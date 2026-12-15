@@ -211,3 +211,29 @@ func TestOpenAPIFileUpToDate(t *testing.T) {
 		t.Fatal("api/openapi.yaml is out of date: run `make openapi`")
 	}
 }
+
+func TestCredentialEdgeCases(t *testing.T) {
+	f := newFixture(t)
+	cookie, _, err := f.deps.Sessions.Create(context.Background(), f.userID, "127.0.0.1", "ua")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := map[string]string{"Authorization": "Bearer npme_garbage"}
+
+	rec := f.do("GET", "/api/v1/test/audit", "", bad, cookie)
+	if rec.Code != 401 || decode(t, rec)["code"] != "unauthenticated" {
+		t.Errorf("invalid bearer + valid cookie: %d %s", rec.Code, rec.Body)
+	}
+	rec = f.do("GET", "/api/v1/system/version", "", bad, "")
+	if rec.Code != 200 {
+		t.Errorf("public op with garbage bearer: %d %s", rec.Code, rec.Body)
+	}
+
+	if err := f.deps.Store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rec = f.do("GET", "/api/v1/test/audit", "", nil, cookie)
+	if rec.Code != 500 || decode(t, rec)["code"] != "internal_error" {
+		t.Errorf("closed store: %d %s", rec.Code, rec.Body)
+	}
+}
