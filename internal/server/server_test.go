@@ -1,0 +1,212 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
+)
+
+const testKey = "0123456789abcdef0123456789abcdef-test"
+
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func testConfig(dir, key string) config.Config {
+	return config.Config{
+		DataDir:     dir,
+		DBDriver:    config.DriverSQLite,
+		DBDSN:       "file:" + filepath.Join(dir, "config.db"),
+		AdminListen: "127.0.0.1:0",
+		MasterKey:   key,
+	}
+}
+
+type running struct {
+	addr   string
+	log    *syncBuf
+	stop   func() error
+	client *http.Client
+}
+
+func start(t *testing.T, cfg config.Config) *running {
+	t.Helper()
+	buf := &syncBuf{}
+	log := slog.New(slog.NewJSONHandler(buf, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg, log, ready) }()
+	var addr string
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		cancel()
+		t.Fatalf("Run returned early: %v", err)
+	case <-time.After(10 * time.Second):
+		cancel()
+		t.Fatal("server not ready")
+	}
+	stopped := false
+	stop := func() error {
+		stopped = true
+		cancel()
+		return <-done
+	}
+	t.Cleanup(func() {
+		if !stopped {
+			_ = stop()
+		}
+	})
+
+	pem, err := os.ReadFile(filepath.Join(cfg.DataDir, "tls", "admin.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		t.Fatal("bad cert pem")
+	}
+	client := &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}},
+	}
+	return &running{addr: addr, log: buf, stop: stop, client: client}
+}
+
+func (r *running) do(t *testing.T, method, path, body string, hdr map[string]string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, "https://"+r.addr+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	resp, err := r.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+var codeRe = regexp.MustCompile(`"code":"([A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4})"`)
+
+func TestServeEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	r := start(t, testConfig(dir, testKey))
+
+	if code, body := r.do(t, "GET", "/healthz", "", nil); code != 200 || body != "ok" {
+		t.Fatalf("healthz: %d %q", code, body)
+	}
+	m := codeRe.FindStringSubmatch(r.log.String())
+	if m == nil {
+		t.Fatalf("no setup code in log: %s", r.log.String())
+	}
+	claim, _ := json.Marshal(map[string]string{"code": m[1], "username": "admin", "password": "correct horse battery"})
+	req, _ := http.NewRequest("POST", "https://"+r.addr+"/api/v1/setup/claim", bytes.NewReader(claim))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := r.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 201 {
+		t.Fatalf("claim: %d", resp.StatusCode)
+	}
+	var cookie *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == "npme_session" {
+			cookie = c
+		}
+	}
+	if cookie == nil {
+		t.Fatal("no session cookie")
+	}
+	req, _ = http.NewRequest("GET", "https://"+r.addr+"/api/v1/auth/me", nil)
+	req.AddCookie(cookie)
+	resp, err = r.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("me: %d", resp.StatusCode)
+	}
+}
+
+func TestRestartKeepsCertAndRejectsWrongKey(t *testing.T) {
+	dir := t.TempDir()
+	r := start(t, testConfig(dir, testKey))
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	_, fp1, err := tlsself.EnsureCert(filepath.Join(dir, "tls"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = start(t, testConfig(dir, testKey))
+	if err := r.stop(); err != nil {
+		t.Fatal(err)
+	}
+	_, fp2, err := tlsself.EnsureCert(filepath.Join(dir, "tls"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp1 != fp2 {
+		t.Fatalf("fingerprint changed: %s vs %s", fp1, fp2)
+	}
+
+	err = Run(context.Background(), testConfig(dir, "another-master-key-of-32-characters-or-more"), slog.New(slog.NewJSONHandler(io.Discard, nil)), nil)
+	if !errors.Is(err, secretbox.ErrMasterKeyMismatch) {
+		t.Fatalf("want ErrMasterKeyMismatch, got %v", err)
+	}
+}
+
+func TestMissingMasterKeyFailsFast(t *testing.T) {
+	err := Run(context.Background(), testConfig(t.TempDir(), ""), slog.New(slog.NewJSONHandler(io.Discard, nil)), nil)
+	if err == nil || !strings.Contains(err.Error(), "npme genkey") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestBodyLimit(t *testing.T) {
+	r := start(t, testConfig(t.TempDir(), testKey))
+	big := `{"username":"` + strings.Repeat("a", 2<<20) + `"}`
+	code, body := r.do(t, "POST", "/api/v1/auth/login", big, map[string]string{"Content-Type": "application/json"})
+	if code != 413 || !strings.Contains(body, `"body_too_large"`) {
+		t.Fatalf("got %d %.200s", code, body)
+	}
+}

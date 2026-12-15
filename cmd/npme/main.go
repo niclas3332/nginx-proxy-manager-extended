@@ -2,13 +2,23 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/api"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/server"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
 )
 
@@ -38,9 +48,16 @@ func main() {
 			os.Exit(1)
 		}
 		_, _ = os.Stdout.Write(b)
-	case "serve", "healthcheck":
-		fmt.Fprintf(os.Stderr, "npme %s: not implemented yet\n", os.Args[1])
-		os.Exit(2)
+	case "serve":
+		if err := serve(); err != nil {
+			fmt.Fprintln(os.Stderr, "serve:", err)
+			os.Exit(1)
+		}
+	case "healthcheck":
+		if err := healthcheck(); err != nil {
+			fmt.Fprintln(os.Stderr, "healthcheck:", err)
+			os.Exit(1)
+		}
 	default:
 		usage()
 		os.Exit(2)
@@ -64,4 +81,41 @@ func genkey(w io.Writer) error {
 	}
 	_, err := fmt.Fprintf(w, "%s\n", key)
 	return err
+}
+
+func serve() error {
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		return err
+	}
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return server.Run(ctx, cfg, log, nil)
+}
+
+// healthcheck calls /healthz on the local admin port. The certificate is
+// self-signed and the target is always 127.0.0.1, so verification is skipped.
+func healthcheck() error {
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		return err
+	}
+	_, port, err := net.SplitHostPort(cfg.AdminListen)
+	if err != nil {
+		return fmt.Errorf("invalid NPME_ADMIN_LISTEN %q: %w", cfg.AdminListen, err)
+	}
+	client := &http.Client{
+		Timeout:   5 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}, //nolint:gosec // localhost only
+	}
+	resp, err := client.Get("https://" + net.JoinHostPort("127.0.0.1", port) + "/healthz")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("unexpected status %s", resp.Status)
+	}
+	return nil
 }
