@@ -1,0 +1,488 @@
+// Package proxy is the service every host, access list, network and proxy profile change goes through:
+// validate, write in a transaction, render and test the config, commit, activate, audit.
+package proxy
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
+
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+)
+
+const bcryptCost = 10
+
+// ErrActivateFailed is wrapped when the change is committed but activating the new config failed.
+// The database is then ahead of nginx; the next successful apply catches up.
+var ErrActivateFailed = errors.New("config committed but activation failed")
+
+// Applier renders a state into a tested, not yet active config.
+type Applier interface {
+	Prepare(ctx context.Context, st hosts.State) (Pending, error)
+}
+
+// Pending is a prepared config.
+type Pending interface {
+	Diff() string
+	Activate() error
+	Discard()
+}
+
+// Actor is who makes a change.
+type Actor struct {
+	Principal authz.Principal
+	IP        string
+}
+
+// Result is the outcome of a mutation. Diff is the unified config diff (empty if nothing changed).
+type Result[T any] struct {
+	Item   T
+	Diff   string
+	DryRun bool
+}
+
+type nginxApplier struct{ c *nginx.Controller }
+
+// NginxApplier adapts an nginx.Controller to Applier.
+func NginxApplier(c *nginx.Controller) Applier { return nginxApplier{c} }
+
+func (a nginxApplier) Prepare(ctx context.Context, st hosts.State) (Pending, error) {
+	p, err := a.c.Prepare(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// Service serializes all mutations with one mutex.
+type Service struct {
+	s        *store.Store
+	repo     *hosts.Repo
+	ap       Applier
+	audit    *audit.Logger
+	reserved []int
+	log      *slog.Logger
+	mu       sync.Mutex
+}
+
+// NewService: reserved are ports a stream host may not use (HTTP port, admin port).
+func NewService(s *store.Store, repo *hosts.Repo, ap Applier, a *audit.Logger, reserved []int) *Service {
+	return &Service{s: s, repo: repo, ap: ap, audit: a, reserved: slices.Clone(reserved), log: slog.Default()}
+}
+
+// change describes what a mutation did, for the audit log.
+type change struct {
+	action, kind, id string
+	before, after    any // nil = does not exist
+}
+
+// run executes fn in a transaction, renders and tests the resulting state, and commits and activates unless dryRun.
+func (s *Service) run(ctx context.Context, a Actor, dryRun bool, fn func(tx *sql.Tx) (change, error)) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
+
+	ch, err := fn(tx)
+	if err != nil {
+		return "", err
+	}
+	st, err := s.repo.LoadState(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+	p, err := s.ap.Prepare(ctx, st)
+	if err != nil {
+		return "", err
+	}
+	diff := p.Diff()
+	if dryRun {
+		p.Discard()
+		return diff, nil // deferred Rollback drops the changes
+	}
+	if err := tx.Commit(); err != nil {
+		p.Discard()
+		return "", err
+	}
+
+	var activateErr error
+	if err := p.Activate(); err != nil {
+		s.log.Error("activating nginx config failed after commit", "action", ch.action, "target", ch.id, "error", err)
+		activateErr = fmt.Errorf("%w: %w", ErrActivateFailed, err)
+	}
+	s.record(ctx, a, ch)
+	return diff, activateErr
+}
+
+// record writes the audit entry. The change is already committed, so a failure is only logged.
+func (s *Service) record(ctx context.Context, a Actor, ch change) {
+	details := map[string]any{}
+	if ch.before != nil {
+		details["before"] = ch.before
+	}
+	if ch.after != nil {
+		details["after"] = ch.after
+	}
+	if err := s.audit.Record(ctx, a.Principal, a.IP, ch.action, ch.kind, ch.id, details); err != nil {
+		s.log.Error("writing audit entry failed", "action", ch.action, "target", ch.id, "error", err)
+	}
+}
+
+// Apply renders the stored state and activates it (startup, after a Cloudflare refresh).
+func (s *Service) Apply(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	st, err := s.repo.LoadState(ctx, s.s.DB)
+	if err != nil {
+		return err
+	}
+	p, err := s.ap.Prepare(ctx, st)
+	if err != nil {
+		return err
+	}
+	if err := p.Activate(); err != nil {
+		p.Discard()
+		return fmt.Errorf("%w: %w", ErrActivateFailed, err)
+	}
+	return nil
+}
+
+// ---- hosts ----
+
+func (s *Service) checkReserved(h *hosts.Host) error {
+	if h.Kind == hosts.KindStream && h.Stream != nil && slices.Contains(s.reserved, h.Stream.Port) {
+		return &hosts.ValidationError{Field: "stream.port", Reason: "port is reserved by npme"}
+	}
+	return nil
+}
+
+func (s *Service) CreateHost(ctx context.Context, a Actor, h hosts.Host, dryRun bool) (Result[hosts.Host], error) {
+	h.ID = ""
+	if err := h.Normalize(); err != nil {
+		return Result[hosts.Host]{}, err
+	}
+	if err := s.checkReserved(&h); err != nil {
+		return Result[hosts.Host]{}, err
+	}
+	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
+		if err := s.repo.CreateHost(ctx, tx, &h); err != nil {
+			return change{}, err
+		}
+		return change{action: "host.created", kind: "host", id: h.ID, after: h}, nil
+	})
+	return result(h, diff, dryRun, err)
+}
+
+func (s *Service) UpdateHost(ctx context.Context, a Actor, id string, h hosts.Host, dryRun bool) (Result[hosts.Host], error) {
+	h.ID = id
+	if err := h.Normalize(); err != nil {
+		return Result[hosts.Host]{}, err
+	}
+	if err := s.checkReserved(&h); err != nil {
+		return Result[hosts.Host]{}, err
+	}
+	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
+		old, err := s.repo.GetHost(ctx, tx, id)
+		if err != nil {
+			return change{}, err
+		}
+		if err := s.repo.UpdateHost(ctx, tx, &h); err != nil {
+			return change{}, err
+		}
+		return change{action: "host.updated", kind: "host", id: id, before: old, after: h}, nil
+	})
+	return result(h, diff, dryRun, err)
+}
+
+func (s *Service) DeleteHost(ctx context.Context, a Actor, id string, dryRun bool) (Result[hosts.Host], error) {
+	var old hosts.Host
+	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
+		var err error
+		if old, err = s.repo.GetHost(ctx, tx, id); err != nil {
+			return change{}, err
+		}
+		if err := s.repo.DeleteHost(ctx, tx, id); err != nil {
+			return change{}, err
+		}
+		return change{action: "host.deleted", kind: "host", id: id, before: old}, nil
+	})
+	return result(old, diff, dryRun, err)
+}
+
+func (s *Service) SetHostEnabled(ctx context.Context, a Actor, id string, enabled, dryRun bool) (Result[hosts.Host], error) {
+	var h hosts.Host
+	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
+		old, err := s.repo.GetHost(ctx, tx, id)
+		if err != nil {
+			return change{}, err
+		}
+		h = old
+		h.Enabled = enabled
+		if err := s.repo.UpdateHost(ctx, tx, &h); err != nil {
+			return change{}, err
+		}
+		action := "host.disabled"
+		if enabled {
+			action = "host.enabled"
+		}
+		return change{action: action, kind: "host", id: id, before: old, after: h}, nil
+	})
+	return result(h, diff, dryRun, err)
+}
+
+func (s *Service) ListHosts(ctx context.Context) ([]hosts.Host, error) {
+	return s.repo.ListHosts(ctx, s.s.DB)
+}
+
+func (s *Service) GetHost(ctx context.Context, id string) (hosts.Host, error) {
+	return s.repo.GetHost(ctx, s.s.DB, id)
+}
+
+// ---- access lists ----
+
+// scrub returns a copy without passwords and hashes.
+func scrub(a hosts.AccessList) hosts.AccessList {
+	if a.Users != nil {
+		users := make([]hosts.BasicUser, len(a.Users))
+		for i, u := range a.Users {
+			users[i] = hosts.BasicUser{Username: u.Username}
+		}
+		a.Users = users
+	}
+	return a
+}
+
+// prepareUsers fills PasswordHash of every user: a new Password is hashed, an empty Password keeps the hash
+// of the old user with the same username. A client-supplied PasswordHash is always ignored. Password is cleared.
+func prepareUsers(a *hosts.AccessList, old *hosts.AccessList) error {
+	oldHash := map[string]string{}
+	if old != nil {
+		for _, u := range old.Users {
+			oldHash[u.Username] = u.PasswordHash
+		}
+	}
+	for i := range a.Users {
+		u := &a.Users[i]
+		u.PasswordHash = ""
+		if u.Password == "" {
+			h, ok := oldHash[u.Username]
+			if !ok {
+				return &hosts.ValidationError{Field: fmt.Sprintf("access_list.users[%d].password", i), Reason: "required"}
+			}
+			u.PasswordHash = h
+		}
+	}
+	if err := a.Validate(); err != nil {
+		return err
+	}
+	for i := range a.Users {
+		u := &a.Users[i]
+		if u.Password != "" {
+			h, err := bcrypt.GenerateFromPassword([]byte(u.Password), bcryptCost)
+			if err != nil {
+				return err
+			}
+			u.PasswordHash = string(h)
+		}
+		u.Password = ""
+	}
+	return nil
+}
+
+func (s *Service) CreateAccessList(ctx context.Context, a Actor, al hosts.AccessList, dryRun bool) (Result[hosts.AccessList], error) {
+	al.ID = ""
+	if err := prepareUsers(&al, nil); err != nil {
+		return Result[hosts.AccessList]{}, err
+	}
+	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
+		if err := s.repo.CreateAccessList(ctx, tx, &al); err != nil {
+			return change{}, err
+		}
+		return change{action: "access_list.created", kind: "access_list", id: al.ID, after: scrub(al)}, nil
+	})
+	return result(scrub(al), diff, dryRun, err)
+}
+
+func (s *Service) UpdateAccessList(ctx context.Context, a Actor, id string, al hosts.AccessList, dryRun bool) (Result[hosts.AccessList], error) {
+	al.ID = id
+	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
+		old, err := s.repo.GetAccessList(ctx, tx, id)
+		if err != nil {
+			return change{}, err
+		}
+		if err := prepareUsers(&al, &old); err != nil {
+			return change{}, err
+		}
+		if err := s.repo.UpdateAccessList(ctx, tx, &al); err != nil {
+			return change{}, err
+		}
+		return change{action: "access_list.updated", kind: "access_list", id: id, before: scrub(old), after: scrub(al)}, nil
+	})
+	return result(scrub(al), diff, dryRun, err)
+}
+
+func (s *Service) DeleteAccessList(ctx context.Context, a Actor, id string, dryRun bool) (Result[hosts.AccessList], error) {
+	var old hosts.AccessList
+	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
+		var err error
+		if old, err = s.repo.GetAccessList(ctx, tx, id); err != nil {
+			return change{}, err
+		}
+		if err := s.repo.DeleteAccessList(ctx, tx, id); err != nil {
+			return change{}, err
+		}
+		return change{action: "access_list.deleted", kind: "access_list", id: id, before: scrub(old)}, nil
+	})
+	return result(scrub(old), diff, dryRun, err)
+}
+
+func (s *Service) ListAccessLists(ctx context.Context) ([]hosts.AccessList, error) {
+	l, err := s.repo.ListAccessLists(ctx, s.s.DB)
+	for i := range l {
+		l[i] = scrub(l[i])
+	}
+	return l, err
+}
+
+func (s *Service) GetAccessList(ctx context.Context, id string) (hosts.AccessList, error) {
+	al, err := s.repo.GetAccessList(ctx, s.s.DB, id)
+	return scrub(al), err
+}
+
+// ---- networks ----
+
+func (s *Service) CreateNetwork(ctx context.Context, a Actor, n hosts.Network, dryRun bool) (Result[hosts.Network], error) {
+	n.ID = ""
+	if err := n.Validate(); err != nil {
+		return Result[hosts.Network]{}, err
+	}
+	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
+		if err := s.repo.CreateNetwork(ctx, tx, &n); err != nil {
+			return change{}, err
+		}
+		return change{action: "network.created", kind: "network", id: n.ID, after: n}, nil
+	})
+	return result(n, diff, dryRun, err)
+}
+
+func (s *Service) UpdateNetwork(ctx context.Context, a Actor, id string, n hosts.Network, dryRun bool) (Result[hosts.Network], error) {
+	n.ID = id
+	if err := n.Validate(); err != nil {
+		return Result[hosts.Network]{}, err
+	}
+	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
+		old, err := s.repo.GetNetwork(ctx, tx, id)
+		if err != nil {
+			return change{}, err
+		}
+		if err := s.repo.UpdateNetwork(ctx, tx, &n); err != nil {
+			return change{}, err
+		}
+		return change{action: "network.updated", kind: "network", id: id, before: old, after: n}, nil
+	})
+	return result(n, diff, dryRun, err)
+}
+
+func (s *Service) DeleteNetwork(ctx context.Context, a Actor, id string, dryRun bool) (Result[hosts.Network], error) {
+	var old hosts.Network
+	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
+		var err error
+		if old, err = s.repo.GetNetwork(ctx, tx, id); err != nil {
+			return change{}, err
+		}
+		if err := s.repo.DeleteNetwork(ctx, tx, id); err != nil {
+			return change{}, err
+		}
+		return change{action: "network.deleted", kind: "network", id: id, before: old}, nil
+	})
+	return result(old, diff, dryRun, err)
+}
+
+func (s *Service) ListNetworks(ctx context.Context) ([]hosts.Network, error) {
+	return s.repo.ListNetworks(ctx, s.s.DB)
+}
+
+func (s *Service) GetNetwork(ctx context.Context, id string) (hosts.Network, error) {
+	return s.repo.GetNetwork(ctx, s.s.DB, id)
+}
+
+// ---- proxy profiles ----
+
+func (s *Service) CreateProxyProfile(ctx context.Context, a Actor, p hosts.ProxyProfile, dryRun bool) (Result[hosts.ProxyProfile], error) {
+	p.ID = ""
+	if err := p.Validate(); err != nil {
+		return Result[hosts.ProxyProfile]{}, err
+	}
+	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
+		if err := s.repo.CreateProxyProfile(ctx, tx, &p); err != nil {
+			return change{}, err
+		}
+		return change{action: "proxy_profile.created", kind: "proxy_profile", id: p.ID, after: p}, nil
+	})
+	return result(p, diff, dryRun, err)
+}
+
+func (s *Service) UpdateProxyProfile(ctx context.Context, a Actor, id string, p hosts.ProxyProfile, dryRun bool) (Result[hosts.ProxyProfile], error) {
+	p.ID = id
+	if err := p.Validate(); err != nil {
+		return Result[hosts.ProxyProfile]{}, err
+	}
+	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
+		old, err := s.repo.GetProxyProfile(ctx, tx, id)
+		if err != nil {
+			return change{}, err
+		}
+		if err := s.repo.UpdateProxyProfile(ctx, tx, &p); err != nil {
+			return change{}, err
+		}
+		return change{action: "proxy_profile.updated", kind: "proxy_profile", id: id, before: old, after: p}, nil
+	})
+	return result(p, diff, dryRun, err)
+}
+
+func (s *Service) DeleteProxyProfile(ctx context.Context, a Actor, id string, dryRun bool) (Result[hosts.ProxyProfile], error) {
+	var old hosts.ProxyProfile
+	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
+		var err error
+		if old, err = s.repo.GetProxyProfile(ctx, tx, id); err != nil {
+			return change{}, err
+		}
+		if err := s.repo.DeleteProxyProfile(ctx, tx, id); err != nil {
+			return change{}, err
+		}
+		return change{action: "proxy_profile.deleted", kind: "proxy_profile", id: id, before: old}, nil
+	})
+	return result(old, diff, dryRun, err)
+}
+
+func (s *Service) ListProxyProfiles(ctx context.Context) ([]hosts.ProxyProfile, error) {
+	return s.repo.ListProxyProfiles(ctx, s.s.DB)
+}
+
+func (s *Service) GetProxyProfile(ctx context.Context, id string) (hosts.ProxyProfile, error) {
+	return s.repo.GetProxyProfile(ctx, s.s.DB, id)
+}
+
+// result builds the Result. On ErrActivateFailed the change is committed, so the item is returned with the error.
+func result[T any](item T, diff string, dryRun bool, err error) (Result[T], error) {
+	if err != nil && !errors.Is(err, ErrActivateFailed) {
+		var zero T
+		return Result[T]{Item: zero}, err
+	}
+	return Result[T]{Item: item, Diff: diff, DryRun: dryRun}, err
+}

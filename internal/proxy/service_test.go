@@ -1,0 +1,175 @@
+package proxy
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store/storetest"
+)
+
+type fakeApplier struct {
+	err       error
+	prepared  int
+	activated int
+	discarded int
+}
+
+type fakePending struct{ a *fakeApplier }
+
+func (f *fakeApplier) Prepare(ctx context.Context, st hosts.State) (Pending, error) {
+	f.prepared++
+	if f.err != nil {
+		return nil, f.err
+	}
+	return fakePending{f}, nil
+}
+
+func (p fakePending) Diff() string    { return "fake diff" }
+func (p fakePending) Activate() error { p.a.activated++; return nil }
+func (p fakePending) Discard()        { p.a.discarded++ }
+
+func setup(t *testing.T, s *store.Store) (*Service, *fakeApplier, *audit.Logger) {
+	t.Helper()
+	now := func() time.Time { return time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC) }
+	ap := &fakeApplier{}
+	al := audit.NewLogger(s, now)
+	return NewService(s, hosts.NewRepo(s, now), ap, al, []int{8080, 8081}), ap, al
+}
+
+var actor = Actor{Principal: authz.SessionPrincipal("u1", "admin"), IP: "10.0.0.1"}
+
+func proxyHost(name, domain string) hosts.Host {
+	return hosts.Host{
+		Name: name, Kind: hosts.KindProxy, Enabled: true, Domains: []string{domain},
+		Proxy:   &hosts.ProxyConfig{Scheme: "http", Host: "app", Port: 8080},
+		Network: hosts.NetworkPolicy{Mode: "everyone"},
+	}
+}
+
+func TestFailedConfigTestRollsBack(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		svc, ap, al := setup(t, s)
+		ap.err = &nginx.TestError{Output: "bad snippet"}
+
+		_, err := svc.CreateHost(ctx, actor, proxyHost("web", "a.example.com"), false)
+		var te *nginx.TestError
+		if !errors.As(err, &te) {
+			t.Fatalf("want *nginx.TestError, got %v", err)
+		}
+		list, err := svc.ListHosts(ctx)
+		if err != nil || len(list) != 0 {
+			t.Fatalf("hosts = %v, err %v; want none", list, err)
+		}
+		entries, err := al.List(ctx, 10, nil)
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("audit = %v, err %v; want none", entries, err)
+		}
+		if ap.activated != 0 {
+			t.Fatal("activated despite failed test")
+		}
+	})
+}
+
+func TestDryRunDoesNotPersist(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		svc, ap, al := setup(t, s)
+
+		res, err := svc.CreateHost(ctx, actor, proxyHost("web", "a.example.com"), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Diff != "fake diff" || !res.DryRun {
+			t.Fatalf("result = %+v", res)
+		}
+		if ap.discarded != 1 || ap.activated != 0 {
+			t.Fatalf("discarded %d activated %d", ap.discarded, ap.activated)
+		}
+		if list, _ := svc.ListHosts(ctx); len(list) != 0 {
+			t.Fatalf("dry run stored %v", list)
+		}
+		if entries, _ := al.List(ctx, 10, nil); len(entries) != 0 {
+			t.Fatalf("dry run audited %v", entries)
+		}
+	})
+}
+
+func TestUpdateAuditsBeforeAfterWithoutHashes(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		svc, _, al := setup(t, s)
+
+		created, err := svc.CreateAccessList(ctx, actor, hosts.AccessList{
+			Name: "team", Satisfy: "all",
+			Users: []hosts.BasicUser{{Username: "bob", Password: "secret-1"}},
+		}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if created.Item.Users[0].PasswordHash != "" || created.Item.Users[0].Password != "" {
+			t.Fatalf("result leaks credentials: %+v", created.Item.Users)
+		}
+		// empty password keeps the stored hash
+		if _, err := svc.UpdateAccessList(ctx, actor, created.Item.ID, hosts.AccessList{
+			Name: "team2", Satisfy: "all",
+			Users: []hosts.BasicUser{{Username: "bob"}},
+		}, false); err != nil {
+			t.Fatal(err)
+		}
+		stored, err := svc.repo.GetAccessList(ctx, s.DB, created.Item.ID)
+		if err != nil || !strings.HasPrefix(stored.Users[0].PasswordHash, "$2a$") {
+			t.Fatalf("stored user = %+v, err %v", stored.Users, err)
+		}
+
+		entries, err := al.List(ctx, 10, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var found bool
+		for _, e := range entries {
+			if strings.Contains(fmtDetails(e.Details), "$2a$") {
+				t.Fatalf("audit entry %s contains a hash: %v", e.Action, e.Details)
+			}
+			if e.Action == "access_list.updated" {
+				found = true
+				if e.Details["before"] == nil || e.Details["after"] == nil {
+					t.Fatalf("details = %v", e.Details)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("no access_list.updated entry")
+		}
+	})
+}
+
+func fmtDetails(d map[string]any) string {
+	var b strings.Builder
+	var walk func(v any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, e := range x {
+				b.WriteString(k + "=")
+				walk(e)
+			}
+		case []any:
+			for _, e := range x {
+				walk(e)
+			}
+		case string:
+			b.WriteString(x + ";")
+		}
+	}
+	walk(d)
+	return b.String()
+}
