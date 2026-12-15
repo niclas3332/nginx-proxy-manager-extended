@@ -126,6 +126,11 @@ func TestParseCloudflareRanges(t *testing.T) {
 	if _, err := ParseCloudflareRanges("<html>\n173.245.48.0/20\n"); err == nil {
 		t.Fatal("html body must be rejected")
 	}
+	for _, body := range []string{"0.0.0.0/0\n", "::/0\n", "1.2.3.4/20\n"} {
+		if _, err := ParseCloudflareRanges(body); err == nil {
+			t.Fatalf("%q must be rejected", body)
+		}
+	}
 	if _, err := ParseCloudflareRanges("\n\n"); err == nil {
 		t.Fatal("empty body must be rejected")
 	}

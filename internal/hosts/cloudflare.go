@@ -24,8 +24,15 @@ func ParseCloudflareRanges(body string) ([]string, error) {
 		if line == "" {
 			continue
 		}
-		if _, err := netip.ParsePrefix(line); err != nil {
+		p, err := netip.ParsePrefix(line)
+		if err != nil {
 			return nil, fmt.Errorf("line %d: not a CIDR prefix", i+1)
+		}
+		if p.Bits() == 0 {
+			return nil, fmt.Errorf("line %d: catch-all prefix is not allowed", i+1)
+		}
+		if p != p.Masked() {
+			return nil, fmt.Errorf("line %d: prefix has host bits set", i+1)
 		}
 		out = append(out, line)
 	}

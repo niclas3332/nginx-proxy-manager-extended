@@ -50,6 +50,8 @@ type DBTX interface {
 }
 
 // Repo stores hosts, access lists, networks and proxy profiles. It never calls Normalize or Validate.
+// Write methods (Create, Update, Delete of every entity) must run inside a transaction; on error the caller
+// rolls back (CreateHost, for example, writes the host row before it claims the domains).
 type Repo struct {
 	s   *store.Store
 	now func() time.Time
