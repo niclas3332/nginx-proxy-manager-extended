@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -62,6 +63,29 @@ func TestParseCustom(t *testing.T) {
 	}
 	if _, err := ParseCustom("not a pem", keyPEM); err == nil {
 		t.Error("input without certificate accepted")
+	}
+
+	// openssl ecparam -genkey writes an EC PARAMETERS block before the key
+	ecDER, _ := x509.MarshalECPrivateKey(key)
+	ecPEM := "-----BEGIN EC PARAMETERS-----\nBggqhkjOPQMBBw==\n-----END EC PARAMETERS-----\n" +
+		string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: ecDER}))
+	if _, err := ParseCustom(certPEM, ecPEM); err != nil {
+		t.Errorf("EC key after EC PARAMETERS: %v", err)
+	}
+
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "r.example.com"},
+		NotBefore: nb, NotAfter: na, DNSNames: []string{"r.example.com"}}
+	rsaCert, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &rsaKey.PublicKey, rsaKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseCustom(string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rsaCert})),
+		string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rsaKey)}))); err == nil {
+		t.Error("1024-bit RSA key accepted")
 	}
 }
 

@@ -34,6 +34,11 @@ var (
 	// ErrCredentialsInvalid is wrapped when lego cannot construct the DNS provider from the values.
 	// The message after it is scrubbed of credential values.
 	ErrCredentialsInvalid = errors.New("dns credentials invalid")
+	// ErrNginxRejected is wrapped when nginx did not load a new upload of a certificate that a host uses.
+	// The old files are back and nothing was saved. It wraps the error of the reload (often a *nginx.TestError).
+	ErrNginxRejected = errors.New("nginx rejected the new certificate, nothing was saved")
+	// ErrReloadFailed is wrapped when a change is saved but reloading nginx failed.
+	ErrReloadFailed = errors.New("certificate saved, but reloading nginx failed")
 )
 
 const (
@@ -118,7 +123,7 @@ func (s *Service) record(ctx context.Context, a proxy.Actor, action, kind, id st
 func (s *Service) reload(ctx context.Context) error {
 	if err := s.rl.Apply(context.WithoutCancel(ctx)); err != nil {
 		s.log.Error("reloading nginx after a certificate change failed", "error", err)
-		return fmt.Errorf("certificate saved, but reloading nginx failed: %w", err)
+		return fmt.Errorf("%w: %w", ErrReloadFailed, err)
 	}
 	return nil
 }
@@ -327,14 +332,19 @@ func (s *Service) CreateCertificate(ctx context.Context, a proxy.Actor, in Certi
 // UpdateCertificate replaces the certificate. ACME: a changed order (domains, challenge, credential, key
 // type, staging) sets status pending; the old PEM is served until the new one arrives. Custom: a new upload
 // is written and nginx reloaded; without cert_pem and key_pem only the name changes. dryRun only validates.
+//
+// A new upload for a certificate that a host serves (stored PEM, referenced by a host) is tested before the
+// row is saved: files are written, then nginx is reloaded. If that fails, the old files are put back and
+// ErrNginxRejected is returned; nothing is saved.
 func (s *Service) UpdateCertificate(ctx context.Context, a proxy.Actor, id string, in Certificate, dryRun bool) (Certificate, error) {
 	var (
-		old, c          Certificate
-		reorder, newPEM bool
+		old, c                  Certificate
+		reorder, newPEM, tested bool
 	)
 	err := s.locked(func() error {
-		wrote := false
-		err := s.write(ctx, dryRun, func(tx *sql.Tx) error {
+		served := false
+		// read and validate; the tx is rolled back, so it is closed before the reload below (SQLite has one connection)
+		err := s.write(ctx, true, func(tx *sql.Tx) error {
 			var err error
 			if old, err = s.repo.GetCertificate(ctx, tx, id); err != nil {
 				return err
@@ -346,20 +356,36 @@ func (s *Service) UpdateCertificate(ctx context.Context, a proxy.Actor, id strin
 			if err := s.checkCredential(ctx, tx, c); err != nil {
 				return err
 			}
-			if dryRun {
-				return nil
+			if newPEM && old.Ready() {
+				// only then does the active nginx config load the files of this certificate
+				served, err = s.repo.exists(ctx, tx, "SELECT id FROM hosts WHERE certificate_id = ?", id)
 			}
-			// files before the row: nginx renders TLS for every certificate with a PEM
-			if newPEM {
-				wrote = true
-				if err := WriteFiles(s.dir, c); err != nil {
-					return err
-				}
-			}
-			return s.repo.UpdateCertificate(ctx, tx, &c)
+			return err
 		})
-		if err != nil && wrote {
+		if err != nil || dryRun {
+			return err
+		}
+		// files before the row: nginx renders TLS for every certificate with a PEM
+		if newPEM {
+			if err := WriteFiles(s.dir, c); err != nil {
+				s.restoreFiles(old)
+				return err
+			}
+		}
+		if served {
+			if err := s.rl.Apply(context.WithoutCancel(ctx)); err != nil {
+				s.restoreFiles(old)
+				s.reapply(ctx)
+				return fmt.Errorf("%w: %w", ErrNginxRejected, err)
+			}
+			tested = true
+		}
+		err = s.write(ctx, false, func(tx *sql.Tx) error { return s.repo.UpdateCertificate(ctx, tx, &c) })
+		if err != nil && newPEM {
 			s.restoreFiles(old)
+			if tested {
+				s.reapply(ctx)
+			}
 		}
 		return err
 	})
@@ -370,7 +396,15 @@ func (s *Service) UpdateCertificate(ctx context.Context, a proxy.Actor, id strin
 		return withoutKey(c), nil
 	}
 	s.record(ctx, a, "certificate.updated", "certificate", id, map[string]any{"before": certDetails(old), "after": certDetails(c)})
-	return s.after(ctx, c, reorder, newPEM)
+	// a tested upload is already loaded by nginx
+	return s.after(ctx, c, reorder, newPEM && !tested)
+}
+
+// reapply reloads nginx after the old certificate files were put back. A failure is only logged.
+func (s *Service) reapply(ctx context.Context) {
+	if err := s.rl.Apply(context.WithoutCancel(ctx)); err != nil {
+		s.log.Error("reloading nginx with the restored certificate files failed", "error", err)
+	}
 }
 
 // DeleteCertificate deletes the certificate and its files. ErrInUse while a host references it.

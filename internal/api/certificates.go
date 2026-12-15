@@ -143,7 +143,7 @@ func registerCertificates(h huma.API, d Deps) {
 		}
 		all, err := d.Certs.ListCertificates(ctx)
 		if err != nil {
-			return nil, certsError(d.Log, err)
+			return nil, certsError(ctx, d.Log, err)
 		}
 		out := &listCertificatesOutput{}
 		out.Body.Certificates = make([]certificateBody, 0, len(all))
@@ -163,7 +163,7 @@ func registerCertificates(h huma.API, d Deps) {
 		}
 		c, err := d.Certs.GetCertificate(ctx, in.ID)
 		if err != nil {
-			return nil, certsError(d.Log, err)
+			return nil, certsError(ctx, d.Log, err)
 		}
 		out := &getCertificateOutput{}
 		out.Body.Certificate = certificateResponse(c, d.Now())
@@ -183,7 +183,7 @@ func registerCertificates(h huma.API, d Deps) {
 		}
 		c, err := d.Certs.CreateCertificate(ctx, actorOf(ctx, in.ip), certificateModel(in.Body), in.DryRun)
 		if err != nil {
-			return nil, certsError(d.Log, err)
+			return nil, certsError(ctx, d.Log, err)
 		}
 		status := http.StatusCreated
 		if in.DryRun {
@@ -204,7 +204,7 @@ func registerCertificates(h huma.API, d Deps) {
 		}
 		c, err := d.Certs.UpdateCertificate(ctx, actorOf(ctx, in.ip), in.ID, certificateModel(in.Body), in.DryRun)
 		if err != nil {
-			return nil, certsError(d.Log, err)
+			return nil, certsError(ctx, d.Log, err)
 		}
 		return change(http.StatusOK, c, in.DryRun), nil
 	})
@@ -219,7 +219,7 @@ func registerCertificates(h huma.API, d Deps) {
 		}
 		c, err := d.Certs.DeleteCertificate(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
 		if err != nil {
-			return nil, certsError(d.Log, err)
+			return nil, certsError(ctx, d.Log, err)
 		}
 		return change(http.StatusOK, c, in.DryRun), nil
 	})
@@ -235,7 +235,7 @@ func registerCertificates(h huma.API, d Deps) {
 		}
 		c, err := d.Certs.RenewCertificate(ctx, actorOf(ctx, in.ip), in.ID)
 		if err != nil {
-			return nil, certsError(d.Log, err)
+			return nil, certsError(ctx, d.Log, err)
 		}
 		return change(http.StatusOK, c, false), nil
 	})

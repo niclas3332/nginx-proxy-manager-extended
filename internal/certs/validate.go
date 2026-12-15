@@ -24,6 +24,7 @@ const (
 	maxEmailLen    = 254
 	maxValueLen    = 16 << 10
 	maxCustomBytes = 64 << 10
+	minRSABits     = 2048
 )
 
 func invalid(field, reason string) error { return &hosts.ValidationError{Field: field, Reason: reason} }
@@ -132,6 +133,7 @@ func (d *DNSCredential) Validate() error {
 
 // ParseCustom reads an uploaded certificate chain and private key. It returns a custom, valid certificate
 // with domains taken from the leaf SANs and the PEM re-encoded (certificates plus a PKCS8 key).
+// RSA keys under 2048 bits and certificates signed with MD2, MD5 or SHA-1 are rejected.
 // The caller sets Name and runs Validate.
 func ParseCustom(certPEM, keyPEM string) (Certificate, error) {
 	if len(certPEM) > maxCustomBytes || len(keyPEM) > maxCustomBytes {
@@ -154,6 +156,10 @@ func ParseCustom(certPEM, keyPEM string) (Certificate, error) {
 		if err != nil {
 			return Certificate{}, invalid("certificate", "not a valid certificate")
 		}
+		if weakSignature(crt.SignatureAlgorithm) {
+			return Certificate{}, invalid("certificate", "a certificate of the chain is signed with "+
+				crt.SignatureAlgorithm.String()+", which is not secure; use a certificate signed with SHA-256 or better")
+		}
 		if leaf == nil {
 			leaf = crt
 		}
@@ -163,13 +169,27 @@ func ParseCustom(certPEM, keyPEM string) (Certificate, error) {
 		return Certificate{}, invalid("certificate", errNoCertificate.Error())
 	}
 
-	kb, _ := pem.Decode([]byte(keyPEM))
+	// skip other blocks before the key, such as EC PARAMETERS (openssl ecparam -genkey)
+	var kb *pem.Block
+	for rest := []byte(keyPEM); ; {
+		var b *pem.Block
+		if b, rest = pem.Decode(rest); b == nil {
+			break
+		}
+		if strings.HasSuffix(b.Type, "PRIVATE KEY") {
+			kb = b
+			break
+		}
+	}
 	if kb == nil {
 		return Certificate{}, invalid("private_key", "no PEM private key found")
 	}
 	key, err := parsePrivateKey(kb.Bytes)
 	if err != nil {
 		return Certificate{}, invalid("private_key", "not a valid private key")
+	}
+	if k, ok := key.(*rsa.PrivateKey); ok && k.N.BitLen() < minRSABits {
+		return Certificate{}, invalid("private_key", "RSA keys must have at least 2048 bits")
 	}
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
@@ -185,6 +205,15 @@ func ParseCustom(certPEM, keyPEM string) (Certificate, error) {
 		Status: StatusValid, CertPEM: string(chain), KeyPEM: string(keyOut),
 		NotBefore: leaf.NotBefore.UTC(), NotAfter: leaf.NotAfter.UTC(),
 	}, nil
+}
+
+// weakSignature reports whether a certificate signed with alg must be rejected (MD2, MD5 or SHA-1).
+func weakSignature(alg x509.SignatureAlgorithm) bool {
+	switch alg {
+	case x509.MD2WithRSA, x509.MD5WithRSA, x509.SHA1WithRSA, x509.DSAWithSHA1, x509.ECDSAWithSHA1:
+		return true
+	}
+	return false
 }
 
 func parsePrivateKey(der []byte) (any, error) {

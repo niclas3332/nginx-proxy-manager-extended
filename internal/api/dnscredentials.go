@@ -14,6 +14,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 )
 
 // requireGlobal checks a global grant: certificates and DNS credentials have no per-object grants.
@@ -26,9 +27,18 @@ func requireGlobal(ctx context.Context, scope authz.Scope) error {
 }
 
 // certsError maps an error of the certs service to an API problem. Unknown errors are logged and become a 500.
-func certsError(log *slog.Logger, err error) error {
+func certsError(ctx context.Context, log *slog.Logger, err error) error {
 	var verr *hosts.ValidationError
 	switch {
+	case errors.Is(err, certs.ErrReloadFailed):
+		return nginxReloadFailed()
+	case errors.Is(err, certs.ErrNginxRejected):
+		detail := err.Error()
+		if testErr := (*nginx.TestError)(nil); errors.As(err, &testErr) {
+			detail = testErr.Output
+		}
+		return nginxConfigInvalid(ctx, detail,
+			"nginx did not load the new certificate. Nothing was saved; the old certificate is still served.")
 	case errors.Is(err, hosts.ErrInvalid), errors.As(err, &verr):
 		return Err(http.StatusUnprocessableEntity, "invalid_input", err.Error(),
 			"Fix the field named in the detail and send the request again.")
@@ -129,7 +139,7 @@ func registerDNSCredentials(h huma.API, d Deps) {
 		}
 		all, err := d.Certs.ListDNSCredentials(ctx)
 		if err != nil {
-			return nil, certsError(d.Log, err)
+			return nil, certsError(ctx, d.Log, err)
 		}
 		out := &listDNSCredentialsOutput{}
 		out.Body.DNSCredentials = make([]dnsCredentialBody, 0, len(all))
@@ -148,7 +158,7 @@ func registerDNSCredentials(h huma.API, d Deps) {
 		}
 		c, err := d.Certs.GetDNSCredential(ctx, in.ID)
 		if err != nil {
-			return nil, certsError(d.Log, err)
+			return nil, certsError(ctx, d.Log, err)
 		}
 		out := &getDNSCredentialOutput{}
 		out.Body.DNSCredential = dnsCredentialResponse(c)
@@ -167,7 +177,7 @@ func registerDNSCredentials(h huma.API, d Deps) {
 		}
 		c, err := d.Certs.CreateDNSCredential(ctx, actorOf(ctx, in.ip), dnsCredentialModel(in.Body), in.DryRun)
 		if err != nil {
-			return nil, certsError(d.Log, err)
+			return nil, certsError(ctx, d.Log, err)
 		}
 		status := http.StatusCreated
 		if in.DryRun {
@@ -187,7 +197,7 @@ func registerDNSCredentials(h huma.API, d Deps) {
 		}
 		c, err := d.Certs.UpdateDNSCredential(ctx, actorOf(ctx, in.ip), in.ID, dnsCredentialModel(in.Body), in.DryRun)
 		if err != nil {
-			return nil, certsError(d.Log, err)
+			return nil, certsError(ctx, d.Log, err)
 		}
 		return dnsCredentialChange(http.StatusOK, c, in.DryRun), nil
 	})
@@ -202,7 +212,7 @@ func registerDNSCredentials(h huma.API, d Deps) {
 		}
 		c, err := d.Certs.DeleteDNSCredential(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
 		if err != nil {
-			return nil, certsError(d.Log, err)
+			return nil, certsError(ctx, d.Log, err)
 		}
 		return dnsCredentialChange(http.StatusOK, c, in.DryRun), nil
 	})

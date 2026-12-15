@@ -314,12 +314,7 @@ func proxyError(ctx context.Context, log *slog.Logger, err error, notFoundCode s
 	var portUnavailable *proxy.PortUnavailableError
 	switch {
 	case errors.As(err, &testErr):
-		// nginx -t output can quote snippet text: callers without hosts:snippets do not get it.
-		if p, _ := authz.FromContext(ctx); !p.Can(authz.ScopeHostsSnippets, authz.KindHost, "*") {
-			return Err(http.StatusUnprocessableEntity, "nginx_config_invalid", "nginx rejected the configuration.",
-				"The error may come from a custom snippet. Ask someone with the hosts:snippets permission to check it.")
-		}
-		return Err(http.StatusUnprocessableEntity, "nginx_config_invalid", testErr.Output,
+		return nginxConfigInvalid(ctx, testErr.Output,
 			"nginx rejected the new configuration. Check custom snippets and upstream names. The previous configuration is still active.")
 	case errors.As(err, &portUnavailable):
 		return Err(http.StatusUnprocessableEntity, "port_unavailable", err.Error(),
@@ -352,12 +347,27 @@ func proxyError(ctx context.Context, log *slog.Logger, err error, notFoundCode s
 		return Err(http.StatusNotFound, notFoundCode, "Not found.",
 			"List the objects with the matching GET endpoint to find the ID.")
 	case errors.Is(err, proxy.ErrActivateFailed):
-		return Err(http.StatusInternalServerError, "nginx_reload_failed",
-			"The change is saved, but nginx did not load it.",
-			"The change is saved, but nginx did not load it. Check the nginx logs; the next successful change applies it again.")
+		return nginxReloadFailed()
 	}
 	log.Error("proxy service", "error", err)
 	return internalError()
+}
+
+// nginxConfigInvalid is the 422 nginx_config_invalid problem. nginx -t output can quote snippet text: callers
+// without hosts:snippets get a generic detail instead of output.
+func nginxConfigInvalid(ctx context.Context, output, hint string) error {
+	if p, _ := authz.FromContext(ctx); !p.Can(authz.ScopeHostsSnippets, authz.KindHost, "*") {
+		return Err(http.StatusUnprocessableEntity, "nginx_config_invalid", "nginx rejected the configuration.",
+			"The error may come from a custom snippet. Ask someone with the hosts:snippets permission to check it.")
+	}
+	return Err(http.StatusUnprocessableEntity, "nginx_config_invalid", output, hint)
+}
+
+// nginxReloadFailed is the problem for a change that is saved but that nginx did not load.
+func nginxReloadFailed() error {
+	return Err(http.StatusInternalServerError, "nginx_reload_failed",
+		"The change is saved, but nginx did not load it.",
+		"The change is saved, but nginx did not load it. Check the nginx logs; the next successful change applies it again.")
 }
 
 // hostChange builds the response of a host mutation. The diff is already redacted by the service when needed.

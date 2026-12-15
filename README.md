@@ -103,7 +103,7 @@ Certificates need the scopes `certs:read`, `certs:write` and `certs:delete`. The
   curl -sk -b cookies.txt -X POST https://<host>:8081/api/v1/certificates -H 'Content-Type: application/json' -H 'X-NPME-Request: 1' -d '{"name":"Wildcard","source":"acme","domains":["example.com","*.example.com"],"challenge":"dns","dns_credential_id":"<id>","email":"you@example.com"}'
   ```
 
-- **Custom upload** (`"source":"custom"`): your own certificate chain (leaf first) and private key in PEM. The domains are read from the certificate. It is served at once and never renewed by `npme`.
+- **Custom upload** (`"source":"custom"`): your own certificate chain (leaf first) and private key in PEM. The domains are read from the certificate. It is served at once and never renewed by `npme`. RSA keys under 2048 bits and certificates signed with MD5 or SHA-1 are rejected. A new upload for a certificate that a host uses is loaded into nginx first; if nginx rejects it, nothing is saved (422 `nginx_config_invalid`).
 
   ```sh
   jq -n --rawfile c fullchain.pem --rawfile k privkey.pem '{name:"My cert",source:"custom",cert_pem:$c,key_pem:$k}' \

@@ -2,7 +2,9 @@ package certs
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
@@ -34,9 +36,12 @@ func (f *fakeIssuer) Issue(_ context.Context, _ IssueRequest) (Issued, error) {
 		NotBefore: f.now(), NotAfter: f.now().Add(90 * 24 * time.Hour)}, nil
 }
 
-type fakeReloader struct{ applied int }
+type fakeReloader struct {
+	applied int
+	err     error
+}
 
-func (f *fakeReloader) Apply(context.Context) error { f.applied++; return nil }
+func (f *fakeReloader) Apply(context.Context) error { f.applied++; return f.err }
 
 type testService struct {
 	svc   *Service
@@ -171,6 +176,43 @@ func TestDeleteReferencedCertificate(t *testing.T) {
 		}
 		if _, err := ts.svc.GetCertificate(ctx, c.ID); err != nil {
 			t.Fatalf("certificate gone: %v", err)
+		}
+	})
+}
+
+func TestRejectedUploadIsNotSaved(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx, ts := context.Background(), newTestService(t, s)
+		upload := func(name string) Certificate {
+			certPEM, key, _, _ := selfSigned(t, name)
+			der, _ := x509.MarshalPKCS8PrivateKey(key)
+			return Certificate{Name: "custom", Source: SourceCustom, CertPEM: certPEM,
+				KeyPEM: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))}
+		}
+		c, err := ts.svc.CreateCertificate(ctx, testActor, upload("a.example.com"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := hosts.Host{
+			Name: "web", Kind: hosts.KindProxy, Enabled: true, Domains: []string{"a.example.com"},
+			Proxy:         &hosts.ProxyConfig{Scheme: "http", Host: "app", Port: 8080},
+			Network:       hosts.NetworkPolicy{Mode: "everyone"},
+			CertificateID: c.ID,
+		}
+		if err := hosts.NewRepo(s, ts.svc.now).CreateHost(ctx, s.DB, &h); err != nil {
+			t.Fatal(err)
+		}
+
+		ts.rl.err = errors.New("nginx -t failed")
+		if _, err := ts.svc.UpdateCertificate(ctx, testActor, c.ID, upload("b.example.com"), false); !errors.Is(err, ErrNginxRejected) {
+			t.Fatalf("update: %v, want ErrNginxRejected", err)
+		}
+		got, err := ts.svc.repo.GetCertificate(ctx, s.DB, c.ID)
+		if err != nil || got.CertPEM != c.CertPEM {
+			t.Fatalf("row changed: %v", err)
+		}
+		if b, err := os.ReadFile(filepath.Join(ts.dir, c.ID, "fullchain.pem")); err != nil || string(b) != c.CertPEM {
+			t.Fatalf("old files not restored: %v", err)
 		}
 	})
 }
