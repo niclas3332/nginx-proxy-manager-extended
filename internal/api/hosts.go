@@ -272,13 +272,18 @@ func actorOf(ctx context.Context, ip string) proxy.Actor {
 
 // proxyError maps an error of the proxy service to an API problem. notFoundCode is the code for hosts.ErrNotFound
 // (for example "host_not_found"). Unknown errors are logged and become a 500.
-func proxyError(log *slog.Logger, err error, notFoundCode string) error {
+func proxyError(ctx context.Context, log *slog.Logger, err error, notFoundCode string) error {
 	var testErr *nginx.TestError
 	var domainTaken *hosts.DomainTakenError
 	var portTaken *hosts.PortTakenError
 	var portUnavailable *proxy.PortUnavailableError
 	switch {
 	case errors.As(err, &testErr):
+		// nginx -t output can quote snippet text: callers without hosts:snippets do not get it.
+		if p, _ := authz.FromContext(ctx); !p.Can(authz.ScopeHostsSnippets, authz.KindHost, "*") {
+			return Err(http.StatusUnprocessableEntity, "nginx_config_invalid", "nginx rejected the configuration.",
+				"The error may come from a custom snippet. Ask someone with the hosts:snippets permission to check it.")
+		}
 		return Err(http.StatusUnprocessableEntity, "nginx_config_invalid", testErr.Output,
 			"nginx rejected the new configuration. Check custom snippets and upstream names. The previous configuration is still active.")
 	case errors.As(err, &portUnavailable):
@@ -335,7 +340,7 @@ func registerHosts(h huma.API, d Deps) {
 		p, _ := authz.FromContext(ctx)
 		all, err := d.Proxy.ListHosts(ctx)
 		if err != nil {
-			return nil, proxyError(d.Log, err, "host_not_found")
+			return nil, proxyError(ctx, d.Log, err, "host_not_found")
 		}
 		out := &listHostsOutput{}
 		out.Body.Hosts = make([]hostBody, 0, len(all))
@@ -360,7 +365,7 @@ func registerHosts(h huma.API, d Deps) {
 		}
 		x, err := d.Proxy.GetHost(ctx, in.ID)
 		if err != nil {
-			return nil, proxyError(d.Log, err, "host_not_found")
+			return nil, proxyError(ctx, d.Log, err, "host_not_found")
 		}
 		out := &getHostOutput{}
 		out.Body.Host = hostResponse(p, x)
@@ -387,7 +392,7 @@ func registerHosts(h huma.API, d Deps) {
 		}
 		res, err := d.Proxy.CreateHost(ctx, actorOf(ctx, in.ip), model, in.DryRun)
 		if err != nil {
-			return nil, proxyError(d.Log, err, "host_not_found")
+			return nil, proxyError(ctx, d.Log, err, "host_not_found")
 		}
 		status := http.StatusCreated
 		if in.DryRun {
@@ -410,7 +415,7 @@ func registerHosts(h huma.API, d Deps) {
 		}
 		stored, err := d.Proxy.GetHost(ctx, in.ID)
 		if err != nil {
-			return nil, proxyError(d.Log, err, "host_not_found")
+			return nil, proxyError(ctx, d.Log, err, "host_not_found")
 		}
 		enabled := stored.Enabled
 		if in.Body.Enabled != nil {
@@ -425,7 +430,7 @@ func registerHosts(h huma.API, d Deps) {
 		}
 		res, err := d.Proxy.UpdateHost(ctx, actorOf(ctx, in.ip), in.ID, model, in.DryRun)
 		if err != nil {
-			return nil, proxyError(d.Log, err, "host_not_found")
+			return nil, proxyError(ctx, d.Log, err, "host_not_found")
 		}
 		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res)}, nil
 	})
@@ -443,7 +448,7 @@ func registerHosts(h huma.API, d Deps) {
 		}
 		res, err := d.Proxy.DeleteHost(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
 		if err != nil {
-			return nil, proxyError(d.Log, err, "host_not_found")
+			return nil, proxyError(ctx, d.Log, err, "host_not_found")
 		}
 		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res)}, nil
 	})
@@ -465,7 +470,7 @@ func registerHosts(h huma.API, d Deps) {
 			}
 			res, err := d.Proxy.SetHostEnabled(ctx, actorOf(ctx, in.ip), in.ID, op.enabled, in.DryRun)
 			if err != nil {
-				return nil, proxyError(d.Log, err, "host_not_found")
+				return nil, proxyError(ctx, d.Log, err, "host_not_found")
 			}
 			return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res)}, nil
 		})

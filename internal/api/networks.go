@@ -85,7 +85,7 @@ func registerNetworks(h huma.API, d Deps) {
 	}, OpMeta{Scope: authz.ScopeHostsRead}, func(ctx context.Context, _ *struct{}) (*listNetworksOutput, error) {
 		all, err := d.Proxy.ListNetworks(ctx)
 		if err != nil {
-			return nil, proxyError(d.Log, err, nf)
+			return nil, proxyError(ctx, d.Log, err, nf)
 		}
 		out := &listNetworksOutput{}
 		out.Body.Networks = make([]networkEntityBody, 0, len(all))
@@ -101,7 +101,7 @@ func registerNetworks(h huma.API, d Deps) {
 	}, OpMeta{Scope: authz.ScopeHostsRead}, func(ctx context.Context, in *objectIDInput) (*getNetworkOutput, error) {
 		n, err := d.Proxy.GetNetwork(ctx, in.ID)
 		if err != nil {
-			return nil, proxyError(d.Log, err, nf)
+			return nil, proxyError(ctx, d.Log, err, nf)
 		}
 		out := &getNetworkOutput{}
 		out.Body.Network = networkEntityResponse(n)
@@ -121,7 +121,7 @@ func registerNetworks(h huma.API, d Deps) {
 		}
 		res, err := d.Proxy.CreateNetwork(ctx, actorOf(ctx, in.ip), networkModel(in.Body), in.DryRun)
 		if err != nil {
-			return nil, proxyError(d.Log, err, nf)
+			return nil, proxyError(ctx, d.Log, err, nf)
 		}
 		out := networkChange(res)
 		if !in.DryRun {
@@ -141,7 +141,7 @@ func registerNetworks(h huma.API, d Deps) {
 		}
 		res, err := d.Proxy.UpdateNetwork(ctx, actorOf(ctx, in.ip), in.ID, networkModel(in.Body), in.DryRun)
 		if err != nil {
-			return nil, proxyError(d.Log, err, nf)
+			return nil, proxyError(ctx, d.Log, err, nf)
 		}
 		return networkChange(res), nil
 	})
@@ -157,7 +157,7 @@ func registerNetworks(h huma.API, d Deps) {
 		}
 		res, err := d.Proxy.DeleteNetwork(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
 		if err != nil {
-			return nil, proxyError(d.Log, err, nf)
+			return nil, proxyError(ctx, d.Log, err, nf)
 		}
 		return networkChange(res), nil
 	})

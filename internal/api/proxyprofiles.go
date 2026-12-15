@@ -95,7 +95,7 @@ func registerProxyProfiles(h huma.API, d Deps) {
 	}, OpMeta{Scope: authz.ScopeHostsRead}, func(ctx context.Context, _ *struct{}) (*listProxyProfilesOutput, error) {
 		all, err := d.Proxy.ListProxyProfiles(ctx)
 		if err != nil {
-			return nil, proxyError(d.Log, err, nf)
+			return nil, proxyError(ctx, d.Log, err, nf)
 		}
 		out := &listProxyProfilesOutput{}
 		out.Body.ProxyProfiles = make([]proxyProfileBody, 0, len(all))
@@ -111,7 +111,7 @@ func registerProxyProfiles(h huma.API, d Deps) {
 	}, OpMeta{Scope: authz.ScopeHostsRead}, func(ctx context.Context, in *objectIDInput) (*getProxyProfileOutput, error) {
 		x, err := d.Proxy.GetProxyProfile(ctx, in.ID)
 		if err != nil {
-			return nil, proxyError(d.Log, err, nf)
+			return nil, proxyError(ctx, d.Log, err, nf)
 		}
 		out := &getProxyProfileOutput{}
 		out.Body.ProxyProfile = proxyProfileResponse(x)
@@ -131,7 +131,7 @@ func registerProxyProfiles(h huma.API, d Deps) {
 		}
 		res, err := d.Proxy.CreateProxyProfile(ctx, actorOf(ctx, in.ip), proxyProfileModel(in.Body), in.DryRun)
 		if err != nil {
-			return nil, proxyError(d.Log, err, nf)
+			return nil, proxyError(ctx, d.Log, err, nf)
 		}
 		out := proxyProfileChange(res)
 		if !in.DryRun {
@@ -152,7 +152,7 @@ func registerProxyProfiles(h huma.API, d Deps) {
 		}
 		res, err := d.Proxy.UpdateProxyProfile(ctx, actorOf(ctx, in.ip), in.ID, proxyProfileModel(in.Body), in.DryRun)
 		if err != nil {
-			return nil, proxyError(d.Log, err, nf)
+			return nil, proxyError(ctx, d.Log, err, nf)
 		}
 		return proxyProfileChange(res), nil
 	})
@@ -167,7 +167,7 @@ func registerProxyProfiles(h huma.API, d Deps) {
 		}
 		res, err := d.Proxy.DeleteProxyProfile(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
 		if err != nil {
-			return nil, proxyError(d.Log, err, nf)
+			return nil, proxyError(ctx, d.Log, err, nf)
 		}
 		return proxyProfileChange(res), nil
 	})

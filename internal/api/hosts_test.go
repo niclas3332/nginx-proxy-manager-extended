@@ -130,7 +130,7 @@ func TestSnippetNeedsScope(t *testing.T) {
 	}
 	// Responses (host and diff) show no snippet text to a caller without hosts:snippets.
 	rec = f.do("POST", url+"/disable?dry_run=true", "", bearer, "")
-	if rec.Code != 200 || strings.Contains(rec.Body.String(), "add_header") || strings.Contains(decode(t, rec)["diff"].(string), "snippet") && !strings.Contains(decode(t, rec)["diff"].(string), "snippet hidden") {
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "add_header") || !strings.Contains(decode(t, rec)["diff"].(string), "# snippet hidden") {
 		t.Fatalf("disable dry run: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -149,6 +149,11 @@ func TestUpdateKeepsHiddenSnippet(t *testing.T) {
 	id := decode(t, rec)["host"].(map[string]any)["id"].(string)
 	if rec := f.do("PUT", "/api/v1/hosts/"+id, body("renamed", ""), bearer, ""); rec.Code != 200 {
 		t.Fatalf("update: %d %s", rec.Code, rec.Body)
+	}
+	// The audit log shows no snippet text without hosts:snippets.
+	auditTok := tokenWith(t, f, authz.Grant{Scope: authz.ScopeAuditRead, Kind: authz.KindAll, ID: "*"})
+	if rec := f.do("GET", "/api/v1/audit", "", auditTok, ""); rec.Code != 200 || strings.Contains(rec.Body.String(), "add_header") {
+		t.Fatalf("audit: %d %s", rec.Code, rec.Body)
 	}
 	h, err := f.deps.Proxy.GetHost(context.Background(), id)
 	if err != nil || h.Name != "renamed" || h.Snippet != "add_header X 1;" {
@@ -175,7 +180,7 @@ func TestRedactedDiff(t *testing.T) {
 		t.Fatalf("update acl: %d %s", rec.Code, rec.Body)
 	}
 	diff, _ := decode(t, rec)["diff"].(string)
-	if diff == "" || strings.Contains(diff, "return 418") {
+	if diff == "" || strings.Contains(diff, "return 418") || !strings.Contains(diff, "192.168.0.0/16") {
 		t.Fatalf("diff: %q", diff)
 	}
 }

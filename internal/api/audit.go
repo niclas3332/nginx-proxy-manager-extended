@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -56,12 +57,17 @@ func registerAudit(h huma.API, d Deps) {
 			d.Log.Error("list audit", "error", err)
 			return nil, internalError()
 		}
+		p, _ := authz.FromContext(ctx)
+		hide := !p.Can(authz.ScopeHostsSnippets, authz.KindHost, "*")
 		out := &auditOutput{}
 		out.Body.Entries = make([]auditEntryBody, 0, len(entries))
 		for _, e := range entries {
 			details := e.Details
 			if details == nil {
 				details = map[string]any{}
+			}
+			if hide {
+				hideSnippets(details)
 			}
 			out.Body.Entries = append(out.Body.Entries, auditEntryBody{
 				ID: e.ID, Time: e.Time, ActorKind: e.ActorKind, ActorID: e.ActorID, ActorLabel: e.ActorLabel,
@@ -70,4 +76,24 @@ func registerAudit(h huma.API, d Deps) {
 		}
 		return out, nil
 	})
+}
+
+// hideSnippets replaces every non-empty value of a key named "snippet" (any case, any depth) with "(hidden)".
+func hideSnippets(v any) {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, val := range x {
+			if str, ok := val.(string); ok && strings.EqualFold(k, "snippet") {
+				if str != "" {
+					x[k] = "(hidden)"
+				}
+				continue
+			}
+			hideSnippets(val)
+		}
+	case []any:
+		for _, val := range x {
+			hideSnippets(val)
+		}
+	}
 }

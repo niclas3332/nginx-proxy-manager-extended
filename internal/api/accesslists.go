@@ -129,7 +129,7 @@ func registerAccessLists(h huma.API, d Deps) {
 	}, OpMeta{Scope: authz.ScopeHostsRead}, func(ctx context.Context, _ *struct{}) (*listAccessListsOutput, error) {
 		all, err := d.Proxy.ListAccessLists(ctx)
 		if err != nil {
-			return nil, proxyError(d.Log, err, nf)
+			return nil, proxyError(ctx, d.Log, err, nf)
 		}
 		out := &listAccessListsOutput{}
 		out.Body.AccessLists = make([]accessListBody, 0, len(all))
@@ -145,7 +145,7 @@ func registerAccessLists(h huma.API, d Deps) {
 	}, OpMeta{Scope: authz.ScopeHostsRead}, func(ctx context.Context, in *objectIDInput) (*getAccessListOutput, error) {
 		a, err := d.Proxy.GetAccessList(ctx, in.ID)
 		if err != nil {
-			return nil, proxyError(d.Log, err, nf)
+			return nil, proxyError(ctx, d.Log, err, nf)
 		}
 		out := &getAccessListOutput{}
 		out.Body.AccessList = accessListResponse(a)
@@ -165,7 +165,7 @@ func registerAccessLists(h huma.API, d Deps) {
 		}
 		res, err := d.Proxy.CreateAccessList(ctx, actorOf(ctx, in.ip), accessListModel(in.Body), in.DryRun)
 		if err != nil {
-			return nil, proxyError(d.Log, err, nf)
+			return nil, proxyError(ctx, d.Log, err, nf)
 		}
 		out := accessListChange(res)
 		if !in.DryRun {
@@ -186,7 +186,7 @@ func registerAccessLists(h huma.API, d Deps) {
 		}
 		res, err := d.Proxy.UpdateAccessList(ctx, actorOf(ctx, in.ip), in.ID, accessListModel(in.Body), in.DryRun)
 		if err != nil {
-			return nil, proxyError(d.Log, err, nf)
+			return nil, proxyError(ctx, d.Log, err, nf)
 		}
 		return accessListChange(res), nil
 	})
@@ -202,7 +202,7 @@ func registerAccessLists(h huma.API, d Deps) {
 		}
 		res, err := d.Proxy.DeleteAccessList(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
 		if err != nil {
-			return nil, proxyError(d.Log, err, nf)
+			return nil, proxyError(ctx, d.Log, err, nf)
 		}
 		return accessListChange(res), nil
 	})
