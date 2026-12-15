@@ -1,0 +1,411 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+)
+
+type locationBody struct {
+	Path          string `json:"path" example:"/api"`
+	ForwardScheme string `json:"scheme,omitempty" doc:"http or https; set together with forward_host and forward_port to override the upstream"`
+	ForwardHost   string `json:"forward_host,omitempty"`
+	ForwardPort   int    `json:"forward_port,omitempty"`
+	Snippet       string `json:"snippet,omitempty" doc:"Raw nginx text for this location. Needs the hosts:snippets scope."`
+}
+
+type proxyBody struct {
+	Scheme        string         `json:"scheme" example:"http" doc:"http or https"`
+	ForwardHost   string         `json:"forward_host" example:"app"`
+	ForwardPort   int            `json:"forward_port" example:"8080"`
+	Websockets    bool           `json:"websockets" required:"false"`
+	BlockExploits bool           `json:"block_exploits" required:"false"`
+	Caching       bool           `json:"caching" required:"false"`
+	Locations     []locationBody `json:"locations,omitempty"`
+}
+
+type redirectBody struct {
+	Scheme       string `json:"scheme" example:"auto" doc:"auto, http or https"`
+	Domain       string `json:"domain" example:"example.com"`
+	Code         int    `json:"code" example:"301" doc:"301, 302, 307 or 308"`
+	PreservePath bool   `json:"preserve_path" required:"false"`
+}
+
+type streamBody struct {
+	Port        int    `json:"port" example:"2222"`
+	Protocol    string `json:"protocol" example:"tcp" doc:"tcp, udp or both"`
+	ForwardHost string `json:"forward_host"`
+	ForwardPort int    `json:"forward_port"`
+}
+
+type networkBody struct {
+	Mode       string   `json:"mode" example:"everyone" doc:"everyone, local, vpn or custom"`
+	NetworkIDs []string `json:"network_ids,omitempty"`
+	CIDRs      []string `json:"cidrs,omitempty"`
+	Deny       string   `json:"deny,omitempty" example:"403" doc:"403, 404 or close; default 403"`
+}
+
+// HostFields are the fields of a host that a client can write.
+type HostFields struct {
+	Name         string        `json:"name" minLength:"1" example:"Shop"`
+	Kind         string        `json:"kind" example:"proxy" doc:"proxy, redirect, stream or dead"`
+	Domains      []string      `json:"domains,omitempty" doc:"Not allowed for stream hosts"`
+	Proxy        *proxyBody    `json:"proxy,omitempty" doc:"Set if and only if kind is proxy"`
+	Redirect     *redirectBody `json:"redirect,omitempty" doc:"Set if and only if kind is redirect"`
+	Stream       *streamBody   `json:"stream,omitempty" doc:"Set if and only if kind is stream"`
+	Snippet      string        `json:"snippet,omitempty" doc:"Raw nginx text inside the server block. Needs the hosts:snippets scope."`
+	AccessListID string        `json:"access_list_id,omitempty"`
+	Network      networkBody   `json:"network" required:"false"`
+	// ProxyProfileIDs: omitted or null means all enabled profiles; an empty list means none.
+	ProxyProfileIDs []string `json:"proxy_profile_ids,omitempty" nullable:"true" doc:"Omitted or null: all enabled proxy profiles. Empty list: none."`
+}
+
+// hostInputBody is the body of create and update. ID and timestamps are not writable.
+type hostInputBody struct {
+	HostFields
+	Enabled *bool `json:"enabled,omitempty" doc:"Create: default true. Update: default is the stored value."`
+}
+
+type hostBody struct {
+	ID string `json:"id"`
+	HostFields
+	ProxyProfileIDs []string  `json:"proxy_profile_ids" nullable:"true" doc:"null means all enabled proxy profiles"`
+	Enabled         bool      `json:"enabled"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+type hostChangeBody struct {
+	Host   hostBody `json:"host"`
+	Diff   string   `json:"diff" doc:"Unified diff of the nginx config; empty if nothing changed"`
+	DryRun bool     `json:"dry_run"`
+}
+
+type hostChangeOutput struct {
+	Status int
+	Body   hostChangeBody
+}
+
+type listHostsOutput struct {
+	Body struct {
+		Hosts []hostBody `json:"hosts"`
+	}
+}
+
+type getHostOutput struct {
+	Body struct {
+		Host hostBody `json:"host"`
+	}
+}
+
+type hostIDInput struct {
+	ID string `path:"id" doc:"Host ID"`
+}
+
+type mutateHostIDInput struct {
+	clientInfo
+	ID     string `path:"id" doc:"Host ID"`
+	DryRun bool   `query:"dry_run" doc:"Validate and render the change without saving it"`
+}
+
+type createHostInput struct {
+	clientInfo
+	DryRun bool `query:"dry_run" doc:"Validate and render the change without saving it"`
+	Body   hostInputBody
+}
+
+type updateHostInput struct {
+	clientInfo
+	ID     string `path:"id" doc:"Host ID"`
+	DryRun bool   `query:"dry_run" doc:"Validate and render the change without saving it"`
+	Body   hostInputBody
+}
+
+func hostModel(b hostInputBody, enabled bool) hosts.Host {
+	h := hosts.Host{
+		Name: b.Name, Kind: hosts.Kind(b.Kind), Enabled: enabled, Domains: slices.Clone(b.Domains),
+		Snippet: b.Snippet, AccessListID: b.AccessListID,
+		Network: hosts.NetworkPolicy{
+			Mode: b.Network.Mode, NetworkIDs: slices.Clone(b.Network.NetworkIDs),
+			CIDRs: slices.Clone(b.Network.CIDRs), Deny: b.Network.Deny,
+		},
+		ProxyProfileIDs: slices.Clone(b.ProxyProfileIDs),
+	}
+	if p := b.Proxy; p != nil {
+		h.Proxy = &hosts.ProxyConfig{
+			Scheme: p.Scheme, Host: p.ForwardHost, Port: p.ForwardPort,
+			Websockets: p.Websockets, BlockExploits: p.BlockExploits, Caching: p.Caching,
+		}
+		for _, l := range p.Locations {
+			h.Proxy.Locations = append(h.Proxy.Locations, hosts.Location{
+				Path: l.Path, Scheme: l.ForwardScheme, Host: l.ForwardHost, Port: l.ForwardPort, Snippet: l.Snippet,
+			})
+		}
+	}
+	if r := b.Redirect; r != nil {
+		h.Redirect = &hosts.RedirectConfig{Scheme: r.Scheme, Domain: r.Domain, Code: r.Code, PreservePath: r.PreservePath}
+	}
+	if s := b.Stream; s != nil {
+		h.Stream = &hosts.StreamConfig{Port: s.Port, Protocol: s.Protocol, Host: s.ForwardHost, ForwardPort: s.ForwardPort}
+	}
+	return h
+}
+
+func hostResponse(h hosts.Host) hostBody {
+	b := hostBody{
+		ID: h.ID, Enabled: h.Enabled, CreatedAt: h.CreatedAt, UpdatedAt: h.UpdatedAt,
+		ProxyProfileIDs: h.ProxyProfileIDs,
+		HostFields: HostFields{
+			Name: h.Name, Kind: string(h.Kind), Domains: append([]string{}, h.Domains...),
+			Snippet: h.Snippet, AccessListID: h.AccessListID,
+			Network: networkBody{
+				Mode: h.Network.Mode, NetworkIDs: h.Network.NetworkIDs, CIDRs: h.Network.CIDRs, Deny: h.Network.Deny,
+			},
+		},
+	}
+	if p := h.Proxy; p != nil {
+		b.Proxy = &proxyBody{
+			Scheme: p.Scheme, ForwardHost: p.Host, ForwardPort: p.Port,
+			Websockets: p.Websockets, BlockExploits: p.BlockExploits, Caching: p.Caching,
+		}
+		for _, l := range p.Locations {
+			b.Proxy.Locations = append(b.Proxy.Locations, locationBody{
+				Path: l.Path, ForwardScheme: l.Scheme, ForwardHost: l.Host, ForwardPort: l.Port, Snippet: l.Snippet,
+			})
+		}
+	}
+	if r := h.Redirect; r != nil {
+		b.Redirect = &redirectBody{Scheme: r.Scheme, Domain: r.Domain, Code: r.Code, PreservePath: r.PreservePath}
+	}
+	if s := h.Stream; s != nil {
+		b.Stream = &streamBody{Port: s.Port, Protocol: s.Protocol, ForwardHost: s.Host, ForwardPort: s.ForwardPort}
+	}
+	return b
+}
+
+// snippetSet is the sorted list of non-empty snippets of a host: the server snippet and every location snippet with its path.
+func snippetSet(h hosts.Host) []string {
+	var out []string
+	if h.Snippet != "" {
+		out = append(out, "server\x00"+h.Snippet)
+	}
+	if h.Proxy != nil {
+		for _, l := range h.Proxy.Locations {
+			if l.Snippet != "" {
+				out = append(out, "location\x00"+l.Path+"\x00"+l.Snippet)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func missingScope(scope authz.Scope) error {
+	return Err(http.StatusForbidden, "missing_scope",
+		fmt.Sprintf("Missing scope %q.", scope),
+		fmt.Sprintf("This token needs the %q scope on this host.", scope))
+}
+
+func actorOf(ctx context.Context, ip string) proxy.Actor {
+	p, _ := authz.FromContext(ctx)
+	return proxy.Actor{Principal: p, IP: ip}
+}
+
+// proxyError maps an error of the proxy service to an API problem. notFoundCode is the code for hosts.ErrNotFound
+// (for example "host_not_found"). Unknown errors are logged and become a 500.
+func proxyError(log *slog.Logger, err error, notFoundCode string) error {
+	var testErr *nginx.TestError
+	var domainTaken *hosts.DomainTakenError
+	var portTaken *hosts.PortTakenError
+	switch {
+	case errors.As(err, &testErr):
+		return Err(http.StatusUnprocessableEntity, "nginx_config_invalid", testErr.Output,
+			"Check the custom nginx snippet. The previous configuration is still active.")
+	case errors.Is(err, nginx.ErrStreamUnsupported):
+		return Err(http.StatusUnprocessableEntity, "stream_unsupported", err.Error(),
+			"This nginx build has no stream module. Disable the stream host or use an nginx with the stream module.")
+	case errors.Is(err, nginx.ErrProfilesConflict):
+		return Err(http.StatusUnprocessableEntity, "proxy_profiles_conflict", err.Error(),
+			"Choose proxy profiles for this host that do not mix X-Real-IP with another header.")
+	case errors.Is(err, hosts.ErrInvalid):
+		return Err(http.StatusUnprocessableEntity, "invalid_input", err.Error(),
+			"Fix the field named in the detail and send the request again.")
+	case errors.As(err, &domainTaken):
+		return Err(http.StatusConflict, "domain_taken", err.Error(),
+			"Remove the domain from the other host first, or use a different domain.")
+	case errors.As(err, &portTaken):
+		return Err(http.StatusConflict, "port_taken", err.Error(),
+			"Use a different port or protocol, or change the other stream host first.")
+	case errors.Is(err, hosts.ErrNotFound):
+		return Err(http.StatusNotFound, notFoundCode, "Not found.",
+			"List the objects with the matching GET endpoint to find the ID.")
+	case errors.Is(err, proxy.ErrActivateFailed):
+		log.Error("activate nginx config", "error", err)
+		return Err(http.StatusInternalServerError, "nginx_reload_failed",
+			"The change is saved, but nginx did not load it.",
+			"The change is saved, but nginx did not load it. Check the nginx logs; the next successful change applies it again.")
+	}
+	log.Error("proxy service", "error", err)
+	return internalError()
+}
+
+func hostChange(res proxy.Result[hosts.Host]) hostChangeBody {
+	return hostChangeBody{Host: hostResponse(res.Item), Diff: res.Diff, DryRun: res.DryRun}
+}
+
+func registerHosts(h huma.API, d Deps) {
+	Register(h, huma.Operation{
+		OperationID: "list-hosts",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/hosts",
+		Summary:     "List hosts",
+		Description: "API tokens only see hosts they have a hosts:read grant for.",
+		Tags:        []string{"hosts"},
+	}, OpMeta{Scope: authz.ScopeHostsRead}, func(ctx context.Context, _ *struct{}) (*listHostsOutput, error) {
+		p, _ := authz.FromContext(ctx)
+		all, err := d.Proxy.ListHosts(ctx)
+		if err != nil {
+			return nil, proxyError(d.Log, err, "host_not_found")
+		}
+		out := &listHostsOutput{}
+		out.Body.Hosts = make([]hostBody, 0, len(all))
+		for _, x := range all {
+			if p.Can(authz.ScopeHostsRead, authz.KindHost, x.ID) {
+				out.Body.Hosts = append(out.Body.Hosts, hostResponse(x))
+			}
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "get-host",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/hosts/{id}",
+		Summary:     "Get a host",
+		Tags:        []string{"hosts"},
+	}, OpMeta{Scope: authz.ScopeHostsRead}, func(ctx context.Context, in *hostIDInput) (*getHostOutput, error) {
+		p, _ := authz.FromContext(ctx)
+		if !p.Can(authz.ScopeHostsRead, authz.KindHost, in.ID) {
+			return nil, missingScope(authz.ScopeHostsRead)
+		}
+		x, err := d.Proxy.GetHost(ctx, in.ID)
+		if err != nil {
+			return nil, proxyError(d.Log, err, "host_not_found")
+		}
+		out := &getHostOutput{}
+		out.Body.Host = hostResponse(x)
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "create-host",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/hosts",
+		Summary:     "Create a host",
+		Description: "Answers 201, or 200 with dry_run=true (nothing is saved). The response has the nginx config diff.",
+		Tags:        []string{"hosts"},
+	}, OpMeta{Scope: authz.ScopeHostsWrite}, func(ctx context.Context, in *createHostInput) (*hostChangeOutput, error) {
+		p, _ := authz.FromContext(ctx)
+		if !p.Can(authz.ScopeHostsWrite, authz.KindHost, "*") {
+			return nil, missingScope(authz.ScopeHostsWrite)
+		}
+		enabled := in.Body.Enabled == nil || *in.Body.Enabled
+		model := hostModel(in.Body, enabled)
+		if len(snippetSet(model)) > 0 && !p.Can(authz.ScopeHostsSnippets, authz.KindHost, "*") {
+			return nil, missingScope(authz.ScopeHostsSnippets)
+		}
+		res, err := d.Proxy.CreateHost(ctx, actorOf(ctx, in.ip), model, in.DryRun)
+		if err != nil {
+			return nil, proxyError(d.Log, err, "host_not_found")
+		}
+		status := http.StatusCreated
+		if in.DryRun {
+			status = http.StatusOK
+		}
+		return &hostChangeOutput{Status: status, Body: hostChange(res)}, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "update-host",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/hosts/{id}",
+		Summary:     "Replace a host",
+		Description: "The body replaces the whole host. The ID in the path wins; id and timestamps are not writable.",
+		Tags:        []string{"hosts"},
+	}, OpMeta{Scope: authz.ScopeHostsWrite}, func(ctx context.Context, in *updateHostInput) (*hostChangeOutput, error) {
+		p, _ := authz.FromContext(ctx)
+		if !p.Can(authz.ScopeHostsWrite, authz.KindHost, in.ID) {
+			return nil, missingScope(authz.ScopeHostsWrite)
+		}
+		stored, err := d.Proxy.GetHost(ctx, in.ID)
+		if err != nil {
+			return nil, proxyError(d.Log, err, "host_not_found")
+		}
+		enabled := stored.Enabled
+		if in.Body.Enabled != nil {
+			enabled = *in.Body.Enabled
+		}
+		model := hostModel(in.Body, enabled)
+		if !slices.Equal(snippetSet(stored), snippetSet(model)) && !p.Can(authz.ScopeHostsSnippets, authz.KindHost, in.ID) {
+			return nil, missingScope(authz.ScopeHostsSnippets)
+		}
+		res, err := d.Proxy.UpdateHost(ctx, actorOf(ctx, in.ip), in.ID, model, in.DryRun)
+		if err != nil {
+			return nil, proxyError(d.Log, err, "host_not_found")
+		}
+		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(res)}, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "delete-host",
+		Method:      http.MethodDelete,
+		Path:        "/api/v1/hosts/{id}",
+		Summary:     "Delete a host",
+		Tags:        []string{"hosts"},
+	}, OpMeta{Scope: authz.ScopeHostsDelete}, func(ctx context.Context, in *mutateHostIDInput) (*hostChangeOutput, error) {
+		p, _ := authz.FromContext(ctx)
+		if !p.Can(authz.ScopeHostsDelete, authz.KindHost, in.ID) {
+			return nil, missingScope(authz.ScopeHostsDelete)
+		}
+		res, err := d.Proxy.DeleteHost(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
+		if err != nil {
+			return nil, proxyError(d.Log, err, "host_not_found")
+		}
+		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(res)}, nil
+	})
+
+	for _, op := range []struct {
+		id, action string
+		enabled    bool
+	}{{"enable-host", "enable", true}, {"disable-host", "disable", false}} {
+		Register(h, huma.Operation{
+			OperationID: op.id,
+			Method:      http.MethodPost,
+			Path:        "/api/v1/hosts/{id}/" + op.action,
+			Summary:     strings.ToUpper(op.action[:1]) + op.action[1:] + " a host",
+			Tags:        []string{"hosts"},
+		}, OpMeta{Scope: authz.ScopeHostsWrite}, func(ctx context.Context, in *mutateHostIDInput) (*hostChangeOutput, error) {
+			p, _ := authz.FromContext(ctx)
+			if !p.Can(authz.ScopeHostsWrite, authz.KindHost, in.ID) {
+				return nil, missingScope(authz.ScopeHostsWrite)
+			}
+			res, err := d.Proxy.SetHostEnabled(ctx, actorOf(ctx, in.ip), in.ID, op.enabled, in.DryRun)
+			if err != nil {
+				return nil, proxyError(d.Log, err, "host_not_found")
+			}
+			return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(res)}, nil
+		})
+	}
+}

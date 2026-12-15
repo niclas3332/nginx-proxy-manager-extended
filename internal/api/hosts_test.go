@@ -1,0 +1,110 @@
+package api
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+)
+
+type fakeApplier struct{ err error }
+
+type fakePending struct{}
+
+func (a *fakeApplier) Prepare(context.Context, hosts.State) (proxy.Pending, error) {
+	if a.err != nil {
+		return nil, a.err
+	}
+	return fakePending{}, nil
+}
+
+func (fakePending) Diff() string    { return "fake diff" }
+func (fakePending) Activate() error { return nil }
+func (fakePending) Discard()        {}
+
+func hostJSON(name, domain, extra string) string {
+	return `{"name":"` + name + `","kind":"proxy","domains":["` + domain + `"],` +
+		`"proxy":{"scheme":"http","forward_host":"app","forward_port":8080},"network":{"mode":"everyone"}` + extra + `}`
+}
+
+func tokenWith(t *testing.T, f *fixture, grants ...authz.Grant) map[string]string {
+	t.Helper()
+	plain, _, err := f.deps.Tokens.Create(context.Background(), authz.SessionPrincipal(f.userID, "admin"), "t", grants, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return map[string]string{"Authorization": "Bearer " + plain}
+}
+
+func TestCreateAndListHosts(t *testing.T) {
+	f := newFixture(t)
+	cookie := f.sessionCookie(t)
+	csrf := map[string]string{"X-NPME-Request": "1"}
+
+	var ids []string
+	for _, c := range []struct{ name, domain string }{{"a", "a.example.com"}, {"b", "b.example.com"}} {
+		rec := f.do("POST", "/api/v1/hosts", hostJSON(c.name, c.domain, ""), csrf, cookie)
+		if rec.Code != 201 {
+			t.Fatalf("create: %d %s", rec.Code, rec.Body)
+		}
+		m := decode(t, rec)
+		if m["diff"] != "fake diff" || m["dry_run"] != false {
+			t.Fatalf("body %s", rec.Body)
+		}
+		ids = append(ids, m["host"].(map[string]any)["id"].(string))
+	}
+
+	bearer := tokenWith(t, f, authz.Grant{Scope: authz.ScopeHostsRead, Kind: authz.KindHost, ID: ids[0]})
+	rec := f.do("GET", "/api/v1/hosts", "", bearer, "")
+	if rec.Code != 200 {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body)
+	}
+	list := decode(t, rec)["hosts"].([]any)
+	if len(list) != 1 || list[0].(map[string]any)["id"] != ids[0] {
+		t.Fatalf("token sees %s", rec.Body)
+	}
+	if rec := f.do("GET", "/api/v1/hosts/"+ids[1], "", bearer, ""); rec.Code != 403 {
+		t.Fatalf("get B: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestSnippetNeedsScope(t *testing.T) {
+	f := newFixture(t)
+	bearer := tokenWith(t, f, authz.Grant{Scope: authz.ScopeHostsWrite, Kind: authz.KindAll, ID: "*"})
+	rec := f.do("POST", "/api/v1/hosts", hostJSON("a", "a.example.com", `,"snippet":"add_header X 1;"`), bearer, "")
+	if rec.Code != 403 || decode(t, rec)["code"] != "missing_scope" {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if rec := f.do("POST", "/api/v1/hosts", hostJSON("a", "a.example.com", ""), bearer, ""); rec.Code != 201 {
+		t.Fatalf("without snippet: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestHostDryRun(t *testing.T) {
+	f := newFixture(t)
+	cookie := f.sessionCookie(t)
+	csrf := map[string]string{"X-NPME-Request": "1"}
+	rec := f.do("POST", "/api/v1/hosts?dry_run=true", hostJSON("a", "a.example.com", ""), csrf, cookie)
+	if rec.Code != 200 || decode(t, rec)["dry_run"] != true {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	rec = f.do("GET", "/api/v1/hosts", "", nil, cookie)
+	if rec.Code != 200 || len(decode(t, rec)["hosts"].([]any)) != 0 {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestNginxErrorIs422(t *testing.T) {
+	f := newFixture(t)
+	f.applier.err = &nginx.TestError{Output: "unknown directive"}
+	rec := f.do("POST", "/api/v1/hosts", hostJSON("a", "a.example.com", ""),
+		map[string]string{"X-NPME-Request": "1"}, f.sessionCookie(t))
+	m := decode(t, rec)
+	if rec.Code != 422 || m["code"] != "nginx_config_invalid" || !strings.Contains(m["detail"].(string), "unknown directive") {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}

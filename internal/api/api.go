@@ -18,6 +18,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
 )
@@ -38,6 +39,7 @@ type Deps struct {
 	TOTP     *auth.TOTP
 	Tokens   *authz.Tokens
 	Audit    *audit.Logger
+	Proxy    *proxy.Service
 	Now      func() time.Time
 	Log      *slog.Logger // nil uses slog.Default()
 }
@@ -67,6 +69,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerAuth(h, d)
 	registerTokens(h, d)
 	registerAudit(h, d)
+	registerHosts(h, d)
 	return mux, h
 }
 

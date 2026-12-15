@@ -211,6 +211,21 @@ components:
         value:
           description: The value at the given location
       type: object
+    GetHostOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetHostOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        host:
+          $ref: "#/components/schemas/HostBody"
+      required:
+        - host
+      type: object
     GrantBody:
       additionalProperties: false
       properties:
@@ -230,6 +245,187 @@ components:
         - scope
         - kind
         - id
+      type: object
+    HostBody:
+      additionalProperties: false
+      properties:
+        access_list_id:
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        domains:
+          description: Not allowed for stream hosts
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        enabled:
+          type: boolean
+        id:
+          type: string
+        kind:
+          description: proxy, redirect, stream or dead
+          examples:
+            - proxy
+          type: string
+        name:
+          examples:
+            - Shop
+          minLength: 1
+          type: string
+        network:
+          $ref: "#/components/schemas/NetworkBody"
+        proxy:
+          $ref: "#/components/schemas/ProxyBody"
+          description: Set if and only if kind is proxy
+        proxy_profile_ids:
+          description: null means all enabled proxy profiles
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        redirect:
+          $ref: "#/components/schemas/RedirectBody"
+          description: Set if and only if kind is redirect
+        snippet:
+          description: Raw nginx text inside the server block. Needs the hosts:snippets scope.
+          type: string
+        stream:
+          $ref: "#/components/schemas/StreamBody"
+          description: Set if and only if kind is stream
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - proxy_profile_ids
+        - enabled
+        - created_at
+        - updated_at
+        - name
+        - kind
+      type: object
+    HostChangeBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/HostChangeBody.json
+          format: uri
+          readOnly: true
+          type: string
+        diff:
+          description: Unified diff of the nginx config; empty if nothing changed
+          type: string
+        dry_run:
+          type: boolean
+        host:
+          $ref: "#/components/schemas/HostBody"
+      required:
+        - host
+        - diff
+        - dry_run
+      type: object
+    HostInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/HostInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        access_list_id:
+          type: string
+        domains:
+          description: Not allowed for stream hosts
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        enabled:
+          description: "Create: default true. Update: default is the stored value."
+          type: boolean
+        kind:
+          description: proxy, redirect, stream or dead
+          examples:
+            - proxy
+          type: string
+        name:
+          examples:
+            - Shop
+          minLength: 1
+          type: string
+        network:
+          $ref: "#/components/schemas/NetworkBody"
+        proxy:
+          $ref: "#/components/schemas/ProxyBody"
+          description: Set if and only if kind is proxy
+        proxy_profile_ids:
+          description: "Omitted or null: all enabled proxy profiles. Empty list: none."
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        redirect:
+          $ref: "#/components/schemas/RedirectBody"
+          description: Set if and only if kind is redirect
+        snippet:
+          description: Raw nginx text inside the server block. Needs the hosts:snippets scope.
+          type: string
+        stream:
+          $ref: "#/components/schemas/StreamBody"
+          description: Set if and only if kind is stream
+      required:
+        - name
+        - kind
+      type: object
+    ListHostsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListHostsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        hosts:
+          items:
+            $ref: "#/components/schemas/HostBody"
+          type:
+            - array
+            - "null"
+      required:
+        - hosts
+      type: object
+    LocationBody:
+      additionalProperties: false
+      properties:
+        forward_host:
+          type: string
+        forward_port:
+          format: int64
+          type: integer
+        path:
+          examples:
+            - /api
+          type: string
+        scheme:
+          description: http or https; set together with forward_host and forward_port to override the upstream
+          type: string
+        snippet:
+          description: Raw nginx text for this location. Needs the hosts:snippets scope.
+          type: string
+      required:
+        - path
       type: object
     LoginInputBody:
       additionalProperties: false
@@ -296,6 +492,34 @@ components:
         - kind
         - label
         - grants
+      type: object
+    NetworkBody:
+      additionalProperties: false
+      properties:
+        cidrs:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        deny:
+          description: 403, 404 or close; default 403
+          examples:
+            - "403"
+          type: string
+        mode:
+          description: everyone, local, vpn or custom
+          examples:
+            - everyone
+          type: string
+        network_ids:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+      required:
+        - mode
       type: object
     PresetBody:
       additionalProperties: false
@@ -423,6 +647,65 @@ components:
       required:
         - code
       type: object
+    ProxyBody:
+      additionalProperties: false
+      properties:
+        block_exploits:
+          type: boolean
+        caching:
+          type: boolean
+        forward_host:
+          examples:
+            - app
+          type: string
+        forward_port:
+          examples:
+            - 8080
+          format: int64
+          type: integer
+        locations:
+          items:
+            $ref: "#/components/schemas/LocationBody"
+          type:
+            - array
+            - "null"
+        scheme:
+          description: http or https
+          examples:
+            - http
+          type: string
+        websockets:
+          type: boolean
+      required:
+        - scheme
+        - forward_host
+        - forward_port
+      type: object
+    RedirectBody:
+      additionalProperties: false
+      properties:
+        code:
+          description: 301, 302, 307 or 308
+          examples:
+            - 301
+          format: int64
+          type: integer
+        domain:
+          examples:
+            - example.com
+          type: string
+        preserve_path:
+          type: boolean
+        scheme:
+          description: auto, http or https
+          examples:
+            - auto
+          type: string
+      required:
+        - scheme
+        - domain
+        - code
+      type: object
     SessionOutputBody:
       additionalProperties: false
       properties:
@@ -456,6 +739,30 @@ components:
           type: boolean
       required:
         - claimed
+      type: object
+    StreamBody:
+      additionalProperties: false
+      properties:
+        forward_host:
+          type: string
+        forward_port:
+          format: int64
+          type: integer
+        port:
+          examples:
+            - 2222
+          format: int64
+          type: integer
+        protocol:
+          description: tcp, udp or both
+          examples:
+            - tcp
+          type: string
+      required:
+        - port
+        - protocol
+        - forward_host
+        - forward_port
       type: object
     TokenBody:
       additionalProperties: false
@@ -738,6 +1045,248 @@ paths:
       summary: Start TOTP enrollment
       tags:
         - auth
+  /api/v1/hosts:
+    get:
+      description: API tokens only see hosts they have a hosts:read grant for.
+      operationId: list-hosts
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListHostsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List hosts
+      tags:
+        - hosts
+    post:
+      description: Answers 201, or 200 with dry_run=true (nothing is saved). The response has the nginx config diff.
+      operationId: create-host
+      parameters:
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostChangeBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Create a host
+      tags:
+        - hosts
+  /api/v1/hosts/{id}:
+    delete:
+      operationId: delete-host
+      parameters:
+        - description: Host ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Host ID
+            type: string
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostChangeBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete a host
+      tags:
+        - hosts
+    get:
+      operationId: get-host
+      parameters:
+        - description: Host ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Host ID
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetHostOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get a host
+      tags:
+        - hosts
+    put:
+      description: The body replaces the whole host. The ID in the path wins; id and timestamps are not writable.
+      operationId: update-host
+      parameters:
+        - description: Host ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Host ID
+            type: string
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HostInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostChangeBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Replace a host
+      tags:
+        - hosts
+  /api/v1/hosts/{id}/disable:
+    post:
+      operationId: disable-host
+      parameters:
+        - description: Host ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Host ID
+            type: string
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostChangeBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Disable a host
+      tags:
+        - hosts
+  /api/v1/hosts/{id}/enable:
+    post:
+      operationId: enable-host
+      parameters:
+        - description: Host ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Host ID
+            type: string
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HostChangeBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Enable a host
+      tags:
+        - hosts
   /api/v1/setup/claim:
     post:
       description: Creates the admin account and logs it in. Only works once.

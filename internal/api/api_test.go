@@ -17,6 +17,8 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
@@ -25,6 +27,7 @@ type fixture struct {
 	handler http.Handler
 	deps    Deps
 	userID  string
+	applier *fakeApplier
 }
 
 type testOut struct {
@@ -64,6 +67,7 @@ func newFixtureWith(t *testing.T, withUser bool) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ap := &fakeApplier{}
 	d := Deps{
 		Store:    s,
 		Users:    users,
@@ -73,6 +77,7 @@ func newFixtureWith(t *testing.T, withUser bool) *fixture {
 		TOTP:     auth.NewTOTP(s, box, now),
 		Tokens:   authz.NewTokens(s, now),
 		Audit:    audit.NewLogger(s, now),
+		Proxy:    proxy.NewService(s, hosts.NewRepo(s, now), ap, audit.NewLogger(s, now), []int{8080, 8081}),
 		Now:      now,
 	}
 	h, a := New(d)
@@ -83,7 +88,7 @@ func newFixtureWith(t *testing.T, withUser bool) *fixture {
 		OpMeta{Scope: authz.ScopeAuditRead}, ok)
 	Register(a, huma.Operation{OperationID: "test-body", Method: http.MethodPost, Path: "/api/v1/test/body"},
 		OpMeta{}, func(context.Context, *testIn) (*testOut, error) { return &testOut{}, nil })
-	return &fixture{handler: h, deps: d, userID: userID}
+	return &fixture{handler: h, deps: d, userID: userID, applier: ap}
 }
 
 func (f *fixture) do(method, path, body string, hdr map[string]string, cookie string) *httptest.ResponseRecorder {
