@@ -108,15 +108,23 @@ func TestUpdateAuditsBeforeAfterWithoutHashes(t *testing.T) {
 		ctx := context.Background()
 		svc, _, al := setup(t, s)
 
-		created, err := svc.CreateAccessList(ctx, actor, hosts.AccessList{
+		in := hosts.AccessList{
 			Name: "team", Satisfy: "all",
 			Users: []hosts.BasicUser{{Username: "bob", Password: "secret-1"}},
-		}, false)
+		}
+		created, err := svc.CreateAccessList(ctx, actor, in, false)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if created.Item.Users[0].PasswordHash != "" || created.Item.Users[0].Password != "" {
 			t.Fatalf("result leaks credentials: %+v", created.Item.Users)
+		}
+		if in.Users[0].Password != "secret-1" || in.Users[0].PasswordHash != "" {
+			t.Fatalf("caller input was changed: %+v", in.Users[0])
+		}
+		first, err := svc.repo.GetAccessList(ctx, s.DB, created.Item.ID)
+		if err != nil {
+			t.Fatal(err)
 		}
 		// empty password keeps the stored hash
 		if _, err := svc.UpdateAccessList(ctx, actor, created.Item.ID, hosts.AccessList{
@@ -126,7 +134,7 @@ func TestUpdateAuditsBeforeAfterWithoutHashes(t *testing.T) {
 			t.Fatal(err)
 		}
 		stored, err := svc.repo.GetAccessList(ctx, s.DB, created.Item.ID)
-		if err != nil || !strings.HasPrefix(stored.Users[0].PasswordHash, "$2a$") {
+		if err != nil || !strings.HasPrefix(stored.Users[0].PasswordHash, "$2a$") || stored.Users[0].PasswordHash != first.Users[0].PasswordHash {
 			t.Fatalf("stored user = %+v, err %v", stored.Users, err)
 		}
 

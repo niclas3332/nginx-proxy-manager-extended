@@ -52,12 +52,15 @@ func (s *Supervisor) Status() Status {
 	return s.status
 }
 
+// ErrNotRunning is returned by Reload when nginx is not running.
+var ErrNotRunning = errors.New("nginx is not running")
+
 // Reload sends SIGHUP to the running nginx.
 func (s *Supervisor) Reload() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.proc == nil {
-		return errors.New("nginx is not running")
+		return ErrNotRunning
 	}
 	if err := s.proc.Signal(syscall.SIGHUP); err != nil {
 		return fmt.Errorf("reload nginx: %w", err)

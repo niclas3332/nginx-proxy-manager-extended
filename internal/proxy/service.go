@@ -80,6 +80,9 @@ func NewService(s *store.Store, repo *hosts.Repo, ap Applier, a *audit.Logger, r
 	return &Service{s: s, repo: repo, ap: ap, audit: a, reserved: slices.Clone(reserved), log: slog.Default()}
 }
 
+// errNoChange is returned by a mutation function that has nothing to do: no render, no audit.
+var errNoChange = errors.New("no change")
+
 // change describes what a mutation did, for the audit log.
 type change struct {
 	action, kind, id string
@@ -98,6 +101,9 @@ func (s *Service) run(ctx context.Context, a Actor, dryRun bool, fn func(tx *sql
 	defer func() { _ = tx.Rollback() }() // no-op after Commit
 
 	ch, err := fn(tx)
+	if errors.Is(err, errNoChange) {
+		return "", nil
+	}
 	if err != nil {
 		return "", err
 	}
@@ -122,9 +128,10 @@ func (s *Service) run(ctx context.Context, a Actor, dryRun bool, fn func(tx *sql
 	var activateErr error
 	if err := p.Activate(); err != nil {
 		s.log.Error("activating nginx config failed after commit", "action", ch.action, "target", ch.id, "error", err)
+		p.Discard()
 		activateErr = fmt.Errorf("%w: %w", ErrActivateFailed, err)
 	}
-	s.record(ctx, a, ch)
+	s.record(context.WithoutCancel(ctx), a, ch)
 	return diff, activateErr
 }
 
@@ -232,6 +239,9 @@ func (s *Service) SetHostEnabled(ctx context.Context, a Actor, id string, enable
 			return change{}, err
 		}
 		h = old
+		if old.Enabled == enabled {
+			return change{}, errNoChange
+		}
 		h.Enabled = enabled
 		if err := s.repo.UpdateHost(ctx, tx, &h); err != nil {
 			return change{}, err
@@ -267,29 +277,24 @@ func scrub(a hosts.AccessList) hosts.AccessList {
 	return a
 }
 
-// prepareUsers fills PasswordHash of every user: a new Password is hashed, an empty Password keeps the hash
-// of the old user with the same username. A client-supplied PasswordHash is always ignored. Password is cleared.
-func prepareUsers(a *hosts.AccessList, old *hosts.AccessList) error {
-	oldHash := map[string]string{}
-	if old != nil {
-		for _, u := range old.Users {
-			oldHash[u.Username] = u.PasswordHash
-		}
-	}
+// hashUsers runs before the transaction. It copies Users (the caller's slice stays untouched), validates the list
+// and replaces every non-empty Password by its bcrypt hash. A client-supplied PasswordHash is always ignored.
+// Users with an empty Password end up with an empty PasswordHash; fillUsers resolves them from the stored list.
+func hashUsers(a *hosts.AccessList) error {
+	a.Users = slices.Clone(a.Users)
+	check := *a
+	check.Users = slices.Clone(a.Users)
 	for i := range a.Users {
-		u := &a.Users[i]
-		u.PasswordHash = ""
-		if u.Password == "" {
-			h, ok := oldHash[u.Username]
-			if !ok {
-				return &hosts.ValidationError{Field: fmt.Sprintf("access_list.users[%d].password", i), Reason: "required"}
-			}
-			u.PasswordHash = h
+		a.Users[i].PasswordHash = ""
+		check.Users[i].PasswordHash = ""
+		if check.Users[i].Password == "" {
+			check.Users[i].PasswordHash = "-" // placeholder, only so Validate accepts the user
 		}
 	}
-	if err := a.Validate(); err != nil {
+	if err := check.Validate(); err != nil {
 		return err
 	}
+	a.Name = check.Name
 	for i := range a.Users {
 		u := &a.Users[i]
 		if u.Password != "" {
@@ -298,15 +303,37 @@ func prepareUsers(a *hosts.AccessList, old *hosts.AccessList) error {
 				return err
 			}
 			u.PasswordHash = string(h)
+			u.Password = ""
 		}
-		u.Password = ""
 	}
 	return nil
 }
 
+// fillUsers gives users without a hash the stored hash of the user with the same username.
+func fillUsers(a *hosts.AccessList, old *hosts.AccessList) error {
+	oldHash := map[string]string{}
+	if old != nil {
+		for _, u := range old.Users {
+			oldHash[u.Username] = u.PasswordHash
+		}
+	}
+	for i := range a.Users {
+		u := &a.Users[i]
+		if u.PasswordHash != "" {
+			continue
+		}
+		h, ok := oldHash[u.Username]
+		if !ok {
+			return &hosts.ValidationError{Field: fmt.Sprintf("access_list.users[%d].password", i), Reason: "required"}
+		}
+		u.PasswordHash = h
+	}
+	return a.Validate()
+}
+
 func (s *Service) CreateAccessList(ctx context.Context, a Actor, al hosts.AccessList, dryRun bool) (Result[hosts.AccessList], error) {
 	al.ID = ""
-	if err := prepareUsers(&al, nil); err != nil {
+	if err := hashUsers(&al); err != nil {
 		return Result[hosts.AccessList]{}, err
 	}
 	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
@@ -320,12 +347,15 @@ func (s *Service) CreateAccessList(ctx context.Context, a Actor, al hosts.Access
 
 func (s *Service) UpdateAccessList(ctx context.Context, a Actor, id string, al hosts.AccessList, dryRun bool) (Result[hosts.AccessList], error) {
 	al.ID = id
+	if err := hashUsers(&al); err != nil {
+		return Result[hosts.AccessList]{}, err
+	}
 	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
 		old, err := s.repo.GetAccessList(ctx, tx, id)
 		if err != nil {
 			return change{}, err
 		}
-		if err := prepareUsers(&al, &old); err != nil {
+		if err := fillUsers(&al, &old); err != nil {
 			return change{}, err
 		}
 		if err := s.repo.UpdateAccessList(ctx, tx, &al); err != nil {

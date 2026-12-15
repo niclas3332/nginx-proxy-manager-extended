@@ -2,6 +2,7 @@ package nginx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
@@ -37,14 +38,15 @@ func (c *Controller) Prepare(ctx context.Context, st hosts.State) (*Pending, err
 // Diff is the unified diff against the active generation.
 func (p *Pending) Diff() string { return p.gen.Diff }
 
-// Activate switches to the generation and reloads nginx when the supervisor reports it is running.
+// Activate switches to the generation and reloads nginx when nginx is running.
 // A stopped nginx is not reloaded: it starts with the new config.
 func (p *Pending) Activate() error {
 	if err := p.c.Manager.Activate(p.gen); err != nil {
 		return err
 	}
-	if p.c.Supervisor != nil && p.c.Supervisor.Status().Running {
-		if err := p.c.Supervisor.Reload(); err != nil {
+	if p.c.Supervisor != nil {
+		// not running: the restart reads "current", so there is nothing to reload
+		if err := p.c.Supervisor.Reload(); err != nil && !errors.Is(err, ErrNotRunning) {
 			return fmt.Errorf("activated generation, reload failed: %w", err)
 		}
 	}
