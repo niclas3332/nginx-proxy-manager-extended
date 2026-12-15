@@ -43,6 +43,36 @@ func TestHostValidationRejectsInjection(t *testing.T) {
 			a := &AccessList{Name: "x", Satisfy: "all", Users: []BasicUser{{Username: "ok", Password: "p"}, {Username: "a:b", Password: "p"}}}
 			return a.Validate()
 		}},
+		{name: "hash newline", field: "access_list.users[0].password_hash", check: func(*Host) error {
+			a := &AccessList{Name: "x", Satisfy: "all", Users: []BasicUser{{Username: "u", PasswordHash: "x\nadmin:$2a$10$abc"}}}
+			return a.Validate()
+		}},
+		{name: "hash colon", field: "access_list.users[0].password_hash", check: func(*Host) error {
+			a := &AccessList{Name: "x", Satisfy: "all", Users: []BasicUser{{Username: "u", PasswordHash: "a:b"}}}
+			return a.Validate()
+		}},
+		{name: "hash space", field: "access_list.users[0].password_hash", check: func(*Host) error {
+			a := &AccessList{Name: "x", Satisfy: "all", Users: []BasicUser{{Username: "u", PasswordHash: "a b"}}}
+			return a.Validate()
+		}},
+		{name: "password too long", field: "access_list.users[0].password", check: func(*Host) error {
+			a := &AccessList{Name: "x", Satisfy: "all", Users: []BasicUser{{Username: "u", Password: strings.Repeat("a", 73)}}}
+			return a.Validate()
+		}},
+		{name: "duplicate username", field: "access_list.users[1].username", check: func(*Host) error {
+			a := &AccessList{Name: "x", Satisfy: "all", Users: []BasicUser{{Username: "u", Password: "p"}, {Username: "u", Password: "p"}}}
+			return a.Validate()
+		}},
+		{name: "blank network name", field: "name", check: func(*Host) error {
+			return (&Network{Name: "   "}).Validate()
+		}},
+		{name: "stream deny", field: "network.deny", check: func(*Host) error {
+			h := &Host{Name: "s", Kind: KindStream, Stream: &StreamConfig{Port: 2222, Protocol: "tcp", Host: "10.0.0.5", ForwardPort: 22},
+				Network: NetworkPolicy{Mode: "everyone", Deny: "x;y"}}
+			return h.Normalize()
+		}},
+		{name: "host id", field: "id", mut: func(h *Host) { h.ID = "a/../b" }},
+		{name: "too many domains", field: "domains", mut: func(h *Host) { h.Domains = make([]string, 101) }},
 		{name: "username space", field: "access_list.users[0].username", check: func(*Host) error {
 			a := &AccessList{Name: "x", Satisfy: "all", Users: []BasicUser{{Username: "a b", Password: "p"}}}
 			return a.Validate()

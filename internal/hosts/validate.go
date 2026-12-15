@@ -17,7 +17,11 @@ const (
 	maxSnippetBytes = 64 << 10
 	maxPathLen      = 256
 	maxNameRunes    = 100
-	maxPasswordLen  = 1024
+	maxPasswordLen  = 72 // bcrypt truncates silently beyond 72 bytes
+	maxUsers        = 100
+	maxRules        = 200
+	maxCIDRs        = 500
+	maxIDs          = 50
 	maxDomainLen    = 253
 )
 
@@ -122,6 +126,9 @@ func validCIDR(field, s string) error {
 }
 
 func validCIDRs(field string, cidrs []string) error {
+	if len(cidrs) > maxCIDRs {
+		return invalid(field, "at most 500 CIDRs")
+	}
 	for i, c := range cidrs {
 		if err := validCIDR(fieldIdx(field, i), c); err != nil {
 			return err
@@ -133,6 +140,9 @@ func validCIDRs(field string, cidrs []string) error {
 func canonicalCIDRs(field string, cidrs []string) ([]string, error) {
 	if len(cidrs) == 0 {
 		return cidrs, nil
+	}
+	if len(cidrs) > maxCIDRs {
+		return nil, invalid(field, "at most 500 CIDRs")
 	}
 	out := make([]string, 0, len(cidrs))
 	for i, c := range cidrs {
@@ -158,7 +168,7 @@ func validSnippet(field, s string) error {
 
 func validName(name string) error {
 	n := utf8.RuneCountInString(name)
-	if n < 1 || n > maxNameRunes || !utf8.ValidString(name) {
+	if strings.Trim(name, " ") == "" || n < 1 || n > maxNameRunes || !utf8.ValidString(name) {
 		return invalid("name", "must be 1 to 100 characters")
 	}
 	for _, r := range name {
@@ -176,10 +186,20 @@ func validID(field, s string) error {
 	return nil
 }
 
+func validOptionalID(field, s string) error {
+	if s == "" {
+		return nil
+	}
+	return validID(field, s)
+}
+
 // Normalize trims and canonicalizes the host (domains to lowercase punycode, sorted and deduplicated;
 // CIDRs in canonical masked form, sorted and deduplicated) and then validates it.
 func (h *Host) Normalize() error {
 	h.Name = strings.TrimSpace(h.Name)
+	if len(h.Domains) > maxDomains {
+		return invalid("domains", "must contain 1 to 100 domains")
+	}
 	if len(h.Domains) > 0 {
 		out := make([]string, 0, len(h.Domains))
 		for i, d := range h.Domains {
@@ -225,6 +245,9 @@ func (h *Host) Normalize() error {
 
 // Validate checks the host against the allow-lists. Call Normalize first for user input.
 func (h *Host) Validate() error {
+	if err := validOptionalID("id", h.ID); err != nil {
+		return err
+	}
 	if err := validName(h.Name); err != nil {
 		return err
 	}
@@ -284,12 +307,15 @@ func (h *Host) Validate() error {
 			return err
 		}
 	}
+	if len(h.ProxyProfileIDs) > maxIDs {
+		return invalid("proxy_profile_ids", "at most 50 profiles")
+	}
 	for i, id := range h.ProxyProfileIDs {
 		if err := validID(fieldIdx("proxy_profile_ids", i), id); err != nil {
 			return err
 		}
 	}
-	return h.Network.validate(h.Kind == KindStream)
+	return h.Network.validate()
 }
 
 func (p *ProxyConfig) validate() error {
@@ -355,12 +381,12 @@ func (s *StreamConfig) validate() error {
 	return validPort("stream.forward_port", s.ForwardPort)
 }
 
-// validate checks the policy. For streams Deny is ignored (streams always close the connection).
-func (n *NetworkPolicy) validate(stream bool) error {
+// validate checks the policy. Deny is always validated; streams ignore it when rendering (they always close).
+func (n *NetworkPolicy) validate() error {
 	if !inList(n.Mode, "everyone", "local", "vpn", "custom") {
 		return invalid("network.mode", "must be everyone, local, vpn or custom")
 	}
-	if !stream && !inList(n.Deny, "", "403", "404", "close") {
+	if !inList(n.Deny, "", "403", "404", "close") {
 		return invalid("network.deny", "must be 403, 404 or close")
 	}
 	if n.Mode == "custom" {
@@ -369,6 +395,9 @@ func (n *NetworkPolicy) validate(stream bool) error {
 		}
 	} else if len(n.NetworkIDs) > 0 || len(n.CIDRs) > 0 {
 		return invalid("network.mode", "networks and CIDRs are only allowed in custom mode")
+	}
+	if len(n.NetworkIDs) > maxIDs {
+		return invalid("network.network_ids", "at most 50 networks")
 	}
 	for i, id := range n.NetworkIDs {
 		if err := validID(fieldIdx("network.network_ids", i), id); err != nil {
@@ -380,19 +409,34 @@ func (n *NetworkPolicy) validate(stream bool) error {
 
 // Validate checks the access list. Each user needs a valid username and either a Password or a PasswordHash.
 func (a *AccessList) Validate() error {
+	a.Name = strings.Trim(a.Name, " ")
+	if err := validOptionalID("id", a.ID); err != nil {
+		return err
+	}
+	if len(a.Users) > maxUsers {
+		return invalid("access_list.users", "at most 100 users")
+	}
+	if len(a.Rules) > maxRules {
+		return invalid("access_list.rules", "at most 200 rules")
+	}
 	if err := validName(a.Name); err != nil {
 		return err
 	}
 	if !inList(a.Satisfy, "all", "any") {
 		return invalid("access_list.satisfy", "must be all or any")
 	}
+	seen := map[string]bool{}
 	for i, u := range a.Users {
 		f := "access_list.users[" + itoa(i) + "]"
 		if !usernameRe.MatchString(u.Username) {
 			return invalid(f+".username", "must be 1 to 64 characters of letters, digits and ._@-")
 		}
+		if seen[u.Username] {
+			return invalid(f+".username", "duplicate username")
+		}
+		seen[u.Username] = true
 		if len(u.Password) > maxPasswordLen {
-			return invalid(f+".password", "must be at most 1024 bytes")
+			return invalid(f+".password", "must be at most 72 bytes")
 		}
 		if u.Password == "" && u.PasswordHash == "" {
 			return invalid(f+".password", "required")
@@ -415,6 +459,10 @@ func (a *AccessList) Validate() error {
 
 // Validate checks the network.
 func (n *Network) Validate() error {
+	n.Name = strings.Trim(n.Name, " ")
+	if err := validOptionalID("id", n.ID); err != nil {
+		return err
+	}
 	if err := validName(n.Name); err != nil {
 		return err
 	}
@@ -423,6 +471,10 @@ func (n *Network) Validate() error {
 
 // Validate checks the proxy profile. An enabled profile needs at least one CIDR.
 func (p *ProxyProfile) Validate() error {
+	p.Name = strings.Trim(p.Name, " ")
+	if err := validOptionalID("id", p.ID); err != nil {
+		return err
+	}
 	if err := validName(p.Name); err != nil {
 		return err
 	}
