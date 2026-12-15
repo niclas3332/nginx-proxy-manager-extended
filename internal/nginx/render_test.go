@@ -75,7 +75,8 @@ func TestRenderNetworkRestriction(t *testing.T) {
 	h := proxyHost(idA, "10.0.0.5")
 	h.Network = hosts.NetworkPolicy{Mode: "local", Deny: "close"}
 	f := mustRender(t, hosts.State{Hosts: []hosts.Host{h}}, opts())
-	mustContain(t, "nginx.conf", string(f["nginx.conf"]), "geo $npme_net_0190ab12_0000_7000_8000_00000000000a {", "192.168.0.0/16 1;")
+	mustContain(t, "nginx.conf", string(f["nginx.conf"]), "geo $npme_net_0190ab12_0000_7000_8000_00000000000a {", "192.168.0.0/16 1;",
+		"variables_hash_bucket_size 128;", "variables_hash_max_size 4096;")
 	mustContain(t, "host", string(f["http/"+idA+".conf"]), "if ($npme_net_0190ab12_0000_7000_8000_00000000000a = 0) {", "return 444;")
 }
 
@@ -153,7 +154,7 @@ func TestRenderStream(t *testing.T) {
 	o.StreamModule = "/usr/lib/nginx/modules/ngx_stream_module.so"
 	f := mustRender(t, hosts.State{Hosts: []hosts.Host{h}}, o)
 	mustContain(t, "stream", string(f["stream/"+idA+".conf"]), "listen 5353 udp;", "proxy_pass [fd00::5]:53;")
-	mustContain(t, "nginx.conf", string(f["nginx.conf"]), "load_module /usr/lib/nginx/modules/ngx_stream_module.so;", "stream {")
+	mustContain(t, "nginx.conf", string(f["nginx.conf"]), "load_module /usr/lib/nginx/modules/ngx_stream_module.so;", "stream {\n    variables_hash_bucket_size 128;")
 
 	o.StreamModule = ""
 	if _, err := Render(hosts.State{Hosts: []hosts.Host{h}}, o); !errors.Is(err, ErrStreamUnsupported) || !errors.Is(err, hosts.ErrInvalid) {

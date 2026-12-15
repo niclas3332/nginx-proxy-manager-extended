@@ -32,6 +32,8 @@ http {
 {{- end}}
     default_type application/octet-stream;
     server_tokens off;
+    variables_hash_bucket_size 128;
+    variables_hash_max_size 4096;
     access_log off;
 
     client_body_temp_path {{.RunDir}}/nginx/client_body;
@@ -74,6 +76,7 @@ http {
 {{- if .StreamModule}}
 
 stream {
+    variables_hash_bucket_size 128;
     include {{.GenDir}}/stream/*.conf;
 }
 {{- end}}
