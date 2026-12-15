@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"os"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/api"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
 )
 
@@ -29,7 +30,15 @@ func main() {
 		}
 	case "version":
 		fmt.Printf("npme %s (%s)\n", version.Version, version.Commit)
-	case "serve", "openapi", "healthcheck":
+	case "openapi":
+		_, h := api.New(api.Deps{})
+		b, err := api.OpenAPIYAML(h)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "openapi:", err)
+			os.Exit(1)
+		}
+		_, _ = os.Stdout.Write(b)
+	case "serve", "healthcheck":
 		fmt.Fprintf(os.Stderr, "npme %s: not implemented yet\n", os.Args[1])
 		os.Exit(2)
 	default:

@@ -1,0 +1,213 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+)
+
+type fixture struct {
+	handler http.Handler
+	deps    Deps
+	userID  string
+}
+
+type testOut struct {
+	Body struct {
+		OK bool `json:"ok"`
+	}
+}
+
+type testIn struct {
+	Body struct {
+		Name string `json:"name" minLength:"3"`
+	}
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	ctx := context.Background()
+	s, err := store.Open(ctx, config.DriverSQLite, filepath.Join(t.TempDir(), "npme.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	now := func() time.Time { return time.Now() }
+	users := auth.NewUsers(s)
+	user, err := users.Create(ctx, "admin", "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Deps{
+		Store:    s,
+		Users:    users,
+		Sessions: auth.NewSessions(s, now),
+		Tokens:   authz.NewTokens(s, now),
+		Now:      now,
+	}
+	h, a := New(d)
+	ok := func(context.Context, *struct{}) (*testOut, error) { return &testOut{}, nil }
+	Register(a, huma.Operation{OperationID: "test-read", Method: http.MethodGet, Path: "/api/v1/test/audit"},
+		OpMeta{Scope: authz.ScopeAuditRead}, ok)
+	Register(a, huma.Operation{OperationID: "test-write", Method: http.MethodPost, Path: "/api/v1/test/audit"},
+		OpMeta{Scope: authz.ScopeAuditRead}, ok)
+	Register(a, huma.Operation{OperationID: "test-body", Method: http.MethodPost, Path: "/api/v1/test/body"},
+		OpMeta{}, func(context.Context, *testIn) (*testOut, error) { return &testOut{}, nil })
+	return &fixture{handler: h, deps: d, userID: user.ID}
+}
+
+func (f *fixture) do(method, path, body string, hdr map[string]string, cookie string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range hdr {
+		req.Header.Set(k, v)
+	}
+	if cookie != "" {
+		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookie})
+	}
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func decode(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+		t.Fatalf("decode %q: %v", rec.Body.String(), err)
+	}
+	return m
+}
+
+func TestVersionIsPublic(t *testing.T) {
+	f := newFixture(t)
+	rec := f.do("GET", "/api/v1/system/version", "", nil, "")
+	if rec.Code != 200 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if _, ok := decode(t, rec)["version"]; !ok {
+		t.Fatalf("no version field: %s", rec.Body)
+	}
+}
+
+func TestOpenAPIServed(t *testing.T) {
+	f := newFixture(t)
+	rec := f.do("GET", "/api/v1/openapi.json", "", nil, "")
+	if rec.Code != 200 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if v, _ := decode(t, rec)["openapi"].(string); !strings.HasPrefix(v, "3.1") {
+		t.Fatalf("openapi version %q", v)
+	}
+	rec = f.do("GET", "/api/docs", "", nil, "")
+	if rec.Code != 200 || !strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("docs: %d %s", rec.Code, rec.Header().Get("Content-Type"))
+	}
+}
+
+func TestUnauthenticated(t *testing.T) {
+	f := newFixture(t)
+	rec := f.do("GET", "/api/v1/test/audit", "", nil, "")
+	if rec.Code != 401 {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/problem+json" {
+		t.Fatalf("content type %q", ct)
+	}
+	if c := decode(t, rec)["code"]; c != "unauthenticated" {
+		t.Fatalf("code %v", c)
+	}
+}
+
+func (f *fixture) token(t *testing.T, scope authz.Scope) string {
+	t.Helper()
+	plain, _, err := f.deps.Tokens.Create(context.Background(),
+		authz.SessionPrincipal(f.userID, "admin"), "t",
+		[]authz.Grant{{Scope: scope, Kind: authz.KindAll, ID: "*"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plain
+}
+
+func TestMissingScope(t *testing.T) {
+	f := newFixture(t)
+	tok := f.token(t, authz.ScopeAnalyticsRead)
+	rec := f.do("GET", "/api/v1/test/audit", "", map[string]string{"Authorization": "Bearer " + tok}, "")
+	if rec.Code != 403 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	m := decode(t, rec)
+	if m["code"] != "missing_scope" {
+		t.Fatalf("code %v", m["code"])
+	}
+	if hint, _ := m["hint"].(string); !strings.Contains(hint, "audit:read") {
+		t.Fatalf("hint %q", hint)
+	}
+}
+
+func TestCSRFHeader(t *testing.T) {
+	f := newFixture(t)
+	cookie, _, err := f.deps.Sessions.Create(context.Background(), f.userID, "127.0.0.1", "ua")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := f.do("POST", "/api/v1/test/audit", "", nil, cookie)
+	if rec.Code != 403 || decode(t, rec)["code"] != "csrf_header_missing" {
+		t.Fatalf("without header: %d %s", rec.Code, rec.Body)
+	}
+	rec = f.do("POST", "/api/v1/test/audit", "", map[string]string{"X-NPME-Request": "1"}, cookie)
+	if rec.Code != 200 {
+		t.Fatalf("with header: %d %s", rec.Code, rec.Body)
+	}
+	tok := f.token(t, authz.ScopeAuditRead)
+	rec = f.do("POST", "/api/v1/test/audit", "", map[string]string{"Authorization": "Bearer " + tok}, "")
+	if rec.Code != 200 {
+		t.Fatalf("bearer: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestValidationErrorHasCode(t *testing.T) {
+	f := newFixture(t)
+	cookie, _, err := f.deps.Sessions.Create(context.Background(), f.userID, "127.0.0.1", "ua")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := f.do("POST", "/api/v1/test/body", `{"name":"x"}`, map[string]string{"X-NPME-Request": "1"}, cookie)
+	if rec.Code != 422 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	if c := decode(t, rec)["code"]; c != "validation_failed" {
+		t.Fatalf("code %v", c)
+	}
+}
+
+func TestOpenAPIFileUpToDate(t *testing.T) {
+	_, h := New(Deps{})
+	got, err := OpenAPIYAML(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(filepath.Join("..", "..", "api", "openapi.yaml"))
+	if err != nil {
+		t.Fatalf("read api/openapi.yaml: %v (run `make openapi`)", err)
+	}
+	if string(got) != string(want) {
+		t.Fatal("api/openapi.yaml is out of date: run `make openapi`")
+	}
+}

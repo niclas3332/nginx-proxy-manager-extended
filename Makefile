@@ -11,4 +11,7 @@ pg-down:
 test-pg:
 	NPME_TEST_POSTGRES_DSN="postgres://postgres:test@localhost:55432/postgres?sslmode=disable" go test -race ./...
 
-.PHONY: test pg-up pg-down test-pg
+openapi:
+	go run ./cmd/npme openapi > api/openapi.yaml
+
+.PHONY: openapi test pg-up pg-down test-pg

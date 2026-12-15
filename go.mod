@@ -1,8 +1,9 @@
 module github.com/niclas3332/nginx-proxy-manager-extended
 
-go 1.26.0
+go 1.26.10
 
 require (
+	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/pquerna/otp v1.5.0

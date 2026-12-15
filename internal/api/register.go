@@ -1,0 +1,35 @@
+package api
+
+import (
+	"context"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+)
+
+const metaKey = "npme"
+
+// OpMeta is the access rule of one operation, enforced by the middleware.
+type OpMeta struct {
+	Scope       authz.Scope // required scope; empty means any authenticated principal
+	Public      bool        // no authentication needed
+	SessionOnly bool        // API tokens are rejected
+}
+
+// Register adds an operation with its access rule.
+func Register[I, O any](h huma.API, op huma.Operation, meta OpMeta, handler func(context.Context, *I) (*O, error)) {
+	if op.Metadata == nil {
+		op.Metadata = map[string]any{}
+	}
+	op.Metadata[metaKey] = meta
+	switch {
+	case meta.Public:
+		op.Security = []map[string][]string{}
+	case meta.SessionOnly:
+		op.Security = []map[string][]string{{"session": {}}}
+	default:
+		op.Security = []map[string][]string{{"bearer": {}}, {"session": {}}}
+	}
+	huma.Register(h, op, handler)
+}
