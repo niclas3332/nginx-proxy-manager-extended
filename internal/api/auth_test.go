@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -164,5 +166,44 @@ func TestAuditEntriesWritten(t *testing.T) {
 		if !seen[want] {
 			t.Errorf("no %s entry; have %v", want, seen)
 		}
+	}
+}
+
+func TestTOTPCodeGuessingRateLimitedPerIP(t *testing.T) {
+	f := newFixture(t)
+	cookie := sessionCookieOf(t, f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), nil, ""))
+	hdr := map[string]string{loginHeader: "1"}
+	rec := f.do("POST", "/api/v1/auth/totp/enroll", "", hdr, cookie)
+	secret, _ := decode(t, rec)["secret"].(string)
+	code, _ := totp.GenerateCode(secret, time.Now())
+	if rec := f.do("POST", "/api/v1/auth/totp/confirm", `{"code":"`+code+`"}`, hdr, cookie); rec.Code != 204 {
+		t.Fatalf("confirm: %d %s", rec.Code, rec.Body)
+	}
+
+	from := func(addr, path, body string, withCookie bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set(loginHeader, "1")
+		req.RemoteAddr = addr
+		if withCookie {
+			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookie})
+		}
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+		return rec
+	}
+	for i := 0; i < 5; i++ {
+		rec := from("198.51.100.1:1000", "/api/v1/auth/totp/disable", `{"code":"000000"}`, true)
+		if rec.Code != 422 || decode(t, rec)["code"] != "totp_invalid" {
+			t.Fatalf("attempt %d: %d %s", i+1, rec.Code, rec.Body)
+		}
+	}
+	rec = from("198.51.100.1:1000", "/api/v1/auth/totp/disable", `{"code":"000000"}`, true)
+	if rec.Code != 429 || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("6th disable from A: %d %s", rec.Code, rec.Body)
+	}
+	rec = from("203.0.113.7:2000", "/api/v1/auth/login", loginBody("admin", "wrong password!!", ""), false)
+	if rec.Code != 401 || decode(t, rec)["code"] != "invalid_credentials" {
+		t.Fatalf("login from B: %d %s", rec.Code, rec.Body)
 	}
 }

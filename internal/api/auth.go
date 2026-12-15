@@ -223,7 +223,13 @@ func registerAuth(h huma.API, d Deps) {
 		DefaultStatus: http.StatusNoContent,
 	}, OpMeta{SessionOnly: true}, func(ctx context.Context, in *codeInput) (*struct{}, error) {
 		p, _ := authz.FromContext(ctx)
+		if ok, wait := d.Limiter.Allowed(in.ip); !ok {
+			return nil, tooManyAttempts(wait)
+		}
 		err := d.TOTP.ConfirmEnroll(ctx, p.UserID, in.Body.Code)
+		if errors.Is(err, auth.ErrTOTPInvalid) || errors.Is(err, auth.ErrTOTPReplay) {
+			d.Limiter.Fail(in.ip)
+		}
 		if err := totpCodeError(err); err != nil {
 			return nil, err
 		}
@@ -244,7 +250,13 @@ func registerAuth(h huma.API, d Deps) {
 		DefaultStatus: http.StatusNoContent,
 	}, OpMeta{SessionOnly: true}, func(ctx context.Context, in *codeInput) (*struct{}, error) {
 		p, _ := authz.FromContext(ctx)
+		if ok, wait := d.Limiter.Allowed(in.ip); !ok {
+			return nil, tooManyAttempts(wait)
+		}
 		err := d.TOTP.Disable(ctx, p.UserID, in.Body.Code)
+		if errors.Is(err, auth.ErrTOTPInvalid) || errors.Is(err, auth.ErrTOTPReplay) {
+			d.Limiter.Fail(in.ip)
+		}
 		if err := totpCodeError(err); err != nil {
 			return nil, err
 		}
