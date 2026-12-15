@@ -89,7 +89,7 @@ func (st *Setup) Claim(ctx context.Context, code, username, password string) (Us
 	if err := checkPassword(password); err != nil {
 		return User{}, err
 	}
-	hash, err := HashPassword(password)
+	hash, err := HashPassword(ctx, password)
 	if err != nil {
 		return User{}, err
 	}

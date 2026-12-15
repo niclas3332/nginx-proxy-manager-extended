@@ -20,9 +20,10 @@ var (
 
 // verifyDummy burns the same time as a real password check, so unknown users
 // cannot be told apart from wrong passwords by response time.
-func verifyDummy(password string) {
-	dummyHashOnce.Do(func() { dummyHash, _ = auth.HashPassword("npme-dummy-password") })
-	_, _ = auth.VerifyPassword(dummyHash, password)
+func verifyDummy(ctx context.Context, password string) {
+	// The dummy hash is cached for the whole process, so it must not depend on this request's context.
+	dummyHashOnce.Do(func() { dummyHash, _ = auth.HashPassword(context.Background(), "npme-dummy-password") })
+	_, _ = auth.VerifyPassword(ctx, password, dummyHash)
 }
 
 type loginInput struct {
@@ -112,14 +113,14 @@ func registerAuth(h huma.API, d Deps) {
 
 		user, hash, err := d.Users.GetByUsername(ctx, username)
 		if errors.Is(err, auth.ErrNotFound) {
-			verifyDummy(in.Body.Password)
+			verifyDummy(ctx, in.Body.Password)
 			return fail("invalid_credentials", invalidCredentials())
 		}
 		if err != nil {
 			d.Log.Error("login: load user", "error", err)
 			return nil, internalError()
 		}
-		match, err := auth.VerifyPassword(hash, in.Body.Password)
+		match, err := auth.VerifyPassword(ctx, in.Body.Password, hash)
 		if err != nil {
 			d.Log.Error("login: verify password", "error", err)
 			return nil, internalError()

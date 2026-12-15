@@ -39,7 +39,7 @@ func (u *Users) Create(ctx context.Context, username, password string) (User, er
 	if err := checkPassword(password); err != nil {
 		return User{}, err
 	}
-	hash, err := HashPassword(password)
+	hash, err := HashPassword(ctx, password)
 	if err != nil {
 		return User{}, err
 	}
