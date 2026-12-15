@@ -18,6 +18,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -41,6 +42,7 @@ type Deps struct {
 	Tokens   *authz.Tokens
 	Audit    *audit.Logger
 	Proxy    *proxy.Service
+	Certs    *certs.Service
 	Nginx    *nginx.Controller // may be nil: /nginx/* answers 503
 	Now      func() time.Time
 	Log      *slog.Logger // nil uses slog.Default()
@@ -75,6 +77,9 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerAccessLists(h, d)
 	registerNetworks(h, d)
 	registerProxyProfiles(h, d)
+	registerDNSProviders(h)
+	registerDNSCredentials(h, d)
+	registerCertificates(h, d)
 	registerNginx(h, d)
 	return mux, h
 }

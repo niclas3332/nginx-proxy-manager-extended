@@ -181,6 +181,150 @@ components:
       required:
         - entries
       type: object
+    CertificateBody:
+      additionalProperties: false
+      properties:
+        challenge:
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        dns_credential_id:
+          type: string
+        domains:
+          description: "For custom certificates: the names read from the uploaded certificate"
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        email:
+          type: string
+        expired:
+          description: not_after is in the past
+          type: boolean
+        failures:
+          description: Consecutive failed orders
+          format: int64
+          type: integer
+        id:
+          type: string
+        issuer:
+          description: Common name of the issuer of the leaf certificate; empty until a certificate exists
+          type: string
+        key_type:
+          type: string
+        last_error:
+          description: Error of the last failed order, without credentials
+          type: string
+        name:
+          type: string
+        next_attempt_at:
+          description: When the next order is tried
+          format: date-time
+          type: string
+        not_after:
+          format: date-time
+          type: string
+        not_before:
+          format: date-time
+          type: string
+        source:
+          type: string
+        staging:
+          type: boolean
+        status:
+          description: pending, valid or failed
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - name
+        - source
+        - domains
+        - staging
+        - status
+        - expired
+        - failures
+        - created_at
+        - updated_at
+      type: object
+    CertificateChangeOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CertificateChangeOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        certificate:
+          $ref: "#/components/schemas/CertificateBody"
+        dry_run:
+          type: boolean
+      required:
+        - certificate
+        - dry_run
+      type: object
+    CertificateInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CertificateInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        cert_pem:
+          description: "custom only: certificate chain in PEM, leaf first. On update, omit cert_pem and key_pem to only rename the certificate; the uploaded certificate stays."
+          type: string
+        challenge:
+          description: "acme only: http or dns"
+          examples:
+            - http
+          type: string
+        dns_credential_id:
+          description: "acme only: required for challenge dns"
+          type: string
+        domains:
+          description: acme only. Wildcards (*.example.com) need challenge dns.
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        email:
+          description: "acme only: contact address for the ACME account"
+          type: string
+        key_pem:
+          description: "custom only: private key in PEM. Never returned."
+          type: string
+        key_type:
+          description: "acme only: ec256 (default), ec384, rsa2048 or rsa4096"
+          examples:
+            - ec256
+          type: string
+        name:
+          examples:
+            - Shop
+          minLength: 1
+          type: string
+        source:
+          description: acme (issued by Let's Encrypt or another ACME CA) or custom (uploaded)
+          examples:
+            - acme
+          type: string
+        staging:
+          description: "acme only: use the staging CA of Let's Encrypt (certificates are not trusted)"
+          type: boolean
+      required:
+        - name
+        - source
+      type: object
     ClaimInputBody:
       additionalProperties: false
       properties:
@@ -301,6 +445,133 @@ components:
         - grants
         - warning
       type: object
+    DnsCredentialBody:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        fields:
+          description: Names of the settings that are set; the values are never returned
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        id:
+          type: string
+        name:
+          type: string
+        provider:
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - name
+        - provider
+        - fields
+        - created_at
+        - updated_at
+      type: object
+    DnsCredentialChangeOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/DnsCredentialChangeOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dns_credential:
+          $ref: "#/components/schemas/DnsCredentialBody"
+        dry_run:
+          type: boolean
+      required:
+        - dns_credential
+        - dry_run
+      type: object
+    DnsCredentialInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/DnsCredentialInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        name:
+          examples:
+            - Cloudflare main
+          minLength: 1
+          type: string
+        provider:
+          description: Provider code from GET /api/v1/dns-providers
+          examples:
+            - cloudflare
+          type: string
+        values:
+          additionalProperties:
+            type: string
+          description: "Settings by environment variable name. Values are stored encrypted and never returned. On update: a non-empty value sets, an empty string removes the setting, an absent name keeps it. Changing the provider drops all stored values."
+          type: object
+      required:
+        - name
+        - provider
+        - values
+      type: object
+    DnsFieldBody:
+      additionalProperties: false
+      properties:
+        description:
+          type: string
+        name:
+          description: Environment variable name; use it as key in the values of a DNS credential
+          examples:
+            - CF_DNS_API_TOKEN
+          type: string
+      required:
+        - name
+        - description
+      type: object
+    DnsProviderBody:
+      additionalProperties: false
+      properties:
+        additional:
+          description: Optional settings
+          items:
+            $ref: "#/components/schemas/DnsFieldBody"
+          type:
+            - array
+            - "null"
+        code:
+          description: Provider code; use it as provider of a DNS credential
+          examples:
+            - cloudflare
+          type: string
+        credentials:
+          description: Settings that hold credentials
+          items:
+            $ref: "#/components/schemas/DnsFieldBody"
+          type:
+            - array
+            - "null"
+        name:
+          examples:
+            - Cloudflare
+          type: string
+        url:
+          type: string
+      required:
+        - code
+        - name
+        - url
+        - credentials
+        - additional
+      type: object
     EnrollOutputBody:
       additionalProperties: false
       properties:
@@ -347,6 +618,51 @@ components:
           $ref: "#/components/schemas/AccessListBody"
       required:
         - access_list
+      type: object
+    GetCertificateOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetCertificateOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        certificate:
+          $ref: "#/components/schemas/CertificateBody"
+      required:
+        - certificate
+      type: object
+    GetDNSCredentialOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetDNSCredentialOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dns_credential:
+          $ref: "#/components/schemas/DnsCredentialBody"
+      required:
+        - dns_credential
+      type: object
+    GetDNSProviderOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetDNSProviderOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        provider:
+          $ref: "#/components/schemas/DnsProviderBody"
+      required:
+        - provider
       type: object
     GetHostOutputBody:
       additionalProperties: false
@@ -602,6 +918,63 @@ components:
             - "null"
       required:
         - access_lists
+      type: object
+    ListCertificatesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListCertificatesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        certificates:
+          items:
+            $ref: "#/components/schemas/CertificateBody"
+          type:
+            - array
+            - "null"
+      required:
+        - certificates
+      type: object
+    ListDNSCredentialsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListDNSCredentialsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dns_credentials:
+          items:
+            $ref: "#/components/schemas/DnsCredentialBody"
+          type:
+            - array
+            - "null"
+      required:
+        - dns_credentials
+      type: object
+    ListDNSProvidersOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListDNSProvidersOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        providers:
+          items:
+            $ref: "#/components/schemas/DnsProviderBody"
+          type:
+            - array
+            - "null"
+      required:
+        - providers
       type: object
     ListHostsOutputBody:
       additionalProperties: false
@@ -1690,6 +2063,412 @@ paths:
       summary: Start TOTP enrollment
       tags:
         - auth
+  /api/v1/certificates:
+    get:
+      operationId: list-certificates
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListCertificatesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List certificates
+      tags:
+        - certificates
+    post:
+      description: Answers 201, or 200 with dry_run=true (nothing is saved). An ACME certificate starts as pending and is ordered in the background; poll status. A custom certificate is parsed and served at once. The private key is never returned.
+      operationId: create-certificate
+      parameters:
+        - description: Validate without saving
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without saving
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CertificateInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CertificateChangeOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Create a certificate
+      tags:
+        - certificates
+  /api/v1/certificates/{id}:
+    delete:
+      description: Answers 409 in_use while a host uses the certificate.
+      operationId: delete-certificate
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CertificateChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete a certificate
+      tags:
+        - certificates
+    get:
+      operationId: get-certificate
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetCertificateOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get a certificate
+      tags:
+        - certificates
+    put:
+      description: "ACME: a changed order (domains, challenge, credential, key type, staging) sets status pending; the old certificate is served until the new one arrives. Custom: a new cert_pem and key_pem replace the upload; without both, only the name changes."
+      operationId: update-certificate
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate without saving
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without saving
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CertificateInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CertificateChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Replace a certificate
+      tags:
+        - certificates
+  /api/v1/certificates/{id}/renew:
+    post:
+      description: Sets the ACME certificate to pending and wakes the worker; the order runs in the background. Resets the failure backoff. Custom certificates answer 422 not_renewable.
+      operationId: renew-certificate
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CertificateChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Renew a certificate now
+      tags:
+        - certificates
+  /api/v1/dns-credentials:
+    get:
+      operationId: list-dns-credentials
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListDNSCredentialsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List DNS credentials
+      tags:
+        - dns-credentials
+    post:
+      description: Answers 201, or 200 with dry_run=true (nothing is saved). The values are checked against the provider (422 dns_credentials_invalid) and are never returned.
+      operationId: create-dns-credential
+      parameters:
+        - description: Validate and check the values without saving them
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and check the values without saving them
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DnsCredentialInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DnsCredentialChangeOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Create a DNS credential
+      tags:
+        - dns-credentials
+  /api/v1/dns-credentials/{id}:
+    delete:
+      description: Answers 409 in_use while a certificate uses it.
+      operationId: delete-dns-credential
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DnsCredentialChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete a DNS credential
+      tags:
+        - dns-credentials
+    get:
+      operationId: get-dns-credential
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetDNSCredentialOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get a DNS credential
+      tags:
+        - dns-credentials
+    put:
+      description: "Name and provider are replaced. The values are merged into the stored ones: a non-empty value sets, an empty string removes the setting, an absent name keeps it. Changing the provider drops all stored values."
+      operationId: update-dns-credential
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate and check the values without saving them
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and check the values without saving them
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DnsCredentialInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DnsCredentialChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Update a DNS credential
+      tags:
+        - dns-credentials
+  /api/v1/dns-providers:
+    get:
+      description: The providers that can answer the ACME DNS-01 challenge, with the settings each one needs.
+      operationId: list-dns-providers
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListDNSProvidersOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List DNS providers
+      tags:
+        - dns-credentials
+  /api/v1/dns-providers/{code}:
+    get:
+      operationId: get-dns-provider
+      parameters:
+        - in: path
+          name: code
+          required: true
+          schema:
+            examples:
+              - cloudflare
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetDNSProviderOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get a DNS provider
+      tags:
+        - dns-credentials
   /api/v1/hosts:
     get:
       description: API tokens only see hosts they have a hosts:read grant for.

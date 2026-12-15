@@ -16,6 +16,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
@@ -78,6 +79,7 @@ func newFixtureWith(t *testing.T, withUser bool) *fixture {
 		Tokens:   authz.NewTokens(s, now),
 		Audit:    audit.NewLogger(s, now),
 		Proxy:    proxy.NewService(s, hosts.NewRepo(s, now), ap, audit.NewLogger(s, now), []int{8080, 8081}),
+		Certs:    certs.NewService(s, certs.NewRepo(s, box, now), nil, t.TempDir(), noReload{}, audit.NewLogger(s, now), now),
 		Now:      now,
 	}
 	h, a := New(d)
@@ -90,6 +92,10 @@ func newFixtureWith(t *testing.T, withUser bool) *fixture {
 		OpMeta{}, func(context.Context, *testIn) (*testOut, error) { return &testOut{}, nil })
 	return &fixture{handler: h, deps: d, userID: userID, applier: ap}
 }
+
+type noReload struct{}
+
+func (noReload) Apply(context.Context) error { return nil }
 
 func (f *fixture) do(method, path, body string, hdr map[string]string, cookie string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
