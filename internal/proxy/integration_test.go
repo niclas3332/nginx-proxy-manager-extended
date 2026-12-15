@@ -366,6 +366,9 @@ func TestHTTPSAndACMEPath(t *testing.T) {
 	h = n.createHost(t, h)
 	n.expectAnswer(t, "https", "secure.example.com", "/", nil, answer{status: http.StatusOK, body: "upstream"})
 	n.expectAnswer(t, "http", "secure.example.com", "/", nil, answer{status: http.StatusMovedPermanently, location: "https://secure.example.com/"})
+	// X-Forwarded-Proto from a source that no proxy profile trusts is ignored: still redirected
+	n.expectAnswer(t, "http", "secure.example.com", "/", map[string]string{"X-Forwarded-Proto": "https"},
+		answer{status: http.StatusMovedPermanently, location: "https://secure.example.com/"})
 
 	// X-Forwarded-Proto from a trusted proxy (custom profile 127.0.0.1/32, attached to the host): no redirect
 	p, err := n.svc.CreateProxyProfile(ctx, itActor, hosts.ProxyProfile{

@@ -46,7 +46,7 @@ func TestCreateTokenFromPreset(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("list: %d %s", rec.Code, rec.Body)
 	}
-	if strings.Contains(rec.Body.String(), plain) || strings.Contains(rec.Body.String(), strings.Split(plain, "_")[2]) {
+	if strings.Contains(rec.Body.String(), plain) || strings.Contains(rec.Body.String(), strings.SplitN(plain, "_", 3)[2]) {
 		t.Fatalf("list leaks the secret: %s", rec.Body)
 	}
 	if !strings.Contains(rec.Body.String(), m["id"].(string)) {
