@@ -51,3 +51,25 @@ func TestPresetsSensitivity(t *testing.T) {
 		}
 	}
 }
+
+func TestCovers(t *testing.T) {
+	cases := []struct {
+		name string
+		own  Grant
+		req  Grant
+		want bool
+	}{
+		{"specific vs kind wildcard", Grant{ScopeSitesRead, KindSite, "shop"}, Grant{ScopeSitesRead, KindSite, "*"}, false},
+		{"kind wildcard vs all kinds", Grant{ScopeSitesRead, KindSite, "*"}, Grant{ScopeSitesRead, KindAll, "*"}, false},
+		{"kind wildcard vs specific", Grant{ScopeSitesRead, KindSite, "*"}, Grant{ScopeSitesRead, KindSite, "shop"}, true},
+		{"all vs anything", Grant{ScopeSitesRead, KindAll, "*"}, Grant{ScopeSitesRead, KindApp, "x"}, true},
+		{"other kind", Grant{ScopeSitesRead, KindSite, "shop"}, Grant{ScopeSitesRead, KindApp, "shop"}, false},
+		{"sensitive scope not owned", Grant{ScopeSitesDeploy, KindAll, "*"}, Grant{ScopeTokensWrite, KindAll, "*"}, false},
+	}
+	for _, c := range cases {
+		p := Principal{Grants: []Grant{c.own}}
+		if got := p.Covers(c.req); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}

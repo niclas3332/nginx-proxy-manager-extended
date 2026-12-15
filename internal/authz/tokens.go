@@ -20,6 +20,7 @@ import (
 var (
 	ErrGrantExceedsOwn = errors.New("grant exceeds the creator's own grants")
 	ErrNoGrants        = errors.New("token needs at least one grant")
+	ErrInvalidGrant    = errors.New("invalid grant: unknown resource kind or empty resource id")
 	ErrTokenInvalid    = errors.New("invalid token")
 	ErrTokenNotFound   = errors.New("token not found")
 )
@@ -65,8 +66,15 @@ func normalize(grants []Grant) ([]Grant, error) {
 		if _, err := ParseScope(string(g.Scope)); err != nil {
 			return nil, err
 		}
-		if g.Kind == KindAll {
+		switch g.Kind {
+		case KindAll:
 			g.ID = "*"
+		case KindHost, KindSite, KindApp:
+			if g.ID == "" {
+				return nil, ErrInvalidGrant
+			}
+		default:
+			return nil, ErrInvalidGrant
 		}
 		if !seen[g] {
 			seen[g] = true

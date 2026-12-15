@@ -72,6 +72,11 @@ func TestGrantExceedsOwn(t *testing.T) {
 		if _, _, err := tk.Create(ctx, creator, "x", []Grant{{ScopeSitesDeploy, KindSite, "shop"}}, nil); err != nil {
 			t.Fatal(err)
 		}
+		for _, g := range []Grant{{ScopeSitesDeploy, "bogus", "shop"}, {ScopeSitesDeploy, KindSite, ""}} {
+			if _, _, err := tk.Create(ctx, creator, "x", []Grant{g}, nil); !errors.Is(err, ErrInvalidGrant) {
+				t.Fatalf("grant %+v: want ErrInvalidGrant, got %v", g, err)
+			}
+		}
 		if _, _, err := tk.Create(ctx, creator, "x", nil, nil); !errors.Is(err, ErrNoGrants) {
 			t.Fatalf("want ErrNoGrants, got %v", err)
 		}
@@ -112,6 +117,40 @@ func TestRevokedAndExpiredTokensRejected(t *testing.T) {
 		}
 		if _, err := tk.Authenticate(ctx, "garbage", ""); !errors.Is(err, ErrTokenInvalid) {
 			t.Errorf("garbage: %v", err)
+		}
+	})
+}
+
+func TestAuthenticateRejections(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		tk := NewTokens(s, func() time.Time { return fixedNow })
+		plain, tok, err := tk.Create(ctx, admin(), "t", []Grant{{ScopeHostsRead, KindAll, "*"}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exp := fixedNow
+		atNow, _, err := tk.Create(ctx, admin(), "e", []Grant{{ScopeHostsRead, KindAll, "*"}}, &exp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		secret := plain[len(plain)-43:]
+		wrongSecret := secret[:42] + "A"
+		if wrongSecret == secret {
+			wrongSecret = secret[:42] + "B"
+		}
+		cases := map[string]string{
+			"wrong secret":   "npme_" + tok.ID + "_" + wrongSecret,
+			"unknown id":     "npme_" + strings.Repeat("0", 32) + "_" + secret,
+			"uppercase id":   "npme_" + strings.ToUpper(tok.ID) + "_" + secret,
+			"wrong prefix":   "npmx_" + tok.ID + "_" + secret,
+			"too short":      plain[:len(plain)-1],
+			"expires at now": atNow,
+		}
+		for name, in := range cases {
+			if _, err := tk.Authenticate(ctx, in, ""); !errors.Is(err, ErrTokenInvalid) {
+				t.Errorf("%s: want ErrTokenInvalid, got %v", name, err)
+			}
 		}
 	})
 }
