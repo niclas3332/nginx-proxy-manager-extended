@@ -1,0 +1,469 @@
+// Package nginx renders nginx configuration files from a hosts.State.
+package nginx
+
+import (
+	"bytes"
+	"embed"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"text/template"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+)
+
+//go:embed templates/*.tmpl
+var templateFS embed.FS
+
+var tmpl = template.Must(template.ParseFS(templateFS, "templates/*.tmpl"))
+
+// Options configure the rendering.
+type Options struct {
+	GenDir       string // absolute dir the files will be written to (used in include paths)
+	RunDir       string // pid, temp paths, cache
+	HTTPPort     int
+	IPv6         bool
+	Resolver     string // "" = no resolver: name upstreams use plain proxy_pass
+	StreamModule string // path to ngx_stream_module.so; "" = stream unsupported
+	MimeTypes    string // path; "" = minimal inline types
+}
+
+// Files maps relative paths ("nginx.conf", "http/<host-id>.conf", "stream/<host-id>.conf", "htpasswd/<acl-id>") to content.
+type Files map[string][]byte
+
+var (
+	// ErrProfilesConflict: X-Real-IP cannot be combined with another header in one host.
+	ErrProfilesConflict = fmt.Errorf("proxy profiles: X-Real-IP cannot be combined with another header: %w", hosts.ErrInvalid)
+	// ErrStreamUnsupported: a stream host is enabled but nginx has no stream module.
+	ErrStreamUnsupported = fmt.Errorf("stream hosts are not supported by this nginx: %w", hosts.ErrInvalid)
+)
+
+var (
+	pathOptRe     = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
+	resolverOptRe = regexp.MustCompile(`^[A-Za-z0-9.:\[\] _-]+$`)
+	// cachedExt is the regex location for static files of a host with caching.
+	cachedExt = `~* \.(css|js|mjs|png|jpe?g|gif|ico|svg|webp|avif|woff2?|ttf)$`
+)
+
+func (o Options) validate() error {
+	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes} {
+		if p != "" && !pathOptRe.MatchString(p) {
+			return fmt.Errorf("nginx options: %s contains characters that are not allowed in a config path", name)
+		}
+	}
+	if o.GenDir == "" || o.RunDir == "" {
+		return errors.New("nginx options: GenDir and RunDir are required")
+	}
+	if o.HTTPPort < 1 || o.HTTPPort > 65535 {
+		return errors.New("nginx options: HTTPPort must be between 1 and 65535")
+	}
+	if o.Resolver != "" && !resolverOptRe.MatchString(o.Resolver) {
+		return errors.New("nginx options: Resolver contains characters that are not allowed")
+	}
+	return nil
+}
+
+// --- template data ---
+
+type geoView struct {
+	Var   string
+	CIDRs []string
+}
+
+type mainView struct {
+	Options
+	Geos []geoView
+}
+
+type realIPView struct {
+	CIDRs     []string
+	Header    string
+	Recursive bool
+}
+
+type aclView struct {
+	Satisfy  string // only when the list has users and rules
+	Rules    []string
+	DenyAll  bool
+	AuthFile string
+}
+
+type upstreamView struct {
+	URL   string
+	Var   bool // resolve at request time through a variable
+	HTTPS bool
+}
+
+type locationView struct {
+	Match      string
+	Upstream   upstreamView
+	Websockets bool
+	ClearAuth  bool
+	Cache      bool
+	Snippet    string
+}
+
+type serverView struct {
+	ID            string
+	Listens       []string
+	Names         string
+	RealIP        *realIPView
+	NetVar        string
+	NetReturn     string
+	BlockExploits bool
+	ACL           *aclView
+	Locations     []locationView
+	Return        string
+	Snippet       string
+}
+
+type streamView struct {
+	ID         string
+	Listens    []string
+	Allow      []string
+	Restricted bool
+	Resolver   string
+	Var        string
+	Target     string
+	Snippet    string
+}
+
+// hostVar maps a host ID to its nginx variable suffix. Injective because IDs never contain "_".
+func hostVar(id string) string { return strings.ReplaceAll(id, "-", "_") }
+
+func hostPort(host string, port int) string {
+	return net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+func isIP(host string) bool {
+	_, err := netip.ParseAddr(host)
+	return err == nil
+}
+
+func trimSnippet(s string) string { return strings.TrimRight(s, "\r\n") }
+
+// maskedCIDRs masks, sorts and deduplicates CIDRs.
+func maskedCIDRs(in []string) ([]string, error) {
+	out := make([]string, 0, len(in))
+	for _, c := range in {
+		p, err := netip.ParsePrefix(c)
+		if err != nil {
+			return nil, fmt.Errorf("cidr %q: %w", c, hosts.ErrInvalid)
+		}
+		out = append(out, p.Masked().String())
+	}
+	sort.Strings(out)
+	return slices.Compact(out), nil
+}
+
+type renderer struct {
+	st       hosts.State
+	o        Options
+	acls     map[string]*hosts.AccessList
+	networks map[string]*hosts.Network
+	files    Files
+	geos     []geoView
+}
+
+// Render turns the state into nginx config files. Disabled hosts are not rendered.
+// Every rendered host and every object it references is validated first; errors wrap hosts.ErrInvalid.
+func Render(st hosts.State, o Options) (Files, error) {
+	if err := o.validate(); err != nil {
+		return nil, err
+	}
+	r := &renderer{st: st, o: o, files: Files{}, acls: map[string]*hosts.AccessList{}, networks: map[string]*hosts.Network{}}
+	for i := range st.AccessLists {
+		r.acls[st.AccessLists[i].ID] = &st.AccessLists[i]
+	}
+	for i := range st.Networks {
+		r.networks[st.Networks[i].ID] = &st.Networks[i]
+	}
+
+	hs := slices.Clone(st.Hosts)
+	slices.SortFunc(hs, func(a, b hosts.Host) int { return strings.Compare(a.ID, b.ID) })
+	seen := map[string]bool{}
+	for _, h := range hs {
+		if !h.Enabled {
+			continue
+		}
+		if err := h.Validate(); err != nil {
+			return nil, fmt.Errorf("host %q: %w", h.ID, err)
+		}
+		if h.ID == "" {
+			return nil, &hosts.ValidationError{Field: "id", Reason: "required for rendering"}
+		}
+		if seen[h.ID] {
+			return nil, &hosts.ValidationError{Field: "id", Reason: "duplicate host id " + h.ID}
+		}
+		seen[h.ID] = true
+		if err := r.renderHost(h); err != nil {
+			return nil, fmt.Errorf("host %q: %w", h.ID, err)
+		}
+	}
+
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, "nginx.conf.tmpl", mainView{Options: o, Geos: r.geos}); err != nil {
+		return nil, err
+	}
+	r.files["nginx.conf"] = buf.Bytes()
+	return r.files, nil
+}
+
+func (r *renderer) execute(name, file string, data any) error {
+	var buf bytes.Buffer
+	if err := tmpl.ExecuteTemplate(&buf, name, data); err != nil {
+		return err
+	}
+	r.files[file] = buf.Bytes()
+	return nil
+}
+
+func (r *renderer) renderHost(h hosts.Host) error {
+	if h.Kind == hosts.KindStream {
+		return r.renderStream(h)
+	}
+	v := serverView{
+		ID:      h.ID,
+		Names:   strings.Join(h.Domains, " "),
+		Snippet: trimSnippet(h.Snippet),
+		Listens: []string{strconv.Itoa(r.o.HTTPPort)},
+	}
+	if r.o.IPv6 {
+		v.Listens = append(v.Listens, "[::]:"+strconv.Itoa(r.o.HTTPPort))
+	}
+
+	var err error
+	if v.RealIP, err = r.realIP(h); err != nil {
+		return err
+	}
+	cidrs, restricted, err := r.networkCIDRs(h.Network)
+	if err != nil {
+		return err
+	}
+	if restricted {
+		v.NetVar = "npme_net_" + hostVar(h.ID)
+		v.NetReturn = map[string]string{"": "403", "403": "403", "404": "404", "close": "444"}[h.Network.Deny]
+		r.geos = append(r.geos, geoView{Var: v.NetVar, CIDRs: cidrs})
+	}
+	var clearAuth bool
+	if v.ACL, clearAuth, err = r.accessList(h); err != nil {
+		return err
+	}
+
+	switch h.Kind {
+	case hosts.KindProxy:
+		p := h.Proxy
+		v.BlockExploits = p.BlockExploits
+		main := locationView{Match: "/", Upstream: r.upstream(p.Scheme, p.Host, p.Port), Websockets: p.Websockets, ClearAuth: clearAuth}
+		v.Locations = append(v.Locations, main)
+		if p.Caching {
+			c := main
+			c.Match = cachedExt
+			c.Cache = true
+			v.Locations = append(v.Locations, c)
+		}
+		for _, l := range p.Locations {
+			lv := locationView{Match: l.Path, Upstream: main.Upstream, Websockets: p.Websockets, ClearAuth: clearAuth, Snippet: trimSnippet(l.Snippet)}
+			if p.Caching {
+				lv.Match = "^~ " + l.Path // a prefix location must beat the static file regex
+			}
+			if l.Host != "" {
+				lv.Upstream = r.upstream(l.Scheme, l.Host, l.Port)
+			}
+			v.Locations = append(v.Locations, lv)
+		}
+		return r.execute("proxy.conf.tmpl", "http/"+h.ID+".conf", v)
+	case hosts.KindRedirect:
+		rd := h.Redirect
+		scheme := rd.Scheme
+		if scheme == "auto" {
+			scheme = "$scheme"
+		}
+		dom := rd.Domain
+		if a, err := netip.ParseAddr(dom); err == nil && a.Is6() {
+			dom = "[" + dom + "]"
+		}
+		v.Return = fmt.Sprintf("%d %s://%s", rd.Code, scheme, dom)
+		if rd.PreservePath {
+			v.Return += "$request_uri"
+		}
+		return r.execute("redirect.conf.tmpl", "http/"+h.ID+".conf", v)
+	default: // dead
+		return r.execute("dead.conf.tmpl", "http/"+h.ID+".conf", v)
+	}
+}
+
+func (r *renderer) upstream(scheme, host string, port int) upstreamView {
+	return upstreamView{
+		URL:   scheme + "://" + hostPort(host, port),
+		Var:   r.o.Resolver != "" && !isIP(host),
+		HTTPS: scheme == "https",
+	}
+}
+
+func (r *renderer) renderStream(h hosts.Host) error {
+	if r.o.StreamModule == "" {
+		return fmt.Errorf("%w (host %s)", ErrStreamUnsupported, h.ID)
+	}
+	s := h.Stream
+	v := streamView{ID: h.ID, Snippet: trimSnippet(h.Snippet), Target: hostPort(s.Host, s.ForwardPort)}
+	for _, proto := range []string{"tcp", "udp"} {
+		if s.Protocol != proto && s.Protocol != "both" {
+			continue
+		}
+		suffix := ""
+		if proto == "udp" {
+			suffix = " udp"
+		}
+		v.Listens = append(v.Listens, strconv.Itoa(s.Port)+suffix)
+		if r.o.IPv6 {
+			v.Listens = append(v.Listens, "[::]:"+strconv.Itoa(s.Port)+suffix)
+		}
+	}
+	cidrs, restricted, err := r.networkCIDRs(h.Network)
+	if err != nil {
+		return err
+	}
+	v.Allow, v.Restricted = cidrs, restricted
+	if r.o.Resolver != "" && !isIP(s.Host) {
+		v.Resolver = r.o.Resolver
+		v.Var = hostVar(h.ID)
+	}
+	return r.execute("stream.conf.tmpl", "stream/"+h.ID+".conf", v)
+}
+
+// networkCIDRs returns the allowed CIDRs of a policy. restricted is false for mode everyone.
+func (r *renderer) networkCIDRs(p hosts.NetworkPolicy) (cidrs []string, restricted bool, err error) {
+	var raw []string
+	switch p.Mode {
+	case "everyone":
+		return nil, false, nil
+	case "local":
+		raw = hosts.LocalCIDRs
+	case "vpn":
+		raw = hosts.VPNCIDRs
+	case "custom":
+		raw = slices.Clone(p.CIDRs)
+		for i, id := range p.NetworkIDs {
+			n, ok := r.networks[id]
+			if !ok {
+				return nil, false, &hosts.ValidationError{Field: fmt.Sprintf("network.network_ids[%d]", i), Reason: "unknown network " + id}
+			}
+			nc := *n
+			if err := nc.Validate(); err != nil {
+				return nil, false, fmt.Errorf("network %q: %w", id, err)
+			}
+			raw = append(raw, n.CIDRs...)
+		}
+	}
+	cidrs, err = maskedCIDRs(raw)
+	return cidrs, true, err
+}
+
+// realIP builds the real-IP block from the host's profiles (nil IDs = all enabled profiles).
+func (r *renderer) realIP(h hosts.Host) (*realIPView, error) {
+	var profiles []hosts.ProxyProfile
+	if h.ProxyProfileIDs == nil {
+		for _, p := range r.st.Profiles {
+			if p.Enabled {
+				profiles = append(profiles, p)
+			}
+		}
+	} else {
+		for i, id := range h.ProxyProfileIDs {
+			idx := slices.IndexFunc(r.st.Profiles, func(p hosts.ProxyProfile) bool { return p.ID == id })
+			if idx < 0 {
+				return nil, &hosts.ValidationError{Field: fmt.Sprintf("proxy_profile_ids[%d]", i), Reason: "unknown proxy profile " + id}
+			}
+			if r.st.Profiles[idx].Enabled {
+				profiles = append(profiles, r.st.Profiles[idx])
+			}
+		}
+	}
+	headers := map[string]bool{}
+	var raw []string
+	for _, p := range profiles {
+		if err := p.Validate(); err != nil {
+			return nil, fmt.Errorf("proxy profile %q: %w", p.ID, err)
+		}
+		headers[p.Header] = true
+		raw = append(raw, p.CIDRs...)
+	}
+	if len(headers) == 0 || len(raw) == 0 {
+		return nil, nil
+	}
+	if headers["X-Real-IP"] && len(headers) > 1 {
+		return nil, ErrProfilesConflict
+	}
+	cidrs, err := maskedCIDRs(raw)
+	if err != nil {
+		return nil, err
+	}
+	v := &realIPView{CIDRs: cidrs}
+	switch {
+	case headers["X-Forwarded-For"]:
+		v.Header, v.Recursive = "X-Forwarded-For", true
+	case headers["CF-Connecting-IP"]:
+		v.Header = "CF-Connecting-IP"
+	default:
+		v.Header = "X-Real-IP"
+	}
+	return v, nil
+}
+
+// accessList builds the access part of a server block and the htpasswd file. clearAuth is true when the
+// Authorization header must not reach the upstream (list has users, PassAuth false).
+func (r *renderer) accessList(h hosts.Host) (*aclView, bool, error) {
+	if h.AccessListID == "" {
+		return nil, false, nil
+	}
+	src, ok := r.acls[h.AccessListID]
+	if !ok {
+		return nil, false, &hosts.ValidationError{Field: "access_list_id", Reason: "unknown access list " + h.AccessListID}
+	}
+	al := *src
+	if err := al.Validate(); err != nil {
+		return nil, false, fmt.Errorf("access list %q: %w", al.ID, err)
+	}
+	if al.ID == "" {
+		return nil, false, &hosts.ValidationError{Field: "access_list.id", Reason: "required for rendering"}
+	}
+	v := &aclView{}
+	for _, rule := range al.Rules {
+		p, err := netip.ParsePrefix(rule.CIDR)
+		if err != nil {
+			return nil, false, fmt.Errorf("access list %q: cidr %q: %w", al.ID, rule.CIDR, hosts.ErrInvalid)
+		}
+		v.Rules = append(v.Rules, rule.Action+" "+p.Masked().String())
+		if rule.Action == "allow" {
+			v.DenyAll = true
+		}
+	}
+	hasUsers := len(al.Users) > 0
+	if hasUsers {
+		users := slices.Clone(al.Users)
+		slices.SortFunc(users, func(a, b hosts.BasicUser) int { return strings.Compare(a.Username, b.Username) })
+		var b strings.Builder
+		for i, u := range users {
+			if u.PasswordHash == "" {
+				return nil, false, &hosts.ValidationError{Field: fmt.Sprintf("access_list.users[%d].password_hash", i), Reason: "missing password hash"}
+			}
+			b.WriteString(u.Username + ":" + u.PasswordHash + "\n")
+		}
+		r.files["htpasswd/"+al.ID] = []byte(b.String())
+		v.AuthFile = r.o.GenDir + "/htpasswd/" + al.ID
+	}
+	if hasUsers && len(v.Rules) > 0 {
+		v.Satisfy = al.Satisfy
+	}
+	if !hasUsers && len(v.Rules) == 0 {
+		return nil, false, nil
+	}
+	return v, hasUsers && !al.PassAuth && h.Kind == hosts.KindProxy, nil
+}

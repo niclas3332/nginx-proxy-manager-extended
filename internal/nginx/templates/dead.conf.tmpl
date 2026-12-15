@@ -1,0 +1,11 @@
+# host {{.ID}} (dead)
+server {
+{{- range .Listens}}
+    listen {{.}};
+{{- end}}
+    server_name {{.Names}};
+{{- template "guards" .}}
+
+    return 404;
+{{- template "snippet" .}}
+}

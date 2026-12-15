@@ -1,0 +1,44 @@
+{{define "guards"}}
+{{- with .RealIP}}
+    {{- range .CIDRs}}
+    set_real_ip_from {{.}};
+    {{- end}}
+    real_ip_header {{.Header}};
+    {{- if .Recursive}}
+    real_ip_recursive on;
+    {{- end}}
+{{- end}}
+{{- if .NetVar}}
+    if (${{.NetVar}} = 0) {
+        return {{.NetReturn}};
+    }
+{{- end}}
+{{- if .BlockExploits}}
+    if ($request_uri ~* "(\.\./|%2e%2e|<script|%3cscript|union(%20|\+)+select|/etc/passwd|\.git/)") {
+        return 403;
+    }
+{{- end}}
+{{- with .ACL}}
+    {{- if .Satisfy}}
+    satisfy {{.Satisfy}};
+    {{- end}}
+    {{- range .Rules}}
+    {{.}};
+    {{- end}}
+    {{- if .DenyAll}}
+    deny all;
+    {{- end}}
+    {{- if .AuthFile}}
+    auth_basic "Restricted";
+    auth_basic_user_file {{.AuthFile}};
+    {{- end}}
+{{- end}}
+{{- end}}
+
+{{define "snippet"}}
+{{- if .Snippet}}
+
+    # custom snippet
+{{.Snippet}}
+{{- end}}
+{{- end}}

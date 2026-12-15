@@ -1,0 +1,162 @@
+package nginx
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+)
+
+const (
+	idA = "0190ab12-0000-7000-8000-00000000000a"
+	idB = "0190ab12-0000-7000-8000-00000000000b"
+)
+
+func opts() Options {
+	return Options{GenDir: "/data/nginx/gens/1", RunDir: "/tmp/npme", HTTPPort: 8080, IPv6: true, Resolver: "127.0.0.11"}
+}
+
+func proxyHost(id, host string) hosts.Host {
+	return hosts.Host{
+		ID: id, Name: "h", Kind: hosts.KindProxy, Enabled: true,
+		Domains: []string{"app.example.com"},
+		Proxy:   &hosts.ProxyConfig{Scheme: "http", Host: host, Port: 8080},
+		Network: hosts.NetworkPolicy{Mode: "everyone", Deny: "403"},
+	}
+}
+
+func mustRender(t *testing.T, st hosts.State, o Options) Files {
+	t.Helper()
+	f, err := Render(st, o)
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	return f
+}
+
+func all(f Files) string {
+	var b strings.Builder
+	for _, c := range f {
+		b.Write(c)
+	}
+	return b.String()
+}
+
+func mustContain(t *testing.T, name, text string, want ...string) {
+	t.Helper()
+	for _, w := range want {
+		if !strings.Contains(text, w) {
+			t.Errorf("%s does not contain %q:\n%s", name, w, text)
+		}
+	}
+}
+
+func TestRenderProxyHost(t *testing.T) {
+	h := proxyHost(idA, "10.0.0.5")
+	h.Proxy.Websockets = true
+	h.Snippet = "add_header X-Test 1;"
+	n := proxyHost(idB, "web")
+	n.Domains = []string{"web.example.com"}
+	n.Proxy.Port = 3000
+	f := mustRender(t, hosts.State{Hosts: []hosts.Host{n, h}}, opts())
+
+	a := string(f["http/"+idA+".conf"])
+	mustContain(t, "ip host", a, "proxy_pass http://10.0.0.5:8080;", "Connection $connection_upgrade", "server_name app.example.com;")
+	if i, j := strings.Index(a, "location /"), strings.Index(a, "add_header X-Test 1;"); i < 0 || j < i {
+		t.Errorf("snippet must come after location /:\n%s", a)
+	}
+	b := string(f["http/"+idB+".conf"])
+	mustContain(t, "name host", b, "set $npme_upstream http://web:3000;", "proxy_pass $npme_upstream;")
+	mustContain(t, "nginx.conf", string(f["nginx.conf"]), "include /data/nginx/gens/1/http/*.conf;", "resolver 127.0.0.11 valid=10s;")
+}
+
+func TestRenderNetworkRestriction(t *testing.T) {
+	h := proxyHost(idA, "10.0.0.5")
+	h.Network = hosts.NetworkPolicy{Mode: "local", Deny: "close"}
+	f := mustRender(t, hosts.State{Hosts: []hosts.Host{h}}, opts())
+	mustContain(t, "nginx.conf", string(f["nginx.conf"]), "geo $npme_net_0190ab12_0000_7000_8000_00000000000a {", "192.168.0.0/16 1;")
+	mustContain(t, "host", string(f["http/"+idA+".conf"]), "if ($npme_net_0190ab12_0000_7000_8000_00000000000a = 0) {", "return 444;")
+}
+
+func TestRenderRealIPHeaderRules(t *testing.T) {
+	prof := func(id, header, cidr string) hosts.ProxyProfile {
+		return hosts.ProxyProfile{ID: id, Name: id, Kind: "custom", Header: header, CIDRs: []string{cidr}, Enabled: true}
+	}
+	cf := prof("p-cf", "CF-Connecting-IP", "173.245.48.0/20")
+	xff := prof("p-xff", "X-Forwarded-For", "10.1.0.0/16")
+	xri := prof("p-xri", "X-Real-IP", "10.2.0.0/16")
+	tests := []struct {
+		name     string
+		profiles []hosts.ProxyProfile
+		want     []string
+		err      error
+	}{
+		{"cf only", []hosts.ProxyProfile{cf}, []string{"real_ip_header CF-Connecting-IP;", "set_real_ip_from 173.245.48.0/20;"}, nil},
+		{"cf and xff", []hosts.ProxyProfile{cf, xff}, []string{"real_ip_header X-Forwarded-For;", "real_ip_recursive on;"}, nil},
+		{"xri and cf", []hosts.ProxyProfile{xri, cf}, nil, ErrProfilesConflict},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			st := hosts.State{Hosts: []hosts.Host{proxyHost(idA, "10.0.0.5")}, Profiles: tc.profiles}
+			f, err := Render(st, opts())
+			if tc.err != nil {
+				if !errors.Is(err, tc.err) || !errors.Is(err, hosts.ErrInvalid) {
+					t.Fatalf("err = %v, want %v wrapping ErrInvalid", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustContain(t, "host", string(f["http/"+idA+".conf"]), tc.want...)
+		})
+	}
+}
+
+func TestRenderIPv6Toggle(t *testing.T) {
+	st := hosts.State{Hosts: []hosts.Host{proxyHost(idA, "10.0.0.5")}}
+	o := opts()
+	if s := all(mustRender(t, st, o)); !strings.Contains(s, "[::]") {
+		t.Errorf("IPv6 true: expected [::] listen")
+	}
+	o.IPv6 = false
+	if s := all(mustRender(t, st, o)); strings.Contains(s, "[::]") {
+		t.Errorf("IPv6 false: found [::]:\n%s", s)
+	}
+}
+
+func TestRenderAccessList(t *testing.T) {
+	h := proxyHost(idA, "10.0.0.5")
+	h.AccessListID = "acl-1"
+	al := hosts.AccessList{
+		ID: "acl-1", Name: "team", Satisfy: "any",
+		Users: []hosts.BasicUser{{Username: "alice", PasswordHash: "$2a$10$abcdefghijklmnopqrstuv"}},
+		Rules: []hosts.IPRule{{Action: "allow", CIDR: "10.0.0.0/8"}},
+	}
+	f := mustRender(t, hosts.State{Hosts: []hosts.Host{h}, AccessLists: []hosts.AccessList{al}}, opts())
+	mustContain(t, "host", string(f["http/"+idA+".conf"]),
+		"satisfy any;", "allow 10.0.0.0/8;", "deny all;",
+		"auth_basic_user_file /data/nginx/gens/1/htpasswd/acl-1;", `proxy_set_header Authorization "";`)
+	if got := string(f["htpasswd/acl-1"]); got != "alice:$2a$10$abcdefghijklmnopqrstuv\n" {
+		t.Errorf("htpasswd = %q", got)
+	}
+}
+
+func TestRenderStream(t *testing.T) {
+	h := hosts.Host{
+		ID: idA, Name: "dns", Kind: hosts.KindStream, Enabled: true,
+		Stream:  &hosts.StreamConfig{Port: 5353, Protocol: "udp", Host: "fd00::5", ForwardPort: 53},
+		Network: hosts.NetworkPolicy{Mode: "everyone"},
+	}
+	o := opts()
+	o.StreamModule = "/usr/lib/nginx/modules/ngx_stream_module.so"
+	f := mustRender(t, hosts.State{Hosts: []hosts.Host{h}}, o)
+	mustContain(t, "stream", string(f["stream/"+idA+".conf"]), "listen 5353 udp;", "proxy_pass [fd00::5]:53;")
+	mustContain(t, "nginx.conf", string(f["nginx.conf"]), "load_module /usr/lib/nginx/modules/ngx_stream_module.so;", "stream {")
+
+	o.StreamModule = ""
+	if _, err := Render(hosts.State{Hosts: []hosts.Host{h}}, o); !errors.Is(err, ErrStreamUnsupported) || !errors.Is(err, hosts.ErrInvalid) {
+		t.Fatalf("err = %v, want ErrStreamUnsupported", err)
+	}
+}

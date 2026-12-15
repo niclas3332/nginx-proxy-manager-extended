@@ -1,0 +1,44 @@
+{{define "location"}}
+    location {{.Match}} {
+{{- if .Upstream.Var}}
+        set $npme_upstream {{.Upstream.URL}};
+        proxy_pass $npme_upstream;
+{{- else}}
+        proxy_pass {{.Upstream.URL}};
+{{- end}}
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+{{- if .Websockets}}
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+{{- end}}
+{{- if .Upstream.HTTPS}}
+        proxy_ssl_server_name on;
+{{- end}}
+{{- if .ClearAuth}}
+        proxy_set_header Authorization "";
+{{- end}}
+{{- if .Cache}}
+        proxy_cache npme_cache;
+        proxy_cache_valid 200 301 302 30m;
+{{- end}}
+{{- if .Snippet}}
+{{.Snippet}}
+{{- end}}
+    }
+{{- end -}}
+# host {{.ID}} (proxy)
+server {
+{{- range .Listens}}
+    listen {{.}};
+{{- end}}
+    server_name {{.Names}};
+{{- template "guards" .}}
+{{- range .Locations}}
+{{template "location" .}}
+{{- end}}
+{{- template "snippet" .}}
+}

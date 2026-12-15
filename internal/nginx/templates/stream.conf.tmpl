@@ -1,0 +1,21 @@
+# host {{.ID}} (stream)
+server {
+{{- range .Listens}}
+    listen {{.}};
+{{- end}}
+{{- range .Allow}}
+    allow {{.}};
+{{- end}}
+{{- if .Restricted}}
+    deny all;
+{{- end}}
+{{- if .Resolver}}
+    resolver {{.Resolver}} valid=10s;
+    resolver_timeout 5s;
+    set $npme_upstream_{{.Var}} {{.Target}};
+    proxy_pass $npme_upstream_{{.Var}};
+{{- else}}
+    proxy_pass {{.Target}};
+{{- end}}
+{{- template "snippet" .}}
+}

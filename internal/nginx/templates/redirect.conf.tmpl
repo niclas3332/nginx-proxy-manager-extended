@@ -1,0 +1,11 @@
+# host {{.ID}} (redirect)
+server {
+{{- range .Listens}}
+    listen {{.}};
+{{- end}}
+    server_name {{.Names}};
+{{- template "guards" .}}
+
+    return {{.Return}};
+{{- template "snippet" .}}
+}
