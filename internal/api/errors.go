@@ -33,9 +33,17 @@ func init() {
 			p.Hint = "Fix the fields listed in \"errors\" and send the request again."
 		}
 		for _, e := range errs {
-			if e != nil {
-				p.Add(e)
+			if e == nil {
+				continue
 			}
+			// Request bodies carry passwords and codes, so never echo submitted values.
+			if d, ok := e.(huma.ErrorDetailer); ok {
+				detail := *d.ErrorDetail()
+				detail.Value = nil
+				p.Errors = append(p.Errors, &detail)
+				continue
+			}
+			p.Add(e)
 		}
 		return p
 	}

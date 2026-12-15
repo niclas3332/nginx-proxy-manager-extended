@@ -1,5 +1,69 @@
 components:
   schemas:
+    ClaimInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ClaimInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        code:
+          description: One-time setup code printed in the server log or by the CLI
+          type: string
+        password:
+          description: Password of the admin account, at least 12 characters
+          type: string
+        username:
+          description: Name of the admin account to create
+          examples:
+            - admin
+          type: string
+      required:
+        - code
+        - username
+        - password
+      type: object
+    CodeInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CodeInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        code:
+          description: Current TOTP code
+          examples:
+            - "123456"
+          type: string
+      required:
+        - code
+      type: object
+    EnrollOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/EnrollOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        otpauth_url:
+          description: otpauth:// URL for authenticator apps and QR codes
+          type: string
+        secret:
+          description: Base32 TOTP secret
+          type: string
+      required:
+        - secret
+        - otpauth_url
+      type: object
     ErrorDetail:
       additionalProperties: false
       properties:
@@ -11,6 +75,90 @@ components:
           type: string
         value:
           description: The value at the given location
+      type: object
+    GrantBody:
+      additionalProperties: false
+      properties:
+        id:
+          examples:
+            - "*"
+          type: string
+        kind:
+          examples:
+            - all
+          type: string
+        scope:
+          examples:
+            - hosts:read
+          type: string
+      required:
+        - scope
+        - kind
+        - id
+      type: object
+    LoginInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/LoginInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        password:
+          description: Account password
+          type: string
+        totp_code:
+          description: Current TOTP code; required when TOTP is enabled
+          examples:
+            - "123456"
+          type: string
+        username:
+          description: Account name
+          examples:
+            - admin
+          type: string
+      required:
+        - username
+        - password
+      type: object
+    MeOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/MeOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        grants:
+          description: Scopes and resources the caller may use
+          items:
+            $ref: "#/components/schemas/GrantBody"
+          type:
+            - array
+            - "null"
+        kind:
+          description: How the caller is authenticated
+          enum:
+            - session
+            - token
+          type: string
+        label:
+          description: Username for sessions, token name for API tokens
+          type: string
+        totp_enabled:
+          description: Whether TOTP is enabled; only for sessions
+          type: boolean
+        username:
+          description: Username; only for sessions
+          type: string
+      required:
+        - kind
+        - label
+        - grants
       type: object
     Problem:
       additionalProperties: false
@@ -71,6 +219,40 @@ components:
       required:
         - code
       type: object
+    SessionOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/SessionOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        username:
+          description: Name of the logged-in user
+          examples:
+            - admin
+          type: string
+      required:
+        - username
+      type: object
+    StatusOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/StatusOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        claimed:
+          description: True once the instance has an admin account
+          type: boolean
+      required:
+        - claimed
+      type: object
     VersionOutputBody:
       additionalProperties: false
       properties:
@@ -110,6 +292,203 @@ info:
   version: dev
 openapi: 3.1.0
 paths:
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionOutputBody"
+          description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security: []
+      summary: Log in with username and password
+      tags:
+        - auth
+  /api/v1/auth/logout:
+    post:
+      operationId: logout
+      parameters:
+        - in: cookie
+          name: npme_session
+          schema:
+            type: string
+      responses:
+        "204":
+          description: No Content
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Log out and clear the session cookie
+      tags:
+        - auth
+  /api/v1/auth/me:
+    get:
+      operationId: get-me
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the identity and grants of the caller
+      tags:
+        - auth
+  /api/v1/auth/totp/confirm:
+    post:
+      operationId: confirm-totp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CodeInputBody"
+        required: true
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Confirm TOTP enrollment with a code
+      tags:
+        - auth
+  /api/v1/auth/totp/disable:
+    post:
+      operationId: disable-totp
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CodeInputBody"
+        required: true
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Disable TOTP with a current code
+      tags:
+        - auth
+  /api/v1/auth/totp/enroll:
+    post:
+      description: Returns a new secret. TOTP stays off until the code is confirmed.
+      operationId: enroll-totp
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnrollOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Start TOTP enrollment
+      tags:
+        - auth
+  /api/v1/setup/claim:
+    post:
+      description: Creates the admin account and logs it in. Only works once.
+      operationId: claim-instance
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClaimInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionOutputBody"
+          description: Created
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security: []
+      summary: Claim the instance with the setup code
+      tags:
+        - setup
+  /api/v1/setup/status:
+    get:
+      operationId: get-setup-status
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security: []
+      summary: Get setup status
+      tags:
+        - setup
   /api/v1/system/version:
     get:
       operationId: get-version

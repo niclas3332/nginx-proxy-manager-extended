@@ -1,0 +1,168 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pquerna/otp/totp"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+)
+
+const loginHeader = "X-NPME-Request"
+
+func loginBody(user, pw, code string) string {
+	body := `{"username":"` + user + `","password":"` + pw + `"`
+	if code != "" {
+		body += `,"totp_code":"` + code + `"`
+	}
+	return body + "}"
+}
+
+func TestLoginUnknownUserSameAsWrongPassword(t *testing.T) {
+	f := newFixture(t)
+	unknown := f.do("POST", "/api/v1/auth/login", loginBody("nobody", testPassword, ""), nil, "")
+	wrong := f.do("POST", "/api/v1/auth/login", loginBody("admin", "wrong password!!", ""), nil, "")
+	if unknown.Code != 401 || wrong.Code != 401 {
+		t.Fatalf("status %d / %d", unknown.Code, wrong.Code)
+	}
+	a, b := decode(t, unknown), decode(t, wrong)
+	if a["code"] != "invalid_credentials" {
+		t.Fatalf("code %v", a["code"])
+	}
+	delete(a, "instance")
+	delete(b, "instance")
+	ja, _ := json.Marshal(a)
+	jb, _ := json.Marshal(b)
+	if string(ja) != string(jb) {
+		t.Fatalf("bodies differ:\n%s\n%s", ja, jb)
+	}
+}
+
+func TestLoginRejectsEmptyUsername(t *testing.T) {
+	f := newFixture(t)
+	rec := f.do("POST", "/api/v1/auth/login", loginBody("   ", testPassword, ""), nil, "")
+	if rec.Code != 422 || decode(t, rec)["code"] != "invalid_username" {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestLoginWithTOTP(t *testing.T) {
+	f := newFixture(t)
+	login := f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), nil, "")
+	if login.Code != 200 {
+		t.Fatalf("login: %d %s", login.Code, login.Body)
+	}
+	cookie := sessionCookieOf(t, login)
+	hdr := map[string]string{loginHeader: "1"}
+
+	rec := f.do("POST", "/api/v1/auth/totp/enroll", "", hdr, cookie)
+	if rec.Code != 200 {
+		t.Fatalf("enroll: %d %s", rec.Code, rec.Body)
+	}
+	secret, _ := decode(t, rec)["secret"].(string)
+	if secret == "" || !strings.HasPrefix(decode(t, rec)["otpauth_url"].(string), "otpauth://") {
+		t.Fatalf("enroll body %s", rec.Body)
+	}
+	code, err := totp.GenerateCode(secret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = f.do("POST", "/api/v1/auth/totp/confirm", `{"code":"`+code+`"}`, hdr, cookie)
+	if rec.Code != 204 {
+		t.Fatalf("confirm: %d %s", rec.Code, rec.Body)
+	}
+	if me := decode(t, f.do("GET", "/api/v1/auth/me", "", nil, cookie)); me["totp_enabled"] != true {
+		t.Fatalf("me: %v", me)
+	}
+
+	rec = f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), nil, "")
+	if rec.Code != 401 || decode(t, rec)["code"] != "totp_required" {
+		t.Fatalf("without code: %d %s", rec.Code, rec.Body)
+	}
+	rec = f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, "000000"), nil, "")
+	if rec.Code != 401 || decode(t, rec)["code"] != "totp_invalid" {
+		t.Fatalf("wrong code: %d %s", rec.Code, rec.Body)
+	}
+	next, err := totp.GenerateCode(secret, time.Now().Add(30*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, next), nil, "")
+	if rec.Code != 200 {
+		t.Fatalf("with code: %d %s", rec.Code, rec.Body)
+	}
+	rec = f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, next), nil, "")
+	if rec.Code != 401 || decode(t, rec)["code"] != "totp_invalid" {
+		t.Fatalf("replayed code: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestLogoutClearsCookieAndRevokesSession(t *testing.T) {
+	f := newFixture(t)
+	cookie := sessionCookieOf(t, f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), nil, ""))
+	rec := f.do("POST", "/api/v1/auth/logout", "", map[string]string{loginHeader: "1"}, cookie)
+	if rec.Code != 204 || !strings.Contains(rec.Header().Get("Set-Cookie"), "Max-Age=0") {
+		t.Fatalf("logout: %d %v", rec.Code, rec.Header())
+	}
+	if rec := f.do("GET", "/api/v1/auth/me", "", nil, cookie); rec.Code != 401 {
+		t.Fatalf("me after logout: %d", rec.Code)
+	}
+}
+
+func TestTOTPEndpointsRejectTokens(t *testing.T) {
+	f := newFixture(t)
+	admin := authz.SessionPrincipal(f.userID, "admin")
+	plain, _, err := f.deps.Tokens.Create(context.Background(), admin, "full", admin.Grants, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := f.do("POST", "/api/v1/auth/totp/enroll", "", map[string]string{"Authorization": "Bearer " + plain}, "")
+	if rec.Code != 403 || decode(t, rec)["code"] != "session_required" {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	me := f.do("GET", "/api/v1/auth/me", "", map[string]string{"Authorization": "Bearer " + plain}, "")
+	m := decode(t, me)
+	if me.Code != 200 || m["kind"] != "token" || m["label"] != "full" || m["username"] != nil {
+		t.Fatalf("me with token: %d %s", me.Code, me.Body)
+	}
+}
+
+func TestAuditEntriesWritten(t *testing.T) {
+	f := newFixtureWith(t, false)
+	ctx := context.Background()
+	code, err := f.deps.Setup.RotateCode(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pw = "very-secret-password-1"
+	if rec := f.do("POST", "/api/v1/setup/claim", claimBody(code, "admin", pw), nil, ""); rec.Code != 201 {
+		t.Fatalf("claim: %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.do("POST", "/api/v1/auth/login", loginBody("admin", "not the password", ""), nil, ""); rec.Code != 401 {
+		t.Fatalf("failed login: %d", rec.Code)
+	}
+	if rec := f.do("POST", "/api/v1/auth/login", loginBody("admin", pw, ""), nil, ""); rec.Code != 200 {
+		t.Fatalf("login: %d %s", rec.Code, rec.Body)
+	}
+	entries, err := f.deps.Audit.List(ctx, 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, e := range entries {
+		seen[e.Action] = true
+		raw, _ := json.Marshal(e)
+		if strings.Contains(string(raw), pw) || strings.Contains(string(raw), code) {
+			t.Fatalf("audit entry contains a secret: %s", raw)
+		}
+	}
+	for _, want := range []string{"setup.claimed", "auth.login_failed", "auth.login"} {
+		if !seen[want] {
+			t.Errorf("no %s entry; have %v", want, seen)
+		}
+	}
+}

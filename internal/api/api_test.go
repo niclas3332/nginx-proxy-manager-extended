@@ -13,9 +13,11 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
@@ -37,7 +39,10 @@ type testIn struct {
 	}
 }
 
-func newFixture(t *testing.T) *fixture {
+func newFixture(t *testing.T) *fixture { return newFixtureWith(t, true) }
+
+// newFixtureWith builds the API on a fresh SQLite store; withUser creates the admin user.
+func newFixtureWith(t *testing.T, withUser bool) *fixture {
 	t.Helper()
 	ctx := context.Background()
 	s, err := store.Open(ctx, config.DriverSQLite, filepath.Join(t.TempDir(), "npme.db"))
@@ -47,15 +52,27 @@ func newFixture(t *testing.T) *fixture {
 	t.Cleanup(func() { _ = s.Close() })
 	now := func() time.Time { return time.Now() }
 	users := auth.NewUsers(s)
-	user, err := users.Create(ctx, "admin", "correct horse battery")
+	var userID string
+	if withUser {
+		user, err := users.Create(ctx, "admin", "correct horse battery")
+		if err != nil {
+			t.Fatal(err)
+		}
+		userID = user.ID
+	}
+	box, err := secretbox.New([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	d := Deps{
 		Store:    s,
 		Users:    users,
+		Setup:    auth.NewSetup(s, users),
 		Sessions: auth.NewSessions(s, now),
+		Limiter:  auth.NewLoginLimiter(now),
+		TOTP:     auth.NewTOTP(s, box, now),
 		Tokens:   authz.NewTokens(s, now),
+		Audit:    audit.NewLogger(s, now),
 		Now:      now,
 	}
 	h, a := New(d)
@@ -66,7 +83,7 @@ func newFixture(t *testing.T) *fixture {
 		OpMeta{Scope: authz.ScopeAuditRead}, ok)
 	Register(a, huma.Operation{OperationID: "test-body", Method: http.MethodPost, Path: "/api/v1/test/body"},
 		OpMeta{}, func(context.Context, *testIn) (*testOut, error) { return &testOut{}, nil })
-	return &fixture{handler: h, deps: d, userID: user.ID}
+	return &fixture{handler: h, deps: d, userID: userID}
 }
 
 func (f *fixture) do(method, path, body string, hdr map[string]string, cookie string) *httptest.ResponseRecorder {
@@ -194,6 +211,12 @@ func TestValidationErrorHasCode(t *testing.T) {
 	}
 	if c := decode(t, rec)["code"]; c != "validation_failed" {
 		t.Fatalf("code %v", c)
+	}
+
+	// Submitted values must not be echoed back: bodies can carry passwords and codes.
+	rec = f.do("POST", "/api/v1/test/body", `{"name":"zq"}`, map[string]string{"X-NPME-Request": "1"}, cookie)
+	if rec.Code != 422 || strings.Contains(rec.Body.String(), "zq") {
+		t.Fatalf("422 body echoes the submitted value: %d %s", rec.Code, rec.Body)
 	}
 }
 

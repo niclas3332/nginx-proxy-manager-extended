@@ -62,6 +62,8 @@ func New(d Deps) (http.Handler, huma.API) {
 	h := humago.New(mux, cfg)
 	h.UseMiddleware(authMiddleware(d))
 	registerSystem(h)
+	registerSetup(h, d)
+	registerAuth(h, d)
 	return mux, h
 }
 
