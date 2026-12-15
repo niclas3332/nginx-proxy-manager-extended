@@ -32,6 +32,9 @@ func init() {
 		if status == http.StatusUnprocessableEntity {
 			p.Hint = "Fix the fields listed in \"errors\" and send the request again."
 		}
+		if status == http.StatusRequestEntityTooLarge {
+			p.Hint = "Send at most 1 MiB."
+		}
 		for _, e := range errs {
 			if e == nil {
 				continue
@@ -67,6 +70,8 @@ func codeForStatus(status int) string {
 		return "validation_failed"
 	case http.StatusTooManyRequests:
 		return "rate_limited"
+	case http.StatusRequestEntityTooLarge:
+		return "body_too_large"
 	default:
 		if status >= 500 {
 			return "internal_error"

@@ -210,3 +210,23 @@ func TestBodyLimit(t *testing.T) {
 		t.Fatalf("got %d %.200s", code, body)
 	}
 }
+
+func TestBodyLimitStreamed(t *testing.T) {
+	r := start(t, testConfig(t.TempDir(), testKey))
+	big := `{"username":"` + strings.Repeat("a", 2<<20) + `"}`
+	req, err := http.NewRequest("POST", "https://"+r.addr+"/api/v1/auth/login", io.NopCloser(strings.NewReader(big)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = -1
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := r.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 413 || !strings.Contains(string(b), `"body_too_large"`) {
+		t.Fatalf("got %d %.200s", resp.StatusCode, b)
+	}
+}

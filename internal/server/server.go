@@ -147,6 +147,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(sctx); err != nil {
+		_ = srv.Close()
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	return nil
@@ -168,7 +169,11 @@ func bodyLimit(next http.Handler) http.Handler {
 }
 
 func writeProblem(w http.ResponseWriter, err error) {
-	p := err.(*api.Problem)
+	var p *api.Problem
+	if !errors.As(err, &p) {
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(p.Status)
 	_ = json.NewEncoder(w).Encode(p)
