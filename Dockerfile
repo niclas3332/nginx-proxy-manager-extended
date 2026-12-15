@@ -11,16 +11,16 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 
 FROM debian:trixie-slim
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
+    && apt-get install -y --no-install-recommends ca-certificates nginx libnginx-mod-stream tini \
+    && rm -rf /var/lib/apt/lists/* /etc/nginx/sites-enabled/default \
     && groupadd --gid 10001 npme \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin npme \
-    && mkdir /data \
-    && chown 10001:10001 /data
+    && mkdir /data /tmp/npme \
+    && chown 10001:10001 /data /tmp/npme
 COPY --from=build /out/npme /usr/local/bin/npme
 VOLUME /data
-EXPOSE 8081
+EXPOSE 8080 8081
 HEALTHCHECK CMD ["/usr/local/bin/npme","healthcheck"]
 USER 10001
-ENTRYPOINT ["/usr/local/bin/npme"]
+ENTRYPOINT ["/usr/bin/tini","--","/usr/local/bin/npme"]
 CMD ["serve"]
