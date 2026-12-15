@@ -23,6 +23,8 @@ var (
 	ErrTOTPInvalid     = errors.New("invalid TOTP code")
 	ErrTOTPReplay      = errors.New("TOTP code already used")
 	ErrTOTPNotEnrolled = errors.New("TOTP is not enrolled")
+
+	ErrTOTPAlreadyEnabled = errors.New("TOTP is already enabled")
 )
 
 type TOTP struct {
@@ -38,6 +40,7 @@ func NewTOTP(s *store.Store, box *secretbox.Box, now func() time.Time) *TOTP {
 func totpAAD(userID string) string { return "users.totp_secret:" + userID }
 
 // BeginEnroll generates a secret and stores it encrypted. TOTP stays disabled until ConfirmEnroll.
+// It fails with ErrTOTPAlreadyEnabled if TOTP is on; call Disable first.
 func (t *TOTP) BeginEnroll(ctx context.Context, userID, username string) (string, string, error) {
 	key, err := totp.Generate(totp.GenerateOpts{
 		Issuer:      totpIssuer,
@@ -54,12 +57,20 @@ func (t *TOTP) BeginEnroll(ctx context.Context, userID, username string) (string
 		return "", "", err
 	}
 	res, err := t.s.DB.ExecContext(ctx, t.s.Rebind(
-		"UPDATE users SET totp_secret_enc = ?, totp_enabled = 0, totp_last_step = 0 WHERE id = ?"), sealed, userID)
+		"UPDATE users SET totp_secret_enc = ?, totp_last_step = 0 WHERE id = ? AND totp_enabled = 0"), sealed, userID)
 	if err != nil {
 		return "", "", err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return "", "", ErrNotFound
+		var enabled int
+		err := t.s.DB.QueryRowContext(ctx, t.s.Rebind("SELECT totp_enabled FROM users WHERE id = ?"), userID).Scan(&enabled)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", "", ErrNotFound
+		}
+		if err != nil {
+			return "", "", err
+		}
+		return "", "", ErrTOTPAlreadyEnabled
 	}
 	return key.Secret(), key.URL(), nil
 }

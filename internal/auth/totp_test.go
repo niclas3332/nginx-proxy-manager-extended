@@ -103,3 +103,26 @@ func TestTOTPSecretEncrypted(t *testing.T) {
 		}
 	})
 }
+
+func TestTOTPBeginEnrollWhenEnabledFails(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		tp, clock, uid := newTOTPFixture(t, s)
+		secret, _, err := tp.BeginEnroll(ctx, uid, "admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, _ := totp.GenerateCode(secret, clock.Now())
+		if err := tp.ConfirmEnroll(ctx, uid, code); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := tp.BeginEnroll(ctx, uid, "admin"); !errors.Is(err, ErrTOTPAlreadyEnabled) {
+			t.Fatalf("err = %v, want ErrTOTPAlreadyEnabled", err)
+		}
+		clock.Add(60 * time.Second)
+		code, _ = totp.GenerateCode(secret, clock.Now())
+		if err := tp.Verify(ctx, uid, code); err != nil {
+			t.Fatalf("Verify with original secret: %v", err)
+		}
+	})
+}
