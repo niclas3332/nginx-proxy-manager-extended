@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -22,7 +23,7 @@ import (
 )
 
 const (
-	sessionCookie = "npme_session"
+	sessionCookie = "__Host-npme_session"
 	csrfHeader    = "X-NPME-Request"
 )
 
@@ -171,6 +172,21 @@ func clientIP(ctx huma.Context) string {
 		return ctx.RemoteAddr()
 	}
 	return host
+}
+
+// limitKey returns the rate-limit key of a client address: IPv4 addresses
+// (also IPv4-mapped IPv6) as they are, IPv6 addresses as their /64 prefix, so
+// rotating addresses inside one network does not reset the limit.
+func limitKey(ip string) string {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	addr = addr.Unmap().WithZone("")
+	if addr.Is4() {
+		return addr.String()
+	}
+	return netip.PrefixFrom(addr, 64).Masked().String()
 }
 
 func writeProblem(ctx huma.Context, err error) {

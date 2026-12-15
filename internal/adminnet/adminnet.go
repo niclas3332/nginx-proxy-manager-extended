@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"slices"
 )
 
 // DefaultCIDRs is used when no allowlist is configured: loopback, private and link-local ranges.
@@ -15,20 +16,36 @@ type Allowlist struct {
 	prefixes []netip.Prefix
 }
 
+// loopbackCIDRs are added to every list, so the Docker health check
+// (npme healthcheck on 127.0.0.1) keeps working with a custom list.
+var loopbackCIDRs = []string{"127.0.0.0/8", "::1/128"}
+
 // Parse builds an Allowlist from CIDR strings. nil or empty means DefaultCIDRs.
+// The loopback ranges 127.0.0.0/8 and ::1/128 are always included.
 func Parse(cidrs []string) (*Allowlist, error) {
 	if len(cidrs) == 0 {
 		cidrs = DefaultCIDRs
 	}
 	a := &Allowlist{}
-	for _, c := range cidrs {
+	for _, c := range append(append([]string{}, cidrs...), loopbackCIDRs...) {
 		p, err := netip.ParsePrefix(c)
 		if err != nil {
 			return nil, fmt.Errorf("invalid CIDR %q: %w", c, err)
 		}
-		a.prefixes = append(a.prefixes, p.Masked())
+		if p = p.Masked(); !slices.Contains(a.prefixes, p) {
+			a.prefixes = append(a.prefixes, p)
+		}
 	}
 	return a, nil
+}
+
+// CIDRs returns the prefixes of the list, for example for the startup log.
+func (a *Allowlist) CIDRs() []string {
+	out := make([]string, 0, len(a.prefixes))
+	for _, p := range a.prefixes {
+		out = append(out, p.String())
+	}
+	return out
 }
 
 // Allowed reports whether addr is in the allowlist. IPv4-mapped IPv6 addresses are unmapped and zones are dropped first.

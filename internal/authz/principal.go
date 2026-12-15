@@ -1,6 +1,9 @@
 package authz
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 type PrincipalKind string
 
@@ -16,6 +19,8 @@ type Principal struct {
 	TokenID string
 	Label   string
 	Grants  []Grant
+	// ExpiresAt is the expiry of the token for token principals; nil means no expiry.
+	ExpiresAt *time.Time
 }
 
 // SessionPrincipal returns the principal of a logged-in user: full admin.

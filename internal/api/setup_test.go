@@ -14,7 +14,7 @@ func claimBody(code, user, pw string) string {
 	return `{"code":"` + code + `","username":"` + user + `","password":"` + pw + `"}`
 }
 
-// sessionCookieOf returns the npme_session cookie value set by rec.
+// sessionCookieOf returns the __Host-npme_session cookie value set by rec.
 func sessionCookieOf(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()
 	for _, c := range rec.Result().Cookies() {

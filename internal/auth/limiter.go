@@ -9,68 +9,86 @@ const (
 	loginWindow      = 15 * time.Minute
 	loginMaxFailures = 5
 	sweepInterval    = time.Minute
+	// inFlightWait is the Retry-After when only running attempts fill the slots.
+	inFlightWait = time.Second
 )
 
-// LoginLimiter counts failed logins per IP in memory.
+// LoginLimiter counts failed and running attempts per key (client address) in memory.
 type LoginLimiter struct {
-	mu    sync.Mutex
-	now   func() time.Time
-	fails map[string][]time.Time
-	// lastSweep is when Fail last removed expired entries of all IPs.
+	mu       sync.Mutex
+	now      func() time.Time
+	fails    map[string][]time.Time
+	inFlight map[string]int
+	// lastSweep is when a failure last removed expired entries of all keys.
 	lastSweep time.Time
 }
 
 func NewLoginLimiter(now func() time.Time) *LoginLimiter {
-	return &LoginLimiter{now: now, fails: map[string][]time.Time{}}
+	return &LoginLimiter{now: now, fails: map[string][]time.Time{}, inFlight: map[string]int{}}
 }
 
 // prune drops failures outside the window. Caller holds mu.
-func (l *LoginLimiter) prune(ip string, now time.Time) []time.Time {
-	list := l.fails[ip]
+func (l *LoginLimiter) prune(key string, now time.Time) []time.Time {
+	list := l.fails[key]
 	i := 0
 	for i < len(list) && !list[i].After(now.Add(-loginWindow)) {
 		i++
 	}
 	list = list[i:]
 	if len(list) == 0 {
-		delete(l.fails, ip)
+		delete(l.fails, key)
 		return nil
 	}
-	l.fails[ip] = list
+	l.fails[key] = list
 	return list
 }
 
-// Allowed reports whether ip may try to log in. If not, retryAfter is the wait time.
-func (l *LoginLimiter) Allowed(ip string) (bool, time.Duration) {
+// Reserve takes a slot for one attempt of key. Failures plus running attempts
+// of a key never exceed the maximum. If ok is false, wait is the time until a
+// retry can succeed. If ok is true, the caller must call done exactly once:
+// done(true) turns the slot into a failure, done(false) frees it.
+func (l *LoginLimiter) Reserve(key string) (done func(failed bool), wait time.Duration, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	list := l.prune(ip, now)
-	if len(list) < loginMaxFailures {
-		return true, 0
+	list := l.prune(key, now)
+	if len(list) >= loginMaxFailures {
+		return nil, list[len(list)-loginMaxFailures].Add(loginWindow).Sub(now), false
 	}
-	return false, list[len(list)-loginMaxFailures].Add(loginWindow).Sub(now)
+	if len(list)+l.inFlight[key] >= loginMaxFailures {
+		return nil, inFlightWait, false
+	}
+	l.inFlight[key]++
+	var once sync.Once
+	return func(failed bool) { once.Do(func() { l.release(key, failed) }) }, 0, true
 }
 
-func (l *LoginLimiter) Fail(ip string) {
+func (l *LoginLimiter) release(key string, failed bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.inFlight[key]--; l.inFlight[key] <= 0 {
+		delete(l.inFlight, key)
+	}
+	if !failed {
+		return
+	}
 	now := l.now()
 	if now.Sub(l.lastSweep) >= sweepInterval {
-		for key := range l.fails {
-			l.prune(key, now)
+		for k := range l.fails {
+			l.prune(k, now)
 		}
 		l.lastSweep = now
 	}
-	// Already blocked: more failures change nothing, so do not grow the list.
-	if len(l.prune(ip, now)) >= loginMaxFailures {
+	// Reserve already keeps the list at most loginMaxFailures long; this only guards that bound.
+	if len(l.prune(key, now)) >= loginMaxFailures {
 		return
 	}
-	l.fails[ip] = append(l.fails[ip], now)
+	l.fails[key] = append(l.fails[key], now)
 }
 
-func (l *LoginLimiter) Reset(ip string) {
+// Reset clears the failures of key, for example after a successful login.
+func (l *LoginLimiter) Reset(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	delete(l.fails, ip)
+	delete(l.fails, key)
 }

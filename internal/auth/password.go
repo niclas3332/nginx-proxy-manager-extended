@@ -21,10 +21,22 @@ const (
 	argonSaltLen = 16
 
 	minPasswordLen = 12
+
+	// maxArgonRuns bounds parallel argon2 runs; each needs 64 MiB of memory.
+	maxArgonRuns = 4
 )
 
 // ErrPasswordTooShort is returned for passwords with fewer than 12 characters.
 var ErrPasswordTooShort = errors.New("password must be at least 12 characters")
+
+var argonSlots = make(chan struct{}, maxArgonRuns)
+
+// argonKey runs argon2id and waits while maxArgonRuns other runs are active.
+func argonKey(pw, salt []byte, t, m uint32, p uint8, keyLen uint32) []byte {
+	argonSlots <- struct{}{}
+	defer func() { <-argonSlots }()
+	return argon2.IDKey(pw, salt, t, m, p, keyLen)
+}
 
 func checkPassword(pw string) error {
 	if utf8.RuneCountInString(pw) < minPasswordLen {
@@ -39,7 +51,7 @@ func HashPassword(pw string) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	key := argon2.IDKey([]byte(pw), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
+	key := argonKey([]byte(pw), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version,
 		argonMemory, argonTime, argonThreads,
 		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), nil
@@ -68,6 +80,6 @@ func VerifyPassword(encoded, pw string) (bool, error) {
 	if err != nil || len(want) == 0 {
 		return false, errors.New("invalid argon2 hash")
 	}
-	got := argon2.IDKey([]byte(pw), salt, t, m, p, uint32(len(want)))
+	got := argonKey([]byte(pw), salt, t, m, p, uint32(len(want)))
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
 }

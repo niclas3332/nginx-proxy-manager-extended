@@ -78,6 +78,14 @@ func hashCode(normalized string) string {
 
 // Claim verifies the setup code and creates the admin user in one transaction.
 func (st *Setup) Claim(ctx context.Context, code, username, password string) (User, error) {
+	// Cheap check first, so a claimed instance never runs argon2; the transaction checks again.
+	claimed, err := st.Claimed(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	if claimed {
+		return User{}, ErrAlreadyClaimed
+	}
 	if err := checkPassword(password); err != nil {
 		return User{}, err
 	}

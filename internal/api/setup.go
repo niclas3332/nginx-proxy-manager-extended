@@ -72,8 +72,8 @@ type claimInput struct {
 	clientInfo
 	Body struct {
 		Code     string `json:"code" doc:"One-time setup code printed in the server log or by the CLI"`
-		Username string `json:"username" example:"admin" doc:"Name of the admin account to create"`
-		Password string `json:"password" doc:"Password of the admin account, at least 12 characters"`
+		Username string `json:"username" maxLength:"64" example:"admin" doc:"Name of the admin account to create"`
+		Password string `json:"password" maxLength:"1024" doc:"Password of the admin account, at least 12 characters"`
 	}
 }
 
@@ -114,17 +114,21 @@ func registerSetup(h huma.API, d Deps) {
 		if username == "" {
 			return nil, invalidUsername()
 		}
-		// Claim runs argon2, so the rate limit is checked first.
-		if ok, wait := d.Limiter.Allowed(in.ip); !ok {
+		// Claim runs argon2, so the attempt is reserved first.
+		key := limitKey(in.ip)
+		done, wait, ok := d.Limiter.Reserve(key)
+		if !ok {
 			return nil, tooManyAttempts(wait)
 		}
+		failed := false
+		defer func() { done(failed) }()
 		user, err := d.Setup.Claim(ctx, in.Body.Code, username, in.Body.Password)
+		failed = errors.Is(err, auth.ErrInvalidSetupCode)
 		switch {
 		case errors.Is(err, auth.ErrAlreadyClaimed):
 			return nil, Err(http.StatusConflict, "already_claimed",
 				"This instance already has an admin account.", "Log in with the existing account.")
 		case errors.Is(err, auth.ErrInvalidSetupCode):
-			d.Limiter.Fail(in.ip)
 			return nil, Err(http.StatusUnauthorized, "invalid_setup_code",
 				"The setup code is wrong.", "Use the setup code from the server log or run the setup-code command again.")
 		case errors.Is(err, auth.ErrPasswordTooShort):
@@ -134,7 +138,7 @@ func registerSetup(h huma.API, d Deps) {
 			d.Log.Error("claim instance", "error", err)
 			return nil, internalError()
 		}
-		d.Limiter.Reset(in.ip)
+		d.Limiter.Reset(key)
 		actor := authz.SessionPrincipal(user.ID, user.Username)
 		d.record(ctx, actor, in.ip, "setup.claimed", "user", user.ID, nil)
 		return d.startSession(ctx, user, in.ip, in.ua)

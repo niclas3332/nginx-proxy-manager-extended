@@ -25,6 +25,16 @@ func TestAllowlistDefault(t *testing.T) {
 	}
 }
 
+func TestCustomListKeepsLoopback(t *testing.T) {
+	a, err := Parse([]string{"100.64.0.0/10"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.Allowed(netip.MustParseAddr("127.0.0.1")) {
+		t.Error("127.0.0.1 should be allowed with a custom list")
+	}
+}
+
 func TestMiddlewareIgnoresForwardedFor(t *testing.T) {
 	a, err := Parse(nil)
 	if err != nil {

@@ -69,7 +69,8 @@ func TestGrantExceedsOwn(t *testing.T) {
 		if !errors.Is(err, ErrGrantExceedsOwn) {
 			t.Fatalf("want ErrGrantExceedsOwn, got %v", err)
 		}
-		if _, _, err := tk.Create(ctx, creator, "x", []Grant{{ScopeSitesDeploy, KindSite, "shop"}}, nil); err != nil {
+		exp := fixedNow.Add(time.Hour) // a token creator must set an expiry
+		if _, _, err := tk.Create(ctx, creator, "x", []Grant{{ScopeSitesDeploy, KindSite, "shop"}}, &exp); err != nil {
 			t.Fatal(err)
 		}
 		for _, g := range []Grant{{ScopeSitesDeploy, "bogus", "shop"}, {ScopeSitesDeploy, KindSite, ""}} {
@@ -82,6 +83,34 @@ func TestGrantExceedsOwn(t *testing.T) {
 		}
 		if _, _, err := tk.Create(ctx, creator, "x", []Grant{{"bogus:scope", KindAll, "*"}}, nil); !errors.Is(err, ErrUnknownScope) {
 			t.Fatalf("want ErrUnknownScope, got %v", err)
+		}
+	})
+}
+
+func TestTokenExpiryRules(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		tk := NewTokens(s, func() time.Time { return fixedNow })
+		parentExp := fixedNow.Add(time.Hour)
+		parent := Principal{Kind: PrincipalToken, UserID: "u1", ExpiresAt: &parentExp,
+			Grants: []Grant{{ScopeTokensWrite, KindAll, "*"}, {ScopeHostsRead, KindAll, "*"}}}
+		later := fixedNow.Add(2 * time.Hour)
+		past := fixedNow.Add(-time.Minute)
+		grants := []Grant{{ScopeHostsRead, KindAll, "*"}}
+		cases := []struct {
+			name    string
+			creator Principal
+			exp     *time.Time
+			want    error
+		}{
+			{"token creator without expiry", parent, nil, ErrExpiryRequired},
+			{"child expiry after parent", parent, &later, ErrExpiryExceedsParent},
+			{"expiry in the past", admin(), &past, ErrExpiryInPast},
+		}
+		for _, c := range cases {
+			if _, _, err := tk.Create(ctx, c.creator, "x", grants, c.exp); !errors.Is(err, c.want) {
+				t.Errorf("%s: want %v, got %v", c.name, c.want, err)
+			}
 		}
 	})
 }

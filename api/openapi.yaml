@@ -74,11 +74,13 @@ components:
           type: string
         password:
           description: Password of the admin account, at least 12 characters
+          maxLength: 1024
           type: string
         username:
           description: Name of the admin account to create
           examples:
             - admin
+          maxLength: 64
           type: string
       required:
         - code
@@ -218,7 +220,7 @@ components:
           type: string
         kind:
           examples:
-            - all
+            - "*"
           type: string
         scope:
           examples:
@@ -241,6 +243,7 @@ components:
           type: string
         password:
           description: Account password
+          maxLength: 1024
           type: string
         totp_code:
           description: Current TOTP code; required when TOTP is enabled
@@ -251,6 +254,7 @@ components:
           description: Account name
           examples:
             - admin
+          maxLength: 64
           type: string
       required:
         - username
@@ -538,7 +542,7 @@ components:
     session:
       description: Browser session cookie
       in: cookie
-      name: npme_session
+      name: __Host-npme_session
       type: apiKey
 info:
   title: nginx-proxy-manager-extended API
@@ -623,7 +627,7 @@ paths:
       operationId: logout
       parameters:
         - in: cookie
-          name: npme_session
+          name: __Host-npme_session
           schema:
             type: string
       responses:

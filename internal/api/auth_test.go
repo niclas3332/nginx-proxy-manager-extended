@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -166,6 +167,28 @@ func TestAuditEntriesWritten(t *testing.T) {
 		if !seen[want] {
 			t.Errorf("no %s entry; have %v", want, seen)
 		}
+	}
+}
+
+func TestParallelWrongPasswordsLimited(t *testing.T) {
+	f := newFixture(t)
+	codes := make(chan int, 20)
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes <- f.do("POST", "/api/v1/auth/login", loginBody("admin", "wrong password!!", ""), nil, "").Code
+		}()
+	}
+	wg.Wait()
+	close(codes)
+	count := map[int]int{}
+	for c := range codes {
+		count[c]++
+	}
+	if count[401] > 5 || count[401]+count[429] != 20 {
+		t.Fatalf("status counts %v, want at most five 401 and the rest 429", count)
 	}
 }
 

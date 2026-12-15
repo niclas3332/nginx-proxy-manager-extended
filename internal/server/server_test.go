@@ -148,7 +148,7 @@ func TestServeEndToEnd(t *testing.T) {
 	}
 	var cookie *http.Cookie
 	for _, c := range resp.Cookies() {
-		if c.Name == "npme_session" {
+		if c.Name == "__Host-npme_session" {
 			cookie = c
 		}
 	}

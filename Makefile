@@ -2,7 +2,7 @@ test:
 	go test -race ./...
 
 pg-up:
-	docker run -d --rm --name npme-test-pg -e POSTGRES_PASSWORD=test -p 55432:5432 postgres:18
+	docker run -d --rm --name npme-test-pg -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:18
 	@until docker exec npme-test-pg pg_isready -U postgres >/dev/null 2>&1; do sleep 1; done; sleep 2
 
 pg-down:

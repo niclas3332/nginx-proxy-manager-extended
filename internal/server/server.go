@@ -62,7 +62,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		if err != nil {
 			return fmt.Errorf("create setup code: %w", err)
 		}
-		log.Warn("setup code (enter it in the setup page)", "code", code)
+		// The operator needs this line at every NPME_LOG_LEVEL.
+		slog.New(alwaysEnabled{log.Handler()}).Warn(
+			"setup code (claim the instance with POST /api/v1/setup/claim, see README)", "code", code)
 	}
 
 	cert, fp, err := tlsself.EnsureCert(filepath.Join(cfg.DataDir, "tls"), cfg.AdminHostnames)
@@ -75,6 +77,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if err != nil {
 		return fmt.Errorf("NPME_ADMIN_ALLOW: %w", err)
 	}
+	log.Info("admin allowlist", "cidrs", allow.CIDRs())
 	if allow.AllowsEverything() {
 		log.Warn("admin allowlist allows every address; the admin port is reachable from any network")
 	}
@@ -153,10 +156,12 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	return nil
 }
 
-// bodyLimit rejects request bodies over 1 MiB on /api/ routes with 413.
+// bodyLimit rejects request bodies over 1 MiB on /api/ routes with 413 and
+// marks all /api/ responses as not cacheable.
 func bodyLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
 			if r.ContentLength > maxBodyBytes {
 				writeProblem(w, api.Err(http.StatusRequestEntityTooLarge, "body_too_large",
 					"The request body is larger than 1 MiB.", "Send a smaller request body."))
@@ -167,6 +172,11 @@ func bodyLimit(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+// alwaysEnabled passes every record to the wrapped handler, whatever its level.
+type alwaysEnabled struct{ slog.Handler }
+
+func (alwaysEnabled) Enabled(context.Context, slog.Level) bool { return true }
 
 func writeProblem(w http.ResponseWriter, err error) {
 	var p *api.Problem

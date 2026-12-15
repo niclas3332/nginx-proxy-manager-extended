@@ -23,6 +23,10 @@ var (
 	ErrInvalidGrant    = errors.New("invalid grant: unknown resource kind or empty resource id")
 	ErrTokenInvalid    = errors.New("invalid token")
 	ErrTokenNotFound   = errors.New("token not found")
+
+	ErrExpiryRequired      = errors.New("a token created by a token needs an expiry")
+	ErrExpiryExceedsParent = errors.New("expiry is later than the expiry of the creating token")
+	ErrExpiryInPast        = errors.New("expiry is in the past")
 )
 
 const (
@@ -84,6 +88,25 @@ func normalize(grants []Grant) ([]Grant, error) {
 	return out, nil
 }
 
+// checkExpiry rejects an expiry in the past. A token created by a token must
+// expire, and not later than the creating token.
+func (t *Tokens) checkExpiry(creator Principal, expiresAt *time.Time) error {
+	if expiresAt != nil && expiresAt.Before(t.now()) {
+		return ErrExpiryInPast
+	}
+	if creator.Kind != PrincipalToken {
+		return nil
+	}
+	if expiresAt == nil {
+		return ErrExpiryRequired
+	}
+	// Compared in milliseconds, the precision the database stores.
+	if creator.ExpiresAt != nil && expiresAt.UnixMilli() > creator.ExpiresAt.UnixMilli() {
+		return ErrExpiryExceedsParent
+	}
+	return nil
+}
+
 // Create stores a new token and returns its plaintext, which is shown once.
 func (t *Tokens) Create(ctx context.Context, creator Principal, name string, grants []Grant, expiresAt *time.Time) (string, Token, error) {
 	grants, err := normalize(grants)
@@ -94,6 +117,9 @@ func (t *Tokens) Create(ctx context.Context, creator Principal, name string, gra
 		if !creator.Covers(g) {
 			return "", Token{}, ErrGrantExceedsOwn
 		}
+	}
+	if err := t.checkExpiry(creator, expiresAt); err != nil {
+		return "", Token{}, err
 	}
 
 	uid, err := uuid.NewV7()
@@ -211,7 +237,12 @@ func (t *Tokens) Authenticate(ctx context.Context, plaintext, ip string) (Princi
 		"UPDATE api_tokens SET last_used_at = ?, last_used_ip = ? WHERE id = ?"), now, ip, id); err != nil {
 		return Principal{}, err
 	}
-	return Principal{Kind: PrincipalToken, UserID: createdBy, TokenID: id, Label: name, Grants: grants}, nil
+	p := Principal{Kind: PrincipalToken, UserID: createdBy, TokenID: id, Label: name, Grants: grants}
+	if expiresAt.Valid {
+		e := time.UnixMilli(expiresAt.Int64).UTC()
+		p.ExpiresAt = &e
+	}
+	return p, nil
 }
 
 // List returns all tokens that are not revoked, oldest first.

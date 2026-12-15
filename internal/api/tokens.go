@@ -189,6 +189,16 @@ func registerTokens(h huma.API, d Deps) {
 		case errors.Is(err, authz.ErrGrantExceedsOwn):
 			return nil, Err(http.StatusForbidden, "grant_exceeds_own",
 				"The token would get grants that the caller does not have.", "Only request grants that your own credentials include.")
+		case errors.Is(err, authz.ErrExpiryRequired):
+			return nil, Err(http.StatusUnprocessableEntity, "expiry_required",
+				"A token created with an API token needs an expiry.", "Set \"expires_at\".")
+		case errors.Is(err, authz.ErrExpiryExceedsParent):
+			return nil, Err(http.StatusUnprocessableEntity, "expiry_exceeds_parent",
+				"The expiry is later than the expiry of the API token that creates it.",
+				"Set \"expires_at\" no later than the expiry of your own token.")
+		case errors.Is(err, authz.ErrExpiryInPast):
+			return nil, Err(http.StatusUnprocessableEntity, "expiry_in_past",
+				"The expiry is in the past.", "Set \"expires_at\" to a time in the future.")
 		case err != nil:
 			d.Log.Error("create token", "error", err)
 			return nil, internalError()

@@ -28,15 +28,15 @@ func verifyDummy(password string) {
 type loginInput struct {
 	clientInfo
 	Body struct {
-		Username string `json:"username" example:"admin" doc:"Account name"`
-		Password string `json:"password" doc:"Account password"`
+		Username string `json:"username" maxLength:"64" example:"admin" doc:"Account name"`
+		Password string `json:"password" maxLength:"1024" doc:"Account password"`
 		TOTPCode string `json:"totp_code,omitempty" example:"123456" doc:"Current TOTP code; required when TOTP is enabled"`
 	}
 }
 
 type logoutInput struct {
 	clientInfo
-	Session string `cookie:"npme_session"`
+	Session string `cookie:"__Host-npme_session"`
 }
 
 type logoutOutput struct {
@@ -45,7 +45,7 @@ type logoutOutput struct {
 
 type grantBody struct {
 	Scope string `json:"scope" example:"hosts:read"`
-	Kind  string `json:"kind" example:"all"`
+	Kind  string `json:"kind" example:"*"`
 	ID    string `json:"id" example:"*"`
 }
 
@@ -95,13 +95,17 @@ func registerAuth(h huma.API, d Deps) {
 		if username == "" {
 			return nil, invalidUsername()
 		}
-		// Password checks run argon2, so the rate limit is checked first.
-		if ok, wait := d.Limiter.Allowed(in.ip); !ok {
+		// Password checks run argon2, so the attempt is reserved first.
+		key := limitKey(in.ip)
+		done, wait, ok := d.Limiter.Reserve(key)
+		if !ok {
 			return nil, tooManyAttempts(wait)
 		}
+		failed := false
+		defer func() { done(failed) }()
 		anon := authz.Principal{Kind: authz.PrincipalAnonymous, Label: username}
 		fail := func(reason string, err error) (*sessionOutput, error) {
-			d.Limiter.Fail(in.ip)
+			failed = true
 			d.record(ctx, anon, in.ip, "auth.login_failed", "", "", map[string]any{"reason": reason})
 			return nil, err
 		}
@@ -137,7 +141,7 @@ func registerAuth(h huma.API, d Deps) {
 				return nil, internalError()
 			}
 		}
-		d.Limiter.Reset(in.ip)
+		d.Limiter.Reset(key)
 		d.record(ctx, authz.SessionPrincipal(user.ID, user.Username), in.ip, "auth.login", "user", user.ID, nil)
 		return d.startSession(ctx, user, in.ip, in.ua)
 	})
@@ -223,13 +227,14 @@ func registerAuth(h huma.API, d Deps) {
 		DefaultStatus: http.StatusNoContent,
 	}, OpMeta{SessionOnly: true}, func(ctx context.Context, in *codeInput) (*struct{}, error) {
 		p, _ := authz.FromContext(ctx)
-		if ok, wait := d.Limiter.Allowed(in.ip); !ok {
+		done, wait, ok := d.Limiter.Reserve(limitKey(in.ip))
+		if !ok {
 			return nil, tooManyAttempts(wait)
 		}
+		failed := false
+		defer func() { done(failed) }()
 		err := d.TOTP.ConfirmEnroll(ctx, p.UserID, in.Body.Code)
-		if errors.Is(err, auth.ErrTOTPInvalid) || errors.Is(err, auth.ErrTOTPReplay) {
-			d.Limiter.Fail(in.ip)
-		}
+		failed = errors.Is(err, auth.ErrTOTPInvalid) || errors.Is(err, auth.ErrTOTPReplay)
 		if err := totpCodeError(err); err != nil {
 			return nil, err
 		}
@@ -250,13 +255,14 @@ func registerAuth(h huma.API, d Deps) {
 		DefaultStatus: http.StatusNoContent,
 	}, OpMeta{SessionOnly: true}, func(ctx context.Context, in *codeInput) (*struct{}, error) {
 		p, _ := authz.FromContext(ctx)
-		if ok, wait := d.Limiter.Allowed(in.ip); !ok {
+		done, wait, ok := d.Limiter.Reserve(limitKey(in.ip))
+		if !ok {
 			return nil, tooManyAttempts(wait)
 		}
+		failed := false
+		defer func() { done(failed) }()
 		err := d.TOTP.Disable(ctx, p.UserID, in.Body.Code)
-		if errors.Is(err, auth.ErrTOTPInvalid) || errors.Is(err, auth.ErrTOTPReplay) {
-			d.Limiter.Fail(in.ip)
-		}
+		failed = errors.Is(err, auth.ErrTOTPInvalid) || errors.Is(err, auth.ErrTOTPReplay)
 		if err := totpCodeError(err); err != nil {
 			return nil, err
 		}

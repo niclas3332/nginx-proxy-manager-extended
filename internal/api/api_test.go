@@ -235,6 +235,15 @@ func TestOpenAPIFileUpToDate(t *testing.T) {
 	}
 }
 
+func TestLimitKey(t *testing.T) {
+	if a, b := limitKey("2001:db8:1:2::1"), limitKey("2001:db8:1:2:ffff::9"); a != b {
+		t.Errorf("same /64: keys %q and %q differ", a, b)
+	}
+	if a, b := limitKey("2001:db8:1:2::1"), limitKey("2001:db8:1:3::1"); a == b {
+		t.Errorf("different /64: both keys are %q", a)
+	}
+}
+
 func TestCredentialEdgeCases(t *testing.T) {
 	f := newFixture(t)
 	cookie, _, err := f.deps.Sessions.Create(context.Background(), f.userID, "127.0.0.1", "ua")
