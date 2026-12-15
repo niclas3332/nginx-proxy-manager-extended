@@ -1,0 +1,439 @@
+package hosts
+
+import (
+	"net/netip"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"golang.org/x/net/idna"
+)
+
+const (
+	maxDomains      = 100
+	maxLocations    = 50
+	maxSnippetBytes = 64 << 10
+	maxPathLen      = 256
+	maxNameRunes    = 100
+	maxPasswordLen  = 1024
+	maxDomainLen    = 253
+)
+
+// Allow-lists. Nothing that does not match reaches an nginx config.
+var (
+	// domainRe is applied after IDNA conversion to lowercase ASCII.
+	domainRe = regexp.MustCompile(`^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$`)
+	// hostnameRe is for forward, redirect and stream hosts. Underscores are allowed inside labels (Docker container names).
+	hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?)*$`)
+	pathRe     = regexp.MustCompile(`^/[A-Za-z0-9._~\-/]*$`)
+	usernameRe = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
+	// idRe matches UUIDs and similar identifiers.
+	idRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+)
+
+func inList(s string, list ...string) bool { return slices.Contains(list, s) }
+
+func fieldIdx(base string, i int) string { return base + "[" + itoa(i) + "]" }
+
+func itoa(i int) string {
+	if i == 0 {
+		return "0"
+	}
+	var b [20]byte
+	n := len(b)
+	for ; i > 0; i /= 10 {
+		n--
+		b[n] = byte('0' + i%10)
+	}
+	return string(b[n:])
+}
+
+// normalizeDomain trims spaces, lowercases and converts to punycode. A leading "*." is kept.
+// Only plain spaces are trimmed, so a trailing newline stays and is rejected later.
+func normalizeDomain(field, s string) (string, error) {
+	s = strings.Trim(s, " ")
+	wild := strings.HasPrefix(s, "*.")
+	if wild {
+		s = s[2:]
+	}
+	ascii, err := idna.Lookup.ToASCII(s)
+	if err != nil {
+		return "", invalid(field, "not a valid domain name")
+	}
+	ascii = strings.ToLower(ascii)
+	if wild {
+		ascii = "*." + ascii
+	}
+	return ascii, nil
+}
+
+func validDomain(field, s string) error {
+	if len(s) > maxDomainLen || !domainRe.MatchString(s) {
+		return invalid(field, "not a valid domain name")
+	}
+	return nil
+}
+
+// normalizeHost trims spaces and lowercases; non-ASCII names are converted to punycode. IP literals are canonicalized.
+func normalizeHost(field, s string) (string, error) {
+	s = strings.ToLower(strings.Trim(s, " "))
+	if a, err := netip.ParseAddr(s); err == nil && a.Zone() == "" {
+		return a.String(), nil
+	}
+	for _, r := range s {
+		if r > unicode.MaxASCII {
+			ascii, err := idna.Lookup.ToASCII(s)
+			if err != nil {
+				return "", invalid(field, "not a valid host name or IP address")
+			}
+			return strings.ToLower(ascii), nil
+		}
+	}
+	return s, nil
+}
+
+func validHost(field, s string) error {
+	if a, err := netip.ParseAddr(s); err == nil {
+		if a.Zone() != "" {
+			return invalid(field, "IP address zones are not allowed")
+		}
+		return nil
+	}
+	if len(s) > maxDomainLen || !hostnameRe.MatchString(s) {
+		return invalid(field, "must be an IP address or a host name")
+	}
+	return nil
+}
+
+func validPort(field string, p int) error {
+	if p < 1 || p > 65535 {
+		return invalid(field, "port must be between 1 and 65535")
+	}
+	return nil
+}
+
+func validCIDR(field, s string) error {
+	if _, err := netip.ParsePrefix(s); err != nil {
+		return invalid(field, "not a valid CIDR")
+	}
+	return nil
+}
+
+func validCIDRs(field string, cidrs []string) error {
+	for i, c := range cidrs {
+		if err := validCIDR(fieldIdx(field, i), c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func canonicalCIDRs(field string, cidrs []string) ([]string, error) {
+	if len(cidrs) == 0 {
+		return cidrs, nil
+	}
+	out := make([]string, 0, len(cidrs))
+	for i, c := range cidrs {
+		p, err := netip.ParsePrefix(strings.Trim(c, " "))
+		if err != nil {
+			return nil, invalid(fieldIdx(field, i), "not a valid CIDR")
+		}
+		out = append(out, p.Masked().String())
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
+}
+
+func validSnippet(field, s string) error {
+	if len(s) > maxSnippetBytes {
+		return invalid(field, "must be at most 64 KiB")
+	}
+	if strings.ContainsRune(s, 0) {
+		return invalid(field, "must not contain NUL bytes")
+	}
+	return nil
+}
+
+func validName(name string) error {
+	n := utf8.RuneCountInString(name)
+	if n < 1 || n > maxNameRunes || !utf8.ValidString(name) {
+		return invalid("name", "must be 1 to 100 characters")
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return invalid("name", "must not contain control characters")
+		}
+	}
+	return nil
+}
+
+func validID(field, s string) error {
+	if !idRe.MatchString(s) {
+		return invalid(field, "not a valid id")
+	}
+	return nil
+}
+
+// Normalize trims and canonicalizes the host (domains to lowercase punycode, sorted and deduplicated;
+// CIDRs in canonical masked form, sorted and deduplicated) and then validates it.
+func (h *Host) Normalize() error {
+	h.Name = strings.TrimSpace(h.Name)
+	if len(h.Domains) > 0 {
+		out := make([]string, 0, len(h.Domains))
+		for i, d := range h.Domains {
+			n, err := normalizeDomain(fieldIdx("domains", i), d)
+			if err != nil {
+				return err
+			}
+			out = append(out, n)
+		}
+		slices.Sort(out)
+		h.Domains = slices.Compact(out)
+	}
+	var err error
+	if h.Proxy != nil {
+		if h.Proxy.Host, err = normalizeHost("proxy.forward_host", h.Proxy.Host); err != nil {
+			return err
+		}
+		for i := range h.Proxy.Locations {
+			l := &h.Proxy.Locations[i]
+			if l.Host, err = normalizeHost("proxy.locations["+itoa(i)+"].forward_host", l.Host); err != nil {
+				return err
+			}
+		}
+	}
+	if h.Redirect != nil {
+		if h.Redirect.Domain, err = normalizeHost("redirect.domain", h.Redirect.Domain); err != nil {
+			return err
+		}
+	}
+	if h.Stream != nil {
+		if h.Stream.Host, err = normalizeHost("stream.forward_host", h.Stream.Host); err != nil {
+			return err
+		}
+	}
+	if h.Network.CIDRs, err = canonicalCIDRs("network.cidrs", h.Network.CIDRs); err != nil {
+		return err
+	}
+	if h.Kind != KindStream && h.Network.Deny == "" {
+		h.Network.Deny = "403"
+	}
+	return h.Validate()
+}
+
+// Validate checks the host against the allow-lists. Call Normalize first for user input.
+func (h *Host) Validate() error {
+	if err := validName(h.Name); err != nil {
+		return err
+	}
+	if !inList(string(h.Kind), "proxy", "redirect", "stream", "dead") {
+		return invalid("kind", "must be proxy, redirect, stream or dead")
+	}
+	if err := validSnippet("snippet", h.Snippet); err != nil {
+		return err
+	}
+
+	// exactly the matching config
+	if (h.Kind == KindProxy) != (h.Proxy != nil) {
+		return invalid("proxy", "must be set if and only if kind is proxy")
+	}
+	if (h.Kind == KindRedirect) != (h.Redirect != nil) {
+		return invalid("redirect", "must be set if and only if kind is redirect")
+	}
+	if (h.Kind == KindStream) != (h.Stream != nil) {
+		return invalid("stream", "must be set if and only if kind is stream")
+	}
+
+	if h.Kind == KindStream {
+		if len(h.Domains) != 0 {
+			return invalid("domains", "must be empty for stream hosts")
+		}
+		if h.AccessListID != "" {
+			return invalid("access_list_id", "not allowed for stream hosts")
+		}
+	} else {
+		if len(h.Domains) < 1 || len(h.Domains) > maxDomains {
+			return invalid("domains", "must contain 1 to 100 domains")
+		}
+		for i, d := range h.Domains {
+			if err := validDomain(fieldIdx("domains", i), d); err != nil {
+				return err
+			}
+		}
+	}
+
+	switch {
+	case h.Proxy != nil:
+		if err := h.Proxy.validate(); err != nil {
+			return err
+		}
+	case h.Redirect != nil:
+		if err := h.Redirect.validate(); err != nil {
+			return err
+		}
+	case h.Stream != nil:
+		if err := h.Stream.validate(); err != nil {
+			return err
+		}
+	}
+
+	if h.AccessListID != "" {
+		if err := validID("access_list_id", h.AccessListID); err != nil {
+			return err
+		}
+	}
+	for i, id := range h.ProxyProfileIDs {
+		if err := validID(fieldIdx("proxy_profile_ids", i), id); err != nil {
+			return err
+		}
+	}
+	return h.Network.validate(h.Kind == KindStream)
+}
+
+func (p *ProxyConfig) validate() error {
+	if !inList(p.Scheme, "http", "https") {
+		return invalid("proxy.scheme", "must be http or https")
+	}
+	if err := validHost("proxy.forward_host", p.Host); err != nil {
+		return err
+	}
+	if err := validPort("proxy.forward_port", p.Port); err != nil {
+		return err
+	}
+	if len(p.Locations) > maxLocations {
+		return invalid("proxy.locations", "at most 50 locations")
+	}
+	for i := range p.Locations {
+		l := &p.Locations[i]
+		f := "proxy.locations[" + itoa(i) + "]"
+		if len(l.Path) > maxPathLen || !pathRe.MatchString(l.Path) {
+			return invalid(f+".path", "must start with / and contain only letters, digits and ._~-/ (max 256)")
+		}
+		if l.Host != "" || l.Scheme != "" || l.Port != 0 {
+			if !inList(l.Scheme, "http", "https") {
+				return invalid(f+".scheme", "must be http or https")
+			}
+			if err := validHost(f+".forward_host", l.Host); err != nil {
+				return err
+			}
+			if err := validPort(f+".forward_port", l.Port); err != nil {
+				return err
+			}
+		}
+		if err := validSnippet(f+".snippet", l.Snippet); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *RedirectConfig) validate() error {
+	if !inList(r.Scheme, "auto", "http", "https") {
+		return invalid("redirect.scheme", "must be auto, http or https")
+	}
+	if err := validHost("redirect.domain", r.Domain); err != nil {
+		return err
+	}
+	if r.Code != 301 && r.Code != 302 && r.Code != 307 && r.Code != 308 {
+		return invalid("redirect.code", "must be 301, 302, 307 or 308")
+	}
+	return nil
+}
+
+func (s *StreamConfig) validate() error {
+	if err := validPort("stream.port", s.Port); err != nil {
+		return err
+	}
+	if !inList(s.Protocol, "tcp", "udp", "both") {
+		return invalid("stream.protocol", "must be tcp, udp or both")
+	}
+	if err := validHost("stream.forward_host", s.Host); err != nil {
+		return err
+	}
+	return validPort("stream.forward_port", s.ForwardPort)
+}
+
+// validate checks the policy. For streams Deny is ignored (streams always close the connection).
+func (n *NetworkPolicy) validate(stream bool) error {
+	if !inList(n.Mode, "everyone", "local", "vpn", "custom") {
+		return invalid("network.mode", "must be everyone, local, vpn or custom")
+	}
+	if !stream && !inList(n.Deny, "", "403", "404", "close") {
+		return invalid("network.deny", "must be 403, 404 or close")
+	}
+	if n.Mode == "custom" {
+		if len(n.NetworkIDs) == 0 && len(n.CIDRs) == 0 {
+			return invalid("network.network_ids", "custom mode needs at least one network or CIDR")
+		}
+	} else if len(n.NetworkIDs) > 0 || len(n.CIDRs) > 0 {
+		return invalid("network.mode", "networks and CIDRs are only allowed in custom mode")
+	}
+	for i, id := range n.NetworkIDs {
+		if err := validID(fieldIdx("network.network_ids", i), id); err != nil {
+			return err
+		}
+	}
+	return validCIDRs("network.cidrs", n.CIDRs)
+}
+
+// Validate checks the access list. Each user needs a valid username and either a Password or a PasswordHash.
+func (a *AccessList) Validate() error {
+	if err := validName(a.Name); err != nil {
+		return err
+	}
+	if !inList(a.Satisfy, "all", "any") {
+		return invalid("access_list.satisfy", "must be all or any")
+	}
+	for i, u := range a.Users {
+		f := "access_list.users[" + itoa(i) + "]"
+		if !usernameRe.MatchString(u.Username) {
+			return invalid(f+".username", "must be 1 to 64 characters of letters, digits and ._@-")
+		}
+		if len(u.Password) > maxPasswordLen {
+			return invalid(f+".password", "must be at most 1024 bytes")
+		}
+		if u.Password == "" && u.PasswordHash == "" {
+			return invalid(f+".password", "required")
+		}
+		if strings.ContainsFunc(u.PasswordHash, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) || r == ':' }) {
+			return invalid(f+".password_hash", "contains forbidden characters")
+		}
+	}
+	for i, r := range a.Rules {
+		f := "access_list.rules[" + itoa(i) + "]"
+		if !inList(r.Action, "allow", "deny") {
+			return invalid(f+".action", "must be allow or deny")
+		}
+		if err := validCIDR(f+".cidr", r.CIDR); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Validate checks the network.
+func (n *Network) Validate() error {
+	if err := validName(n.Name); err != nil {
+		return err
+	}
+	return validCIDRs("cidrs", n.CIDRs)
+}
+
+// Validate checks the proxy profile. An enabled profile needs at least one CIDR.
+func (p *ProxyProfile) Validate() error {
+	if err := validName(p.Name); err != nil {
+		return err
+	}
+	if !inList(p.Kind, "cloudflare", "cloudflare_tunnel", "generic", "custom") {
+		return invalid("kind", "must be cloudflare, cloudflare_tunnel, generic or custom")
+	}
+	if !inList(p.Header, "CF-Connecting-IP", "X-Forwarded-For", "X-Real-IP") {
+		return invalid("header", "must be CF-Connecting-IP, X-Forwarded-For or X-Real-IP")
+	}
+	if p.Enabled && len(p.CIDRs) == 0 {
+		return invalid("cidrs", "an enabled profile needs at least one CIDR")
+	}
+	return validCIDRs("cidrs", p.CIDRs)
+}

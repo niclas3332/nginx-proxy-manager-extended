@@ -1,0 +1,154 @@
+// Package hosts holds the data model of nginx hosts and their strict validation.
+// Everything that can reach an nginx config file must pass the allow-lists in validate.go.
+package hosts
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/adminnet"
+)
+
+// Kind is the type of a host.
+type Kind string
+
+const (
+	KindProxy    Kind = "proxy"
+	KindRedirect Kind = "redirect"
+	KindStream   Kind = "stream"
+	KindDead     Kind = "dead"
+)
+
+// Host is one nginx host. Exactly one of Proxy, Redirect, Stream is set, matching Kind (none for KindDead).
+type Host struct {
+	ID, Name string
+	Kind     Kind
+	Enabled  bool
+	// Domains: proxy, redirect, dead: 1..100; stream: none.
+	Domains  []string
+	Proxy    *ProxyConfig
+	Redirect *RedirectConfig
+	Stream   *StreamConfig
+	// Snippet is raw nginx text inside the server block, at most 64 KiB.
+	Snippet string
+	// AccessListID is "" for none; not allowed for stream.
+	AccessListID string
+	Network      NetworkPolicy
+	// ProxyProfileIDs: nil = all enabled profiles; empty = none.
+	ProxyProfileIDs      []string
+	CreatedAt, UpdatedAt time.Time
+}
+
+// ProxyConfig forwards requests to an upstream. Scheme is http or https.
+type ProxyConfig struct {
+	Scheme                             string
+	Host                               string
+	Port                               int
+	Websockets, BlockExploits, Caching bool
+	Locations                          []Location // at most 50
+}
+
+// Location overrides the upstream or adds a snippet for one path. If Host, Scheme or Port is set, all three must be valid.
+type Location struct {
+	Path         string
+	Scheme, Host string
+	Port         int
+	Snippet      string
+}
+
+// RedirectConfig redirects to Domain. Scheme is auto, http or https; Code is 301, 302, 307 or 308.
+type RedirectConfig struct {
+	Scheme       string
+	Domain       string
+	Code         int
+	PreservePath bool
+}
+
+// StreamConfig forwards a TCP/UDP port. Protocol is tcp, udp or both.
+type StreamConfig struct {
+	Port        int
+	Protocol    string
+	Host        string
+	ForwardPort int
+}
+
+// NetworkPolicy says who may reach a host. Mode is everyone, local, vpn or custom; Deny is 403, 404 or close.
+type NetworkPolicy struct {
+	Mode       string
+	NetworkIDs []string
+	CIDRs      []string
+	Deny       string
+}
+
+// AccessList is HTTP basic auth plus IP rules. Satisfy is all or any.
+type AccessList struct {
+	ID, Name             string
+	Satisfy              string
+	PassAuth             bool
+	Users                []BasicUser
+	Rules                []IPRule
+	CreatedAt, UpdatedAt time.Time
+}
+
+// BasicUser is one basic auth user. Password is input only: the service hashes it, it is never stored or returned.
+type BasicUser struct {
+	Username, PasswordHash string
+	Password               string
+}
+
+// IPRule allows or denies a CIDR.
+type IPRule struct {
+	Action string // allow|deny
+	CIDR   string
+}
+
+// Network is a named set of CIDRs.
+type Network struct {
+	ID, Name             string
+	CIDRs                []string
+	CreatedAt, UpdatedAt time.Time
+}
+
+// ProxyProfile describes trusted proxies in front of npme. Kind is cloudflare, cloudflare_tunnel, generic or custom;
+// Header is CF-Connecting-IP, X-Forwarded-For or X-Real-IP.
+type ProxyProfile struct {
+	ID, Name             string
+	Kind                 string
+	Header               string
+	CIDRs                []string
+	Enabled, AutoUpdate  bool
+	CreatedAt, UpdatedAt time.Time
+}
+
+// State is the complete set of objects a config is rendered from.
+type State struct {
+	Hosts       []Host
+	AccessLists []AccessList
+	Networks    []Network
+	Profiles    []ProxyProfile
+}
+
+// LocalCIDRs are the private, loopback and link-local ranges (a copy of adminnet.DefaultCIDRs).
+var LocalCIDRs = slices.Clone(adminnet.DefaultCIDRs)
+
+// VPNCIDRs are the CGNAT range and the Tailscale IPv6 range.
+var VPNCIDRs = []string{"100.64.0.0/10", "fd7a:115c:a1e0::/48"}
+
+// ErrInvalid is wrapped by every ValidationError.
+var ErrInvalid = errors.New("invalid input")
+
+// ValidationError names the invalid field (JSON-style path, e.g. proxy.locations[0].path) and the reason.
+type ValidationError struct {
+	Field, Reason string
+}
+
+func (e *ValidationError) Error() string { return e.Field + ": " + e.Reason }
+
+// Unwrap makes errors.Is(err, ErrInvalid) true.
+func (e *ValidationError) Unwrap() error { return ErrInvalid }
+
+func invalid(field, format string, args ...any) error {
+	return &ValidationError{Field: field, Reason: fmt.Sprintf(format, args...)}
+}

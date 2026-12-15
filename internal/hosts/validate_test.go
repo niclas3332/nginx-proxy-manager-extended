@@ -1,0 +1,113 @@
+package hosts
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func validProxy() *Host {
+	return &Host{
+		Name:    "web",
+		Kind:    KindProxy,
+		Domains: []string{"a.example.com"},
+		Proxy:   &ProxyConfig{Scheme: "http", Host: "web_app", Port: 8080, Locations: []Location{{Path: "/api"}}},
+		Network: NetworkPolicy{Mode: "everyone"},
+	}
+}
+
+func TestHostValidationRejectsInjection(t *testing.T) {
+	tests := []struct {
+		name  string
+		field string
+		mut   func(h *Host)
+		check func(h *Host) error
+	}{
+		{name: "domain semicolon", field: "domains[0]", mut: func(h *Host) { h.Domains = []string{"a.com;"} }},
+		{name: "domain newline", field: "domains[0]", mut: func(h *Host) { h.Domains = []string{"a.com\n"} }},
+		{name: "domain space", field: "domains[0]", mut: func(h *Host) { h.Domains = []string{"a .com"} }},
+		{name: "domain braces", field: "domains[0]", mut: func(h *Host) { h.Domains = []string{"{a}.com"} }},
+		{name: "domain dollar", field: "domains[0]", mut: func(h *Host) { h.Domains = []string{"$host.com"} }},
+		{name: "second domain", field: "domains[1]", mut: func(h *Host) { h.Domains = []string{"ok.com", "a.com;"} }},
+		{name: "forward host semicolon", field: "proxy.forward_host", mut: func(h *Host) { h.Proxy.Host = "x;y" }},
+		{name: "forward host quote", field: "proxy.forward_host", mut: func(h *Host) { h.Proxy.Host = `x"y` }},
+		{name: "ipv6 zone", field: "proxy.forward_host", mut: func(h *Host) { h.Proxy.Host = "fe80::1%eth0" }},
+		{name: "path space", field: "proxy.locations[0].path", mut: func(h *Host) { h.Proxy.Locations[0].Path = "/a b" }},
+		{name: "path semicolon", field: "proxy.locations[0].path", mut: func(h *Host) { h.Proxy.Locations[0].Path = "/a;" }},
+		{name: "path brace", field: "proxy.locations[0].path", mut: func(h *Host) { h.Proxy.Locations[0].Path = "/a{" }},
+		{name: "network cidr", field: "network.cidrs[0]", mut: func(h *Host) {
+			h.Network = NetworkPolicy{Mode: "custom", CIDRs: []string{"10.0.0.0/33"}}
+		}},
+		{name: "username colon", field: "access_list.users[1].username", check: func(*Host) error {
+			a := &AccessList{Name: "x", Satisfy: "all", Users: []BasicUser{{Username: "ok", Password: "p"}, {Username: "a:b", Password: "p"}}}
+			return a.Validate()
+		}},
+		{name: "username space", field: "access_list.users[0].username", check: func(*Host) error {
+			a := &AccessList{Name: "x", Satisfy: "all", Users: []BasicUser{{Username: "a b", Password: "p"}}}
+			return a.Validate()
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var err error
+			if tc.check != nil {
+				err = tc.check(nil)
+			} else {
+				h := validProxy()
+				tc.mut(h)
+				err = h.Normalize()
+			}
+			if !errors.Is(err, ErrInvalid) {
+				t.Fatalf("err = %v, want ErrInvalid", err)
+			}
+			var ve *ValidationError
+			if !errors.As(err, &ve) || ve.Field != tc.field {
+				t.Fatalf("err = %v, want field %q", err, tc.field)
+			}
+		})
+	}
+}
+
+func TestHostNormalize(t *testing.T) {
+	h := validProxy()
+	h.Domains = []string{"Bücher.Example.com", "bücher.example.com", "*.example.com", "  A.Example.com  ", "a.example.com"}
+	h.Network = NetworkPolicy{Mode: "custom", CIDRs: []string{"10.1.2.3/8", "10.0.0.0/8"}}
+	if err := h.Normalize(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"*.example.com", "a.example.com", "xn--bcher-kva.example.com"}
+	if !slices.Equal(h.Domains, want) {
+		t.Fatalf("domains = %v, want %v", h.Domains, want)
+	}
+	if !slices.Equal(h.Network.CIDRs, []string{"10.0.0.0/8"}) {
+		t.Fatalf("cidrs = %v", h.Network.CIDRs)
+	}
+	if h.Network.Deny != "403" {
+		t.Fatalf("deny = %q, want 403", h.Network.Deny)
+	}
+}
+
+func TestHostKindConfigMustMatch(t *testing.T) {
+	redirectSet := validProxy()
+	redirectSet.Redirect = &RedirectConfig{Scheme: "auto", Domain: "b.com", Code: 301}
+	noProxy := validProxy()
+	noProxy.Proxy = nil
+	stream := &Host{
+		Name: "s", Kind: KindStream, Domains: []string{"a.example.com"},
+		Stream:  &StreamConfig{Port: 2222, Protocol: "tcp", Host: "10.0.0.5", ForwardPort: 22},
+		Network: NetworkPolicy{Mode: "everyone"},
+	}
+	for name, h := range map[string]*Host{"redirect set": redirectSet, "no proxy": noProxy, "stream with domains": stream} {
+		if err := h.Normalize(); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%s: err = %v, want ErrInvalid", name, err)
+		}
+	}
+	stream.Domains = nil
+	if err := stream.Normalize(); err != nil {
+		t.Errorf("valid stream: %v", err)
+	}
+	if strings.Contains(stream.Network.Deny, "403") {
+		t.Errorf("stream deny must stay untouched, got %q", stream.Network.Deny)
+	}
+}
