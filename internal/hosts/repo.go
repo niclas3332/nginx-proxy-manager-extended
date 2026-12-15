@@ -19,6 +19,8 @@ var (
 	ErrNameTaken = errors.New("name already taken")
 	ErrInUse     = errors.New("still in use by a host")
 	ErrConflict  = errors.New("conflict")
+	// ErrAdminHostExists: another host is already the admin host. It wraps ErrConflict.
+	ErrAdminHostExists = fmt.Errorf("an admin host already exists: %w", ErrConflict)
 )
 
 // DomainTakenError says a domain already belongs to another host.
@@ -187,6 +189,22 @@ func (r *Repo) checkStreamPort(ctx context.Context, q DBTX, h *Host) error {
 	return nil
 }
 
+// checkAdminHost allows at most one admin host, enabled or not. The service mutex serializes all host changes.
+func (r *Repo) checkAdminHost(ctx context.Context, q DBTX, h *Host) error {
+	if h.Kind != KindAdmin {
+		return nil
+	}
+	var other string
+	err := q.QueryRowContext(ctx, r.s.Rebind("SELECT id FROM hosts WHERE kind = ? AND id <> ? LIMIT 1"), string(KindAdmin), h.ID).Scan(&other)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return ErrAdminHostExists
+}
+
 // claimDomains reserves the host's domains. The lookup runs first so that no failed statement
 // aborts a surrounding Postgres transaction; the unique violation only covers races.
 func (r *Repo) claimDomains(ctx context.Context, q DBTX, h *Host) error {
@@ -237,6 +255,9 @@ func (r *Repo) CreateHost(ctx context.Context, q DBTX, h *Host) error {
 	if err := r.checkStreamPort(ctx, q, h); err != nil {
 		return err
 	}
+	if err := r.checkAdminHost(ctx, q, h); err != nil {
+		return err
+	}
 	now := r.stamp()
 	if _, err := r.exec(ctx, q, "INSERT INTO hosts ("+hostCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		h.ID, string(h.Kind), h.Name, boolInt(h.Enabled), cfg, h.Snippet, h.AccessListID, netw, profiles, h.CertificateID, tls, now.UnixMilli(), now.UnixMilli()); err != nil {
@@ -264,6 +285,9 @@ func (r *Repo) UpdateHost(ctx context.Context, q DBTX, h *Host) error {
 		return err
 	}
 	if err := r.checkStreamPort(ctx, q, h); err != nil {
+		return err
+	}
+	if err := r.checkAdminHost(ctx, q, h); err != nil {
 		return err
 	}
 	now := r.stamp()

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -62,6 +63,9 @@ type running struct {
 
 func start(t *testing.T, cfg config.Config) *running {
 	t.Helper()
+	if cfg.RunDir == "" {
+		cfg.RunDir = shortTempDir(t)
+	}
 	buf := &syncBuf{}
 	log := slog.New(slog.NewJSONHandler(buf, nil))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -121,6 +125,17 @@ func (r *running) do(t *testing.T, method, path, body string, hdr map[string]str
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(b)
+}
+
+// shortTempDir returns a temp dir with a short path: unix socket paths are limited to about 100 bytes.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "npme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }
 
 var codeRe = regexp.MustCompile(`"code":"([A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4})"`)
@@ -245,5 +260,42 @@ func TestBodyLimitStreamed(t *testing.T) {
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 413 || !strings.Contains(string(b), `"body_too_large"`) {
 		t.Fatalf("got %d %.200s", resp.StatusCode, b)
+	}
+}
+
+func TestAdminSocket(t *testing.T) {
+	cfg := testConfig(t.TempDir(), testKey)
+	cfg.RunDir = shortTempDir(t)
+	sock := filepath.Join(cfg.RunDir, "admin.sock")
+	if err := os.WriteFile(sock, nil, 0o600); err != nil { // stale file from an earlier run
+		t.Fatal(err)
+	}
+	start(t, cfg)
+	if fi, err := os.Stat(sock); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("socket: %v %v", fi, err)
+	}
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+		},
+	}}
+	get := func(realIP string) (int, string) {
+		req, _ := http.NewRequest("GET", "http://npme/healthz", nil)
+		if realIP != "" {
+			req.Header.Set("X-Real-IP", realIP)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	if code, body := get("203.0.113.9"); code != 200 || body != "ok" {
+		t.Fatalf("with X-Real-IP: %d %s", code, body)
+	}
+	if code, body := get(""); code != 400 || !strings.Contains(body, `"bad_client_ip"`) {
+		t.Fatalf("without X-Real-IP: %d %s", code, body)
 	}
 }

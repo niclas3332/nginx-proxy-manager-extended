@@ -36,6 +36,7 @@ type Options struct {
 	Resolver     string // "" = no resolver: name upstreams use plain proxy_pass
 	StreamModule string // path to ngx_stream_module.so; "" = stream unsupported
 	MimeTypes    string // path; "" = minimal inline types
+	AdminSocket  string // absolute path of the admin API unix socket; needed once an admin host has a ready certificate
 	// RedactSnippets renders every custom snippet as a "# snippet hidden" comment. For diffs shown to callers
 	// without hosts:snippets; never for a config that nginx loads.
 	RedactSnippets bool
@@ -60,13 +61,16 @@ var (
 
 // Validate checks the options as Render does. GenDir must be set (any absolute path of a generation).
 func (o Options) Validate() error {
-	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes} {
+	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket} {
 		if p != "" && !pathOptRe.MatchString(p) {
 			return fmt.Errorf("nginx options: %s contains characters that are not allowed in a config path", name)
 		}
 	}
 	if !filepath.IsAbs(o.GenDir) || !filepath.IsAbs(o.RunDir) || !filepath.IsAbs(o.CertsDir) || !filepath.IsAbs(o.ACMEWebroot) {
 		return errors.New("nginx options: GenDir, RunDir, CertsDir and ACMEWebroot must be absolute paths")
+	}
+	if o.AdminSocket != "" && !filepath.IsAbs(o.AdminSocket) {
+		return errors.New("nginx options: AdminSocket must be an absolute path")
 	}
 	if o.HTTPPort < 1 || o.HTTPPort > 65535 {
 		return errors.New("nginx options: HTTPPort must be between 1 and 65535")
@@ -152,6 +156,13 @@ type serverView struct {
 	Snippet       string
 	ACMERoot      string
 	TLS           *tlsView
+}
+
+// adminView is the server block of the admin host. Socket is set only with a ready certificate.
+type adminView struct {
+	serverView
+	Socket    string
+	ClearAuth bool
 }
 
 type streamView struct {
@@ -313,7 +324,10 @@ func (r *renderer) renderHost(h hosts.Host) error {
 	if h.CertificateID != "" && r.st.ReadyCerts[h.CertificateID] {
 		dir := r.o.CertsDir + "/" + h.CertificateID
 		v.TLS = &tlsView{Cert: dir + "/fullchain.pem", Key: dir + "/privkey.pem", HTTP2: h.TLS.HTTP2, ForceHTTPS: h.TLS.ForceHTTPS}
-		if h.TLS.HSTS {
+		if h.Kind == hosts.KindAdmin { // the admin host ignores the TLS options
+			v.TLS.HTTP2, v.TLS.ForceHTTPS = true, true
+			v.TLS.HSTS = "max-age=63072000"
+		} else if h.TLS.HSTS {
 			v.TLS.HSTS = "max-age=63072000"
 			if h.TLS.HSTSSubdomains {
 				v.TLS.HSTS += "; includeSubDomains"
@@ -382,6 +396,15 @@ func (r *renderer) renderHost(h hosts.Host) error {
 			v.Return += "$request_uri"
 		}
 		return r.execute("redirect.conf.tmpl", "http/"+h.ID+".conf", v)
+	case hosts.KindAdmin:
+		av := adminView{serverView: v, ClearAuth: clearAuth}
+		if v.TLS != nil {
+			if r.o.AdminSocket == "" {
+				return errors.New("nginx options: AdminSocket is required for an admin host")
+			}
+			av.Socket = r.o.AdminSocket
+		}
+		return r.execute("admin.conf.tmpl", "http/"+h.ID+".conf", av)
 	default: // dead
 		return r.execute("dead.conf.tmpl", "http/"+h.ID+".conf", v)
 	}
@@ -556,5 +579,5 @@ func (r *renderer) accessList(h hosts.Host) (*aclView, bool, error) {
 	if !hasUsers && len(v.Rules) == 0 {
 		return nil, false, nil
 	}
-	return v, hasUsers && !al.PassAuth && h.Kind == hosts.KindProxy, nil
+	return v, hasUsers && !al.PassAuth && (h.Kind == hosts.KindProxy || h.Kind == hosts.KindAdmin), nil
 }

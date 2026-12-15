@@ -18,7 +18,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
-// TestRenderedTLSConfigPasses runs "nginx -t" on a rendered config with TLS hosts. It skips when nginx is not
+// TestRenderedTLSConfigPasses runs "nginx -t" on a rendered config with TLS hosts (and the admin host). It skips when nginx is not
 // on PATH, unless NPME_TEST_NGINX=1 (then it fails).
 func TestRenderedTLSConfigPasses(t *testing.T) {
 	bin, err := exec.LookPath("nginx")
@@ -58,7 +58,7 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 
 	o := Options{
 		GenDir: filepath.Join(dir, "gen"), RunDir: filepath.Join(dir, "run"), HTTPPort: 8080, HTTPSPort: 8443, IPv6: true,
-		CertsDir: filepath.Join(dir, "certs"), ACMEWebroot: filepath.Join(dir, "acme"),
+		CertsDir: filepath.Join(dir, "certs"), ACMEWebroot: filepath.Join(dir, "acme"), AdminSocket: filepath.Join(dir, "run", "admin.sock"),
 	}
 	proxy := proxyHost(idA, "10.0.0.5")
 	proxy.CertificateID = "cert-1"
@@ -73,8 +73,10 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 	dead.Kind, dead.Proxy, dead.Domains = hosts.KindDead, nil, []string{"dead.example.com"}
 	dead.CertificateID = "cert-1"
 	dead.TLS = hosts.TLSOptions{HTTP2: true}
+	admin := proxyHost("0190ab12-0000-7000-8000-00000000000d", "")
+	admin.Kind, admin.Proxy, admin.Domains, admin.CertificateID = hosts.KindAdmin, nil, []string{"npme.example.com"}, "cert-1"
 	st := hosts.State{
-		Hosts:      []hosts.Host{proxy, redirect, dead},
+		Hosts:      []hosts.Host{proxy, redirect, dead, admin},
 		Profiles:   []hosts.ProxyProfile{{ID: "p1", Name: "p1", Kind: "custom", Header: "X-Forwarded-For", CIDRs: []string{"10.1.0.0/16", "fd00::/8"}, Enabled: true}},
 		ReadyCerts: map[string]bool{"cert-1": true},
 	}

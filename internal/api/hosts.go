@@ -67,7 +67,7 @@ type tlsBody struct {
 // HostFields are the fields of a host that a client can write.
 type HostFields struct {
 	Name         string        `json:"name" minLength:"1" example:"Shop"`
-	Kind         string        `json:"kind" example:"proxy" doc:"proxy, redirect, stream or dead"`
+	Kind         string        `json:"kind" example:"proxy" doc:"proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable."`
 	Domains      []string      `json:"domains,omitempty" doc:"Not allowed for stream hosts"`
 	Proxy        *proxyBody    `json:"proxy,omitempty" doc:"Set if and only if kind is proxy"`
 	Redirect     *redirectBody `json:"redirect,omitempty" doc:"Set if and only if kind is redirect"`
@@ -75,7 +75,7 @@ type HostFields struct {
 	Snippet      string        `json:"snippet,omitempty" doc:"Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403."`
 	AccessListID string        `json:"access_list_id,omitempty"`
 	// CertificateID: HTTPS is rendered once the certificate has been issued; until then the host is HTTP-only.
-	CertificateID string      `json:"certificate_id,omitempty" doc:"Certificate for HTTPS. Not allowed for stream hosts. The host is HTTP-only until the certificate has been issued."`
+	CertificateID string      `json:"certificate_id,omitempty" doc:"Certificate for HTTPS. Not allowed for stream hosts, required for admin hosts. The host is HTTP-only until the certificate has been issued (an admin host answers 503 until then)."`
 	TLS           tlsBody     `json:"tls,omitempty" doc:"Not allowed for stream hosts"`
 	Network       networkBody `json:"network"`
 	// ProxyProfileIDs: omitted or null means all enabled profiles; an empty list means none.
@@ -265,6 +265,23 @@ func missingScope(scope authz.Scope) error {
 		fmt.Sprintf("Ask for a token with the %q scope on the needed resources.", scope))
 }
 
+// adminScope returns a missing_scope error when one of kinds is admin and p lacks settings:write.
+func adminScope(p authz.Principal, kinds ...hosts.Kind) error {
+	if slices.Contains(kinds, hosts.KindAdmin) && !p.Can(authz.ScopeSettingsWrite, authz.KindAll, "*") {
+		return missingScope(authz.ScopeSettingsWrite)
+	}
+	return nil
+}
+
+// storedAdminScope is adminScope for the stored kind of host id. An unknown id becomes a 404 problem.
+func storedAdminScope(ctx context.Context, d Deps, p authz.Principal, id string) error {
+	stored, err := d.Proxy.GetHost(ctx, id)
+	if err != nil {
+		return proxyError(ctx, d.Log, err, "host_not_found")
+	}
+	return adminScope(p, stored.Kind)
+}
+
 func actorOf(ctx context.Context, ip string) proxy.Actor {
 	p, _ := authz.FromContext(ctx)
 	return proxy.Actor{Principal: p, IP: ip, HideSnippets: !p.Can(authz.ScopeHostsSnippets, authz.KindHost, "*")}
@@ -301,6 +318,9 @@ func proxyError(ctx context.Context, log *slog.Logger, err error, notFoundCode s
 	case errors.As(err, &domainTaken):
 		return Err(http.StatusConflict, "domain_taken", err.Error(),
 			"Remove the domain from the other host first, or use a different domain.")
+	case errors.Is(err, hosts.ErrAdminHostExists):
+		return Err(http.StatusConflict, "admin_host_exists", err.Error(),
+			"There can be only one admin host. Change or delete the existing one.")
 	case errors.As(err, &portTaken):
 		return Err(http.StatusConflict, "port_taken", err.Error(),
 			"Use a different port or protocol, or change the other stream host first.")
@@ -387,6 +407,9 @@ func registerHosts(h huma.API, d Deps) {
 		}
 		enabled := in.Body.Enabled == nil || *in.Body.Enabled
 		model := hostModel(in.Body, enabled)
+		if err := adminScope(p, model.Kind); err != nil {
+			return nil, err
+		}
 		if len(snippetSet(model)) > 0 && !p.Can(authz.ScopeHostsSnippets, authz.KindHost, "*") {
 			return nil, missingScope(authz.ScopeHostsSnippets)
 		}
@@ -422,6 +445,9 @@ func registerHosts(h huma.API, d Deps) {
 			enabled = *in.Body.Enabled
 		}
 		model := hostModel(in.Body, enabled)
+		if err := adminScope(p, stored.Kind, model.Kind); err != nil {
+			return nil, err
+		}
 		if !p.Can(authz.ScopeHostsSnippets, authz.KindHost, in.ID) {
 			keepSnippets(&model, stored)
 		}
@@ -446,6 +472,9 @@ func registerHosts(h huma.API, d Deps) {
 		if !p.Can(authz.ScopeHostsDelete, authz.KindHost, in.ID) {
 			return nil, missingScope(authz.ScopeHostsDelete)
 		}
+		if err := storedAdminScope(ctx, d, p, in.ID); err != nil {
+			return nil, err
+		}
 		res, err := d.Proxy.DeleteHost(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
 		if err != nil {
 			return nil, proxyError(ctx, d.Log, err, "host_not_found")
@@ -467,6 +496,9 @@ func registerHosts(h huma.API, d Deps) {
 			p, _ := authz.FromContext(ctx)
 			if !p.Can(authz.ScopeHostsWrite, authz.KindHost, in.ID) {
 				return nil, missingScope(authz.ScopeHostsWrite)
+			}
+			if err := storedAdminScope(ctx, d, p, in.ID); err != nil {
+				return nil, err
 			}
 			res, err := d.Proxy.SetHostEnabled(ctx, actorOf(ctx, in.ip), in.ID, op.enabled, in.DryRun)
 			if err != nil {

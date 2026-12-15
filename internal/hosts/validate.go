@@ -260,8 +260,8 @@ func (h *Host) Validate() error {
 	if err := validName(h.Name); err != nil {
 		return err
 	}
-	if !inList(string(h.Kind), "proxy", "redirect", "stream", "dead") {
-		return invalid("kind", "must be proxy, redirect, stream or dead")
+	if !inList(string(h.Kind), "proxy", "redirect", "stream", "dead", "admin") {
+		return invalid("kind", "must be proxy, redirect, stream, dead or admin")
 	}
 	if err := validSnippet("snippet", h.Snippet); err != nil {
 		return err
@@ -324,6 +324,9 @@ func (h *Host) Validate() error {
 	}
 	if err := validOptionalID("certificate_id", h.CertificateID); err != nil {
 		return err
+	}
+	if h.Kind == KindAdmin && h.CertificateID == "" {
+		return invalid("certificate_id", "required for admin hosts")
 	}
 	if h.CertificateID == "" {
 		switch {

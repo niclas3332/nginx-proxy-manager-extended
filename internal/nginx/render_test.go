@@ -242,3 +242,27 @@ func TestRenderACMEAndProto(t *testing.T) {
 		t.Errorf("disabled profile must not be trusted")
 	}
 }
+
+func TestRenderAdminHost(t *testing.T) {
+	h := hosts.Host{
+		ID: idA, Name: "admin", Kind: hosts.KindAdmin, Enabled: true, Domains: []string{"npme.example.com"},
+		CertificateID: "cert-1", Network: hosts.NetworkPolicy{Mode: "everyone", Deny: "403"},
+	}
+	o := opts()
+	o.AdminSocket = "/tmp/npme/admin.sock"
+	st := hosts.State{Hosts: []hosts.Host{h}, ReadyCerts: map[string]bool{"cert-1": true}}
+	text := string(mustRender(t, st, o)["http/"+idA+".conf"])
+	mustContain(t, "ready admin host", text, "proxy_pass http://unix:/tmp/npme/admin.sock:;", `proxy_set_header X-NPME-Proxied "";`,
+		"listen 8443 ssl;", "http2 on;", "if ($npme_need_https) {", `add_header Strict-Transport-Security "max-age=63072000" always;`,
+		"location ^~ /.well-known/acme-challenge/ {")
+	if strings.Contains(text, "X-NPME-Proxied 1") {
+		t.Errorf("admin host must not mark requests as proxied:\n%s", text)
+	}
+
+	st.ReadyCerts = nil
+	text = string(mustRender(t, st, o)["http/"+idA+".conf"])
+	mustContain(t, "not-ready admin host", text, "return 503;", "listen 8080;", "location ^~ /.well-known/acme-challenge/ {")
+	if strings.Contains(text, "proxy_pass") || strings.Contains(text, " ssl") {
+		t.Errorf("not-ready admin host must not proxy or listen on HTTPS:\n%s", text)
+	}
+}

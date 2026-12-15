@@ -19,14 +19,16 @@ const (
 	KindRedirect Kind = "redirect"
 	KindStream   Kind = "stream"
 	KindDead     Kind = "dead"
+	// KindAdmin serves the admin API through nginx (at most one; needs a certificate).
+	KindAdmin Kind = "admin"
 )
 
-// Host is one nginx host. Exactly one of Proxy, Redirect, Stream is set, matching Kind (none for KindDead).
+// Host is one nginx host. Exactly one of Proxy, Redirect, Stream is set, matching Kind (none for KindDead and KindAdmin).
 type Host struct {
 	ID, Name string
 	Kind     Kind
 	Enabled  bool
-	// Domains: proxy, redirect, dead: 1..100; stream: none.
+	// Domains: proxy, redirect, dead, admin: 1..100; stream: none.
 	Domains  []string
 	Proxy    *ProxyConfig
 	Redirect *RedirectConfig
@@ -38,7 +40,8 @@ type Host struct {
 	Network      NetworkPolicy
 	// ProxyProfileIDs: nil = all enabled profiles; empty = none.
 	ProxyProfileIDs []string
-	// CertificateID is "" for none; not allowed for stream. TLS is rendered only once the certificate has a PEM.
+	// CertificateID is "" for none; not allowed for stream, required for admin. TLS is rendered only once the
+	// certificate has a PEM. An admin host ignores TLS: it always forces HTTPS with HTTP/2 and HSTS.
 	CertificateID        string
 	TLS                  TLSOptions
 	CreatedAt, UpdatedAt time.Time

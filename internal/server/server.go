@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -106,6 +109,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if err != nil {
 		return fmt.Errorf("NPME_RUN_DIR: %w", err)
 	}
+	adminSocket := filepath.Join(runDir, "admin.sock")
 
 	repo := hosts.NewRepo(st, now)
 	if err := seedDefaults(ctx, st, repo); err != nil {
@@ -121,6 +125,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	opts := nginx.Options{
 		RunDir: runDir, HTTPPort: cfg.HTTPPort, HTTPSPort: 8443, IPv6: ipv6, Resolver: cfg.Resolver, StreamModule: cfg.StreamModule,
 		CertsDir: filepath.Join(filepath.Dir(nginxDir), "certs"), ACMEWebroot: filepath.Join(filepath.Dir(nginxDir), "acme"),
+		AdminSocket: adminSocket,
 	}
 	if cfg.Nginx {
 		check := opts
@@ -200,23 +205,26 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 			"Connect from your local network or add your network to NPME_ADMIN_ALLOW."))
 	})
 
-	srv := &http.Server{
-		Handler:           handler,
-		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}},
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    64 << 10,
-	}
+	srv := newHTTPServer(handler)
+	srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
+	// The admin host in nginx proxies to this unix socket (plain HTTP). Only the same user (nginx) can connect, so
+	// the IP allowlist does not apply here; the admin host's network policy and access list do. The socket also
+	// listens with NPME_NGINX=off: nothing connects to it then.
+	sockSrv := newHTTPServer(rejectProxied(socketClientIP(mux)))
 	ln, err := net.Listen("tcp", cfg.AdminListen)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.AdminListen, err)
 	}
-	log.Info("admin server listening", "addr", ln.Addr().String())
+	sockLn, err := listenAdminSocket(adminSocket)
+	if err != nil {
+		_ = ln.Close()
+		return fmt.Errorf("admin socket %s (check NPME_RUN_DIR): %w", adminSocket, err)
+	}
+	log.Info("admin server listening", "addr", ln.Addr().String(), "socket", adminSocket)
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	go func() { errCh <- srv.ServeTLS(ln, "", "") }()
+	go func() { errCh <- sockSrv.Serve(sockLn) }()
 	if ready != nil {
 		select {
 		case ready <- ln.Addr().String():
@@ -224,21 +232,76 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		}
 	}
 
+	var serveErr error
 	select {
-	case err := <-errCh:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
+	case serveErr = <-errCh:
 	case <-ctx.Done():
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	if err := srv.Shutdown(sctx); err != nil {
-		_ = srv.Close()
-		return fmt.Errorf("shutdown: %w", err)
+	var errs []error
+	for _, s := range []*http.Server{srv, sockSrv} {
+		if err := s.Shutdown(sctx); err != nil {
+			_ = s.Close()
+			errs = append(errs, fmt.Errorf("shutdown: %w", err))
+		}
 	}
-	return nil
+	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+		return serveErr
+	}
+	return errors.Join(errs...)
+}
+
+// newHTTPServer returns a server with the admin timeouts and header limit.
+func newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
+	}
+}
+
+// listenAdminSocket removes a stale socket file and listens on path with mode 0600. Closing the listener removes the file.
+func listenAdminSocket(path string) (net.Listener, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("remove stale socket: %w", err)
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
+	return ln, nil
+}
+
+// socketClientIP takes the client address from X-Real-IP, which the admin host in nginx always sets: requests on
+// the unix socket have no peer address. A missing or invalid header is answered with 400.
+func socketClientIP(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		vals := r.Header.Values("X-Real-IP")
+		var ip netip.Addr
+		err := errors.New("missing")
+		if len(vals) == 1 {
+			ip, err = netip.ParseAddr(strings.TrimSpace(vals[0]))
+		}
+		if err != nil {
+			writeProblem(w, api.Err(http.StatusBadRequest, "bad_client_ip",
+				"The request on the admin socket has no valid X-Real-IP header.",
+				"Reach the admin socket only through the admin host in nginx."))
+			return
+		}
+		r.RemoteAddr = net.JoinHostPort(ip.WithZone("").String(), "0")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // seedDefaults creates the default proxy profiles once, in one transaction.

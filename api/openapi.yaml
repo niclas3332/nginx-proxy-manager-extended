@@ -735,7 +735,7 @@ components:
         access_list_id:
           type: string
         certificate_id:
-          description: Certificate for HTTPS. Not allowed for stream hosts. The host is HTTP-only until the certificate has been issued.
+          description: Certificate for HTTPS. Not allowed for stream hosts, required for admin hosts. The host is HTTP-only until the certificate has been issued (an admin host answers 503 until then).
           type: string
         created_at:
           format: date-time
@@ -752,7 +752,7 @@ components:
         id:
           type: string
         kind:
-          description: proxy, redirect, stream or dead
+          description: "proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable."
           examples:
             - proxy
           type: string
@@ -833,7 +833,7 @@ components:
         access_list_id:
           type: string
         certificate_id:
-          description: Certificate for HTTPS. Not allowed for stream hosts. The host is HTTP-only until the certificate has been issued.
+          description: Certificate for HTTPS. Not allowed for stream hosts, required for admin hosts. The host is HTTP-only until the certificate has been issued (an admin host answers 503 until then).
           type: string
         domains:
           description: Not allowed for stream hosts
@@ -846,7 +846,7 @@ components:
           description: "Create: default true. Update: default is the stored value."
           type: boolean
         kind:
-          description: proxy, redirect, stream or dead
+          description: "proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable."
           examples:
             - proxy
           type: string
