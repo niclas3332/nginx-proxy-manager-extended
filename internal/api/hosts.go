@@ -273,6 +273,24 @@ func adminScope(p authz.Principal, kinds ...hosts.Kind) error {
 	return nil
 }
 
+// adminRefScope is adminScope for an access list or network: changing or deleting one that the admin host
+// references also needs settings:write, because it loosens the admin host's protection.
+func adminRefScope(ctx context.Context, d Deps, p authz.Principal, refs func(hosts.Host) bool) error {
+	if p.Can(authz.ScopeSettingsWrite, authz.KindAll, "*") {
+		return nil
+	}
+	all, err := d.Proxy.ListHosts(ctx)
+	if err != nil {
+		return proxyError(ctx, d.Log, err, "host_not_found")
+	}
+	for _, h := range all {
+		if h.Kind == hosts.KindAdmin && refs(h) {
+			return missingScope(authz.ScopeSettingsWrite)
+		}
+	}
+	return nil
+}
+
 // storedAdminScope is adminScope for the stored kind of host id. An unknown id becomes a 404 problem.
 func storedAdminScope(ctx context.Context, d Deps, p authz.Principal, id string) error {
 	stored, err := d.Proxy.GetHost(ctx, id)

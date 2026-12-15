@@ -132,12 +132,15 @@ func registerNetworks(h huma.API, d Deps) {
 
 	Register(h, huma.Operation{
 		OperationID: "update-network", Method: http.MethodPut, Path: "/api/v1/networks/{id}",
-		Summary: "Replace a network", Description: "The body replaces the whole network. The ID in the path wins.",
+		Summary: "Replace a network", Description: "The body replaces the whole network. The ID in the path wins. A network the admin host uses also needs settings:write.",
 		Tags: []string{"networks"},
 	}, OpMeta{Scope: authz.ScopeHostsWrite}, func(ctx context.Context, in *updateNetworkInput) (*networkChangeOutput, error) {
 		p, _ := authz.FromContext(ctx)
 		if !p.Can(authz.ScopeHostsWrite, authz.KindHost, "*") {
 			return nil, missingScope(authz.ScopeHostsWrite)
+		}
+		if err := adminRefScope(ctx, d, p, func(h hosts.Host) bool { return slices.Contains(h.Network.NetworkIDs, in.ID) }); err != nil {
+			return nil, err
 		}
 		res, err := d.Proxy.UpdateNetwork(ctx, actorOf(ctx, in.ip), in.ID, networkModel(in.Body), in.DryRun)
 		if err != nil {
@@ -148,12 +151,15 @@ func registerNetworks(h huma.API, d Deps) {
 
 	Register(h, huma.Operation{
 		OperationID: "delete-network", Method: http.MethodDelete, Path: "/api/v1/networks/{id}",
-		Summary: "Delete a network", Description: "Answers 409 in_use while a host uses the network.",
+		Summary: "Delete a network", Description: "Answers 409 in_use while a host uses the network. A network the admin host uses also needs settings:write.",
 		Tags: []string{"networks"},
 	}, OpMeta{Scope: authz.ScopeHostsDelete}, func(ctx context.Context, in *mutateObjectIDInput) (*networkChangeOutput, error) {
 		p, _ := authz.FromContext(ctx)
 		if !p.Can(authz.ScopeHostsDelete, authz.KindHost, "*") {
 			return nil, missingScope(authz.ScopeHostsDelete)
+		}
+		if err := adminRefScope(ctx, d, p, func(h hosts.Host) bool { return slices.Contains(h.Network.NetworkIDs, in.ID) }); err != nil {
+			return nil, err
 		}
 		res, err := d.Proxy.DeleteNetwork(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
 		if err != nil {

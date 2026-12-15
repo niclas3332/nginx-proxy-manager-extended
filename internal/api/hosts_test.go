@@ -217,15 +217,21 @@ func TestAdminHostNeedsSettingsWrite(t *testing.T) {
 		 VALUES ('cert-1', 'c', 'acme', '[]', 'http', '', '', 0, 'ec256', 'pending', '', '', 0, 0, '', 0, 0, 0, 0)`); err != nil {
 		t.Fatal(err)
 	}
+	csrf, cookie := map[string]string{"X-NPME-Request": "1"}, f.sessionCookie(t)
+	aclBody := `{"name":"acl","satisfy":"any","rules":[{"action":"allow","cidr":"10.0.0.0/8"}]}`
+	rec := f.do("POST", "/api/v1/access-lists", aclBody, csrf, cookie)
+	if rec.Code != 201 {
+		t.Fatalf("acl: %d %s", rec.Code, rec.Body)
+	}
+	aclID := decode(t, rec)["access_list"].(map[string]any)["id"].(string)
 	admin := func(domain string) string {
-		return `{"name":"admin","kind":"admin","domains":["` + domain + `"],"certificate_id":"cert-1","network":{"mode":"everyone"}}`
+		return `{"name":"admin","kind":"admin","domains":["` + domain + `"],"certificate_id":"cert-1","access_list_id":"` + aclID + `","network":{"mode":"everyone"}}`
 	}
 	bearer := tokenWith(t, f, authz.Grant{Scope: authz.ScopeHostsWrite, Kind: authz.KindAll, ID: "*"})
-	rec := f.do("POST", "/api/v1/hosts", admin("npme.example.com"), bearer, "")
+	rec = f.do("POST", "/api/v1/hosts", admin("npme.example.com"), bearer, "")
 	if rec.Code != 403 || decode(t, rec)["code"] != "missing_scope" {
 		t.Fatalf("token create: %d %s", rec.Code, rec.Body)
 	}
-	csrf, cookie := map[string]string{"X-NPME-Request": "1"}, f.sessionCookie(t)
 	rec = f.do("POST", "/api/v1/hosts", admin("npme.example.com"), csrf, cookie)
 	if rec.Code != 201 {
 		t.Fatalf("session create: %d %s", rec.Code, rec.Body)
@@ -233,6 +239,9 @@ func TestAdminHostNeedsSettingsWrite(t *testing.T) {
 	id := decode(t, rec)["host"].(map[string]any)["id"].(string)
 	if rec := f.do("POST", "/api/v1/hosts/"+id+"/disable", "", bearer, ""); rec.Code != 403 {
 		t.Fatalf("token disable: %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.do("PUT", "/api/v1/access-lists/"+aclID, `{"name":"acl","satisfy":"any"}`, bearer, ""); rec.Code != 403 || decode(t, rec)["code"] != "missing_scope" {
+		t.Fatalf("token updates the admin host's access list: %d %s", rec.Code, rec.Body)
 	}
 	rec = f.do("POST", "/api/v1/hosts", admin("other.example.com"), csrf, cookie)
 	if rec.Code != 409 || decode(t, rec)["code"] != "admin_host_exists" {

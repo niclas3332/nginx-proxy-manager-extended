@@ -266,13 +266,19 @@ func TestBodyLimitStreamed(t *testing.T) {
 func TestAdminSocket(t *testing.T) {
 	cfg := testConfig(t.TempDir(), testKey)
 	cfg.RunDir = shortTempDir(t)
-	sock := filepath.Join(cfg.RunDir, "admin.sock")
+	sock := filepath.Join(cfg.RunDir, "admin", "admin.sock")
+	if err := os.Mkdir(filepath.Dir(sock), 0o755); err != nil { // the mode is fixed to 0700
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(sock, nil, 0o600); err != nil { // stale file from an earlier run
 		t.Fatal(err)
 	}
 	start(t, cfg)
 	if fi, err := os.Stat(sock); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("socket: %v %v", fi, err)
+	}
+	if fi, err := os.Stat(filepath.Dir(sock)); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("socket dir: %v %v", fi, err)
 	}
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {

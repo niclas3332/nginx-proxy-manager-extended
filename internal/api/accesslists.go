@@ -177,12 +177,15 @@ func registerAccessLists(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "update-access-list", Method: http.MethodPut, Path: "/api/v1/access-lists/{id}",
 		Summary:     "Replace an access list",
-		Description: "The body replaces the whole list. The ID in the path wins. A user without password keeps the stored password of the same username.",
+		Description: "The body replaces the whole list. The ID in the path wins. A user without password keeps the stored password of the same username. A list the admin host uses also needs settings:write.",
 		Tags:        []string{"access-lists"},
 	}, OpMeta{Scope: authz.ScopeHostsWrite}, func(ctx context.Context, in *updateAccessListInput) (*accessListChangeOutput, error) {
 		p, _ := authz.FromContext(ctx)
 		if !p.Can(authz.ScopeHostsWrite, authz.KindHost, "*") {
 			return nil, missingScope(authz.ScopeHostsWrite)
+		}
+		if err := adminRefScope(ctx, d, p, func(h hosts.Host) bool { return h.AccessListID == in.ID }); err != nil {
+			return nil, err
 		}
 		res, err := d.Proxy.UpdateAccessList(ctx, actorOf(ctx, in.ip), in.ID, accessListModel(in.Body), in.DryRun)
 		if err != nil {
@@ -193,12 +196,15 @@ func registerAccessLists(h huma.API, d Deps) {
 
 	Register(h, huma.Operation{
 		OperationID: "delete-access-list", Method: http.MethodDelete, Path: "/api/v1/access-lists/{id}",
-		Summary: "Delete an access list", Description: "Answers 409 in_use while a host uses the list.",
+		Summary: "Delete an access list", Description: "Answers 409 in_use while a host uses the list. A list the admin host uses also needs settings:write.",
 		Tags: []string{"access-lists"},
 	}, OpMeta{Scope: authz.ScopeHostsDelete}, func(ctx context.Context, in *mutateObjectIDInput) (*accessListChangeOutput, error) {
 		p, _ := authz.FromContext(ctx)
 		if !p.Can(authz.ScopeHostsDelete, authz.KindHost, "*") {
 			return nil, missingScope(authz.ScopeHostsDelete)
+		}
+		if err := adminRefScope(ctx, d, p, func(h hosts.Host) bool { return h.AccessListID == in.ID }); err != nil {
+			return nil, err
 		}
 		res, err := d.Proxy.DeleteAccessList(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
 		if err != nil {

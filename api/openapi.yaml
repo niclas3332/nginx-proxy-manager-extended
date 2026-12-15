@@ -1772,7 +1772,7 @@ paths:
         - access-lists
   /api/v1/access-lists/{id}:
     delete:
-      description: Answers 409 in_use while a host uses the list.
+      description: Answers 409 in_use while a host uses the list. A list the admin host uses also needs settings:write.
       operationId: delete-access-list
       parameters:
         - in: path
@@ -1834,7 +1834,7 @@ paths:
       tags:
         - access-lists
     put:
-      description: The body replaces the whole list. The ID in the path wins. A user without password keeps the stored password of the same username.
+      description: The body replaces the whole list. The ID in the path wins. A user without password keeps the stored password of the same username. A list the admin host uses also needs settings:write.
       operationId: update-access-list
       parameters:
         - in: path
@@ -2771,7 +2771,7 @@ paths:
         - networks
   /api/v1/networks/{id}:
     delete:
-      description: Answers 409 in_use while a host uses the network.
+      description: Answers 409 in_use while a host uses the network. A network the admin host uses also needs settings:write.
       operationId: delete-network
       parameters:
         - in: path
@@ -2833,7 +2833,7 @@ paths:
       tags:
         - networks
     put:
-      description: The body replaces the whole network. The ID in the path wins.
+      description: The body replaces the whole network. The ID in the path wins. A network the admin host uses also needs settings:write.
       operationId: update-network
       parameters:
         - in: path

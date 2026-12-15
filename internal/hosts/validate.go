@@ -120,6 +120,14 @@ func validHost(field, s string) error {
 	return nil
 }
 
+// validUpstreamHost is validHost for proxy_pass targets: nginx reads the host "unix" as a unix socket path.
+func validUpstreamHost(field, s string) error {
+	if strings.EqualFold(s, "unix") {
+		return invalid(field, "unix is not allowed as a host name")
+	}
+	return validHost(field, s)
+}
+
 func validPort(field string, p int) error {
 	if p < 1 || p > 65535 {
 		return invalid(field, "port must be between 1 and 65535")
@@ -356,7 +364,7 @@ func (p *ProxyConfig) validate() error {
 	if !inList(p.Scheme, "http", "https") {
 		return invalid("proxy.scheme", "must be http or https")
 	}
-	if err := validHost("proxy.forward_host", p.Host); err != nil {
+	if err := validUpstreamHost("proxy.forward_host", p.Host); err != nil {
 		return err
 	}
 	if err := validPort("proxy.forward_port", p.Port); err != nil {
@@ -386,7 +394,7 @@ func (p *ProxyConfig) validate() error {
 			if !inList(l.Scheme, "http", "https") {
 				return invalid(f+".scheme", "must be http or https")
 			}
-			if err := validHost(f+".forward_host", l.Host); err != nil {
+			if err := validUpstreamHost(f+".forward_host", l.Host); err != nil {
 				return err
 			}
 			if err := validPort(f+".forward_port", l.Port); err != nil {
@@ -420,7 +428,7 @@ func (s *StreamConfig) validate() error {
 	if !inList(s.Protocol, "tcp", "udp", "both") {
 		return invalid("stream.protocol", "must be tcp, udp or both")
 	}
-	if err := validHost("stream.forward_host", s.Host); err != nil {
+	if err := validUpstreamHost("stream.forward_host", s.Host); err != nil {
 		return err
 	}
 	return validPort("stream.forward_port", s.ForwardPort)

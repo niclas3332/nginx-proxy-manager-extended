@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/adminnet"
@@ -109,7 +110,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if err != nil {
 		return fmt.Errorf("NPME_RUN_DIR: %w", err)
 	}
-	adminSocket := filepath.Join(runDir, "admin.sock")
+	adminSocket := filepath.Join(runDir, "admin", "admin.sock")
 
 	repo := hosts.NewRepo(st, now)
 	if err := seedDefaults(ctx, st, repo); err != nil {
@@ -264,9 +265,10 @@ func newHTTPServer(h http.Handler) *http.Server {
 	}
 }
 
-// listenAdminSocket removes a stale socket file and listens on path with mode 0600. Closing the listener removes the file.
+// listenAdminSocket prepares the socket directory, removes a stale socket file and listens on path with mode 0600.
+// Closing the listener removes the file.
 func listenAdminSocket(path string) (net.Listener, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	if err := ensureSocketDir(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -281,6 +283,38 @@ func listenAdminSocket(path string) (net.Listener, error) {
 		return nil, err
 	}
 	return ln, nil
+}
+
+// ensureSocketDir creates dir with mode 0700. An existing dir must be a real directory (not a symlink) owned by
+// this process's user; its mode is set to 0700. Only this user (and nginx, which runs as the same user) may reach
+// the socket.
+func ensureSocketDir(dir string) error {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return err
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s must be a directory, not a symlink or file", dir)
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("%s: cannot read the owner", dir)
+	}
+	if int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("%s is owned by uid %d, not by the npme user (uid %d)", dir, st.Uid, os.Getuid())
+	}
+	if fi.Mode().Perm() != 0o700 {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // socketClientIP takes the client address from X-Real-IP, which the admin host in nginx always sets: requests on
