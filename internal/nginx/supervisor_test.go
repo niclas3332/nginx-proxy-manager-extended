@@ -1,0 +1,91 @@
+package nginx
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func waitFor(t *testing.T, what string, d time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timeout waiting for %s", what)
+}
+
+func TestSupervisorRestartsAndReloads(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs POSIX signals")
+	}
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("/bin/sh missing")
+	}
+	tmp := t.TempDir()
+	marker := filepath.Join(tmp, "reloaded")
+	ready := filepath.Join(tmp, "ready")
+	bin := filepath.Join(tmp, "fake-nginx")
+	script := fmt.Sprintf("#!/bin/sh\ntrap 'touch %q' HUP\ntrap 'exit 0' QUIT\ntouch %q.$$\nwhile true; do sleep 0.1; done\n", marker, ready)
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	s := NewSupervisor(bin, filepath.Join(tmp, "run"), func() string { return "/nonexistent/nginx.conf" }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s.minBackoff, s.maxBackoff, s.healthyAfter, s.stopTimeout = 10*time.Millisecond, 50*time.Millisecond, time.Minute, 2*time.Second
+
+	if err := s.Reload(); err == nil {
+		t.Fatal("Reload before start must fail")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+
+	waitFor(t, "start", 2*time.Second, func() bool { return s.Status().Running })
+	pid := s.Status().PID
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "restart", 3*time.Second, func() bool {
+		st := s.Status()
+		return st.Running && st.PID != pid
+	})
+	if st := s.Status(); st.Restarts != 1 || st.LastExit == "" {
+		t.Fatalf("status after restart: %+v", st)
+	}
+
+	waitFor(t, "traps installed", 2*time.Second, func() bool { _, err := os.Stat(fmt.Sprintf("%s.%d", ready, s.Status().PID)); return err == nil })
+	if err := s.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "reload marker", 2*time.Second, func() bool { _, err := os.Stat(marker); return err == nil })
+	if s.Status().LastReload.IsZero() {
+		t.Fatal("LastReload not set")
+	}
+
+	pid = s.Status().PID
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return within 2s")
+	}
+	if err := syscall.Kill(pid, 0); err == nil {
+		t.Fatal("process still alive after Run returned")
+	}
+	if s.Status().Running {
+		t.Fatal("status still running")
+	}
+}
