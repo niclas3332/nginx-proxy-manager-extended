@@ -11,6 +11,9 @@ import (
 	"golang.org/x/net/idna"
 )
 
+// acmePath is served by every host for ACME HTTP-01 challenges.
+const acmePath = "/.well-known/acme-challenge"
+
 const (
 	maxDomains      = 100
 	maxLocations    = 50
@@ -365,6 +368,9 @@ func (p *ProxyConfig) validate() error {
 		f := "proxy.locations[" + itoa(i) + "]"
 		if len(l.Path) > maxPathLen || !pathRe.MatchString(l.Path) {
 			return invalid(f+".path", "must start with / and contain only letters, digits and ._~-/ (max 256)")
+		}
+		if l.Path == acmePath || strings.HasPrefix(l.Path, acmePath+"/") {
+			return invalid(f+".path", "%s is reserved for certificate validation", acmePath)
 		}
 		if l.Path == "/" {
 			return invalid(f+".path", "/ is the default location of the host")

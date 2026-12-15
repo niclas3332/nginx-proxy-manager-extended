@@ -58,8 +58,25 @@ func TestCreateAndListHosts(t *testing.T) {
 		ids = append(ids, m["host"].(map[string]any)["id"].(string))
 	}
 
+	// certificate_id and tls survive create and get
+	if _, err := f.deps.Store.DB.ExecContext(context.Background(),
+		`INSERT INTO certificates (id, name, source, domains_json, challenge, dns_credential_id, email, staging, key_type, status, cert_pem, key_sealed, not_before, not_after, last_error, failures, next_attempt_at, created_at, updated_at)
+		 VALUES ('cert-1', 'c', 'acme', '[]', 'http', '', '', 0, 'ec256', 'pending', '', '', 0, 0, '', 0, 0, 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.do("POST", "/api/v1/hosts", hostJSON("tls", "tls.example.com", `,"certificate_id":"cert-1","tls":{"force_https":true}`), csrf, cookie)
+	if rec.Code != 201 {
+		t.Fatalf("create tls host: %d %s", rec.Code, rec.Body)
+	}
+	tlsID := decode(t, rec)["host"].(map[string]any)["id"].(string)
+	rec = f.do("GET", "/api/v1/hosts/"+tlsID, "", csrf, cookie)
+	got := decode(t, rec)["host"].(map[string]any)
+	if got["certificate_id"] != "cert-1" || got["tls"].(map[string]any)["force_https"] != true {
+		t.Fatalf("tls fields lost: %s", rec.Body)
+	}
+
 	bearer := tokenWith(t, f, authz.Grant{Scope: authz.ScopeHostsRead, Kind: authz.KindHost, ID: ids[0]})
-	rec := f.do("GET", "/api/v1/hosts", "", bearer, "")
+	rec = f.do("GET", "/api/v1/hosts", "", bearer, "")
 	if rec.Code != 200 {
 		t.Fatalf("list: %d %s", rec.Code, rec.Body)
 	}

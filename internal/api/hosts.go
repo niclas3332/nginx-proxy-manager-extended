@@ -146,7 +146,8 @@ type updateHostInput struct {
 func hostModel(b hostInputBody, enabled bool) hosts.Host {
 	h := hosts.Host{
 		Name: b.Name, Kind: hosts.Kind(b.Kind), Enabled: enabled, Domains: slices.Clone(b.Domains),
-		Snippet: b.Snippet, AccessListID: b.AccessListID,
+		Snippet: b.Snippet, AccessListID: b.AccessListID, CertificateID: b.CertificateID,
+		TLS: hosts.TLSOptions{ForceHTTPS: b.TLS.ForceHTTPS, HTTP2: b.TLS.HTTP2, HSTS: b.TLS.HSTS, HSTSSubdomains: b.TLS.HSTSSubdomains},
 		Network: hosts.NetworkPolicy{
 			Mode: b.Network.Mode, NetworkIDs: slices.Clone(b.Network.NetworkIDs),
 			CIDRs: slices.Clone(b.Network.CIDRs), Deny: b.Network.Deny,
@@ -191,7 +192,8 @@ func hostResponse(p authz.Principal, h hosts.Host) hostBody {
 		ProxyProfileIDs: h.ProxyProfileIDs,
 		HostFields: HostFields{
 			Name: h.Name, Kind: string(h.Kind), Domains: append([]string{}, h.Domains...),
-			Snippet: h.Snippet, AccessListID: h.AccessListID,
+			Snippet: h.Snippet, AccessListID: h.AccessListID, CertificateID: h.CertificateID,
+			TLS: tlsBody{ForceHTTPS: h.TLS.ForceHTTPS, HTTP2: h.TLS.HTTP2, HSTS: h.TLS.HSTS, HSTSSubdomains: h.TLS.HSTSSubdomains},
 			Network: networkBody{
 				Mode: h.Network.Mode, NetworkIDs: h.Network.NetworkIDs, CIDRs: h.Network.CIDRs, Deny: h.Network.Deny,
 			},
