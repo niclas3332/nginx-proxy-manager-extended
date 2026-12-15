@@ -346,7 +346,7 @@ func rejectProxied(next http.Handler) http.Handler {
 		if len(r.Header.Values(proxiedHeader)) > 0 {
 			writeProblem(w, api.Err(http.StatusForbidden, "proxied_request",
 				"This request came through a proxy host.",
-				"The admin API cannot be reached through a proxy host. Use port 8081 directly."))
+				"The admin API cannot be reached through a proxy host. Use the admin port directly."))
 			return
 		}
 		next.ServeHTTP(w, r)

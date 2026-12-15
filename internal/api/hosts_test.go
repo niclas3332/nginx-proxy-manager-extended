@@ -103,6 +103,11 @@ func TestSnippetNeedsScope(t *testing.T) {
 			t.Fatalf("changed snippet %s: %d %s", u, rec.Code, rec.Body)
 		}
 	}
+	// Responses (host and diff) show no snippet text to a caller without hosts:snippets.
+	rec = f.do("POST", url+"/disable?dry_run=true", "", bearer, "")
+	if rec.Code != 200 || strings.Contains(rec.Body.String(), "add_header") || decode(t, rec)["diff"] != hiddenDiff {
+		t.Fatalf("disable dry run: %d %s", rec.Code, rec.Body)
+	}
 }
 
 func TestHostDryRun(t *testing.T) {

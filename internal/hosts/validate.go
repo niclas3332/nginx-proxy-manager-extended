@@ -31,6 +31,8 @@ var (
 	domainRe = regexp.MustCompile(`^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$`)
 	// hostnameRe is for forward, redirect and stream hosts. Underscores are allowed inside labels (Docker container names).
 	hostnameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9_-]{0,61}[a-z0-9])?)*$`)
+	// numericRe matches names of only digits and dots: inet_aton shorthands like 127.1 or 2130706433 that are not IP literals.
+	numericRe  = regexp.MustCompile(`^[0-9.]+$`)
 	pathRe     = regexp.MustCompile(`^/[A-Za-z0-9._~\-/]*$`)
 	usernameRe = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
 	// idRe matches UUIDs and similar identifiers. Lower case only: nginx variable names are case-insensitive.
@@ -104,6 +106,9 @@ func validHost(field, s string) error {
 			return invalid(field, "IP address zones are not allowed")
 		}
 		return nil
+	}
+	if numericRe.MatchString(s) {
+		return invalid(field, "a numeric host must be a full IP address")
 	}
 	if len(s) > maxDomainLen || !hostnameRe.MatchString(s) {
 		return invalid(field, "must be an IP address or a host name")

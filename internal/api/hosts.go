@@ -282,9 +282,18 @@ func proxyError(log *slog.Logger, err error, notFoundCode string) error {
 	return internalError()
 }
 
-func hostChange(ctx context.Context, res proxy.Result[hosts.Host]) hostChangeBody {
+// hiddenDiff replaces the config diff when it could show snippet text the caller may not see.
+const hiddenDiff = "(diff hidden: the host has custom snippets and the caller lacks hosts:snippets)"
+
+// hostChange builds the response of a host mutation. stored is the host before the change (nil if not loaded).
+func hostChange(ctx context.Context, res proxy.Result[hosts.Host], stored *hosts.Host) hostChangeBody {
 	p, _ := authz.FromContext(ctx)
-	return hostChangeBody{Host: hostResponse(p, res.Item), Diff: res.Diff, DryRun: res.DryRun}
+	diff := res.Diff
+	if !p.Can(authz.ScopeHostsSnippets, authz.KindHost, res.Item.ID) &&
+		(len(snippetSet(res.Item)) > 0 || (stored != nil && len(snippetSet(*stored)) > 0)) {
+		diff = hiddenDiff
+	}
+	return hostChangeBody{Host: hostResponse(p, res.Item), Diff: diff, DryRun: res.DryRun}
 }
 
 func registerHosts(h huma.API, d Deps) {
@@ -357,7 +366,7 @@ func registerHosts(h huma.API, d Deps) {
 		if in.DryRun {
 			status = http.StatusOK
 		}
-		return &hostChangeOutput{Status: status, Body: hostChange(ctx, res)}, nil
+		return &hostChangeOutput{Status: status, Body: hostChange(ctx, res, nil)}, nil
 	})
 
 	Register(h, huma.Operation{
@@ -388,7 +397,7 @@ func registerHosts(h huma.API, d Deps) {
 		if err != nil {
 			return nil, proxyError(d.Log, err, "host_not_found")
 		}
-		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res)}, nil
+		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res, &stored)}, nil
 	})
 
 	Register(h, huma.Operation{
@@ -406,7 +415,7 @@ func registerHosts(h huma.API, d Deps) {
 		if err != nil {
 			return nil, proxyError(d.Log, err, "host_not_found")
 		}
-		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res)}, nil
+		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res, nil)}, nil
 	})
 
 	for _, op := range []struct {
@@ -428,7 +437,7 @@ func registerHosts(h huma.API, d Deps) {
 			if err != nil {
 				return nil, proxyError(d.Log, err, "host_not_found")
 			}
-			return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res)}, nil
+			return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res, nil)}, nil
 		})
 	}
 }
