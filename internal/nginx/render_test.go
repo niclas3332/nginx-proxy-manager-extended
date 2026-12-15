@@ -128,6 +128,8 @@ func TestRenderIPv6Toggle(t *testing.T) {
 	if s := all(mustRender(t, st, o)); strings.Contains(s, "[::]") {
 		t.Errorf("IPv6 false: found [::]:\n%s", s)
 	}
+	o.Resolver = "fd00::53"
+	mustContain(t, "nginx.conf", string(mustRender(t, st, o)["nginx.conf"]), "resolver [fd00::53] valid=10s;")
 }
 
 func TestRenderAccessList(t *testing.T) {

@@ -151,6 +151,17 @@ func isIP(host string) bool {
 
 func trimSnippet(s string) string { return strings.TrimRight(s, "\r\n") }
 
+// bracketIPv6 puts IPv6 addresses of a resolver list in brackets: nginx reads "resolver ::1" as host ":" port "1".
+func bracketIPv6(resolver string) string {
+	fields := strings.Fields(resolver)
+	for i, f := range fields {
+		if a, err := netip.ParseAddr(f); err == nil && a.Is6() {
+			fields[i] = "[" + f + "]"
+		}
+	}
+	return strings.Join(fields, " ")
+}
+
 // maskedCIDRs masks, sorts and deduplicates CIDRs.
 func maskedCIDRs(in []string) ([]string, error) {
 	out := make([]string, 0, len(in))
@@ -180,6 +191,7 @@ func Render(st hosts.State, o Options) (Files, error) {
 	if err := o.validate(); err != nil {
 		return nil, err
 	}
+	o.Resolver = bracketIPv6(o.Resolver)
 	r := &renderer{st: st, o: o, files: Files{}, acls: map[string]*hosts.AccessList{}, networks: map[string]*hosts.Network{}}
 	for i := range st.AccessLists {
 		r.acls[st.AccessLists[i].ID] = &st.AccessLists[i]

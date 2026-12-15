@@ -2,8 +2,12 @@
 package config
 
 import (
+	"bufio"
 	"fmt"
 	"log/slog"
+	"net/netip"
+	"os"
+	"strconv"
 	"strings"
 )
 
@@ -24,7 +28,16 @@ type Config struct {
 	MasterKey      string
 	MasterKeyFile  string
 	LogLevel       slog.Level
+
+	HTTPPort     int    // public HTTP port of nginx
+	NginxBin     string // nginx binary
+	StreamModule string // path of ngx_stream_module.so; "" = no stream hosts
+	Resolver     string // DNS resolver for upstreams given by name; "" = none
+	RunDir       string // nginx pid, temp paths and cache
+	Nginx        bool   // false (NPME_NGINX=off): no nginx, admin API only
 }
+
+const defaultStreamModule = "/usr/lib/nginx/modules/ngx_stream_module.so"
 
 // Load reads the configuration using getenv (usually os.Getenv).
 func Load(getenv func(string) string) (Config, error) {
@@ -37,6 +50,32 @@ func Load(getenv func(string) string) (Config, error) {
 		AdminHostnames: splitList(getenv("NPME_ADMIN_HOSTNAMES")),
 		MasterKey:      getenv("NPME_MASTER_KEY"),
 		MasterKeyFile:  getenv("NPME_MASTER_KEY_FILE"),
+		NginxBin:       valueOr(getenv("NPME_NGINX_BIN"), "nginx"),
+		StreamModule:   getenv("NPME_NGINX_STREAM_MODULE"),
+		Resolver:       getenv("NPME_RESOLVER"),
+		RunDir:         valueOr(getenv("NPME_RUN_DIR"), "/tmp/npme"),
+	}
+	if cfg.StreamModule == "" {
+		if _, err := os.Stat(defaultStreamModule); err == nil {
+			cfg.StreamModule = defaultStreamModule
+		}
+	}
+	if cfg.Resolver == "" {
+		cfg.Resolver = firstNameserver("/etc/resolv.conf")
+	}
+
+	port, err := strconv.Atoi(valueOr(getenv("NPME_HTTP_PORT"), "8080"))
+	if err != nil || port < 1 || port > 65535 {
+		return Config{}, fmt.Errorf("invalid NPME_HTTP_PORT %q (use a port from 1 to 65535)", getenv("NPME_HTTP_PORT"))
+	}
+	cfg.HTTPPort = port
+
+	switch s := valueOr(getenv("NPME_NGINX"), "on"); s {
+	case "on":
+		cfg.Nginx = true
+	case "off":
+	default:
+		return Config{}, fmt.Errorf("invalid NPME_NGINX %q (use on or off)", s)
 	}
 
 	switch cfg.DBDriver {
@@ -58,6 +97,27 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+// firstNameserver returns the first "nameserver" address of a resolv.conf file, or "" if there is none.
+// Addresses with a zone (fe80::1%eth0) are skipped: nginx cannot use them.
+func firstNameserver(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 2 || fields[0] != "nameserver" || strings.Contains(fields[1], "%") {
+			continue
+		}
+		if a, err := netip.ParseAddr(fields[1]); err == nil {
+			return a.String()
+		}
+	}
+	return ""
 }
 
 func valueOr(v, def string) string {

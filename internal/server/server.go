@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/adminnet"
@@ -20,6 +22,9 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
@@ -28,7 +33,11 @@ import (
 const (
 	maxBodyBytes    = 1 << 20
 	shutdownTimeout = 10 * time.Second
+
+	maxCloudflareBody = 64 << 10
 )
+
+var cloudflareClient = &http.Client{Timeout: 30 * time.Second}
 
 // Run starts the admin server and blocks until ctx is done or the server fails.
 // The bound address is sent on ready (if not nil) once the listener is open.
@@ -82,6 +91,56 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		log.Warn("admin allowlist allows every address; the admin port is reachable from any network")
 	}
 
+	_, adminPortText, err := net.SplitHostPort(cfg.AdminListen)
+	if err != nil {
+		return fmt.Errorf("NPME_ADMIN_LISTEN %q: %w", cfg.AdminListen, err)
+	}
+	adminPort, err := net.LookupPort("tcp", adminPortText)
+	if err != nil {
+		return fmt.Errorf("NPME_ADMIN_LISTEN %q: %w", cfg.AdminListen, err)
+	}
+	runDir, err := filepath.Abs(cfg.RunDir)
+	if err != nil {
+		return fmt.Errorf("NPME_RUN_DIR: %w", err)
+	}
+
+	repo := hosts.NewRepo(st, now)
+	if err := seedDefaults(ctx, st, repo); err != nil {
+		return fmt.Errorf("seed defaults: %w", err)
+	}
+	ipv6 := canBindIPv6()
+	log.Info("nginx options", "http_port", cfg.HTTPPort, "ipv6", ipv6, "resolver", cfg.Resolver, "stream_module", cfg.StreamModule)
+	opts := nginx.Options{RunDir: runDir, HTTPPort: cfg.HTTPPort, IPv6: ipv6, Resolver: cfg.Resolver, StreamModule: cfg.StreamModule}
+	nginxDir := filepath.Join(cfg.DataDir, "nginx")
+	var (
+		ctl     *nginx.Controller // nil with NPME_NGINX=off
+		applier proxy.Applier
+	)
+	if cfg.Nginx {
+		mgr := nginx.NewManager(nginxDir, &nginx.ExecTester{Bin: cfg.NginxBin, RunDir: runDir})
+		ctl = &nginx.Controller{Manager: mgr, Supervisor: nginx.NewSupervisor(cfg.NginxBin, runDir, mgr.CurrentConf, log), Options: opts}
+		applier = proxy.NginxApplier(ctl)
+	} else {
+		// generations and diffs as usual, without config test and process
+		applier = proxy.NginxApplier(&nginx.Controller{Manager: nginx.NewManager(nginxDir, noTest{}), Options: opts})
+	}
+	auditLog := audit.NewLogger(st, now)
+	svc := proxy.NewService(st, repo, applier, auditLog, []int{cfg.HTTPPort, adminPort})
+
+	// nginx and the Cloudflare refresh stop after the admin server has shut down (deferred, before st.Close).
+	bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
+	var bg sync.WaitGroup
+	defer func() {
+		bgCancel()
+		bg.Wait()
+	}()
+	if cfg.Nginx {
+		startNginx(ctx, bgCtx, &bg, svc, ctl, log)
+		bg.Go(func() { proxy.RefreshCloudflare(bgCtx, svc, fetchCloudflare, 0, log) })
+	} else {
+		log.Warn("NPME_NGINX=off: nginx is not started, only the admin API runs")
+	}
+
 	apiHandler, _ := api.New(api.Deps{
 		Store:    st,
 		Users:    users,
@@ -90,7 +149,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Limiter:  auth.NewLoginLimiter(now),
 		TOTP:     auth.NewTOTP(st, box, now),
 		Tokens:   authz.NewTokens(st, now),
-		Audit:    audit.NewLogger(st, now),
+		Audit:    auditLog,
+		Proxy:    svc,
+		Nginx:    ctl,
 		Now:      now,
 		Log:      log,
 	})
@@ -155,6 +216,88 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	return nil
 }
+
+// seedDefaults creates the default proxy profiles once, in one transaction.
+func seedDefaults(ctx context.Context, st *store.Store, repo *hosts.Repo) error {
+	tx, err := st.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
+	if err := repo.SeedDefaults(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// canBindIPv6 reports whether this container can open IPv6 sockets; nginx listens on [::] only then.
+func canBindIPv6() bool {
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		return false
+	}
+	_ = ln.Close()
+	return true
+}
+
+// startNginx applies the stored hosts and starts the nginx supervisor in bg. If the apply fails, nginx starts
+// with the last good generation. Without any generation nginx cannot start: the admin API runs alone, and
+// nginx starts as soon as a change through the API has activated a config.
+func startNginx(ctx, bgCtx context.Context, bg *sync.WaitGroup, svc *proxy.Service, ctl *nginx.Controller, log *slog.Logger) {
+	applyErr := svc.Apply(ctx)
+	if applyErr != nil {
+		log.Error("applying the stored hosts to nginx failed", "error", applyErr)
+	}
+	bg.Go(func() {
+		if ctl.Manager.ActiveName() == "" {
+			log.Error("nginx is not running: there is no valid nginx config; fix the hosts through the admin API, nginx starts once a config is active")
+			t := time.NewTicker(time.Second)
+			defer t.Stop()
+			for ctl.Manager.ActiveName() == "" {
+				select {
+				case <-bgCtx.Done():
+					return
+				case <-t.C:
+				}
+			}
+		} else if applyErr != nil {
+			log.Error("nginx starts with the last good config", "generation", ctl.Manager.ActiveName())
+		}
+		if err := ctl.Supervisor.Run(bgCtx); err != nil {
+			log.Error("nginx supervisor", "error", err)
+		}
+	})
+}
+
+// fetchCloudflare returns the body of a Cloudflare IP range list. Larger bodies than 64 KiB are an error, so a
+// cut-off line can never become a wider prefix.
+func fetchCloudflare(ctx context.Context, url string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := cloudflareClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("unexpected status %s", resp.Status)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxCloudflareBody+1))
+	if err != nil {
+		return "", err
+	}
+	if len(b) > maxCloudflareBody {
+		return "", fmt.Errorf("response is larger than %d bytes", maxCloudflareBody)
+	}
+	return string(b), nil
+}
+
+// noTest accepts every config: with NPME_NGINX=off there is no nginx to test it with.
+type noTest struct{}
+
+func (noTest) Test(context.Context, string) error { return nil }
 
 // bodyLimit rejects request bodies over 1 MiB on /api/ routes with 413 and
 // marks all /api/ responses as not cacheable.
