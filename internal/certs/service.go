@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,9 +13,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
@@ -26,6 +29,8 @@ import (
 var (
 	// ErrNotRenewable is returned when a renewal is requested for a custom certificate.
 	ErrNotRenewable = errors.New("only ACME certificates can be renewed")
+	// ErrIssuanceBusy is returned when a credential check could not get the ACME lock in time.
+	ErrIssuanceBusy = errors.New("a certificate order is running, try again in a minute")
 	// ErrCredentialsInvalid is wrapped when lego cannot construct the DNS provider from the values.
 	// The message after it is scrubbed of credential values.
 	ErrCredentialsInvalid = errors.New("dns credentials invalid")
@@ -36,6 +41,9 @@ const (
 	backoffBase    = time.Hour
 	backoffMax     = 24 * time.Hour
 	minScrubLen    = 4
+	maxLastError   = 4 << 10
+	// checkDNSTimeout bounds the wait for the ACME lock on a credential save (the request ctx has no deadline).
+	checkDNSTimeout = 20 * time.Second
 )
 
 // systemActor is the actor of background work (issuance and renewal).
@@ -149,6 +157,13 @@ func scrub(msg string, values map[string]string) string {
 		if p := url.PathEscape(v); p != v {
 			vals = append(vals, p)
 		}
+		// escaped forms inside quoted Go or JSON strings (e.g. JSON service-account values)
+		if q := strconv.Quote(v); q[1:len(q)-1] != v {
+			vals = append(vals, q[1:len(q)-1])
+		}
+		if j, err := json.Marshal(v); err == nil && string(j[1:len(j)-1]) != v {
+			vals = append(vals, string(j[1:len(j)-1]))
+		}
 	}
 	// longest first, so a value that contains another one is replaced whole
 	slices.SortFunc(vals, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
@@ -156,6 +171,18 @@ func scrub(msg string, values map[string]string) string {
 		msg = strings.ReplaceAll(msg, v, "***")
 	}
 	return msg
+}
+
+// truncate cuts msg to at most maxLastError bytes without splitting a UTF-8 character.
+func truncate(msg string) string {
+	if len(msg) <= maxLastError {
+		return msg
+	}
+	cut := maxLastError
+	for cut > 0 && !utf8.RuneStart(msg[cut]) {
+		cut--
+	}
+	return msg[:cut]
 }
 
 // backoff is the wait after the given number of consecutive failures: min(1h * 2^(failures-1), 24h).
@@ -272,6 +299,7 @@ func (s *Service) CreateCertificate(ctx context.Context, a proxy.Actor, in Certi
 		// files before the row: nginx renders TLS for every certificate with a PEM
 		if newPEM && !dryRun {
 			if err := WriteFiles(s.dir, c); err != nil {
+				s.removeFiles(c.ID)
 				return err
 			}
 		}
@@ -454,9 +482,20 @@ func (s *Service) runOnce(ctx context.Context) {
 		}
 		return
 	}
-	for _, c := range list {
+	for _, listed := range list {
 		if ctx.Err() != nil {
 			return
+		}
+		if !listed.Due(s.now()) {
+			continue
+		}
+		// an earlier order of this pass can take minutes: reload, the certificate may be changed or gone
+		c, err := s.repo.GetCertificate(ctx, s.s.DB, listed.ID)
+		if err != nil {
+			if !errors.Is(err, hosts.ErrNotFound) && ctx.Err() == nil {
+				s.log.Error("loading certificate failed", "certificate", listed.ID, "error", err)
+			}
+			continue
 		}
 		if c.Due(s.now()) {
 			s.order(ctx, c)
@@ -505,9 +544,10 @@ func (s *Service) order(ctx context.Context, c Certificate) {
 		next.CertPEM, next.KeyPEM, next.NotBefore, next.NotAfter = res.CertPEM, res.KeyPEM, res.NotBefore, res.NotAfter
 		next.Status, next.Failures, next.LastError, next.NextAttemptAt = StatusValid, 0, "", time.Time{}
 		if err = WriteFiles(s.dir, next); err == nil {
-			if err = s.repo.UpdateCertificate(ctx, s.s.DB, &next); err != nil {
-				s.restoreFiles(cur)
-			}
+			err = s.repo.UpdateCertificate(ctx, s.s.DB, &next)
+		}
+		if err != nil {
+			s.restoreFiles(cur) // WriteFiles may have stopped after the key: put the old pair back
 		}
 		if err == nil {
 			s.mu.Unlock()
@@ -526,7 +566,7 @@ func (s *Service) order(ctx context.Context, c Certificate) {
 		}
 	}
 
-	msg := scrub(err.Error(), req.Values)
+	msg := truncate(scrub(err.Error(), req.Values)) // scrub first: a cut must not leave part of a value
 	cur.Status, cur.LastError = StatusFailed, msg
 	cur.Failures++
 	cur.NextAttemptAt = s.stamp().Add(backoff(cur.Failures))
@@ -558,13 +598,19 @@ func credDetails(d DNSCredential) map[string]any {
 }
 
 // verifyCredential constructs the lego provider once from the values.
+// It waits at most checkDNSTimeout for the ACME lock; ErrIssuanceBusy when that deadline ends the wait.
 func (s *Service) verifyCredential(ctx context.Context, d DNSCredential) error {
-	err := s.checkDNS(ctx, d.Provider, d.Values)
+	cctx, cancel := context.WithTimeout(ctx, checkDNSTimeout)
+	defer cancel()
+	err := s.checkDNS(cctx, d.Provider, d.Values)
 	if err == nil {
 		return nil
 	}
 	if cerr := ctx.Err(); cerr != nil {
 		return cerr
+	}
+	if cctx.Err() != nil {
+		return ErrIssuanceBusy
 	}
 	return fmt.Errorf("%w: %s", ErrCredentialsInvalid, scrub(err.Error(), d.Values))
 }
