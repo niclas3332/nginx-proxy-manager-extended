@@ -23,6 +23,12 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      pebble:
+        image: ghcr.io/letsencrypt/pebble
+        env:
+          PEBBLE_VA_ALWAYS_VALID: "1"
+        ports:
+          - 14000:14000
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -44,6 +50,7 @@ jobs:
         env:
           NPME_TEST_POSTGRES_DSN: postgres://postgres:test@localhost:5432/postgres?sslmode=disable
           NPME_TEST_NGINX: "1"
+          NPME_TEST_PEBBLE: https://127.0.0.1:14000/dir
       - run: make vuln
 
   image:

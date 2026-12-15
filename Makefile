@@ -11,6 +11,17 @@ pg-down:
 test-pg:
 	NPME_TEST_POSTGRES_DSN="postgres://postgres:test@localhost:55432/postgres?sslmode=disable" go test -race ./...
 
+pebble-up:
+	docker run -d --rm --name npme-test-pebble -e PEBBLE_VA_ALWAYS_VALID=1 -p 127.0.0.1:14000:14000 ghcr.io/letsencrypt/pebble
+	@until curl -sk -o /dev/null https://127.0.0.1:14000/dir; do sleep 1; done
+
+pebble-down:
+	docker rm -f npme-test-pebble
+
+# test-acme runs the issuer test against a local Pebble ACME server (PEBBLE_VA_ALWAYS_VALID skips validation).
+test-acme:
+	NPME_TEST_PEBBLE=https://127.0.0.1:14000/dir go test -race -count=1 -run TestIssueWithPebble ./internal/certs
+
 # test-nginx runs all tests in Debian trixie with a real nginx (1.26 + stream module), as uid 10001 like the
 # production container: a root nginx master would run its workers as nobody, which cannot read the 0700/0600
 # generation files (htpasswd). policy-rc.d keeps the package from starting a system nginx; --init reaps
@@ -51,4 +62,4 @@ check:
 	$(MAKE) test-pg; rc=$$?; $(MAKE) pg-down; exit $$rc
 	$(MAKE) vuln
 
-.PHONY: openapi dnsproviders test test-nginx pg-up pg-down test-pg vuln check
+.PHONY: pebble-up pebble-down test-acme openapi dnsproviders test test-nginx pg-up pg-down test-pg vuln check
