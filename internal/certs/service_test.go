@@ -140,8 +140,8 @@ func TestWorkerFailureBackoffAndScrub(t *testing.T) {
 		}
 
 		got, err = ts.svc.RenewCertificate(ctx, testActor, c.ID)
-		if err != nil || !got.NextAttemptAt.Equal(ts.clock) || got.Failures != 0 {
-			t.Fatalf("renew: next %v failures %d %v", got.NextAttemptAt, got.Failures, err)
+		if err != nil || !got.NextAttemptAt.Equal(ts.clock) || got.Failures != 0 || got.LastError != "" {
+			t.Fatalf("renew: next %v failures %d last_error %q %v", got.NextAttemptAt, got.Failures, got.LastError, err)
 		}
 
 		entries, err := ts.al.List(ctx, 50, nil)

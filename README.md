@@ -79,6 +79,7 @@ With `-p 80:8080` on the default bridge network, IPv6 clients can arrive with th
 
 Proxy profiles tell nginx which addresses may send the real client IP (for example Cloudflare or a proxy in front of `npme`). Needs the `settings:write` scope.
 
+- `X-Forwarded-Proto` is trusted from the ranges of all enabled proxy profiles, for every host (also hosts that use other profiles). It only decides whether `force_https` redirects a plain HTTP request.
 - Only trust addresses that really are your proxy. A generic `X-Forwarded-For` profile with a broad range (your whole LAN, all Docker networks) lets any client in that range fake its IP. Behind Cloudflare, prefer Cloudflare Tunnel or Authenticated Origin Pulls; the Cloudflare IP list alone is not proof that a request came through your account.
 - Custom nginx snippets (scope `hosts:snippets`) are full trust: a snippet can read every file the `npme` user can read, including the database and the master key file. Treat `hosts:snippets` like full admin.
 - The image runs `tini` as PID 1: it forwards stop signals to `npme` and cleans up leftover processes.
@@ -113,6 +114,8 @@ Certificates need the scopes `certs:read`, `certs:write` and `certs:delete`. The
 A new ACME certificate starts with status `pending` and is ordered in the background; poll `GET /api/v1/certificates/<id>`. Set `"staging":true` to test against the Let's Encrypt staging CA first (its certificates are not trusted by browsers, but its rate limits are much higher). `NPME_ACME_CA_URL` replaces the CA for all certificates (for tests or a private ACME CA).
 
 Renewal: a background job runs every hour. A certificate is renewed once the last third of its lifetime has started (30 days before expiry for a 90-day certificate). A failed order is retried with a growing wait (1 h, 2 h, 4 h, ... up to 24 h); `last_error` shows why it failed. `POST /api/v1/certificates/<id>/renew` orders at once and resets the wait. With `NPME_NGINX=off` no certificates are ordered or renewed.
+
+A running DNS-01 order cannot be cancelled. If the container stops during an order, the stop can take until the order ends, and a TXT record may be left at your DNS provider. Give the container a stop timeout (for example `docker run --stop-timeout 30`, as the Unraid template does).
 
 HSTS: nginx drops the server's `add_header` lines in a location whose snippet adds its own `add_header`. If you add headers in a location snippet, add `Strict-Transport-Security` there too.
 

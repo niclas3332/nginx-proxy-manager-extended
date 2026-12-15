@@ -2226,7 +2226,7 @@ paths:
         - certificates
   /api/v1/certificates/{id}/renew:
     post:
-      description: Sets the ACME certificate to pending and wakes the worker; the order runs in the background. Resets the failure backoff. Custom certificates answer 422 not_renewable.
+      description: Sets the ACME certificate to pending and wakes the worker; the order runs in the background. Resets the failure backoff and last_error. Custom certificates answer 422 not_renewable.
       operationId: renew-certificate
       parameters:
         - in: path

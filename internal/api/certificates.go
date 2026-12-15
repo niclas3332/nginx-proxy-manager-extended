@@ -243,7 +243,7 @@ func registerCertificates(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "renew-certificate", Method: http.MethodPost, Path: "/api/v1/certificates/{id}/renew",
 		Summary:     "Renew a certificate now",
-		Description: "Sets the ACME certificate to pending and wakes the worker; the order runs in the background. Resets the failure backoff. Custom certificates answer 422 not_renewable.",
+		Description: "Sets the ACME certificate to pending and wakes the worker; the order runs in the background. Resets the failure backoff and last_error. Custom certificates answer 422 not_renewable.",
 		Tags:        []string{tag},
 	}, OpMeta{Scope: authz.ScopeCertsWrite}, func(ctx context.Context, in *renewCertificateInput) (*certificateChangeOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeCertsWrite); err != nil {

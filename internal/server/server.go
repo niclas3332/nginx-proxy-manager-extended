@@ -142,6 +142,10 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 			return fmt.Errorf("create %s: %w", dir, err)
 		}
 	}
+	// MkdirAll keeps the mode of an existing directory
+	if err := os.Chmod(certsDir, 0o700); err != nil {
+		return fmt.Errorf("chmod %s: %w", certsDir, err)
+	}
 	opts := nginx.Options{
 		RunDir: runDir, HTTPPort: cfg.HTTPPort, HTTPSPort: cfg.HTTPSPort, IPv6: ipv6, Resolver: cfg.Resolver, StreamModule: cfg.StreamModule,
 		CertsDir: certsDir, ACMEWebroot: acmeDir, AdminSocket: adminSocket,

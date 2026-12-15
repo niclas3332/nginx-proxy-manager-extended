@@ -433,7 +433,7 @@ func (s *Service) DeleteCertificate(ctx context.Context, a proxy.Actor, id strin
 	return withoutKey(old), s.reload(ctx)
 }
 
-// RenewCertificate asks the worker to order the ACME certificate now and resets the failure backoff.
+// RenewCertificate asks the worker to order the ACME certificate now and resets the failure backoff and last error.
 // ErrNotRenewable for custom certificates.
 func (s *Service) RenewCertificate(ctx context.Context, a proxy.Actor, id string) (Certificate, error) {
 	var c Certificate
@@ -446,7 +446,7 @@ func (s *Service) RenewCertificate(ctx context.Context, a proxy.Actor, id string
 			if c.Source != SourceACME {
 				return ErrNotRenewable
 			}
-			c.Status, c.NextAttemptAt, c.Failures = StatusPending, s.stamp(), 0
+			c.Status, c.NextAttemptAt, c.Failures, c.LastError = StatusPending, s.stamp(), 0, ""
 			return s.repo.UpdateCertificate(ctx, tx, &c)
 		})
 	})
