@@ -1,0 +1,47 @@
+package hosts
+
+import (
+	_ "embed"
+	"fmt"
+	"net/netip"
+	"strings"
+)
+
+//go:embed cloudflare_ips.txt
+var cloudflareIPsFile string
+
+// CloudflareRanges are the Cloudflare IPv4 and IPv6 prefixes embedded at build time.
+var CloudflareRanges = mustParseCloudflareRanges(cloudflareIPsFile)
+
+const maxCloudflareRanges = 500
+
+// ParseCloudflareRanges parses a body with one CIDR prefix per line. Blank lines are ignored,
+// every other line must be a valid prefix, and 1..500 prefixes are required.
+func ParseCloudflareRanges(body string) ([]string, error) {
+	var out []string
+	for i, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if _, err := netip.ParsePrefix(line); err != nil {
+			return nil, fmt.Errorf("line %d: not a CIDR prefix", i+1)
+		}
+		out = append(out, line)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no prefixes found")
+	}
+	if len(out) > maxCloudflareRanges {
+		return nil, fmt.Errorf("too many prefixes (%d, max %d)", len(out), maxCloudflareRanges)
+	}
+	return out, nil
+}
+
+func mustParseCloudflareRanges(body string) []string {
+	r, err := ParseCloudflareRanges(body)
+	if err != nil {
+		panic("hosts: embedded cloudflare_ips.txt is invalid: " + err.Error())
+	}
+	return r
+}
