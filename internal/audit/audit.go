@@ -1,0 +1,117 @@
+// Package audit records security-relevant actions in the audit_log table.
+package audit
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+)
+
+const (
+	maxLimit = 500
+)
+
+// secretKeys are never stored in Details (matched case-insensitively, top level only).
+var secretKeys = map[string]bool{"password": true, "secret": true, "token": true, "code": true}
+
+type Entry struct {
+	ID         string
+	Time       time.Time
+	ActorKind  string
+	ActorID    string
+	ActorLabel string
+	IP         string
+	Action     string
+	TargetKind string
+	TargetID   string
+	Details    map[string]any
+}
+
+type Logger struct {
+	s   *store.Store
+	now func() time.Time
+}
+
+func NewLogger(s *store.Store, now func() time.Time) *Logger {
+	return &Logger{s: s, now: now}
+}
+
+// Record stores one audit entry. For unauthenticated events pass an anonymous
+// principal whose Label is the username that was tried.
+func (l *Logger) Record(ctx context.Context, actor authz.Principal, ip, action, targetKind, targetID string, details map[string]any) error {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return err
+	}
+	clean := make(map[string]any, len(details))
+	for k, v := range details {
+		if !secretKeys[strings.ToLower(k)] {
+			clean[k] = v
+		}
+	}
+	raw, err := json.Marshal(clean)
+	if err != nil {
+		return fmt.Errorf("marshal audit details: %w", err)
+	}
+	actorID := actor.UserID
+	if actor.Kind == authz.PrincipalToken {
+		actorID = actor.TokenID
+	}
+	_, err = l.s.DB.ExecContext(ctx, l.s.Rebind(
+		`INSERT INTO audit_log (id, ts, actor_kind, actor_id, actor_label, ip, action, target_kind, target_id, details_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+		id.String(), l.now().UTC().UnixMilli(), string(actor.Kind), actorID, actor.Label, ip, action, targetKind, targetID, string(raw))
+	if err != nil {
+		return fmt.Errorf("insert audit entry: %w", err)
+	}
+	return nil
+}
+
+// List returns entries newest first. limit is clamped to 1..500; before, when
+// set, only returns entries strictly older than that time.
+func (l *Logger) List(ctx context.Context, limit int, before *time.Time) ([]Entry, error) {
+	if limit < 1 {
+		limit = 1
+	}
+	if limit > maxLimit {
+		limit = maxLimit
+	}
+	query := `SELECT id, ts, actor_kind, actor_id, actor_label, ip, action, target_kind, target_id, details_json FROM audit_log`
+	var args []any
+	if before != nil {
+		query += ` WHERE ts < ?`
+		args = append(args, before.UTC().UnixMilli())
+	}
+	query += ` ORDER BY ts DESC, id DESC LIMIT ?`
+	args = append(args, limit)
+
+	rows, err := l.s.DB.QueryContext(ctx, l.s.Rebind(query), args...)
+	if err != nil {
+		return nil, fmt.Errorf("list audit entries: %w", err)
+	}
+	defer rows.Close()
+	entries := []Entry{}
+	for rows.Next() {
+		var (
+			e   Entry
+			ts  int64
+			raw string
+		)
+		if err := rows.Scan(&e.ID, &ts, &e.ActorKind, &e.ActorID, &e.ActorLabel, &e.IP, &e.Action, &e.TargetKind, &e.TargetID, &raw); err != nil {
+			return nil, err
+		}
+		e.Time = time.UnixMilli(ts).UTC()
+		if err := json.Unmarshal([]byte(raw), &e.Details); err != nil {
+			return nil, fmt.Errorf("decode audit details: %w", err)
+		}
+		entries = append(entries, e)
+	}
+	return entries, rows.Err()
+}
