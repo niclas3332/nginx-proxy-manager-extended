@@ -1,0 +1,176 @@
+package certs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store/storetest"
+)
+
+type fakeIssuer struct {
+	now   func() time.Time
+	err   error
+	calls int
+}
+
+func (f *fakeIssuer) Issue(_ context.Context, _ IssueRequest) (Issued, error) {
+	f.calls++
+	if f.err != nil {
+		return Issued{}, f.err
+	}
+	return Issued{CertPEM: "CHAIN-" + strconv.Itoa(f.calls), KeyPEM: "KEY-" + strconv.Itoa(f.calls),
+		NotBefore: f.now(), NotAfter: f.now().Add(90 * 24 * time.Hour)}, nil
+}
+
+type fakeReloader struct{ applied int }
+
+func (f *fakeReloader) Apply(context.Context) error { f.applied++; return nil }
+
+type testService struct {
+	svc   *Service
+	iss   *fakeIssuer
+	rl    *fakeReloader
+	al    *audit.Logger
+	dir   string
+	clock time.Time
+}
+
+func newTestService(t *testing.T, s *store.Store) *testService {
+	t.Helper()
+	ts := &testService{clock: time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC), dir: t.TempDir(), rl: &fakeReloader{}}
+	now := func() time.Time { return ts.clock }
+	ts.iss = &fakeIssuer{now: now}
+	ts.al = audit.NewLogger(s, now)
+	ts.svc = NewService(s, testRepo(t, s), ts.iss, ts.dir, ts.rl, ts.al, now)
+	ts.svc.checkDNS = func(context.Context, string, map[string]string) error { return nil }
+	return ts
+}
+
+var testActor = proxy.Actor{Principal: authz.SessionPrincipal("u1", "admin"), IP: "10.0.0.1"}
+
+func acmeCert(name string, domains ...string) Certificate {
+	return Certificate{Name: name, Source: SourceACME, Domains: domains, Challenge: ChallengeHTTP}
+}
+
+func TestWorkerIssuesAndReloads(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx, ts := context.Background(), newTestService(t, s)
+		c, err := ts.svc.CreateCertificate(ctx, testActor, acmeCert("web", "a.example.com"), false)
+		if err != nil || c.Status != StatusPending {
+			t.Fatalf("create: %+v %v", c, err)
+		}
+
+		ts.svc.runOnce(ctx)
+
+		got, err := ts.svc.GetCertificate(ctx, c.ID)
+		if err != nil || got.Status != StatusValid || got.CertPEM != "CHAIN-1" || got.KeyPEM != "" {
+			t.Fatalf("after pass: %+v %v", got, err)
+		}
+		for name, want := range map[string]string{"fullchain.pem": "CHAIN-1", "privkey.pem": "KEY-1"} {
+			if b, err := os.ReadFile(filepath.Join(ts.dir, c.ID, name)); err != nil || string(b) != want {
+				t.Errorf("%s = %q, %v; want %q", name, b, err, want)
+			}
+		}
+		if ts.rl.applied != 1 {
+			t.Errorf("Apply called %d times, want 1", ts.rl.applied)
+		}
+		entries, err := ts.al.List(ctx, 10, nil)
+		if err != nil || len(entries) == 0 || entries[0].Action != "certificate.issued" || entries[0].TargetID != c.ID {
+			t.Fatalf("audit: %+v %v", entries, err)
+		}
+	})
+}
+
+func TestWorkerFailureBackoffAndScrub(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx, ts := context.Background(), newTestService(t, s)
+		cred, err := ts.svc.CreateDNSCredential(ctx, testActor, DNSCredential{
+			Name: "cf", Provider: "cloudflare", Values: map[string]string{"CF_DNS_API_TOKEN": "secret-value-123"},
+		}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := acmeCert("wild", "*.example.com")
+		in.Challenge, in.DNSCredentialID = ChallengeDNS, cred.ID
+		c, err := ts.svc.CreateCertificate(ctx, testActor, in, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts.svc.runOnce(ctx) // first order succeeds: CHAIN-1 is the old PEM below
+
+		ts.iss.err = errors.New("token secret-value-123 rejected")
+		if _, err := ts.svc.RenewCertificate(ctx, testActor, c.ID); err != nil {
+			t.Fatal(err)
+		}
+		start := ts.clock
+		ts.svc.runOnce(ctx)
+		got, err := ts.svc.GetCertificate(ctx, c.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(got.LastError, "***") || strings.Contains(got.LastError, "secret-value-123") {
+			t.Errorf("last_error not scrubbed: %q", got.LastError)
+		}
+		if got.Status != StatusFailed || got.Failures != 1 || !got.NextAttemptAt.Equal(start.Add(time.Hour)) || got.CertPEM != "CHAIN-1" {
+			t.Fatalf("after first failure: status %s failures %d next %v pem %q", got.Status, got.Failures, got.NextAttemptAt, got.CertPEM)
+		}
+
+		ts.clock = start.Add(time.Hour)
+		ts.svc.runOnce(ctx)
+		got, _ = ts.svc.GetCertificate(ctx, c.ID)
+		if got.Failures != 2 || !got.NextAttemptAt.Equal(ts.clock.Add(2*time.Hour)) || got.CertPEM != "CHAIN-1" {
+			t.Fatalf("after second failure: failures %d next %v pem %q", got.Failures, got.NextAttemptAt, got.CertPEM)
+		}
+
+		got, err = ts.svc.RenewCertificate(ctx, testActor, c.ID)
+		if err != nil || !got.NextAttemptAt.Equal(ts.clock) || got.Failures != 0 {
+			t.Fatalf("renew: next %v failures %d %v", got.NextAttemptAt, got.Failures, err)
+		}
+
+		entries, err := ts.al.List(ctx, 50, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(entries)
+		if strings.Contains(string(raw), "secret-value-123") || !strings.Contains(string(raw), "certificate.failed") {
+			t.Errorf("audit leaks the value or misses certificate.failed: %s", raw)
+		}
+	})
+}
+
+func TestDeleteReferencedCertificate(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx, ts := context.Background(), newTestService(t, s)
+		c, err := ts.svc.CreateCertificate(ctx, testActor, acmeCert("web", "a.example.com"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := hosts.Host{
+			Name: "web", Kind: hosts.KindProxy, Enabled: true, Domains: []string{"a.example.com"},
+			Proxy:         &hosts.ProxyConfig{Scheme: "http", Host: "app", Port: 8080},
+			Network:       hosts.NetworkPolicy{Mode: "everyone"},
+			CertificateID: c.ID,
+		}
+		if err := hosts.NewRepo(s, ts.svc.now).CreateHost(ctx, s.DB, &h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ts.svc.DeleteCertificate(ctx, testActor, c.ID, false); !errors.Is(err, ErrInUse) {
+			t.Fatalf("delete: %v, want ErrInUse", err)
+		}
+		if _, err := ts.svc.GetCertificate(ctx, c.ID); err != nil {
+			t.Fatalf("certificate gone: %v", err)
+		}
+	})
+}

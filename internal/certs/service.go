@@ -1,0 +1,678 @@
+package certs
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+)
+
+var (
+	// ErrNotRenewable is returned when a renewal is requested for a custom certificate.
+	ErrNotRenewable = errors.New("only ACME certificates can be renewed")
+	// ErrCredentialsInvalid is wrapped when lego cannot construct the DNS provider from the values.
+	// The message after it is scrubbed of credential values.
+	ErrCredentialsInvalid = errors.New("dns credentials invalid")
+)
+
+const (
+	workerInterval = time.Hour
+	backoffBase    = time.Hour
+	backoffMax     = 24 * time.Hour
+	minScrubLen    = 4
+)
+
+// systemActor is the actor of background work (issuance and renewal).
+var systemActor = proxy.Actor{Principal: authz.Principal{Kind: authz.PrincipalAnonymous, Label: "system"}}
+
+// Reloader re-renders and reloads nginx from the stored state (*proxy.Service).
+type Reloader interface {
+	Apply(ctx context.Context) error
+}
+
+// Service is the only writer of certificates and DNS credentials. It runs the issuance and renewal worker.
+// Returned certificates never contain KeyPEM; returned DNS credentials have their values emptied (field names kept).
+type Service struct {
+	s     *store.Store
+	repo  *Repo
+	iss   Issuer
+	dir   string
+	rl    Reloader
+	audit *audit.Logger
+	now   func() time.Time
+	log   *slog.Logger
+	// checkDNS constructs the lego DNS provider from values (CheckDNSProvider); tests replace it.
+	checkDNS func(ctx context.Context, provider string, values map[string]string) error
+	// mu serialises all writes. It is never held during an ACME order or a DNS provider check.
+	mu   sync.Mutex
+	kick chan struct{}
+}
+
+func NewService(s *store.Store, repo *Repo, iss Issuer, certsDir string, rl Reloader, a *audit.Logger, now func() time.Time) *Service {
+	return &Service{
+		s: s, repo: repo, iss: iss, dir: certsDir, rl: rl, audit: a, now: now,
+		log: slog.Default(), checkDNS: CheckDNSProvider, kick: make(chan struct{}, 1),
+	}
+}
+
+// SetLogger sets the logger (default slog.Default()). Call it before the service is used.
+func (s *Service) SetLogger(l *slog.Logger) { s.log = l }
+
+func (s *Service) stamp() time.Time { return time.UnixMilli(s.now().UnixMilli()).UTC() }
+
+// write runs fn in a transaction and commits unless dryRun. The caller holds mu. With SQLite (one
+// connection) fn must only use tx, never s.s.DB or the audit logger.
+func (s *Service) write(ctx context.Context, dryRun bool, fn func(tx *sql.Tx) error) error {
+	tx, err := s.s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if dryRun {
+		return nil
+	}
+	return tx.Commit()
+}
+
+func (s *Service) locked(fn func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return fn()
+}
+
+// record writes the audit entry after the commit. A failure is only logged.
+func (s *Service) record(ctx context.Context, a proxy.Actor, action, kind, id string, details map[string]any) {
+	if err := s.audit.Record(context.WithoutCancel(ctx), a.Principal, a.IP, action, kind, id, details); err != nil {
+		s.log.Error("writing audit entry failed", "action", action, "target", id, "error", err)
+	}
+}
+
+// reload applies the stored state to nginx. The change is already committed, so it must not be cancelled.
+func (s *Service) reload(ctx context.Context) error {
+	if err := s.rl.Apply(context.WithoutCancel(ctx)); err != nil {
+		s.log.Error("reloading nginx after a certificate change failed", "error", err)
+		return fmt.Errorf("certificate saved, but reloading nginx failed: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) removeFiles(id string) {
+	if !safeIDRe.MatchString(id) {
+		return
+	}
+	if err := os.RemoveAll(filepath.Join(s.dir, id)); err != nil {
+		s.log.Warn("removing certificate files failed", "certificate", id, "error", err)
+	}
+}
+
+// restoreFiles puts the files of old back after a failed save (or removes them if old had no PEM).
+func (s *Service) restoreFiles(old Certificate) {
+	if !old.Ready() {
+		s.removeFiles(old.ID)
+		return
+	}
+	if err := WriteFiles(s.dir, old); err != nil {
+		s.log.Warn("restoring certificate files failed", "certificate", old.ID, "error", err)
+	}
+}
+
+// scrub replaces every credential value (at least minScrubLen bytes, also URL-escaped) in msg with ***.
+func scrub(msg string, values map[string]string) string {
+	var vals []string
+	for _, v := range values {
+		if len(v) < minScrubLen {
+			continue
+		}
+		vals = append(vals, v)
+		if q := url.QueryEscape(v); q != v {
+			vals = append(vals, q)
+		}
+		if p := url.PathEscape(v); p != v {
+			vals = append(vals, p)
+		}
+	}
+	// longest first, so a value that contains another one is replaced whole
+	slices.SortFunc(vals, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	for _, v := range vals {
+		msg = strings.ReplaceAll(msg, v, "***")
+	}
+	return msg
+}
+
+// backoff is the wait after the given number of consecutive failures: min(1h * 2^(failures-1), 24h).
+func backoff(failures int) time.Duration {
+	if failures < 1 {
+		failures = 1
+	}
+	if failures > 6 {
+		return backoffMax
+	}
+	return min(backoffBase<<(failures-1), backoffMax)
+}
+
+// ---- certificates ----
+
+func withoutKey(c Certificate) Certificate {
+	c.KeyPEM = ""
+	return c
+}
+
+func certDetails(c Certificate) map[string]any {
+	return map[string]any{
+		"name": c.Name, "source": c.Source, "domains": c.Domains, "challenge": c.Challenge,
+		"dns_credential_id": c.DNSCredentialID, "key_type": c.KeyType, "staging": c.Staging,
+	}
+}
+
+// sameOrder reports whether a and b would be ordered the same way at the CA.
+func sameOrder(a, b Certificate) bool {
+	return a.Source == b.Source && slices.Equal(a.Domains, b.Domains) && a.Challenge == b.Challenge &&
+		a.DNSCredentialID == b.DNSCredentialID && a.KeyType == b.KeyType && a.Staging == b.Staging
+}
+
+// prepare builds the certificate to store from the input and the stored certificate (nil on create).
+// reorder: an ACME order is needed. newPEM: an uploaded PEM must be written and nginx reloaded.
+func (s *Service) prepare(in Certificate, old *Certificate) (c Certificate, reorder, newPEM bool, err error) {
+	if in.Source == SourceCustom {
+		if in.CertPEM == "" && in.KeyPEM == "" && old != nil && old.Source == SourceCustom {
+			c = *old // rename only, keep the uploaded certificate
+			c.Name = in.Name
+			return c, false, false, c.Validate()
+		}
+		if c, err = ParseCustom(in.CertPEM, in.KeyPEM); err != nil {
+			return Certificate{}, false, false, err
+		}
+		c.Name = in.Name
+		if old != nil {
+			c.ID = old.ID
+		}
+		return c, false, true, c.Validate()
+	}
+
+	if old != nil {
+		c = *old // keeps the served PEM and key until a new one arrives
+	}
+	c.Name, c.Source, c.Domains, c.Challenge = in.Name, in.Source, slices.Clone(in.Domains), in.Challenge
+	c.DNSCredentialID, c.Email, c.Staging, c.KeyType = in.DNSCredentialID, in.Email, in.Staging, in.KeyType
+	if c.KeyType == "" {
+		c.KeyType = "ec256"
+	}
+	if c.Challenge != ChallengeDNS {
+		c.DNSCredentialID = ""
+	}
+	if err := c.Validate(); err != nil {
+		return Certificate{}, false, false, err
+	}
+	if old == nil || !sameOrder(*old, c) {
+		c.Status, c.NextAttemptAt, c.Failures, c.LastError = StatusPending, s.stamp(), 0, ""
+		reorder = true
+	}
+	return c, reorder, false, nil
+}
+
+// checkCredential rejects an unknown dns_credential_id. It reads through tx.
+func (s *Service) checkCredential(ctx context.Context, tx *sql.Tx, c Certificate) error {
+	if c.Source != SourceACME || c.Challenge != ChallengeDNS {
+		return nil
+	}
+	ok, err := s.repo.exists(ctx, tx, "SELECT id FROM dns_credentials WHERE id = ?", c.DNSCredentialID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return invalid("dns_credential_id", "unknown DNS credential")
+	}
+	return nil
+}
+
+// after runs the steps after a committed create or update: wake the worker, reload nginx for a new PEM.
+// If the reload fails, the saved certificate is returned together with the error.
+func (s *Service) after(ctx context.Context, c Certificate, reorder, newPEM bool) (Certificate, error) {
+	if reorder {
+		s.Kick()
+	}
+	var err error
+	if newPEM {
+		err = s.reload(ctx)
+	}
+	return withoutKey(c), err
+}
+
+// CreateCertificate stores a new certificate. ACME: status pending, the worker orders it. Custom: the
+// uploaded PEM is parsed, written to disk and nginx is reloaded. dryRun only validates.
+func (s *Service) CreateCertificate(ctx context.Context, a proxy.Actor, in Certificate, dryRun bool) (Certificate, error) {
+	in.ID = ""
+	c, reorder, newPEM, err := s.prepare(in, nil)
+	if err != nil {
+		return Certificate{}, err
+	}
+	if err := newID(&c.ID); err != nil {
+		return Certificate{}, err
+	}
+	err = s.locked(func() error {
+		// files before the row: nginx renders TLS for every certificate with a PEM
+		if newPEM && !dryRun {
+			if err := WriteFiles(s.dir, c); err != nil {
+				return err
+			}
+		}
+		err := s.write(ctx, dryRun, func(tx *sql.Tx) error {
+			if err := s.checkCredential(ctx, tx, c); err != nil {
+				return err
+			}
+			return s.repo.CreateCertificate(ctx, tx, &c)
+		})
+		if err != nil && newPEM && !dryRun {
+			s.removeFiles(c.ID)
+		}
+		return err
+	})
+	if err != nil {
+		return Certificate{}, err
+	}
+	if dryRun {
+		return withoutKey(c), nil
+	}
+	s.record(ctx, a, "certificate.created", "certificate", c.ID, map[string]any{"after": certDetails(c)})
+	return s.after(ctx, c, reorder, newPEM)
+}
+
+// UpdateCertificate replaces the certificate. ACME: a changed order (domains, challenge, credential, key
+// type, staging) sets status pending; the old PEM is served until the new one arrives. Custom: a new upload
+// is written and nginx reloaded; without cert_pem and key_pem only the name changes. dryRun only validates.
+func (s *Service) UpdateCertificate(ctx context.Context, a proxy.Actor, id string, in Certificate, dryRun bool) (Certificate, error) {
+	var (
+		old, c          Certificate
+		reorder, newPEM bool
+	)
+	err := s.locked(func() error {
+		wrote := false
+		err := s.write(ctx, dryRun, func(tx *sql.Tx) error {
+			var err error
+			if old, err = s.repo.GetCertificate(ctx, tx, id); err != nil {
+				return err
+			}
+			if c, reorder, newPEM, err = s.prepare(in, &old); err != nil {
+				return err
+			}
+			c.ID = id
+			if err := s.checkCredential(ctx, tx, c); err != nil {
+				return err
+			}
+			if dryRun {
+				return nil
+			}
+			// files before the row: nginx renders TLS for every certificate with a PEM
+			if newPEM {
+				wrote = true
+				if err := WriteFiles(s.dir, c); err != nil {
+					return err
+				}
+			}
+			return s.repo.UpdateCertificate(ctx, tx, &c)
+		})
+		if err != nil && wrote {
+			s.restoreFiles(old)
+		}
+		return err
+	})
+	if err != nil {
+		return Certificate{}, err
+	}
+	if dryRun {
+		return withoutKey(c), nil
+	}
+	s.record(ctx, a, "certificate.updated", "certificate", id, map[string]any{"before": certDetails(old), "after": certDetails(c)})
+	return s.after(ctx, c, reorder, newPEM)
+}
+
+// DeleteCertificate deletes the certificate and its files. ErrInUse while a host references it.
+func (s *Service) DeleteCertificate(ctx context.Context, a proxy.Actor, id string, dryRun bool) (Certificate, error) {
+	var old Certificate
+	err := s.locked(func() error {
+		err := s.write(ctx, dryRun, func(tx *sql.Tx) error {
+			var err error
+			if old, err = s.repo.GetCertificate(ctx, tx, id); err != nil {
+				return err
+			}
+			return s.repo.DeleteCertificate(ctx, tx, id)
+		})
+		if err == nil && !dryRun {
+			s.removeFiles(id)
+		}
+		return err
+	})
+	if err != nil {
+		return Certificate{}, err
+	}
+	if dryRun {
+		return withoutKey(old), nil
+	}
+	s.record(ctx, a, "certificate.deleted", "certificate", id, map[string]any{"before": certDetails(old)})
+	return withoutKey(old), s.reload(ctx)
+}
+
+// RenewCertificate asks the worker to order the ACME certificate now and resets the failure backoff.
+// ErrNotRenewable for custom certificates.
+func (s *Service) RenewCertificate(ctx context.Context, a proxy.Actor, id string) (Certificate, error) {
+	var c Certificate
+	err := s.locked(func() error {
+		return s.write(ctx, false, func(tx *sql.Tx) error {
+			var err error
+			if c, err = s.repo.GetCertificate(ctx, tx, id); err != nil {
+				return err
+			}
+			if c.Source != SourceACME {
+				return ErrNotRenewable
+			}
+			c.Status, c.NextAttemptAt, c.Failures = StatusPending, s.stamp(), 0
+			return s.repo.UpdateCertificate(ctx, tx, &c)
+		})
+	})
+	if err != nil {
+		return Certificate{}, err
+	}
+	s.record(ctx, a, "certificate.updated", "certificate", id, map[string]any{"name": c.Name, "renew_requested": true})
+	s.Kick()
+	return withoutKey(c), nil
+}
+
+func (s *Service) ListCertificates(ctx context.Context) ([]Certificate, error) {
+	list, err := s.repo.ListCertificates(ctx, s.s.DB)
+	for i := range list {
+		list[i] = withoutKey(list[i])
+	}
+	return list, err
+}
+
+func (s *Service) GetCertificate(ctx context.Context, id string) (Certificate, error) {
+	c, err := s.repo.GetCertificate(ctx, s.s.DB, id)
+	return withoutKey(c), err
+}
+
+// ---- worker ----
+
+// Sync rewrites the certificate files from the database and removes unknown ones. Call it at start, before nginx.
+func (s *Service) Sync(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list, err := s.repo.ListCertificates(ctx, s.s.DB)
+	if err != nil {
+		return err
+	}
+	return Sync(s.dir, list)
+}
+
+// Kick wakes the worker. It never blocks.
+func (s *Service) Kick() {
+	select {
+	case s.kick <- struct{}{}:
+	default:
+	}
+}
+
+// Run is the worker: a pass at start, every hour and after Kick, until ctx ends.
+func (s *Service) Run(ctx context.Context) {
+	t := time.NewTicker(workerInterval)
+	defer t.Stop()
+	for {
+		s.runOnce(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-s.kick:
+		}
+	}
+}
+
+// runOnce orders every due certificate, one at a time.
+func (s *Service) runOnce(ctx context.Context) {
+	list, err := s.repo.ListCertificates(ctx, s.s.DB)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("listing certificates failed", "error", err)
+		}
+		return
+	}
+	for _, c := range list {
+		if ctx.Err() != nil {
+			return
+		}
+		if c.Due(s.now()) {
+			s.order(ctx, c)
+		}
+	}
+}
+
+// order runs one ACME order for c and saves the result: on success the new PEM (files first, then the
+// row, then the reload); on failure status failed with the old PEM kept, the backoff and a scrubbed error.
+func (s *Service) order(ctx context.Context, c Certificate) {
+	req := IssueRequest{Domains: c.Domains, Email: c.Email, Staging: c.Staging, KeyType: c.KeyType, Challenge: c.Challenge}
+	var err error
+	if c.Challenge == ChallengeDNS {
+		cred, cerr := s.repo.GetDNSCredential(ctx, s.s.DB, c.DNSCredentialID)
+		switch {
+		case errors.Is(cerr, hosts.ErrNotFound):
+			err = errors.New("dns credential not found")
+		case cerr != nil:
+			err = fmt.Errorf("load dns credential: %w", cerr)
+		default:
+			req.Provider, req.Values = cred.Provider, cred.Values
+		}
+	}
+	var res Issued
+	if err == nil {
+		res, err = s.iss.Issue(ctx, req)
+	}
+	if err != nil && ctx.Err() != nil {
+		return // shutting down: not a failure of the certificate
+	}
+
+	// The order is done; keep its result even if ctx ends now.
+	ctx = context.WithoutCancel(ctx)
+	s.mu.Lock()
+	cur, gerr := s.repo.GetCertificate(ctx, s.s.DB, c.ID)
+	if gerr != nil || !sameOrder(cur, c) {
+		s.mu.Unlock()
+		if gerr != nil && !errors.Is(gerr, hosts.ErrNotFound) {
+			s.log.Error("loading certificate after the order failed", "certificate", c.ID, "error", gerr)
+		}
+		return // deleted, or changed meanwhile (then it is pending and gets its own order)
+	}
+
+	if err == nil {
+		next := cur
+		next.CertPEM, next.KeyPEM, next.NotBefore, next.NotAfter = res.CertPEM, res.KeyPEM, res.NotBefore, res.NotAfter
+		next.Status, next.Failures, next.LastError, next.NextAttemptAt = StatusValid, 0, "", time.Time{}
+		if err = WriteFiles(s.dir, next); err == nil {
+			if err = s.repo.UpdateCertificate(ctx, s.s.DB, &next); err != nil {
+				s.restoreFiles(cur)
+			}
+		}
+		if err == nil {
+			s.mu.Unlock()
+			action := "certificate.renewed"
+			if !cur.Ready() {
+				action = "certificate.issued"
+			}
+			s.log.Info("certificate ordered", "action", action, "certificate", c.ID, "not_after", next.NotAfter)
+			if rerr := s.rl.Apply(ctx); rerr != nil {
+				s.log.Error("reloading nginx after issuance failed", "certificate", c.ID, "error", rerr)
+			}
+			s.record(ctx, systemActor, action, "certificate", c.ID, map[string]any{
+				"name": next.Name, "domains": next.Domains, "not_after": next.NotAfter,
+			})
+			return
+		}
+	}
+
+	msg := scrub(err.Error(), req.Values)
+	cur.Status, cur.LastError = StatusFailed, msg
+	cur.Failures++
+	cur.NextAttemptAt = s.stamp().Add(backoff(cur.Failures))
+	uerr := s.repo.UpdateCertificate(ctx, s.s.DB, &cur)
+	s.mu.Unlock()
+	if uerr != nil {
+		s.log.Error("saving the failed order failed", "certificate", c.ID, "error", uerr)
+	}
+	s.log.Warn("certificate order failed", "certificate", c.ID, "failures", cur.Failures, "next_attempt_at", cur.NextAttemptAt, "error", msg)
+	s.record(ctx, systemActor, "certificate.failed", "certificate", c.ID, map[string]any{
+		"name": cur.Name, "error": msg, "failures": cur.Failures,
+	})
+}
+
+// ---- DNS credentials ----
+
+// redact returns a copy with the values emptied; the field names stay.
+func redact(d DNSCredential) DNSCredential {
+	v := make(map[string]string, len(d.Values))
+	for k := range d.Values {
+		v[k] = ""
+	}
+	d.Values = v
+	return d
+}
+
+func credDetails(d DNSCredential) map[string]any {
+	return map[string]any{"name": d.Name, "provider": d.Provider, "fields": slices.Sorted(maps.Keys(d.Values))}
+}
+
+// verifyCredential constructs the lego provider once from the values.
+func (s *Service) verifyCredential(ctx context.Context, d DNSCredential) error {
+	err := s.checkDNS(ctx, d.Provider, d.Values)
+	if err == nil {
+		return nil
+	}
+	if cerr := ctx.Err(); cerr != nil {
+		return cerr
+	}
+	return fmt.Errorf("%w: %s", ErrCredentialsInvalid, scrub(err.Error(), d.Values))
+}
+
+// CreateDNSCredential validates the values, checks that lego accepts them and stores them sealed.
+// Empty values are ignored. dryRun validates and checks only.
+func (s *Service) CreateDNSCredential(ctx context.Context, a proxy.Actor, d DNSCredential, dryRun bool) (DNSCredential, error) {
+	d.ID = ""
+	d.Values = maps.Clone(d.Values)
+	maps.DeleteFunc(d.Values, func(_, v string) bool { return v == "" })
+	if err := d.Validate(); err != nil {
+		return DNSCredential{}, err
+	}
+	if err := s.verifyCredential(ctx, d); err != nil {
+		return DNSCredential{}, err
+	}
+	err := s.locked(func() error {
+		return s.write(ctx, dryRun, func(tx *sql.Tx) error { return s.repo.CreateDNSCredential(ctx, tx, &d) })
+	})
+	if err != nil {
+		return DNSCredential{}, err
+	}
+	if !dryRun {
+		s.record(ctx, a, "dns_credential.created", "dns_credential", d.ID, credDetails(d))
+	}
+	return redact(d), nil
+}
+
+// UpdateDNSCredential merges the values into the stored ones: a non-empty value sets, "" removes, an absent
+// key keeps. A changed provider starts from no values. dryRun validates and checks only.
+func (s *Service) UpdateDNSCredential(ctx context.Context, a proxy.Actor, id string, in DNSCredential, dryRun bool) (DNSCredential, error) {
+	old, err := s.repo.GetDNSCredential(ctx, s.s.DB, id)
+	if err != nil {
+		return DNSCredential{}, err
+	}
+	d := DNSCredential{ID: id, Name: in.Name, Provider: in.Provider, Values: maps.Clone(old.Values)}
+	if d.Provider != old.Provider {
+		d.Values = map[string]string{}
+	}
+	for k, v := range in.Values {
+		if v == "" {
+			delete(d.Values, k)
+		} else {
+			d.Values[k] = v
+		}
+	}
+	if err := d.Validate(); err != nil {
+		return DNSCredential{}, err
+	}
+	// The check runs without the lock (it can wait for a running ACME order), so the stored
+	// credential is compared again before the write.
+	if err := s.verifyCredential(ctx, d); err != nil {
+		return DNSCredential{}, err
+	}
+	err = s.locked(func() error {
+		return s.write(ctx, dryRun, func(tx *sql.Tx) error {
+			cur, err := s.repo.GetDNSCredential(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if cur.Name != old.Name || cur.Provider != old.Provider || !maps.Equal(cur.Values, old.Values) {
+				return fmt.Errorf("dns credential was changed meanwhile, try again: %w", hosts.ErrConflict)
+			}
+			return s.repo.UpdateDNSCredential(ctx, tx, &d)
+		})
+	})
+	if err != nil {
+		return DNSCredential{}, err
+	}
+	if !dryRun {
+		s.record(ctx, a, "dns_credential.updated", "dns_credential", id, map[string]any{"before": credDetails(old), "after": credDetails(d)})
+	}
+	return redact(d), nil
+}
+
+// DeleteDNSCredential deletes the credential. ErrInUse while a certificate references it.
+func (s *Service) DeleteDNSCredential(ctx context.Context, a proxy.Actor, id string, dryRun bool) (DNSCredential, error) {
+	var old DNSCredential
+	err := s.locked(func() error {
+		return s.write(ctx, dryRun, func(tx *sql.Tx) error {
+			var err error
+			if old, err = s.repo.GetDNSCredential(ctx, tx, id); err != nil {
+				return err
+			}
+			return s.repo.DeleteDNSCredential(ctx, tx, id)
+		})
+	})
+	if err != nil {
+		return DNSCredential{}, err
+	}
+	if !dryRun {
+		s.record(ctx, a, "dns_credential.deleted", "dns_credential", id, credDetails(old))
+	}
+	return redact(old), nil
+}
+
+func (s *Service) ListDNSCredentials(ctx context.Context) ([]DNSCredential, error) {
+	list, err := s.repo.ListDNSCredentials(ctx, s.s.DB)
+	for i := range list {
+		list[i] = redact(list[i])
+	}
+	return list, err
+}
+
+func (s *Service) GetDNSCredential(ctx context.Context, id string) (DNSCredential, error) {
+	d, err := s.repo.GetDNSCredential(ctx, s.s.DB, id)
+	if err != nil {
+		return DNSCredential{}, err
+	}
+	return redact(d), nil
+}

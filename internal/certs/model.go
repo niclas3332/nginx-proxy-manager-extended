@@ -49,13 +49,14 @@ type Certificate struct {
 // Ready reports whether the certificate has a PEM chain that nginx can serve.
 func (c Certificate) Ready() bool { return c.CertPEM != "" }
 
-// Due reports whether an ACME certificate needs issuing or renewal now.
-// The renewal window starts when a third of the lifetime is left.
+// Due reports whether an ACME certificate needs issuing or renewal now: it has no PEM, an order was
+// requested (status pending, e.g. changed domains or a manual renew), the last attempt failed, or the
+// renewal window is reached. The window starts when a third of the lifetime is left.
 func (c Certificate) Due(now time.Time) bool {
 	if c.Source != SourceACME || now.Before(c.NextAttemptAt) {
 		return false
 	}
-	if c.CertPEM == "" {
+	if c.CertPEM == "" || c.Status != StatusValid {
 		return true
 	}
 	return !now.Before(c.NotAfter.Add(-c.NotAfter.Sub(c.NotBefore) / 3))
