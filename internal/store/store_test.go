@@ -1,0 +1,99 @@
+package store_test
+
+import (
+	"context"
+	"database/sql"
+	"path/filepath"
+	"testing"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store/storetest"
+)
+
+func TestMigrationsCreateTables(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		stmts := []struct {
+			query string
+			args  []any
+		}{
+			{"INSERT INTO kv (key, value) VALUES (?, ?)", []any{"k", "v"}},
+			{"INSERT INTO users (id, username, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)", []any{"u1", "alice", "hash", 1, 1}},
+			{"INSERT INTO sessions (id, token_hash, user_id, ip, user_agent, created_at, last_seen_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", []any{"s1", "th", "u1", "127.0.0.1", "ua", 1, 1, 2}},
+			{"INSERT INTO api_tokens (id, name, secret_hash, created_by, created_at) VALUES (?, ?, ?, ?, ?)", []any{"t1", "tok", "sh", "u1", 1}},
+			{"INSERT INTO token_grants (token_id, scope, resource_kind, resource_id) VALUES (?, ?, ?, ?)", []any{"t1", "scope", "kind", "*"}},
+			{"INSERT INTO audit_log (id, ts, actor_kind, actor_id, actor_label, ip, action, target_kind, target_id, details_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", []any{"a1", 1, "user", "u1", "alice", "127.0.0.1", "x", "y", "z", "{}"}},
+		}
+		for _, st := range stmts {
+			if _, err := s.DB.ExecContext(ctx, s.Rebind(st.query), st.args...); err != nil {
+				t.Fatalf("%s: %v", st.query, err)
+			}
+		}
+	})
+}
+
+func TestRebind(t *testing.T) {
+	pg := &store.Store{Dialect: config.DriverPostgres}
+	lite := &store.Store{Dialect: config.DriverSQLite}
+	if got := pg.Rebind("a=? AND b=?"); got != "a=$1 AND b=$2" {
+		t.Errorf("postgres: got %q", got)
+	}
+	if got := lite.Rebind("a=? AND b=?"); got != "a=? AND b=?" {
+		t.Errorf("sqlite: got %q", got)
+	}
+	if got := pg.Rebind("a='x?y' AND b=?"); got != "a='x?y' AND b=$1" {
+		t.Errorf("literal: got %q", got)
+	}
+}
+
+func TestKVUpsert(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		if err := s.KVSet(ctx, "k", "1"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.KVSet(ctx, "k", "2"); err != nil {
+			t.Fatal(err)
+		}
+		v, ok, err := s.KVGet(ctx, "k")
+		if err != nil || !ok || v != "2" {
+			t.Fatalf("got %q %v %v", v, ok, err)
+		}
+		v, ok, err = s.KVGet(ctx, "missing")
+		if err != nil || ok || v != "" {
+			t.Fatalf("missing: got %q %v %v", v, ok, err)
+		}
+	})
+}
+
+func TestIsUniqueViolation(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		q := s.Rebind("INSERT INTO users (id, username, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+		if _, err := s.DB.ExecContext(ctx, q, "u1", "alice", "h", 1, 1); err != nil {
+			t.Fatal(err)
+		}
+		_, err := s.DB.ExecContext(ctx, q, "u2", "alice", "h", 1, 1)
+		if err == nil || !store.IsUniqueViolation(err) {
+			t.Fatalf("expected unique violation, got %v", err)
+		}
+		if store.IsUniqueViolation(sql.ErrNoRows) {
+			t.Fatal("ErrNoRows must not be a unique violation")
+		}
+	})
+}
+
+func TestOpenTwiceIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	dsn := filepath.Join(t.TempDir(), "npme.db")
+	for i := 0; i < 2; i++ {
+		s, err := store.Open(ctx, config.DriverSQLite, dsn)
+		if err != nil {
+			t.Fatalf("open %d: %v", i, err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
