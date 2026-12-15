@@ -22,7 +22,8 @@ check:
 	$(MAKE) openapi
 	git diff --exit-code api/openapi.yaml
 	$(MAKE) test
-	$(MAKE) pg-up test-pg pg-down
+	$(MAKE) pg-up
+	$(MAKE) test-pg; rc=$$?; $(MAKE) pg-down; exit $$rc
 	$(MAKE) vuln
 
 .PHONY: openapi test pg-up pg-down test-pg vuln check
