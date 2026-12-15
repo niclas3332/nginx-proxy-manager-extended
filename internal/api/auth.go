@@ -122,7 +122,11 @@ func registerAuth(h huma.API, d Deps) {
 		}
 		match, err := auth.VerifyPassword(ctx, in.Body.Password, hash)
 		if err != nil {
-			d.Log.Error("login: verify password", "error", err)
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				d.Log.Debug("login: request ended while verifying password", "error", err)
+			} else {
+				d.Log.Error("login: verify password", "error", err)
+			}
 			return nil, internalError()
 		}
 		if !match {

@@ -135,7 +135,11 @@ func registerSetup(h huma.API, d Deps) {
 			return nil, Err(http.StatusUnprocessableEntity, "password_too_short",
 				"The password is too short.", "Use a password with at least 12 characters.")
 		case err != nil:
-			d.Log.Error("claim instance", "error", err)
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				d.Log.Debug("claim instance: request ended", "error", err)
+			} else {
+				d.Log.Error("claim instance", "error", err)
+			}
 			return nil, internalError()
 		}
 		d.Limiter.Reset(key)
