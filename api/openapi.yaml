@@ -516,12 +516,11 @@ components:
         values:
           additionalProperties:
             type: string
-          description: "Settings by environment variable name. Values are stored encrypted and never returned. On update: a non-empty value sets, an empty string removes the setting, an absent name keeps it. Changing the provider drops all stored values."
+          description: "Settings by environment variable name; empty values are ignored. Required on create. Values are stored encrypted and never returned. On update: values replace all stored values (send every setting again, also to change one); omit values or send an empty object to keep the stored ones (rename only). Changing the provider needs values."
           type: object
       required:
         - name
         - provider
-        - values
       type: object
     DnsFieldBody:
       additionalProperties: false
@@ -2376,7 +2375,7 @@ paths:
       tags:
         - dns-credentials
     put:
-      description: "Name and provider are replaced. The values are merged into the stored ones: a non-empty value sets, an empty string removes the setting, an absent name keeps it. Changing the provider drops all stored values."
+      description: "Name and provider are replaced. Values sent replace all stored values (they are not merged): send every setting again, also to change one. Without values the stored ones stay (rename only); changing the provider then answers 422."
       operationId: update-dns-credential
       parameters:
         - in: path

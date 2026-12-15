@@ -60,7 +60,7 @@ func certsError(log *slog.Logger, err error) error {
 type dnsCredentialInputBody struct {
 	Name     string            `json:"name" minLength:"1" example:"Cloudflare main"`
 	Provider string            `json:"provider" example:"cloudflare" doc:"Provider code from GET /api/v1/dns-providers"`
-	Values   map[string]string `json:"values" doc:"Settings by environment variable name. Values are stored encrypted and never returned. On update: a non-empty value sets, an empty string removes the setting, an absent name keeps it. Changing the provider drops all stored values."`
+	Values   map[string]string `json:"values,omitempty" doc:"Settings by environment variable name; empty values are ignored. Required on create. Values are stored encrypted and never returned. On update: values replace all stored values (send every setting again, also to change one); omit values or send an empty object to keep the stored ones (rename only). Changing the provider needs values."`
 }
 
 type dnsCredentialBody struct {
@@ -179,7 +179,7 @@ func registerDNSCredentials(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "update-dns-credential", Method: http.MethodPut, Path: "/api/v1/dns-credentials/{id}",
 		Summary:     "Update a DNS credential",
-		Description: "Name and provider are replaced. The values are merged into the stored ones: a non-empty value sets, an empty string removes the setting, an absent name keeps it. Changing the provider drops all stored values.",
+		Description: "Name and provider are replaced. Values sent replace all stored values (they are not merged): send every setting again, also to change one. Without values the stored ones stay (rename only); changing the provider then answers 422.",
 		Tags:        []string{tag},
 	}, OpMeta{Scope: authz.ScopeCertsWrite}, func(ctx context.Context, in *updateDNSCredentialInput) (*dnsCredentialChangeOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeCertsWrite); err != nil {

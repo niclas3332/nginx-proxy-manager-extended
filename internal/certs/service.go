@@ -639,23 +639,21 @@ func (s *Service) CreateDNSCredential(ctx context.Context, a proxy.Actor, d DNSC
 	return redact(d), nil
 }
 
-// UpdateDNSCredential merges the values into the stored ones: a non-empty value sets, "" removes, an absent
-// key keeps. A changed provider starts from no values. dryRun validates and checks only.
+// UpdateDNSCredential replaces name and provider. Values: a non-empty map replaces all stored values (empty
+// values are dropped); without values the stored ones stay (rename only), which needs the same provider.
+// A merge is not offered on purpose: it would let a caller point a stored token at another endpoint
+// (e.g. CLOUDFLARE_BASE_URL) without knowing the token. dryRun validates and checks only.
 func (s *Service) UpdateDNSCredential(ctx context.Context, a proxy.Actor, id string, in DNSCredential, dryRun bool) (DNSCredential, error) {
 	old, err := s.repo.GetDNSCredential(ctx, s.s.DB, id)
 	if err != nil {
 		return DNSCredential{}, err
 	}
 	d := DNSCredential{ID: id, Name: in.Name, Provider: in.Provider, Values: maps.Clone(old.Values)}
-	if d.Provider != old.Provider {
-		d.Values = map[string]string{}
-	}
-	for k, v := range in.Values {
-		if v == "" {
-			delete(d.Values, k)
-		} else {
-			d.Values[k] = v
-		}
+	if len(in.Values) > 0 {
+		d.Values = maps.Clone(in.Values)
+		maps.DeleteFunc(d.Values, func(_, v string) bool { return v == "" })
+	} else if d.Provider != old.Provider {
+		return DNSCredential{}, invalid("values", "required when the provider changes")
 	}
 	if err := d.Validate(); err != nil {
 		return DNSCredential{}, err

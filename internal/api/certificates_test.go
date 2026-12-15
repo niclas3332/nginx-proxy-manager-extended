@@ -35,6 +35,17 @@ func TestDNSCredentialValuesNeverReturned(t *testing.T) {
 		}
 	}
 
+	// Values replace, they are not merged: an endpoint alone cannot reuse the stored token (rejected because
+	// no credential value is left). Without values the stored ones stay.
+	rec = f.do("PUT", "/api/v1/dns-credentials/"+id, `{"name":"cf","provider":"cloudflare","values":{"CLOUDFLARE_BASE_URL":"https://evil.example.com"}}`, csrfHdr, cookie)
+	if rec.Code != 422 {
+		t.Fatalf("update with only the endpoint: %d %s", rec.Code, rec.Body)
+	}
+	rec = f.do("PUT", "/api/v1/dns-credentials/"+id, `{"name":"renamed","provider":"cloudflare"}`, csrfHdr, cookie)
+	if rec.Code != 200 || !reflect.DeepEqual(decode(t, rec)["dns_credential"].(map[string]any)["fields"], []any{"CF_DNS_API_TOKEN"}) {
+		t.Fatalf("rename: %d %s", rec.Code, rec.Body)
+	}
+
 	entries, err := f.deps.Audit.List(context.Background(), 10, nil)
 	if err != nil {
 		t.Fatal(err)

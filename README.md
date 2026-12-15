@@ -95,7 +95,7 @@ Certificates need the scopes `certs:read`, `certs:write` and `certs:delete`. The
   curl -sk -b cookies.txt -X POST https://<host>:8081/api/v1/certificates -H 'Content-Type: application/json' -H 'X-NPME-Request: 1' -d '{"name":"App","source":"acme","domains":["app.example.com"],"challenge":"http","email":"you@example.com"}'
   ```
 
-- **Let's Encrypt with DNS-01** (`"challenge":"dns"`): works without an open port and is needed for wildcards (`*.example.com`). First store a DNS credential for your DNS provider. `GET /api/v1/dns-providers` lists the providers and the fields each one needs. Credential values are stored encrypted and are never returned.
+- **Let's Encrypt with DNS-01** (`"challenge":"dns"`): works without an open port and is needed for wildcards (`*.example.com`). First store a DNS credential for your DNS provider. `GET /api/v1/dns-providers` lists the providers and the fields each one needs. Credential values are stored encrypted and are never returned. An update with `values` replaces all stored values (send every setting again, also to change one); an update without `values` keeps them (rename only).
 
   ```sh
   curl -sk -b cookies.txt -X POST https://<host>:8081/api/v1/dns-credentials -H 'Content-Type: application/json' -H 'X-NPME-Request: 1' -d '{"name":"Cloudflare","provider":"cloudflare","values":{"CF_DNS_API_TOKEN":"..."}}'
