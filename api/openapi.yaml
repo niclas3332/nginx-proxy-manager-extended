@@ -1,5 +1,64 @@
 components:
   schemas:
+    AuditEntryBody:
+      additionalProperties: false
+      properties:
+        action:
+          examples:
+            - token.created
+          type: string
+        actor_id:
+          type: string
+        actor_kind:
+          type: string
+        actor_label:
+          type: string
+        details:
+          additionalProperties: {}
+          type: object
+        id:
+          type: string
+        ip:
+          type: string
+        target_id:
+          type: string
+        target_kind:
+          type: string
+        time:
+          format: date-time
+          type: string
+      required:
+        - id
+        - time
+        - actor_kind
+        - actor_id
+        - actor_label
+        - ip
+        - action
+        - target_kind
+        - target_id
+        - details
+      type: object
+    AuditOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AuditOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        entries:
+          description: Newest first
+          items:
+            $ref: "#/components/schemas/AuditEntryBody"
+          type:
+            - array
+            - "null"
+      required:
+        - entries
+      type: object
     ClaimInputBody:
       additionalProperties: false
       properties:
@@ -43,6 +102,80 @@ components:
           type: string
       required:
         - code
+      type: object
+    CreateTokenInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CreateTokenInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        expires_at:
+          description: Token stops working at this time; omit for no expiry
+          format: date-time
+          type: string
+        grants:
+          description: Explicit grants; send either grants or preset
+          items:
+            $ref: "#/components/schemas/GrantBody"
+          type:
+            - array
+            - "null"
+        name:
+          examples:
+            - deploy shop
+          maxLength: 100
+          minLength: 1
+          type: string
+        preset:
+          description: ID of a preset from GET /api/v1/tokens/presets
+          examples:
+            - deploy-site
+          type: string
+        preset_resource_id:
+          description: Resource ID the preset applies to; required for deploy-site
+          examples:
+            - shop
+          type: string
+      required:
+        - name
+      type: object
+    CreateTokenOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CreateTokenOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        grants:
+          items:
+            $ref: "#/components/schemas/GrantBody"
+          type:
+            - array
+            - "null"
+        id:
+          type: string
+        name:
+          type: string
+        token:
+          description: The token. Shown only once.
+          type: string
+        warning:
+          examples:
+            - This token is shown only once.
+          type: string
+      required:
+        - token
+        - id
+        - name
+        - grants
+        - warning
       type: object
     EnrollOutputBody:
       additionalProperties: false
@@ -160,6 +293,73 @@ components:
         - label
         - grants
       type: object
+    PresetBody:
+      additionalProperties: false
+      properties:
+        description:
+          type: string
+        grants:
+          items:
+            $ref: "#/components/schemas/PresetGrantBody"
+          type:
+            - array
+            - "null"
+        id:
+          examples:
+            - deploy-site
+          type: string
+        name:
+          examples:
+            - Deploy site
+          type: string
+      required:
+        - id
+        - name
+        - description
+        - grants
+      type: object
+    PresetGrantBody:
+      additionalProperties: false
+      properties:
+        id:
+          description: Resource ID; empty means the caller sets it with preset_resource_id
+          type: string
+        kind:
+          examples:
+            - site
+          type: string
+        scope:
+          examples:
+            - sites:deploy
+          type: string
+        sensitive:
+          description: Whether the scope is sensitive
+          type: boolean
+      required:
+        - scope
+        - kind
+        - id
+        - sensitive
+      type: object
+    PresetsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/PresetsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        presets:
+          items:
+            $ref: "#/components/schemas/PresetBody"
+          type:
+            - array
+            - "null"
+      required:
+        - presets
+      type: object
     Problem:
       additionalProperties: false
       properties:
@@ -253,6 +453,59 @@ components:
       required:
         - claimed
       type: object
+    TokenBody:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        created_by:
+          description: ID of the user who created the token
+          type: string
+        expires_at:
+          format: date-time
+          type: string
+        grants:
+          items:
+            $ref: "#/components/schemas/GrantBody"
+          type:
+            - array
+            - "null"
+        id:
+          type: string
+        last_used_at:
+          format: date-time
+          type: string
+        last_used_ip:
+          type: string
+        name:
+          type: string
+      required:
+        - id
+        - name
+        - created_by
+        - created_at
+        - grants
+      type: object
+    TokensOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/TokensOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        tokens:
+          items:
+            $ref: "#/components/schemas/TokenBody"
+          type:
+            - array
+            - "null"
+      required:
+        - tokens
+      type: object
     VersionOutputBody:
       additionalProperties: false
       properties:
@@ -292,6 +545,49 @@ info:
   version: dev
 openapi: 3.1.0
 paths:
+  /api/v1/audit:
+    get:
+      operationId: list-audit
+      parameters:
+        - description: Maximum number of entries
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of entries
+            format: int64
+            maximum: 500
+            minimum: 1
+            type: integer
+        - description: Only entries older than this RFC 3339 timestamp
+          explode: false
+          in: query
+          name: before
+          schema:
+            description: Only entries older than this RFC 3339 timestamp
+            examples:
+              - "2026-12-15T10:00:00Z"
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List audit log entries, newest first
+      tags:
+        - audit
   /api/v1/auth/login:
     post:
       operationId: login
@@ -509,3 +805,102 @@ paths:
       summary: Get server version
       tags:
         - system
+  /api/v1/tokens:
+    get:
+      description: Revoked tokens are not listed. Secrets are never returned.
+      operationId: list-tokens
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokensOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List API tokens
+      tags:
+        - tokens
+    post:
+      description: The token is in the response and is never shown again. A token can only get grants the caller has.
+      operationId: create-token
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateTokenInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateTokenOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Create an API token
+      tags:
+        - tokens
+  /api/v1/tokens/presets:
+    get:
+      operationId: list-token-presets
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PresetsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List token presets
+      tags:
+        - tokens
+  /api/v1/tokens/{id}:
+    delete:
+      operationId: revoke-token
+      parameters:
+        - description: Token ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Token ID
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Revoke an API token
+      tags:
+        - tokens

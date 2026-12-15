@@ -1,0 +1,236 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+)
+
+type presetGrantBody struct {
+	Scope     string `json:"scope" example:"sites:deploy"`
+	Kind      string `json:"kind" example:"site"`
+	ID        string `json:"id" doc:"Resource ID; empty means the caller sets it with preset_resource_id"`
+	Sensitive bool   `json:"sensitive" doc:"Whether the scope is sensitive"`
+}
+
+type presetBody struct {
+	ID          string            `json:"id" example:"deploy-site"`
+	Name        string            `json:"name" example:"Deploy site"`
+	Description string            `json:"description"`
+	Grants      []presetGrantBody `json:"grants"`
+}
+
+type presetsOutput struct {
+	Body struct {
+		Presets []presetBody `json:"presets"`
+	}
+}
+
+type tokenBody struct {
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	CreatedBy  string      `json:"created_by" doc:"ID of the user who created the token"`
+	CreatedAt  time.Time   `json:"created_at"`
+	ExpiresAt  *time.Time  `json:"expires_at,omitempty"`
+	LastUsedAt *time.Time  `json:"last_used_at,omitempty"`
+	LastUsedIP string      `json:"last_used_ip,omitempty"`
+	Grants     []grantBody `json:"grants"`
+}
+
+type tokensOutput struct {
+	Body struct {
+		Tokens []tokenBody `json:"tokens"`
+	}
+}
+
+type createTokenInput struct {
+	clientInfo
+	Body struct {
+		Name             string      `json:"name" minLength:"1" maxLength:"100" example:"deploy shop"`
+		ExpiresAt        *time.Time  `json:"expires_at,omitempty" doc:"Token stops working at this time; omit for no expiry"`
+		Grants           []grantBody `json:"grants,omitempty" doc:"Explicit grants; send either grants or preset"`
+		Preset           string      `json:"preset,omitempty" example:"deploy-site" doc:"ID of a preset from GET /api/v1/tokens/presets"`
+		PresetResourceID string      `json:"preset_resource_id,omitempty" example:"shop" doc:"Resource ID the preset applies to; required for deploy-site"`
+	}
+}
+
+type createTokenOutput struct {
+	Body struct {
+		Token   string      `json:"token" doc:"The token. Shown only once."`
+		ID      string      `json:"id"`
+		Name    string      `json:"name"`
+		Grants  []grantBody `json:"grants"`
+		Warning string      `json:"warning" example:"This token is shown only once."`
+	}
+}
+
+type tokenIDInput struct {
+	clientInfo
+	ID string `path:"id" doc:"Token ID"`
+}
+
+func grantBodies(grants []authz.Grant) []grantBody {
+	out := make([]grantBody, 0, len(grants))
+	for _, g := range grants {
+		out = append(out, grantBody{Scope: string(g.Scope), Kind: string(g.Kind), ID: g.ID})
+	}
+	return out
+}
+
+// grantsFromRequest returns the grants of a create request, either the explicit
+// ones or the ones of the chosen preset.
+func grantsFromRequest(grants []grantBody, preset, resourceID string) ([]authz.Grant, error) {
+	if (len(grants) > 0) == (preset != "") {
+		return nil, Err(http.StatusUnprocessableEntity, "grants_or_preset_required",
+			"Send exactly one of \"grants\" and \"preset\".",
+			"Send either an explicit \"grants\" list or a \"preset\" ID from GET /api/v1/tokens/presets.")
+	}
+	if preset == "" {
+		out := make([]authz.Grant, 0, len(grants))
+		for _, g := range grants {
+			out = append(out, authz.Grant{Scope: authz.Scope(g.Scope), Kind: authz.ResourceKind(g.Kind), ID: g.ID})
+		}
+		return out, nil
+	}
+	for _, p := range authz.Presets {
+		if p.ID != preset {
+			continue
+		}
+		out := make([]authz.Grant, 0, len(p.Grants))
+		for _, g := range p.Grants {
+			if g.ID == "" {
+				g.ID = resourceID
+			}
+			out = append(out, g)
+		}
+		return out, nil
+	}
+	return nil, Err(http.StatusUnprocessableEntity, "unknown_preset",
+		"Unknown preset.", "Use one of the preset IDs from GET /api/v1/tokens/presets.")
+}
+
+func registerTokens(h huma.API, d Deps) {
+	Register(h, huma.Operation{
+		OperationID: "list-token-presets",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/tokens/presets",
+		Summary:     "List token presets",
+		Tags:        []string{"tokens"},
+	}, OpMeta{Scope: authz.ScopeTokensRead}, func(ctx context.Context, _ *struct{}) (*presetsOutput, error) {
+		out := &presetsOutput{}
+		out.Body.Presets = make([]presetBody, 0, len(authz.Presets))
+		for _, p := range authz.Presets {
+			pb := presetBody{ID: p.ID, Name: p.Name, Description: p.Description, Grants: make([]presetGrantBody, 0, len(p.Grants))}
+			for _, g := range p.Grants {
+				pb.Grants = append(pb.Grants, presetGrantBody{
+					Scope: string(g.Scope), Kind: string(g.Kind), ID: g.ID, Sensitive: authz.IsSensitive(g.Scope)})
+			}
+			out.Body.Presets = append(out.Body.Presets, pb)
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "list-tokens",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/tokens",
+		Summary:     "List API tokens",
+		Description: "Revoked tokens are not listed. Secrets are never returned.",
+		Tags:        []string{"tokens"},
+	}, OpMeta{Scope: authz.ScopeTokensRead}, func(ctx context.Context, _ *struct{}) (*tokensOutput, error) {
+		tokens, err := d.Tokens.List(ctx)
+		if err != nil {
+			d.Log.Error("list tokens", "error", err)
+			return nil, internalError()
+		}
+		out := &tokensOutput{}
+		out.Body.Tokens = make([]tokenBody, 0, len(tokens))
+		for _, t := range tokens {
+			out.Body.Tokens = append(out.Body.Tokens, tokenBody{
+				ID: t.ID, Name: t.Name, CreatedBy: t.CreatedBy, CreatedAt: t.CreatedAt,
+				ExpiresAt: t.ExpiresAt, LastUsedAt: t.LastUsedAt, LastUsedIP: t.LastUsedIP,
+				Grants: grantBodies(t.Grants),
+			})
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID:   "create-token",
+		Method:        http.MethodPost,
+		Path:          "/api/v1/tokens",
+		Summary:       "Create an API token",
+		Description:   "The token is in the response and is never shown again. A token can only get grants the caller has.",
+		Tags:          []string{"tokens"},
+		DefaultStatus: http.StatusCreated,
+	}, OpMeta{Scope: authz.ScopeTokensWrite}, func(ctx context.Context, in *createTokenInput) (*createTokenOutput, error) {
+		p, _ := authz.FromContext(ctx)
+		grants, err := grantsFromRequest(in.Body.Grants, in.Body.Preset, in.Body.PresetResourceID)
+		if err != nil {
+			return nil, err
+		}
+		plain, tok, err := d.Tokens.Create(ctx, p, in.Body.Name, grants, in.Body.ExpiresAt)
+		switch {
+		case errors.Is(err, authz.ErrUnknownScope):
+			return nil, Err(http.StatusUnprocessableEntity, "unknown_scope",
+				"A grant has an unknown scope.", "Use scope names from GET /api/v1/tokens/presets or the API docs.")
+		case errors.Is(err, authz.ErrNoGrants):
+			return nil, Err(http.StatusUnprocessableEntity, "no_grants",
+				"A token needs at least one grant.", "Send at least one grant or a preset.")
+		case errors.Is(err, authz.ErrInvalidGrant):
+			return nil, Err(http.StatusUnprocessableEntity, "invalid_grant",
+				"A grant has an unknown resource kind or an empty resource ID.",
+				"Use kind \"*\", \"host\", \"site\" or \"app\" with a non-empty id; for the deploy-site preset set preset_resource_id.")
+		case errors.Is(err, authz.ErrGrantExceedsOwn):
+			return nil, Err(http.StatusForbidden, "grant_exceeds_own",
+				"The token would get grants that the caller does not have.", "Only request grants that your own credentials include.")
+		case err != nil:
+			d.Log.Error("create token", "error", err)
+			return nil, internalError()
+		}
+		d.record(ctx, p, in.ip, "token.created", "token", tok.ID, map[string]any{"id": tok.ID, "name": tok.Name})
+		out := &createTokenOutput{}
+		out.Body.Token = plain
+		out.Body.ID = tok.ID
+		out.Body.Name = tok.Name
+		out.Body.Grants = grantBodies(tok.Grants)
+		out.Body.Warning = "This token is shown only once."
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID:   "revoke-token",
+		Method:        http.MethodDelete,
+		Path:          "/api/v1/tokens/{id}",
+		Summary:       "Revoke an API token",
+		Tags:          []string{"tokens"},
+		DefaultStatus: http.StatusNoContent,
+	}, OpMeta{Scope: authz.ScopeTokensWrite}, func(ctx context.Context, in *tokenIDInput) (*struct{}, error) {
+		p, _ := authz.FromContext(ctx)
+		// The name is only for the audit entry; a missing token is caught by Revoke.
+		name := ""
+		if tokens, err := d.Tokens.List(ctx); err == nil {
+			for _, t := range tokens {
+				if t.ID == in.ID {
+					name = t.Name
+				}
+			}
+		}
+		err := d.Tokens.Revoke(ctx, in.ID)
+		if errors.Is(err, authz.ErrTokenNotFound) {
+			return nil, Err(http.StatusNotFound, "token_not_found",
+				"No token with this ID.", "List tokens with GET /api/v1/tokens to find the ID.")
+		}
+		if err != nil {
+			d.Log.Error("revoke token", "error", err)
+			return nil, internalError()
+		}
+		d.record(ctx, p, in.ip, "token.revoked", "token", in.ID, map[string]any{"id": in.ID, "name": name})
+		return nil, nil
+	})
+}

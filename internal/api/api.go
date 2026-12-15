@@ -64,6 +64,8 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerSystem(h)
 	registerSetup(h, d)
 	registerAuth(h, d)
+	registerTokens(h, d)
+	registerAudit(h, d)
 	return mux, h
 }
 
