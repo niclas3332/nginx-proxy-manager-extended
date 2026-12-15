@@ -1,0 +1,86 @@
+package authz
+
+import "context"
+
+type PrincipalKind string
+
+const (
+	PrincipalSession   PrincipalKind = "session"
+	PrincipalToken     PrincipalKind = "token"
+	PrincipalAnonymous PrincipalKind = "anonymous"
+)
+
+type Principal struct {
+	Kind    PrincipalKind
+	UserID  string
+	TokenID string
+	Label   string
+	Grants  []Grant
+}
+
+// SessionPrincipal returns the principal of a logged-in user: full admin.
+func SessionPrincipal(userID, label string) Principal {
+	return Principal{Kind: PrincipalSession, UserID: userID, Label: label, Grants: fullAdminGrants()}
+}
+
+// grantCovers reports whether own grants g for the given scope, kind and id.
+func grantCovers(own Grant, scope Scope, kind ResourceKind, id string) bool {
+	if own.Scope != scope {
+		return false
+	}
+	if own.Kind == KindAll {
+		return true
+	}
+	return own.Kind == kind && (own.ID == "*" || own.ID == id)
+}
+
+func (p Principal) Can(scope Scope, kind ResourceKind, id string) bool {
+	for _, g := range p.Grants {
+		if grantCovers(g, scope, kind, id) {
+			return true
+		}
+	}
+	return false
+}
+
+// CanAny reports whether any grant has this scope. Used for list endpoints.
+func (p Principal) CanAny(scope Scope) bool {
+	for _, g := range p.Grants {
+		if g.Scope == scope {
+			return true
+		}
+	}
+	return false
+}
+
+// FilterIDs returns the ids the principal may access, in the given order.
+func (p Principal) FilterIDs(scope Scope, kind ResourceKind, ids []string) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if p.Can(scope, kind, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// Covers reports whether p's grants include g (the subset rule).
+func (p Principal) Covers(g Grant) bool {
+	for _, own := range p.Grants {
+		if grantCovers(own, g.Scope, g.Kind, g.ID) {
+			return true
+		}
+	}
+	return false
+}
+
+type ctxKey struct{}
+
+func WithPrincipal(ctx context.Context, p Principal) context.Context {
+	return context.WithValue(ctx, ctxKey{}, p)
+}
+
+func FromContext(ctx context.Context) (Principal, bool) {
+	p, ok := ctx.Value(ctxKey{}).(Principal)
+	return p, ok
+}
