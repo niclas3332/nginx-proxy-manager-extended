@@ -34,6 +34,9 @@ test-nginx:
 openapi:
 	go run ./cmd/npme openapi > api/openapi.yaml
 
+dnsproviders:
+	go generate ./internal/certs/dnscatalog
+
 vuln:
 	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
@@ -41,9 +44,11 @@ check:
 	go vet ./...
 	$(MAKE) openapi
 	git diff --exit-code api/openapi.yaml
+	$(MAKE) dnsproviders
+	git diff --exit-code internal/certs/dnscatalog/providers.json
 	$(MAKE) test
 	$(MAKE) pg-up
 	$(MAKE) test-pg; rc=$$?; $(MAKE) pg-down; exit $$rc
 	$(MAKE) vuln
 
-.PHONY: openapi test test-nginx pg-up pg-down test-pg vuln check
+.PHONY: openapi dnsproviders test test-nginx pg-up pg-down test-pg vuln check
