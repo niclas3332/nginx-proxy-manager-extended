@@ -14,4 +14,15 @@ test-pg:
 openapi:
 	go run ./cmd/npme openapi > api/openapi.yaml
 
-.PHONY: openapi test pg-up pg-down test-pg
+vuln:
+	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+check:
+	go vet ./...
+	$(MAKE) openapi
+	git diff --exit-code api/openapi.yaml
+	$(MAKE) test
+	$(MAKE) pg-up test-pg pg-down
+	$(MAKE) vuln
+
+.PHONY: openapi test pg-up pg-down test-pg vuln check

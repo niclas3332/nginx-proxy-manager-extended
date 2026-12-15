@@ -1,0 +1,12 @@
+.git
+.superpowers
+docs/superpowers
+data
+bin
+dist
+*.db*
+.env*
+node_modules
+.claude
+AGENTS.md
+CLAUDE.md

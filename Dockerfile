@@ -1,0 +1,26 @@
+FROM --platform=$BUILDPLATFORM golang:1.26-trixie AS build
+ARG TARGETOS TARGETARCH VERSION=dev COMMIT=unknown
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY . .
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
+    -ldflags "-s -w -X github.com/niclas3332/nginx-proxy-manager-extended/internal/version.Version=$VERSION -X github.com/niclas3332/nginx-proxy-manager-extended/internal/version.Commit=$COMMIT" \
+    -o /out/npme ./cmd/npme
+
+FROM debian:trixie-slim
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 npme \
+    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin npme \
+    && mkdir /data \
+    && chown 10001:10001 /data
+COPY --from=build /out/npme /usr/local/bin/npme
+VOLUME /data
+EXPOSE 8081
+HEALTHCHECK CMD ["/usr/local/bin/npme","healthcheck"]
+USER 10001
+ENTRYPOINT ["/usr/local/bin/npme"]
+CMD ["serve"]
