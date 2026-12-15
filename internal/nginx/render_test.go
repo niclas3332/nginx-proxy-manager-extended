@@ -66,6 +66,9 @@ func TestRenderProxyHost(t *testing.T) {
 	a := string(f["http/"+idA+".conf"])
 	mustContain(t, "ip host", a, "proxy_pass http://10.0.0.5:8080;", "Connection $connection_upgrade", "server_name app.example.com;",
 		`proxy_cache_key "`+idA+`$scheme$host$request_uri";`, `/\.git(/|$)`, `proxy_set_header CF-Connecting-IP "";`)
+	if got := strings.Count(a, "proxy_set_header X-NPME-Proxied 1;"); got != 2 { // main and cache location
+		t.Errorf("X-NPME-Proxied in %d locations, want 2:\n%s", got, a)
+	}
 	if i, j := strings.Index(a, "location /"), strings.Index(a, "add_header X-Test 1;"); i < 0 || j < i {
 		t.Errorf("snippet must come after location /:\n%s", a)
 	}

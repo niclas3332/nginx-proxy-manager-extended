@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -21,6 +22,8 @@ type Status struct {
 	LastReload time.Time
 	Restarts   int
 	LastExit   string
+	// LastReloadError is the [emerg] line of the last failed reload; cleared by the next successful reload.
+	LastReloadError string
 }
 
 // Supervisor runs nginx in the foreground and restarts it when it exits.
@@ -30,18 +33,21 @@ type Supervisor struct {
 	log         *slog.Logger
 
 	// timing, shortened by tests
-	minBackoff, maxBackoff, healthyAfter, stopTimeout time.Duration
+	minBackoff, maxBackoff, healthyAfter, stopTimeout, reloadWatch time.Duration
 
-	mu     sync.Mutex
-	active bool
-	proc   *os.Process
-	status Status
+	reloadMu sync.Mutex // one Reload at a time
+	mu       sync.Mutex
+	active   bool
+	proc     *os.Process
+	status   Status
+	emerg    chan string // receives [emerg] lines of nginx while a reload is watched; nil otherwise
 }
 
 func NewSupervisor(bin, runDir string, conf func() string, log *slog.Logger) *Supervisor {
 	return &Supervisor{
 		bin: bin, runDir: runDir, conf: conf, log: log.With("component", "nginx"),
 		minBackoff: time.Second, maxBackoff: 30 * time.Second, healthyAfter: 60 * time.Second, stopTimeout: 10 * time.Second,
+		reloadWatch: 2 * time.Second,
 	}
 }
 
@@ -55,18 +61,56 @@ func (s *Supervisor) Status() Status {
 // ErrNotRunning is returned by Reload when nginx is not running.
 var ErrNotRunning = errors.New("nginx is not running")
 
-// Reload sends SIGHUP to the running nginx.
+// Reload sends SIGHUP to the running nginx and watches its stderr for an [emerg] line for up to 2 s.
+// nginx keeps the old config when the reload fails (for example a port it cannot bind); then Reload returns
+// an error with that line. A successful reload logs nothing at level warn, so Reload always waits the full time.
 func (s *Supervisor) Reload() error {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.proc == nil {
+		s.mu.Unlock()
 		return ErrNotRunning
 	}
+	ch := make(chan string, 1)
+	s.emerg = ch
 	if err := s.proc.Signal(syscall.SIGHUP); err != nil {
+		s.emerg = nil
+		s.mu.Unlock()
 		return fmt.Errorf("reload nginx: %w", err)
 	}
-	s.status.LastReload = time.Now()
+	s.mu.Unlock()
+
+	var line string
+	select {
+	case line = <-ch:
+	case <-time.After(s.reloadWatch):
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.emerg = nil
+	if line != "" {
+		s.status.LastReloadError = line
+		return fmt.Errorf("nginx rejected the reload: %s", line)
+	}
+	s.status.LastReload, s.status.LastReloadError = time.Now(), ""
 	return nil
+}
+
+// watchLine passes an [emerg] line of nginx to a running Reload.
+func (s *Supervisor) watchLine(line string) {
+	if !strings.Contains(line, "[emerg]") {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.emerg != nil {
+		select {
+		case s.emerg <- line:
+		default: // the first line is enough
+		}
+	}
 }
 
 // Run starts nginx and restarts it with backoff until ctx is done. It returns after the process stopped.
@@ -120,7 +164,7 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 	cmd.Env = minimalEnv()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout = &lineLogger{log: s.log}
-	cmd.Stderr = &lineLogger{log: s.log}
+	cmd.Stderr = &lineLogger{log: s.log, onLine: s.watchLine}
 	cmd.WaitDelay = 200 * time.Millisecond
 	if err := cmd.Start(); err != nil {
 		return err
@@ -158,10 +202,11 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 	return err
 }
 
-// lineLogger logs every complete line written to it at INFO.
+// lineLogger logs every complete line written to it at INFO and passes it to onLine (if set).
 type lineLogger struct {
-	log *slog.Logger
-	buf []byte
+	log    *slog.Logger
+	onLine func(string)
+	buf    []byte
 }
 
 func (l *lineLogger) Write(p []byte) (int, error) {
@@ -191,5 +236,8 @@ func (l *lineLogger) flush() {
 func (l *lineLogger) emit(b []byte) {
 	if line := string(bytes.TrimRight(b, "\r")); line != "" {
 		l.log.Info(line)
+		if l.onLine != nil {
+			l.onLine(line)
+		}
 	}
 }

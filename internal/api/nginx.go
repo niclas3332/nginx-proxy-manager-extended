@@ -11,13 +11,14 @@ import (
 )
 
 type nginxStatusBody struct {
-	Running    bool       `json:"running"`
-	PID        int        `json:"pid,omitempty"`
-	StartedAt  *time.Time `json:"started_at,omitempty"`
-	LastReload *time.Time `json:"last_reload,omitempty"`
-	Restarts   int        `json:"restarts"`
-	LastExit   string     `json:"last_exit,omitempty"`
-	Generation string     `json:"generation" doc:"Name of the active config generation; empty if none"`
+	Running         bool       `json:"running"`
+	PID             int        `json:"pid,omitempty"`
+	StartedAt       *time.Time `json:"started_at,omitempty"`
+	LastReload      *time.Time `json:"last_reload,omitempty"`
+	Restarts        int        `json:"restarts"`
+	LastExit        string     `json:"last_exit,omitempty"`
+	LastReloadError string     `json:"last_reload_error,omitempty" doc:"nginx error line of the last failed reload; empty after a successful reload"`
+	Generation      string     `json:"generation" doc:"Name of the active config generation; empty if none"`
 }
 
 type nginxStatusOutput struct {
@@ -57,6 +58,7 @@ func registerNginx(h huma.API, d Deps) {
 			st := sup.Status()
 			out.Body.Running, out.Body.PID, out.Body.Restarts, out.Body.LastExit = st.Running, st.PID, st.Restarts, st.LastExit
 			out.Body.StartedAt, out.Body.LastReload = timePtr(st.StartedAt), timePtr(st.LastReload)
+			out.Body.LastReloadError = st.LastReloadError
 		}
 		return out, nil
 	})

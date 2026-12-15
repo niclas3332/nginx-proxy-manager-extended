@@ -3,6 +3,7 @@
 load_module {{.StreamModule}};
 {{- end}}
 worker_processes auto;
+worker_shutdown_timeout 30s;
 pid {{.RunDir}}/nginx.pid;
 error_log stderr warn;
 

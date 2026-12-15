@@ -73,10 +73,12 @@ Check nginx with `GET /api/v1/nginx/status`.
 
 Network restriction: set `network.mode` per host to `everyone`, `local`, `vpn` or `custom` (your own CIDRs). `network.deny` is `403` (default), `404` or `close`.
 
+With `-p 80:8080` on the default bridge network, IPv6 clients can arrive with the Docker gateway address and pass `local`. For reliable local-only hosts, bind the port to a LAN IP (`-p 192.168.1.10:80:8080`) or use macvlan or host networking.
+
 Proxy profiles tell nginx which addresses may send the real client IP (for example Cloudflare or a proxy in front of `npme`). Needs the `settings:write` scope.
 
 - Only trust addresses that really are your proxy. A generic `X-Forwarded-For` profile with a broad range (your whole LAN, all Docker networks) lets any client in that range fake its IP. Behind Cloudflare, prefer Cloudflare Tunnel or Authenticated Origin Pulls; the Cloudflare IP list alone is not proof that a request came through your account.
-- Custom nginx snippets (scope `hosts:snippets`) are full trust: a snippet can read anything the `npme` user can read, including the database in `/data` and the master key when it is passed as an environment variable (use `NPME_MASTER_KEY_FILE` instead). Only give this scope to admins.
+- Custom nginx snippets (scope `hosts:snippets`) are full trust: a snippet can read every file the `npme` user can read, including the database and the master key file. Treat `hosts:snippets` like full admin.
 - The image runs `tini` as PID 1: it forwards stop signals to `npme` and cleans up leftover processes.
 
 ## Security

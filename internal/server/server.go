@@ -140,6 +140,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	auditLog := audit.NewLogger(st, now)
 	svc := proxy.NewService(st, repo, applier, auditLog, []int{cfg.HTTPPort, adminPort})
 	svc.SetLogger(log)
+	svc.SetAdminPort(adminPort)
 
 	// nginx and the Cloudflare refresh stop after the admin server has shut down (deferred, before st.Close).
 	bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -180,11 +181,16 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 			_, _ = w.Write([]byte("db unavailable"))
 			return
 		}
+		if ctl != nil && !ctl.Supervisor.Status().Running {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("nginx down"))
+			return
+		}
 		_, _ = w.Write([]byte("ok"))
 	})
 	mux.Handle("/", bodyLimit(apiHandler))
 
-	handler := allow.Middleware(mux, func(w http.ResponseWriter, r *http.Request) {
+	handler := allow.Middleware(rejectProxied(mux), func(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, api.Err(http.StatusForbidden, "admin_network_denied",
 			"This address is not allowed to use the admin port.",
 			"Connect from your local network or add your network to NPME_ADMIN_ALLOW."))
@@ -325,6 +331,23 @@ func bodyLimit(next http.Handler) http.Handler {
 				return
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// proxiedHeader is set by every proxy location nginx renders. A request that carries it came through a proxy
+// host: the admin server would see nginx's loopback or container address, which the allowlist always accepts.
+const proxiedHeader = "X-NPME-Proxied"
+
+// rejectProxied answers 403 to every request that came through a proxy host.
+func rejectProxied(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(r.Header.Values(proxiedHeader)) > 0 {
+			writeProblem(w, api.Err(http.StatusForbidden, "proxied_request",
+				"This request came through a proxy host.",
+				"The admin API cannot be reached through a proxy host. Use port 8081 directly."))
+			return
 		}
 		next.ServeHTTP(w, r)
 	})

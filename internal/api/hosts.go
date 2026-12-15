@@ -23,7 +23,7 @@ type locationBody struct {
 	ForwardScheme string `json:"scheme,omitempty" doc:"http or https; set together with forward_host and forward_port to override the upstream"`
 	ForwardHost   string `json:"forward_host,omitempty"`
 	ForwardPort   int    `json:"forward_port,omitempty"`
-	Snippet       string `json:"snippet,omitempty" doc:"Raw nginx text for this location. Needs the hosts:snippets scope."`
+	Snippet       string `json:"snippet,omitempty" doc:"Raw nginx text for this location. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets; an update without the scope that changes it, also to empty, is rejected with 403."`
 }
 
 type proxyBody struct {
@@ -65,7 +65,7 @@ type HostFields struct {
 	Proxy        *proxyBody    `json:"proxy,omitempty" doc:"Set if and only if kind is proxy"`
 	Redirect     *redirectBody `json:"redirect,omitempty" doc:"Set if and only if kind is redirect"`
 	Stream       *streamBody   `json:"stream,omitempty" doc:"Set if and only if kind is stream"`
-	Snippet      string        `json:"snippet,omitempty" doc:"Raw nginx text inside the server block. Needs the hosts:snippets scope."`
+	Snippet      string        `json:"snippet,omitempty" doc:"Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets; an update without the scope that changes it, also to empty, is rejected with 403."`
 	AccessListID string        `json:"access_list_id,omitempty"`
 	Network      networkBody   `json:"network"`
 	// ProxyProfileIDs: omitted or null means all enabled profiles; an empty list means none.
@@ -163,7 +163,19 @@ func hostModel(b hostInputBody, enabled bool) hosts.Host {
 	return h
 }
 
-func hostResponse(h hosts.Host) hostBody {
+// hostResponse builds the response body. Snippets are hidden (empty) when p lacks hosts:snippets on the host.
+func hostResponse(p authz.Principal, h hosts.Host) hostBody {
+	if !p.Can(authz.ScopeHostsSnippets, authz.KindHost, h.ID) {
+		h.Snippet = ""
+		if h.Proxy != nil {
+			px := *h.Proxy
+			px.Locations = slices.Clone(px.Locations)
+			for i := range px.Locations {
+				px.Locations[i].Snippet = ""
+			}
+			h.Proxy = &px
+		}
+	}
 	b := hostBody{
 		ID: h.ID, Enabled: h.Enabled, CreatedAt: h.CreatedAt, UpdatedAt: h.UpdatedAt,
 		ProxyProfileIDs: h.ProxyProfileIDs,
@@ -229,10 +241,14 @@ func proxyError(log *slog.Logger, err error, notFoundCode string) error {
 	var testErr *nginx.TestError
 	var domainTaken *hosts.DomainTakenError
 	var portTaken *hosts.PortTakenError
+	var portUnavailable *proxy.PortUnavailableError
 	switch {
 	case errors.As(err, &testErr):
 		return Err(http.StatusUnprocessableEntity, "nginx_config_invalid", testErr.Output,
-			"Check the custom nginx snippet. The previous configuration is still active.")
+			"nginx rejected the new configuration. Check custom snippets and upstream names. The previous configuration is still active.")
+	case errors.As(err, &portUnavailable):
+		return Err(http.StatusUnprocessableEntity, "port_unavailable", err.Error(),
+			"Another process uses this port or npme may not open it. Choose a different port.")
 	case errors.Is(err, nginx.ErrStreamUnsupported):
 		return Err(http.StatusUnprocessableEntity, "stream_unsupported", err.Error(),
 			"This nginx build has no stream module. Disable the stream host or use an nginx with the stream module.")
@@ -266,8 +282,9 @@ func proxyError(log *slog.Logger, err error, notFoundCode string) error {
 	return internalError()
 }
 
-func hostChange(res proxy.Result[hosts.Host]) hostChangeBody {
-	return hostChangeBody{Host: hostResponse(res.Item), Diff: res.Diff, DryRun: res.DryRun}
+func hostChange(ctx context.Context, res proxy.Result[hosts.Host]) hostChangeBody {
+	p, _ := authz.FromContext(ctx)
+	return hostChangeBody{Host: hostResponse(p, res.Item), Diff: res.Diff, DryRun: res.DryRun}
 }
 
 func registerHosts(h huma.API, d Deps) {
@@ -288,7 +305,7 @@ func registerHosts(h huma.API, d Deps) {
 		out.Body.Hosts = make([]hostBody, 0, len(all))
 		for _, x := range all {
 			if p.Can(authz.ScopeHostsRead, authz.KindHost, x.ID) {
-				out.Body.Hosts = append(out.Body.Hosts, hostResponse(x))
+				out.Body.Hosts = append(out.Body.Hosts, hostResponse(p, x))
 			}
 		}
 		return out, nil
@@ -310,7 +327,7 @@ func registerHosts(h huma.API, d Deps) {
 			return nil, proxyError(d.Log, err, "host_not_found")
 		}
 		out := &getHostOutput{}
-		out.Body.Host = hostResponse(x)
+		out.Body.Host = hostResponse(p, x)
 		return out, nil
 	})
 
@@ -340,7 +357,7 @@ func registerHosts(h huma.API, d Deps) {
 		if in.DryRun {
 			status = http.StatusOK
 		}
-		return &hostChangeOutput{Status: status, Body: hostChange(res)}, nil
+		return &hostChangeOutput{Status: status, Body: hostChange(ctx, res)}, nil
 	})
 
 	Register(h, huma.Operation{
@@ -371,7 +388,7 @@ func registerHosts(h huma.API, d Deps) {
 		if err != nil {
 			return nil, proxyError(d.Log, err, "host_not_found")
 		}
-		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(res)}, nil
+		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res)}, nil
 	})
 
 	Register(h, huma.Operation{
@@ -389,7 +406,7 @@ func registerHosts(h huma.API, d Deps) {
 		if err != nil {
 			return nil, proxyError(d.Log, err, "host_not_found")
 		}
-		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(res)}, nil
+		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res)}, nil
 	})
 
 	for _, op := range []struct {
@@ -411,7 +428,7 @@ func registerHosts(h huma.API, d Deps) {
 			if err != nil {
 				return nil, proxyError(d.Log, err, "host_not_found")
 			}
-			return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(res)}, nil
+			return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res)}, nil
 		})
 	}
 }

@@ -16,7 +16,8 @@ RUN apt-get update \
     && groupadd --gid 10001 npme \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin npme \
     && mkdir /data /tmp/npme \
-    && chown 10001:10001 /data /tmp/npme
+    && chown 10001:10001 /data /tmp/npme \
+    && chmod 1777 /tmp/npme
 COPY --from=build /out/npme /usr/local/bin/npme
 VOLUME /data
 EXPOSE 8080 8081

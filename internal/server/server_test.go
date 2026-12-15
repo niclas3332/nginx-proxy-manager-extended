@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -208,6 +209,22 @@ func TestBodyLimit(t *testing.T) {
 	code, body := r.do(t, "POST", "/api/v1/auth/login", big, map[string]string{"Content-Type": "application/json"})
 	if code != 413 || !strings.Contains(body, `"body_too_large"`) {
 		t.Fatalf("got %d %.200s", code, body)
+	}
+}
+
+func TestRejectProxied(t *testing.T) {
+	h := rejectProxied(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") }))
+	req := httptest.NewRequest("GET", "/healthz", nil)
+	req.Header.Set("X-NPME-Proxied", "1")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 403 || !strings.Contains(rec.Body.String(), `"proxied_request"`) {
+		t.Fatalf("proxied: %d %s", rec.Code, rec.Body)
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
+	if rec.Code != 200 {
+		t.Fatalf("direct: %d %s", rec.Code, rec.Body)
 	}
 }
 

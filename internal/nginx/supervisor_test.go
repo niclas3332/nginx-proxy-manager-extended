@@ -38,14 +38,17 @@ func TestSupervisorRestartsAndReloads(t *testing.T) {
 	marker := filepath.Join(tmp, "reloaded")
 	child := filepath.Join(tmp, "child")
 	ready := filepath.Join(tmp, "ready")
+	failed := filepath.Join(tmp, "failed-once")
 	bin := filepath.Join(tmp, "fake-nginx")
-	script := fmt.Sprintf("#!/bin/sh\ntrap 'touch %q' HUP\ntrap 'exit 0' QUIT\ntouch %q.$$\nsleep 1000 &\necho $! > %q.$$\nwhile true; do sleep 0.1; done\n", marker, ready, child)
+	// The first HUP fails like nginx does (an [emerg] line on stderr), the next one succeeds.
+	script := fmt.Sprintf("#!/bin/sh\ntrap 'if [ -e %q ]; then touch %q; else touch %q; echo \"nginx: [emerg] bind() to 0.0.0.0:53 failed\" >&2; fi' HUP\ntrap 'exit 0' QUIT\ntouch %q.$$\nsleep 1000 &\necho $! > %q.$$\nwhile true; do sleep 0.1; done\n", failed, marker, failed, ready, child)
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
 	s := NewSupervisor(bin, filepath.Join(tmp, "run"), func() string { return "/nonexistent/nginx.conf" }, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	s.minBackoff, s.maxBackoff, s.healthyAfter, s.stopTimeout = 10*time.Millisecond, 50*time.Millisecond, time.Minute, 2*time.Second
+	s.reloadWatch = time.Second
 
 	if err := s.Reload(); err == nil {
 		t.Fatal("Reload before start must fail")
@@ -73,12 +76,18 @@ func TestSupervisorRestartsAndReloads(t *testing.T) {
 	}
 
 	waitFor(t, "traps installed", 2*time.Second, func() bool { _, err := os.Stat(fmt.Sprintf("%s.%d", ready, s.Status().PID)); return err == nil })
+	if err := s.Reload(); err == nil || !strings.Contains(err.Error(), "[emerg] bind()") {
+		t.Fatalf("Reload with [emerg] = %v, want error with the line", err)
+	}
+	if st := s.Status(); !strings.Contains(st.LastReloadError, "[emerg]") {
+		t.Fatalf("LastReloadError = %q", st.LastReloadError)
+	}
 	if err := s.Reload(); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "reload marker", 2*time.Second, func() bool { _, err := os.Stat(marker); return err == nil })
-	if s.Status().LastReload.IsZero() {
-		t.Fatal("LastReload not set")
+	if st := s.Status(); st.LastReload.IsZero() || st.LastReloadError != "" {
+		t.Fatalf("after successful reload: %+v", st)
 	}
 
 	pid = s.Status().PID

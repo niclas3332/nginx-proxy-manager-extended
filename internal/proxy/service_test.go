@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -180,4 +181,39 @@ func fmtDetails(d map[string]any) string {
 	}
 	walk(d)
 	return b.String()
+}
+
+func TestStreamPortChecks(t *testing.T) {
+	held, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	heldPort := held.Addr().(*net.TCPAddr).Port
+
+	tests := []struct {
+		name   string
+		stream hosts.StreamConfig
+		check  func(err error) bool
+	}{
+		{"forward to own admin port", hosts.StreamConfig{Port: 2222, Protocol: "tcp", Host: "127.0.0.1", ForwardPort: 8081}, func(err error) bool {
+			var ve *hosts.ValidationError
+			return errors.As(err, &ve) && ve.Field == "stream.forward_port"
+		}},
+		{"port held by another process", hosts.StreamConfig{Port: heldPort, Protocol: "tcp", Host: "10.0.0.5", ForwardPort: 22}, func(err error) bool {
+			var pe *PortUnavailableError
+			return errors.As(err, &pe) && pe.Port == heldPort
+		}},
+	}
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		svc, _, _ := setup(t, s)
+		svc.SetAdminPort(8081)
+		for _, tc := range tests {
+			sc := tc.stream
+			h := hosts.Host{Name: tc.name, Kind: hosts.KindStream, Enabled: true, Stream: &sc, Network: hosts.NetworkPolicy{Mode: "everyone"}}
+			if _, err := svc.CreateHost(context.Background(), actor, h, true); !tc.check(err) {
+				t.Errorf("%s: err = %v", tc.name, err)
+			}
+		}
+	})
 }

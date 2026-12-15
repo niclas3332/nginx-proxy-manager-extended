@@ -8,9 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -21,7 +25,8 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
-const bcryptCost = 10
+// bcryptCost is low on purpose: nginx checks the hash on every request with basic auth, inside its event loop.
+const bcryptCost = 5
 
 // ErrActivateFailed is wrapped when the change is committed but activating the new config failed.
 // The database is then ahead of nginx; the next successful apply catches up.
@@ -65,15 +70,30 @@ func (a nginxApplier) Prepare(ctx context.Context, st hosts.State) (Pending, err
 	return p, nil
 }
 
+// PortUnavailableError: a stream port that nginx does not listen on yet cannot be opened.
+type PortUnavailableError struct {
+	Port  int
+	Proto string // tcp or udp
+	Err   error
+}
+
+func (e *PortUnavailableError) Error() string {
+	return fmt.Sprintf("port %d/%s cannot be opened: %v", e.Port, e.Proto, e.Err)
+}
+
+func (e *PortUnavailableError) Unwrap() error { return e.Err }
+
 // Service serializes all mutations with one mutex.
 type Service struct {
-	s        *store.Store
-	repo     *hosts.Repo
-	ap       Applier
-	audit    *audit.Logger
-	reserved []int
-	log      *slog.Logger
-	mu       sync.Mutex
+	s         *store.Store
+	repo      *hosts.Repo
+	ap        Applier
+	audit     *audit.Logger
+	reserved  []int
+	adminPort int // 0 = unknown, no check
+	log       *slog.Logger
+	mu        sync.Mutex
+	listening map[string]bool // stream listens ("tcp/53") of the last config that was activated; guarded by mu
 }
 
 // NewService: reserved are ports a stream host may not use (HTTP port, admin port).
@@ -83,6 +103,9 @@ func NewService(s *store.Store, repo *hosts.Repo, ap Applier, a *audit.Logger, r
 
 // SetLogger sets the logger (default slog.Default()). Call it before the service is used.
 func (s *Service) SetLogger(l *slog.Logger) { s.log = l }
+
+// SetAdminPort sets the admin port a stream host may not forward to on this machine. Call it before the service is used.
+func (s *Service) SetAdminPort(p int) { s.adminPort = p }
 
 // errNoChange is returned by a mutation function that has nothing to do: no render, no audit.
 var errNoChange = errors.New("no change")
@@ -104,6 +127,10 @@ func (s *Service) run(ctx context.Context, a Actor, dryRun bool, fn func(tx *sql
 	}
 	defer func() { _ = tx.Rollback() }() // no-op after Commit
 
+	before, err := s.repo.ListHosts(ctx, tx)
+	if err != nil {
+		return "", err
+	}
 	ch, err := fn(tx)
 	if errors.Is(err, errNoChange) {
 		return "", nil
@@ -113,6 +140,9 @@ func (s *Service) run(ctx context.Context, a Actor, dryRun bool, fn func(tx *sql
 	}
 	st, err := s.repo.LoadState(ctx, tx)
 	if err != nil {
+		return "", err
+	}
+	if err := s.probeStreamPorts(st.Hosts, before); err != nil {
 		return "", err
 	}
 	p, err := s.ap.Prepare(ctx, st)
@@ -134,6 +164,8 @@ func (s *Service) run(ctx context.Context, a Actor, dryRun bool, fn func(tx *sql
 		s.log.Error("activating nginx config failed after commit", "action", ch.action, "target", ch.id, "error", err)
 		p.Discard()
 		activateErr = fmt.Errorf("%w: %w", ErrActivateFailed, err)
+	} else {
+		s.listening = streamListens(st.Hosts)
 	}
 	s.record(context.WithoutCancel(ctx), a, ch)
 	return diff, activateErr
@@ -170,16 +202,109 @@ func (s *Service) Apply(ctx context.Context) error {
 		p.Discard()
 		return fmt.Errorf("%w: %w", ErrActivateFailed, err)
 	}
+	s.listening = streamListens(st.Hosts)
+	return nil
+}
+
+// streamListens returns the listens of the enabled stream hosts as "tcp/<port>" and "udp/<port>".
+func streamListens(hs []hosts.Host) map[string]bool {
+	out := map[string]bool{}
+	for _, h := range hs {
+		if !h.Enabled || h.Kind != hosts.KindStream || h.Stream == nil {
+			continue
+		}
+		for _, proto := range []string{"tcp", "udp"} {
+			if h.Stream.Protocol == proto || h.Stream.Protocol == "both" {
+				out[proto+"/"+strconv.Itoa(h.Stream.Port)] = true
+			}
+		}
+	}
+	return out
+}
+
+// probeStreamPorts opens and closes every stream port of hs that nginx does not listen on yet (not in the last
+// activated config and not in the stored hosts before the change). nginx would fail to bind such a port on reload.
+func (s *Service) probeStreamPorts(hs, before []hosts.Host) error {
+	old := streamListens(before)
+	want := streamListens(hs)
+	keys := make([]string, 0, len(want))
+	for k := range want {
+		if !old[k] && !s.listening[k] {
+			keys = append(keys, k)
+		}
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		proto, portText, _ := strings.Cut(k, "/")
+		port, _ := strconv.Atoi(portText)
+		addr := ":" + portText
+		var err error
+		if proto == "tcp" {
+			var ln net.Listener
+			if ln, err = net.Listen("tcp", addr); err == nil {
+				_ = ln.Close()
+			}
+		} else {
+			var pc net.PacketConn
+			if pc, err = net.ListenPacket("udp", addr); err == nil {
+				_ = pc.Close()
+			}
+		}
+		if err != nil {
+			return &PortUnavailableError{Port: port, Proto: proto, Err: err}
+		}
+	}
 	return nil
 }
 
 // ---- hosts ----
 
-func (s *Service) checkReserved(h *hosts.Host) error {
-	if h.Kind == hosts.KindStream && h.Stream != nil && slices.Contains(s.reserved, h.Stream.Port) {
+func (s *Service) checkReserved(ctx context.Context, h *hosts.Host) error {
+	if h.Kind != hosts.KindStream || h.Stream == nil {
+		return nil
+	}
+	if slices.Contains(s.reserved, h.Stream.Port) {
 		return &hosts.ValidationError{Field: "stream.port", Reason: "port is reserved by npme"}
 	}
+	// The admin server sees such a connection as coming from loopback or this machine, which it always allows.
+	if s.adminPort != 0 && h.Stream.ForwardPort == s.adminPort && isLocalTarget(ctx, h.Stream.Host) {
+		return &hosts.ValidationError{Field: "stream.forward_port", Reason: "points at the npme admin port"}
+	}
 	return nil
+}
+
+// isLocalTarget reports whether host is this machine: loopback, unspecified, localhost, an address of one of
+// its interfaces, or a name that resolves to one of those. A name that does not resolve counts as not local.
+func isLocalTarget(ctx context.Context, host string) bool {
+	name := strings.ToLower(strings.TrimSuffix(host, "."))
+	if name == "localhost" || strings.HasSuffix(name, ".localhost") {
+		return true
+	}
+	var addrs []netip.Addr
+	if a, err := netip.ParseAddr(host); err == nil {
+		addrs = []netip.Addr{a}
+	} else {
+		lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if addrs, err = net.DefaultResolver.LookupNetIP(lctx, "ip", host); err != nil {
+			return false
+		}
+	}
+	ifaddrs, _ := net.InterfaceAddrs()
+	for _, a := range addrs {
+		a = a.WithZone("").Unmap()
+		if a.IsLoopback() || a.IsUnspecified() {
+			return true
+		}
+		for _, ia := range ifaddrs {
+			if n, ok := ia.(*net.IPNet); ok {
+				if la, ok := netip.AddrFromSlice(n.IP); ok && la.Unmap() == a {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (s *Service) CreateHost(ctx context.Context, a Actor, h hosts.Host, dryRun bool) (Result[hosts.Host], error) {
@@ -187,7 +312,7 @@ func (s *Service) CreateHost(ctx context.Context, a Actor, h hosts.Host, dryRun 
 	if err := h.Normalize(); err != nil {
 		return Result[hosts.Host]{}, err
 	}
-	if err := s.checkReserved(&h); err != nil {
+	if err := s.checkReserved(ctx, &h); err != nil {
 		return Result[hosts.Host]{}, err
 	}
 	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
@@ -204,7 +329,7 @@ func (s *Service) UpdateHost(ctx context.Context, a Actor, id string, h hosts.Ho
 	if err := h.Normalize(); err != nil {
 		return Result[hosts.Host]{}, err
 	}
-	if err := s.checkReserved(&h); err != nil {
+	if err := s.checkReserved(ctx, &h); err != nil {
 		return Result[hosts.Host]{}, err
 	}
 	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
