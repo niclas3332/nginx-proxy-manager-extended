@@ -28,7 +28,7 @@ const (
 
 var (
 	ErrMasterKeyMissing  = errors.New(`NPME_MASTER_KEY is not set. Use any random text of at least 32 characters (for example from a password generator, or run "npme genkey"). Keep it safe: without it, stored passwords and API keys cannot be decrypted.`)
-	ErrMasterKeyInvalid  = errors.New("master key is too short: it must have at least 32 characters")
+	ErrMasterKeyInvalid  = errors.New(`master key is too short: it must have at least 32 characters (use any random text, or run "npme genkey")`)
 	ErrMasterKeyMismatch = errors.New("master key does not match this database")
 )
 

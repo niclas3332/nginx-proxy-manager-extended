@@ -88,7 +88,7 @@ func TestLoadMasterKey(t *testing.T) {
 	}
 
 	_, err = secretbox.LoadMasterKey(config.Config{MasterKey: keyA[:31]})
-	if !errors.Is(err, secretbox.ErrMasterKeyInvalid) || !strings.Contains(err.Error(), "at least 32 characters") {
+	if !errors.Is(err, secretbox.ErrMasterKeyInvalid) || !strings.Contains(err.Error(), "at least 32 characters") || !strings.Contains(err.Error(), "npme genkey") {
 		t.Fatalf("got %v", err)
 	}
 
