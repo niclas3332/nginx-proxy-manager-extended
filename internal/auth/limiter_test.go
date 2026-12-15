@@ -34,3 +34,20 @@ func TestLimiter(t *testing.T) {
 		t.Fatal("blocked after Reset")
 	}
 }
+
+func TestLimiterSweepsExpiredEntries(t *testing.T) {
+	clock := newClock()
+	l := NewLoginLimiter(clock.Now)
+	for i := 0; i < 20; i++ {
+		l.Fail("1.1.1.1") // capped at loginMaxFailures
+	}
+	l.Fail("2.2.2.2")
+	if got := len(l.fails["1.1.1.1"]); got != loginMaxFailures {
+		t.Fatalf("list length = %d, want %d", got, loginMaxFailures)
+	}
+	clock.Add(15 * time.Minute)
+	l.Fail("3.3.3.3") // triggers the sweep; neither old IP is accessed again
+	if len(l.fails) != 1 {
+		t.Fatalf("map has %d entries, want 1 (only 3.3.3.3)", len(l.fails))
+	}
+}

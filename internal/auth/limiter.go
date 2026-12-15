@@ -8,6 +8,7 @@ import (
 const (
 	loginWindow      = 15 * time.Minute
 	loginMaxFailures = 5
+	sweepInterval    = time.Minute
 )
 
 // LoginLimiter counts failed logins per IP in memory.
@@ -15,6 +16,8 @@ type LoginLimiter struct {
 	mu    sync.Mutex
 	now   func() time.Time
 	fails map[string][]time.Time
+	// lastSweep is when Fail last removed expired entries of all IPs.
+	lastSweep time.Time
 }
 
 func NewLoginLimiter(now func() time.Time) *LoginLimiter {
@@ -46,14 +49,23 @@ func (l *LoginLimiter) Allowed(ip string) (bool, time.Duration) {
 	if len(list) < loginMaxFailures {
 		return true, 0
 	}
-	return false, list[0].Add(loginWindow).Sub(now)
+	return false, list[len(list)-loginMaxFailures].Add(loginWindow).Sub(now)
 }
 
 func (l *LoginLimiter) Fail(ip string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	l.prune(ip, now)
+	if now.Sub(l.lastSweep) >= sweepInterval {
+		for key := range l.fails {
+			l.prune(key, now)
+		}
+		l.lastSweep = now
+	}
+	// Already blocked: more failures change nothing, so do not grow the list.
+	if len(l.prune(ip, now)) >= loginMaxFailures {
+		return
+	}
 	l.fails[ip] = append(l.fails[ip], now)
 }
 
