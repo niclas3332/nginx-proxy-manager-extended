@@ -55,7 +55,7 @@ Ports in the container:
 How to reach your containers depends on the network mode:
 
 - Bridge network (default): publish the port, for example `-p 80:8080`. To reach other containers by name, put `npme` and those containers in the same user-defined bridge network (`docker network create mynet`, then `--network mynet`).
-- Own IP (macvlan): set `NPME_HTTP_PORT=80`. Docker lets non-root users bind low ports by default. To reach containers by name, also join a second bridge network (`docker network connect mynet npme`).
+- Own IP (macvlan): set `NPME_HTTP_PORT=80`. Docker 20.10+ lets the non-root `npme` user bind ports below 1024 inside the container's own network (bridge, macvlan). With `--network host` keep port 8080. If nginx cannot bind, the container log shows `bind() ... Permission denied`. To reach containers by name, also join a second bridge network (`docker network connect mynet npme`).
 
 Create your first proxy host. Log in, then send the host. Replace `example.com`, `app` and the password:
 
@@ -65,17 +65,19 @@ curl -sk -c cookies.txt -X POST https://<host>:8081/api/v1/auth/login -H 'Conten
 curl -sk -b cookies.txt -X POST https://<host>:8081/api/v1/hosts -H 'Content-Type: application/json' -H 'X-NPME-Request: 1' -d '{"name":"My app","kind":"proxy","domains":["app.example.com"],"proxy":{"scheme":"http","forward_host":"app","forward_port":8080},"network":{"mode":"everyone"}}'
 ```
 
+Delete `cookies.txt` afterwards.
+
 Instead of the cookie you can use an API token: `-H 'Authorization: Bearer npme_...'` (then `X-NPME-Request` is not needed). The answer has a diff of the nginx config. Add `?dry_run=true` to the URL to check a change and see the diff without saving it.
 
 Check nginx with `GET /api/v1/nginx/status`.
 
-Network restriction: set `network.mode` per host to `everyone`, `local`, `vpn` or `custom` (your own CIDRs). Denied clients get `403`, `404` or a closed connection (`deny`).
+Network restriction: set `network.mode` per host to `everyone`, `local`, `vpn` or `custom` (your own CIDRs). `network.deny` is `403` (default), `404` or `close`.
 
 Proxy profiles tell nginx which addresses may send the real client IP (for example Cloudflare or a proxy in front of `npme`). Needs the `settings:write` scope.
 
 - Only trust addresses that really are your proxy. A generic `X-Forwarded-For` profile with a broad range (your whole LAN, all Docker networks) lets any client in that range fake its IP. Behind Cloudflare, prefer Cloudflare Tunnel or Authenticated Origin Pulls; the Cloudflare IP list alone is not proof that a request came through your account.
-- Custom nginx snippets (scope `hosts:snippets`) are full trust: whoever can set them can make nginx read files the `npme` user can read. Only give this scope to admins.
-- The image runs `tini` as PID 1, so nginx worker processes are always reaped.
+- Custom nginx snippets (scope `hosts:snippets`) are full trust: a snippet can read anything the `npme` user can read, including the database in `/data` and the master key when it is passed as an environment variable (use `NPME_MASTER_KEY_FILE` instead). Only give this scope to admins.
+- The image runs `tini` as PID 1: it forwards stop signals to `npme` and cleans up leftover processes.
 
 ## Security
 
