@@ -104,7 +104,8 @@ type Service struct {
 	listening map[string]bool // stream listens ("tcp/53") of the last config that was activated; guarded by mu
 }
 
-// NewService: reserved are ports a stream host may not use (HTTP port, admin port).
+// NewService: reserved are ports a stream host may not listen on, nor forward to on this machine (HTTP, HTTPS
+// and admin port).
 func NewService(s *store.Store, repo *hosts.Repo, ap Applier, a *audit.Logger, reserved []int) *Service {
 	return &Service{s: s, repo: repo, ap: ap, audit: a, reserved: slices.Clone(reserved), log: slog.Default()}
 }
@@ -286,9 +287,12 @@ func (s *Service) checkReserved(ctx context.Context, h *hosts.Host) error {
 	if slices.Contains(s.reserved, h.Stream.Port) {
 		return &hosts.ValidationError{Field: "stream.port", Reason: "port is reserved by npme"}
 	}
-	// The admin server sees such a connection as coming from loopback or this machine, which it always allows.
-	if s.adminPort != 0 && h.Stream.ForwardPort == s.adminPort && isLocalTarget(ctx, h.Stream.Host) {
-		return &hosts.ValidationError{Field: "stream.forward_port", Reason: "points at the npme admin port"}
+	// The admin server sees such a connection as coming from loopback or this machine, which it always allows;
+	// through the HTTP or HTTPS port the admin host would see the stream as the client, which bypasses its
+	// network policy.
+	fp := h.Stream.ForwardPort
+	if (slices.Contains(s.reserved, fp) || (s.adminPort != 0 && fp == s.adminPort)) && isLocalTarget(ctx, h.Stream.Host) {
+		return &hosts.ValidationError{Field: "stream.forward_port", Reason: "points at an npme port (HTTP, HTTPS or admin) on this machine"}
 	}
 	return nil
 }

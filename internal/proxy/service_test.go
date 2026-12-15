@@ -204,6 +204,10 @@ func TestStreamPortChecks(t *testing.T) {
 			var ve *hosts.ValidationError
 			return errors.As(err, &ve) && ve.Field == "stream.forward_port"
 		}},
+		{"forward to own HTTP port", hosts.StreamConfig{Port: 2223, Protocol: "tcp", Host: "localhost", ForwardPort: 8080}, func(err error) bool {
+			var ve *hosts.ValidationError
+			return errors.As(err, &ve) && ve.Field == "stream.forward_port"
+		}},
 		{"port held by another process", hosts.StreamConfig{Port: heldPort, Protocol: "tcp", Host: "10.0.0.5", ForwardPort: 22}, func(err error) bool {
 			var pe *PortUnavailableError
 			return errors.As(err, &pe) && pe.Port == heldPort

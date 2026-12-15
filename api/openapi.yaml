@@ -780,7 +780,7 @@ components:
           type: string
         stream:
           $ref: "#/components/schemas/StreamBody"
-          description: Set if and only if kind is stream
+          description: Set if and only if kind is stream. May not forward to the HTTP, HTTPS or admin port of this machine. While an admin host exists, creating, changing or enabling a stream host needs the settings:write scope.
         tls:
           $ref: "#/components/schemas/TlsBody"
           description: Not allowed for stream hosts
@@ -874,7 +874,7 @@ components:
           type: string
         stream:
           $ref: "#/components/schemas/StreamBody"
-          description: Set if and only if kind is stream
+          description: Set if and only if kind is stream. May not forward to the HTTP, HTTPS or admin port of this machine. While an admin host exists, creating, changing or enabling a stream host needs the settings:write scope.
         tls:
           $ref: "#/components/schemas/TlsBody"
           description: Not allowed for stream hosts
@@ -2122,7 +2122,7 @@ paths:
         - certificates
   /api/v1/certificates/{id}:
     delete:
-      description: Answers 409 in_use while a host uses the certificate.
+      description: Answers 409 in_use while a host uses the certificate. Deleting the certificate of the admin host also needs settings:write.
       operationId: delete-certificate
       parameters:
         - in: path
@@ -2184,7 +2184,7 @@ paths:
       tags:
         - certificates
     put:
-      description: "ACME: a changed order (domains, challenge, credential, key type, staging) sets status pending; the old certificate is served until the new one arrives. Custom: a new cert_pem and key_pem replace the upload; without both, only the name changes."
+      description: "ACME: a changed order (domains, challenge, credential, key type, staging) sets status pending; the old certificate is served until the new one arrives. Custom: a new cert_pem and key_pem replace the upload; without both, only the name changes. A new upload for a certificate that a host serves is loaded into nginx before it is saved: if nginx rejects it, the answer is 422 nginx_config_invalid and nothing is saved. Changing the certificate of the admin host also needs settings:write."
       operationId: update-certificate
       parameters:
         - in: path

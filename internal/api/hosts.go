@@ -71,7 +71,7 @@ type HostFields struct {
 	Domains      []string      `json:"domains,omitempty" doc:"Not allowed for stream hosts"`
 	Proxy        *proxyBody    `json:"proxy,omitempty" doc:"Set if and only if kind is proxy"`
 	Redirect     *redirectBody `json:"redirect,omitempty" doc:"Set if and only if kind is redirect"`
-	Stream       *streamBody   `json:"stream,omitempty" doc:"Set if and only if kind is stream"`
+	Stream       *streamBody   `json:"stream,omitempty" doc:"Set if and only if kind is stream. May not forward to the HTTP, HTTPS or admin port of this machine. While an admin host exists, creating, changing or enabling a stream host needs the settings:write scope."`
 	Snippet      string        `json:"snippet,omitempty" doc:"Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403."`
 	AccessListID string        `json:"access_list_id,omitempty"`
 	// CertificateID: HTTPS is rendered once the certificate has been issued; until then the host is HTTP-only.
@@ -291,6 +291,17 @@ func adminRefScope(ctx context.Context, d Deps, p authz.Principal, refs func(hos
 	return nil
 }
 
+// streamScope: while an admin host exists, creating, changing or enabling a stream host (one of kinds is stream)
+// also needs settings:write. A stream can relay to the published HTTP or HTTPS port (for example through the
+// Docker host's address, which npme cannot detect as local); the admin host would then see the relay as the
+// client, which bypasses its network policy.
+func streamScope(ctx context.Context, d Deps, p authz.Principal, kinds ...hosts.Kind) error {
+	if !slices.Contains(kinds, hosts.KindStream) {
+		return nil
+	}
+	return adminRefScope(ctx, d, p, func(hosts.Host) bool { return true })
+}
+
 // storedAdminScope is adminScope for the stored kind of host id. An unknown id becomes a 404 problem.
 func storedAdminScope(ctx context.Context, d Deps, p authz.Principal, id string) error {
 	stored, err := d.Proxy.GetHost(ctx, id)
@@ -438,6 +449,9 @@ func registerHosts(h huma.API, d Deps) {
 		if err := adminScope(p, model.Kind); err != nil {
 			return nil, err
 		}
+		if err := streamScope(ctx, d, p, model.Kind); err != nil {
+			return nil, err
+		}
 		if len(snippetSet(model)) > 0 && !p.Can(authz.ScopeHostsSnippets, authz.KindHost, "*") {
 			return nil, missingScope(authz.ScopeHostsSnippets)
 		}
@@ -474,6 +488,9 @@ func registerHosts(h huma.API, d Deps) {
 		}
 		model := hostModel(in.Body, enabled)
 		if err := adminScope(p, stored.Kind, model.Kind); err != nil {
+			return nil, err
+		}
+		if err := streamScope(ctx, d, p, stored.Kind, model.Kind); err != nil {
 			return nil, err
 		}
 		if !p.Can(authz.ScopeHostsSnippets, authz.KindHost, in.ID) {
@@ -525,8 +542,17 @@ func registerHosts(h huma.API, d Deps) {
 			if !p.Can(authz.ScopeHostsWrite, authz.KindHost, in.ID) {
 				return nil, missingScope(authz.ScopeHostsWrite)
 			}
-			if err := storedAdminScope(ctx, d, p, in.ID); err != nil {
+			stored, err := d.Proxy.GetHost(ctx, in.ID)
+			if err != nil {
+				return nil, proxyError(ctx, d.Log, err, "host_not_found")
+			}
+			if err := adminScope(p, stored.Kind); err != nil {
 				return nil, err
+			}
+			if op.enabled {
+				if err := streamScope(ctx, d, p, stored.Kind); err != nil {
+					return nil, err
+				}
 			}
 			res, err := d.Proxy.SetHostEnabled(ctx, actorOf(ctx, in.ip), in.ID, op.enabled, in.DryRun)
 			if err != nil {

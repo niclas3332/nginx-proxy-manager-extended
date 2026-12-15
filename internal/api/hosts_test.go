@@ -243,6 +243,14 @@ func TestAdminHostNeedsSettingsWrite(t *testing.T) {
 	if rec := f.do("PUT", "/api/v1/access-lists/"+aclID, `{"name":"acl","satisfy":"any"}`, bearer, ""); rec.Code != 403 || decode(t, rec)["code"] != "missing_scope" {
 		t.Fatalf("token updates the admin host's access list: %d %s", rec.Code, rec.Body)
 	}
+	stream := `{"name":"s","kind":"stream","stream":{"port":2222,"protocol":"tcp","forward_host":"10.0.0.5","forward_port":443},"network":{"mode":"everyone"}}`
+	if rec := f.do("POST", "/api/v1/hosts", stream, bearer, ""); rec.Code != 403 || decode(t, rec)["code"] != "missing_scope" {
+		t.Fatalf("token creates a stream host while an admin host exists: %d %s", rec.Code, rec.Body)
+	}
+	certTok := tokenWith(t, f, authz.Grant{Scope: authz.ScopeCertsWrite, Kind: authz.KindAll, ID: "*"})
+	if rec := f.do("PUT", "/api/v1/certificates/cert-1", `{"name":"c","source":"acme","domains":["npme.example.com"],"challenge":"http"}`, certTok, ""); rec.Code != 403 || decode(t, rec)["code"] != "missing_scope" {
+		t.Fatalf("token changes the admin host's certificate: %d %s", rec.Code, rec.Body)
+	}
 	rec = f.do("POST", "/api/v1/hosts", admin("other.example.com"), csrf, cookie)
 	if rec.Code != 409 || decode(t, rec)["code"] != "admin_host_exists" {
 		t.Fatalf("second admin host: %d %s", rec.Code, rec.Body)

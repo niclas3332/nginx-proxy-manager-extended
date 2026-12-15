@@ -12,6 +12,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
 type certificateInputBody struct {
@@ -126,6 +127,12 @@ func certificateResponse(c certs.Certificate, now time.Time) certificateBody {
 	}
 }
 
+// adminCertScope: changing or deleting the certificate of the admin host also needs settings:write.
+func adminCertScope(ctx context.Context, d Deps, id string) error {
+	p, _ := authz.FromContext(ctx)
+	return adminRefScope(ctx, d, p, func(h hosts.Host) bool { return h.CertificateID == id })
+}
+
 func registerCertificates(h huma.API, d Deps) {
 	const tag = "certificates"
 	change := func(status int, c certs.Certificate, dryRun bool) *certificateChangeOutput {
@@ -196,10 +203,15 @@ func registerCertificates(h huma.API, d Deps) {
 		OperationID: "update-certificate", Method: http.MethodPut, Path: "/api/v1/certificates/{id}",
 		Summary: "Replace a certificate",
 		Description: "ACME: a changed order (domains, challenge, credential, key type, staging) sets status pending; the old certificate is served until the new one arrives. " +
-			"Custom: a new cert_pem and key_pem replace the upload; without both, only the name changes.",
+			"Custom: a new cert_pem and key_pem replace the upload; without both, only the name changes. " +
+			"A new upload for a certificate that a host serves is loaded into nginx before it is saved: if nginx rejects it, the answer is 422 nginx_config_invalid and nothing is saved. " +
+			"Changing the certificate of the admin host also needs settings:write.",
 		Tags: []string{tag},
 	}, OpMeta{Scope: authz.ScopeCertsWrite}, func(ctx context.Context, in *updateCertificateInput) (*certificateChangeOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeCertsWrite); err != nil {
+			return nil, err
+		}
+		if err := adminCertScope(ctx, d, in.ID); err != nil {
 			return nil, err
 		}
 		c, err := d.Certs.UpdateCertificate(ctx, actorOf(ctx, in.ip), in.ID, certificateModel(in.Body), in.DryRun)
@@ -211,10 +223,14 @@ func registerCertificates(h huma.API, d Deps) {
 
 	Register(h, huma.Operation{
 		OperationID: "delete-certificate", Method: http.MethodDelete, Path: "/api/v1/certificates/{id}",
-		Summary: "Delete a certificate", Description: "Answers 409 in_use while a host uses the certificate.",
-		Tags: []string{tag},
+		Summary:     "Delete a certificate",
+		Description: "Answers 409 in_use while a host uses the certificate. Deleting the certificate of the admin host also needs settings:write.",
+		Tags:        []string{tag},
 	}, OpMeta{Scope: authz.ScopeCertsDelete}, func(ctx context.Context, in *mutateObjectIDInput) (*certificateChangeOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeCertsDelete); err != nil {
+			return nil, err
+		}
+		if err := adminCertScope(ctx, d, in.ID); err != nil {
 			return nil, err
 		}
 		c, err := d.Certs.DeleteCertificate(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
