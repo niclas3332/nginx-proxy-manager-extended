@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -34,9 +36,10 @@ func TestSupervisorRestartsAndReloads(t *testing.T) {
 	}
 	tmp := t.TempDir()
 	marker := filepath.Join(tmp, "reloaded")
+	child := filepath.Join(tmp, "child")
 	ready := filepath.Join(tmp, "ready")
 	bin := filepath.Join(tmp, "fake-nginx")
-	script := fmt.Sprintf("#!/bin/sh\ntrap 'touch %q' HUP\ntrap 'exit 0' QUIT\ntouch %q.$$\nwhile true; do sleep 0.1; done\n", marker, ready)
+	script := fmt.Sprintf("#!/bin/sh\ntrap 'touch %q' HUP\ntrap 'exit 0' QUIT\ntouch %q.$$\nsleep 1000 &\necho $! > %q.$$\nwhile true; do sleep 0.1; done\n", marker, ready, child)
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -55,9 +58,12 @@ func TestSupervisorRestartsAndReloads(t *testing.T) {
 
 	waitFor(t, "start", 2*time.Second, func() bool { return s.Status().Running })
 	pid := s.Status().PID
+	waitFor(t, "child pid file", 2*time.Second, func() bool { return childPID(child, pid) > 0 })
+	oldChild := childPID(child, pid)
 	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
+	waitFor(t, "leftover child killed", 2*time.Second, func() bool { return syscall.Kill(oldChild, 0) != nil })
 	waitFor(t, "restart", 3*time.Second, func() bool {
 		st := s.Status()
 		return st.Running && st.PID != pid
@@ -88,4 +94,13 @@ func TestSupervisorRestartsAndReloads(t *testing.T) {
 	if s.Status().Running {
 		t.Fatal("status still running")
 	}
+}
+
+func childPID(base string, pid int) int {
+	b, err := os.ReadFile(fmt.Sprintf("%s.%d", base, pid))
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	return n
 }

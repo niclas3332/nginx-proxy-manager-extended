@@ -55,6 +55,7 @@ func (t *ExecTester) Test(ctx context.Context, confPath string) error {
 	defer cancel()
 	out := &cappedBuffer{max: maxTestOutput}
 	cmd := exec.CommandContext(ctx, t.Bin, "-e", "stderr", "-p", t.RunDir+"/", "-c", confPath, "-t")
+	cmd.Env = minimalEnv()
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()
@@ -69,4 +70,13 @@ func (t *ExecTester) Test(ctx context.Context, confPath string) error {
 		return fmt.Errorf("nginx -t: %w", ctx.Err())
 	}
 	return fmt.Errorf("nginx -t: %w", err)
+}
+
+// minimalEnv is the environment of nginx processes: npme's own environment may hold the master key or DB DSN.
+func minimalEnv() []string {
+	env := []string{"PATH=" + os.Getenv("PATH")}
+	if tz, ok := os.LookupEnv("TZ"); ok {
+		env = append(env, "TZ="+tz)
+	}
+	return env
 }

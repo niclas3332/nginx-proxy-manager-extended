@@ -33,6 +33,7 @@ type Supervisor struct {
 	minBackoff, maxBackoff, healthyAfter, stopTimeout time.Duration
 
 	mu     sync.Mutex
+	active bool
 	proc   *os.Process
 	status Status
 }
@@ -67,6 +68,19 @@ func (s *Supervisor) Reload() error {
 
 // Run starts nginx and restarts it with backoff until ctx is done. It returns after the process stopped.
 func (s *Supervisor) Run(ctx context.Context) error {
+	s.mu.Lock()
+	if s.active {
+		s.mu.Unlock()
+		return errors.New("supervisor is already running")
+	}
+	s.active = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		s.active = false
+		s.mu.Unlock()
+	}()
+
 	backoff := s.minBackoff
 	for {
 		started := time.Now()
@@ -76,7 +90,10 @@ func (s *Supervisor) Run(ctx context.Context) error {
 		}
 		s.mu.Lock()
 		s.status.Restarts++
-		s.status.LastExit = fmt.Sprint(err)
+		s.status.LastExit = "exited normally"
+		if err != nil {
+			s.status.LastExit = err.Error()
+		}
 		s.mu.Unlock()
 		if time.Since(started) >= s.healthyAfter {
 			backoff = s.minBackoff
@@ -97,9 +114,11 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 		return err
 	}
 	cmd := exec.Command(s.bin, "-e", "stderr", "-p", s.runDir+"/", "-c", s.conf(), "-g", "daemon off;")
+	cmd.Env = minimalEnv()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout = &lineLogger{log: s.log}
 	cmd.Stderr = &lineLogger{log: s.log}
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = 200 * time.Millisecond
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -124,6 +143,8 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 			err = <-done
 		}
 	}
+	// Clear workers that survived the master (crash, OOM kill, stop timeout). ESRCH means none are left.
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	for _, w := range []any{cmd.Stdout, cmd.Stderr} {
 		w.(*lineLogger).flush()
 	}

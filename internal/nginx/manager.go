@@ -195,6 +195,9 @@ func (m *Manager) Activate(g *Generation) error {
 	if err != nil || filepath.Dir(rel) != "gens" {
 		return fmt.Errorf("nginx: %q is not a generation of %s", g.Dir, m.dir)
 	}
+	if _, err := os.Stat(g.Dir); err != nil {
+		return fmt.Errorf("nginx: generation %s: %w", g.Dir, err)
+	}
 	tmp := filepath.Join(m.dir, "current.tmp")
 	_ = os.Remove(tmp)
 	if err := os.Symlink(filepath.ToSlash(rel), tmp); err != nil {
