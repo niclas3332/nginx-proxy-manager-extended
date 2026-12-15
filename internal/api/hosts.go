@@ -248,6 +248,12 @@ func proxyError(log *slog.Logger, err error, notFoundCode string) error {
 	case errors.As(err, &portTaken):
 		return Err(http.StatusConflict, "port_taken", err.Error(),
 			"Use a different port or protocol, or change the other stream host first.")
+	case errors.Is(err, hosts.ErrInUse):
+		return Err(http.StatusConflict, "in_use", err.Error(),
+			"Remove it from the hosts that use it first.")
+	case errors.Is(err, hosts.ErrNameTaken):
+		return Err(http.StatusConflict, "name_taken", err.Error(),
+			"Use a different name.")
 	case errors.Is(err, hosts.ErrNotFound):
 		return Err(http.StatusNotFound, notFoundCode, "Not found.",
 			"List the objects with the matching GET endpoint to find the ID.")

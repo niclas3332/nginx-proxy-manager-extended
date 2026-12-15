@@ -259,3 +259,25 @@ func (m *Manager) Discard(g *Generation) {
 	}
 	_ = os.RemoveAll(g.Dir)
 }
+
+// ActiveFiles returns the name of the active generation and its files without htpasswd/*. The absolute
+// generation dir in the content is replaced by "<gen>", as in the diff. Without an active generation it returns no files.
+func (m *Manager) ActiveFiles() (name string, files Files, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	dir := m.currentDir()
+	if dir == "" {
+		return "", Files{}, nil
+	}
+	if _, err := os.Stat(dir); err != nil {
+		return "", nil, err
+	}
+	files = Files{}
+	for rel, b := range readGeneration(dir) {
+		if strings.HasPrefix(rel, "htpasswd/") {
+			continue
+		}
+		files[rel] = []byte(strings.ReplaceAll(string(b), dir, "<gen>"))
+	}
+	return filepath.Base(dir), files, nil
+}

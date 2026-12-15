@@ -1,5 +1,127 @@
 components:
   schemas:
+    AccessListBody:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        pass_auth:
+          type: boolean
+        rules:
+          items:
+            $ref: "#/components/schemas/IpRuleBody"
+          type:
+            - array
+            - "null"
+        satisfy:
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+        users:
+          description: Usernames only; passwords and hashes are never returned
+          items:
+            $ref: "#/components/schemas/AccessUserBody"
+          type:
+            - array
+            - "null"
+      required:
+        - id
+        - name
+        - satisfy
+        - pass_auth
+        - users
+        - rules
+        - created_at
+        - updated_at
+      type: object
+    AccessListChangeOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AccessListChangeOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        access_list:
+          $ref: "#/components/schemas/AccessListBody"
+        diff:
+          description: Unified diff of the nginx config; empty if nothing changed
+          type: string
+        dry_run:
+          type: boolean
+      required:
+        - access_list
+        - diff
+        - dry_run
+      type: object
+    AccessListInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AccessListInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        name:
+          examples:
+            - Staff
+          minLength: 1
+          type: string
+        pass_auth:
+          description: Pass the Authorization header to the upstream
+          type: boolean
+        rules:
+          items:
+            $ref: "#/components/schemas/IpRuleBody"
+          type:
+            - array
+            - "null"
+        satisfy:
+          description: all or any
+          examples:
+            - all
+          type: string
+        users:
+          items:
+            $ref: "#/components/schemas/AccessUserInput"
+          type:
+            - array
+            - "null"
+      required:
+        - name
+        - satisfy
+      type: object
+    AccessUserBody:
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+      required:
+        - username
+      type: object
+    AccessUserInput:
+      additionalProperties: false
+      properties:
+        password:
+          description: "Plain text, hashed by the server. On update: omit to keep the stored password of the user with this username."
+          type: string
+        username:
+          examples:
+            - alice
+          type: string
+      required:
+        - username
+      type: object
     AuditEntryBody:
       additionalProperties: false
       properties:
@@ -211,6 +333,21 @@ components:
         value:
           description: The value at the given location
       type: object
+    GetAccessListOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetAccessListOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        access_list:
+          $ref: "#/components/schemas/AccessListBody"
+      required:
+        - access_list
+      type: object
     GetHostOutputBody:
       additionalProperties: false
       properties:
@@ -225,6 +362,36 @@ components:
           $ref: "#/components/schemas/HostBody"
       required:
         - host
+      type: object
+    GetNetworkOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetNetworkOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        network:
+          $ref: "#/components/schemas/NetworkEntityBody"
+      required:
+        - network
+      type: object
+    GetProxyProfileOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetProxyProfileOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        proxy_profile:
+          $ref: "#/components/schemas/ProxyProfileBody"
+      required:
+        - proxy_profile
       type: object
     GrantBody:
       additionalProperties: false
@@ -389,6 +556,41 @@ components:
         - kind
         - network
       type: object
+    IpRuleBody:
+      additionalProperties: false
+      properties:
+        action:
+          description: allow or deny
+          examples:
+            - allow
+          type: string
+        cidr:
+          examples:
+            - 192.168.0.0/16
+          type: string
+      required:
+        - action
+        - cidr
+      type: object
+    ListAccessListsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListAccessListsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        access_lists:
+          items:
+            $ref: "#/components/schemas/AccessListBody"
+          type:
+            - array
+            - "null"
+      required:
+        - access_lists
+      type: object
     ListHostsOutputBody:
       additionalProperties: false
       properties:
@@ -407,6 +609,44 @@ components:
             - "null"
       required:
         - hosts
+      type: object
+    ListNetworksOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListNetworksOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        networks:
+          items:
+            $ref: "#/components/schemas/NetworkEntityBody"
+          type:
+            - array
+            - "null"
+      required:
+        - networks
+      type: object
+    ListProxyProfilesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListProxyProfilesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        proxy_profiles:
+          items:
+            $ref: "#/components/schemas/ProxyProfileBody"
+          type:
+            - array
+            - "null"
+      required:
+        - proxy_profiles
       type: object
     LocationBody:
       additionalProperties: false
@@ -522,6 +762,136 @@ components:
             - "null"
       required:
         - mode
+      type: object
+    NetworkChangeOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/NetworkChangeOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        diff:
+          description: Unified diff of the nginx config; empty if nothing changed
+          type: string
+        dry_run:
+          type: boolean
+        network:
+          $ref: "#/components/schemas/NetworkEntityBody"
+      required:
+        - network
+        - diff
+        - dry_run
+      type: object
+    NetworkEntityBody:
+      additionalProperties: false
+      properties:
+        cidrs:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        created_at:
+          format: date-time
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - name
+        - cidrs
+        - created_at
+        - updated_at
+      type: object
+    NetworkInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/NetworkInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        cidrs:
+          examples:
+            - - 10.1.0.0/16
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        name:
+          examples:
+            - Office
+          minLength: 1
+          type: string
+      required:
+        - name
+        - cidrs
+      type: object
+    NginxConfigOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/NginxConfigOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        files:
+          additionalProperties:
+            type: string
+          description: nginx.conf, http/* and stream/* of the active generation. The generation directory is shown as <gen>. Password files are never included.
+          type: object
+        generation:
+          type: string
+      required:
+        - generation
+        - files
+      type: object
+    NginxStatusBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/NginxStatusBody.json
+          format: uri
+          readOnly: true
+          type: string
+        generation:
+          description: Name of the active config generation; empty if none
+          type: string
+        last_exit:
+          type: string
+        last_reload:
+          format: date-time
+          type: string
+        pid:
+          format: int64
+          type: integer
+        restarts:
+          format: int64
+          type: integer
+        running:
+          type: boolean
+        started_at:
+          format: date-time
+          type: string
+      required:
+        - running
+        - restarts
+        - generation
       type: object
     PresetBody:
       additionalProperties: false
@@ -682,6 +1052,87 @@ components:
         - scheme
         - forward_host
         - forward_port
+      type: object
+    ProxyProfileBody:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        id:
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - created_at
+        - updated_at
+      type: object
+    ProxyProfileChangeOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ProxyProfileChangeOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        diff:
+          description: Unified diff of the nginx config; empty if nothing changed
+          type: string
+        dry_run:
+          type: boolean
+        proxy_profile:
+          $ref: "#/components/schemas/ProxyProfileBody"
+      required:
+        - proxy_profile
+        - diff
+        - dry_run
+      type: object
+    ProxyProfileInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ProxyProfileInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        auto_update:
+          description: "Cloudflare profiles: refresh the ranges daily"
+          type: boolean
+        cidrs:
+          description: Trusted proxy addresses. An enabled profile needs at least one.
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        enabled:
+          type: boolean
+        header:
+          description: CF-Connecting-IP, X-Forwarded-For or X-Real-IP
+          examples:
+            - CF-Connecting-IP
+          type: string
+        kind:
+          description: cloudflare, cloudflare_tunnel, generic or custom
+          examples:
+            - cloudflare
+          type: string
+        name:
+          examples:
+            - Cloudflare
+          minLength: 1
+          type: string
+      required:
+        - name
+        - kind
+        - header
+        - cidrs
       type: object
     RedirectBody:
       additionalProperties: false
@@ -858,6 +1309,168 @@ info:
   version: dev
 openapi: 3.1.0
 paths:
+  /api/v1/access-lists:
+    get:
+      operationId: list-access-lists
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListAccessListsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List access lists
+      tags:
+        - access-lists
+    post:
+      description: Answers 201, or 200 with dry_run=true (nothing is saved). The response has the nginx config diff.
+      operationId: create-access-list
+      parameters:
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccessListInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessListChangeOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Create an access list
+      tags:
+        - access-lists
+  /api/v1/access-lists/{id}:
+    delete:
+      description: Answers 409 in_use while a host uses the list.
+      operationId: delete-access-list
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessListChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete an access list
+      tags:
+        - access-lists
+    get:
+      operationId: get-access-list
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetAccessListOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get an access list
+      tags:
+        - access-lists
+    put:
+      description: The body replaces the whole list. The ID in the path wins. A user without password keeps the stored password of the same username.
+      operationId: update-access-list
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccessListInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessListChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Replace an access list
+      tags:
+        - access-lists
   /api/v1/audit:
     get:
       operationId: list-audit
@@ -1289,6 +1902,375 @@ paths:
       summary: Enable a host
       tags:
         - hosts
+  /api/v1/networks:
+    get:
+      operationId: list-networks
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListNetworksOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List networks
+      tags:
+        - networks
+    post:
+      description: Answers 201, or 200 with dry_run=true (nothing is saved). The response has the nginx config diff.
+      operationId: create-network
+      parameters:
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NetworkInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkChangeOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Create a network
+      tags:
+        - networks
+  /api/v1/networks/{id}:
+    delete:
+      description: Answers 409 in_use while a host uses the network.
+      operationId: delete-network
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete a network
+      tags:
+        - networks
+    get:
+      operationId: get-network
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetNetworkOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get a network
+      tags:
+        - networks
+    put:
+      description: The body replaces the whole network. The ID in the path wins.
+      operationId: update-network
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NetworkInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NetworkChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Replace a network
+      tags:
+        - networks
+  /api/v1/nginx/config:
+    get:
+      description: "Needs hosts:snippets: the config contains the raw snippets of all hosts."
+      operationId: nginx-config
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NginxConfigOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Active nginx config
+      tags:
+        - nginx
+  /api/v1/nginx/status:
+    get:
+      operationId: nginx-status
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NginxStatusBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: nginx process status and active config generation
+      tags:
+        - nginx
+  /api/v1/proxy-profiles:
+    get:
+      operationId: list-proxy-profiles
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListProxyProfilesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List proxy profiles
+      tags:
+        - proxy-profiles
+    post:
+      description: "Needs settings:write: a profile decides which client IPs nginx trusts. Answers 201, or 200 with dry_run=true."
+      operationId: create-proxy-profile
+      parameters:
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProxyProfileInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProxyProfileChangeOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Create a proxy profile
+      tags:
+        - proxy-profiles
+  /api/v1/proxy-profiles/{id}:
+    delete:
+      description: Needs settings:write.
+      operationId: delete-proxy-profile
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProxyProfileChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete a proxy profile
+      tags:
+        - proxy-profiles
+    get:
+      operationId: get-proxy-profile
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetProxyProfileOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get a proxy profile
+      tags:
+        - proxy-profiles
+    put:
+      description: Needs settings:write. The body replaces the whole profile. The ID in the path wins.
+      operationId: update-proxy-profile
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProxyProfileInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProxyProfileChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Replace a proxy profile
+      tags:
+        - proxy-profiles
   /api/v1/setup/claim:
     post:
       description: Creates the admin account and logs it in. Only works once.
