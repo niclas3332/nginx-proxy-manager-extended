@@ -152,6 +152,87 @@ An admin host (`"kind":"admin"`) serves the admin API through nginx under your o
 
 nginx reaches the admin server through a unix socket in `NPME_RUN_DIR`. This only works if `npme` does not run as root (as root, the nginx workers run as another user and the admin host answers 502; `npme` logs a warning at start). The image runs as a non-root user by default.
 
+## Import from Nginx Proxy Manager
+
+npme can import your Nginx Proxy Manager (NPM) setup. Open the **Import** page in the web UI. NPM itself is never changed.
+
+The import needs the scopes `settings:write`, `hosts:write`, `hosts:snippets` and `certs:write` (a user with full admin has them). It is not available through MCP.
+
+### What is imported
+
+| NPM | npme | Notes |
+|---|---|---|
+| Proxy hosts | Proxy hosts | Locations with a plain path prefix are kept. A location `/` replaces the host target. |
+| Redirection hosts | Redirection hosts | Only the codes 301, 302, 307 and 308. A redirect target with a path is not imported. |
+| 404 hosts (dead hosts) | 404 hosts | |
+| Streams | Stream hosts | TCP and UDP. Streams with TLS are not imported. |
+| Access lists | Access lists | Users and IP rules. |
+| Let's Encrypt certificates | ACME certificates | Existing chain and key are kept. npme renews them. |
+| Custom certificates | Custom certificates | Never renewed by npme. |
+| DNS credentials of certificates | DNS credentials | One credential per distinct set of values, named `<provider> (NPM)`. |
+
+Disabled objects stay disabled. Hosts get their first domain as name, streams are named `Stream <port>`. Certificates with the same domains are merged into one.
+
+### Get your data into npme
+
+Choose one of three sources.
+
+1. **Archive.** Stop NPM. Run this in NPM's appdata folder (the folder that holds `data` and `letsencrypt`):
+
+   ```sh
+   tar czf npm-export.tar.gz --exclude=data/logs data letsencrypt
+   ```
+
+   Upload the file on the Import page (`.tar.gz`, `.tgz`, `.tar` or `.zip`, up to 256 MiB). Nothing is written to disk for good: npme reads the archive and keeps the result in memory for one hour.
+2. **Server folder.** Mount NPM's folder read-only into the npme container and choose "Server folder" on the Import page:
+
+   ```sh
+   -v /path/to/npm:/import:ro
+   ```
+
+   `/import` is the default; change it with `NPME_IMPORT_PATH`.
+3. **Database.** If NPM uses MySQL, MariaDB or PostgreSQL, enter host, port, user, password and database name. The password is used once and not stored. The connection has no TLS, so use it inside a trusted network (for example the Docker network of NPM). Certificate files still come from an archive or the folder.
+
+Stop NPM before you copy its folder or database, or use an archive made while NPM is stopped. A copy of a running database may miss the last changes.
+
+If the Import page shows that files could not be read, give npme read access to NPM's `letsencrypt` folder (it is root-only by default), or upload an archive.
+
+### Preview and run
+
+The preview lists every item as new, existing, merged or blocked, with warnings. npme tests the import with nginx before you start it, and marks items that nginx rejects as blocked. Select what you want and run it. The import is one change: if it fails, nothing is imported. Access lists, certificates and DNS credentials that a selected host needs are added automatically.
+
+You can run the import again. Objects that already exist (same domains, same stream port, same name) are shown as existing and are not created twice. Partly overlapping domains or ports are blocked.
+
+### Certificates
+
+- Let's Encrypt certificates with files are kept and renewed by npme. HTTP-01 renewals need traffic on npme (port 80 forwarded to npme).
+- Certificates without usable files are ordered again by npme. With HTTP-01 this works only after traffic reaches npme.
+- If NPM used a DNS plugin that npme cannot map, the certificate becomes an uploaded certificate without renewal. These plugins are not mapped: `acmedns`, `cdmon`, `firstdomains`, `freedns`, `he`, `he-ddns`, `hover`, `hosterby`, `ip-projects`, `isset`, `lws`, `mchost24`, `neostrada`, `oci`, `rockenstein`, `strato` and `transip`. Replace such a certificate with an ACME certificate and a DNS credential when you can.
+- Hetzner: old DNS Console tokens do not work any more. After the import, replace the token of the DNS credential with a Hetzner Console API token.
+- Selectel and cPanel need extra values (project ID, API token). The preview tells you.
+- Expired certificates are imported with a warning.
+
+### Access lists
+
+NPM stores access-list passwords in plain text. npme stores bcrypt hashes. A user with an invalid name, or a password that npme cannot hash (empty or longer than 72 bytes), is skipped with a warning. NPM ends the rules of an access list with an implicit `deny all`; the import keeps this. An access list is blocked when none of its users can be imported, or when an IP rule is invalid, so nothing becomes open by accident.
+
+### What is not imported
+
+- NPM users, settings, the default site and logs.
+- Locations with a modifier or regular expression, or with a forward path (skipped with a warning).
+- Locations with their own access list (the host is blocked).
+- Streams with TLS, and streams without TCP and UDP.
+- "Block common exploits" on redirection hosts (dropped with a warning) and "trust forwarded proto" (npme uses proxy profiles).
+
+Custom nginx snippets are imported as they are. NPM paths and variables that npme does not have are reported as warnings.
+
+### Move your traffic
+
+1. Run the import. NPM keeps running and is not changed.
+2. Test npme on its own IP address or on other ports. Stream ports that NPM still uses are blocked until NPM stops.
+3. Switch traffic: stop NPM and forward ports 80 and 443 to npme (or change the router).
+4. To go back, switch the traffic back to NPM.
+
 ## Tracking and analytics
 
 nginx sends every HTTP request of every host (and of the default server) as one JSON line to `npme` over a unix socket in `NPME_RUN_DIR`. `npme` stores it in its own analytics tables (prefix `an_`): with SQLite in `<data>/analytics.db`, with PostgreSQL in the same database as the configuration. Stream hosts are not tracked. Turn storage off with `NPME_ANALYTICS=off`; the metrics (below) still count. If the analytics database cannot be opened, `npme` logs an error and keeps running without analytics; the analytics endpoints then answer 503 `analytics_unavailable`.
@@ -252,7 +333,7 @@ Tools by group (an agent only sees the tools its token allows):
 | Analytics | `get_analytics_summary`, `get_analytics_timeseries`, `get_analytics_top`, `list_analytics_requests`, `get_analytics_settings`, `update_analytics_settings` |
 | System | `list_audit`, `nginx_status`, `nginx_config`, `get_me`, `list_token_scopes` |
 
-Not available through MCP: tokens, login and sessions, the live view and CSV export. Sites, apps, uptime, errors, notifications and config export come with later phases.
+Not available through MCP: tokens, login and sessions, the live view, CSV export and the NPM importer. Sites, apps, uptime, errors, notifications and config export come with later phases.
 
 ### Token
 
@@ -351,6 +432,7 @@ Other clients that read `.mcp.json`:
 | `NPME_MAXMIND_ACCOUNT_ID` | none | MaxMind account ID: use GeoLite2 instead of DB-IP Lite. Set together with `NPME_MAXMIND_LICENSE_KEY`. |
 | `NPME_MAXMIND_LICENSE_KEY` | none | MaxMind license key (never logged). Set together with `NPME_MAXMIND_ACCOUNT_ID`. |
 | `NPME_METRICS_PUBLIC` | `0` | `1` serves `/metrics` without authentication (the admin allowlist still applies). |
+| `NPME_IMPORT_PATH` | `/import` | Folder the NPM importer reads when you choose "Server folder". Mount NPM's folder there read-only. |
 
 ## Development
 
@@ -388,7 +470,7 @@ make e2e   # builds the image, runs the Playwright smoke tests (web/e2e) against
 
 ## Roadmap
 
-Planned for the next phases: the NPM importer, and a setup wizard with passkeys.
+Planned for the next phases: a setup wizard with passkeys.
 
 ## Third-party data
 
