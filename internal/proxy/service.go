@@ -141,6 +141,18 @@ type change struct {
 
 // run executes fn in a transaction, renders and tests the resulting state, and commits and activates unless dryRun.
 func (s *Service) run(ctx context.Context, a Actor, dryRun bool, fn func(tx *sql.Tx) (change, error)) (string, error) {
+	return s.runMany(ctx, a, dryRun, func(tx *sql.Tx) ([]change, error) {
+		ch, err := fn(tx)
+		if err != nil {
+			return nil, err
+		}
+		return []change{ch}, nil
+	})
+}
+
+// runMany is run for a mutation with several changes: one transaction, one render and test, one commit and
+// activation. Every change is recorded after the commit.
+func (s *Service) runMany(ctx context.Context, a Actor, dryRun bool, fn func(tx *sql.Tx) ([]change, error)) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -160,7 +172,7 @@ func (s *Service) run(ctx context.Context, a Actor, dryRun bool, fn func(tx *sql
 			return "", err
 		}
 	}
-	ch, err := fn(tx)
+	chs, err := fn(tx)
 	if errors.Is(err, errNoChange) {
 		return "", nil
 	}
@@ -196,14 +208,20 @@ func (s *Service) run(ctx context.Context, a Actor, dryRun bool, fn func(tx *sql
 
 	var activateErr error
 	if err := p.Activate(); err != nil {
-		s.log.Error("activating nginx config failed after commit", "action", ch.action, "target", ch.id, "error", err)
+		var action, target string
+		if len(chs) > 0 {
+			action, target = chs[0].action, chs[0].id
+		}
+		s.log.Error("activating nginx config failed after commit", "action", action, "target", target, "changes", len(chs), "error", err)
 		p.Discard()
 		activateErr = fmt.Errorf("%w: %w", ErrActivateFailed, err)
 	} else {
 		s.listening = streamListens(st.Hosts)
 	}
 	s.applied(st)
-	s.record(context.WithoutCancel(ctx), a, ch)
+	for _, ch := range chs {
+		s.record(context.WithoutCancel(ctx), a, ch)
+	}
 	return diff, activateErr
 }
 
@@ -755,6 +773,124 @@ func sameCIDRs(a, b []string) bool {
 		return slices.Compact(out)
 	}
 	return slices.Equal(norm(a), norm(b))
+}
+
+// ---- batch import ----
+
+// Batch is a set of new access lists and hosts that is validated, written, rendered and tested together.
+// Every object has its ID set by the caller (lower-case UUID); hosts may refer to access lists of the batch
+// and to certificates that Pre inserts.
+type Batch struct {
+	AccessLists []hosts.AccessList // users with plain-text Password, hashed like CreateAccessList
+	Hosts       []hosts.Host
+	// Pre runs first inside the transaction (certs.Service.Import inserts credentials and certificates). Only tx may be used.
+	Pre func(ctx context.Context, tx *sql.Tx) error
+}
+
+// BatchResult is the outcome of ImportBatch.
+type BatchResult struct {
+	AccessLists []hosts.AccessList // without passwords and hashes
+	Hosts       []hosts.Host
+	Diff        string
+	DryRun      bool
+}
+
+// ItemError names the failing object of a batch: Kind "access_list" or "host", Index its position.
+type ItemError struct {
+	Kind  string
+	Index int
+	Err   error
+}
+
+func (e *ItemError) Error() string { return fmt.Sprintf("%s %d: %v", e.Kind, e.Index, e.Err) }
+
+func (e *ItemError) Unwrap() error { return e.Err }
+
+// CheckHost normalizes and validates h like CreateHost does before its transaction (Normalize + reserved ports).
+func (s *Service) CheckHost(ctx context.Context, h hosts.Host) (hosts.Host, error) {
+	if err := h.Normalize(); err != nil {
+		return hosts.Host{}, err
+	}
+	if err := s.checkReserved(ctx, &h); err != nil {
+		return hosts.Host{}, err
+	}
+	return h, nil
+}
+
+// CheckAccessList validates al like CreateAccessList (users need a Password) and returns the normalized copy without hashing.
+func CheckAccessList(al hosts.AccessList) (hosts.AccessList, error) {
+	al.Users = slices.Clone(al.Users)
+	for i := range al.Users {
+		al.Users[i].PasswordHash = "" // as in hashUsers: a supplied hash is ignored, so a Password is required
+	}
+	if err := al.Validate(); err != nil {
+		return hosts.AccessList{}, err
+	}
+	return al, nil
+}
+
+// ImportBatch creates everything in one transaction with one render + nginx -t, one commit and one activation.
+// Audit: access_list.created and host.created per object, as the single creates write them. Errors of one object
+// are *ItemError; nginx test errors, *PortUnavailableError and ErrActivateFailed are returned as from CreateHost.
+func (s *Service) ImportBatch(ctx context.Context, a Actor, b Batch, dryRun bool) (BatchResult, error) {
+	idRequired := &hosts.ValidationError{Field: "id", Reason: "required"}
+	lists := make([]hosts.AccessList, len(b.AccessLists))
+	for i, al := range b.AccessLists {
+		if al.ID == "" {
+			return BatchResult{}, &ItemError{Kind: "access_list", Index: i, Err: idRequired}
+		}
+		if err := hashUsers(&al); err != nil {
+			return BatchResult{}, &ItemError{Kind: "access_list", Index: i, Err: err}
+		}
+		lists[i] = al
+	}
+	hs := make([]hosts.Host, len(b.Hosts))
+	for i, h := range b.Hosts {
+		if h.ID == "" {
+			return BatchResult{}, &ItemError{Kind: "host", Index: i, Err: idRequired}
+		}
+		if err := h.Normalize(); err != nil {
+			return BatchResult{}, &ItemError{Kind: "host", Index: i, Err: err}
+		}
+		if err := s.checkReserved(ctx, &h); err != nil {
+			return BatchResult{}, &ItemError{Kind: "host", Index: i, Err: err}
+		}
+		hs[i] = h
+	}
+
+	diff, err := s.runMany(ctx, a, dryRun, func(tx *sql.Tx) ([]change, error) {
+		if b.Pre != nil {
+			if err := b.Pre(ctx, tx); err != nil {
+				return nil, err
+			}
+		}
+		chs := make([]change, 0, len(lists)+len(hs))
+		for i := range lists {
+			al := &lists[i]
+			if err := s.repo.CreateAccessList(ctx, tx, al); err != nil {
+				return nil, &ItemError{Kind: "access_list", Index: i, Err: err}
+			}
+			chs = append(chs, change{action: "access_list.created", kind: "access_list", id: al.ID, after: scrub(*al)})
+		}
+		for i := range hs {
+			h := &hs[i]
+			if err := s.checkCertificate(ctx, tx, h); err != nil {
+				return nil, &ItemError{Kind: "host", Index: i, Err: err}
+			}
+			if err := s.repo.CreateHost(ctx, tx, h); err != nil {
+				return nil, &ItemError{Kind: "host", Index: i, Err: err}
+			}
+			chs = append(chs, change{action: "host.created", kind: "host", id: h.ID, after: *h})
+		}
+		return chs, nil
+	})
+	if err != nil && !errors.Is(err, ErrActivateFailed) {
+		return BatchResult{}, err
+	}
+	for i := range lists {
+		lists[i] = scrub(lists[i])
+	}
+	return BatchResult{AccessLists: lists, Hosts: hs, Diff: diff, DryRun: dryRun}, err
 }
 
 // result builds the Result. On ErrActivateFailed the change is committed, so the item is returned with the error.

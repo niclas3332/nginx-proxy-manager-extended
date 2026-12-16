@@ -2,11 +2,14 @@ package proxy
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
@@ -248,6 +251,79 @@ func TestStreamPortChecks(t *testing.T) {
 			if _, err := svc.CreateHost(context.Background(), actor, h, true); !tc.check(err) {
 				t.Errorf("%s: err = %v", tc.name, err)
 			}
+		}
+	})
+}
+
+func TestImportBatch(t *testing.T) {
+	newID := func() string { return uuid.Must(uuid.NewV7()).String() }
+	withID := func(h hosts.Host) hosts.Host { h.ID = newID(); return h }
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		svc, _, al := setup(t, s)
+
+		list := hosts.AccessList{ID: newID(), Name: "L", Satisfy: "all", Users: []hosts.BasicUser{{Username: "u", Password: "pw"}}}
+		h1 := withID(proxyHost("H1", "h1.example.test"))
+		h1.AccessListID = list.ID
+		h2 := withID(proxyHost("H2", "h2.example.test"))
+		preCalled := false
+		b := Batch{AccessLists: []hosts.AccessList{list}, Hosts: []hosts.Host{h1, h2},
+			Pre: func(context.Context, *sql.Tx) error { preCalled = true; return nil }}
+
+		res, err := svc.ImportBatch(ctx, actor, b, true)
+		if err != nil || res.Diff == "" || !res.DryRun || !preCalled {
+			t.Fatalf("dry run: %+v, pre %v, err %v", res, preCalled, err)
+		}
+		if l, _ := svc.ListHosts(ctx); len(l) != 0 {
+			t.Fatalf("dry run stored %v", l)
+		}
+
+		res, err = svc.ImportBatch(ctx, actor, b, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := svc.GetHost(ctx, h1.ID)
+		if err != nil || got.AccessListID != list.ID {
+			t.Fatalf("host H1 = %+v, err %v", got, err)
+		}
+		stored, err := svc.repo.GetAccessList(ctx, s.DB, list.ID)
+		if err != nil || !strings.HasPrefix(stored.Users[0].PasswordHash, "$2") {
+			t.Fatalf("stored list = %+v, err %v", stored, err)
+		}
+		for _, l := range res.AccessLists {
+			for _, u := range l.Users {
+				if u.Password != "" || u.PasswordHash != "" {
+					t.Fatalf("result leaks credentials: %+v", u)
+				}
+			}
+		}
+		entries, err := al.List(ctx, 50, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := map[string]int{}
+		for _, e := range entries {
+			count[e.Action]++
+		}
+		if count["access_list.created"] != 1 || count["host.created"] != 2 {
+			t.Fatalf("audit actions = %v", count)
+		}
+
+		first, dup := withID(proxyHost("new", "new.example.test")), withID(proxyHost("dup", "h1.example.test"))
+		_, err = svc.ImportBatch(ctx, actor, Batch{Hosts: []hosts.Host{first, dup}}, false)
+		var ie *ItemError
+		var taken *hosts.DomainTakenError
+		if !errors.As(err, &ie) || ie.Kind != "host" || ie.Index != 1 || !errors.As(err, &taken) {
+			t.Fatalf("duplicate domain: err = %v", err)
+		}
+		if _, err := svc.GetHost(ctx, first.ID); !errors.Is(err, hosts.ErrNotFound) {
+			t.Fatalf("host 0 of the failed batch: err = %v, want not found", err)
+		}
+
+		bad := withID(proxyHost("bad", "bad.example.test"))
+		bad.CertificateID = newID()
+		if _, err := svc.ImportBatch(ctx, actor, Batch{Hosts: []hosts.Host{bad}}, false); !errors.As(err, &ie) || !errors.Is(err, hosts.ErrInvalid) {
+			t.Fatalf("unknown certificate: err = %v", err)
 		}
 	})
 }

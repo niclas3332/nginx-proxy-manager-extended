@@ -3,6 +3,7 @@ package certs
 import (
 	"context"
 	"crypto/x509"
+	"database/sql"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
@@ -260,6 +263,125 @@ func TestRejectedUploadIsNotSaved(t *testing.T) {
 		}
 		if b, err := os.ReadFile(filepath.Join(ts.dir, c.ID, "fullchain.pem")); err != nil || string(b) != c.CertPEM {
 			t.Fatalf("old files not restored: %v", err)
+		}
+	})
+}
+
+func TestImport(t *testing.T) {
+	newID := func() string { return uuid.Must(uuid.NewV7()).String() }
+	keyPEM := func(t *testing.T, names ...string) (certPEM, key string, notAfter time.Time) {
+		certPEM, k, _, na := selfSigned(t, names...)
+		der, _ := x509.MarshalPKCS8PrivateKey(k)
+		return certPEM, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})), na
+	}
+	set := func(t *testing.T, credName string) (ImportSet, time.Time) {
+		cred := DNSCredential{ID: newID(), Name: credName, Provider: "cloudflare", Values: map[string]string{"CF_DNS_API_TOKEN": "tok"}}
+		aCert, aKey, aNotAfter := keyPEM(t, "a.example.test")
+		bCert, bKey, _ := keyPEM(t, "b.example.test")
+		return ImportSet{
+			Credentials: []DNSCredential{cred},
+			Certificates: []Certificate{
+				{ID: newID(), Name: "A", Source: SourceACME, Domains: []string{"a.example.test"}, Challenge: ChallengeDNS,
+					DNSCredentialID: cred.ID, CertPEM: aCert, KeyPEM: aKey},
+				{ID: newID(), Name: "B", Source: SourceCustom, CertPEM: bCert, KeyPEM: bKey},
+				{ID: newID(), Name: "P", Source: SourceACME, Domains: []string{"p.example.test"}, Challenge: ChallengeHTTP},
+			},
+		}, aNotAfter
+	}
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx, ts := context.Background(), newTestService(t, s)
+		ts.svc.checkDNS = func(_ context.Context, _ string, values map[string]string) error {
+			for _, v := range values {
+				if v == "bad" {
+					return errors.New("rejected")
+				}
+			}
+			return nil
+		}
+		applied := false
+		commit := func(insert func(context.Context, *sql.Tx) error) error {
+			applied = true
+			tx, err := s.DB.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback() }()
+			if err := insert(ctx, tx); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}
+
+		in, aNotAfter := set(t, "cf")
+		if err := ts.svc.Import(ctx, testActor, in, false, commit); err != nil {
+			t.Fatal(err)
+		}
+		a, err := ts.svc.GetCertificate(ctx, in.Certificates[0].ID)
+		if err != nil || a.Status != StatusValid || !a.NotAfter.Equal(aNotAfter) {
+			t.Fatalf("A = %+v, err %v", a, err)
+		}
+		if _, err := os.Stat(filepath.Join(ts.dir, a.ID, "fullchain.pem")); err != nil {
+			t.Fatalf("files of A: %v", err)
+		}
+		if p, err := ts.svc.GetCertificate(ctx, in.Certificates[2].ID); err != nil || p.Status != StatusPending {
+			t.Fatalf("P = %+v, err %v", p, err)
+		}
+		if d, err := ts.svc.repo.GetDNSCredential(ctx, s.DB, in.Credentials[0].ID); err != nil || d.Values["CF_DNS_API_TOKEN"] != "tok" {
+			t.Fatalf("credential = %+v, err %v", d, err)
+		}
+		entries, err := ts.al.List(ctx, 50, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := map[string]int{}
+		for _, e := range entries {
+			count[e.Action]++
+			raw, _ := json.Marshal(e)
+			if strings.Contains(string(raw), "tok") || strings.Contains(string(raw), "PRIVATE KEY") {
+				t.Fatalf("audit entry leaks a secret: %s", raw)
+			}
+		}
+		if count["dns_credential.created"] != 1 || count["certificate.created"] != 3 {
+			t.Fatalf("audit actions = %v", count)
+		}
+
+		dry, _ := set(t, "cf dry")
+		dryApply := func(insert func(context.Context, *sql.Tx) error) error {
+			tx, err := s.DB.BeginTx(ctx, nil)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback() }()
+			return insert(ctx, tx)
+		}
+		if err := ts.svc.Import(ctx, testActor, dry, true, dryApply); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range dry.Certificates {
+			if _, err := ts.svc.GetCertificate(ctx, c.ID); !errors.Is(err, hosts.ErrNotFound) {
+				t.Fatalf("dry run stored certificate %s: %v", c.Name, err)
+			}
+			if _, err := os.Stat(filepath.Join(ts.dir, c.ID)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("dry run left files of %s: %v", c.Name, err)
+			}
+		}
+		if _, err := ts.svc.GetDNSCredential(ctx, dry.Credentials[0].ID); !errors.Is(err, hosts.ErrNotFound) {
+			t.Fatalf("dry run stored the credential: %v", err)
+		}
+
+		applied = false
+		bad, _ := set(t, "cf bad")
+		bad.Credentials[0].Values = map[string]string{"CF_DNS_API_TOKEN": "bad"}
+		var ie *ItemError
+		if err := ts.svc.Import(ctx, testActor, bad, false, commit); !errors.As(err, &ie) || ie.Kind != "dns_credential" || ie.Index != 0 || applied {
+			t.Fatalf("bad credential: err = %v, applied %v", err, applied)
+		}
+
+		mismatch, _ := set(t, "cf mismatch")
+		_, otherKey, _ := keyPEM(t, "x.example.test")
+		mismatch.Certificates[1].KeyPEM = otherKey
+		if err := ts.svc.Import(ctx, testActor, mismatch, false, commit); !errors.As(err, &ie) || ie.Kind != "certificate" {
+			t.Fatalf("mismatched key: err = %v", err)
 		}
 	})
 }

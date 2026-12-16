@@ -653,16 +653,26 @@ func (s *Service) verifyCredential(ctx context.Context, d DNSCredential) error {
 	return fmt.Errorf("%w: %s", ErrCredentialsInvalid, scrub(err.Error(), d.Values))
 }
 
+// checkNewCredential drops empty values (on a copy of the map), validates d and runs the lego construct check.
+func (s *Service) checkNewCredential(ctx context.Context, d *DNSCredential) error {
+	d.Values = maps.Clone(d.Values)
+	maps.DeleteFunc(d.Values, func(_, v string) bool { return v == "" })
+	if err := d.Validate(); err != nil {
+		return err
+	}
+	return s.verifyCredential(ctx, *d)
+}
+
+// CheckDNSCredential validates d and runs the lego construct check, as CreateDNSCredential does, without saving.
+func (s *Service) CheckDNSCredential(ctx context.Context, d DNSCredential) error {
+	return s.checkNewCredential(ctx, &d)
+}
+
 // CreateDNSCredential validates the values, checks that lego accepts them and stores them sealed.
 // Empty values are ignored. dryRun validates and checks only.
 func (s *Service) CreateDNSCredential(ctx context.Context, a proxy.Actor, d DNSCredential, dryRun bool) (DNSCredential, error) {
 	d.ID = ""
-	d.Values = maps.Clone(d.Values)
-	maps.DeleteFunc(d.Values, func(_, v string) bool { return v == "" })
-	if err := d.Validate(); err != nil {
-		return DNSCredential{}, err
-	}
-	if err := s.verifyCredential(ctx, d); err != nil {
+	if err := s.checkNewCredential(ctx, &d); err != nil {
 		return DNSCredential{}, err
 	}
 	err := s.locked(func() error {
@@ -757,4 +767,177 @@ func (s *Service) GetDNSCredential(ctx context.Context, id string) (DNSCredentia
 		return DNSCredential{}, err
 	}
 	return redact(d), nil
+}
+
+// ---- import ----
+
+// ImportSet holds the DNS credentials and certificates of an import, with IDs set by the caller.
+// Certificates may refer to credentials of the set (DNSCredentialID) or to stored ones.
+type ImportSet struct {
+	Credentials  []DNSCredential
+	Certificates []Certificate
+}
+
+// ItemError names the failing object: Kind "dns_credential" or "certificate", Index its position.
+type ItemError struct {
+	Kind  string
+	Index int
+	Err   error
+}
+
+func (e *ItemError) Error() string { return fmt.Sprintf("%s %d: %v", e.Kind, e.Index, e.Err) }
+
+func (e *ItemError) Unwrap() error { return e.Err }
+
+// PrepareImportCertificate returns c as Import stores it: custom → ParseCustom(CertPEM, KeyPEM) with Name and ID kept;
+// acme with CertPEM+KeyPEM → the parsed chain, key, NotBefore, NotAfter and key type, status valid, no next attempt;
+// acme without PEM → key type default ec256, status pending, NextAttemptAt now. Then Validate.
+func PrepareImportCertificate(c Certificate, now time.Time) (Certificate, error) {
+	switch {
+	case c.Source == SourceCustom:
+		p, err := ParseCustom(c.CertPEM, c.KeyPEM)
+		if err != nil {
+			return Certificate{}, err
+		}
+		p.ID, p.Name = c.ID, c.Name
+		c = p
+	case c.Source == SourceACME && (c.CertPEM != "" || c.KeyPEM != ""):
+		p, err := ParseCustom(c.CertPEM, c.KeyPEM)
+		if err != nil {
+			return Certificate{}, err
+		}
+		c.CertPEM, c.KeyPEM, c.NotBefore, c.NotAfter, c.KeyType = p.CertPEM, p.KeyPEM, p.NotBefore, p.NotAfter, p.KeyType
+		c.Status, c.NextAttemptAt, c.Failures, c.LastError = StatusValid, time.Time{}, 0, ""
+	default:
+		if c.KeyType == "" {
+			c.KeyType = "ec256"
+		}
+		c.CertPEM, c.KeyPEM = "", ""
+		c.Status, c.NextAttemptAt, c.Failures, c.LastError = StatusPending, now, 0, ""
+	}
+	if c.Source == SourceACME && c.Challenge != ChallengeDNS {
+		c.DNSCredentialID = "" // as on create
+	}
+	if err := c.Validate(); err != nil {
+		return Certificate{}, err
+	}
+	return c, nil
+}
+
+// importID checks an ID set by the importer. Certificate IDs name a directory under the certs dir.
+func importID(id string) error {
+	if id == "" {
+		return invalid("id", "required")
+	}
+	if !safeIDRe.MatchString(id) {
+		return invalid("id", "not a valid id")
+	}
+	return nil
+}
+
+// Import validates the set (credentials with Validate + the lego check, outside the lock), then under s.mu writes the
+// PEM files of ready certificates and calls apply with insert. insert writes the credential rows, then the certificate
+// rows (checkCredential first) into the given tx; apply runs the caller's batch (proxy.ImportBatch with Pre = insert)
+// and returns its error. dryRun, or an error from apply that does not wrap proxy.ErrActivateFailed: the files are
+// removed and nothing is recorded. Otherwise: audit dns_credential.created / certificate.created (credDetails /
+// certDetails), Kick when an ACME certificate was imported, and the apply error is returned.
+//
+// Lock order: s.mu is held while apply takes the proxy service mutex (as in UpdateCertificate); insert runs inside the
+// proxy transaction and never takes s.mu.
+func (s *Service) Import(ctx context.Context, a proxy.Actor, set ImportSet, dryRun bool,
+	apply func(insert func(context.Context, *sql.Tx) error) error) error {
+	creds := make([]DNSCredential, len(set.Credentials))
+	for i, d := range set.Credentials {
+		if err := importID(d.ID); err != nil {
+			return &ItemError{Kind: "dns_credential", Index: i, Err: err}
+		}
+		if err := s.checkNewCredential(ctx, &d); err != nil {
+			return &ItemError{Kind: "dns_credential", Index: i, Err: err}
+		}
+		creds[i] = d
+	}
+	now := s.stamp()
+	list := make([]Certificate, len(set.Certificates))
+	anyACME := false
+	for i, in := range set.Certificates {
+		if err := importID(in.ID); err != nil {
+			return &ItemError{Kind: "certificate", Index: i, Err: err}
+		}
+		c, err := PrepareImportCertificate(in, now)
+		if err != nil {
+			return &ItemError{Kind: "certificate", Index: i, Err: err}
+		}
+		list[i] = c
+		anyACME = anyACME || c.Source == SourceACME
+	}
+
+	inserted := false
+	failed := func(err error) bool {
+		return dryRun || !inserted || (err != nil && !errors.Is(err, proxy.ErrActivateFailed))
+	}
+	err := s.locked(func() error {
+		var written []string
+		removeWritten := func() {
+			for _, id := range written {
+				s.removeFiles(id)
+			}
+		}
+		// files before the rows: nginx renders TLS for every certificate with a PEM (also in the dry run's nginx -t)
+		for i, c := range list {
+			if !c.Ready() {
+				continue
+			}
+			// the files are removed again on failure: never write into the directory of another certificate
+			if _, err := os.Lstat(filepath.Join(s.dir, c.ID)); !errors.Is(err, os.ErrNotExist) {
+				removeWritten()
+				if err == nil {
+					err = invalid("id", "already in use")
+				}
+				return &ItemError{Kind: "certificate", Index: i, Err: err}
+			}
+			written = append(written, c.ID)
+			if err := WriteFiles(s.dir, c); err != nil {
+				removeWritten()
+				return &ItemError{Kind: "certificate", Index: i, Err: err}
+			}
+		}
+		insert := func(ctx context.Context, tx *sql.Tx) error {
+			for i := range creds {
+				if err := s.repo.CreateDNSCredential(ctx, tx, &creds[i]); err != nil {
+					return &ItemError{Kind: "dns_credential", Index: i, Err: err}
+				}
+			}
+			for i := range list {
+				if err := s.checkCredential(ctx, tx, list[i]); err != nil {
+					return &ItemError{Kind: "certificate", Index: i, Err: err}
+				}
+				if err := s.repo.CreateCertificate(ctx, tx, &list[i]); err != nil {
+					return &ItemError{Kind: "certificate", Index: i, Err: err}
+				}
+			}
+			inserted = true
+			return nil
+		}
+		err := apply(insert)
+		if err == nil && !inserted {
+			err = errors.New("certificate import: apply did not run insert")
+		}
+		if failed(err) {
+			removeWritten()
+		}
+		return err
+	})
+	if failed(err) {
+		return err
+	}
+	for _, d := range creds {
+		s.record(ctx, a, "dns_credential.created", "dns_credential", d.ID, credDetails(d))
+	}
+	for _, c := range list {
+		s.record(ctx, a, "certificate.created", "certificate", c.ID, map[string]any{"after": certDetails(c)})
+	}
+	if anyACME {
+		s.Kick()
+	}
+	return err
 }
