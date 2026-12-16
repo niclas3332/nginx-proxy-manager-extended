@@ -132,6 +132,10 @@ func NewService(ctx context.Context, o Options) (*Service, error) {
 // Settings returns the current global settings.
 func (s *Service) Settings() Settings { return *s.settings.Load() }
 
+// SettingsInvalid reports whether the stored settings did not parse or
+// validate at start and no valid settings were saved since.
+func (s *Service) SettingsInvalid() bool { return s.invalid.Load() }
+
 // UpdateSettings validates and stores in, records the audit entry
 // analytics_settings.updated and applies the settings at once. Validation
 // errors are *hosts.ValidationError.

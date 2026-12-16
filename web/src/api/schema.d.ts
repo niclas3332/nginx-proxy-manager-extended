@@ -1010,6 +1010,38 @@ export interface components {
              */
             raw_retention_days: number;
         };
+        AnalyticsSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AnalyticsSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description For anonymize_after: days until a full IP is truncated (1..3650)
+             * @example 7
+             */
+            anonymize_days: number;
+            /**
+             * @description store or drop (bot requests get no row; metrics still count)
+             * @example store
+             */
+            bots: string;
+            /**
+             * @description Global privacy level: full, anonymize_after, anonymous (IPv4 /24, IPv6 /48), no_ip or off (no rows; metrics still count). Hosts can set their own level. A stricter level also applies to stored rows; a looser level never restores data.
+             * @example anonymize_after
+             */
+            privacy: string;
+            /**
+             * Format: int64
+             * @description Days raw request rows are kept (1..3650). Minute rollups are kept 7 days, hour rollups 365 days, day rollups forever.
+             * @example 30
+             */
+            raw_retention_days: number;
+            /** @description true when the stored settings could not be read at start: no requests are stored (global level off) until valid settings are saved */
+            stored_invalid: boolean;
+        };
         AnalyticsSummaryBody: {
             /**
              * Format: uri
@@ -3941,7 +3973,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AnalyticsSettingsBody"];
+                    "application/json": components["schemas"]["AnalyticsSettingsOutputBody"];
                 };
             };
             /** @description Error */
@@ -3974,7 +4006,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AnalyticsSettingsBody"];
+                    "application/json": components["schemas"]["AnalyticsSettingsOutputBody"];
                 };
             };
             /** @description Error */

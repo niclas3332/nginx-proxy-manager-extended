@@ -4,6 +4,7 @@ import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
 import type { Certificate } from "../../lib/certs";
+import { analyticsRetry } from "../../lib/problem";
 
 export { useAccessLists, type AccessList } from "../access-lists/api";
 export { useNetworks, type Network } from "../networks/api";
@@ -12,15 +13,17 @@ export { useProxyProfiles, type ProxyProfile } from "../proxy-profiles/api";
 export type Host = components["schemas"]["HostBody"];
 export type HostInput = components["schemas"]["HostInputBody"];
 export type HostChange = components["schemas"]["HostChangeBody"];
-export type AnalyticsSettings = components["schemas"]["AnalyticsSettingsBody"];
+/** GET /settings/analytics; stored_invalid: the stored settings were unreadable and nothing is stored until a save. */
+export type AnalyticsSettings = components["schemas"]["AnalyticsSettingsOutputBody"];
 
 function invalidateHosts() {
   return queryClient.invalidateQueries({ queryKey: qk.hosts });
 }
 
-export function useHosts() {
+export function useHosts(enabled = true) {
   return useQuery({
     queryKey: qk.hosts,
+    enabled,
     queryFn: async () => unwrap(await api.GET("/api/v1/hosts")).hosts ?? [],
   });
 }
@@ -75,5 +78,6 @@ export function useAnalyticsSettings() {
   return useQuery({
     queryKey: qk.analyticsSettings,
     queryFn: async (): Promise<AnalyticsSettings> => unwrap(await api.GET("/api/v1/settings/analytics")),
+    retry: analyticsRetry,
   });
 }

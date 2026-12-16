@@ -20,9 +20,10 @@ const notManagedCode = "nginx_unavailable";
  * nginx process state, refreshed every 30 s. 503 nginx_unavailable (npme runs with NPME_NGINX=off) is final: no
  * retry, no polling.
  */
-export function useNginxStatus() {
+export function useNginxStatus(enabled = true) {
   return useQuery({
     queryKey: qk.nginxStatus,
+    enabled,
     queryFn: async (): Promise<NginxStatus> => unwrap(await api.GET("/api/v1/nginx/status")),
     retry: nginxRetry,
     refetchInterval: (q) => (problemCode(q.state.error) === notManagedCode ? false : 30_000),

@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
-import { BarChart3, Info } from "lucide-react";
+import { BarChart3, Info, TriangleAlert } from "lucide-react";
 import { useState } from "react";
-import { Controller, useForm, useWatch } from "react-hook-form";
+import { Controller, useForm } from "react-hook-form";
 import { api, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
@@ -52,7 +52,8 @@ const levels = [
   },
 ];
 
-const strictness = Object.fromEntries(levels.map((l, i) => [l.value, i]));
+/** How much a level removes from stored rows; same ranks as levelRank in internal/analytics (no_ip and off remove the same). */
+const strictness: Record<string, number> = { full: 0, anonymize_after: 1, anonymous: 2, no_ip: 3, off: 3 };
 
 const botOptions = [
   { value: "store", title: "Store bot requests", description: "Search engines, crawlers and scanners are stored; analytics can show or hide them." },
@@ -72,11 +73,16 @@ function losses(saved: AnalyticsSettings, next: Values): string[] {
   const from = strictness[saved.privacy] ?? 0;
   const to = strictness[next.privacy] ?? 0;
   if (to > from) {
-    if (next.privacy === "anonymize_after") out.push(`Full IP addresses older than ${next.anonymize_days} days are shortened.`);
-    else if (next.privacy === "anonymous") out.push("All stored full IP addresses are shortened to their network.");
-    else out.push("All stored IP addresses are removed.");
-  } else if (next.privacy === "anonymize_after" && saved.privacy === "anonymize_after" && next.anonymize_days < saved.anonymize_days) {
-    out.push(`Full IP addresses older than ${next.anonymize_days} days (instead of ${saved.anonymize_days}) are shortened.`);
+    const global = "for hosts that use the global level";
+    if (next.privacy === "anonymize_after") out.push(`Full IP addresses older than ${next.anonymize_days} days are shortened ${global}.`);
+    else if (next.privacy === "anonymous") out.push(`All stored full IP addresses are shortened to their network ${global}.`);
+    else out.push(`All stored IP addresses are removed ${global}.`);
+  }
+  // The days also apply to hosts that chose "Shorten after some days" themselves.
+  if (next.anonymize_days < saved.anonymize_days) {
+    out.push(
+      `Full IP addresses older than ${next.anonymize_days} days (instead of ${saved.anonymize_days}) are shortened for hosts that use the “Shorten IP addresses after some days” level.`,
+    );
   }
   if (next.raw_retention_days < saved.raw_retention_days) {
     out.push(`Single requests older than ${next.raw_retention_days} days are deleted (only the totals stay).`);
@@ -95,7 +101,6 @@ function SettingsForm({ saved, readOnly }: { saved: AnalyticsSettings; readOnly:
   const form = useForm<Values>({ defaultValues: toValues(saved) });
   // The settings have no updated_at; their values are the version.
   const guard = useStaleGuard(form, JSON.stringify(toValues(saved)), () => toValues(saved));
-  const privacy = useWatch({ control: form.control, name: "privacy" });
   const [confirm, setConfirm] = useState<{ values: Values; lost: string[] } | null>(null);
 
   const save = useMutation({
@@ -113,6 +118,7 @@ function SettingsForm({ saved, readOnly }: { saved: AnalyticsSettings; readOnly:
   const errorOf = (name: keyof Values) => form.formState.errors[name]?.message ?? serverErrors[name];
 
   const submit = form.handleSubmit((v) => {
+    save.reset();
     const lost = losses(saved, v);
     if (lost.length > 0) setConfirm({ values: v, lost });
     else save.mutate(v);
@@ -120,6 +126,15 @@ function SettingsForm({ saved, readOnly }: { saved: AnalyticsSettings; readOnly:
 
   return (
     <form noValidate onSubmit={submit} className="space-y-6">
+      {saved.stored_invalid && (
+        <div role="alert" className="flex gap-3 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-3 text-sm">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
+          <div>
+            <p className="font-medium">Stored settings were unreadable. Nothing is stored until you save them.</p>
+            <p className="mt-0.5 text-[13px] text-muted">The form shows the defaults with the level off. Choose your settings and save.</p>
+          </div>
+        </div>
+      )}
       {guard.stale && <StaleNote what="configuration" onReload={guard.reload} />}
       <fieldset disabled={readOnly} className="min-w-0 space-y-6">
         <Controller
@@ -148,16 +163,14 @@ function SettingsForm({ saved, readOnly }: { saved: AnalyticsSettings; readOnly:
         </div>
 
         <div className="grid gap-5 sm:grid-cols-2">
-          {privacy === "anonymize_after" && (
-            <FormField
-              label="Shorten IP addresses after"
-              required
-              error={errorOf("anonymize_days")}
-              help="Days npme keeps the complete IP address of a request (1 to 3650)."
-            >
-              <Input type="number" inputMode="numeric" min={1} max={3650} className="sm:max-w-40" {...form.register("anonymize_days", dayRules("a number"))} />
-            </FormField>
-          )}
+          <FormField
+            label="Shorten IP addresses after"
+            required
+            error={errorOf("anonymize_days")}
+            help="Days (1 to 3650). Used by the “Shorten IP addresses after some days” level, globally or on hosts that choose it."
+          >
+            <Input type="number" inputMode="numeric" min={1} max={3650} className="sm:max-w-40" {...form.register("anonymize_days", dayRules("a number"))} />
+          </FormField>
           <FormField
             label="Keep single requests for"
             required
@@ -185,11 +198,18 @@ function SettingsForm({ saved, readOnly }: { saved: AnalyticsSettings; readOnly:
         <p className="text-[13px] text-muted">You can see these settings, but changing them needs the settings:write permission.</p>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
-          <Button type="submit" pending={save.isPending} disabled={!form.formState.isDirty}>
+          <Button type="submit" pending={save.isPending} disabled={!form.formState.isDirty && !saved.stored_invalid}>
             Save analytics settings
           </Button>
           {form.formState.isDirty && (
-            <Button variant="ghost" onClick={() => form.reset()} disabled={save.isPending}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                form.reset();
+                save.reset();
+              }}
+              disabled={save.isPending}
+            >
               Discard changes
             </Button>
           )}

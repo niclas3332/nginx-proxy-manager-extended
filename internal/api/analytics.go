@@ -19,24 +19,30 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
-type analyticsSettingsBody struct {
+// AnalyticsSettingsBody is the request body of PUT /settings/analytics.
+type AnalyticsSettingsBody struct {
 	Privacy          string `json:"privacy" example:"anonymize_after" doc:"Global privacy level: full, anonymize_after, anonymous (IPv4 /24, IPv6 /48), no_ip or off (no rows; metrics still count). Hosts can set their own level. A stricter level also applies to stored rows; a looser level never restores data."`
 	AnonymizeDays    int    `json:"anonymize_days" example:"7" doc:"For anonymize_after: days until a full IP is truncated (1..3650)"`
 	RawRetentionDays int    `json:"raw_retention_days" example:"30" doc:"Days raw request rows are kept (1..3650). Minute rollups are kept 7 days, hour rollups 365 days, day rollups forever."`
 	Bots             string `json:"bots" example:"store" doc:"store or drop (bot requests get no row; metrics still count)"`
 }
 
+type analyticsSettingsOutputBody struct {
+	AnalyticsSettingsBody
+	StoredInvalid bool `json:"stored_invalid" doc:"true when the stored settings could not be read at start: no requests are stored (global level off) until valid settings are saved"`
+}
+
 type analyticsSettingsOutput struct {
-	Body analyticsSettingsBody
+	Body analyticsSettingsOutputBody
 }
 
 type updateAnalyticsSettingsInput struct {
 	clientInfo
-	Body analyticsSettingsBody
+	Body AnalyticsSettingsBody
 }
 
-func analyticsSettingsResponse(s analytics.Settings) *analyticsSettingsOutput {
-	return &analyticsSettingsOutput{Body: analyticsSettingsBody(s)}
+func analyticsSettingsResponse(s analytics.Settings, invalid bool) *analyticsSettingsOutput {
+	return &analyticsSettingsOutput{Body: analyticsSettingsOutputBody{AnalyticsSettingsBody: AnalyticsSettingsBody(s), StoredInvalid: invalid}}
 }
 
 func analyticsUnavailable() error {
@@ -52,7 +58,7 @@ func registerAnalytics(h huma.API, d Deps) {
 		if d.Analytics == nil {
 			return nil, analyticsUnavailable()
 		}
-		return analyticsSettingsResponse(d.Analytics.Settings()), nil
+		return analyticsSettingsResponse(d.Analytics.Settings(), d.Analytics.SettingsInvalid()), nil
 	})
 
 	Register(h, huma.Operation{
@@ -73,7 +79,7 @@ func registerAnalytics(h huma.API, d Deps) {
 			d.Log.Error("update analytics settings", "error", err)
 			return nil, internalError()
 		}
-		return analyticsSettingsResponse(saved), nil
+		return analyticsSettingsResponse(saved, false), nil
 	})
 
 	registerAnalyticsQueries(h, d)

@@ -11,7 +11,7 @@ export const privacyLevels: Record<string, { label: string; description: string 
   anonymize_after: { label: "Anonymize later", description: "Keeps complete IP addresses for some days, then shortens them." },
   anonymous: { label: "Anonymous", description: "Keeps only shortened IP addresses." },
   no_ip: { label: "No IP addresses", description: "Logs requests without any IP address." },
-  off: { label: "Off", description: "Logs no requests; only the counters on the dashboard." },
+  off: { label: "Off", description: "Nothing is stored; only the /metrics counters count these requests." },
 };
 
 /** Analytics privacy of the host. "" follows the global setting, whose level is shown when the user may read it. */

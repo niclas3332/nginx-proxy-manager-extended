@@ -358,6 +358,48 @@ components:
         - raw_retention_days
         - bots
       type: object
+    AnalyticsSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AnalyticsSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        anonymize_days:
+          description: "For anonymize_after: days until a full IP is truncated (1..3650)"
+          examples:
+            - 7
+          format: int64
+          type: integer
+        bots:
+          description: store or drop (bot requests get no row; metrics still count)
+          examples:
+            - store
+          type: string
+        privacy:
+          description: "Global privacy level: full, anonymize_after, anonymous (IPv4 /24, IPv6 /48), no_ip or off (no rows; metrics still count). Hosts can set their own level. A stricter level also applies to stored rows; a looser level never restores data."
+          examples:
+            - anonymize_after
+          type: string
+        raw_retention_days:
+          description: Days raw request rows are kept (1..3650). Minute rollups are kept 7 days, hour rollups 365 days, day rollups forever.
+          examples:
+            - 30
+          format: int64
+          type: integer
+        stored_invalid:
+          description: "true when the stored settings could not be read at start: no requests are stored (global level off) until valid settings are saved"
+          type: boolean
+      required:
+        - stored_invalid
+        - privacy
+        - anonymize_days
+        - raw_retention_days
+        - bots
+      type: object
     AnalyticsSummaryBody:
       additionalProperties: false
       properties:
@@ -4666,7 +4708,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AnalyticsSettingsBody"
+                $ref: "#/components/schemas/AnalyticsSettingsOutputBody"
           description: OK
         default:
           content:
@@ -4694,7 +4736,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AnalyticsSettingsBody"
+                $ref: "#/components/schemas/AnalyticsSettingsOutputBody"
           description: OK
         default:
           content:

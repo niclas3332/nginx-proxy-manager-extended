@@ -100,7 +100,7 @@ func TestAnalyticsSettingsAPI(t *testing.T) {
 	}
 	f.deps.Analytics = svc
 	f.handler, _ = New(f.deps)
-	if rec := f.do("GET", path, "", bearer, ""); rec.Code != 200 || decode(t, rec)["privacy"] != "off" {
+	if rec := f.do("GET", path, "", bearer, ""); rec.Code != 200 || decode(t, rec)["privacy"] != "off" || decode(t, rec)["stored_invalid"] != true {
 		t.Fatalf("get with corrupt settings: %d %s", rec.Code, rec.Body)
 	}
 	if rec := f.do("PUT", path, valid, csrf, cookie); rec.Code != 200 {

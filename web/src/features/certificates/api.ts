@@ -17,9 +17,10 @@ function invalidate() {
 }
 
 /** All certificates; polls every 5 s while any is pending. Same key and data as the host form's list. */
-export function useCertificateList() {
+export function useCertificateList(enabled = true) {
   return useQuery({
     queryKey: qk.certificates,
+    enabled,
     queryFn: async (): Promise<Certificate[]> => unwrap(await api.GET("/api/v1/certificates")).certificates ?? [],
     refetchInterval: (q) => (q.state.data?.some((c) => c.status === "pending") ? pollMs : false),
   });

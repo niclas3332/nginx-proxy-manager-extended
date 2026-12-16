@@ -15,7 +15,7 @@ import {
 import { useMemo, type ReactNode } from "react";
 import { Link } from "react-router";
 import { Area, AreaChart, Tooltip, XAxis, YAxis, type TooltipContentProps } from "recharts";
-import { api, ApiError, unwrap } from "../../api/client";
+import { api, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import type { components } from "../../api/schema";
 import { EmptyState } from "../../components/EmptyState";
@@ -30,7 +30,7 @@ import { Tooltip as Hint } from "../../components/ui/tooltip";
 import { certState, type Certificate } from "../../lib/certs";
 import { cn } from "../../lib/cn";
 import { deltaPercent, formatBytes, formatMs, formatNumber, formatPercent, formatRelative } from "../../lib/format";
-import { problemCode, toProblem } from "../../lib/problem";
+import { analyticsRetry, problemCode, toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { useCertificateList } from "../certificates/api";
 import { useHosts, type Host } from "../hosts/api";
@@ -49,12 +49,11 @@ const hourMs = 3600_000;
 
 // ---- Analytics queries: the last 24 h (the API default range), refreshed every minute ----
 
-/** Like the default retry rule, but analytics_unavailable (storage off) is final. */
-function analyticsRetry(failureCount: number, error: Error): boolean {
-  return problemCode(error) !== offCode && !(error instanceof ApiError && error.status < 500) && failureCount < 2;
-}
-
-const live = { retry: analyticsRetry, refetchInterval: 60_000 };
+// Refetch every minute; with analytics off (503) the polling stops.
+const live = {
+  retry: analyticsRetry,
+  refetchInterval: (q: { state: { error: Error | null } }) => (problemCode(q.state.error) === offCode ? false : 60_000),
+};
 
 function useSummary() {
   const query = { compare: "previous" };
@@ -104,19 +103,26 @@ type Kpi = {
   exact?: (n: number) => string;
   /** true: a rise is bad (errors, slowness); undefined: a rise is neither good nor bad. */
   upIsBad?: boolean;
+  /** The value is a ratio: the delta is the difference in percentage points, not a relative change. */
+  ratio?: boolean;
+  /** Only meaningful with requests: no delta when either range had none (an average of nothing is 0). */
+  needsRequests?: boolean;
 };
 
 const kpis: Kpi[] = [
   { label: "Requests", value: (t) => t.requests, format: (n) => compact.format(n), exact: formatNumber },
   { label: "Unique visitors", value: (t) => t.visitors, format: (n) => compact.format(n), exact: formatNumber },
   { label: "Traffic sent", value: (t) => t.bytes_out, format: formatBytes, exact: (n) => `${formatNumber(n)} bytes` },
-  { label: "Error rate (5xx)", value: (t) => t.error_rate, format: formatPercent, upIsBad: true },
-  { label: "Avg. response time", value: (t) => t.avg_response_ms, format: formatMs, upIsBad: true },
+  { label: "Error rate (5xx)", value: (t) => t.error_rate, format: formatPercent, upIsBad: true, ratio: true, needsRequests: true },
+  { label: "Avg. response time", value: (t) => t.avg_response_ms, format: formatMs, upIsBad: true, needsRequests: true },
 ];
 
-/** Change against the previous 24 h: arrow + percent; red/green only where a rise is clearly bad. */
-function Delta({ cur, prev, upIsBad }: { cur: number; prev: number; upIsBad?: boolean }) {
-  const d = deltaPercent(cur, prev);
+/**
+ * Change against the previous 24 h: arrow + percent (ratios: percentage points); red/green only where a rise is
+ * clearly bad.
+ */
+function Delta({ cur, prev, upIsBad, ratio }: { cur: number; prev: number; upIsBad?: boolean; ratio?: boolean }) {
+  const d = ratio ? (cur - prev) * 100 : deltaPercent(cur, prev);
   if (d === null || Math.abs(d) < 0.05) {
     const text = d === null && cur > 0 ? "Up from 0" : "No change";
     return <span className="text-muted">{text}</span>;
@@ -124,7 +130,8 @@ function Delta({ cur, prev, upIsBad }: { cur: number; prev: number; upIsBad?: bo
   const up = d > 0;
   const Icon = up ? ArrowUpRight : ArrowDownRight;
   const tone = upIsBad === undefined ? "text-muted" : up === upIsBad ? "text-danger" : "text-ok";
-  const amount = `${new Intl.NumberFormat("en-GB", { maximumFractionDigits: Math.abs(d) < 10 ? 1 : 0 }).format(Math.abs(d))}%`;
+  const n = new Intl.NumberFormat("en-GB", { maximumFractionDigits: Math.abs(d) < 10 ? 1 : 0 }).format(Math.abs(d));
+  const amount = ratio ? `${n} ${n === "1" ? "point" : "points"}` : `${n}%`;
   return (
     <span className={cn("inline-flex items-center gap-0.5 font-medium", tone)}>
       <Icon className="size-3.5" aria-hidden />
@@ -137,7 +144,9 @@ function Delta({ cur, prev, upIsBad }: { cur: number; prev: number; upIsBad?: bo
 
 function KpiTile({ kpi, summary }: { kpi: Kpi; summary: Summary }) {
   const v = kpi.value(summary);
-  const prev = summary.previous ? kpi.value(summary.previous) : undefined;
+  const prevTotals = summary.previous;
+  const comparable = prevTotals && (!kpi.needsRequests || (summary.requests > 0 && prevTotals.requests > 0));
+  const prev = comparable ? kpi.value(prevTotals) : undefined;
   return (
     <div className="min-w-0">
       <dt className="text-[13px] text-muted">{kpi.label}</dt>
@@ -152,7 +161,7 @@ function KpiTile({ kpi, summary }: { kpi: Kpi; summary: Summary }) {
           <span title={kpi.exact?.(v)}>{kpi.format(v)}</span>
         )}
       </dd>
-      <dd className="mt-1 text-xs">{typeof v === "number" && typeof prev === "number" ? <Delta cur={v} prev={prev} upIsBad={kpi.upIsBad} /> : " "}</dd>
+      <dd className="mt-1 text-xs">{typeof v === "number" && typeof prev === "number" ? <Delta cur={v} prev={prev} upIsBad={kpi.upIsBad} ratio={kpi.ratio} /> : " "}</dd>
     </div>
   );
 }
@@ -183,7 +192,8 @@ function KpiTiles({ summary }: { summary: UseQueryResult<Summary> }) {
 
 // ---- Requests sparkline ----
 
-type HourBucket = { t: number; requests: number; errors: number };
+/** complete: requests of finished hours; partial: the current hour (and the hour before, so the lines join). */
+type HourBucket = { t: number; requests: number; errors: number; complete?: number | null; partial?: number | null; current?: boolean };
 
 /** Sums the minute (or hour) buckets into hours, so the line reads as a day at a glance. */
 function byHour(points: Point[]): HourBucket[] {
@@ -198,6 +208,13 @@ function byHour(points: Point[]): HourBucket[] {
       out.push({ t, requests: p.requests, errors: p.errors });
     }
   }
+  const n = out.length;
+  out.forEach((b, i) => {
+    b.complete = i < n - 1 ? b.requests : null;
+    b.partial = i >= n - 2 ? b.requests : null;
+    // The range ends now, so the last bucket is the hour that is not over yet.
+    b.current = i === n - 1;
+  });
   return out;
 }
 
@@ -207,7 +224,7 @@ function SparkTooltip({ active, payload }: TooltipContentProps) {
   return (
     <div className="rounded-md border border-line bg-surface px-2.5 py-1.5 text-xs shadow-md">
       <p className="text-muted">
-        {hourFmt.format(b.t)} to {timeFmt.format(b.t + hourMs)}
+        {hourFmt.format(b.t)} to {b.current ? "now (hour not over yet)" : timeFmt.format(b.t + hourMs)}
       </p>
       <p className="mt-0.5 font-medium tabular-nums">{formatNumber(b.requests)} requests</p>
       {b.errors > 0 && <p className="text-danger tabular-nums">{formatNumber(b.errors)} with a 5xx error</p>}
@@ -244,7 +261,7 @@ function Sparkline({ points }: { points: UseQueryResult<Point[]> }) {
           <Tooltip content={SparkTooltip} cursor={{ stroke: "currentColor", strokeOpacity: 0.35 }} isAnimationActive={false} />
           <Area
             type="monotone"
-            dataKey="requests"
+            dataKey="complete"
             stroke="currentColor"
             strokeWidth={2}
             fill="currentColor"
@@ -252,11 +269,23 @@ function Sparkline({ points }: { points: UseQueryResult<Point[]> }) {
             isAnimationActive={false}
             activeDot={{ r: 4, fill: "currentColor", stroke: "var(--color-surface)", strokeWidth: 2 }}
           />
+          {/* The current hour is not over: dashed, so a low last value does not read as a drop. */}
+          <Area
+            type="monotone"
+            dataKey="partial"
+            stroke="currentColor"
+            strokeWidth={2}
+            strokeDasharray="4 3"
+            fill="currentColor"
+            fillOpacity={0.05}
+            isAnimationActive={false}
+            activeDot={{ r: 4, fill: "currentColor", stroke: "var(--color-surface)", strokeWidth: 2 }}
+          />
         </AreaChart>
       </div>
       <div className="mt-1 flex justify-between text-[11px] text-muted" aria-hidden>
         <span>24 h ago</span>
-        <span>now</span>
+        <span>now (dashed: this hour so far)</span>
       </div>
     </div>
   );
@@ -422,9 +451,10 @@ function SourceError({ what, query }: { what: string; query: UseQueryResult<unkn
 }
 
 function AttentionCard({ canCerts, canHosts }: { canCerts: boolean; canHosts: boolean }) {
-  const certs = useCertificateList();
-  const hosts = useHosts();
-  const nginx = useNginxStatus();
+  // Only what the user may read is loaded; the sources below follow the same checks.
+  const certs = useCertificateList(canCerts);
+  const hosts = useHosts(canHosts);
+  const nginx = useNginxStatus(canHosts);
   const now = certs.dataUpdatedAt;
 
   const items = useMemo(() => {

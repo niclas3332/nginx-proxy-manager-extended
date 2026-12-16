@@ -37,3 +37,15 @@ export function toProblem(e: unknown): Problem {
 export function problemCode(e: unknown): string | undefined {
   return e instanceof ApiError ? e.problem.code : undefined;
 }
+
+/** Analytics answers a retry rarely changes: storage off, or a query that ran into the 15 s limit. */
+const analyticsFinalCodes = new Set(["analytics_unavailable", "analytics_query_timeout"]);
+
+/**
+ * Retry rule of analytics queries: like the default (no retry on 4xx, two on other errors), but at most one retry on
+ * analytics_unavailable and analytics_query_timeout.
+ */
+export function analyticsRetry(failureCount: number, error: Error): boolean {
+  if (error instanceof ApiError && analyticsFinalCodes.has(error.problem.code)) return failureCount < 1;
+  return !(error instanceof ApiError && error.status < 500) && failureCount < 2;
+}
