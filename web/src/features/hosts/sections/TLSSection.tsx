@@ -72,7 +72,7 @@ export function TLSSection({ form, certificates, certsError }: { form: HostFormA
             }
           >
             <Select
-              value={field.value || (admin ? undefined : none)}
+              value={field.value || (admin ? "" : none)}
               onValueChange={(v) => {
                 const id = v === none ? "" : v;
                 field.onChange(id);

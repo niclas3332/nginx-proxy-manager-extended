@@ -70,7 +70,7 @@ test.describe.serial("smoke", () => {
   });
 
   test("analytics shows tracked requests", async ({ page }) => {
-    test.setTimeout(120_000);
+    test.setTimeout(60_000);
     for (let i = 0; i < 5; i++) await request("/e2e-path");
 
     await login(page);
@@ -78,8 +78,7 @@ test.describe.serial("smoke", () => {
     // The card title also holds the source badge ("Pages raw").
     const pages = page.locator("section").filter({ has: page.getByRole("heading", { name: /^Pages/ }) });
     const row = pages.getByRole("button", { name: /\/e2e-path/ });
-    // The overview's relative range ends at the last full minute ("until 14:05"), so the requests show up once their
-    // minute has passed: up to 60 s plus the time until they are stored.
+    // Relative ranges include the current minute, so the requests show up once they are stored (a few seconds).
     await expect
       .poll(
         async () => {
@@ -89,7 +88,7 @@ test.describe.serial("smoke", () => {
             () => false,
           );
         },
-        { timeout: 80_000, intervals: [1_000] },
+        { timeout: 30_000, intervals: [1_000] },
       )
       .toBe(true);
 

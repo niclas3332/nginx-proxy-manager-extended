@@ -257,11 +257,13 @@ export function TimeseriesChart({ state, now, onChange }: { state: AnalyticsStat
       rows[i] = row;
     }
     const requests = list.reduce((a, s) => a + s.points.reduce((b, p) => b + p.requests, 0), 0);
-    // The last bucket is still running when the range ends inside it (hour and day buckets of a relative range).
+    // The last bucket is still running when the range ends inside it (hour and day buckets of a relative range) or
+    // when it ends after the answer was loaded (the current minute of a relative range).
     const last = rows[rows.length - 1]?.t;
-    const partialFrom = last !== undefined && last + (STEP_MS[d.step] ?? 60_000) > d.to ? last : null;
+    const lastEnd = last === undefined ? 0 : last + (STEP_MS[d.step] ?? 60_000);
+    const partialFrom = last !== undefined && (lastEnd > d.to || lastEnd > query.dataUpdatedAt) ? last : null;
     return { lines, rows, requests, single, step: d.step, from: d.from, to: d.to, partialFrom };
-  }, [query.data, group, metric, hostName]);
+  }, [query.data, query.dataUpdatedAt, group, metric, hostName]);
 
   const header = (
     <div className="flex flex-wrap items-center gap-2">

@@ -13,8 +13,8 @@ import { Select } from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { fieldErrors } from "../../lib/problem";
-import { useDryRunSave } from "../../lib/useDryRunSave";
-import { StaleNote, useStaleGuard } from "../access-lists/useStaleGuard";
+import { savedButNotLoaded, useDryRunSave } from "../../lib/useDryRunSave";
+import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { saveProxyProfile, useProxyProfiles, type ProxyProfile, type ProxyProfileInput } from "./api";
 
 export const kindOptions = [
@@ -99,10 +99,10 @@ function ProfileForm({ profile, onDone }: { profile?: ProxyProfile; onDone: () =
   const id = profile?.id;
   const all = useProxyProfiles();
   const form = useForm<Values>({ defaultValues: toValues(profile) });
-  const guard = useStaleGuard(form, profile?.updated_at, () => toValues(profile));
   const [kind, autoUpdate] = useWatch({ control: form.control, name: ["kind", "auto_update"] });
   const send = useCallback((body: ProxyProfileInput, dryRun: boolean) => saveProxyProfile(body, id, dryRun), [id]);
   const save = useDryRunSave(send);
+  const guard = useStaleGuard(form, profile?.updated_at, () => toValues(profile), save.pending);
   const placed = useMemo(() => (save.problem ? placeErrors(save.problem, form.getValues()) : null), [save.problem, form]);
   const err = (f: Field) => form.formState.errors[f]?.message ?? placed?.fields[f];
 
@@ -223,7 +223,9 @@ function ProfileForm({ profile, onDone }: { profile?: ProxyProfile; onDone: () =
               toast({ title: id ? "Proxy profile saved" : "Proxy profile created", description: r.proxy_profile.name });
               onDone();
             },
-            () => {},
+            (e) => {
+              if (savedButNotLoaded(e, "proxy profile")) onDone();
+            },
           )
         }
       />

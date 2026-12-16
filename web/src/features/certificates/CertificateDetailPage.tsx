@@ -1,5 +1,5 @@
 import { CircleAlert, LoaderCircle, RefreshCw, SearchX, TestTube, Trash2 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "../../api/client";
 import { CodeBlock } from "../../components/CodeBlock";
@@ -140,8 +140,6 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
   const creds = useDNSCredentials();
   const renew = useRenewCertificate();
   const del = useDeleteCertificate();
-  // The form starts from the saved answer: the refetched query reaches this component only after the remount.
-  const [saved, setSaved] = useState<{ key: number; cert: Certificate } | null>(null);
   const users = hosts.data?.filter((h) => h.certificate_id === cert.id);
   const usedByAdmin = users?.some((h) => h.kind === "admin");
   // The API refuses changes to the admin host's certificate without settings:write (renewing it is allowed).
@@ -286,14 +284,13 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
             )}
           </div>
           <CertificateForm
-            key={saved?.key ?? 0}
+            key={cert.id}
             source={cert.source as Source}
-            cert={saved?.cert ?? cert}
+            cert={cert}
             cancel={null}
             readOnly={adminLocked}
             onSaved={(c) => {
               toast({ title: "Certificate saved", description: c.name });
-              setSaved((s) => ({ key: (s?.key ?? 0) + 1, cert: c }));
             }}
           />
         </section>

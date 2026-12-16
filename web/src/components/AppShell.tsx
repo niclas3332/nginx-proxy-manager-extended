@@ -18,8 +18,8 @@ import {
   UsersRound,
   type LucideIcon,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
-import { Link, NavLink, useNavigate } from "react-router";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Link, NavLink, useLocation, useNavigate } from "react-router";
 import { api } from "../api/client";
 import { queryClient } from "../api/queryClient";
 import type { Me } from "../features/auth/useMe";
@@ -110,7 +110,7 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
     <nav aria-label="Main" className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
       {nav.map(({ group, items }) => (
         <div key={group}>
-          <h2 className="mb-1.5 px-1 text-xs font-medium text-muted/80">{group}</h2>
+          <h2 className="mb-1.5 px-1 text-xs font-medium text-muted">{group}</h2>
           <ul className="ml-2 border-l border-line">
             {items.map(({ to, label, icon: Icon, external }) => (
               <li key={to}>
@@ -198,6 +198,16 @@ function UserMenu({ me, compact }: { me: Me; compact?: boolean }) {
 /** Sidebar navigation (top bar + slide-in menu below lg) around every page behind the login. */
 export function AppShell({ me, children }: { me: Me; children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  // After a client-side page change, screen readers and keyboard users start at the new page (not on the first load,
+  // and not when only the query string changes, e.g. analytics filters).
+  const { pathname } = useLocation();
+  const mainRef = useRef<HTMLElement>(null);
+  const shownPath = useRef(pathname);
+  useEffect(() => {
+    if (shownPath.current === pathname) return;
+    shownPath.current = pathname;
+    mainRef.current?.focus({ preventScroll: true });
+  }, [pathname]);
   return (
     <div className="min-h-dvh lg:grid lg:grid-cols-[15rem_1fr]">
       <a
@@ -237,7 +247,7 @@ export function AppShell({ me, children }: { me: Me; children: ReactNode }) {
         <UserMenu me={me} compact />
       </header>
 
-      <main id="main" tabIndex={-1} className="min-w-0 px-4 py-6 outline-none sm:px-6 lg:px-10 lg:py-8">
+      <main ref={mainRef} id="main" tabIndex={-1} className="min-w-0 px-4 py-6 outline-none sm:px-6 lg:px-10 lg:py-8">
         <div className="mx-auto max-w-6xl">{children}</div>
       </main>
     </div>

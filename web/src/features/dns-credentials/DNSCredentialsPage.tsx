@@ -55,6 +55,8 @@ export function DNSCredentialsPage() {
   const remove = can("certs:delete");
   const providerName = (code: string) => providers.data?.find((p) => p.code === code)?.name ?? code;
   const usersOf = (id: string) => certs.data?.filter((c) => c.dns_credential_id === id);
+  // The newest stored version, so the dialog notices a change made elsewhere while it is open.
+  const editedCredential = editing === "new" || editing === null ? undefined : (creds.data?.find((c) => c.id === editing.id) ?? editing);
 
   const addButton = write && (
     <Button onClick={() => setEditing("new")}>
@@ -159,7 +161,7 @@ export function DNSCredentialsPage() {
       <DNSCredentialDialog
         open={editing !== null}
         onOpenChange={(o) => !o && setEditing(null)}
-        credential={editing === "new" || editing === null ? undefined : editing}
+        credential={editedCredential}
       />
       <ConfirmDialog
         open={deleting !== null}

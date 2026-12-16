@@ -19,10 +19,10 @@ import { toast } from "../../components/ui/toast";
 import { describeCIDR } from "../../lib/cidr";
 import { cn } from "../../lib/cn";
 import { fieldErrors } from "../../lib/problem";
-import { useDryRunSave } from "../../lib/useDryRunSave";
+import { savedButNotLoaded, useDryRunSave } from "../../lib/useDryRunSave";
 import { useCan } from "../auth/useMe";
 import { saveAccessList, useAccessList, type AccessList, type AccessListInput } from "./api";
-import { StaleNote, useStaleGuard } from "./useStaleGuard";
+import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 
 type UserValues = { username: string; password: string; /** Username as stored; "" for a user added in this form. */ stored: string };
 type Values = {
@@ -146,7 +146,7 @@ function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boole
   const focusFirstError = useCallback(() => formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(), []);
   const mapped = useMemo(() => (save.problem ? mapProblem(save.problem) : null), [save.problem]);
   const err = (name: FieldPath<Values>) => form.getFieldState(name, form.formState).error?.message;
-  const guard = useStaleGuard(form, list?.updated_at, () => toForm(list));
+  const guard = useStaleGuard(form, list?.updated_at, () => toForm(list), save.pending);
 
   useEffect(() => {
     if (!mapped) return;
@@ -401,7 +401,9 @@ function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boole
               toast({ title: id ? "Access list saved" : "Access list created", description: r.access_list.name });
               navigate("/access-lists");
             },
-            () => {},
+            (e) => {
+              if (savedButNotLoaded(e, "access list")) navigate("/access-lists");
+            },
           )
         }
       />

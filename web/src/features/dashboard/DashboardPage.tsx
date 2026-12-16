@@ -29,8 +29,9 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { Tooltip as Hint } from "../../components/ui/tooltip";
 import { certState, type Certificate } from "../../lib/certs";
 import { cn } from "../../lib/cn";
-import { deltaPercent, formatBytes, formatMs, formatNumber, formatPercent, formatRelative } from "../../lib/format";
+import { deltaPercent, formatBytes, formatNumber, formatPercent, formatRelative } from "../../lib/format";
 import { analyticsRetry, problemCode, toProblem } from "../../lib/problem";
+import { domainLabel, fineMs } from "../analytics/labels";
 import { useCan } from "../auth/useMe";
 import { useCertificateList } from "../certificates/api";
 import { useHosts, type Host } from "../hosts/api";
@@ -88,11 +89,6 @@ const compact = new Intl.NumberFormat("en-GB", { notation: "compact", maximumFra
 const hourFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", hour: "2-digit", minute: "2-digit" });
 const timeFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
 
-/** "Unknown domains" for the default server (_), else the domain. */
-function domainLabel(key: string): string {
-  return key === "_" ? "Unknown domains" : key;
-}
-
 // ---- KPI tiles ----
 
 type Kpi = {
@@ -114,7 +110,7 @@ const kpis: Kpi[] = [
   { label: "Unique visitors", value: (t) => t.visitors, format: (n) => compact.format(n), exact: formatNumber },
   { label: "Traffic sent", value: (t) => t.bytes_out, format: formatBytes, exact: (n) => `${formatNumber(n)} bytes` },
   { label: "Error rate (5xx)", value: (t) => t.error_rate, format: formatPercent, upIsBad: true, ratio: true, needsRequests: true },
-  { label: "Avg. response time", value: (t) => t.avg_response_ms, format: formatMs, upIsBad: true, needsRequests: true },
+  { label: "Avg. response time", value: (t) => t.avg_response_ms, format: fineMs, upIsBad: true, needsRequests: true },
 ];
 
 /**

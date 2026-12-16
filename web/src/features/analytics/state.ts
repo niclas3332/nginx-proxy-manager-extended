@@ -1,5 +1,7 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
+import { qk } from "../../api/keys";
 
 // The analytics page state lives in the URL only (shareable, bookmarkable, back button). Bad or stale values fall
 // back to the default of that part, so a hand-edited URL never crashes the page or sends a request the API rejects.
@@ -35,6 +37,8 @@ export const RAW_ONLY: FilterKey[] = ["status", "path", "referrer_domain", "brow
 
 export const MINUTE_MS = 60_000;
 export const DAY_MS = 86_400_000;
+
+const minuteOf = (t: number) => Math.floor(t / MINUTE_MS);
 
 /** Length of the relative ranges. */
 export const RANGE_MS: Record<Exclude<RangeKey, "custom">, number> = {
@@ -160,10 +164,13 @@ export function toSearch(s: AnalyticsState): URLSearchParams {
   return sp;
 }
 
-/** The range in unix ms; relative ranges end at now floored to the minute. */
+/**
+ * The range in unix ms. Relative ranges end at the start of the next minute (exclusive), so the requests of the
+ * current minute are included; the last chart bucket is marked as in progress.
+ */
 export function resolveRange(s: AnalyticsState, now: number): { from: number; to: number } {
   if (s.range === "custom" && s.from !== undefined && s.to !== undefined) return { from: s.from, to: s.to };
-  const to = Math.floor(now / MINUTE_MS) * MINUTE_MS;
+  const to = minuteOf(now) * MINUTE_MS + MINUTE_MS;
   const len = s.range === "custom" ? DAY_MS : RANGE_MS[s.range];
   return { from: to - len, to };
 }
@@ -210,18 +217,22 @@ export function useAnalyticsState(): [AnalyticsState, (next: AnalyticsState) => 
   return [state, set];
 }
 
-/** How old "now" may get before a filter change or a return to the tab moves relative ranges forward. */
-const NOW_MAX_AGE_MS = 60_000;
-
 /**
- * The time relative ranges end at. It stays fixed while the user clicks through filters (so Back and Forward hit the
- * cache), but moves forward when it is older than a minute and the filters change (freshen) or the tab gets focus
- * again. refresh sets it to the current time in any case.
+ * The time relative ranges end at. It stays fixed within its minute while the user clicks through filters (so Back and
+ * Forward hit the cache), and moves forward when a new minute has started and the filters change (freshen) or the tab
+ * gets focus again. refresh loads the newest data once: in a new minute it moves now (the new query keys fetch),
+ * otherwise it refetches the analytics queries. reset sets now to the current time (a new range starts now).
  */
-export function useAnalyticsNow(): { now: number; refresh: () => void; freshen: () => void } {
+export function useAnalyticsNow(): { now: number; refresh: () => void; freshen: () => void; reset: () => void } {
   const [now, setNow] = useState(() => Date.now());
-  const refresh = useCallback(() => setNow(Date.now()), []);
-  const freshen = useCallback(() => setNow((n) => (Date.now() - n > NOW_MAX_AGE_MS ? Date.now() : n)), []);
+  const qc = useQueryClient();
+  const refresh = useCallback(() => {
+    const t = Date.now();
+    if (minuteOf(t) !== minuteOf(now)) setNow(t);
+    else void qc.invalidateQueries({ queryKey: qk.analytics });
+  }, [now, qc]);
+  const freshen = useCallback(() => setNow((n) => (minuteOf(Date.now()) !== minuteOf(n) ? Date.now() : n)), []);
+  const reset = useCallback(() => setNow(Date.now()), []);
   useEffect(() => {
     const onShow = () => {
       if (document.visibilityState === "visible") freshen();
@@ -233,5 +244,5 @@ export function useAnalyticsNow(): { now: number; refresh: () => void; freshen: 
       document.removeEventListener("visibilitychange", onShow);
     };
   }, [freshen]);
-  return { now, refresh, freshen };
+  return { now, refresh, freshen, reset };
 }

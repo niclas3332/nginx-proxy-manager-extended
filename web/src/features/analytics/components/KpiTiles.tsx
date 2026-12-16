@@ -22,14 +22,16 @@ type Kpi = {
   upIsBad?: boolean;
   /** Rates change in percentage points, not percent. */
   points?: boolean;
+  /** Only meaningful with requests: no change is shown when this range had none (an average of nothing is 0). */
+  needsRequests?: boolean;
 };
 
 const kpis: Kpi[] = [
   { label: "Requests", value: (t) => t.requests, format: (n) => compact.format(n), exact: formatNumber },
   { label: "Unique visitors", value: (t) => t.visitors, format: (n) => compact.format(n), exact: formatNumber },
   { label: "Traffic sent", value: (t) => t.bytes_out, format: formatBytes, exact: (n) => `${formatNumber(n)} bytes` },
-  { label: "Error rate (5xx)", value: (t) => t.error_rate, format: formatPercent, upIsBad: true, points: true },
-  { label: "Avg. response time", value: (t) => t.avg_response_ms, format: fineMs, upIsBad: true },
+  { label: "Error rate (5xx)", value: (t) => t.error_rate, format: formatPercent, upIsBad: true, points: true, needsRequests: true },
+  { label: "Avg. response time", value: (t) => t.avg_response_ms, format: fineMs, upIsBad: true, needsRequests: true },
 ];
 
 const visitorsUnknown =
@@ -80,6 +82,10 @@ function Tile({ kpi, summary, compare, period }: { kpi: Kpi; summary: Summary; c
             </Tooltip>
           ) : summary.previous.requests === 0 ? null : prev === null || v === null ? (
             <span className="text-muted">Before: —</span>
+          ) : kpi.needsRequests && summary.requests === 0 ? (
+            <span className="text-muted tabular-nums" title={kpi.exact?.(prev)}>
+              before {kpi.format(prev)}
+            </span>
           ) : (
             <>
               <Delta kpi={kpi} cur={v} prev={prev} period={period} />

@@ -149,7 +149,7 @@ function EditHost({ id }: { id: string }) {
               {kind === "admin" && !can("settings:write", "host", "*") ? (
                 <NeedsSettingsWrite />
               ) : (
-                <HostForm key={`${h.id}-${h.updated_at}`} host={h} kind={kind} />
+                <HostForm key={h.id} host={h} kind={kind} />
               )}
             </>
           );

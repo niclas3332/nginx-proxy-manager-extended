@@ -29,17 +29,20 @@ export function useAccessList(id: string) {
 /** Creates (id undefined) or replaces an access list. dryRun only renders the nginx diff; nothing is saved. */
 export async function saveAccessList(body: AccessListInput, id: string | undefined, dryRun: boolean): Promise<AccessListChange> {
   const query = { dry_run: dryRun };
-  const res = id
-    ? unwrap(await api.PUT("/api/v1/access-lists/{id}", { params: { path: { id }, query }, body }))
-    : unwrap(await api.POST("/api/v1/access-lists", { params: { query }, body }));
-  if (!dryRun) await invalidate();
-  return res;
+  try {
+    return id
+      ? unwrap(await api.PUT("/api/v1/access-lists/{id}", { params: { path: { id }, query }, body }))
+      : unwrap(await api.POST("/api/v1/access-lists", { params: { query }, body }));
+  } finally {
+    // Also after an error: nginx_reload_failed means the change is saved.
+    if (!dryRun) await invalidate();
+  }
 }
 
 /** DELETE; answers 409 in_use while a host uses the list. */
 export function useDeleteAccessList() {
   return useMutation({
     mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/access-lists/{id}", { params: { path: { id } } })),
-    onSuccess: invalidate,
+    onSettled: invalidate,
   });
 }

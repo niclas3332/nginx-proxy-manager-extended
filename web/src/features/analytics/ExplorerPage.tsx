@@ -1,7 +1,5 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { BarChart3, ListFilter, RotateCw } from "lucide-react";
 import { useCallback, useId, useState, type ReactNode } from "react";
-import { qk } from "../../api/keys";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
 import { ProblemAlert } from "../../components/ProblemAlert";
@@ -22,7 +20,7 @@ import { RangePicker } from "./components/RangePicker";
 import { countryName } from "./isoNumeric";
 import { deviceLabel, domainLabel, filterNames, filterValueLabel, fineMs } from "./labels";
 import { requestTime, requestTimeFull, RequestDetail, statusTone } from "./RequestDetail";
-import { cleanFilter, DAY_MS, MINUTE_MS, resolveRange, useAnalyticsState, withFilter, withoutFilter, type AnalyticsState, type FilterKey } from "./state";
+import { cleanFilter, DAY_MS, resolveRange, useAnalyticsNow, useAnalyticsState, withFilter, withoutFilter, type AnalyticsState, type FilterKey } from "./state";
 
 type Change = (next: AnalyticsState) => void;
 
@@ -160,28 +158,21 @@ function Rows({ rows, state, onChange, now, onOpen }: { rows: AnalyticsRequest[]
 export function ExplorerPage() {
   const can = useCan();
   const [state, setState] = useAnalyticsState();
-  const [now, setNow] = useState(() => Date.now());
+  // Relative ranges include the current minute; a filter change in a new minute moves them forward, as on the overview.
+  const { now, refresh, freshen, reset } = useAnalyticsNow();
   const [open, setOpen] = useState<AnalyticsRequest | null>(null);
-  const qc = useQueryClient();
   const ids = useId();
-  // Relative ranges end at the start of the next minute (resolveRange floors "now" to the minute), so the list and the
-  // CSV include the requests of the current minute.
-  const end = Math.floor(now / MINUTE_MS) * MINUTE_MS + MINUTE_MS;
-  const requests = useRequests(state, end);
+  const requests = useRequests(state, now);
   const days = useAnalyticsSettings().data?.raw_retention_days;
 
   const change = useCallback(
     (next: AnalyticsState) => {
-      if (next.range !== state.range || next.from !== state.from || next.to !== state.to) setNow(Date.now());
+      if (next.range !== state.range || next.from !== state.from || next.to !== state.to) reset();
+      else freshen();
       setState(next);
     },
-    [setState, state.range, state.from, state.to],
+    [setState, reset, freshen, state.range, state.from, state.to],
   );
-
-  const refresh = () => {
-    setNow(Date.now());
-    void qc.invalidateQueries({ queryKey: qk.analytics });
-  };
 
   const header = <PageHeader title="Requests" description="Single stored requests, newest first. Click a value to filter by it, or the time to see every detail." actions={<AnalyticsViews state={state} />} />;
 
@@ -204,7 +195,7 @@ export function ExplorerPage() {
 
   const rows = requests.data?.pages.flatMap((p) => p.items ?? []) ?? [];
   const filtered = Object.keys(state.filters).length > 0 || state.bots !== "include";
-  const { from } = resolveRange(state, end);
+  const { from } = resolveRange(state, now);
   const oldest = days !== undefined ? now - days * DAY_MS : undefined;
   const reloading = requests.isPlaceholderData;
 
@@ -273,7 +264,7 @@ export function ExplorerPage() {
             <RangePicker state={state} onChange={change} now={now} />
             <BotsSelect state={state} onChange={change} id={`${ids}-bots`} />
             <div className="flex items-center gap-2 sm:ml-auto">
-              <CsvLink state={state} now={end} />
+              <CsvLink state={state} now={now} />
               <Button variant="ghost" size="icon" aria-label="Refresh now" title="Refresh now" onClick={refresh}>
                 <RotateCw className={requests.isFetching && !requests.isFetchingNextPage ? "animate-spin" : undefined} aria-hidden />
               </Button>

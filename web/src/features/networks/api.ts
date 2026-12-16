@@ -22,17 +22,20 @@ export function useNetworks() {
 /** Creates (id undefined) or replaces a network. dryRun only renders the nginx diff; nothing is saved. */
 export async function saveNetwork(body: NetworkInput, id: string | undefined, dryRun: boolean): Promise<NetworkChange> {
   const query = { dry_run: dryRun };
-  const res = id
-    ? unwrap(await api.PUT("/api/v1/networks/{id}", { params: { path: { id }, query }, body }))
-    : unwrap(await api.POST("/api/v1/networks", { params: { query }, body }));
-  if (!dryRun) await invalidate();
-  return res;
+  try {
+    return id
+      ? unwrap(await api.PUT("/api/v1/networks/{id}", { params: { path: { id }, query }, body }))
+      : unwrap(await api.POST("/api/v1/networks", { params: { query }, body }));
+  } finally {
+    // Also after an error: nginx_reload_failed means the change is saved.
+    if (!dryRun) await invalidate();
+  }
 }
 
 /** DELETE; answers 409 in_use while a host uses the network. */
 export function useDeleteNetwork() {
   return useMutation({
     mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/networks/{id}", { params: { path: { id } } })),
-    onSuccess: invalidate,
+    onSettled: invalidate,
   });
 }

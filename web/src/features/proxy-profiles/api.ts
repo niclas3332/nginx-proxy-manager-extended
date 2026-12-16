@@ -22,17 +22,20 @@ export function useProxyProfiles() {
 /** Creates (id undefined) or replaces a proxy profile (needs settings:write). dryRun only renders the nginx diff. */
 export async function saveProxyProfile(body: ProxyProfileInput, id: string | undefined, dryRun: boolean): Promise<ProxyProfileChange> {
   const query = { dry_run: dryRun };
-  const res = id
-    ? unwrap(await api.PUT("/api/v1/proxy-profiles/{id}", { params: { path: { id }, query }, body }))
-    : unwrap(await api.POST("/api/v1/proxy-profiles", { params: { query }, body }));
-  if (!dryRun) await invalidate();
-  return res;
+  try {
+    return id
+      ? unwrap(await api.PUT("/api/v1/proxy-profiles/{id}", { params: { path: { id }, query }, body }))
+      : unwrap(await api.POST("/api/v1/proxy-profiles", { params: { query }, body }));
+  } finally {
+    // Also after an error: nginx_reload_failed means the change is saved.
+    if (!dryRun) await invalidate();
+  }
 }
 
 /** DELETE; answers 409 in_use while a host has picked the profile. */
 export function useDeleteProxyProfile() {
   return useMutation({
     mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/proxy-profiles/{id}", { params: { path: { id } } })),
-    onSuccess: invalidate,
+    onSettled: invalidate,
   });
 }

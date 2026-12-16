@@ -1,6 +1,22 @@
 import { useCallback, useRef, useState } from "react";
 import type { Problem } from "../api/client";
-import { toProblem } from "./problem";
+import { toast } from "../components/ui/toast";
+import { problemCode, toProblem } from "./problem";
+
+/**
+ * After a failed confirm: on nginx_reload_failed the change is saved but nginx still runs the previous config. Shows
+ * a toast that says so and returns true, so the form closes like after a save (saving again would duplicate a new
+ * object). what names the object, e.g. "host".
+ */
+export function savedButNotLoaded(e: unknown, what: string): boolean {
+  if (problemCode(e) !== "nginx_reload_failed") return false;
+  toast({
+    tone: "danger",
+    title: "Saved, but nginx did not load the change",
+    description: `The ${what} is saved. nginx still runs the previous configuration; the next successful change applies it again.`,
+  });
+  return true;
+}
 
 export type DryRunSave<B, R> = {
   /** Sends body with dry_run=true. On success diff is set (open ChangePreviewDialog with it); on error problem is set. */

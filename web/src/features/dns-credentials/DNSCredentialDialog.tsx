@@ -11,10 +11,13 @@ import { SkeletonRows } from "../../components/ui/skeleton";
 import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
+import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { saveDNSCredential, useDNSProviders, type DNSCredential, type DNSField, type DNSProvider } from "./api";
 import { ProviderPicker } from "./ProviderPicker";
 
 type Values = { name: string; provider: string; replace: boolean; values: Record<string, string> };
+
+const toValues = (c?: DNSCredential): Values => ({ name: c?.name ?? "", provider: c?.provider ?? "", replace: !c, values: {} });
 
 /** Setup guide of the provider in the lego documentation (npme uses lego for DNS challenges). */
 export function legoDocsURL(code: string): string {
@@ -110,9 +113,7 @@ function CredentialForm({
   onDone: (saved: DNSCredential) => void;
 }) {
   const id = credential?.id;
-  const form = useForm<Values>({
-    defaultValues: { name: credential?.name ?? "", provider: credential?.provider ?? "", replace: !credential, values: {} },
-  });
+  const form = useForm<Values>({ defaultValues: toValues(credential) });
   const [providerCode, replaceOn] = useWatch({ control: form.control, name: ["provider", "replace"] });
   const provider = providers.find((p) => p.code === providerCode);
   // A new provider has none of the stored settings, so its values must be entered.
@@ -122,6 +123,7 @@ function CredentialForm({
   const replaceId = useId();
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
+  const guard = useStaleGuard(form, credential?.updated_at, () => toValues(credential), pending);
   const placed = useMemo(() => (problem ? placeErrors(problem) : null), [problem]);
   const err = (k: string) => (k === "name" ? form.formState.errors.name?.message : undefined) ?? placed?.fields[k];
 
@@ -161,6 +163,7 @@ function CredentialForm({
       }}
       className="space-y-5"
     >
+      {guard.stale && <StaleNote what="DNS credential" onReload={guard.reload} />}
       <FormField label="Name" required help='A name you recognise when you pick it for a certificate, for example "Cloudflare main".' error={err("name")}>
         <Input autoFocus={Boolean(credential)} placeholder="Cloudflare main" {...form.register("name", { validate: (v) => v.trim() !== "" || "Enter a name." })} />
       </FormField>
@@ -313,7 +316,7 @@ export function DNSCredentialDialog({
             <ProblemAlert problem={toProblem(providers.error)} />
           ) : (
             <CredentialForm
-              key={credential ? `${credential.id}-${credential.updated_at}` : "new"}
+              key={credential?.id ?? "new"}
               credential={credential}
               providers={providers.data}
               onDone={(c) => {

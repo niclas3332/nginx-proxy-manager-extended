@@ -14,50 +14,21 @@ import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { RadioCards } from "../../components/ui/radio-cards";
 import { toast } from "../../components/ui/toast";
+import { privacyLevels } from "../../lib/privacy";
 import { fieldErrors, problemCode, toProblem } from "../../lib/problem";
+import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
-import { StaleNote, useStaleGuard } from "../access-lists/useStaleGuard";
 import { useAnalyticsSettings, type AnalyticsSettings } from "../hosts/api";
 
-/** Privacy levels from loose to strict (spec §6.3.2), each said as what npme stores and for how long. */
-const levels = [
-  {
-    value: "full",
-    title: "Full IP addresses",
-    description:
-      "Stores the complete IP address of each request for as long as the request is kept. Top IPs, countries and unique visitors all work.",
-  },
-  {
-    value: "anonymize_after",
-    title: "Shorten IP addresses after some days (default)",
-    description:
-      "Stores the complete IP address, then shortens it after the number of days below. Top IPs show single addresses for those days; countries and unique visitors always work.",
-  },
-  {
-    value: "anonymous",
-    title: "Shortened IP addresses only",
-    description:
-      "Stores only the network of each IP address (IPv4 /24, IPv6 /48, for example 203.0.113.0/24). Top IPs show these networks; countries and unique visitors still work.",
-  },
-  {
-    value: "no_ip",
-    title: "No IP addresses",
-    description: "Stores each request without any IP address. There are no top IPs; countries and unique visitors still work.",
-  },
-  {
-    value: "off",
-    title: "Off",
-    description:
-      "Stores nothing per request: no request log, no countries, no visitors. Only the request counters in /metrics keep counting.",
-  },
-];
+/** The shared levels; the global default is marked. */
+const levels = privacyLevels.map((l) => (l.value === "anonymize_after" ? { ...l, title: `${l.title} (default)` } : l));
 
 /** How much a level removes from stored rows; same ranks as levelRank in internal/analytics (no_ip and off remove the same). */
 const strictness: Record<string, number> = { full: 0, anonymize_after: 1, anonymous: 2, no_ip: 3, off: 3 };
 
 const botOptions = [
   { value: "store", title: "Store bot requests", description: "Search engines, crawlers and scanners are stored; analytics can show or hide them." },
-  { value: "drop", title: "Do not store bot requests", description: "Saves space. Bot requests are still counted in /metrics." },
+  { value: "drop", title: "Do not store bot requests", description: "Saves space. Bot requests still count in the request counters." },
 ];
 
 type Values = { privacy: string; anonymize_days: number; raw_retention_days: number; bots: string };
@@ -144,7 +115,7 @@ function SettingsForm({ saved, readOnly }: { saved: AnalyticsSettings; readOnly:
             <FormField
               label="Privacy level"
               error={errorOf("privacy")}
-              help="Countries are looked up from the full IP address before npme shortens or drops it. Hosts can choose their own level in their Analytics privacy section."
+              help="Countries are looked up from the full IP address before npme shortens or drops it. Hosts can choose their own level in their Analytics privacy section. Every level, also Off, keeps the request counters for Prometheus (/metrics)."
             >
               <RadioCards value={field.value} onValueChange={field.onChange} options={levels} columns={1} />
             </FormField>
@@ -264,7 +235,7 @@ export function AnalyticsOff({ hint }: { hint?: string }) {
       <BarChart3 className="mt-0.5 size-4 shrink-0 text-muted" aria-hidden />
       <div>
         <p className="font-medium">Analytics are off</p>
-        <p className="mt-0.5 text-[13px] text-muted">{hint || "npme stores no requests. The request counters in /metrics still count."}</p>
+        <p className="mt-0.5 text-[13px] text-muted">{hint || "npme stores no requests. The request counters for Prometheus (/metrics) still count."}</p>
       </div>
     </div>
   );

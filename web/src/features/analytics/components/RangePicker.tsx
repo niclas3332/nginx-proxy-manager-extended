@@ -95,7 +95,7 @@ export function RangePicker({ state, onChange, now }: { state: AnalyticsState; o
         })}
       </div>
       {state.range !== "custom" && !editing && (
-        <span className="text-[13px] text-muted tabular-nums" title="The range ends here. It moves forward when you refresh, or change a filter or come back to this tab after a minute.">
+        <span className="text-[13px] text-muted tabular-nums" title="The range ends here (the current minute is included). It moves forward when you refresh, or change a filter or come back to this tab in a new minute.">
           until {untilLabel(current.to, now)}
         </span>
       )}

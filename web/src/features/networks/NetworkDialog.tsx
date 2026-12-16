@@ -11,8 +11,8 @@ import { Input } from "../../components/ui/input";
 import { toast } from "../../components/ui/toast";
 import { describeCIDR } from "../../lib/cidr";
 import { fieldErrors } from "../../lib/problem";
-import { useDryRunSave } from "../../lib/useDryRunSave";
-import { StaleNote, useStaleGuard } from "../access-lists/useStaleGuard";
+import { savedButNotLoaded, useDryRunSave } from "../../lib/useDryRunSave";
+import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { saveNetwork, type Network, type NetworkInput } from "./api";
 
 type Values = { name: string; cidrs: string[] };
@@ -56,10 +56,10 @@ const toValues = (n?: Network): Values => ({ name: n?.name ?? "", cidrs: n?.cidr
 function NetworkForm({ network, readOnly, onDone }: { network?: Network; readOnly: boolean; onDone: () => void }) {
   const id = network?.id;
   const form = useForm<Values>({ defaultValues: toValues(network) });
-  const guard = useStaleGuard(form, network?.updated_at, () => toValues(network));
   const cidrs = useWatch({ control: form.control, name: "cidrs" });
   const send = useCallback((body: NetworkInput, dryRun: boolean) => saveNetwork(body, id, dryRun), [id]);
   const save = useDryRunSave(send);
+  const guard = useStaleGuard(form, network?.updated_at, () => toValues(network), save.pending);
   const placed = useMemo(() => (save.problem ? placeErrors(save.problem, form.getValues()) : null), [save.problem, form]);
   const nameError = form.formState.errors.name?.message ?? placed?.name;
   const cidrsError = form.formState.errors.cidrs?.message ?? placed?.cidrs;
@@ -116,7 +116,9 @@ function NetworkForm({ network, readOnly, onDone }: { network?: Network; readOnl
               toast({ title: id ? "Network saved" : "Network created", description: r.network.name });
               onDone();
             },
-            () => {},
+            (e) => {
+              if (savedButNotLoaded(e, "network")) onDone();
+            },
           )
         }
       />

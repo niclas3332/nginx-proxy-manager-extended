@@ -1,7 +1,5 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { BarChart3, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useId, useState } from "react";
-import { qk } from "../../api/keys";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
 import { Button } from "../../components/ui/button";
@@ -56,32 +54,29 @@ function CountriesCard({ state, now, onChange }: { state: AnalyticsState; now: n
 export function AnalyticsPage() {
   const can = useCan();
   const [state, setState] = useAnalyticsState();
-  const { now, refresh: refreshNow, freshen } = useAnalyticsNow();
+  const { now, refresh, freshen, reset } = useAnalyticsNow();
   const [auto, setAuto] = useState(false);
-  const qc = useQueryClient();
   const ids = useId();
   const settings = useAnalyticsSettings();
   const summary = useSummary(state, now);
 
-  const refresh = useCallback(() => {
-    refreshNow();
-    void qc.invalidateQueries({ queryKey: qk.analytics });
-  }, [qc, refreshNow]);
-
+  // A hidden tab skips the refresh; coming back to it moves the range forward (useAnalyticsNow).
   useEffect(() => {
     if (!auto) return;
-    const t = window.setInterval(refresh, 60_000);
+    const t = window.setInterval(() => {
+      if (!document.hidden) refresh();
+    }, 60_000);
     return () => window.clearInterval(t);
   }, [auto, refresh]);
 
   // A new range starts at the current time; filter changes keep it unless it is older than a minute.
   const change = useCallback(
     (next: AnalyticsState) => {
-      if (next.range !== state.range || next.from !== state.from || next.to !== state.to) refreshNow();
+      if (next.range !== state.range || next.from !== state.from || next.to !== state.to) reset();
       else freshen();
       setState(next);
     },
-    [setState, refreshNow, freshen, state.range, state.from, state.to],
+    [setState, reset, freshen, state.range, state.from, state.to],
   );
 
   // Raw-only filters (path, referrer, browser, …) need a range inside the raw retention.

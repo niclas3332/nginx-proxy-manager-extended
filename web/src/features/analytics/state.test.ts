@@ -58,6 +58,7 @@ describe("analytics URL state", () => {
     const now = 1_765_929_612_345;
     const r = resolveRange({ ...DEFAULT_STATE, range: "24h" }, now);
     expect(r.to % 60_000).toBe(0);
+    expect(r.to).toBeGreaterThan(now); // the current minute is included
     expect(r.to - r.from).toBe(86_400_000);
   });
 

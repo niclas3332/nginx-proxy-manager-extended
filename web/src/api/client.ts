@@ -63,7 +63,7 @@ export function unwrap<T>(r: { data?: T; error?: unknown; response: Response }):
     const { status, statusText } = r.response;
     const problem: Problem = isProblem(r.error)
       ? { ...r.error, status: typeof r.error.status === "number" ? r.error.status : status }
-      : { status, code: `http_${status}`, detail: statusText };
+      : { status, code: `http_${status}`, detail: statusText || `HTTP ${status}` }; // HTTP/2 has no status text
     throw new ApiError(problem);
   }
   return r.data as T;

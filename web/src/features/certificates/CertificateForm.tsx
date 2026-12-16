@@ -14,6 +14,7 @@ import { Switch } from "../../components/ui/switch";
 import { Textarea } from "../../components/ui/textarea";
 import { cn } from "../../lib/cn";
 import { fieldErrors, toProblem } from "../../lib/problem";
+import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
 import { DNSCredentialDialog } from "../dns-credentials/DNSCredentialDialog";
 import { useDNSCredentials, useDNSProviders } from "../dns-credentials/api";
@@ -272,6 +273,7 @@ export function CertificateForm({
   const [checkedFor, setCheckedFor] = useState<number | null>(null);
   const checked = checkedFor !== null && checkedFor === fingerprint(all);
   const [pending, setPending] = useState<"check" | "save" | null>(null);
+  const guard = useStaleGuard(form, cert?.updated_at, () => toForm(cert, source), pending === "save");
   const formRef = useRef<HTMLFormElement>(null);
   const wildcard = domains.some(isWildcard);
   const mapped = useMemo(() => (problem ? mapProblem(problem, form.getValues()) : null), [problem, form]);
@@ -294,7 +296,11 @@ export function CertificateForm({
         try {
           const r = await saveCertificate(toBody(v, source), id, dryRun);
           if (dryRun) setCheckedFor(fingerprint(v));
-          else onSaved(r.certificate);
+          else {
+            // The saved version is the new start; the stored PEM and key are not kept in the form.
+            form.reset(toForm(r.certificate, source));
+            onSaved(r.certificate);
+          }
         } catch (e) {
           setProblem(toProblem(e));
         } finally {
@@ -320,6 +326,7 @@ export function CertificateForm({
       }}
       className="space-y-5"
     >
+      {guard.stale && !readOnly && <StaleNote what="certificate" onReload={guard.reload} />}
       <fieldset disabled={readOnly} className="min-w-0 space-y-5">
         <Section title="General">
           <FormField label="Name" required help='Shown when you pick the certificate on a host, for example "Shop" or "Wildcard example.com".' error={err("name")}>

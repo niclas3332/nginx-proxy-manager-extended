@@ -1,15 +1,15 @@
-import { CircleAlert, Lock } from "lucide-react";
+import { Lock } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useForm, useWatch, type Control, type FieldPath } from "react-hook-form";
 import { Link, useNavigate } from "react-router";
 import type { Problem } from "../../api/client";
 import { ChangePreviewDialog } from "../../components/ChangePreviewDialog";
-import { CodeBlock } from "../../components/CodeBlock";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Button } from "../../components/ui/button";
 import { toast } from "../../components/ui/toast";
-import { fieldErrors, problemCode } from "../../lib/problem";
-import { useDryRunSave } from "../../lib/useDryRunSave";
+import { fieldErrors } from "../../lib/problem";
+import { savedButNotLoaded, useDryRunSave } from "../../lib/useDryRunSave";
+import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
 import {
   saveHost,
@@ -98,21 +98,6 @@ function RouteSummary({ control }: { control: Control<HostFormValues> }) {
   );
 }
 
-function NginxError({ problem }: { problem: Problem }) {
-  return (
-    <div role="alert" className="space-y-3 rounded-lg border border-danger/30 bg-danger-soft px-3.5 py-3 text-sm">
-      <div className="flex gap-3">
-        <CircleAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden />
-        <div className="space-y-1">
-          <p className="font-medium">nginx rejected the new configuration. Nothing was changed.</p>
-          {problem.hint && <p className="text-[13px] text-muted">{problem.hint}</p>}
-        </div>
-      </div>
-      {problem.detail && <CodeBlock text={problem.detail} copy className="bg-surface" />}
-    </div>
-  );
-}
-
 /**
  * Create or edit form of a host. kind is fixed for the life of the form. Save flow: Preview changes (dry run) →
  * nginx diff → Save.
@@ -133,6 +118,7 @@ export function HostForm({ host, kind }: { host?: Host; kind: Kind }) {
 
   const send = useCallback((body: HostInput, dryRun: boolean) => saveHost(body, id, dryRun), [id]);
   const save = useDryRunSave(send);
+  const guard = useStaleGuard(form, host?.updated_at, () => toForm(host, kind), save.pending);
   const alertRef = useRef<HTMLDivElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   // Focuses the first marked field in page order (also list inputs, selects and groups, which take no ref). A block
@@ -175,20 +161,12 @@ export function HostForm({ host, kind }: { host?: Host; kind: Kind }) {
         navigate("/hosts");
       },
       (e) => {
-        if (problemCode(e) === "nginx_reload_failed") {
-          toast({
-            tone: "danger",
-            title: "Saved, but nginx did not load the change",
-            description: "The host is saved. nginx still runs the previous configuration; the next successful change applies it again.",
-          });
-          navigate("/hosts");
-        }
+        if (savedButNotLoaded(e, "host")) navigate("/hosts");
       },
     );
 
   const k = kind;
   const http = k !== "stream";
-  const problem = save.problem;
 
   return (
     <form
@@ -204,6 +182,7 @@ export function HostForm({ host, kind }: { host?: Host; kind: Kind }) {
       }}
       className="space-y-5"
     >
+      {guard.stale && <StaleNote what="host" onReload={guard.reload} />}
       <RouteSummary control={form.control} />
       {!canWrite && (
         <p className="flex items-center gap-2 rounded-lg border border-line bg-raised/60 px-3.5 py-2.5 text-sm text-muted">
@@ -227,11 +206,7 @@ export function HostForm({ host, kind }: { host?: Host; kind: Kind }) {
       </fieldset>
 
       <div ref={alertRef} className="scroll-mt-4">
-        {problem?.code === "nginx_config_invalid" ? (
-          <NginxError problem={problem} />
-        ) : (
-          <ProblemAlert problem={mapped?.alert ?? null} fields={[]} />
-        )}
+        <ProblemAlert problem={mapped?.alert ?? null} fields={[]} />
       </div>
 
       {canWrite && (
