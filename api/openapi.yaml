@@ -2104,6 +2104,7 @@ components:
           type: string
         name:
           description: Database name
+          maxLength: 128
           type: string
         password:
           description: Used for this connection only; never stored or returned
@@ -2115,6 +2116,7 @@ components:
           minimum: 1
           type: integer
         user:
+          maxLength: 256
           type: string
       required:
         - engine

@@ -28,6 +28,7 @@ const NPMImportUploadPath = "/api/v1/import/npm/upload"
 
 const (
 	uploadDeadline   = 10 * time.Minute // read and write deadline of an upload
+	openDeadline     = 5 * time.Minute  // write deadline of path, database and run (the admin host proxies with 300 s)
 	maxImportExcerpt = 2 << 10          // nginx output in an import problem
 )
 
@@ -127,32 +128,62 @@ func (in *uploadNPMImportInput) Resolve(ctx huma.Context) []error {
 	return nil
 }
 
+// extendWriteDeadline replaces the server's 60 s write timeout: reading the NPM data, DNS checks and nginx rounds
+// can take longer.
+func extendWriteDeadline(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(openDeadline)) // not supported by every writer (tests)
+}
+
 type openNPMImportPathInput struct {
 	clientInfo
+	w    http.ResponseWriter
 	Body struct {
 		Path string `json:"path" maxLength:"512" doc:"Folder relative to NPME_IMPORT_PATH; empty for NPME_IMPORT_PATH itself"`
 	}
 }
 
+// Resolve keeps the ResponseWriter for the write deadline.
+func (in *openNPMImportPathInput) Resolve(ctx huma.Context) []error {
+	in.clientInfo.Resolve(ctx)
+	_, in.w = humago.Unwrap(ctx)
+	return nil
+}
+
 type openNPMImportDatabaseInput struct {
 	clientInfo
+	w    http.ResponseWriter
 	Body struct {
 		Engine   string `json:"engine" enum:"mysql,postgres" doc:"mysql (also MariaDB) or postgres"`
 		Host     string `json:"host" minLength:"1" maxLength:"253"`
 		Port     int    `json:"port" minimum:"1" maximum:"65535"`
-		User     string `json:"user"`
+		User     string `json:"user" maxLength:"256"`
 		Password string `json:"password" writeOnly:"true" doc:"Used for this connection only; never stored or returned"`
-		Name     string `json:"name" doc:"Database name"`
+		Name     string `json:"name" maxLength:"128" doc:"Database name"`
 	}
+}
+
+// Resolve keeps the ResponseWriter for the write deadline.
+func (in *openNPMImportDatabaseInput) Resolve(ctx huma.Context) []error {
+	in.clientInfo.Resolve(ctx)
+	_, in.w = humago.Unwrap(ctx)
+	return nil
 }
 
 type runNPMImportInput struct {
 	clientInfo
+	w      http.ResponseWriter
 	DryRun bool `query:"dry_run" doc:"Check the import with nginx without saving anything"`
 	Body   struct {
 		SessionID string   `json:"session_id"`
 		Selection []string `json:"selection" minItems:"1" maxItems:"2000" doc:"Keys of new items; the items they depend on are added"`
 	}
+}
+
+// Resolve keeps the ResponseWriter for the write deadline.
+func (in *runNPMImportInput) Resolve(ctx huma.Context) []error {
+	in.clientInfo.Resolve(ctx)
+	_, in.w = humago.Unwrap(ctx)
+	return nil
 }
 
 type importRunItemBody struct {
@@ -410,6 +441,7 @@ func registerNPMImport(h huma.API, d Deps) {
 		if err := importScope(ctx); err != nil {
 			return nil, err
 		}
+		extendWriteDeadline(in.w)
 		sess, err := d.Import.OpenPath(ctx, actorOf(ctx, in.ip), in.Body.Path)
 		return opened(ctx, sess, err)
 	})
@@ -425,6 +457,7 @@ func registerNPMImport(h huma.API, d Deps) {
 		if err := importScope(ctx); err != nil {
 			return nil, err
 		}
+		extendWriteDeadline(in.w)
 		b := in.Body
 		sess, err := d.Import.OpenDatabase(ctx, actorOf(ctx, in.ip), npmimport.DBConn{
 			Engine: b.Engine, Host: b.Host, Port: b.Port, User: b.User, Password: b.Password, Name: b.Name,
@@ -442,6 +475,7 @@ func registerNPMImport(h huma.API, d Deps) {
 		if err := importScope(ctx); err != nil {
 			return nil, err
 		}
+		extendWriteDeadline(in.w)
 		res, err := d.Import.Run(ctx, actorOf(ctx, in.ip), npmimport.RunInput{SessionID: in.Body.SessionID, Selection: in.Body.Selection}, in.DryRun)
 		if err != nil {
 			return nil, importError(ctx, d.Log, err)
