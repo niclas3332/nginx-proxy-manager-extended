@@ -171,13 +171,13 @@ The import needs the scopes `settings:write`, `hosts:write`, `hosts:snippets` an
 | Custom certificates | Custom certificates | Never renewed by npme. |
 | DNS credentials of certificates | DNS credentials | One credential per distinct set of values, named `<provider> (NPM)`. |
 
-Disabled objects stay disabled. Hosts get their first domain as name, streams are named `Stream <port>`. Certificates with the same domains are merged into one.
+Disabled objects stay disabled. Hosts get their first domain as name, streams are named `Stream <port>`. Certificates of the same type with the same domains are merged into one.
 
 ### Get your data into npme
 
 Choose one of three sources.
 
-1. **Archive.** Stop NPM. Run this in NPM's appdata folder (the folder that holds `data` and `letsencrypt`):
+1. **Archive.** Stop NPM, create the archive, then start NPM again. Run this in NPM's appdata folder (the folder that holds `data` and `letsencrypt`):
 
    ```sh
    tar czf npm-export.tar.gz --exclude=data/logs data letsencrypt
@@ -191,7 +191,7 @@ Choose one of three sources.
    ```
 
    `/import` is the default; change it with `NPME_IMPORT_PATH`.
-3. **Database.** If NPM uses MySQL, MariaDB or PostgreSQL, enter host, port, user, password and database name. The password is used once and not stored. The connection has no TLS, so use it inside a trusted network (for example the Docker network of NPM). Certificate files still come from an archive or the folder.
+3. **Database.** If NPM uses MySQL, MariaDB or PostgreSQL, enter host, port, user, password and database name. The password is used once and not stored. The connection uses no verified TLS: PostgreSQL uses TLS without certificate checks when the server offers it, MySQL/MariaDB uses none. Use it inside a trusted network (for example NPM's Docker network). Certificate files still come from an archive or the folder.
 
 Stop NPM before you copy its folder or database, or use an archive made while NPM is stopped. A copy of a running database may miss the last changes.
 
@@ -214,7 +214,7 @@ You can run the import again. Objects that already exist (same domains, same str
 
 ### Access lists
 
-NPM stores access-list passwords in plain text. npme stores bcrypt hashes. A user with an invalid name, or a password that npme cannot hash (empty or longer than 72 bytes), is skipped with a warning. NPM ends the rules of an access list with an implicit `deny all`; the import keeps this. An access list is blocked when none of its users can be imported, or when an IP rule is invalid, so nothing becomes open by accident.
+NPM stores access-list passwords in plain text. npme stores bcrypt hashes. A user with an invalid name, or a password that npme cannot hash (empty or longer than 72 bytes), is skipped with a warning. NPM ends the rules of an access list with an implicit `deny all`; the import keeps this. An access list is blocked when none of its users can be imported, or when an IP rule is invalid, so nothing becomes open by accident. Exception: a list with "satisfy any" and an allow rule is imported with its IP rules only (this is stricter than in NPM). An access list is also blocked when npme already has one with the same name but other rules or users; rename one of them.
 
 ### What is not imported
 
@@ -229,8 +229,8 @@ Custom nginx snippets are imported as they are. NPM paths and variables that npm
 ### Move your traffic
 
 1. Run the import. NPM keeps running and is not changed.
-2. Test npme on its own IP address or on other ports. Stream ports that NPM still uses are blocked until NPM stops.
-3. Switch traffic: stop NPM and forward ports 80 and 443 to npme (or change the router).
+2. Test npme on its own IP address or on other ports. Streams on ports that NPM still holds are blocked.
+3. Switch traffic: stop NPM and forward ports 80 and 443 to npme (or change the router). After NPM is stopped, open the source on the Import page again to import the blocked streams.
 4. To go back, switch the traffic back to NPM.
 
 ## Tracking and analytics
