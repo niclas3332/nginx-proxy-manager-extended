@@ -6,6 +6,7 @@ export const qk = {
   hosts: ["hosts"] as const,
   host: (id: string) => ["hosts", id] as const,
   accessLists: ["access-lists"] as const,
+  accessList: (id: string) => ["access-lists", id] as const,
   networks: ["networks"] as const,
   proxyProfiles: ["proxy-profiles"] as const,
   certificates: ["certificates"] as const,

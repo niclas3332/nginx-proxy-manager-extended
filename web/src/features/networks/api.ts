@@ -1,0 +1,38 @@
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { api, unwrap } from "../../api/client";
+import { qk } from "../../api/keys";
+import { queryClient } from "../../api/queryClient";
+import type { components } from "../../api/schema";
+
+export type Network = components["schemas"]["NetworkEntityBody"];
+export type NetworkInput = components["schemas"]["NetworkInputBody"];
+export type NetworkChange = components["schemas"]["NetworkChangeOutputBody"];
+
+function invalidate() {
+  return queryClient.invalidateQueries({ queryKey: qk.networks });
+}
+
+export function useNetworks() {
+  return useQuery({
+    queryKey: qk.networks,
+    queryFn: async (): Promise<Network[]> => unwrap(await api.GET("/api/v1/networks")).networks ?? [],
+  });
+}
+
+/** Creates (id undefined) or replaces a network. dryRun only renders the nginx diff; nothing is saved. */
+export async function saveNetwork(body: NetworkInput, id: string | undefined, dryRun: boolean): Promise<NetworkChange> {
+  const query = { dry_run: dryRun };
+  const res = id
+    ? unwrap(await api.PUT("/api/v1/networks/{id}", { params: { path: { id }, query }, body }))
+    : unwrap(await api.POST("/api/v1/networks", { params: { query }, body }));
+  if (!dryRun) await invalidate();
+  return res;
+}
+
+/** DELETE; answers 409 in_use while a host uses the network. */
+export function useDeleteNetwork() {
+  return useMutation({
+    mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/networks/{id}", { params: { path: { id } } })),
+    onSuccess: invalidate,
+  });
+}

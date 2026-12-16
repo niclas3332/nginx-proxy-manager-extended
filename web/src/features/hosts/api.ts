@@ -5,12 +5,13 @@ import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
 import type { Certificate } from "../../lib/certs";
 
+export { useAccessLists, type AccessList } from "../access-lists/api";
+export { useNetworks, type Network } from "../networks/api";
+export { useProxyProfiles, type ProxyProfile } from "../proxy-profiles/api";
+
 export type Host = components["schemas"]["HostBody"];
 export type HostInput = components["schemas"]["HostInputBody"];
 export type HostChange = components["schemas"]["HostChangeBody"];
-export type AccessList = components["schemas"]["AccessListBody"];
-export type Network = components["schemas"]["NetworkEntityBody"];
-export type ProxyProfile = components["schemas"]["ProxyProfileBody"];
 export type AnalyticsSettings = components["schemas"]["AnalyticsSettingsBody"];
 
 function invalidateHosts() {
@@ -64,27 +65,6 @@ export function useCertificates() {
   return useQuery({
     queryKey: qk.certificates,
     queryFn: async (): Promise<Certificate[]> => unwrap(await api.GET("/api/v1/certificates")).certificates ?? [],
-  });
-}
-
-export function useAccessLists() {
-  return useQuery({
-    queryKey: qk.accessLists,
-    queryFn: async (): Promise<AccessList[]> => unwrap(await api.GET("/api/v1/access-lists")).access_lists ?? [],
-  });
-}
-
-export function useNetworks() {
-  return useQuery({
-    queryKey: qk.networks,
-    queryFn: async (): Promise<Network[]> => unwrap(await api.GET("/api/v1/networks")).networks ?? [],
-  });
-}
-
-export function useProxyProfiles() {
-  return useQuery({
-    queryKey: qk.proxyProfiles,
-    queryFn: async (): Promise<ProxyProfile[]> => unwrap(await api.GET("/api/v1/proxy-profiles")).proxy_profiles ?? [],
   });
 }
 

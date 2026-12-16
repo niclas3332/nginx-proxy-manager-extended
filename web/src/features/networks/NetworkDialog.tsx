@@ -1,0 +1,131 @@
+import { useCallback, useMemo } from "react";
+import { Controller, useForm, useWatch } from "react-hook-form";
+import type { Problem } from "../../api/client";
+import { ChangePreviewDialog } from "../../components/ChangePreviewDialog";
+import { FormField } from "../../components/FormField";
+import { ListInput } from "../../components/ListInput";
+import { ProblemAlert } from "../../components/ProblemAlert";
+import { Button } from "../../components/ui/button";
+import { Dialog, DialogClose, DialogContent, DialogFooter } from "../../components/ui/dialog";
+import { Input } from "../../components/ui/input";
+import { toast } from "../../components/ui/toast";
+import { describeCIDR } from "../../lib/cidr";
+import { fieldErrors } from "../../lib/problem";
+import { useDryRunSave } from "../../lib/useDryRunSave";
+import { saveNetwork, type Network, type NetworkInput } from "./api";
+
+type Values = { name: string; cidrs: string[] };
+
+/** Field errors of a problem placed at the two inputs; "cidrs.3" becomes an error at the list naming the value. */
+function placeErrors(p: Problem, v: Values): { name?: string; cidrs?: string; alert: Problem | null } {
+  const out: { name?: string; cidrs?: string } = {};
+  if (p.code === "name_taken") return { name: [p.detail, p.hint].filter(Boolean).join(" "), alert: null };
+  let other = false;
+  for (const [k, msg] of Object.entries(fieldErrors(p))) {
+    const m = /^cidrs(?:\.(\d+))?$/.exec(k);
+    if (k === "name") out.name ??= msg;
+    else if (m) out.cidrs ??= m[1] !== undefined && v.cidrs[Number(m[1])] ? `${v.cidrs[Number(m[1])]}: ${msg}` : msg;
+    else other = true;
+  }
+  const placed = out.name !== undefined || out.cidrs !== undefined;
+  if (placed && !other) return { ...out, alert: { status: p.status, code: p.code, detail: "Fix the fields marked in red, then preview again." } };
+  return { ...out, alert: p };
+}
+
+/** Plain-language reading of each entered range, so "192.0.2.0/24" means something to everyone. */
+function RangeHints({ cidrs }: { cidrs: string[] }) {
+  if (cidrs.length === 0) return null;
+  return (
+    <ul className="mt-2 space-y-1 rounded-lg bg-raised/50 px-3 py-2 text-[13px]">
+      {cidrs.map((c) => {
+        const d = describeCIDR(c);
+        return (
+          <li key={c} className="flex flex-wrap gap-x-2">
+            <span className="font-mono text-[12.5px]">{c}</span>
+            <span className={d ? "text-muted" : "text-danger"}>{d ?? "not an address range"}</span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function NetworkForm({ network, onDone }: { network?: Network; onDone: () => void }) {
+  const id = network?.id;
+  const form = useForm<Values>({ defaultValues: { name: network?.name ?? "", cidrs: network?.cidrs ?? [] } });
+  const cidrs = useWatch({ control: form.control, name: "cidrs" });
+  const send = useCallback((body: NetworkInput, dryRun: boolean) => saveNetwork(body, id, dryRun), [id]);
+  const save = useDryRunSave(send);
+  const placed = useMemo(() => (save.problem ? placeErrors(save.problem, form.getValues()) : null), [save.problem, form]);
+  const nameError = form.formState.errors.name?.message ?? placed?.name;
+  const cidrsError = form.formState.errors.cidrs?.message ?? placed?.cidrs;
+
+  return (
+    <form
+      noValidate
+      onSubmit={form.handleSubmit((v) => save.preview({ name: v.name.trim(), cidrs: v.cidrs }))}
+      className="space-y-5"
+    >
+      <FormField label="Name" required help='A name you recognise when you pick it on a host, for example "Office" or "Home".' error={nameError}>
+        <Input autoFocus placeholder="Office" {...form.register("name", { validate: (v) => v.trim() !== "" || "Enter a name." })} />
+      </FormField>
+      <Controller
+        control={form.control}
+        name="cidrs"
+        rules={{ validate: (v) => v.length > 0 || "Add at least one address range." }}
+        render={({ field }) => (
+          <FormField
+            label="Address ranges"
+            required
+            error={cidrsError}
+            help="Type a range and press Enter. 192.0.2.0/24 covers 192.0.2.0 to 192.0.2.255; 192.0.2.7/32 is a single address."
+          >
+            <ListInput value={field.value} onChange={field.onChange} placeholder="192.0.2.0/24" />
+          </FormField>
+        )}
+      />
+      <RangeHints cidrs={cidrs} />
+      <ProblemAlert problem={placed?.alert ?? null} fields={[]} />
+      <DialogFooter>
+        <DialogClose asChild>
+          <Button variant="secondary">Cancel</Button>
+        </DialogClose>
+        <Button type="submit" pending={save.pending && save.diff === null}>
+          Preview changes
+        </Button>
+      </DialogFooter>
+      <ChangePreviewDialog
+        open={save.diff !== null}
+        diff={save.diff ?? ""}
+        pending={save.pending}
+        title={id ? `Save network "${network?.name}"` : "Create network"}
+        confirmLabel={id ? "Save network" : "Create network"}
+        onOpenChange={(o) => !o && save.reset()}
+        onConfirm={() =>
+          save.confirm().then(
+            (r) => {
+              toast({ title: id ? "Network saved" : "Network created", description: r.network.name });
+              onDone();
+            },
+            () => {},
+          )
+        }
+      />
+    </form>
+  );
+}
+
+/** Create (network undefined) or edit a named network. Save = preview the nginx diff, then confirm. */
+export function NetworkDialog({ open, onOpenChange, network }: { open: boolean; onOpenChange: (o: boolean) => void; network?: Network }) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        title={network ? `Edit "${network.name}"` : "New network"}
+        description="A named list of address ranges, like your office or home network. Hosts set to “Custom” can allow it with one tick."
+      >
+        {/* Remount per opened object, so the form starts from the stored values. */}
+        {open && <NetworkForm key={network ? `${network.id}-${network.updated_at}` : "new"} network={network} onDone={() => onOpenChange(false)} />}
+      </DialogContent>
+    </Dialog>
+  );
+}
