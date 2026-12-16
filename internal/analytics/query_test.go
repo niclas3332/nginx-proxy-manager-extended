@@ -39,6 +39,9 @@ func TestQueries(t *testing.T) {
 		w.Enqueue(row(old, "/old", 200, "203.0.113.7", 0, 5))
 		w.Enqueue(row(old, "/old", 200, "203.0.113.8", 0, 6))
 		w.Enqueue(row(old, "/old2", 200, "203.0.113.9", 0, 7))
+		yesterday := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+		w.Enqueue(row(yesterday, "/a", 200, "", 2, 8))
+		w.Enqueue(row(yesterday, "/a", 200, "", 2, 9))
 		syncWriter(t, w)
 		j := NewJobs(d, w, clock, nil, nil)
 		if err := j.Rollup(ctx); err != nil {
@@ -90,6 +93,17 @@ func TestQueries(t *testing.T) {
 		top, err = q.Top(ctx, oldDay, "paths", 0)
 		if err != nil || top.Source != "daily" || len(top.Items) != 2 || top.Items[0].Key != "/old" || top.Items[0].Requests != 2 {
 			t.Fatalf("daily top paths = %+v, err %v", top, err)
+		}
+
+		// Closed day 12-15 from the daily data, today from raw rows.
+		mixed := Filter{From: yesterday.Truncate(24 * time.Hour), To: now}
+		top, err = q.Top(ctx, mixed, "paths", 0)
+		if err != nil || top.Source != "mixed" || len(top.Items) != 2 || top.Items[0].Key != "/a" || top.Items[0].Requests != 5 ||
+			top.Items[0].Visitors == nil || *top.Items[0].Visitors != 5 {
+			t.Fatalf("mixed top paths = %+v, err %v", top, err)
+		}
+		if s, err := q.Summary(ctx, mixed, false); err != nil || s.Requests != 6 || s.Visitors == nil || *s.Visitors != 5 {
+			t.Fatalf("mixed summary = %+v visitors %v, err %v", s.Totals, s.Visitors, err)
 		}
 
 		top, err = q.Top(ctx, hour, "ips", 0)

@@ -91,9 +91,10 @@ func NewQuery(db *DB, now func() time.Time, settings func() Settings) *Query {
 // Totals are the KPIs of a range.
 type Totals struct {
 	Requests, BytesOut, BytesIn int64
-	// Visitors: distinct visitor hashes of non-bot rows (inside raw
-	// retention), else the sum of the closed days' visitors; nil when that
-	// sum cannot apply the country, status class or bot filter.
+	// Visitors: non-bot visitors, the sum of the closed days' visitors plus
+	// the distinct visitor hashes of the raw rows of the rest of the range.
+	// With a country, status class or bot filter only raw rows count; nil
+	// when the range then starts before the raw retention.
 	Visitors      *int64
 	ErrorRate     float64 // 5xx / requests
 	AvgResponseMS float64
@@ -130,7 +131,7 @@ type TopItem struct {
 	AvgResponseMS *float64
 }
 
-// Top: Source is raw (inside raw retention) or daily.
+// Top: Source is raw (only raw rows), daily (only whole closed days) or mixed.
 type Top struct {
 	Dimension, Source string
 	Items             []TopItem
@@ -195,9 +196,68 @@ func (q *Query) each(ctx context.Context, query string, args []any, scan func(*s
 	return errors.Join(rs.Err(), rs.Close())
 }
 
+// rawStart is the first ms inside the raw retention.
+func (q *Query) rawStart() int64 {
+	return q.now().UnixMilli() - int64(q.settings().RawRetentionDays)*dayMS
+}
+
 // inRaw reports whether from is inside the raw retention.
-func (q *Query) inRaw(from time.Time) bool {
-	return from.UnixMilli() >= q.now().UnixMilli()-int64(q.settings().RawRetentionDays)*dayMS
+func (q *Query) inRaw(from time.Time) bool { return from.UnixMilli() >= q.rawStart() }
+
+// span is the range [from, to) in unix ms.
+type span struct{ from, to int64 }
+
+func (s span) empty() bool { return s.from >= s.to }
+
+// closedEnd returns the first ms after the last closed UTC day (an_kv
+// rollup:closed_day), or 0 when no day is closed.
+func (q *Query) closedEnd(ctx context.Context) (int64, error) {
+	var v string
+	err := q.db.R.QueryRowContext(ctx, q.db.Rebind("SELECT value FROM an_kv WHERE key = ?"), kvClosedDay).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read %s: %w", kvClosedDay, err)
+	}
+	d, err := time.Parse(time.DateOnly, v)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", kvClosedDay, err)
+	}
+	return d.UnixMilli() + dayMS, nil
+}
+
+// parts splits [from, to) into the whole closed UTC days (days), read from
+// an_visitors_day, an_top_day and an_rollup_day, and the rest (raw), read from
+// raw rows. A first or last day that is only partly in the range but before
+// the raw retention is taken whole from the daily tables, because its raw
+// rows may be deleted. days is empty when the range holds no closed day; raw
+// is then the whole range.
+func (q *Query) parts(ctx context.Context, from, to int64) (days span, raw []span, err error) {
+	closed, err := q.closedEnd(ctx)
+	if err != nil {
+		return span{}, nil, err
+	}
+	rawStart := q.rawStart()
+	days.from = alignDown(from+dayMS-1, dayMS)
+	if from < rawStart {
+		days.from = alignDown(from, dayMS)
+	}
+	days.to = alignDown(to, dayMS)
+	if to <= rawStart {
+		days.to = alignDown(to+dayMS-1, dayMS)
+	}
+	days.to = min(days.to, closed)
+	if days.empty() {
+		return span{}, []span{{from, to}}, nil
+	}
+	if from < days.from {
+		raw = append(raw, span{from, days.from})
+	}
+	if days.to < to {
+		raw = append(raw, span{days.to, to})
+	}
+	return days, raw, nil
 }
 
 // step picks the rollup table: minute if the range is at most 48 h and
@@ -352,29 +412,43 @@ FROM `+table+` WHERE `+w.String()), w.args...).Scan(&t.Requests, &t.BytesOut, &t
 	return t, nil
 }
 
-// visitors counts distinct non-bot visitors in the raw rows of [from, to)
-// when from is inside the raw retention, else sums an_visitors_day (nil with
-// country, status or bot filters).
+// visitors counts the non-bot visitors of [from, to). With only host and
+// domain filters it sums an_visitors_day for the whole closed days and counts
+// distinct visitors in the raw rows of the rest (the visitor hash changes
+// every UTC day, so the parts add up). With country, status or bot filters it
+// counts the raw rows of the whole range when from is inside the raw
+// retention, else it returns nil.
 func (q *Query) visitors(ctx context.Context, f Filter, from, to int64) (*int64, error) {
+	raw := []span{{from, to}}
 	var n int64
-	var w where
-	if q.inRaw(time.UnixMilli(from)) {
-		scope(&w, f, "", "ts", from, to)
-		dims(&w, f, "", rawStatusClass(""))
-		w.add("bot = 0")
-		if err := q.db.R.QueryRowContext(ctx, q.db.Rebind("SELECT COUNT(DISTINCT visitor) FROM an_requests WHERE "+w.String()),
-			w.args...).Scan(&n); err != nil {
+	if f.onlyHostFilters() {
+		var days span
+		var err error
+		if days, raw, err = q.parts(ctx, from, to); err != nil {
 			return nil, fmt.Errorf("visitors: %w", err)
 		}
-		return &n, nil
-	}
-	if !f.onlyHostFilters() {
+		if !days.empty() {
+			var w where
+			scope(&w, f, "", "day", days.from, days.to)
+			if err := q.db.R.QueryRowContext(ctx, q.db.Rebind("SELECT COALESCE(SUM(visitors), 0) FROM an_visitors_day WHERE "+w.String()),
+				w.args...).Scan(&n); err != nil {
+				return nil, fmt.Errorf("visitors: %w", err)
+			}
+		}
+	} else if !q.inRaw(time.UnixMilli(from)) {
 		return nil, nil
 	}
-	scope(&w, f, "", "day", alignDown(from, dayMS), to)
-	if err := q.db.R.QueryRowContext(ctx, q.db.Rebind("SELECT COALESCE(SUM(visitors), 0) FROM an_visitors_day WHERE "+w.String()),
-		w.args...).Scan(&n); err != nil {
-		return nil, fmt.Errorf("visitors: %w", err)
+	for _, p := range raw {
+		var w where
+		scope(&w, f, "", "ts", p.from, p.to)
+		dims(&w, f, "", rawStatusClass(""))
+		w.add("bot = 0")
+		var c int64
+		if err := q.db.R.QueryRowContext(ctx, q.db.Rebind("SELECT COUNT(DISTINCT visitor) FROM an_requests WHERE "+w.String()),
+			w.args...).Scan(&c); err != nil {
+			return nil, fmt.Errorf("visitors: %w", err)
+		}
+		n += c
 	}
 	return &n, nil
 }
@@ -527,12 +601,15 @@ var dailyTopKinds = map[string]string{
 }
 
 // Top returns the top keys of a dimension, ordered by requests (slowest_paths:
-// by average response time). Inside the raw retention it reads raw rows
-// (source raw); otherwise domains, countries and status (as classes 2xx)
-// come from the day rollups and paths, referrers (referrer domains),
-// browsers, os, devices and asns from the daily top lists (source daily);
-// ips, slowest_paths and bots return ErrOutsideRawRetention. Keys are cut
-// to 512 characters.
+// by average response time). Whole closed UTC days in the range come from the
+// daily data and the rest from raw rows (source raw, daily or mixed): domains,
+// countries and status come from the day rollups, paths, referrers (referrer
+// domains), browsers, os, devices and asns from the daily top lists. Status
+// keys are codes (200) from raw rows only, else classes (2xx). ips,
+// slowest_paths and bots, and the daily top-list dimensions with a country,
+// status class or bot filter, read raw rows for the whole range and return
+// ErrOutsideRawRetention when it starts before the raw retention. Keys are
+// cut to 512 characters.
 func (q *Query) Top(ctx context.Context, f Filter, dim string, limit int) (Top, error) {
 	if err := f.validate(); err != nil {
 		return Top{}, err
@@ -548,21 +625,32 @@ func (q *Query) Top(ctx context.Context, f Filter, dim string, limit int) (Top, 
 	}
 	top := Top{Dimension: dim, Source: "raw", Items: []TopItem{}}
 	err := q.run(ctx, func(ctx context.Context) error {
-		var err error
-		switch {
-		case q.inRaw(f.From):
-			top.Items, err = q.rawTop(ctx, f, dim, limit)
-		case dim == "domains" || dim == "countries" || dim == "status":
-			top.Source = "daily"
-			top.Items, err = q.rollupTop(ctx, f, dim, limit)
-		case dailyTopKinds[dim] != "":
-			if !f.onlyHostFilters() {
+		daily := dailyTopKinds[dim] != "" && f.onlyHostFilters() || dim == "domains" || dim == "countries" || dim == "status"
+		if !daily {
+			switch {
+			case q.inRaw(f.From):
+			case dailyTopKinds[dim] != "":
 				return fmt.Errorf("%w: the daily %s list cannot filter by country, status_class or bots", ErrOutsideRawRetention, dim)
+			default:
+				return fmt.Errorf("%w: %s needs raw rows", ErrOutsideRawRetention, dim)
 			}
+		}
+		var days span // empty: raw rows only
+		var raw []span
+		var err error
+		if daily {
+			if days, raw, err = q.parts(ctx, f.From.UnixMilli(), f.To.UnixMilli()); err != nil {
+				return fmt.Errorf("top %s: %w", dim, err)
+			}
+		}
+		if days.empty() {
+			top.Items, err = q.rawTop(ctx, f, dim, limit)
+		} else {
 			top.Source = "daily"
-			top.Items, err = q.dailyTop(ctx, f, dim, limit)
-		default:
-			return fmt.Errorf("%w: %s needs raw rows", ErrOutsideRawRetention, dim)
+			if len(raw) > 0 {
+				top.Source = "mixed"
+			}
+			top.Items, err = q.mergedTop(ctx, f, dim, limit, days, raw)
 		}
 		if err == nil && dim == "asns" {
 			err = q.asnLabels(ctx, top.Items)
@@ -612,89 +700,144 @@ FROM an_requests r `+d.join+` WHERE `+w.String()+` GROUP BY 1 ORDER BY `+order+`
 	return items, nil
 }
 
-// rollupTop reads domains, countries or status classes from an_rollup_day.
-func (q *Query) rollupTop(ctx context.Context, f Filter, dim string, limit int) ([]TopItem, error) {
-	key, join := "r.country", ""
-	switch dim {
-	case "domains":
-		key, join = "x.name", "JOIN an_domains x ON x.id = r.domain_id"
-	case "status":
-		key = "CAST(r.status_class AS TEXT)"
-	}
-	var w where
-	scope(&w, f, "r.", "bucket", alignDown(f.From.UnixMilli(), dayMS), f.To.UnixMilli())
-	dims(&w, f, "r.", "r.status_class")
-	w.add(key + " <> ''")
-	items := []TopItem{}
-	err := q.each(ctx, `SELECT `+key+`, SUM(r.requests), SUM(r.time_sum_ms) FROM an_rollup_day r `+join+`
-WHERE `+w.String()+` GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT `+strconv.Itoa(limit), w.args, func(rs *sql.Rows) error {
-		var it TopItem
-		var timeSum int64
-		if err := rs.Scan(&it.Key, &it.Requests, &timeSum); err != nil {
-			return err
+// mergeKeys is the number of keys each part of a merged top list contributes.
+const mergeKeys = 1000
+
+// mergedTop sums the whole closed days (days) from the daily data and the
+// raw parts from raw rows. domains, countries and status (classes) read
+// an_rollup_day, which applies every filter; their average response time is
+// known, their visitors only for domains without country, status or bot
+// filter (an_visitors_day). The other dimensions read an_top_day, which keeps
+// the 100 largest keys per day, host and domain: their sums are approximate
+// and have no average response time. Each part contributes at most mergeKeys
+// keys.
+func (q *Query) mergedTop(ctx context.Context, f Filter, dim string, limit int, days span, raw []span) ([]TopItem, error) {
+	type acc struct{ req, vis, time int64 }
+	sums := map[string]*acc{}
+	add := func(key string, req, vis, time int64) {
+		a := sums[key]
+		if a == nil {
+			a = &acc{}
+			sums[key] = a
 		}
+		a.req, a.vis, a.time = a.req+req, a.vis+vis, a.time+time
+	}
+	rollup := dailyTopKinds[dim] == ""
+	withVisitors := !rollup || dim == "domains" && f.onlyHostFilters()
+
+	var w where
+	if rollup {
+		key, join := "r.country", ""
+		switch dim {
+		case "domains":
+			key, join = "x.name", "JOIN an_domains x ON x.id = r.domain_id"
+		case "status":
+			key = "CAST(r.status_class AS TEXT)"
+		}
+		scope(&w, f, "r.", "bucket", days.from, days.to)
+		dims(&w, f, "r.", "r.status_class")
+		w.add(key + " <> ''")
+		err := q.each(ctx, `SELECT `+key+`, SUM(r.requests), SUM(r.time_sum_ms) FROM an_rollup_day r `+join+`
+WHERE `+w.String()+` GROUP BY 1`, w.args, func(rs *sql.Rows) error {
+			var k string
+			var req, timeSum int64
+			if err := rs.Scan(&k, &req, &timeSum); err != nil {
+				return err
+			}
+			add(k, req, 0, timeSum)
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("top %s: %w", dim, err)
+		}
+		if withVisitors {
+			w = where{}
+			scope(&w, f, "v.", "day", days.from, days.to)
+			err = q.each(ctx, `SELECT x.name, SUM(v.visitors) FROM an_visitors_day v JOIN an_domains x ON x.id = v.domain_id
+WHERE `+w.String()+` GROUP BY x.name`, w.args, func(rs *sql.Rows) error {
+				var name string
+				var n int64
+				if err := rs.Scan(&name, &n); err != nil {
+					return err
+				}
+				if a := sums[name]; a != nil {
+					a.vis += n
+				}
+				return nil
+			})
+			if err != nil {
+				return nil, fmt.Errorf("top domains visitors: %w", err)
+			}
+		}
+	} else {
+		scope(&w, f, "", "day", days.from, days.to)
+		w.add("kind = ?", dailyTopKinds[dim])
+		err := q.each(ctx, `SELECT key, SUM(requests), SUM(visitors) FROM an_top_day WHERE `+w.String()+`
+GROUP BY key ORDER BY 2 DESC, 1 LIMIT `+strconv.Itoa(mergeKeys), w.args, func(rs *sql.Rows) error {
+			var k string
+			var req, vis int64
+			if err := rs.Scan(&k, &req, &vis); err != nil {
+				return err
+			}
+			add(k, req, vis, 0)
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("top %s: %w", dim, err)
+		}
+	}
+
+	d := rawTopDims[dim]
+	key := d.key
+	if dim == "status" {
+		key = "CAST(" + rawStatusClass("r.") + " AS TEXT)"
+	}
+	for _, p := range raw {
+		var w where
+		scope(&w, f, "r.", "ts", p.from, p.to)
+		dims(&w, f, "r.", rawStatusClass("r."))
+		w.add(key + " <> ''")
+		err := q.each(ctx, `SELECT `+key+`, COUNT(*), COUNT(DISTINCT CASE WHEN r.bot = 0 THEN r.visitor END), COALESCE(SUM(r.request_ms), 0)
+FROM an_requests r `+d.join+` WHERE `+w.String()+` GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT `+strconv.Itoa(mergeKeys), w.args,
+			func(rs *sql.Rows) error {
+				var k string
+				var req, vis, timeSum int64
+				if err := rs.Scan(&k, &req, &vis, &timeSum); err != nil {
+					return err
+				}
+				add(k, req, vis, timeSum)
+				return nil
+			})
+		if err != nil {
+			return nil, fmt.Errorf("top %s: %w", dim, err)
+		}
+	}
+
+	items := make([]TopItem, 0, len(sums))
+	for k, a := range sums {
+		if a.req == 0 {
+			continue
+		}
+		it := TopItem{Key: k, Requests: a.req}
 		if dim == "status" {
-			it.Key = statusClassKey(it.Key)
+			it.Key = statusClassKey(k)
 		}
 		it.Label = it.Key
-		if it.Requests > 0 {
-			avg := float64(timeSum) / float64(it.Requests)
+		if withVisitors {
+			vis := a.vis
+			it.Visitors = &vis
+		}
+		if rollup {
+			avg := float64(a.time) / float64(a.req)
 			it.AvgResponseMS = &avg
 		}
 		items = append(items, it)
-		return nil
+	}
+	slices.SortFunc(items, func(a, b TopItem) int {
+		return cmp.Or(cmp.Compare(b.Requests, a.Requests), cmp.Compare(a.Key, b.Key))
 	})
-	if err != nil {
-		return nil, fmt.Errorf("top %s: %w", dim, err)
-	}
-	if dim != "domains" || len(items) == 0 || !f.onlyHostFilters() {
-		return items, nil
-	}
-	// Visitors of the domains: sum of the closed days.
-	w = where{}
-	scope(&w, f, "v.", "day", alignDown(f.From.UnixMilli(), dayMS), f.To.UnixMilli())
-	visitors := map[string]int64{}
-	err = q.each(ctx, `SELECT x.name, SUM(v.visitors) FROM an_visitors_day v JOIN an_domains x ON x.id = v.domain_id
-WHERE `+w.String()+` GROUP BY x.name`, w.args, func(rs *sql.Rows) error {
-		var name string
-		var n int64
-		if err := rs.Scan(&name, &n); err != nil {
-			return err
-		}
-		visitors[name] = n
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("top domains visitors: %w", err)
-	}
-	for i := range items {
-		n := visitors[items[i].Key]
-		items[i].Visitors = &n
-	}
-	return items, nil
-}
-
-// dailyTop sums the daily top lists (an_top_day). Each day keeps the top 100
-// keys per host and domain, so rare keys are missing.
-func (q *Query) dailyTop(ctx context.Context, f Filter, dim string, limit int) ([]TopItem, error) {
-	var w where
-	scope(&w, f, "", "day", alignDown(f.From.UnixMilli(), dayMS), f.To.UnixMilli())
-	w.add("kind = ?", dailyTopKinds[dim])
-	items := []TopItem{}
-	err := q.each(ctx, `SELECT key, SUM(requests), SUM(visitors) FROM an_top_day WHERE `+w.String()+`
-GROUP BY key ORDER BY 2 DESC, 1 LIMIT `+strconv.Itoa(limit), w.args, func(rs *sql.Rows) error {
-		var it TopItem
-		var visitors int64
-		if err := rs.Scan(&it.Key, &it.Requests, &visitors); err != nil {
-			return err
-		}
-		it.Label = it.Key
-		it.Visitors = &visitors
-		items = append(items, it)
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("top %s: %w", dim, err)
+	if len(items) > limit {
+		items = items[:limit]
 	}
 	return items, nil
 }

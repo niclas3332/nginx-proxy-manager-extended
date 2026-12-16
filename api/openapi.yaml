@@ -399,7 +399,7 @@ components:
           format: int64
           type: integer
         visitors:
-          description: "Unique visitors without bots. Inside the raw retention: distinct visitors of the range; the visitor hash changes every UTC day, so a visitor on several days counts once per day. Older ranges: sum of the daily visitors of the closed UTC days; null with the country, status_class or bots filter."
+          description: "Unique visitors without bots: the daily visitors of the whole closed UTC days in the range plus the distinct visitors of the raw rows of the rest. The visitor hash changes every UTC day, so a visitor on several days counts once per day. With the country, status_class or bots filter only raw rows count; null when the range then starts before the raw retention."
           format: int64
           type:
             - integer
@@ -471,7 +471,7 @@ components:
             - array
             - "null"
         source:
-          description: raw (range starts inside the raw retention) or daily (day rollups and daily top lists of whole UTC days)
+          description: raw (raw rows only), daily (whole closed UTC days from the day rollups and daily top lists only) or mixed (whole closed UTC days from daily data, the rest of the range from raw rows)
           type: string
         to:
           format: int64
@@ -487,13 +487,13 @@ components:
       additionalProperties: false
       properties:
         avg_response_ms:
-          description: Average request time in milliseconds; null for paths, referrers, browsers, os, devices and asns from the daily top lists (source daily)
+          description: Average request time in milliseconds; null for paths, referrers, browsers, os, devices and asns from the daily top lists (source daily or mixed)
           format: double
           type:
             - number
             - "null"
         key:
-          description: "Value to filter by: domain, path, referrer domain, browser, OS, device, country code, ASN, status code (raw) or class (daily, 2xx), IP or CIDR, bot name"
+          description: "Value to filter by: domain, path, referrer domain, browser, OS, device, country code, ASN, status code (source raw) or class (source daily or mixed, 2xx), IP or CIDR, bot name"
           type: string
         label:
           description: "Display name: the ASN organization for asns, else the key"
@@ -502,7 +502,7 @@ components:
           format: int64
           type: integer
         visitors:
-          description: Unique visitors without bots; null where not known (bots, countries and status from daily data)
+          description: "Unique visitors without bots; null where not known: bots, and with source daily or mixed countries, status and domains with the country, status_class or bots filter"
           format: int64
           type:
             - integer
@@ -537,7 +537,7 @@ components:
           format: int64
           type: integer
         visitors:
-          description: "Unique visitors without bots. Inside the raw retention: distinct visitors of the range; the visitor hash changes every UTC day, so a visitor on several days counts once per day. Older ranges: sum of the daily visitors of the closed UTC days; null with the country, status_class or bots filter."
+          description: "Unique visitors without bots: the daily visitors of the whole closed UTC days in the range plus the distinct visitors of the raw rows of the rest. The visitor hash changes every UTC day, so a visitor on several days counts once per day. With the country, status_class or bots filter only raw rows count; null when the range then starts before the raw retention."
           format: int64
           type:
             - integer
@@ -2598,7 +2598,7 @@ paths:
         - analytics
   /api/v1/analytics/top/{dimension}:
     get:
-      description: "Ordered by requests (slowest_paths: by average response time). Ranges that start inside the raw retention read raw rows (source raw). Older ranges read whole UTC days (source daily): domains, countries and status classes from the day rollups; paths, referrers, browsers, os, devices and asns from the daily top lists, which keep the 100 largest keys per day, host and domain and support no country, status_class or bots filter. ips, slowest_paths and bots need raw rows (422 range_outside_raw_retention). Keys are cut to 512 characters."
+      description: "Ordered by requests (slowest_paths: by average response time). Whole closed UTC days in the range come from daily data, the rest from raw rows (source raw, daily or mixed): domains, countries and status classes from the day rollups; paths, referrers, browsers, os, devices and asns from the daily top lists, which keep the 100 largest keys per day, host and domain, so their sums are approximate. ips, slowest_paths and bots, and paths, referrers, browsers, os, devices and asns with the country, status_class or bots filter, read raw rows for the whole range (422 range_outside_raw_retention when it starts before the raw retention). Keys are cut to 512 characters."
       operationId: get-analytics-top
       parameters:
         - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."

@@ -93,7 +93,7 @@ type AnalyticsTotalsBody struct {
 	Requests      int64   `json:"requests"`
 	BytesOut      int64   `json:"bytes_out" doc:"Bytes sent to clients"`
 	BytesIn       int64   `json:"bytes_in" doc:"Request bytes received"`
-	Visitors      *int64  `json:"visitors" nullable:"true" doc:"Unique visitors without bots. Inside the raw retention: distinct visitors of the range; the visitor hash changes every UTC day, so a visitor on several days counts once per day. Older ranges: sum of the daily visitors of the closed UTC days; null with the country, status_class or bots filter."`
+	Visitors      *int64  `json:"visitors" nullable:"true" doc:"Unique visitors without bots: the daily visitors of the whole closed UTC days in the range plus the distinct visitors of the raw rows of the rest. The visitor hash changes every UTC day, so a visitor on several days counts once per day. With the country, status_class or bots filter only raw rows count; null when the range then starts before the raw retention."`
 	ErrorRate     float64 `json:"error_rate" doc:"5xx responses / requests (0..1)"`
 	AvgResponseMS float64 `json:"avg_response_ms" doc:"Average request time in milliseconds"`
 }
@@ -141,16 +141,16 @@ type analyticsTimeseriesInput struct {
 type analyticsTimeseriesOutput struct{ Body analyticsTimeseriesBody }
 
 type analyticsTopItemBody struct {
-	Key           string   `json:"key" doc:"Value to filter by: domain, path, referrer domain, browser, OS, device, country code, ASN, status code (raw) or class (daily, 2xx), IP or CIDR, bot name"`
+	Key           string   `json:"key" doc:"Value to filter by: domain, path, referrer domain, browser, OS, device, country code, ASN, status code (source raw) or class (source daily or mixed, 2xx), IP or CIDR, bot name"`
 	Label         string   `json:"label" doc:"Display name: the ASN organization for asns, else the key"`
 	Requests      int64    `json:"requests"`
-	Visitors      *int64   `json:"visitors" nullable:"true" doc:"Unique visitors without bots; null where not known (bots, countries and status from daily data)"`
-	AvgResponseMS *float64 `json:"avg_response_ms" nullable:"true" doc:"Average request time in milliseconds; null for paths, referrers, browsers, os, devices and asns from the daily top lists (source daily)"`
+	Visitors      *int64   `json:"visitors" nullable:"true" doc:"Unique visitors without bots; null where not known: bots, and with source daily or mixed countries, status and domains with the country, status_class or bots filter"`
+	AvgResponseMS *float64 `json:"avg_response_ms" nullable:"true" doc:"Average request time in milliseconds; null for paths, referrers, browsers, os, devices and asns from the daily top lists (source daily or mixed)"`
 }
 
 type analyticsTopBody struct {
 	Dimension string                 `json:"dimension"`
-	Source    string                 `json:"source" doc:"raw (range starts inside the raw retention) or daily (day rollups and daily top lists of whole UTC days)"`
+	Source    string                 `json:"source" doc:"raw (raw rows only), daily (whole closed UTC days from the day rollups and daily top lists only) or mixed (whole closed UTC days from daily data, the rest of the range from raw rows)"`
 	From      int64                  `json:"from"`
 	To        int64                  `json:"to"`
 	Items     []analyticsTopItemBody `json:"items"`
@@ -396,10 +396,11 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "get-analytics-top", Method: http.MethodGet, Path: "/api/v1/analytics/top/{dimension}",
 		Summary: "Get the top values of a dimension", Tags: []string{"analytics"},
-		Description: "Ordered by requests (slowest_paths: by average response time). Ranges that start inside the raw retention read raw rows (source raw). " +
-			"Older ranges read whole UTC days (source daily): domains, countries and status classes from the day rollups; paths, referrers, browsers, os, devices and asns " +
-			"from the daily top lists, which keep the 100 largest keys per day, host and domain and support no country, status_class or bots filter. " +
-			"ips, slowest_paths and bots need raw rows (422 range_outside_raw_retention). Keys are cut to 512 characters.",
+		Description: "Ordered by requests (slowest_paths: by average response time). Whole closed UTC days in the range come from daily data, the rest from raw rows " +
+			"(source raw, daily or mixed): domains, countries and status classes from the day rollups; paths, referrers, browsers, os, devices and asns " +
+			"from the daily top lists, which keep the 100 largest keys per day, host and domain, so their sums are approximate. " +
+			"ips, slowest_paths and bots, and paths, referrers, browsers, os, devices and asns with the country, status_class or bots filter, read raw rows for the whole range " +
+			"(422 range_outside_raw_retention when it starts before the raw retention). Keys are cut to 512 characters.",
 	}, OpMeta{Scope: authz.ScopeAnalyticsRead}, func(ctx context.Context, in *analyticsTopInput) (*analyticsTopOutput, error) {
 		q, f, err := analyticsQuery(ctx, d, in.AnalyticsFilterParams)
 		if err != nil {
