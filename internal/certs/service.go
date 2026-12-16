@@ -842,8 +842,10 @@ func importID(id string) error {
 // removed and nothing is recorded. Otherwise: audit dns_credential.created / certificate.created (credDetails /
 // certDetails), Kick when an ACME certificate was imported, and the apply error is returned.
 //
-// Lock order: s.mu is held while apply takes the proxy service mutex (as in UpdateCertificate); insert runs inside the
-// proxy transaction and never takes s.mu.
+// Lock order: apply runs under s.mu and takes the proxy service mutex (as in UpdateCertificate); insert runs inside the
+// proxy transaction and never takes s.mu. s.mu is held for all of apply, including ImportBatch's work before its
+// transaction (bcrypt in hashUsers, DNS lookups in checkReserved), so certificate writes and the worker wait that long.
+// If apply panics, the written files are removed before the panic goes on.
 func (s *Service) Import(ctx context.Context, a proxy.Actor, set ImportSet, dryRun bool,
 	apply func(insert func(context.Context, *sql.Tx) error) error) error {
 	creds := make([]DNSCredential, len(set.Credentials))
@@ -877,11 +879,15 @@ func (s *Service) Import(ctx context.Context, a proxy.Actor, set ImportSet, dryR
 	}
 	err := s.locked(func() error {
 		var written []string
-		removeWritten := func() {
-			for _, id := range written {
-				s.removeFiles(id)
+		keep := false
+		// deferred, so the files (private keys included) are also removed when apply panics
+		defer func() {
+			if !keep {
+				for _, id := range written {
+					s.removeFiles(id)
+				}
 			}
-		}
+		}()
 		// files before the rows: nginx renders TLS for every certificate with a PEM (also in the dry run's nginx -t)
 		for i, c := range list {
 			if !c.Ready() {
@@ -889,7 +895,6 @@ func (s *Service) Import(ctx context.Context, a proxy.Actor, set ImportSet, dryR
 			}
 			// the files are removed again on failure: never write into the directory of another certificate
 			if _, err := os.Lstat(filepath.Join(s.dir, c.ID)); !errors.Is(err, os.ErrNotExist) {
-				removeWritten()
 				if err == nil {
 					err = invalid("id", "already in use")
 				}
@@ -897,7 +902,6 @@ func (s *Service) Import(ctx context.Context, a proxy.Actor, set ImportSet, dryR
 			}
 			written = append(written, c.ID)
 			if err := WriteFiles(s.dir, c); err != nil {
-				removeWritten()
 				return &ItemError{Kind: "certificate", Index: i, Err: err}
 			}
 		}
@@ -922,9 +926,7 @@ func (s *Service) Import(ctx context.Context, a proxy.Actor, set ImportSet, dryR
 		if err == nil && !inserted {
 			err = errors.New("certificate import: apply did not run insert")
 		}
-		if failed(err) {
-			removeWritten()
-		}
+		keep = !failed(err)
 		return err
 	})
 	if failed(err) {

@@ -807,6 +807,8 @@ func (e *ItemError) Error() string { return fmt.Sprintf("%s %d: %v", e.Kind, e.I
 func (e *ItemError) Unwrap() error { return e.Err }
 
 // CheckHost normalizes and validates h like CreateHost does before its transaction (Normalize + reserved ports).
+// Like CreateHost, Normalize writes through the pointer fields of h (Proxy, Redirect, Stream, Proxy.Locations), so the
+// caller's structs are normalized too.
 func (s *Service) CheckHost(ctx context.Context, h hosts.Host) (hosts.Host, error) {
 	if err := h.Normalize(); err != nil {
 		return hosts.Host{}, err
@@ -832,6 +834,8 @@ func CheckAccessList(al hosts.AccessList) (hosts.AccessList, error) {
 // ImportBatch creates everything in one transaction with one render + nginx -t, one commit and one activation.
 // Audit: access_list.created and host.created per object, as the single creates write them. Errors of one object
 // are *ItemError; nginx test errors, *PortUnavailableError and ErrActivateFailed are returned as from CreateHost.
+// Like CreateHost, Normalize writes through the pointer fields of the hosts (Proxy, Redirect, Stream, Proxy.Locations),
+// so the caller's structs are normalized too.
 func (s *Service) ImportBatch(ctx context.Context, a Actor, b Batch, dryRun bool) (BatchResult, error) {
 	idRequired := &hosts.ValidationError{Field: "id", Reason: "required"}
 	lists := make([]hosts.AccessList, len(b.AccessLists))
