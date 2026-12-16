@@ -1,0 +1,243 @@
+// Package metrics holds the Prometheus metrics of npme in an own registry.
+package metrics
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+)
+
+// DefaultHost is the host label of requests to the default server.
+const DefaultHost = "_"
+
+// scrapeTimeout limits the callbacks that run at scrape time (DB size, certificates).
+const scrapeTimeout = 2 * time.Second
+
+// Metrics holds the npme metrics. All methods are safe for concurrent use.
+type Metrics struct {
+	reg *prometheus.Registry
+
+	requests     *prometheus.CounterVec
+	duration     *prometheus.HistogramVec
+	respBytes    *prometheus.CounterVec
+	reqBytes     *prometheus.CounterVec
+	upstreamErrs *prometheus.CounterVec
+	hostInfo     *prometheus.GaugeVec
+
+	ingestLines   prometheus.Counter
+	ingestDropped *prometheus.CounterVec
+	ingestLag     prometheus.Gauge
+
+	mu    sync.Mutex
+	seen  map[string]struct{} // host IDs that may have per-host series
+	names map[string]string   // host ID → name, as last set by SetHosts
+}
+
+// New creates the metrics with a fresh registry that also has the Go and process collectors.
+func New() *Metrics {
+	m := &Metrics{
+		reg: prometheus.NewRegistry(),
+		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_http_requests_total",
+			Help: "HTTP requests handled by nginx, by host ID and status class.",
+		}, []string{"host", "status_class"}),
+		duration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "npme_http_request_duration_seconds",
+			Help:    "Request time as logged by nginx, by host ID.",
+			Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30, 60},
+		}, []string{"host"}),
+		respBytes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_http_response_bytes_total",
+			Help: "Bytes sent to clients, by host ID.",
+		}, []string{"host"}),
+		reqBytes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_http_request_bytes_total",
+			Help: "Request bytes received from clients, by host ID.",
+		}, []string{"host"}),
+		upstreamErrs: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_upstream_errors_total",
+			Help: "Requests that failed at the upstream, by host ID.",
+		}, []string{"host"}),
+		hostInfo: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "npme_host_info",
+			Help: "Maps a host ID to its name. Always 1.",
+		}, []string{"host", "name"}),
+		ingestLines: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "npme_ingest_lines_total",
+			Help: "Access log lines received from nginx.",
+		}),
+		ingestDropped: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_ingest_dropped_total",
+			Help: "Access log lines not stored, by reason (queue_full, parse, write).",
+		}, []string{"reason"}),
+		ingestLag: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "npme_ingest_lag_seconds",
+			Help: "Delay between the time of the last processed access log line and its processing.",
+		}),
+		seen:  map[string]struct{}{},
+		names: map[string]string{},
+	}
+	for _, r := range []string{"queue_full", "parse", "write"} {
+		m.ingestDropped.WithLabelValues(r)
+	}
+	m.reg.MustRegister(
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+		m.requests, m.duration, m.respBytes, m.reqBytes, m.upstreamErrs, m.hostInfo,
+		m.ingestLines, m.ingestDropped, m.ingestLag,
+	)
+	return m
+}
+
+// Handler serves the metrics in the Prometheus text format. It does no authentication.
+func (m *Metrics) Handler() http.Handler {
+	return promhttp.HandlerFor(m.reg, promhttp.HandlerOpts{
+		ErrorLog:      slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
+		ErrorHandling: promhttp.ContinueOnError,
+	})
+}
+
+func statusClass(status int) string {
+	switch {
+	case status >= 100 && status < 200:
+		return "1xx"
+	case status >= 200 && status < 300:
+		return "2xx"
+	case status >= 300 && status < 400:
+		return "3xx"
+	case status >= 400 && status < 500:
+		return "4xx"
+	case status >= 500 && status < 600:
+		return "5xx"
+	}
+	return "other"
+}
+
+// ObserveRequest counts one request. host is the host ID, DefaultHost for the default server.
+func (m *Metrics) ObserveRequest(host string, status int, seconds float64, bytesOut, bytesIn int64, upstreamError bool) {
+	// The lock keeps SetHosts from deleting a host's series between the
+	// bookkeeping and the updates below (a series would stay forever).
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.seen[host] = struct{}{}
+	m.requests.WithLabelValues(host, statusClass(status)).Inc()
+	m.duration.WithLabelValues(host).Observe(seconds)
+	if bytesOut > 0 {
+		m.respBytes.WithLabelValues(host).Add(float64(bytesOut))
+	}
+	if bytesIn > 0 {
+		m.reqBytes.WithLabelValues(host).Add(float64(bytesIn))
+	}
+	if upstreamError {
+		m.upstreamErrs.WithLabelValues(host).Inc()
+	}
+}
+
+// IngestLine counts one received access log line.
+func (m *Metrics) IngestLine() { m.ingestLines.Inc() }
+
+// IngestDropped counts one line that was not stored: reason is queue_full, parse or write.
+func (m *Metrics) IngestDropped(reason string) { m.ingestDropped.WithLabelValues(reason).Inc() }
+
+// SetIngestLag sets the delay of the last processed line.
+func (m *Metrics) SetIngestLag(seconds float64) { m.ingestLag.Set(seconds) }
+
+// SetHosts sets npme_host_info to the given hosts (ID → name) and deletes all
+// series of hosts that are not listed. The default host "_" always stays.
+func (m *Metrics) SetHosts(names map[string]string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, old := range m.names {
+		if n, ok := names[id]; !ok || n != old {
+			m.hostInfo.DeleteLabelValues(id, old)
+		}
+	}
+	for id := range m.seen {
+		if _, ok := names[id]; ok || id == DefaultHost {
+			continue
+		}
+		l := prometheus.Labels{"host": id}
+		m.requests.DeletePartialMatch(l)
+		m.duration.DeletePartialMatch(l)
+		m.respBytes.DeletePartialMatch(l)
+		m.reqBytes.DeletePartialMatch(l)
+		m.upstreamErrs.DeletePartialMatch(l)
+		delete(m.seen, id)
+	}
+	m.names = make(map[string]string, len(names))
+	for id, name := range names {
+		m.names[id] = name
+		m.hostInfo.WithLabelValues(id, name).Set(1)
+	}
+}
+
+// CertExpiry is one certificate for npme_cert_expiry_timestamp_seconds.
+type CertExpiry struct {
+	ID, Name string
+	NotAfter time.Time
+}
+
+// RegisterCertExpiry adds npme_cert_expiry_timestamp_seconds; list runs at scrape time
+// with a 2 s timeout. Call it at most once.
+func (m *Metrics) RegisterCertExpiry(list func(ctx context.Context) ([]CertExpiry, error)) {
+	desc := prometheus.NewDesc("npme_cert_expiry_timestamp_seconds",
+		"Expiry of a certificate as a unix timestamp.", []string{"certificate", "name"}, nil)
+	m.reg.MustRegister(&funcCollector{desc: desc, collect: func(ch chan<- prometheus.Metric) {
+		ctx, cancel := context.WithTimeout(context.Background(), scrapeTimeout)
+		defer cancel()
+		certs, err := list(ctx)
+		if err != nil {
+			slog.Warn("metrics: list certificates", "error", err)
+			return
+		}
+		for _, c := range certs {
+			ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue,
+				float64(c.NotAfter.Unix()), c.ID, c.Name)
+		}
+	}})
+}
+
+// RegisterNginxUp adds npme_nginx_up (1 while up returns true). Call it at most once.
+func (m *Metrics) RegisterNginxUp(up func() bool) {
+	m.reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "npme_nginx_up",
+		Help: "1 if nginx is running, else 0.",
+	}, func() float64 {
+		if up() {
+			return 1
+		}
+		return 0
+	}))
+}
+
+// RegisterDBSize adds npme_db_size_bytes{db}; sizes runs at scrape time with a
+// 2 s timeout and returns sizes by DB name (config, analytics). Call it at most once.
+func (m *Metrics) RegisterDBSize(sizes func(ctx context.Context) (map[string]int64, error)) {
+	desc := prometheus.NewDesc("npme_db_size_bytes", "Size of a database in bytes.", []string{"db"}, nil)
+	m.reg.MustRegister(&funcCollector{desc: desc, collect: func(ch chan<- prometheus.Metric) {
+		ctx, cancel := context.WithTimeout(context.Background(), scrapeTimeout)
+		defer cancel()
+		s, err := sizes(ctx)
+		if err != nil {
+			slog.Warn("metrics: database size", "error", err)
+		}
+		for db, n := range s {
+			ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, float64(n), db)
+		}
+	}})
+}
+
+// funcCollector is a collector with one descriptor whose metrics come from a function.
+type funcCollector struct {
+	desc    *prometheus.Desc
+	collect func(ch chan<- prometheus.Metric)
+}
+
+func (c *funcCollector) Describe(ch chan<- *prometheus.Desc) { ch <- c.desc }
+func (c *funcCollector) Collect(ch chan<- prometheus.Metric) { c.collect(ch) }

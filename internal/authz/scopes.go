@@ -24,6 +24,7 @@ const (
 	ScopeConfigExport       Scope = "config:export"
 	ScopeAuditRead          Scope = "audit:read"
 	ScopeTokensRead         Scope = "tokens:read"
+	ScopeMetricsRead        Scope = "metrics:read"
 
 	// Sensitive scopes.
 	ScopeHostsSnippets       Scope = "hosts:snippets"
@@ -43,7 +44,7 @@ var normalScopes = []Scope{
 	ScopeHostsRead, ScopeHostsWrite, ScopeCertsRead, ScopeCertsWrite,
 	ScopeSitesRead, ScopeSitesDeploy, ScopeAppsRead, ScopeAppsWrite,
 	ScopeAnalyticsRead, ScopeLogsRead, ScopeUptimeRead, ScopeNotificationsWrite,
-	ScopeConfigExport, ScopeAuditRead, ScopeTokensRead,
+	ScopeConfigExport, ScopeAuditRead, ScopeTokensRead, ScopeMetricsRead,
 }
 
 var sensitiveScopes = []Scope{
@@ -121,8 +122,8 @@ var Presets = []Preset{
 	{
 		ID:          "analytics-readonly",
 		Name:        "Analytics read-only",
-		Description: "Read analytics, hosts and sites.",
-		Grants:      grantsOnAll([]Scope{ScopeAnalyticsRead, ScopeHostsRead, ScopeSitesRead}),
+		Description: "Read analytics, metrics, hosts and sites.",
+		Grants:      grantsOnAll([]Scope{ScopeAnalyticsRead, ScopeMetricsRead, ScopeHostsRead, ScopeSitesRead}),
 	},
 	{
 		ID:          "ai-agent",

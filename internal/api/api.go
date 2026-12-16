@@ -2,6 +2,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -135,23 +136,33 @@ func authMiddleware(d Deps) func(huma.Context, func(huma.Context)) {
 // resolvePrincipal returns the zero Principal when no valid credential is present.
 // A non-nil error means the backend failed; the credential state is unknown.
 func resolvePrincipal(ctx huma.Context, d Deps) (p authz.Principal, fromCookie bool, err error) {
-	reqCtx := ctx.Context()
-	if hv := ctx.Header("Authorization"); hv != "" {
-		token, ok := strings.CutPrefix(hv, "Bearer ")
+	cookie := ""
+	if c, cerr := huma.ReadCookie(ctx, sessionCookie); cerr == nil {
+		cookie = c.Value
+	}
+	return authenticate(ctx.Context(), d, ctx.Header("Authorization"), cookie, ctx.RemoteAddr())
+}
+
+// authenticate checks the credentials of a request: the Authorization header
+// value, the session cookie value and the remote address. A Bearer header
+// wins over the cookie. It returns the zero Principal when no valid credential
+// is present; a non-nil error means the backend failed.
+func authenticate(reqCtx context.Context, d Deps, authorization, cookie, remoteAddr string) (p authz.Principal, fromCookie bool, err error) {
+	if authorization != "" {
+		token, ok := strings.CutPrefix(authorization, "Bearer ")
 		if !ok || d.Tokens == nil {
 			return authz.Principal{}, false, nil
 		}
-		p, err := d.Tokens.Authenticate(reqCtx, strings.TrimSpace(token), clientIP(ctx))
+		p, err := d.Tokens.Authenticate(reqCtx, strings.TrimSpace(token), hostOf(remoteAddr))
 		if errors.Is(err, authz.ErrTokenInvalid) {
 			return authz.Principal{}, false, nil
 		}
 		return p, false, err
 	}
-	c, cerr := huma.ReadCookie(ctx, sessionCookie)
-	if cerr != nil || c.Value == "" || d.Sessions == nil {
+	if cookie == "" || d.Sessions == nil {
 		return authz.Principal{}, false, nil
 	}
-	sess, err := d.Sessions.Lookup(reqCtx, c.Value)
+	sess, err := d.Sessions.Lookup(reqCtx, cookie)
 	if errors.Is(err, auth.ErrSessionInvalid) {
 		return authz.Principal{}, false, nil
 	}
@@ -180,10 +191,13 @@ func isMutating(method string) bool {
 	return false
 }
 
-func clientIP(ctx huma.Context) string {
-	host, _, err := net.SplitHostPort(ctx.RemoteAddr())
+func clientIP(ctx huma.Context) string { return hostOf(ctx.RemoteAddr()) }
+
+// hostOf returns the IP part of a remote address ("ip:port"), or addr itself.
+func hostOf(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
-		return ctx.RemoteAddr()
+		return addr
 	}
 	return host
 }
