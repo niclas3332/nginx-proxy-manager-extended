@@ -33,10 +33,17 @@ func (okPending) Activate() error { return nil }
 func (okPending) Discard()        {}
 
 func (badApplier) Prepare(_ context.Context, st hosts.State) (proxy.Pending, error) {
+	// A [warn] line for another host comes first, as nginx prints it; only the [emerg] line names the bad host.
+	warn, bad := "", ""
 	for _, h := range st.Hosts {
 		if slices.Contains(h.Domains, "bad.example.test") {
-			return nil, &nginx.TestError{Output: "nginx: [emerg] unknown directive \"x\" in /gen/http/" + h.ID + ".conf:3"}
+			bad = "nginx: [emerg] unknown directive \"x\" in /gen/http/" + h.ID + ".conf:3\n"
+		} else if warn == "" && h.Kind != hosts.KindStream {
+			warn = "nginx: [warn] protocol options redefined in /gen/http/" + h.ID + ".conf:7\n"
 		}
+	}
+	if bad != "" {
+		return nil, &nginx.TestError{Output: warn + bad}
 	}
 	return okPending{}, nil
 }
@@ -104,8 +111,13 @@ func TestPreviewCheckLoop(t *testing.T) {
 	if !sess.Check.OK || sess.Check.Err != nil {
 		t.Fatalf("check: %+v", sess.Check)
 	}
-	if it := item(t, sess.Plan, "proxy_host:7"); it.Status != StatusBlocked || !hasIssue(it, "nginx_rejected", "[emerg]") {
+	if it := item(t, sess.Plan, "proxy_host:7"); it.Status != StatusBlocked || !hasIssue(it, "nginx_rejected", ": nginx: [emerg]") {
 		t.Fatalf("proxy_host:7: %+v", it)
+	}
+	for _, it := range sess.Plan.Items {
+		if it.Key != "proxy_host:7" && hasIssue(it, "nginx_rejected", "") {
+			t.Fatalf("%s blocked by another host's nginx error: %+v", it.Key, it)
+		}
 	}
 	if it := item(t, sess.Plan, "stream:2"); it.Status != StatusBlocked || !hasIssue(it, "port_unavailable", "") {
 		t.Fatalf("stream:2: %+v", it)

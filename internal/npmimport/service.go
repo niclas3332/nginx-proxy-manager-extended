@@ -113,9 +113,31 @@ type Service struct {
 
 	busy sync.Mutex // held by every open and run (TryLock → ErrBusy); serializes all work on a plan
 
-	mu    sync.Mutex // guards cur and files
+	mu    sync.Mutex // guards cur, files and timer
 	cur   *Session
-	files Files // PEMs of the current session (no DB copy), reused by OpenDatabase
+	files Files       // PEMs of the current session (no DB copy), reused by OpenDatabase
+	timer *time.Timer // drops the session (and its secrets) when the TTL ends
+}
+
+// ErrCheckIncomplete is wrapped when the preview dry run still failed after the last round.
+var ErrCheckIncomplete = errors.New("the preview check did not finish")
+
+// dropLocked removes the session and stops its timer. The caller holds s.mu.
+func (s *Service) dropLocked() {
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	s.cur, s.files = nil, Files{}
+}
+
+// expire drops the session id when its TTL ends, unless another session replaced it.
+func (s *Service) expire(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cur != nil && s.cur.ID == id {
+		s.dropLocked()
+	}
 }
 
 // New creates the service. Leftovers in the work dir (a crash during an upload can leave a plain-text NPM
@@ -128,7 +150,9 @@ func New(d Deps) *Service {
 	if s.now == nil {
 		s.now = time.Now
 	}
-	if d.WorkDir != "" {
+	if clean := filepath.Clean(d.WorkDir); d.WorkDir != "" && (clean == "/" || clean == "." || filepath.Base(clean) != "import") {
+		s.log.Error("NPM import work dir must be a folder named import; not cleaned", "dir", d.WorkDir)
+	} else if d.WorkDir != "" {
 		if err := os.RemoveAll(d.WorkDir); err != nil {
 			s.log.Error("cleaning the NPM import work dir failed", "dir", d.WorkDir, "error", err)
 		}
@@ -278,8 +302,10 @@ func (s *Service) open(ctx context.Context, a proxy.Actor, source string, files 
 		FoundLetsEncrypt: files.FoundLetsEncrypt, FoundCustomSSL: files.FoundCustomSSL, Unreadable: files.Unreadable}
 
 	s.mu.Lock()
+	s.dropLocked()
 	cur := sess
 	s.cur, s.files = &cur, kept
+	s.timer = time.AfterFunc(sessionTTL, func() { s.expire(cur.ID) })
 	s.mu.Unlock()
 
 	n := map[string]int{}
@@ -357,6 +383,7 @@ func blockable(err error) bool {
 // check is the preview loop (Ruling 10): dry runs of the default selection; an item that makes the dry run fail is
 // blocked together with its dependants, at most maxCheckRounds times.
 func (s *Service) check(ctx context.Context, a proxy.Actor, p *Plan) Check {
+	var last error
 	for range maxCheckRounds {
 		sel := p.DefaultSelection()
 		if len(sel) == 0 {
@@ -371,11 +398,13 @@ func (s *Service) check(ctx context.Context, a proxy.Actor, p *Plan) Check {
 			return Check{Err: err}
 		}
 		block(p, f)
+		last = err
 	}
 	if len(p.DefaultSelection()) == 0 {
 		return Check{OK: true}
 	}
-	return Check{Err: fmt.Errorf("the dry run still failed after %d rounds; import fewer items or fix the blocked ones first", maxCheckRounds)}
+	return Check{Err: fmt.Errorf("%w: the dry run still failed after %d rounds (import fewer items or fix the blocked ones first); last error: %w",
+		ErrCheckIncomplete, maxCheckRounds, last)}
 }
 
 // block marks the failed item blocked and every new item that depends on it (directly or not) dependency_blocked.
@@ -394,7 +423,7 @@ func block(p *Plan, f *ItemFailure) {
 	switch {
 	case errors.As(f.Err, &te):
 		it.Issues = append(it.Issues, Issue{Severity: SeverityBlocking, Code: "nginx_rejected",
-			Message: "nginx rejected the configuration of this item: " + excerpt(te.Output, maxNginxExcerpt)})
+			Message: "nginx rejected the configuration of this item: " + nginxExcerpt(te.Output, maxNginxExcerpt)})
 	case errors.As(f.Err, &pe):
 		it.add(SeverityBlocking, "port_unavailable", "Port %d/%s cannot be opened (is NPM still running?): %v", pe.Port, pe.Proto, pe.Err)
 	default:
@@ -437,6 +466,25 @@ func itemErr(err error) error {
 		return ce.Err
 	}
 	return err
+}
+
+// severeLines returns the lines of nginx output with level emerg, crit or alert (the error itself), then the others.
+func severeLines(out string) (severe, rest []string) {
+	for line := range strings.Lines(out) {
+		line = strings.TrimRight(line, "\r\n")
+		if strings.Contains(line, "[emerg]") || strings.Contains(line, "[crit]") || strings.Contains(line, "[alert]") {
+			severe = append(severe, line)
+		} else if strings.TrimSpace(line) != "" {
+			rest = append(rest, line)
+		}
+	}
+	return severe, rest
+}
+
+// nginxExcerpt is the nginx output with the severe lines first, cut to n bytes.
+func nginxExcerpt(out string, n int) string {
+	severe, rest := severeLines(out)
+	return excerpt(strings.Join(append(severe, rest...), "\n"), n)
 }
 
 // excerpt cuts s to at most n bytes of valid UTF-8.
@@ -506,9 +554,13 @@ func failure(sel Selected, err error) error {
 	}
 	var te *nginx.TestError
 	if errors.As(err, &te) {
-		for i, h := range sel.Hosts {
-			if strings.Contains(te.Output, "/http/"+h.ID+".conf") || strings.Contains(te.Output, "/stream/"+h.ID+".conf") {
-				return at(sel.HostKeys, i)
+		// The error line names the host; [warn] lines before it may name other hosts.
+		severe, _ := severeLines(te.Output)
+		for _, text := range []string{strings.Join(severe, "\n"), te.Output} {
+			for i, h := range sel.Hosts {
+				if strings.Contains(text, "/http/"+h.ID+".conf") || strings.Contains(text, "/stream/"+h.ID+".conf") {
+					return at(sel.HostKeys, i)
+				}
 			}
 		}
 		return err
@@ -532,7 +584,7 @@ func (s *Service) Current() (Session, bool) {
 		return Session{}, false
 	}
 	if !s.now().Before(s.cur.ExpiresAt) {
-		s.cur, s.files = nil, Files{}
+		s.dropLocked()
 		return Session{}, false
 	}
 	return copySession(*s.cur), true
@@ -543,11 +595,16 @@ func copySession(sess Session) Session {
 	return sess
 }
 
-// Discard drops the session.
-func (s *Service) Discard() {
+// Discard drops the session. ErrBusy while an open or run is in progress.
+func (s *Service) Discard() error {
+	if !s.busy.TryLock() {
+		return ErrBusy
+	}
+	defer s.busy.Unlock()
 	s.mu.Lock()
-	s.cur, s.files = nil, Files{}
+	s.dropLocked()
 	s.mu.Unlock()
+	return nil
 }
 
 // Run imports the selected items of the session (or checks them when dryRun). After a committed import (also when
@@ -571,7 +628,7 @@ func (s *Service) Run(ctx context.Context, a proxy.Actor, in RunInput, dryRun bo
 
 	s.mu.Lock()
 	if s.cur != nil && s.cur.ID == sess.ID {
-		s.cur, s.files = nil, Files{}
+		s.dropLocked()
 	}
 	s.mu.Unlock()
 	counts := make(map[string]any, len(res.Counts))
