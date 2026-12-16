@@ -76,14 +76,28 @@ func Open(ctx context.Context, driver config.DBDriver, dsn string) (*DB, error) 
 		_ = d.W.Close()
 		return nil, err
 	}
-	provider, err := goose.NewProvider(goose.DialectCustom, d.W, sub, goose.WithStore(st))
+	provider, err := goose.NewProvider(goose.DialectCustom, d.W, sub, goose.WithStore(st),
+		goose.WithGoMigrations(rowidMigration(driver)))
 	if err != nil {
 		_ = d.W.Close()
 		return nil, fmt.Errorf("create analytics migration provider: %w", err)
 	}
-	if _, err := provider.Up(ctx); err != nil {
+	results, err := provider.Up(ctx)
+	if err != nil {
 		_ = d.W.Close()
 		return nil, fmt.Errorf("run analytics migrations: %w", err)
+	}
+	if driver == config.DriverSQLite {
+		for _, r := range results {
+			if r.Source.Version == 2 {
+				// the rowid rebuild wrote every copied row into the WAL; the writer connection stays open for the
+				// whole process, so shrink the WAL file now instead of keeping that disk space until shutdown
+				if _, err := d.W.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+					_ = d.W.Close()
+					return nil, fmt.Errorf("checkpoint analytics database: %w", err)
+				}
+			}
+		}
 	}
 
 	if driver == config.DriverSQLite {
