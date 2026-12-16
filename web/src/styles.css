@@ -82,6 +82,19 @@
       transform: translateX(-100%);
     }
   }
+  --animate-slide-in-right: slide-in-right 180ms ease-out;
+  @keyframes slide-in-right {
+    from {
+      transform: translateX(100%);
+    }
+  }
+  /* A new live row: a short tint that fades out (no height change, so the list does not jump). */
+  --animate-row-in: row-in 1.6s ease-out;
+  @keyframes row-in {
+    from {
+      background-color: var(--color-accent-soft);
+    }
+  }
 }
 
 @layer base {

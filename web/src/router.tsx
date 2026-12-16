@@ -57,6 +57,8 @@ export const router = createBrowserRouter(
         { path: "certificates/:id", lazy: page(() => import("./features/certificates/CertificateDetailPage"), (m) => m.CertificateDetailPage) },
         { path: "dns-credentials", lazy: page(() => import("./features/dns-credentials/DNSCredentialsPage"), (m) => m.DNSCredentialsPage) },
         { path: "analytics", lazy: page(() => import("./features/analytics/AnalyticsPage"), (m) => m.AnalyticsPage) },
+        { path: "analytics/requests", lazy: page(() => import("./features/analytics/ExplorerPage"), (m) => m.ExplorerPage) },
+        { path: "analytics/live", lazy: page(() => import("./features/analytics/LivePage"), (m) => m.LivePage) },
         { path: "tokens", lazy: page(() => import("./features/tokens/TokensPage"), (m) => m.TokensPage) },
         { path: "audit", lazy: page(() => import("./features/audit/AuditPage"), (m) => m.AuditPage) },
         { path: "settings", lazy: page(() => import("./features/settings/SettingsPage"), (m) => m.SettingsPage) },

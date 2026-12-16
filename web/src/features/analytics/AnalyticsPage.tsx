@@ -13,6 +13,7 @@ import { useAnalyticsSettings } from "../hosts/api";
 import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
 import { OFF, useSummary, useTop, type Dimension } from "./api";
 import { AnalyticsCard } from "./components/AnalyticsCard";
+import { AnalyticsViews, CsvLink } from "./components/AnalyticsNav";
 import { CountryTable } from "./components/CountryTable";
 import { FilterBar } from "./components/FilterBar";
 import { KpiTiles } from "./components/KpiTiles";
@@ -104,7 +105,16 @@ export function AnalyticsPage() {
 
   return (
     <>
-      <PageHeader title="Analytics" description="Requests to your hosts. Click any row to filter by it; the filters are part of the URL, so you can bookmark or share a view." />
+      <PageHeader
+        title="Analytics"
+        description="Requests to your hosts. Click any row to filter by it; the filters are part of the URL, so you can bookmark or share a view."
+        actions={
+          <>
+            <AnalyticsViews state={state} />
+            {!off && <CsvLink state={state} now={now} />}
+          </>
+        }
+      />
       {off ? (
         <AnalyticsOff hint={toProblem(summary.error).hint} />
       ) : (

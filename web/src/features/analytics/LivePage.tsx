@@ -1,0 +1,227 @@
+import { BarChart3, Pause, Play, Radio, RotateCw, TriangleAlert } from "lucide-react";
+import { useId, useState } from "react";
+import { EmptyState } from "../../components/EmptyState";
+import { PageHeader } from "../../components/PageHeader";
+import { ProblemAlert } from "../../components/ProblemAlert";
+import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import { cn } from "../../lib/cn";
+import { formatNumber } from "../../lib/format";
+import { useCan } from "../auth/useMe";
+import { liveParams, type AnalyticsRequest } from "./api";
+import { AnalyticsViews, BotsSelect } from "./components/AnalyticsNav";
+import { FilterBar } from "./components/FilterBar";
+import { countryName } from "./isoNumeric";
+import { domainLabel, fineMs } from "./labels";
+import { requestClock, requestTimeFull, RequestDetail, statusTone } from "./RequestDetail";
+import { useAnalyticsState, type AnalyticsState } from "./state";
+import { LIVE_MAX_ROWS, liveRowKey, useLiveStream, type LiveStream } from "./useLiveStream";
+
+const TOO_MANY = "too_many_live_streams";
+
+const rateFmt = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 1 });
+
+// Left edge of a row in the color of its status class, so errors stand out while the list moves.
+const edge: Record<string, string> = {
+  ok: "border-l-ok",
+  accent: "border-l-accent",
+  warn: "border-l-warn",
+  danger: "border-l-danger",
+  neutral: "border-l-line",
+};
+
+// One fixed grid for the header and every row: columns never change width, rows never change height.
+const grid =
+  "grid grid-cols-[4.25rem_3rem_minmax(0,1fr)_4rem] items-center gap-x-3 sm:grid-cols-[4.75rem_3.25rem_3.75rem_minmax(0,12rem)_minmax(0,1fr)_4.5rem_2.75rem] lg:grid-cols-[4.75rem_3.25rem_3.75rem_minmax(0,14rem)_minmax(0,1fr)_4.5rem_2.75rem_9.5rem]";
+
+function StatusLine({ live }: { live: LiveStream }) {
+  const { status, reconnecting } = live;
+  let dot = "bg-muted";
+  let text = "Connecting…";
+  if (status === "open") {
+    dot = "bg-ok motion-safe:animate-pulse";
+    text = "Live";
+  } else if (status === "paused") {
+    dot = "bg-warn";
+    text = reconnecting ? "Paused, reconnecting…" : "Paused";
+  } else if (status === "closed") {
+    dot = "bg-danger";
+    text = "Stopped";
+  } else if (reconnecting) {
+    dot = "bg-warn motion-safe:animate-pulse";
+    text = "Reconnecting…";
+  }
+  return (
+    <div className="flex items-center gap-3 text-[13px]" role="status">
+      <span className="inline-flex items-center gap-2 font-medium">
+        <span className={cn("size-2 rounded-full", dot)} aria-hidden />
+        {text}
+      </span>
+      <span className="text-muted tabular-nums" title="Requests per second over the last 10 seconds">
+        {rateFmt.format(live.rate)} requests/s
+      </span>
+    </div>
+  );
+}
+
+function LiveRow({ r, onOpen }: { r: AnalyticsRequest; onOpen: (r: AnalyticsRequest) => void }) {
+  const domain = r.domain === "_" ? domainLabel("_") : r.domain;
+  return (
+    <li className="animate-row-in">
+      <button
+        type="button"
+        onClick={() => onOpen(r)}
+        title={`${requestTimeFull(r.ts)}. Show all details`}
+        className={cn(grid, "h-12 w-full border-l-2 px-3 text-left text-[13px] hover:bg-raised/60 sm:h-9", edge[statusTone(r.status)])}
+      >
+        <span className="tabular-nums text-muted">{requestClock(r.ts)}</span>
+        <span>
+          <Badge tone={statusTone(r.status)} className="px-1.5 font-mono">
+            {r.status}
+          </Badge>
+        </span>
+        <span className="hidden truncate font-mono text-xs text-muted sm:block">{r.method}</span>
+        <span className="hidden truncate font-mono sm:block">{domain}</span>
+        {/* Narrow screens: path on the first line, domain below (fixed height, so rows stay the same size). */}
+        <span className="min-w-0 font-mono">
+          <span className="block truncate">
+            {r.path}
+            {r.query && <span className="text-muted">?{r.query}</span>}
+          </span>
+          <span className="block truncate text-xs text-muted sm:hidden">{domain}</span>
+        </span>
+        <span className="text-right tabular-nums">{fineMs(r.request_ms)}</span>
+        <span className="hidden text-muted sm:block" title={r.country ? countryName(r.country) : "Unknown country"}>
+          {r.country || "–"}
+        </span>
+        <span className="hidden truncate font-mono text-xs text-muted lg:block">{r.ip || "–"}</span>
+      </button>
+    </li>
+  );
+}
+
+function LiveView({ params, state, onChange }: { params: Record<string, string>; state: AnalyticsState; onChange: (next: AnalyticsState) => void }) {
+  const live = useLiveStream(params);
+  const [open, setOpen] = useState<{ r: AnalyticsRequest; at: number } | null>(null);
+  const ids = useId();
+  const tooMany = live.problem?.code === TOO_MANY;
+
+  return (
+    <div className="space-y-4">
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+          <StatusLine live={live} />
+          {live.status === "paused" ? (
+            <Button size="sm" onClick={live.resume}>
+              <Play aria-hidden />
+              Resume
+              {live.pending > 0 && <span className="tabular-nums">({formatNumber(live.pending)} new)</span>}
+            </Button>
+          ) : (
+            <Button size="sm" variant="secondary" onClick={live.pause} disabled={live.status === "closed"}>
+              <Pause aria-hidden />
+              Pause
+            </Button>
+          )}
+          <div className="sm:ml-auto">
+            <BotsSelect state={state} onChange={onChange} id={`${ids}-bots`} />
+          </div>
+        </div>
+        <FilterBar state={state} onChange={onChange} />
+        <p className="text-xs text-muted">
+          Shows requests from the moment this page connects, so the time range does not apply here; the filters and the bots setting do. The newest {LIVE_MAX_ROWS} stay
+          on screen. Pause stops the list from moving; new requests are still counted.
+        </p>
+      </div>
+
+      {live.status === "closed" && live.problem && (
+        <div className="space-y-3">
+          {tooMany ? (
+            <div role="alert" className="flex gap-3 rounded-lg bg-warn-soft/60 px-3.5 py-3 text-sm">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
+              <div className="min-w-0 space-y-1">
+                <p className="font-medium">Too many live views are open</p>
+                <p className="text-[13px] text-muted">
+                  At most 8 live views can be open at the same time, and at most 3 per user or token. Close a live view in another tab, or wait until one ends, then try again.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <ProblemAlert problem={live.problem} />
+          )}
+          <Button variant="secondary" size="sm" onClick={live.retry}>
+            <RotateCw aria-hidden />
+            Try again
+          </Button>
+        </div>
+      )}
+      {live.status !== "closed" && live.problem && (
+        <p role="status" className="rounded-lg bg-warn-soft/60 px-3.5 py-2.5 text-[13px]">
+          {live.problem.detail || "The live stream is not available."} Trying again every 5 seconds.
+        </p>
+      )}
+      {live.dropped > 0 && (
+        <p role="status" className="rounded-lg bg-warn-soft/60 px-3.5 py-2.5 text-[13px]">
+          {formatNumber(live.dropped)} {live.dropped === 1 ? "request was" : "requests were"} left out because this page could not keep up. The request list has all of them.
+        </p>
+      )}
+
+      <div className="overflow-hidden rounded-xl border border-line bg-surface">
+        <div className={cn(grid, "h-8 border-b border-l-2 border-line border-l-transparent bg-raised/50 px-3 text-xs font-medium text-muted")} aria-hidden>
+          <span>Time</span>
+          <span>Status</span>
+          <span className="hidden sm:block">Method</span>
+          <span className="hidden sm:block">Domain</span>
+          <span>
+            <span className="sm:hidden">Request</span>
+            <span className="hidden sm:inline">Path</span>
+          </span>
+          <span className="text-right">Time taken</span>
+          <span className="hidden sm:block">Country</span>
+          <span className="hidden lg:block">IP address</span>
+        </div>
+        {live.rows.length === 0 ? (
+          <div className="px-6 py-12 text-center">
+            <Radio className="mx-auto mb-3 size-5 text-muted" aria-hidden />
+            <p className="text-[15px] font-semibold">{live.status === "open" ? "Waiting for requests" : live.status === "closed" ? "Not connected" : "Connecting…"}</p>
+            <p className="mx-auto mt-1 max-w-md text-sm text-muted">
+              New requests to your hosts that match the filters appear here within a few seconds of nginx answering them.
+            </p>
+          </div>
+        ) : (
+          <ul className={cn("divide-y divide-line/70", live.status === "paused" && "opacity-80")} aria-label="Live requests, newest first">
+            {live.rows.map((r) => (
+              <LiveRow key={liveRowKey(r)} r={r} onOpen={(row) => setOpen({ r: row, at: Date.now() })} />
+            ))}
+          </ul>
+        )}
+      </div>
+      <RequestDetail request={open?.r ?? null} now={open?.at ?? 0} onClose={() => setOpen(null)} />
+    </div>
+  );
+}
+
+/** Requests as they arrive (spec §6.4), over Server-Sent Events, with the filters of the analytics URL. */
+export function LivePage() {
+  const can = useCan();
+  const [state, setState] = useAnalyticsState();
+  const params = liveParams(state);
+  const key = new URLSearchParams(params).toString();
+  const header = <PageHeader title="Live" description="Requests to your hosts as nginx answers them, newest at the top. Click a row for all its details." actions={<AnalyticsViews state={state} />} />;
+
+  if (!can("analytics:read")) {
+    return (
+      <>
+        {header}
+        <EmptyState icon={<BarChart3 />} title="No access to analytics" description="Your account or token needs the analytics:read permission." />
+      </>
+    );
+  }
+  return (
+    <>
+      {header}
+      {/* Other filters: a new stream with an empty list. */}
+      <LiveView key={key} params={params} state={state} onChange={setState} />
+    </>
+  );
+}

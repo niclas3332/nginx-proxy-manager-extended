@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { useCan } from "../auth/useMe";
 import { useHosts } from "../hosts/api";
@@ -15,6 +15,8 @@ export type Series = components["schemas"]["AnalyticsSeriesBody"];
 export type Point = components["schemas"]["AnalyticsPointBody"];
 export type Top = components["schemas"]["AnalyticsTopBody"];
 export type TopItem = components["schemas"]["AnalyticsTopItemBody"];
+/** One stored request (request list, CSV and live stream). */
+export type AnalyticsRequest = components["schemas"]["AnalyticsRequestBody"];
 
 export type Dimension = "domains" | "paths" | "referrers" | "browsers" | "os" | "devices" | "countries" | "asns" | "status" | "ips" | "slowest_paths" | "bots";
 
@@ -62,4 +64,37 @@ export function useTop(s: AnalyticsState, now: number, dimension: Dimension, lim
       unwrap(await api.GET("/api/v1/analytics/top/{dimension}", { params: { path: { dimension }, query }, signal })),
     ...common,
   });
+}
+
+export const requestsPageSize = 100;
+
+/** Raw requests of the range and filters, newest first, in pages of 100 (cursor paging). */
+export function useRequests(s: AnalyticsState, now: number) {
+  const params = apiParams(s, now);
+  return useInfiniteQuery({
+    queryKey: qk.analyticsQuery("requests", params),
+    initialPageParam: "",
+    queryFn: async ({ pageParam, signal }) => {
+      const query = { ...params, limit: String(requestsPageSize), ...(pageParam ? { cursor: pageParam } : {}) };
+      return unwrap(await api.GET("/api/v1/analytics/requests", { params: { query }, signal }));
+    },
+    getNextPageParam: (last) => last.next_cursor || undefined,
+    ...common,
+  });
+}
+
+/** Most rows one CSV export contains (the API stops there). */
+export const CSV_MAX_ROWS = 100_000;
+
+/** URL of the CSV export with the range and filters of s (same parameters as the request list). */
+export function requestsCsvUrl(s: AnalyticsState, now: number): string {
+  return `/api/v1/analytics/requests.csv?${new URLSearchParams(apiParams(s, now)).toString()}`;
+}
+
+/** Parameters of the live stream: the filters and bots of s; the range does not apply. */
+export function liveParams(s: AnalyticsState): Record<string, string> {
+  const p = apiParams(s, 0);
+  delete p.from;
+  delete p.to;
+  return p;
 }
