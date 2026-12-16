@@ -97,6 +97,32 @@ func (u *Users) GetByID(ctx context.Context, id string) (User, error) {
 	return usr, err
 }
 
+// SetPassword replaces the password of a user. It returns ErrPasswordTooShort
+// for short passwords and ErrNotFound for unknown users.
+func (u *Users) SetPassword(ctx context.Context, id, password string) error {
+	if err := checkPassword(password); err != nil {
+		return err
+	}
+	hash, err := HashPassword(ctx, password)
+	if err != nil {
+		return err
+	}
+	res, err := u.s.DB.ExecContext(ctx, u.s.Rebind(
+		"UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?"),
+		hash, time.Now().UTC().UnixMilli(), id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (u *Users) Count(ctx context.Context) (int, error) {
 	var n int
 	err := u.s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&n)

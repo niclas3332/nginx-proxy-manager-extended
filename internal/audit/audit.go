@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -74,20 +75,48 @@ func (l *Logger) Record(ctx context.Context, actor authz.Principal, ip, action, 
 	return nil
 }
 
+// ListOptions filters Find. Empty strings and a nil Before mean no filter.
+type ListOptions struct {
+	Limit        int        // clamped to 1..500
+	Before       *time.Time // only entries strictly older than this time
+	ActionPrefix string     // only actions that start with this text, e.g. "host."
+	TargetKind   string
+	TargetID     string
+}
+
 // List returns entries newest first. limit is clamped to 1..500; before, when
 // set, only returns entries strictly older than that time.
 func (l *Logger) List(ctx context.Context, limit int, before *time.Time) ([]Entry, error) {
-	if limit < 1 {
-		limit = 1
+	return l.Find(ctx, ListOptions{Limit: limit, Before: before})
+}
+
+// Find returns the entries that match o, newest first.
+func (l *Logger) Find(ctx context.Context, o ListOptions) ([]Entry, error) {
+	limit := min(max(o.Limit, 1), maxLimit)
+	var (
+		where []string
+		args  []any
+	)
+	if o.Before != nil {
+		where = append(where, `ts < ?`)
+		args = append(args, o.Before.UTC().UnixMilli())
 	}
-	if limit > maxLimit {
-		limit = maxLimit
+	if o.ActionPrefix != "" {
+		// SUBSTR instead of LIKE, so "_" and "%" in the prefix are plain text.
+		where = append(where, `SUBSTR(action, 1, ?) = ?`)
+		args = append(args, utf8.RuneCountInString(o.ActionPrefix), o.ActionPrefix)
+	}
+	if o.TargetKind != "" {
+		where = append(where, `target_kind = ?`)
+		args = append(args, o.TargetKind)
+	}
+	if o.TargetID != "" {
+		where = append(where, `target_id = ?`)
+		args = append(args, o.TargetID)
 	}
 	query := `SELECT id, ts, actor_kind, actor_id, actor_label, ip, action, target_kind, target_id, details_json FROM audit_log`
-	var args []any
-	if before != nil {
-		query += ` WHERE ts < ?`
-		args = append(args, before.UTC().UnixMilli())
+	if len(where) > 0 {
+		query += ` WHERE ` + strings.Join(where, ` AND `)
 	}
 	query += ` ORDER BY ts DESC, id DESC LIMIT ?`
 	args = append(args, limit)

@@ -92,3 +92,24 @@ func TestRevokedTokenGets401(t *testing.T) {
 		t.Fatalf("unknown: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestTokenScopes(t *testing.T) {
+	f := newFixture(t)
+	rec := f.do("GET", "/api/v1/tokens/scopes", "", nil, f.sessionCookie(t))
+	if rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	scopes, _ := decode(t, rec)["scopes"].([]any)
+	if len(scopes) != len(authz.AllScopes) {
+		t.Fatalf("got %d scopes, want %d", len(scopes), len(authz.AllScopes))
+	}
+	for i, s := range scopes {
+		m := s.(map[string]any)
+		if m["scope"] != string(authz.AllScopes[i]) || m["description"] == "" {
+			t.Fatalf("scope %d: %v", i, m)
+		}
+		if m["scope"] == string(authz.ScopeHostsSnippets) && m["sensitive"] != true {
+			t.Fatalf("hosts:snippets not sensitive: %v", m)
+		}
+	}
+}

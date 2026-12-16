@@ -74,6 +74,14 @@ type codeInput struct {
 	}
 }
 
+type changePasswordInput struct {
+	clientInfo
+	Body struct {
+		CurrentPassword string `json:"current_password" maxLength:"1024" doc:"The password in use now"`
+		NewPassword     string `json:"new_password" maxLength:"1024" doc:"The new password, at least 12 characters"`
+	}
+}
+
 func invalidCredentials() error {
 	return Err(http.StatusUnauthorized, "invalid_credentials",
 		"Username or password is wrong.", "Check the username and password and try again.")
@@ -170,6 +178,68 @@ func registerAuth(h huma.API, d Deps) {
 		}
 		d.record(ctx, p, in.ip, "auth.logout", "user", p.UserID, nil)
 		return &logoutOutput{SetCookie: sessionCookieFor("", -1)}, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "change-password",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/auth/password",
+		Summary:     "Change the password of the logged-in user",
+		Description: "Ends every session of the user, including other browsers, and returns a new session cookie.",
+		Tags:        []string{"auth"},
+	}, OpMeta{SessionOnly: true}, func(ctx context.Context, in *changePasswordInput) (*sessionOutput, error) {
+		p, _ := authz.FromContext(ctx)
+		// The password check runs argon2, so the attempt is reserved first.
+		done, wait, ok := d.Limiter.Reserve(limitKey(in.ip))
+		if !ok {
+			return nil, tooManyAttempts(wait)
+		}
+		failed := false
+		defer func() { done(failed) }()
+
+		user, err := d.Users.GetByID(ctx, p.UserID)
+		var hash string
+		if err == nil {
+			user, hash, err = d.Users.GetByUsername(ctx, user.Username)
+		}
+		if err != nil {
+			d.Log.Error("change password: load user", "error", err)
+			return nil, internalError()
+		}
+		match, err := auth.VerifyPassword(ctx, in.Body.CurrentPassword, hash)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				d.Log.Debug("change password: request ended while verifying password", "error", err)
+			} else {
+				d.Log.Error("change password: verify password", "error", err)
+			}
+			return nil, internalError()
+		}
+		if !match {
+			failed = true
+			// 403, not 401: the session is still valid, so the UI must not log the user out.
+			return nil, Err(http.StatusForbidden, "wrong_password",
+				"The current password is wrong.", "Enter the password you use to log in now.")
+		}
+		err = d.Users.SetPassword(ctx, user.ID, in.Body.NewPassword)
+		switch {
+		case errors.Is(err, auth.ErrPasswordTooShort):
+			return nil, Err(http.StatusUnprocessableEntity, "password_too_short",
+				"The new password is too short.", "Use a password with at least 12 characters.")
+		case err != nil:
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				d.Log.Debug("change password: request ended", "error", err)
+			} else {
+				d.Log.Error("change password: set password", "error", err)
+			}
+			return nil, internalError()
+		}
+		if err := d.Sessions.RevokeAllForUser(ctx, user.ID); err != nil {
+			d.Log.Error("change password: revoke sessions", "error", err)
+			return nil, internalError()
+		}
+		d.record(ctx, p, in.ip, "auth.password_changed", "user", user.ID, nil)
+		return d.startSession(ctx, user, in.ip, in.ua)
 	})
 
 	Register(h, huma.Operation{

@@ -753,6 +753,28 @@ components:
         - name
         - source
       type: object
+    ChangePasswordInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ChangePasswordInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        current_password:
+          description: The password in use now
+          maxLength: 1024
+          type: string
+        new_password:
+          description: The new password, at least 12 characters
+          maxLength: 1024
+          type: string
+      required:
+        - current_password
+        - new_password
+      type: object
     ClaimInputBody:
       additionalProperties: false
       properties:
@@ -1980,6 +2002,44 @@ components:
         - domain
         - code
       type: object
+    ScopeBody:
+      additionalProperties: false
+      properties:
+        description:
+          description: What the scope allows, in plain language
+          type: string
+        scope:
+          examples:
+            - hosts:read
+          type: string
+        sensitive:
+          description: "Whether the scope is sensitive: it allows deleting, reading secrets or full admin access; grant it only on purpose"
+          type: boolean
+      required:
+        - scope
+        - sensitive
+        - description
+      type: object
+    ScopesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ScopesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        scopes:
+          description: Every scope, normal ones first
+          items:
+            $ref: "#/components/schemas/ScopeBody"
+          type:
+            - array
+            - "null"
+      required:
+        - scopes
+      type: object
     SessionOutputBody:
       additionalProperties: false
       properties:
@@ -2723,6 +2783,34 @@ paths:
             examples:
               - "2026-12-15T10:00:00Z"
             type: string
+        - description: Only entries whose action starts with this text
+          explode: false
+          in: query
+          name: action
+          schema:
+            description: Only entries whose action starts with this text
+            examples:
+              - host.
+            maxLength: 100
+            type: string
+        - description: Only entries for this target kind
+          explode: false
+          in: query
+          name: target_kind
+          schema:
+            description: Only entries for this target kind
+            examples:
+              - host
+            maxLength: 100
+            type: string
+        - description: Only entries for this target ID
+          explode: false
+          in: query
+          name: target_id
+          schema:
+            description: Only entries for this target ID
+            maxLength: 100
+            type: string
       responses:
         "200":
           content:
@@ -2818,6 +2906,38 @@ paths:
         - bearer: []
         - session: []
       summary: Get the identity and grants of the caller
+      tags:
+        - auth
+  /api/v1/auth/password:
+    post:
+      description: Ends every session of the user, including other browsers, and returns a new session cookie.
+      operationId: change-password
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangePasswordInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionOutputBody"
+          description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Change the password of the logged-in user
       tags:
         - auth
   /api/v1/auth/totp/confirm:
@@ -4097,6 +4217,28 @@ paths:
         - bearer: []
         - session: []
       summary: List token presets
+      tags:
+        - tokens
+  /api/v1/tokens/scopes:
+    get:
+      operationId: list-token-scopes
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScopesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List all token scopes with descriptions
       tags:
         - tokens
   /api/v1/tokens/{id}:

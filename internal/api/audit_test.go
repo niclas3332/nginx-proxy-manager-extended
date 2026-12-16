@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"testing"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
@@ -42,5 +43,27 @@ func TestAuditRequiresScope(t *testing.T) {
 	rec := f.do("GET", "/api/v1/audit", "", map[string]string{"Authorization": "Bearer " + tok}, "")
 	if rec.Code != 403 || decode(t, rec)["code"] != "missing_scope" {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAuditFilters(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	admin := authz.SessionPrincipal(f.userID, "admin")
+	for _, e := range [][3]string{{"host.created", "host", "h1"}, {"host.updated", "host", "h1"}, {"token.created", "token", "t1"}} {
+		if err := f.deps.Audit.Record(ctx, admin, "127.0.0.1", e[0], e[1], e[2], nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cookie := f.sessionCookie(t)
+	for query, want := range map[string]int{
+		"action=host.":                         2,
+		"target_id=t1":                         1,
+		"target_kind=host&action=host.updated": 1,
+	} {
+		rec := f.do("GET", "/api/v1/audit?"+query, "", nil, cookie)
+		if entries, _ := decode(t, rec)["entries"].([]any); rec.Code != 200 || len(entries) != want {
+			t.Fatalf("%s: want %d entries, got %d %s", query, want, rec.Code, rec.Body)
+		}
 	}
 }

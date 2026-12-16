@@ -8,12 +8,16 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 )
 
 type auditInput struct {
-	Limit  int    `query:"limit" default:"50" minimum:"1" maximum:"500" doc:"Maximum number of entries"`
-	Before string `query:"before" example:"2026-12-15T10:00:00Z" doc:"Only entries older than this RFC 3339 timestamp"`
+	Limit      int    `query:"limit" default:"50" minimum:"1" maximum:"500" doc:"Maximum number of entries"`
+	Before     string `query:"before" example:"2026-12-15T10:00:00Z" doc:"Only entries older than this RFC 3339 timestamp"`
+	Action     string `query:"action" maxLength:"100" example:"host." doc:"Only entries whose action starts with this text"`
+	TargetKind string `query:"target_kind" maxLength:"100" example:"host" doc:"Only entries for this target kind"`
+	TargetID   string `query:"target_id" maxLength:"100" doc:"Only entries for this target ID"`
 }
 
 type auditEntryBody struct {
@@ -52,7 +56,9 @@ func registerAudit(h huma.API, d Deps) {
 			}
 			before = &t
 		}
-		entries, err := d.Audit.List(ctx, in.Limit, before)
+		entries, err := d.Audit.Find(ctx, audit.ListOptions{
+			Limit: in.Limit, Before: before, ActionPrefix: in.Action, TargetKind: in.TargetKind, TargetID: in.TargetID,
+		})
 		if err != nil {
 			d.Log.Error("list audit", "error", err)
 			return nil, internalError()

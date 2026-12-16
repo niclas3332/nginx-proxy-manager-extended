@@ -31,6 +31,47 @@ type presetsOutput struct {
 	}
 }
 
+// scopeDescriptions explains every scope in plain language for the token form.
+var scopeDescriptions = map[authz.Scope]string{
+	authz.ScopeHostsRead:           "See hosts, access lists, networks, proxy profiles and the nginx status.",
+	authz.ScopeHostsWrite:          "Create and change hosts, access lists and networks. Custom nginx snippets need hosts:snippets.",
+	authz.ScopeCertsRead:           "See certificates, their expiry dates and the names of DNS credentials.",
+	authz.ScopeCertsWrite:          "Request, upload and renew certificates and save DNS credentials.",
+	authz.ScopeSitesRead:           "See static sites and their deployments.",
+	authz.ScopeSitesDeploy:         "Upload new versions of static sites.",
+	authz.ScopeAppsRead:            "See apps and their status.",
+	authz.ScopeAppsWrite:           "Create, change and restart apps.",
+	authz.ScopeAnalyticsRead:       "See visitor numbers, requests and other traffic analytics.",
+	authz.ScopeLogsRead:            "Read access and error logs.",
+	authz.ScopeUptimeRead:          "See uptime checks and their results.",
+	authz.ScopeNotificationsWrite:  "Set up where notifications are sent.",
+	authz.ScopeConfigExport:        "Export the configuration without secrets.",
+	authz.ScopeAuditRead:           "Read the audit log: who changed what and when.",
+	authz.ScopeTokensRead:          "See API tokens and presets. Token secrets are never shown.",
+	authz.ScopeMetricsRead:         "Read Prometheus metrics from /metrics.",
+	authz.ScopeHostsSnippets:       "Write raw nginx snippets. A snippet can read the database and the master key, so this is full admin access.",
+	authz.ScopeHostsDelete:         "Delete hosts, access lists and networks.",
+	authz.ScopeCertsDelete:         "Delete certificates and DNS credentials.",
+	authz.ScopeSitesDelete:         "Delete static sites.",
+	authz.ScopeAppsDelete:          "Delete apps.",
+	authz.ScopeSecretsRead:         "Read stored secrets in plain text.",
+	authz.ScopeConfigExportSecrets: "Export the configuration including secrets.",
+	authz.ScopeTokensWrite:         "Create and revoke API tokens. A new token never gets more than the token or user that creates it.",
+	authz.ScopeSettingsWrite:       "Change analytics settings, proxy profiles, the admin host and stream hosts.",
+}
+
+type scopeBody struct {
+	Scope       string `json:"scope" example:"hosts:read"`
+	Sensitive   bool   `json:"sensitive" doc:"Whether the scope is sensitive: it allows deleting, reading secrets or full admin access; grant it only on purpose"`
+	Description string `json:"description" doc:"What the scope allows, in plain language"`
+}
+
+type scopesOutput struct {
+	Body struct {
+		Scopes []scopeBody `json:"scopes" doc:"Every scope, normal ones first"`
+	}
+}
+
 type tokenBody struct {
 	ID         string      `json:"id"`
 	Name       string      `json:"name"`
@@ -131,6 +172,22 @@ func registerTokens(h huma.API, d Deps) {
 					Scope: string(g.Scope), Kind: string(g.Kind), ID: g.ID, Sensitive: authz.IsSensitive(g.Scope)})
 			}
 			out.Body.Presets = append(out.Body.Presets, pb)
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "list-token-scopes",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/tokens/scopes",
+		Summary:     "List all token scopes with descriptions",
+		Tags:        []string{"tokens"},
+	}, OpMeta{Scope: authz.ScopeTokensRead}, func(ctx context.Context, _ *struct{}) (*scopesOutput, error) {
+		out := &scopesOutput{}
+		out.Body.Scopes = make([]scopeBody, 0, len(authz.AllScopes))
+		for _, s := range authz.AllScopes {
+			out.Body.Scopes = append(out.Body.Scopes, scopeBody{
+				Scope: string(s), Sensitive: authz.IsSensitive(s), Description: scopeDescriptions[s]})
 		}
 		return out, nil
 	})

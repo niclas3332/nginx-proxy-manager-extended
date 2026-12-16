@@ -230,3 +230,66 @@ func TestTOTPCodeGuessingRateLimitedPerIP(t *testing.T) {
 		t.Fatalf("login from B: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestChangePassword(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	cookie := sessionCookieOf(t, f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), nil, ""))
+	other := f.sessionCookie(t)
+	hdr := map[string]string{loginHeader: "1"}
+	const newPW = "a brand new passphrase"
+	body := func(current, next string) string {
+		return `{"current_password":"` + current + `","new_password":"` + next + `"}`
+	}
+
+	rec := f.do("POST", "/api/v1/auth/password", body("wrong password!!", newPW), hdr, cookie)
+	if rec.Code != 403 || decode(t, rec)["code"] != "wrong_password" {
+		t.Fatalf("wrong current: %d %s", rec.Code, rec.Body)
+	}
+	rec = f.do("POST", "/api/v1/auth/password", body(testPassword, "short"), hdr, cookie)
+	if rec.Code != 422 || decode(t, rec)["code"] != "password_too_short" {
+		t.Fatalf("short: %d %s", rec.Code, rec.Body)
+	}
+	rec = f.do("POST", "/api/v1/auth/password", body(testPassword, newPW), hdr, cookie)
+	if rec.Code != 200 {
+		t.Fatalf("change: %d %s", rec.Code, rec.Body)
+	}
+	fresh := sessionCookieOf(t, rec)
+	for name, c := range map[string]string{"old": cookie, "other": other} {
+		if rec := f.do("GET", "/api/v1/auth/me", "", nil, c); rec.Code != 401 {
+			t.Fatalf("%s session after change: %d", name, rec.Code)
+		}
+	}
+	if rec := f.do("GET", "/api/v1/auth/me", "", nil, fresh); rec.Code != 200 {
+		t.Fatalf("new session: %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.do("POST", "/api/v1/auth/login", loginBody("admin", newPW, ""), nil, ""); rec.Code != 200 {
+		t.Fatalf("login with new password: %d %s", rec.Code, rec.Body)
+	}
+
+	entries, err := f.deps.Audit.List(ctx, 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		found = found || e.Action == "auth.password_changed"
+		raw, _ := json.Marshal(e)
+		if strings.Contains(string(raw), testPassword) || strings.Contains(string(raw), newPW) {
+			t.Fatalf("audit entry contains a password: %s", raw)
+		}
+	}
+	if !found {
+		t.Fatal("no auth.password_changed entry")
+	}
+
+	admin := authz.SessionPrincipal(f.userID, "admin")
+	plain, _, err := f.deps.Tokens.Create(ctx, admin, "full", admin.Grants, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = f.do("POST", "/api/v1/auth/password", body(newPW, testPassword), map[string]string{"Authorization": "Bearer " + plain}, "")
+	if rec.Code != 403 || decode(t, rec)["code"] != "session_required" {
+		t.Fatalf("token: %d %s", rec.Code, rec.Body)
+	}
+}
