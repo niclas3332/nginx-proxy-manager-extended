@@ -256,11 +256,11 @@ Not available through MCP: tokens, login and sessions, the live view and CSV exp
 
 ### Token
 
-Create a token on the Tokens page with the preset "AI agent". It has no sensitive scopes. Grant `hosts:delete`, `certs:delete`, `hosts:snippets` or `settings:write` only on purpose. `get_me` shows what the token may do.
+Create a token on the Tokens page with the preset "AI agent". It has no sensitive scopes. Grant sensitive scopes (for example `hosts:delete`, `certs:delete`, `hosts:snippets` or `settings:write`) only on purpose. `get_me` shows what the token may do.
 
 ### URL
 
-Use `https://<admin domain>/mcp` (the admin host has a trusted certificate). On the admin port, `https://<server>:8081/mcp` uses the self-signed certificate. Node-based clients then need `NODE_EXTRA_CA_CERTS=<data>/tls/admin.crt` and a hostname from `NPME_ADMIN_HOSTNAMES`.
+Use `https://<admin domain>/mcp` (the admin host has a trusted certificate). If the admin host has an access list with users and passwords, nginx asks for Basic auth and removes the `Authorization` header before it reaches npme, so the Bearer token never arrives: for MCP through the admin host, use an access list with IP rules only (or none). On the admin port, `https://<server>:8081/mcp` uses the self-signed certificate. Node-based clients then need `NODE_EXTRA_CA_CERTS=<data>/tls/admin.crt` and a hostname from `NPME_ADMIN_HOSTNAMES`. `NPME_ADMIN_HOSTNAMES` is only used when npme generates the admin certificate: after you change it, delete `<data>/tls/admin.crt` and `<data>/tls/admin.key` and restart npme.
 
 ### Client setup
 
@@ -316,7 +316,7 @@ Other clients that read `.mcp.json`:
 - The server instructions tell agents to call changing tools with `dry_run=true` first. For hosts, access lists, networks and proxy profiles the result is the nginx config diff.
 - `update_*` replaces the whole object: the agent must read it first and send every field. `update_host` requires `privacy` (`""` keeps the global level).
 - Errors carry a `code` and a `hint`, as in the REST API.
-- Limits: request body 1 MiB, 5 requests per second per token with bursts of 30. Cookies are not accepted (Bearer tokens only), and browser requests from another origin are rejected (403 `origin_not_allowed`).
+- Limits: request body 1 MiB, 5 requests per second per token with bursts of 30, 55 seconds per request. JSON-RPC batches and `subscriptions/listen` are rejected (400 `invalid_input`). Cookies are not accepted (Bearer tokens only), and browser requests from another origin are rejected (403 `origin_not_allowed`).
 - Every change is in the audit log with the token as actor.
 
 ## Security
