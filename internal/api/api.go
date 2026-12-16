@@ -86,6 +86,8 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerCertificates(h, d)
 	registerNginx(h, d)
 	registerAnalytics(h, d)
+	registerAnalyticsLive(h, d)
+	registerAnalyticsCSV(h, d)
 	registerDocs(mux)
 	return problemFallback(mux), h
 }

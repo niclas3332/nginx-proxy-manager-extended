@@ -325,6 +325,11 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// the IP allowlist does not apply here; the admin host's network policy and access list do. The socket also
 	// listens with NPME_NGINX=off: nothing connects to it then.
 	sockSrv := newHTTPServer(securityHeaders(rejectProxied(socketClientIP(newMux(false)))))
+	// Shutdown does not cancel running requests: end the live streams, so the shutdown is not stuck on them.
+	if l := an.Live(); l != nil {
+		srv.RegisterOnShutdown(l.Close)
+		sockSrv.RegisterOnShutdown(l.Close)
+	}
 	ln, err := net.Listen("tcp", cfg.AdminListen)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.AdminListen, err)

@@ -2367,6 +2367,163 @@ paths:
       summary: Replace an access list
       tags:
         - access-lists
+  /api/v1/analytics/live:
+    get:
+      description: "Server-sent events with every request that is stored from now on and matches the filters (from and to are ignored). The privacy level applies as for stored rows; hosts at level off, and dropped bot requests, send nothing. Tokens see only the hosts they have analytics:read for. The stream starts with \"retry: 5000\". Each request is an event \"request\" whose data is a request object as in the request list (id is 0). Every 15 seconds the server sends the comment \": ping\" and, when rows were dropped because the client read too slowly (256 rows buffered), an event \"dropped\" with data {\"count\":n}. The stream ends after 10 minutes; EventSource reconnects. At most 8 streams run at the same time (429 too_many_live_streams)."
+      operationId: stream-analytics-live
+      parameters:
+        - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+          explode: false
+          in: query
+          name: from
+          schema:
+            description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+            examples:
+              - "2026-12-15T00:00:00Z"
+            type: string
+        - description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+          explode: false
+          in: query
+          name: to
+          schema:
+            description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+            examples:
+              - "1765929600000"
+            type: string
+        - description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+          explode: false
+          in: query
+          name: host
+          schema:
+            description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+            type: string
+        - description: Only this domain; _ is the default server
+          explode: false
+          in: query
+          name: domain
+          schema:
+            description: Only this domain; _ is the default server
+            examples:
+              - example.com
+            type: string
+        - description: Only this ISO 3166-1 alpha-2 country code
+          explode: false
+          in: query
+          name: country
+          schema:
+            description: Only this ISO 3166-1 alpha-2 country code
+            examples:
+              - DE
+            type: string
+        - description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+          explode: false
+          in: query
+          name: status_class
+          schema:
+            description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+            examples:
+              - "5"
+            type: string
+        - description: include (default), exclude or only
+          explode: false
+          in: query
+          name: bots
+          schema:
+            description: include (default), exclude or only
+            examples:
+              - exclude
+            type: string
+        - description: "Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: path
+          schema:
+            description: "Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - /index.html
+            type: string
+        - description: "Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: referrer_domain
+          schema:
+            description: "Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - www.example.test
+            type: string
+        - description: "Only this browser name. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: browser
+          schema:
+            description: "Only this browser name. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - Chrome
+            type: string
+        - description: "Only this operating system name. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: os
+          schema:
+            description: "Only this operating system name. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - Windows
+            type: string
+        - description: "Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: device
+          schema:
+            description: "Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - mobile
+            type: string
+        - description: "Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: asn
+          schema:
+            description: "Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - "64500"
+            type: string
+        - description: "Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: ip
+          schema:
+            description: "Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - 203.0.113.5
+            type: string
+        - description: "Only this status code (100..599). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: status
+          schema:
+            description: "Only this status code (100..599). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - "404"
+            type: string
+      responses:
+        "200":
+          content:
+            text/event-stream:
+              schema:
+                type: string
+          description: Event stream
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Stream requests live
+      tags:
+        - analytics
   /api/v1/analytics/requests:
     get:
       description: Raw request rows, newest first, paged with cursor. Only rows inside the raw retention exist. IPs are returned only where the privacy level keeps one (full or truncated).
@@ -2538,6 +2695,163 @@ paths:
         - bearer: []
         - session: []
       summary: List raw requests
+      tags:
+        - analytics
+  /api/v1/analytics/requests.csv:
+    get:
+      description: The raw request rows of the range and filters as a CSV file, newest first, at most 100 000 rows (choose a shorter range for more). The range must start inside the raw retention (422 range_outside_raw_retention). Times are UTC (RFC 3339 with milliseconds). Text cells that start with =, +, -, @, TAB or CR get a leading ' so spreadsheet apps do not run them as formulas. Tokens see only the hosts they have analytics:read for.
+      operationId: export-analytics-requests
+      parameters:
+        - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+          explode: false
+          in: query
+          name: from
+          schema:
+            description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+            examples:
+              - "2026-12-15T00:00:00Z"
+            type: string
+        - description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+          explode: false
+          in: query
+          name: to
+          schema:
+            description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+            examples:
+              - "1765929600000"
+            type: string
+        - description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+          explode: false
+          in: query
+          name: host
+          schema:
+            description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+            type: string
+        - description: Only this domain; _ is the default server
+          explode: false
+          in: query
+          name: domain
+          schema:
+            description: Only this domain; _ is the default server
+            examples:
+              - example.com
+            type: string
+        - description: Only this ISO 3166-1 alpha-2 country code
+          explode: false
+          in: query
+          name: country
+          schema:
+            description: Only this ISO 3166-1 alpha-2 country code
+            examples:
+              - DE
+            type: string
+        - description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+          explode: false
+          in: query
+          name: status_class
+          schema:
+            description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+            examples:
+              - "5"
+            type: string
+        - description: include (default), exclude or only
+          explode: false
+          in: query
+          name: bots
+          schema:
+            description: include (default), exclude or only
+            examples:
+              - exclude
+            type: string
+        - description: "Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: path
+          schema:
+            description: "Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - /index.html
+            type: string
+        - description: "Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: referrer_domain
+          schema:
+            description: "Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - www.example.test
+            type: string
+        - description: "Only this browser name. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: browser
+          schema:
+            description: "Only this browser name. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - Chrome
+            type: string
+        - description: "Only this operating system name. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: os
+          schema:
+            description: "Only this operating system name. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - Windows
+            type: string
+        - description: "Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: device
+          schema:
+            description: "Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - mobile
+            type: string
+        - description: "Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: asn
+          schema:
+            description: "Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - "64500"
+            type: string
+        - description: "Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: ip
+          schema:
+            description: "Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - 203.0.113.5
+            type: string
+        - description: "Only this status code (100..599). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: status
+          schema:
+            description: "Only this status code (100..599). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - "404"
+            type: string
+      responses:
+        "200":
+          content:
+            text/csv:
+              schema:
+                type: string
+          description: CSV file
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Export raw requests as CSV
       tags:
         - analytics
   /api/v1/analytics/summary:

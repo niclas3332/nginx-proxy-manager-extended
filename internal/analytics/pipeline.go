@@ -223,6 +223,7 @@ type Pipeline struct {
 
 	hosts    atomic.Pointer[Snapshot]
 	settings atomic.Pointer[Settings]
+	live     atomic.Pointer[Live]
 	lastLog  atomic.Int64 // unix ms of the last logged error
 }
 
@@ -251,6 +252,9 @@ func (p *Pipeline) SetHosts(s *Snapshot) {
 
 // SetSettings swaps the global analytics settings.
 func (p *Pipeline) SetSettings(s Settings) { p.settings.Store(&s) }
+
+// SetLive sets the live stream hub that Handle publishes every stored row to.
+func (p *Pipeline) SetLive(l *Live) { p.live.Store(l) }
 
 // Handle processes one datagram.
 func (p *Pipeline) Handle(b []byte) {
@@ -319,6 +323,10 @@ func (p *Pipeline) Handle(b []byte) {
 	default: // anonymize_after
 		row.IP = ip
 		row.IPAnonAt = r.TS + int64(settings.AnonymizeDays)*dayMS
+	}
+	// The live stream gets exactly the rows that are stored, with the privacy level applied.
+	if l := p.live.Load(); l != nil && l.Active() {
+		l.Publish(row.RequestRow())
 	}
 	p.w.Enqueue(row)
 }

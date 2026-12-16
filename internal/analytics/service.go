@@ -21,6 +21,8 @@ const (
 	hourlyInterval  = time.Hour
 	geoInterval     = 24 * time.Hour
 	startupRotateTO = 10 * time.Second
+	liveStreams     = 8   // concurrent live streams
+	liveBuffer      = 256 // rows buffered per live stream
 )
 
 // Options configure a Service.
@@ -46,6 +48,7 @@ type Service struct {
 	salts *Salts
 	jobs  *Jobs
 	p     *Pipeline
+	live  *Live // nil when storage is off
 
 	settings atomic.Pointer[Settings]
 	// invalid: the stored settings did not parse or validate; until
@@ -118,6 +121,10 @@ func NewService(ctx context.Context, o Options) (*Service, error) {
 	}
 	s.p = NewPipeline(s.w, o.GeoIP, s.m, s.salts, s.now, s.log)
 	s.p.SetSettings(settings)
+	if s.w != nil {
+		s.live = NewLive(liveStreams, liveBuffer)
+		s.p.SetLive(s.live)
+	}
 	return s, nil
 }
 
@@ -184,6 +191,9 @@ func (s *Service) Query() *Query {
 	}
 	return NewQuery(s.o.DB, s.now, s.Settings)
 }
+
+// Live returns the live request stream hub, or nil when storage is off.
+func (s *Service) Live() *Live { return s.live }
 
 // Pipeline returns the pipeline that handles access log datagrams.
 func (s *Service) Pipeline() *Pipeline { return s.p }
