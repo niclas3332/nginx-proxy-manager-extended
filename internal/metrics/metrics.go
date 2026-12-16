@@ -34,6 +34,8 @@ type Metrics struct {
 	ingestDropped *prometheus.CounterVec
 	ingestLag     prometheus.Gauge
 
+	mcpToolCalls *prometheus.CounterVec
+
 	mu    sync.Mutex
 	seen  map[string]struct{} // host IDs that may have per-host series
 	names map[string]string   // host ID → name, as last set by SetHosts
@@ -80,6 +82,10 @@ func New() *Metrics {
 			Name: "npme_ingest_lag_seconds",
 			Help: "Delay between the time of the last processed access log line and its processing.",
 		}),
+		mcpToolCalls: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_mcp_tool_calls_total",
+			Help: "MCP tool calls, by tool name and outcome (ok, error).",
+		}, []string{"tool", "outcome"}),
 		seen:  map[string]struct{}{},
 		names: map[string]string{},
 	}
@@ -90,7 +96,7 @@ func New() *Metrics {
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.requests, m.duration, m.respBytes, m.reqBytes, m.upstreamErrs, m.hostInfo,
-		m.ingestLines, m.ingestDropped, m.ingestLag,
+		m.ingestLines, m.ingestDropped, m.ingestLag, m.mcpToolCalls,
 	)
 	return m
 }
@@ -147,6 +153,11 @@ func (m *Metrics) IngestDropped(reason string) { m.ingestDropped.WithLabelValues
 
 // SetIngestLag sets the delay of the last processed line.
 func (m *Metrics) SetIngestLag(seconds float64) { m.ingestLag.Set(seconds) }
+
+// MCPToolCall counts one MCP tool call: outcome is ok or error.
+func (m *Metrics) MCPToolCall(tool, outcome string) {
+	m.mcpToolCalls.WithLabelValues(tool, outcome).Inc()
+}
 
 // SetHosts sets npme_host_info to the given hosts (ID → name) and deletes all
 // series of hosts that are not listed. The default host "_" always stays.

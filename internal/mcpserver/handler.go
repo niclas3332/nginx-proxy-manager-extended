@@ -1,0 +1,201 @@
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/time/rate"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/api"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
+)
+
+// MaxBodyBytes is the largest request body /mcp accepts.
+const MaxBodyBytes = 1 << 20
+
+// Instructions are the server instructions every MCP client receives at initialize.
+const Instructions = "npme manages an nginx reverse proxy: hosts, access lists, networks, proxy profiles, certificates, DNS credentials and request analytics. 1) Tools that change something accept dry_run: call them with dry_run=true first and show the user the result (for hosts the nginx config diff) before the real call. 2) update tools replace the whole object: read it with the matching get tool, change the fields, send every field back. 3) Errors are JSON with a machine-readable code and a hint that says what to do next; missing_scope means the API token lacks a permission that only a human can grant. 4) IDs come from the list tools."
+
+const (
+	defaultRate  rate.Limit = 5
+	defaultBurst            = 30
+
+	// maxLimiters is the size of the limiter map above which idle entries are dropped.
+	maxLimiters = 1000
+	// limiterIdle is how long an entry must be unused before it may be dropped.
+	limiterIdle = 10 * time.Minute
+)
+
+// Options configure NewHandler.
+type Options struct {
+	API     http.Handler // REST handler from api.New
+	Tools   []Tool       // from BuildCatalog
+	Tokens  *authz.Tokens
+	Metrics *metrics.Metrics // nil: not counted
+	Log     *slog.Logger     // nil: slog.Default()
+	Rate    rate.Limit       // per token; 0 means 5
+	Burst   int              // 0 means 30
+}
+
+type limiterEntry struct {
+	lim  *rate.Limiter
+	last time.Time
+}
+
+type handler struct {
+	o   Options
+	mcp *mcp.StreamableHTTPHandler
+
+	mu       sync.Mutex
+	limiters map[string]*limiterEntry // by token ID
+}
+
+// NewHandler returns the /mcp handler: origin check, body limit, Bearer token, rate limit per token, then the
+// SDK's stateless Streamable HTTP handler with a server per request that only has the tools the token may use.
+func NewHandler(o Options) http.Handler {
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	if o.Rate == 0 {
+		o.Rate = defaultRate
+	}
+	if o.Burst == 0 {
+		o.Burst = defaultBurst
+	}
+	h := &handler{o: o, limiters: map[string]*limiterEntry{}}
+	h.mcp = mcp.NewStreamableHTTPHandler(h.server, &mcp.StreamableHTTPOptions{
+		Stateless:           true,
+		JSONResponse:        true,
+		MaxRequestBodyBytes: MaxBodyBytes,
+	})
+
+	cop := http.NewCrossOriginProtection()
+	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		api.WriteProblem(w, api.Err(http.StatusForbidden, "origin_not_allowed",
+			"Cross-origin requests to /mcp are not allowed.",
+			"Use an MCP client that runs outside the browser, or call /mcp from the same origin."))
+	}))
+	gated := cop.Handler(http.HandlerFunc(h.serve))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		gated.ServeHTTP(w, r)
+	})
+}
+
+func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
+	if r.ContentLength > MaxBodyBytes {
+		api.WriteProblem(w, api.Err(http.StatusRequestEntityTooLarge, "body_too_large",
+			"The request body is larger than 1 MiB.", "Send a smaller request."))
+		return
+	}
+
+	token, ok := api.BearerToken(r.Header.Get("Authorization"))
+	if !ok || h.o.Tokens == nil {
+		writeUnauthenticated(w)
+		return
+	}
+	p, err := h.o.Tokens.Authenticate(r.Context(), token, hostOf(r.RemoteAddr))
+	if errors.Is(err, authz.ErrTokenInvalid) {
+		writeUnauthenticated(w)
+		return
+	}
+	if err != nil {
+		h.o.Log.Error("mcp: authenticate token", "error", err)
+		api.WriteProblem(w, api.Err(http.StatusInternalServerError, "internal_error",
+			"Internal error.", "Try again later; if it persists, check the server logs."))
+		return
+	}
+
+	if !h.allow(p.TokenID, time.Now()) {
+		w.Header().Set("Retry-After", "1")
+		api.WriteProblem(w, api.Err(http.StatusTooManyRequests, "rate_limited",
+			"Too many MCP requests for this token.", "Wait a second and try again."))
+		return
+	}
+
+	h.mcp.ServeHTTP(w, r.WithContext(authz.WithPrincipal(r.Context(), p)))
+}
+
+func writeUnauthenticated(w http.ResponseWriter) {
+	api.WriteProblem(w, api.Err(http.StatusUnauthorized, "unauthenticated",
+		"An API token is required.",
+		"Send \"Authorization: Bearer <token>\". Create a token on the Tokens page, for example with the preset \"AI agent\". Session cookies are not accepted on /mcp."))
+}
+
+// allow reports whether the token may make one more request now. When the map holds more than maxLimiters
+// entries, entries unused for longer than limiterIdle are dropped.
+func (h *handler) allow(tokenID string, now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	e, ok := h.limiters[tokenID]
+	if !ok {
+		e = &limiterEntry{lim: rate.NewLimiter(h.o.Rate, h.o.Burst)}
+		h.limiters[tokenID] = e
+		if len(h.limiters) > maxLimiters {
+			for id, x := range h.limiters {
+				if now.Sub(x.last) > limiterIdle && id != tokenID {
+					delete(h.limiters, id)
+				}
+			}
+		}
+	}
+	e.last = now
+	return e.lim.AllowN(now, 1)
+}
+
+// server builds the MCP server of one request with the tools the request's principal may use.
+func (h *handler) server(r *http.Request) *mcp.Server {
+	p, ok := authz.FromContext(r.Context())
+	if !ok {
+		return nil // the SDK answers 400; serve always sets the principal
+	}
+	s := mcp.NewServer(&mcp.Implementation{Name: "npme", Title: "nginx-proxy-manager-extended", Version: version.Version},
+		&mcp.ServerOptions{Instructions: Instructions})
+	for _, t := range h.o.Tools {
+		if t.Scope != "" && !p.CanAny(t.Scope) {
+			continue
+		}
+		s.AddTool(t.Def, h.toolHandler(r, p, t))
+	}
+	return s
+}
+
+// toolHandler runs t through the REST handler, counts the call and logs one debug line without arguments or
+// results.
+func (h *handler) toolHandler(r *http.Request, p authz.Principal, t Tool) mcp.ToolHandler {
+	return func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		start := time.Now()
+		var args []byte
+		if req.Params != nil {
+			args = req.Params.Arguments
+		}
+		res, code := Call(ctx, h.o.API, r, t, args)
+		outcome := "ok"
+		if res.IsError {
+			outcome = "error"
+		}
+		if h.o.Metrics != nil {
+			h.o.Metrics.MCPToolCall(t.Def.Name, outcome)
+		}
+		h.o.Log.Debug("mcp tool call", "tool", t.Def.Name, "token_id", p.TokenID, "outcome", outcome,
+			"code", code, "duration_ms", time.Since(start).Milliseconds())
+		return res, nil
+	}
+}
+
+// hostOf returns the IP part of a remote address ("ip:port"), or addr itself.
+func hostOf(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	return host
+}
