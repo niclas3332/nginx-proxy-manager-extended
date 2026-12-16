@@ -60,7 +60,7 @@ func TestSetupWizardEndpoints(t *testing.T) {
 			t.Errorf("put %q: %d %s", domain, rec.Code, rec.Body)
 		}
 	}
-	for _, domain := range []string{"localhost", "10.0.0.10"} {
+	for _, domain := range []string{"localhost", "npme.localhost", "10.0.0.10"} {
 		rec := f.do("POST", path+"/domain-check", `{"domain":"`+domain+`"}`, csrfHdr, cookie)
 		if rec.Code != 422 || decode(t, rec)["code"] != "invalid_input" {
 			t.Errorf("domain check %q: %d %s", domain, rec.Code, rec.Body)

@@ -283,6 +283,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// The work dir holds temporary copies of NPM databases only; New removes leftovers of a crash.
 	importSvc := npmimport.New(npmimport.Deps{Proxy: svc, Certs: certsSvc, Audit: auditLog, WorkDir: filepath.Join(dataDir, "import"),
 		ImportPath: cfg.ImportPath, Now: now, Log: log})
+	checker := &wizard.Checker{ACMERoot: acmeDir, HTTPSAddr: net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.HTTPSPort)), Nginx: cfg.Nginx}
+	checker.RemoveLeftoverProbes(log)
 	deps := api.Deps{
 		Store:    st,
 		Users:    users,
@@ -303,7 +305,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		AdminGate:  gate,
 		AdminAllow: allow.CIDRs(),
 
-		Checker:   &wizard.Checker{ACMERoot: acmeDir, HTTPSAddr: net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.HTTPSPort)), Nginx: cfg.Nginx},
+		Checker:   checker,
 		HTTPPort:  cfg.HTTPPort,
 		HTTPSPort: cfg.HTTPSPort,
 	}

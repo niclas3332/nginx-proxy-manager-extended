@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -81,9 +82,10 @@ func (c *Checker) CheckDomain(ctx context.Context, domain string) (DomainResult,
 			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		}
 	}
-	lctx, cancel := context.WithTimeout(ctx, checkTimeout)
-	addrs, err := lookup(lctx, domain)
-	cancel()
+	// One deadline for the lookup and the HTTP request together.
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	addrs, err := lookup(ctx, domain)
 	addrs = uniqueAddrs(addrs)
 	if err != nil || len(addrs) == 0 {
 		res.Result = ResultDNSNotFound
@@ -109,7 +111,6 @@ func (c *Checker) CheckDomain(ctx context.Context, domain string) (DomainResult,
 	}
 	client := &http.Client{
 		Transport:     rt,
-		Timeout:       checkTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	u := &url.URL{Scheme: "http", Host: domain, Path: "/" + challengeDir + "/" + name}
@@ -175,7 +176,8 @@ func (c *Checker) writeProbe() (string, []byte, error) {
 }
 
 // pinnedTransport dials only addrs (the addresses the check resolved and shows), never a second DNS answer, and
-// uses no proxy from the environment.
+// uses no proxy from the environment. Like the stdlib's serial dial, each address gets an equal share of the time
+// left, so one unreachable address does not use up the whole deadline.
 func pinnedTransport(addrs []netip.Addr) *http.Transport {
 	return &http.Transport{
 		Proxy:             nil,
@@ -187,8 +189,13 @@ func pinnedTransport(addrs []netip.Addr) *http.Transport {
 			}
 			var d net.Dialer
 			var errs []error
-			for _, a := range addrs {
-				conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(a.String(), port))
+			for i, a := range addrs {
+				actx, cancel := ctx, context.CancelFunc(func() {})
+				if deadline, ok := ctx.Deadline(); ok {
+					actx, cancel = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(len(addrs)-i))
+				}
+				conn, err := d.DialContext(actx, "tcp", net.JoinHostPort(a.String(), port))
+				cancel()
 				if err == nil {
 					return conn, nil
 				}
@@ -216,10 +223,32 @@ func uniqueAddrs(in []netip.Addr) []netip.Addr {
 	return out
 }
 
+// RemoveLeftoverProbes deletes probe files that a crash left in the ACME webroot (best effort, logged at debug).
+func (c *Checker) RemoveLeftoverProbes(log *slog.Logger) {
+	if c.ACMERoot == "" {
+		return
+	}
+	files, err := filepath.Glob(filepath.Join(c.ACMERoot, challengeDir, "npme-probe-*"))
+	if err != nil {
+		log.Debug("setup wizard: list leftover probe files", "error", err)
+		return
+	}
+	for _, f := range files {
+		if err := os.Remove(f); err != nil {
+			log.Debug("setup wizard: remove leftover probe file", "file", f, "error", err)
+		} else {
+			log.Debug("setup wizard: removed leftover probe file", "file", f)
+		}
+	}
+}
+
 // CheckHTTPS connects to nginx's HTTPS port on loopback with SNI = domain, verifies the certificate against the
 // system roots (or RootCAs) and the domain, and fetches /healthz through the admin host. Any HTTP status below
 // 500 is OK; 503 means the admin host has no certificate yet.
 func (c *Checker) CheckHTTPS(ctx context.Context, domain string) (HTTPSResult, error) {
+	if !c.Nginx {
+		return HTTPSResult{Detail: "nginx does not run (NPME_NGINX=off)"}, nil
+	}
 	cfg := &tls.Config{ServerName: domain, RootCAs: c.RootCAs, MinVersion: tls.VersionTLS12}
 	dialer := &tls.Dialer{Config: cfg}
 	client := &http.Client{

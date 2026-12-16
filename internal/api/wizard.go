@@ -87,7 +87,7 @@ type httpsCheckOutput struct {
 }
 
 // wizardDomain normalizes and checks a domain for the wizard: a full domain name, no wildcard, no IP address
-// (including all-numeric names like 10.0.0.010), no localhost. Any other input is 422 invalid_input.
+// (including all-numeric names like 10.0.0.010), no localhost or *.localhost. Any other input is 422 invalid_input.
 func wizardDomain(s string) (string, error) {
 	bad := func(reason string) error {
 		return Err(http.StatusUnprocessableEntity, "invalid_input", "domain: "+reason,
@@ -106,6 +106,9 @@ func wizardDomain(s string) (string, error) {
 	}
 	if err := hosts.ValidDomain("domain", d); err != nil || strings.HasPrefix(d, "*.") {
 		return "", bad("not a valid domain name")
+	}
+	if d == "localhost" || strings.HasSuffix(d, ".localhost") {
+		return "", bad("localhost names are not allowed")
 	}
 	if strings.Trim(d, "0123456789.") == "" {
 		return "", bad("an IP address is not allowed")

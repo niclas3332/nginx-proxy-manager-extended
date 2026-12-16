@@ -136,7 +136,7 @@ func TestCheckHTTPS(t *testing.T) {
 	defer srv.Close()
 	pool := x509.NewCertPool()
 	pool.AddCert(ca)
-	c := &Checker{HTTPSAddr: srv.Listener.Addr().String(), RootCAs: pool}
+	c := &Checker{HTTPSAddr: srv.Listener.Addr().String(), RootCAs: pool, Nginx: true}
 	ctx := context.Background()
 
 	res, err := c.CheckHTTPS(ctx, "npme.example.test")
@@ -145,6 +145,9 @@ func TestCheckHTTPS(t *testing.T) {
 	}
 	if res, err := c.CheckHTTPS(ctx, "other.example.test"); err != nil || res.OK {
 		t.Fatalf("other domain: %+v %v", res, err)
+	}
+	if res, err := (&Checker{}).CheckHTTPS(ctx, "npme.example.test"); err != nil || res.OK || !strings.Contains(res.Detail, "NPME_NGINX=off") {
+		t.Fatalf("nginx off: %+v %v", res, err)
 	}
 	unavailable.Store(true)
 	if res, err := c.CheckHTTPS(ctx, "npme.example.test"); err != nil || res.OK || !strings.Contains(res.Detail, "certificate") {
