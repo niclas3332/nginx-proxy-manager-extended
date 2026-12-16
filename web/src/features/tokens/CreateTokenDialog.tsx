@@ -12,12 +12,12 @@ import { RadioCards } from "../../components/ui/radio-cards";
 import { Select } from "../../components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { formatDateTime } from "../../lib/format";
-import type { Grant } from "../../lib/grants";
+import { can, type Grant, type ResourceKind } from "../../lib/grants";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { useMe } from "../auth/useMe";
 import { useHosts } from "../hosts/api";
-import { covers, createToken, useTokenPresets, useTokenScopes, type CreatedToken, type Preset, type TokenInput } from "./api";
-import { choicesProblem, choicesToGrants, GrantEditor, type GrantChoices } from "./GrantEditor";
+import { createToken, useTokenPresets, useTokenScopes, type CreatedToken, type Preset, type TokenInput } from "./api";
+import { choicesProblem, choicesToGrants, GrantEditor, SensitiveNote, type GrantChoices } from "./GrantEditor";
 
 type Expiry = "never" | "30" | "90" | "365" | "date";
 
@@ -192,7 +192,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
                       return {
                         value: p.id,
                         title: p.name,
-                        disabled: !grants.every((g) => covers(own, { scope: g.scope, kind: g.kind, id: g.id || "*" })),
+                        disabled: !grants.every((g) => can(own, g.scope, g.kind === "*" ? "host" : (g.kind as ResourceKind), g.id || "*")),
                         description: (
                           <>
                             <span className="block">{p.description}</span>
@@ -210,6 +210,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
                       };
                     })}
                   />
+                  {picked?.grants?.some((g) => g.sensitive) && <SensitiveNote />}
                   {picked && <PresetScopes preset={picked} />}
                   {picked && needsSite && (
                     <FormField
@@ -227,7 +228,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
           </TabsContent>
           <TabsContent value="custom" className="mt-3">
             <QueryState query={scopes}>
-              {(list) => <GrantEditor scopes={list} value={choices} onChange={setChoices} own={own} hosts={hosts.data ?? []} />}
+              {(list) => <GrantEditor scopes={list} value={choices} onChange={setChoices} own={own} hosts={hosts} />}
             </QueryState>
           </TabsContent>
         </Tabs>

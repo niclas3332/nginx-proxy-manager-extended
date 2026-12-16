@@ -116,7 +116,9 @@ export function TokensPage() {
   const [creating, setCreating] = useState(false);
   // The new token with its plaintext; only while the "created" dialog is open.
   const [created, setCreated] = useState<CreatedToken | null>(null);
+  // The token stays set after closing, so the dialog keeps its name during the close animation.
   const [revoking, setRevoking] = useState<Token | null>(null);
+  const [revokeOpen, setRevokeOpen] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const write = can("tokens:write");
   const now = tokens.dataUpdatedAt;
@@ -207,7 +209,10 @@ export function TokensPage() {
                         </TD>
                         <TD className="w-10 pr-2 text-right">
                           {write && (
-                            <Button variant="ghost" size="sm" onClick={() => setRevoking(t)} aria-label={`Revoke ${t.name}`}>
+                            <Button variant="ghost" size="sm" onClick={() => {
+                                setRevoking(t);
+                                setRevokeOpen(true);
+                              }} aria-label={`Revoke ${t.name}`}>
                               Revoke
                             </Button>
                           )}
@@ -256,10 +261,10 @@ export function TokensPage() {
         }}
       />
       <ConfirmDialog
-        open={revoking !== null}
+        open={revokeOpen}
         onOpenChange={(o) => {
           if (!o) {
-            setRevoking(null);
+            setRevokeOpen(false);
             revoke.reset();
           }
         }}

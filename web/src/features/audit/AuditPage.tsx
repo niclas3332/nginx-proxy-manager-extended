@@ -15,7 +15,7 @@ import { cn } from "../../lib/cn";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useAudit, type AuditEntry, type AuditFilters } from "./api";
-import { AuditDetails } from "./AuditDetails";
+import { actorKind, AuditDetails } from "./AuditDetails";
 
 const actionGroups: { value: string; label: string }[] = [
   { value: "auth.", label: "Logins and account" },
@@ -47,14 +47,6 @@ const anyValue = "any";
 const otherValue = "other";
 
 const kindLabel = (k: string) => targetKinds.find((t) => t.value === k)?.label ?? k;
-
-/** Who acted: user (session), API token, npme itself (renewals) or someone not logged in (failed logins). */
-function actorKind(e: AuditEntry): string {
-  if (e.actor_kind === "session") return "user";
-  if (e.actor_kind === "token") return "API token";
-  if (e.actor_kind === "anonymous") return e.actor_label === "system" ? "automatic" : "not logged in";
-  return e.actor_kind;
-}
 
 /** Name of the changed object as the details store it (after, before, or top level), if any. */
 function targetName(e: AuditEntry): string | undefined {

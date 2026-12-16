@@ -4,6 +4,24 @@ import { formatDateTime } from "../../lib/format";
 import type { AuditEntry } from "./api";
 import { changedKeys, jsonLines } from "./changes";
 
+const secretNote = "Secret values (passwords, DNS credential values, keys) are never written to the audit log.";
+
+// Kinds whose secrets are left out of the entry; their entries always carry the note.
+const kindsWithSecrets = new Set(["access_list", "dns_credential"]);
+
+const redactionTitle = {
+  hidden: "Hidden: only logins with the hosts:snippets scope see snippets.",
+  "not recorded": "Not recorded: npme never writes passwords to the audit log.",
+};
+
+/** Who acted: user (session), API token, npme itself (renewals) or someone not logged in (failed logins). */
+export function actorKind(e: AuditEntry): string {
+  if (e.actor_kind === "session") return "user";
+  if (e.actor_kind === "token") return "API token";
+  if (e.actor_kind === "anonymous") return e.actor_label === "system" ? "automatic" : "not logged in";
+  return e.actor_kind;
+}
+
 /**
  * Pretty JSON as text, one line per row. Lines of changed values are tinted (tone) and carry a screen-reader note;
  * values the server hid are marked "hidden".
@@ -26,11 +44,8 @@ function JsonView({ value, changed, tone, label }: { value: unknown; changed?: S
             >
               {l.text}
               {l.redacted && (
-                <span
-                  className="ml-2 rounded bg-raised px-1.5 py-px font-sans text-[11px] text-muted"
-                  title="Hidden: only logins with the hosts:snippets scope see snippets."
-                >
-                  hidden
+                <span className="ml-2 rounded bg-raised px-1.5 py-px font-sans text-[11px] text-muted" title={redactionTitle[l.redacted]}>
+                  {l.redacted}
                 </span>
               )}
               {hit && <span className="sr-only"> (changed)</span>}
@@ -53,6 +68,7 @@ export function AuditDetails({ entry }: { entry: AuditEntry }) {
   // A created or deleted object is not "changed" line by line: the missing side says it all.
   const changed = before !== undefined && after !== undefined ? changedKeys(before, after) : [];
   const set = new Set(changed);
+  const unchanged = before !== undefined && after !== undefined && changed.length === 0;
 
   return (
     <div className="space-y-4">
@@ -64,7 +80,7 @@ export function AuditDetails({ entry }: { entry: AuditEntry }) {
         <div className="min-w-0">
           <dt className="text-muted">By</dt>
           <dd className="break-words">
-            {entry.actor_label || "–"} <span className="text-muted">({entry.actor_kind || "unknown"})</span>
+            {entry.actor_label || "–"} <span className="text-muted">({actorKind(entry)})</span>
             {entry.actor_id && <span className="block truncate font-mono text-xs text-muted">{entry.actor_id}</span>}
           </dd>
         </div>
@@ -89,8 +105,9 @@ export function AuditDetails({ entry }: { entry: AuditEntry }) {
               <span className="font-mono">{changed.join(", ")}</span>
             </p>
           ) : (
-            before !== undefined && after !== undefined && <p className="text-[13px] text-muted">No stored value changed.</p>
+            unchanged && <p className="text-[13px] text-muted">No recorded value changed. {secretNote}</p>
           )}
+          {!unchanged && kindsWithSecrets.has(entry.target_kind) && <p className="text-[13px] text-muted">{secretNote}</p>}
           <div className="grid gap-3 lg:grid-cols-2">
             <section className="min-w-0 space-y-1.5">
               <h4 className="text-xs font-medium text-muted">Before</h4>
@@ -111,6 +128,7 @@ export function AuditDetails({ entry }: { entry: AuditEntry }) {
         </section>
       )}
       {!hasChange && Object.keys(rest).length === 0 && <p className="text-[13px] text-muted">This entry has no further details.</p>}
+      {!hasChange && kindsWithSecrets.has(entry.target_kind) && <p className="text-[13px] text-muted">{secretNote}</p>}
     </div>
   );
 }

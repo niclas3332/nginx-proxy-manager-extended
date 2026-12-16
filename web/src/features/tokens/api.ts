@@ -3,7 +3,6 @@ import { api, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
-import type { Grant } from "../../lib/grants";
 
 export type Token = components["schemas"]["TokenBody"];
 export type TokenInput = components["schemas"]["CreateTokenInputBody"];
@@ -27,11 +26,6 @@ export function plainDescription(s: ScopeInfo): string {
 
 /** Scopes the API also checks per host; only these can be limited to single hosts. */
 export const hostScopes = new Set(["hosts:read", "hosts:write", "hosts:snippets", "hosts:delete", "analytics:read"]);
-
-/** Same rule as Principal.Covers in Go: whether own grants include g (a new token never gets more than its creator). */
-export function covers(own: Grant[], g: Grant): boolean {
-  return own.some((o) => o.scope === g.scope && (o.kind === "*" || (o.kind === g.kind && (o.id === "*" || o.id === g.id))));
-}
 
 export function useTokens() {
   return useQuery({

@@ -1,12 +1,29 @@
-import { ChevronRight, ShieldAlert } from "lucide-react";
+import type { UseQueryResult } from "@tanstack/react-query";
+import { ChevronRight, RotateCw, ShieldAlert } from "lucide-react";
 import { RadioGroup } from "radix-ui";
 import { useId } from "react";
 import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
+import { Skeleton } from "../../components/ui/skeleton";
 import { cn } from "../../lib/cn";
-import type { Grant } from "../../lib/grants";
+import { can, type Grant } from "../../lib/grants";
+import { toProblem } from "../../lib/problem";
 import type { Host } from "../hosts/api";
-import { covers, hostScopes, isPlanned, plainDescription, type ScopeInfo } from "./api";
+import { hostScopes, isPlanned, plainDescription, type ScopeInfo } from "./api";
+
+/** What sensitive scopes are; shown in Custom mode above them and in Preset mode when the preset has any. */
+export function SensitiveNote() {
+  return (
+    <div className="flex gap-2.5 rounded-lg border border-warn/30 bg-warn-soft px-3 py-2.5 text-[13px]">
+      <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
+      <p>
+        <span className="font-medium">Sensitive scopes.</span> They allow deleting, raw nginx snippets, tokens or settings. A token with{" "}
+        <span className="font-mono">hosts:snippets</span> is as powerful as your own login. Pick them only when the program really needs them.
+      </p>
+    </div>
+  );
+}
 
 /** What the user picked for one scope: everything, or only some hosts (host IDs). */
 export type ScopeChoice = { mode: "all" | "hosts"; hosts: string[] };
@@ -30,17 +47,37 @@ export function choicesProblem(choices: GrantChoices): string | null {
 
 function HostPicker({
   scope,
-  hosts,
+  hosts: query,
   picked,
   own,
   onChange,
 }: {
   scope: string;
-  hosts: Host[];
+  hosts: UseQueryResult<Host[]>;
   picked: string[];
   own: Grant[];
   onChange: (ids: string[]) => void;
 }) {
+  if (query.isPending) {
+    return (
+      <div className="space-y-1.5" role="status" aria-label="Loading hosts">
+        <Skeleton className="h-7" />
+        <Skeleton className="h-7" />
+      </div>
+    );
+  }
+  if (query.isError) {
+    return (
+      <div className="space-y-2 text-[13px]">
+        <p className="text-danger">Could not load the hosts: {toProblem(query.error).detail}</p>
+        <Button variant="secondary" size="sm" onClick={() => query.refetch()} pending={query.isFetching}>
+          <RotateCw aria-hidden />
+          Try again
+        </Button>
+      </div>
+    );
+  }
+  const hosts = query.data;
   if (hosts.length === 0) {
     return <p className="text-[13px] text-muted">There are no hosts to pick (or you may not see them). Choose “All hosts” instead.</p>;
   }
@@ -50,7 +87,7 @@ function HostPicker({
         .sort((a, b) => a.name.localeCompare(b.name))
         .map((h) => {
           const id = `${scope}-host-${h.id}`;
-          const allowed = covers(own, { scope, kind: "host", id: h.id });
+          const allowed = can(own, scope, "host", h.id);
           return (
             <li key={h.id} className="flex items-center gap-2.5 px-2.5 py-1.5">
               <Checkbox
@@ -84,13 +121,13 @@ function ScopeRow({
   info: ScopeInfo;
   choice: ScopeChoice | undefined;
   own: Grant[];
-  hosts: Host[];
+  hosts: UseQueryResult<Host[]>;
   onChange: (c: ScopeChoice | undefined) => void;
 }) {
   const id = useId();
   const perHost = hostScopes.has(info.scope);
   // A session has every scope; a token can only pass on what it has itself.
-  const canAll = covers(own, { scope: info.scope, kind: "*", id: "*" });
+  const canAll = can(own, info.scope, "host", "*");
   const canSome = canAll || (perHost && own.some((g) => g.scope === info.scope && g.kind === "host"));
   return (
     <li className={cn("px-3 py-2.5", choice && "bg-accent-soft/40")}>
@@ -170,14 +207,14 @@ function ScopeList({ list, ...rest }: { list: ScopeInfo[] } & Omit<Parameters<ty
 /**
  * Pick scopes one by one. Each scope that the API checks per host can be limited to some hosts.
  * Groups: everyday scopes, sensitive scopes (with a warning) and planned scopes (collapsed, nothing uses them yet).
- * <GrantEditor scopes={scopes} value={choices} onChange={setChoices} own={me.grants} hosts={hosts} />
+ * <GrantEditor scopes={scopes} value={choices} onChange={setChoices} own={me.grants} hosts={useHosts()} />
  */
 export function GrantEditor(props: {
   scopes: ScopeInfo[];
   value: GrantChoices;
   onChange: (v: GrantChoices) => void;
   own: Grant[];
-  hosts: Host[];
+  hosts: UseQueryResult<Host[]>;
 }) {
   const { scopes, ...rest } = props;
   const active = scopes.filter((s) => !isPlanned(s));
@@ -190,13 +227,7 @@ export function GrantEditor(props: {
       <ScopeList list={normal} {...rest} />
       {sensitive.length > 0 && (
         <section className="space-y-2">
-          <div className="flex gap-2.5 rounded-lg border border-warn/30 bg-warn-soft px-3 py-2.5 text-[13px]">
-            <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
-            <p>
-              <span className="font-medium">Sensitive scopes.</span> They allow deleting, raw nginx snippets, tokens or settings. A token with{" "}
-              <span className="font-mono">hosts:snippets</span> is as powerful as your own login. Pick them only when the program really needs them.
-            </p>
-          </div>
+          <SensitiveNote />
           <ScopeList list={sensitive} {...rest} />
         </section>
       )}

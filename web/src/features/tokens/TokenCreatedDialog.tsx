@@ -1,8 +1,47 @@
 import { TriangleAlert } from "lucide-react";
+import { useRef, useState } from "react";
 import { CodeBlock } from "../../components/CodeBlock";
+import { CopyButton } from "../../components/CopyButton";
 import { Button } from "../../components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogFooter } from "../../components/ui/dialog";
 import type { CreatedToken } from "./api";
+
+/** Selects the text of the <pre> inside box, so the user can copy it with the keyboard or the context menu. */
+function selectText(box: HTMLElement | null) {
+  const pre = box?.querySelector("pre");
+  const sel = window.getSelection();
+  if (!pre || !sel) return;
+  const range = document.createRange();
+  range.selectNodeContents(pre);
+  sel.removeAllRanges();
+  sel.addRange(range);
+}
+
+function TokenValue({ token }: { token: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [failed, setFailed] = useState(false);
+  return (
+    <div className="space-y-2">
+      <div ref={box} className="relative">
+        <CodeBlock text={token} className="[&_pre]:break-all [&_pre]:whitespace-pre-wrap" />
+        <CopyButton
+          value={token}
+          label="Copy token"
+          className="absolute top-1.5 right-1.5"
+          onFail={() => {
+            setFailed(true);
+            selectText(box.current);
+          }}
+        />
+      </div>
+      {failed && (
+        <p role="alert" className="text-[13px] text-danger">
+          Could not copy. Select the token and copy it by hand.
+        </p>
+      )}
+    </div>
+  );
+}
 
 /**
  * Shows a new token once. The parent keeps the token in state only while this dialog is open and sets it to null in
@@ -27,7 +66,7 @@ export function TokenCreatedDialog({ token, onClose }: { token: CreatedToken | n
                 and create a new one.
               </p>
             </div>
-            <CodeBlock text={token.token} copy className="[&_pre]:break-all [&_pre]:whitespace-pre-wrap" />
+            <TokenValue token={token.token} />
             <p className="text-[13px] text-muted">
               Programs send it in the header <span className="font-mono text-ink">Authorization: Bearer &lt;token&gt;</span>.
             </p>
