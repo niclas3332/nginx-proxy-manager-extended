@@ -105,21 +105,24 @@ function ProviderSettings({ provider, form, errors }: { provider: DNSProvider; f
 
 function CredentialForm({
   credential,
+  provider: presetProvider,
   providers,
   onDone,
 }: {
   credential?: DNSCredential;
+  provider?: string;
   providers: DNSProvider[];
   onDone: (saved: DNSCredential) => void;
 }) {
   const id = credential?.id;
-  const form = useForm<Values>({ defaultValues: toValues(credential) });
+  const preset = !credential && providers.some((p) => p.code === presetProvider) ? presetProvider : undefined;
+  const form = useForm<Values>({ defaultValues: preset ? { ...toValues(), provider: preset } : toValues(credential) });
   const [providerCode, replaceOn] = useWatch({ control: form.control, name: ["provider", "replace"] });
   const provider = providers.find((p) => p.code === providerCode);
   // A new provider has none of the stored settings, so its values must be entered.
   const providerChanged = Boolean(credential) && providerCode !== credential?.provider;
   const replace = replaceOn || providerChanged;
-  const [picking, setPicking] = useState(!credential);
+  const [picking, setPicking] = useState(!credential && !preset);
   const replaceId = useId();
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
@@ -165,7 +168,7 @@ function CredentialForm({
     >
       {guard.stale && <StaleNote what="DNS credential" onReload={guard.reload} />}
       <FormField label="Name" required help='A name you recognise when you pick it for a certificate, for example "Cloudflare main".' error={err("name")}>
-        <Input autoFocus={Boolean(credential)} placeholder="Cloudflare main" {...form.register("name", { validate: (v) => v.trim() !== "" || "Enter a name." })} />
+        <Input autoFocus={Boolean(credential || preset)} placeholder="Cloudflare main" {...form.register("name", { validate: (v) => v.trim() !== "" || "Enter a name." })} />
       </FormField>
 
       <Controller
@@ -288,17 +291,20 @@ function CredentialForm({
 
 /**
  * Add (credential undefined) or edit a DNS credential. onSaved gets the saved credential (the certificate form selects it).
+ * provider (add only) preselects a provider code, e.g. the one the setup wizard asked for.
  * The values live only in this form; they are never cached and the API never returns them.
  */
 export function DNSCredentialDialog({
   open,
   onOpenChange,
   credential,
+  provider,
   onSaved,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   credential?: DNSCredential;
+  provider?: string;
   onSaved?: (c: DNSCredential) => void;
 }) {
   const providers = useDNSProviders();
@@ -316,8 +322,9 @@ export function DNSCredentialDialog({
             <ProblemAlert problem={toProblem(providers.error)} />
           ) : (
             <CredentialForm
-              key={credential?.id ?? "new"}
+              key={credential?.id ?? `new-${provider ?? ""}`}
               credential={credential}
+              provider={provider}
               providers={providers.data}
               onDone={(c) => {
                 onSaved?.(c);

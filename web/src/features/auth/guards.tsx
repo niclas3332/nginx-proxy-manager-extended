@@ -14,7 +14,10 @@ export function AppLoading() {
   );
 }
 
-/** Layout of every page behind the login: loads the user, sends a 401 to /login?next=<this page>. */
+/**
+ * Layout of every page behind the login: loads the user, sends a 401 to /login?next=<this page> and, while the setup
+ * wizard is in progress, every other page to /wizard.
+ */
 export function RequireAuth() {
   const me = useMe();
   const loc = useLocation();
@@ -28,6 +31,10 @@ export function RequireAuth() {
         <QueryState query={me}>{() => null}</QueryState>
       </div>
     );
+  }
+  // While the setup wizard runs, every page except the wizard and the account page leads to it.
+  if (me.data.setup_wizard === "in_progress" && loc.pathname !== "/wizard" && loc.pathname !== "/account") {
+    return <Navigate to="/wizard" replace />;
   }
   return (
     <AppShell me={me.data}>

@@ -15,9 +15,13 @@ const redactionTitle = {
   "not recorded": "Not recorded: npme never writes passwords to the audit log.",
 };
 
-/** Who acted: user (session), API token, npme itself (renewals) or someone not logged in (failed logins). */
+/**
+ * Who acted: user (session), API token, npme itself (renewals), someone not logged in (failed logins) or the
+ * command line (system: npme reset-admin).
+ */
 export function actorKind(e: AuditEntry): string {
   if (e.actor_kind === "session") return "user";
+  if (e.actor_kind === "system") return "System";
   if (e.actor_kind === "token") return "API token";
   if (e.actor_kind === "anonymous") return e.actor_label === "system" ? "automatic" : "not logged in";
   return e.actor_kind;

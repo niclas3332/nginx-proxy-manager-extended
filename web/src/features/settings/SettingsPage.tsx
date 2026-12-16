@@ -1,13 +1,19 @@
 import { useQuery } from "@tanstack/react-query";
 import { ExternalLink } from "lucide-react";
 import type { ReactNode } from "react";
+import { useNavigate } from "react-router";
 import { api, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { PageHeader } from "../../components/PageHeader";
+import { ProblemAlert } from "../../components/ProblemAlert";
 import { QueryState } from "../../components/QueryState";
+import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Skeleton } from "../../components/ui/skeleton";
-import { useCan } from "../auth/useMe";
+import { toProblem } from "../../lib/problem";
+import { useCan, useMe } from "../auth/useMe";
+import { useUpdateWizard } from "../wizard/api";
+import { AdminPortCard } from "./AdminPortCard";
 import { AnalyticsSettingsForm } from "./AnalyticsSettingsForm";
 import { NginxConfigViewer } from "./NginxConfigViewer";
 import { NginxStatusCard } from "./NginxStatusCard";
@@ -63,15 +69,42 @@ function About() {
   );
 }
 
+/** Starts the setup wizard again (status in_progress) and opens it. */
+function SetupWizardCard() {
+  const navigate = useNavigate();
+  const update = useUpdateWizard();
+  return (
+    <Card>
+      <CardHeader
+        title="Setup wizard"
+        description="Guides you through two-factor login, your own admin domain with a certificate, the admin host and the admin port."
+      />
+      <CardContent className="space-y-3">
+        <ProblemAlert problem={update.error ? toProblem(update.error) : null} />
+        <Button variant="secondary" pending={update.isPending} onClick={() => update.mutate({ status: "in_progress" }, { onSuccess: () => navigate("/wizard") })}>
+          Run the setup wizard again
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
 export function SettingsPage() {
   const can = useCan();
+  // The wizard and the admin port need a login session (not an API token) and settings:write.
+  const session = useMe().data?.kind === "session";
   return (
     <>
-      <PageHeader title="Settings" description="Analytics privacy and retention, the state of nginx, and the version of this npme." />
+      <PageHeader
+        title="Settings"
+        description="Analytics privacy and retention, the admin port, the state of nginx, the setup wizard and the version of this npme."
+      />
       <div className="space-y-6">
         {can("analytics:read") && <AnalyticsSettingsForm />}
+        {can("settings:write") && <AdminPortCard />}
         {can("hosts:read") && <NginxStatusCard />}
         {can("hosts:snippets") && <NginxConfigViewer />}
+        {session && can("settings:write") && <SetupWizardCard />}
         <About />
       </div>
     </>

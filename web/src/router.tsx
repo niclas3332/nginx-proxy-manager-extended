@@ -64,6 +64,7 @@ export const router = createBrowserRouter(
         { path: "import", lazy: page(() => import("./features/import/ImportPage"), (m) => m.ImportPage) },
         { path: "settings", lazy: page(() => import("./features/settings/SettingsPage"), (m) => m.SettingsPage) },
         { path: "account", lazy: page(() => import("./features/auth/AccountPage"), (m) => m.AccountPage) },
+        { path: "wizard", lazy: page(() => import("./features/wizard/WizardPage"), (m) => m.WizardPage) },
         { path: "*", Component: NotFoundPage },
       ],
     },

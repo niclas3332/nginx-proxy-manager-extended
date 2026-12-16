@@ -26,6 +26,8 @@ const fieldOf: Record<string, keyof ClaimValues> = {
 export function SetupPage() {
   const navigate = useNavigate();
   const [problem, setProblem] = useState<Problem | null>(null);
+  // Set after our own claim: the status refetch then says claimed, but this browser goes to the wizard, not the login.
+  const [claimedHere, setClaimedHere] = useState(false);
   const { register, handleSubmit, setError, getValues, formState } = useForm<ClaimValues>({
     defaultValues: { code: "", username: "admin", password: "", repeat: "" },
   });
@@ -38,8 +40,9 @@ export function SetupPage() {
     mutationFn: async (v: ClaimValues) =>
       unwrap(await api.POST("/api/v1/setup/claim", { body: { code: v.code.trim(), username: v.username.trim(), password: v.password } })),
     onSuccess: () => {
+      setClaimedHere(true);
       queryClient.clear();
-      navigate("/", { replace: true });
+      navigate("/wizard", { replace: true });
     },
     onError: (e) => {
       const p = toProblem(e);
@@ -53,7 +56,7 @@ export function SetupPage() {
     },
   });
 
-  if (status.data?.claimed) return <Navigate to="/login" replace />;
+  if (status.data?.claimed && !claimedHere) return <Navigate to="/login" replace />;
 
   return (
     <AuthFrame

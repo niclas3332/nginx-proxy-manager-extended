@@ -40,6 +40,15 @@ test.describe.serial("smoke", () => {
     await page.getByRole("textbox", { name: "Password", exact: true }).fill(PASSWORD);
     await page.getByRole("textbox", { name: "Repeat password", exact: true }).fill(PASSWORD);
     await page.getByRole("button", { name: "Create account and log in" }).click();
+
+    // The claim starts the setup wizard; its state is stored on the server, so a reload stays on the same step.
+    await expect(page).toHaveURL(/\/wizard$/);
+    await expect(page.getByRole("heading", { level: 1, name: "Set up npme" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Two-factor login" })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Two-factor login" })).toBeVisible();
+    await page.getByRole("button", { name: "Skip the wizard" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Skip the wizard" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 
     await page.getByRole("button", { name: `Account menu for ${USER}` }).click();

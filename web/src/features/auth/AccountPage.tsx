@@ -118,7 +118,8 @@ function QRImage({ url }: { url: string }) {
   );
 }
 
-function EnableTOTP() {
+/** Enrolls and confirms TOTP; also used by the setup wizard. */
+export function EnableTOTP() {
   const enroll = useMutation({ mutationFn: async () => unwrap(await api.POST("/api/v1/auth/totp/enroll")) });
   const { register, handleSubmit, setError, formState } = useForm<{ code: string }>({ defaultValues: { code: "" } });
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -328,7 +329,8 @@ function DeletePasskey({ passkey }: { passkey: PasskeyItem }) {
   );
 }
 
-function AddPasskey({ rpId }: { rpId: string }) {
+/** Adds a passkey for rpId (the admin domain); also used by the setup wizard. */
+export function AddPasskey({ rpId }: { rpId: string }) {
   const [problem, setProblem] = useState<Problem | null>(null);
   const [cancelled, setCancelled] = useState(false);
   const { register, handleSubmit, formState } = useForm<{ name: string }>({
