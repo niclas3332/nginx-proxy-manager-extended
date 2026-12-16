@@ -10,14 +10,7 @@ export type HostInput = components["schemas"]["HostInputBody"];
 export type HostChange = components["schemas"]["HostChangeBody"];
 export type AccessList = components["schemas"]["AccessListBody"];
 export type Network = components["schemas"]["NetworkEntityBody"];
-// The OpenAPI schema of a proxy profile lacks the fields of the embedded input struct (huma skips unexported
-// embedded structs); the JSON has them.
-export type ProxyProfile = components["schemas"]["ProxyProfileBody"] & {
-  name: string;
-  kind: string;
-  header: string;
-  enabled: boolean;
-};
+export type ProxyProfile = components["schemas"]["ProxyProfileBody"];
 export type AnalyticsSettings = components["schemas"]["AnalyticsSettingsBody"];
 
 function invalidateHosts() {
@@ -91,7 +84,7 @@ export function useNetworks() {
 export function useProxyProfiles() {
   return useQuery({
     queryKey: qk.proxyProfiles,
-    queryFn: async () => (unwrap(await api.GET("/api/v1/proxy-profiles")).proxy_profiles ?? []) as ProxyProfile[],
+    queryFn: async (): Promise<ProxyProfile[]> => unwrap(await api.GET("/api/v1/proxy-profiles")).proxy_profiles ?? [],
   });
 }
 

@@ -1899,10 +1899,37 @@ components:
     ProxyProfileBody:
       additionalProperties: false
       properties:
+        auto_update:
+          description: "Cloudflare profiles: refresh the ranges daily"
+          type: boolean
+        cidrs:
+          description: Trusted proxy addresses. An enabled profile needs at least one.
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         created_at:
           format: date-time
           type: string
+        enabled:
+          type: boolean
+        header:
+          description: CF-Connecting-IP, X-Forwarded-For or X-Real-IP
+          examples:
+            - CF-Connecting-IP
+          type: string
         id:
+          type: string
+        kind:
+          description: cloudflare, cloudflare_tunnel, generic or custom
+          examples:
+            - cloudflare
+          type: string
+        name:
+          examples:
+            - Cloudflare
+          minLength: 1
           type: string
         updated_at:
           format: date-time
@@ -1911,6 +1938,10 @@ components:
         - id
         - created_at
         - updated_at
+        - name
+        - kind
+        - header
+        - cidrs
       type: object
     ProxyProfileChangeOutputBody:
       additionalProperties: false

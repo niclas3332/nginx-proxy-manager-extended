@@ -69,9 +69,11 @@ web:
 	cd web && npm ci && npm run build
 
 # dev-api runs the API for the Vite dev server (web/vite.config.ts proxies /api to https://127.0.0.1:8081).
+# The stream module path only enables stream hosts in the rendered config; without nginx it is never loaded.
 dev-api:
 	@mkdir -p -m 0700 $(CURDIR)/data/dev
 	NPME_DATA_DIR=$(CURDIR)/data/dev NPME_MASTER_KEY=dev-0123456789abcdef0123456789abcdef NPME_NGINX=off \
+		NPME_NGINX_STREAM_MODULE=/usr/lib/nginx/modules/ngx_stream_module.so \
 		NPME_ADMIN_LISTEN=127.0.0.1:8081 NPME_RUN_DIR=/tmp/npme-dev go run ./cmd/npme serve
 
 e2e-image:

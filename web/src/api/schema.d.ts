@@ -1874,9 +1874,26 @@ export interface components {
             websockets?: boolean;
         };
         ProxyProfileBody: {
+            /** @description Cloudflare profiles: refresh the ranges daily */
+            auto_update?: boolean;
+            /** @description Trusted proxy addresses. An enabled profile needs at least one. */
+            cidrs: string[] | null;
             /** Format: date-time */
             created_at: string;
+            enabled?: boolean;
+            /**
+             * @description CF-Connecting-IP, X-Forwarded-For or X-Real-IP
+             * @example CF-Connecting-IP
+             */
+            header: string;
             id: string;
+            /**
+             * @description cloudflare, cloudflare_tunnel, generic or custom
+             * @example cloudflare
+             */
+            kind: string;
+            /** @example Cloudflare */
+            name: string;
             /** Format: date-time */
             updated_at: string;
         };

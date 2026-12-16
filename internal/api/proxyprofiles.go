@@ -13,7 +13,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 )
 
-type proxyProfileInputBody struct {
+type ProxyProfileInputBody struct {
 	Name       string   `json:"name" minLength:"1" example:"Cloudflare"`
 	Kind       string   `json:"kind" example:"cloudflare" doc:"cloudflare, cloudflare_tunnel, generic or custom"`
 	Header     string   `json:"header" example:"CF-Connecting-IP" doc:"CF-Connecting-IP, X-Forwarded-For or X-Real-IP"`
@@ -24,7 +24,7 @@ type proxyProfileInputBody struct {
 
 type proxyProfileBody struct {
 	ID string `json:"id"`
-	proxyProfileInputBody
+	ProxyProfileInputBody
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -53,17 +53,17 @@ type getProxyProfileOutput struct {
 type createProxyProfileInput struct {
 	clientInfo
 	DryRun bool `query:"dry_run" doc:"Validate and render the change without saving it"`
-	Body   proxyProfileInputBody
+	Body   ProxyProfileInputBody
 }
 
 type updateProxyProfileInput struct {
 	clientInfo
 	ID     string `path:"id"`
 	DryRun bool   `query:"dry_run" doc:"Validate and render the change without saving it"`
-	Body   proxyProfileInputBody
+	Body   ProxyProfileInputBody
 }
 
-func proxyProfileModel(b proxyProfileInputBody) hosts.ProxyProfile {
+func proxyProfileModel(b ProxyProfileInputBody) hosts.ProxyProfile {
 	return hosts.ProxyProfile{
 		Name: b.Name, Kind: b.Kind, Header: b.Header, CIDRs: slices.Clone(b.CIDRs),
 		Enabled: b.Enabled, AutoUpdate: b.AutoUpdate,
@@ -73,7 +73,7 @@ func proxyProfileModel(b proxyProfileInputBody) hosts.ProxyProfile {
 func proxyProfileResponse(p hosts.ProxyProfile) proxyProfileBody {
 	return proxyProfileBody{
 		ID: p.ID, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
-		proxyProfileInputBody: proxyProfileInputBody{
+		ProxyProfileInputBody: ProxyProfileInputBody{
 			Name: p.Name, Kind: p.Kind, Header: p.Header, CIDRs: append([]string{}, p.CIDRs...),
 			Enabled: p.Enabled, AutoUpdate: p.AutoUpdate,
 		},
