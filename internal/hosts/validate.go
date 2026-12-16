@@ -274,6 +274,9 @@ func (h *Host) Validate() error {
 	if err := validSnippet("snippet", h.Snippet); err != nil {
 		return err
 	}
+	if h.Privacy != "" && !slices.Contains(PrivacyLevels, h.Privacy) {
+		return invalid("privacy", "must be empty, full, anonymize_after, anonymous, no_ip or off")
+	}
 
 	// exactly the matching config
 	if (h.Kind == KindProxy) != (h.Proxy != nil) {
@@ -298,6 +301,9 @@ func (h *Host) Validate() error {
 		}
 		if h.TLS != (TLSOptions{}) {
 			return invalid("tls", "not allowed for stream hosts")
+		}
+		if h.Privacy != "" {
+			return invalid("privacy", "not allowed for stream hosts (streams are not tracked)")
 		}
 	} else {
 		if len(h.Domains) < 1 || len(h.Domains) > maxDomains {

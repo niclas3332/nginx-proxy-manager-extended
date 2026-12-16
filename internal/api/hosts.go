@@ -80,6 +80,7 @@ type HostFields struct {
 	Network       networkBody `json:"network"`
 	// ProxyProfileIDs: omitted or null means all enabled profiles; an empty list means none.
 	ProxyProfileIDs []string `json:"proxy_profile_ids,omitempty" nullable:"true" doc:"Omitted or null: all enabled proxy profiles. Empty list: none."`
+	Privacy         string   `json:"privacy,omitempty" doc:"Analytics privacy level: \"\" (use the global setting), full, anonymize_after, anonymous, no_ip or off. Stream hosts: only \"\"."`
 }
 
 // hostInputBody is the body of create and update. ID and timestamps are not writable.
@@ -153,6 +154,7 @@ func hostModel(b hostInputBody, enabled bool) hosts.Host {
 			CIDRs: slices.Clone(b.Network.CIDRs), Deny: b.Network.Deny,
 		},
 		ProxyProfileIDs: slices.Clone(b.ProxyProfileIDs),
+		Privacy:         b.Privacy,
 	}
 	if p := b.Proxy; p != nil {
 		h.Proxy = &hosts.ProxyConfig{
@@ -197,6 +199,7 @@ func hostResponse(p authz.Principal, h hosts.Host) hostBody {
 			Network: networkBody{
 				Mode: h.Network.Mode, NetworkIDs: h.Network.NetworkIDs, CIDRs: h.Network.CIDRs, Deny: h.Network.Deny,
 			},
+			Privacy: h.Privacy,
 		},
 	}
 	if p := h.Proxy; p != nil {

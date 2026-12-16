@@ -35,7 +35,13 @@ http {
     server_tokens off;
     variables_hash_bucket_size 128;
     variables_hash_max_size 4096;
+    large_client_header_buffers 4 32k;
+    log_format npme_json escape=json '{"msec":"$msec","host_id":"$npme_host","host":"$host","method":"$request_method","uri":"$request_uri","status":"$status","proto":"$server_protocol","bytes_sent":"$bytes_sent","request_length":"$request_length","request_time":"$request_time","upstream_time":"$upstream_response_time","upstream_addr":"$upstream_addr","upstream_status":"$upstream_status","remote_addr":"$remote_addr","realip_remote_addr":"$realip_remote_addr","ua":"$http_user_agent","referer":"$http_referer","tls":"$ssl_protocol","cache":"$upstream_cache_status","request_id":"$request_id","cf_ray":"$http_cf_ray","cf_country":"$http_cf_ipcountry","trusted_proxy":"$npme_trusted_proxy"}';
+{{- if .AccessLogSocket}}
+    access_log syslog:server=unix:{{.AccessLogSocket}},nohostname,tag=npme npme_json;
+{{- else}}
     access_log off;
+{{- end}}
 
     client_body_temp_path {{.RunDir}}/nginx/client_body;
     proxy_temp_path {{.RunDir}}/nginx/proxy;
@@ -91,6 +97,7 @@ http {
         listen [::]:{{.HTTPPort}} default_server;
 {{- end}}
         server_name _;
+        set $npme_host "";
 {{template "acme" .}}
 
         location / {
@@ -104,6 +111,7 @@ http {
         listen [::]:{{.HTTPSPort}} ssl default_server;
 {{- end}}
         server_name _;
+        set $npme_host "";
         ssl_reject_handshake on;
     }
 

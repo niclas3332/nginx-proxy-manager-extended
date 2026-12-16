@@ -43,6 +43,7 @@ server {
     listen {{.}};
 {{- end}}
     server_name {{.Names}};
+    set $npme_host "{{.ID}}";
 {{- template "guards" .}}
 {{template "acme" .}}
 {{- range .Locations}}

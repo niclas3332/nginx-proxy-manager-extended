@@ -102,6 +102,7 @@ type Service struct {
 	log       *slog.Logger
 	mu        sync.Mutex
 	listening map[string]bool // stream listens ("tcp/53") of the last config that was activated; guarded by mu
+	onApplied func(hosts.State)
 }
 
 // NewService: reserved are ports a stream host may not listen on, nor forward to on this machine (HTTP, HTTPS
@@ -115,6 +116,19 @@ func (s *Service) SetLogger(l *slog.Logger) { s.log = l }
 
 // SetAdminPort sets the admin port a stream host may not forward to on this machine. Call it before the service is used.
 func (s *Service) SetAdminPort(p int) { s.adminPort = p }
+
+// SetOnApplied sets fn, which gets the stored state after every committed change and every Apply, after the
+// activation attempt (also when it failed: the database is the truth for domains and privacy). It is not called
+// for dry runs or when the config test fails. fn runs under the service mutex and must not block. Call it before
+// the service is used.
+func (s *Service) SetOnApplied(fn func(hosts.State)) { s.onApplied = fn }
+
+// applied calls the onApplied hook. Callers hold s.mu.
+func (s *Service) applied(st hosts.State) {
+	if s.onApplied != nil {
+		s.onApplied(st)
+	}
+}
 
 // errNoChange is returned by a mutation function that has nothing to do: no render, no audit.
 var errNoChange = errors.New("no change")
@@ -188,6 +202,7 @@ func (s *Service) run(ctx context.Context, a Actor, dryRun bool, fn func(tx *sql
 	} else {
 		s.listening = streamListens(st.Hosts)
 	}
+	s.applied(st)
 	s.record(context.WithoutCancel(ctx), a, ch)
 	return diff, activateErr
 }
@@ -221,9 +236,11 @@ func (s *Service) Apply(ctx context.Context) error {
 	}
 	if err := p.Activate(); err != nil {
 		p.Discard()
+		s.applied(st)
 		return fmt.Errorf("%w: %w", ErrActivateFailed, err)
 	}
 	s.listening = streamListens(st.Hosts)
+	s.applied(st)
 	return nil
 }
 

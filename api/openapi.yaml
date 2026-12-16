@@ -762,6 +762,9 @@ components:
           type: string
         network:
           $ref: "#/components/schemas/NetworkBody"
+        privacy:
+          description: "Analytics privacy level: \"\" (use the global setting), full, anonymize_after, anonymous, no_ip or off. Stream hosts: only \"\"."
+          type: string
         proxy:
           $ref: "#/components/schemas/ProxyBody"
           description: Set if and only if kind is proxy
@@ -856,6 +859,9 @@ components:
           type: string
         network:
           $ref: "#/components/schemas/NetworkBody"
+        privacy:
+          description: "Analytics privacy level: \"\" (use the global setting), full, anonymize_after, anonymous, no_ip or off. Stream hosts: only \"\"."
+          type: string
         proxy:
           $ref: "#/components/schemas/ProxyBody"
           description: Set if and only if kind is proxy

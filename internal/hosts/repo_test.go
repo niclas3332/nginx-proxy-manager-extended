@@ -56,6 +56,40 @@ func TestHostRoundTrip(t *testing.T) {
 	})
 }
 
+func TestHostPrivacy(t *testing.T) {
+	h := validProxy()
+	h.Privacy = "anonymous"
+	if err := h.Normalize(); err != nil {
+		t.Fatalf("anonymous: %v", err)
+	}
+	var ve *ValidationError
+	h.Privacy = "bogus"
+	if err := h.Validate(); !errors.As(err, &ve) || ve.Field != "privacy" {
+		t.Fatalf("bogus: err = %v, want field privacy", err)
+	}
+	stream := &Host{Name: "s", Kind: KindStream, Stream: &StreamConfig{Port: 2222, Protocol: "tcp", Host: "10.0.0.5", ForwardPort: 22},
+		Network: NetworkPolicy{Mode: "everyone"}, Privacy: "full"}
+	if err := stream.Validate(); err == nil {
+		t.Fatal("stream with privacy full must be rejected")
+	}
+
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx, r := context.Background(), testRepo(s)
+		h := proxyHost("web", "a.example.com")
+		h.Privacy = "no_ip"
+		if err := r.CreateHost(ctx, s.DB, h); err != nil {
+			t.Fatal(err)
+		}
+		h.Privacy = "off"
+		if err := r.UpdateHost(ctx, s.DB, h); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := r.GetHost(ctx, s.DB, h.ID); err != nil || got.Privacy != "off" {
+			t.Fatalf("privacy = %q, err %v; want off", got.Privacy, err)
+		}
+	})
+}
+
 func TestDomainTakenAcrossHosts(t *testing.T) {
 	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
 		ctx, r := context.Background(), testRepo(s)

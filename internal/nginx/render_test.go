@@ -2,6 +2,7 @@ package nginx
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -265,4 +266,38 @@ func TestRenderAdminHost(t *testing.T) {
 	if strings.Contains(text, "proxy_pass") || strings.Contains(text, " ssl") {
 		t.Errorf("not-ready admin host must not proxy or listen on HTTPS:\n%s", text)
 	}
+}
+
+func TestRenderAccessLog(t *testing.T) {
+	px := proxyHost(idA, "10.0.0.5")
+	rd := proxyHost(idB, "")
+	rd.Kind, rd.Proxy, rd.Domains = hosts.KindRedirect, nil, []string{"old.example.com"}
+	rd.Redirect = &hosts.RedirectConfig{Scheme: "auto", Domain: "example.org", Code: 301}
+	const idC, idD = "0190ab12-0000-7000-8000-00000000000c", "0190ab12-0000-7000-8000-00000000000d"
+	dead := proxyHost(idC, "")
+	dead.Kind, dead.Proxy, dead.Domains = hosts.KindDead, nil, []string{"dead.example.com"}
+	admin := proxyHost(idD, "")
+	admin.Kind, admin.Proxy, admin.Domains, admin.CertificateID = hosts.KindAdmin, nil, []string{"npme.example.com"}, "cert-1"
+	st := hosts.State{Hosts: []hosts.Host{px, rd, dead, admin}}
+
+	o := opts()
+	o.AccessLogSocket = "/run/npme/log/access.sock"
+	f := mustRender(t, st, o)
+	conf := string(f["nginx.conf"])
+	mustContain(t, "nginx.conf", conf, "log_format npme_json escape=json",
+		"access_log syslog:server=unix:/run/npme/log/access.sock,nohostname,tag=npme npme_json;",
+		"large_client_header_buffers 4 32k;", `set $npme_host "";`)
+	if strings.Contains(conf, "access_log off") {
+		t.Errorf("nginx.conf with socket contains access_log off:\n%s", conf)
+	}
+	for _, id := range []string{idA, idB, idC, idD} {
+		text := string(f["http/"+id+".conf"])
+		lines := strings.Split(text, "\n")
+		i := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "    server_name ") })
+		if want := `    set $npme_host "` + id + `";`; i < 0 || i+1 >= len(lines) || lines[i+1] != want {
+			t.Errorf("host %s: line after server_name is not %q:\n%s", id, want, text)
+		}
+	}
+
+	mustContain(t, "nginx.conf without socket", string(mustRender(t, st, opts())["nginx.conf"]), "access_log off;")
 }

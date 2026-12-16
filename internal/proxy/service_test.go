@@ -108,6 +108,32 @@ func TestDryRunDoesNotPersist(t *testing.T) {
 	})
 }
 
+func TestOnAppliedHook(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		svc, _, _ := setup(t, s)
+		var calls []hosts.State
+		svc.SetOnApplied(func(st hosts.State) { calls = append(calls, st) })
+
+		if _, err := svc.CreateHost(ctx, actor, proxyHost("dry", "dry.example.com"), true); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != 0 {
+			t.Fatalf("hook called %d times for a dry run", len(calls))
+		}
+		res, err := svc.CreateHost(ctx, actor, proxyHost("web", "a.example.com"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != 1 {
+			t.Fatalf("hook called %d times, want 1", len(calls))
+		}
+		if hs := calls[0].Hosts; len(hs) != 1 || hs[0].ID != res.Item.ID {
+			t.Fatalf("hook state hosts = %+v, want the created host", hs)
+		}
+	})
+}
+
 func TestUpdateAuditsBeforeAfterWithoutHashes(t *testing.T) {
 	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
 		ctx := context.Background()

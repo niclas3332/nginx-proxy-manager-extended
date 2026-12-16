@@ -37,6 +37,9 @@ type Options struct {
 	StreamModule string // path to ngx_stream_module.so; "" = stream unsupported
 	MimeTypes    string // path; "" = minimal inline types
 	AdminSocket  string // absolute path of the admin API unix socket; needed once an admin host has a ready certificate
+	// AccessLogSocket is the absolute path of the unix datagram socket the JSON access log is sent to (syslog);
+	// "" = access_log off. nginx -t and nginx itself do not need the socket to exist.
+	AccessLogSocket string
 	// RedactSnippets renders every custom snippet as a "# snippet hidden" comment. For diffs shown to callers
 	// without hosts:snippets; never for a config that nginx loads.
 	RedactSnippets bool
@@ -61,7 +64,7 @@ var (
 
 // Validate checks the options as Render does. GenDir must be set (any absolute path of a generation).
 func (o Options) Validate() error {
-	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket} {
+	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "AccessLogSocket": o.AccessLogSocket} {
 		if p != "" && !pathOptRe.MatchString(p) {
 			return fmt.Errorf("nginx options: %s contains characters that are not allowed in a config path", name)
 		}
@@ -71,6 +74,9 @@ func (o Options) Validate() error {
 	}
 	if o.AdminSocket != "" && !filepath.IsAbs(o.AdminSocket) {
 		return errors.New("nginx options: AdminSocket must be an absolute path")
+	}
+	if o.AccessLogSocket != "" && !filepath.IsAbs(o.AccessLogSocket) {
+		return errors.New("nginx options: AccessLogSocket must be an absolute path")
 	}
 	if o.HTTPPort < 1 || o.HTTPPort > 65535 {
 		return errors.New("nginx options: HTTPPort must be between 1 and 65535")

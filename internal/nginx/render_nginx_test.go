@@ -18,8 +18,8 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
-// TestRenderedTLSConfigPasses runs "nginx -t" on a rendered config with TLS hosts (and the admin host). It skips when nginx is not
-// on PATH, unless NPME_TEST_NGINX=1 (then it fails).
+// TestRenderedTLSConfigPasses runs "nginx -t" on a rendered config with TLS hosts (and the admin host) and the access log
+// socket set to a path that does not exist yet. It skips when nginx is not on PATH, unless NPME_TEST_NGINX=1 (then it fails).
 func TestRenderedTLSConfigPasses(t *testing.T) {
 	bin, err := exec.LookPath("nginx")
 	if err != nil {
@@ -59,6 +59,7 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 	o := Options{
 		GenDir: filepath.Join(dir, "gen"), RunDir: filepath.Join(dir, "run"), HTTPPort: 8080, HTTPSPort: 8443, IPv6: true,
 		CertsDir: filepath.Join(dir, "certs"), ACMEWebroot: filepath.Join(dir, "acme"), AdminSocket: filepath.Join(dir, "run", "admin.sock"),
+		AccessLogSocket: filepath.Join(dir, "run", "log", "access.sock"), // does not exist
 	}
 	proxy := proxyHost(idA, "10.0.0.5")
 	proxy.CertificateID = "cert-1"

@@ -42,10 +42,15 @@ type Host struct {
 	ProxyProfileIDs []string
 	// CertificateID is "" for none; not allowed for stream, required for admin. TLS is rendered only once the
 	// certificate has a PEM. An admin host ignores TLS: it always forces HTTPS with HTTP/2 and HSTS.
-	CertificateID        string
-	TLS                  TLSOptions
+	CertificateID string
+	TLS           TLSOptions
+	// Privacy is the analytics privacy level (one of PrivacyLevels); "" = use the global setting. Stream hosts: only "".
+	Privacy              string
 	CreatedAt, UpdatedAt time.Time
 }
+
+// PrivacyLevels are the analytics privacy levels a host can override the global setting with.
+var PrivacyLevels = []string{"full", "anonymize_after", "anonymous", "no_ip", "off"}
 
 // TLSOptions are the HTTPS settings of a host. ForceHTTPS, HSTS and HSTSSubdomains need a CertificateID,
 // HSTSSubdomains needs HSTS. The JSON tags are the stored form (hosts.tls_json).

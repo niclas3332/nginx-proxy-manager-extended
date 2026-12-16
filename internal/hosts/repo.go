@@ -108,7 +108,7 @@ type hostConfig struct {
 	Stream   *StreamConfig
 }
 
-const hostCols = "id, kind, name, enabled, config_json, snippet, access_list_id, network_json, proxy_profiles_json, certificate_id, tls_json, created_at, updated_at"
+const hostCols = "id, kind, name, enabled, config_json, snippet, access_list_id, network_json, proxy_profiles_json, certificate_id, tls_json, privacy, created_at, updated_at"
 
 type scanner interface{ Scan(dest ...any) error }
 
@@ -121,7 +121,7 @@ func scanHost(sc scanner) (Host, error) {
 		tlsJSON                 string
 		created, updated        int64
 	)
-	if err := sc.Scan(&h.ID, &kind, &h.Name, &enabled, &cfgJSON, &h.Snippet, &h.AccessListID, &netJSON, &pJSON, &h.CertificateID, &tlsJSON, &created, &updated); err != nil {
+	if err := sc.Scan(&h.ID, &kind, &h.Name, &enabled, &cfgJSON, &h.Snippet, &h.AccessListID, &netJSON, &pJSON, &h.CertificateID, &tlsJSON, &h.Privacy, &created, &updated); err != nil {
 		return Host{}, err
 	}
 	var cfg hostConfig
@@ -259,8 +259,8 @@ func (r *Repo) CreateHost(ctx context.Context, q DBTX, h *Host) error {
 		return err
 	}
 	now := r.stamp()
-	if _, err := r.exec(ctx, q, "INSERT INTO hosts ("+hostCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		h.ID, string(h.Kind), h.Name, boolInt(h.Enabled), cfg, h.Snippet, h.AccessListID, netw, profiles, h.CertificateID, tls, now.UnixMilli(), now.UnixMilli()); err != nil {
+	if _, err := r.exec(ctx, q, "INSERT INTO hosts ("+hostCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		h.ID, string(h.Kind), h.Name, boolInt(h.Enabled), cfg, h.Snippet, h.AccessListID, netw, profiles, h.CertificateID, tls, h.Privacy, now.UnixMilli(), now.UnixMilli()); err != nil {
 		return err
 	}
 	if err := r.claimDomains(ctx, q, h); err != nil {
@@ -291,8 +291,8 @@ func (r *Repo) UpdateHost(ctx context.Context, q DBTX, h *Host) error {
 		return err
 	}
 	now := r.stamp()
-	if _, err := r.exec(ctx, q, "UPDATE hosts SET kind = ?, name = ?, enabled = ?, config_json = ?, snippet = ?, access_list_id = ?, network_json = ?, proxy_profiles_json = ?, certificate_id = ?, tls_json = ?, updated_at = ? WHERE id = ?",
-		string(h.Kind), h.Name, boolInt(h.Enabled), cfg, h.Snippet, h.AccessListID, netw, profiles, h.CertificateID, tls, now.UnixMilli(), h.ID); err != nil {
+	if _, err := r.exec(ctx, q, "UPDATE hosts SET kind = ?, name = ?, enabled = ?, config_json = ?, snippet = ?, access_list_id = ?, network_json = ?, proxy_profiles_json = ?, certificate_id = ?, tls_json = ?, privacy = ?, updated_at = ? WHERE id = ?",
+		string(h.Kind), h.Name, boolInt(h.Enabled), cfg, h.Snippet, h.AccessListID, netw, profiles, h.CertificateID, tls, h.Privacy, now.UnixMilli(), h.ID); err != nil {
 		return err
 	}
 	if _, err := r.exec(ctx, q, "DELETE FROM host_domains WHERE host_id = ?", h.ID); err != nil {
