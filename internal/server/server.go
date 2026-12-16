@@ -297,7 +297,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		}
 		_, _ = w.Write([]byte("ok"))
 	})
-	mux.Handle("GET /metrics", api.MetricsAuth(deps, cfg.MetricsPublic, m.Handler()))
+	mux.Handle("GET /metrics", api.MetricsAuth(deps, cfg.MetricsPublic, headWithoutBody(m.Handler())))
 	mux.Handle("/", bodyLimit(apiHandler))
 
 	handler := allow.Middleware(rejectProxied(mux), func(w http.ResponseWriter, r *http.Request) {
@@ -410,6 +410,19 @@ func listenAccessLog(path string) (*net.UnixConn, error) {
 		return fail(err)
 	}
 	return conn, nil
+}
+
+// headWithoutBody answers HEAD with 200 and no body. promhttp would encode every metric family and log one
+// warning per family when HTTP/2 discards the body of a HEAD response.
+func headWithoutBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // openAnalytics opens the analytics database (unless NPME_ANALYTICS=off) and builds the analytics service. If
