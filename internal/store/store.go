@@ -81,8 +81,11 @@ func (s *Store) Close() error { return s.DB.Close() }
 
 // Rebind converts `?` placeholders to `$1..$n` for PostgreSQL. Question marks
 // inside single-quoted literals are kept. SQLite queries are returned as is.
-func (s *Store) Rebind(query string) string {
-	if s.Dialect != config.DriverPostgres {
+func (s *Store) Rebind(query string) string { return Rebind(s.Dialect, query) }
+
+// Rebind is the package-level form of [Store.Rebind].
+func Rebind(d config.DBDriver, query string) string {
+	if d != config.DriverPostgres {
 		return query
 	}
 	var b strings.Builder

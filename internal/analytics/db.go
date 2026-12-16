@@ -1,0 +1,149 @@
+// Package analytics stores request logs and rollups in tables prefixed an_.
+package analytics
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"fmt"
+	"io/fs"
+	"os"
+	"strings"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/database"
+	_ "modernc.org/sqlite"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+)
+
+//go:embed migrations/*.sql
+var migrationsFS embed.FS
+
+const gooseTable = "an_goose_db_version"
+
+// DB holds the analytics connections. W is the single writer, R serves
+// queries. On PostgreSQL both point to the same pool.
+type DB struct {
+	W, R    *sql.DB
+	Dialect config.DBDriver
+
+	sqlitePath string
+}
+
+// Open connects, applies the analytics migrations on W and opens the reader.
+func Open(ctx context.Context, driver config.DBDriver, dsn string) (*DB, error) {
+	d := &DB{Dialect: driver}
+	var gd database.Dialect
+	switch driver {
+	case config.DriverSQLite:
+		d.sqlitePath = sqlitePath(dsn)
+		gd = database.DialectSQLite3
+		w, err := sql.Open("sqlite", withQuery(dsn, "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"))
+		if err != nil {
+			return nil, fmt.Errorf("open analytics writer: %w", err)
+		}
+		w.SetMaxOpenConns(1)
+		d.W = w
+	case config.DriverPostgres:
+		gd = database.DialectPostgres
+		w, err := sql.Open("pgx", dsn)
+		if err != nil {
+			return nil, fmt.Errorf("open analytics database: %w", err)
+		}
+		w.SetMaxOpenConns(8)
+		d.W, d.R = w, w
+	default:
+		return nil, fmt.Errorf("unsupported database driver %q", driver)
+	}
+	if err := d.W.PingContext(ctx); err != nil {
+		_ = d.W.Close()
+		return nil, fmt.Errorf("ping analytics database: %w", err)
+	}
+
+	sub, err := fs.Sub(migrationsFS, "migrations")
+	if err != nil {
+		_ = d.W.Close()
+		return nil, err
+	}
+	st, err := database.NewStore(gd, gooseTable)
+	if err != nil {
+		_ = d.W.Close()
+		return nil, err
+	}
+	provider, err := goose.NewProvider(goose.DialectCustom, d.W, sub, goose.WithStore(st))
+	if err != nil {
+		_ = d.W.Close()
+		return nil, fmt.Errorf("create analytics migration provider: %w", err)
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		_ = d.W.Close()
+		return nil, fmt.Errorf("run analytics migrations: %w", err)
+	}
+
+	if driver == config.DriverSQLite {
+		r, err := sql.Open("sqlite", withQuery(dsn, "_pragma=busy_timeout(5000)&_pragma=query_only(1)"))
+		if err != nil {
+			_ = d.W.Close()
+			return nil, fmt.Errorf("open analytics reader: %w", err)
+		}
+		r.SetMaxOpenConns(4)
+		d.R = r
+	}
+	return d, nil
+}
+
+// Rebind converts `?` placeholders for the database dialect.
+func (d *DB) Rebind(q string) string { return store.Rebind(d.Dialect, q) }
+
+// SizeBytes returns the analytics storage size: SQLite database file plus its
+// WAL, or the sum of pg_total_relation_size over the an_ tables.
+func (d *DB) SizeBytes(ctx context.Context) (int64, error) {
+	if d.Dialect == config.DriverPostgres {
+		var n int64
+		err := d.R.QueryRowContext(ctx, `SELECT COALESCE(SUM(pg_total_relation_size(c.oid)), 0)::bigint
+FROM pg_class c WHERE c.relkind = 'r' AND c.relname LIKE 'an\_%' AND c.relnamespace = current_schema()::regnamespace`).Scan(&n)
+		return n, err
+	}
+	var total int64
+	for _, p := range []string{d.sqlitePath, d.sqlitePath + "-wal"} {
+		fi, err := os.Stat(p)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return 0, err
+		}
+		total += fi.Size()
+	}
+	return total, nil
+}
+
+// Close closes both pools.
+func (d *DB) Close() error {
+	err := d.W.Close()
+	if d.R != nil && d.R != d.W {
+		if e := d.R.Close(); err == nil {
+			err = e
+		}
+	}
+	return err
+}
+
+func withQuery(dsn, extra string) string {
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	return dsn + sep + extra
+}
+
+func sqlitePath(dsn string) string {
+	p := strings.TrimPrefix(dsn, "file:")
+	if i := strings.IndexByte(p, '?'); i >= 0 {
+		p = p[:i]
+	}
+	return p
+}

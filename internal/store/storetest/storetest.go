@@ -17,19 +17,14 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
-// ForEachDialect runs fn on a fresh SQLite file and, when
+// ForEachDSN runs fn on a fresh SQLite file ("file:<tmp>/npme.db") and, when
 // NPME_TEST_POSTGRES_DSN is set, on a fresh PostgreSQL schema.
-func ForEachDialect(t *testing.T, fn func(t *testing.T, s *store.Store)) {
+func ForEachDSN(t *testing.T, fn func(t *testing.T, driver config.DBDriver, dsn string)) {
 	t.Helper()
 	ctx := context.Background()
 
 	t.Run("sqlite", func(t *testing.T) {
-		s, err := store.Open(ctx, config.DriverSQLite, filepath.Join(t.TempDir(), "npme.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = s.Close() })
-		fn(t, s)
+		fn(t, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "npme.db"))
 	})
 
 	pgDSN := os.Getenv("NPME_TEST_POSTGRES_DSN")
@@ -63,8 +58,15 @@ func ForEachDialect(t *testing.T, fn func(t *testing.T, s *store.Store)) {
 		q := u.Query()
 		q.Set("search_path", schema)
 		u.RawQuery = q.Encode()
+		fn(t, config.DriverPostgres, u.String())
+	})
+}
 
-		s, err := store.Open(ctx, config.DriverPostgres, u.String())
+// ForEachDialect opens a store on every database from [ForEachDSN].
+func ForEachDialect(t *testing.T, fn func(t *testing.T, s *store.Store)) {
+	t.Helper()
+	ForEachDSN(t, func(t *testing.T, driver config.DBDriver, dsn string) {
+		s, err := store.Open(context.Background(), driver, dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
