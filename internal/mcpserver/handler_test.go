@@ -60,12 +60,6 @@ func TestHandlerGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A second token for the subscriptions/listen cases, so they do not use up the first token's burst.
-	listenToken, _, err := tokens.Create(ctx, authz.SessionPrincipal(user.ID, "admin"), "listen",
-		[]authz.Grant{{Scope: authz.ScopeHostsRead, Kind: authz.KindAll, ID: "*"}}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	_, h := api.New(api.Deps{})
 	tools, err := BuildCatalog(h)
@@ -180,14 +174,32 @@ func TestHandlerGate(t *testing.T) {
 		t.Fatalf("metrics lack %q", want)
 	}
 
-	// subscriptions/listen is rejected before the SDK: by header, by body method alone and inside a batch.
+	// subscriptions/listen and bodies that are not one valid JSON value are rejected before the SDK. Each
+	// case has its own token, so the cases do not use up the first token's burst.
 	listen := `{"jsonrpc":"2.0","id":3,"method":"subscriptions/listen","params":{}}`
-	res, b = post(listen, map[string]string{"Authorization": "Bearer " + listenToken, "Mcp-Method": "subscriptions/listen"})
-	problem(res, b, 400, "invalid_input")
-	res, b = post(listen, map[string]string{"Authorization": "Bearer " + listenToken})
-	problem(res, b, 400, "invalid_input")
-	res, b = post("["+list+","+listen+"]", map[string]string{"Authorization": "Bearer " + listenToken})
-	problem(res, b, 400, "invalid_input")
+	for i, c := range []struct{ body, header string }{
+		{listen, "subscriptions/listen"},
+		{listen, ""},
+		{"[" + list + "," + listen + "]", ""},
+		{listen + " x", ""},
+		{"[" + listen + "] x", ""},
+		{`{"jsonrpc":"2.0","id":3,"method":"subscriptions/listen","Method":"ping","params":{}}`, ""},
+		{`{"jsonrpc":"2.0","id":3,"method":"subscriptions\u002flisten","params":{}}`, ""},
+	} {
+		tok, _, err := tokens.Create(ctx, authz.SessionPrincipal(user.ID, "admin"), "listen",
+			[]authz.Grant{{Scope: authz.ScopeHostsRead, Kind: authz.KindAll, ID: "*"}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hdr := map[string]string{"Authorization": "Bearer " + tok}
+		if c.header != "" {
+			hdr["Mcp-Method"] = c.header
+		}
+		res, b = post(c.body, hdr)
+		if res.StatusCode != 400 || !strings.Contains(string(b), `"invalid_input"`) {
+			t.Fatalf("listen case %d: %d %s", i, res.StatusCode, b)
+		}
+	}
 
 	// Request 3 passes, request 4 is over the burst of 3.
 	if res, b = post(list, bearer); res.StatusCode != 200 {

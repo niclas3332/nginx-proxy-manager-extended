@@ -146,7 +146,13 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
 
-	if isListen(r) || bodyListen(body) {
+	listen, valid := bodyListen(body)
+	if !valid {
+		api.WriteProblem(w, api.Err(http.StatusBadRequest, "invalid_input",
+			"The request body is not a single valid JSON value.", "Send one JSON-RPC message or one batch array."))
+		return
+	}
+	if listen || isListen(r) {
 		api.WriteProblem(w, api.Err(http.StatusBadRequest, "invalid_input",
 			"Subscriptions are not supported.", "npme's MCP server is stateless; poll the list and get tools instead."))
 		return
@@ -168,28 +174,83 @@ func isListen(r *http.Request) bool {
 	return false
 }
 
-// bodyListen reports whether the JSON-RPC message, or any message of a batch, has the method
-// subscriptions/listen. A body that is not valid JSON is left to the SDK.
-func bodyListen(body []byte) bool {
-	type msg struct {
-		Method string `json:"method"`
+// bodyListen reports whether the body asks for subscriptions/listen. It is stricter than the SDK's decoder:
+// valid is false unless the body is exactly one valid JSON value, and a top-level key of the message (or of
+// any element of a batch) that equals "method" case-insensitively counts, with every duplicate checked.
+func bodyListen(body []byte) (listen, valid bool) {
+	if !json.Valid(body) {
+		return false, false
 	}
-	body = bytes.TrimSpace(body)
-	if len(body) > 0 && body[0] == '[' {
-		var batch []json.RawMessage
-		if json.Unmarshal(body, &batch) != nil {
-			return false
+	dec := json.NewDecoder(bytes.NewReader(body))
+	first, err := dec.Token()
+	if err != nil {
+		return false, false
+	}
+	if first != json.Delim('[') {
+		listen, err = valueListen(dec, first)
+		return listen, err == nil
+	}
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return false, false
 		}
-		for _, raw := range batch {
-			var m msg
-			if json.Unmarshal(raw, &m) == nil && m.Method == "subscriptions/listen" {
-				return true
+		l, err := valueListen(dec, t)
+		if err != nil {
+			return false, false
+		}
+		listen = listen || l
+	}
+	return listen, true
+}
+
+// valueListen reads the rest of the value that starts with first. For an object it reports whether a top-level
+// key equal to "method" (case-insensitive) has the value subscriptions/listen.
+func valueListen(dec *json.Decoder, first json.Token) (bool, error) {
+	if first != json.Delim('{') {
+		return false, skipValue(dec, first)
+	}
+	listen := false
+	for dec.More() {
+		k, err := dec.Token()
+		if err != nil {
+			return false, err
+		}
+		v, err := dec.Token()
+		if err != nil {
+			return false, err
+		}
+		if key, _ := k.(string); strings.EqualFold(key, "method") {
+			if s, _ := v.(string); s == "subscriptions/listen" {
+				listen = true
 			}
 		}
-		return false
+		if err := skipValue(dec, v); err != nil {
+			return false, err
+		}
 	}
-	var m msg
-	return json.Unmarshal(body, &m) == nil && m.Method == "subscriptions/listen"
+	_, err := dec.Token() // the closing '}'
+	return listen, err
+}
+
+// skipValue reads the rest of the value that starts with first (nothing for a scalar).
+func skipValue(dec *json.Decoder, first json.Token) error {
+	if d, ok := first.(json.Delim); !ok || (d != '{' && d != '[') {
+		return nil
+	}
+	for depth := 1; depth > 0; {
+		t, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch t {
+		case json.Delim('{'), json.Delim('['):
+			depth++
+		case json.Delim('}'), json.Delim(']'):
+			depth--
+		}
+	}
+	return nil
 }
 
 // checkTools adds every tool to a throw-away server, so a tool the SDK rejects panics at startup with a clear
