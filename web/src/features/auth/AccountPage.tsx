@@ -1,10 +1,11 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { api, unwrap, type Problem } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { CopyButton } from "../../components/CopyButton";
 import { FormField } from "../../components/FormField";
 import { PageHeader } from "../../components/PageHeader";
@@ -15,6 +16,8 @@ import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Dialog, DialogClose, DialogContent, DialogFooter, DialogTrigger } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import { toast } from "../../components/ui/toast";
+import { formatDateTime } from "../../lib/format";
+import { createPasskey, isCancelled, passkeysSupported } from "../../lib/passkeys";
 import { toProblem } from "../../lib/problem";
 import { useMe } from "./useMe";
 
@@ -251,6 +254,187 @@ function DisableTOTP() {
   );
 }
 
+type PasskeyItem = { id: string; name: string; rp_id: string; created_at: string; last_used_at: string | null };
+
+function RenamePasskey({ passkey }: { passkey: PasskeyItem }) {
+  const [open, setOpen] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const { register, handleSubmit, reset, formState } = useForm<{ name: string }>({ defaultValues: { name: passkey.name } });
+  const rename = useMutation({
+    mutationFn: async (name: string) =>
+      unwrap(await api.PUT("/api/v1/auth/passkeys/{id}", { params: { path: { id: passkey.id } }, body: { name } })),
+    onSuccess: () => {
+      setOpen(false);
+      void queryClient.invalidateQueries({ queryKey: qk.passkeys });
+      toast({ title: "Passkey renamed" });
+    },
+    onError: (e) => setProblem(toProblem(e)),
+  });
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (o) reset({ name: passkey.name });
+        setProblem(null);
+      }}
+    >
+      <DialogTrigger asChild>
+        <Button variant="secondary" size="sm">
+          Rename
+        </Button>
+      </DialogTrigger>
+      <DialogContent title="Rename passkey">
+        <form onSubmit={handleSubmit((v) => rename.mutate(v.name.trim()))} noValidate>
+          <FormField label="Name" required error={formState.errors.name?.message}>
+            <Input autoFocus maxLength={100} {...register("name", { required: "Enter a name.", validate: (v) => v.trim() !== "" || "Enter a name." })} />
+          </FormField>
+          <ProblemAlert problem={problem} className="mt-4" />
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="secondary">Cancel</Button>
+            </DialogClose>
+            <Button type="submit" pending={rename.isPending}>
+              Save
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function DeletePasskey({ passkey }: { passkey: PasskeyItem }) {
+  const del = useMutation({
+    mutationFn: async () => unwrap(await api.DELETE("/api/v1/auth/passkeys/{id}", { params: { path: { id: passkey.id } } })),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: qk.passkeys }),
+    onSuccess: () => toast({ title: "Passkey deleted" }),
+  });
+  return (
+    <ConfirmDialog
+      trigger={
+        <Button variant="secondary" size="sm">
+          Delete
+        </Button>
+      }
+      title={`Delete passkey "${passkey.name}"?`}
+      description="You can no longer sign in with it. Also remove it from your password manager or device if you want."
+      confirmLabel="Delete passkey"
+      destructive
+      onConfirm={() => del.mutateAsync()}
+      pending={del.isPending}
+      problem={del.error ? toProblem(del.error) : null}
+    />
+  );
+}
+
+function AddPasskey({ rpId }: { rpId: string }) {
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const [cancelled, setCancelled] = useState(false);
+  const { register, handleSubmit, formState } = useForm<{ name: string }>({
+    defaultValues: { name: `Passkey ${new Date().toISOString().slice(0, 10)}` },
+  });
+  const add = useMutation({
+    mutationFn: async (name: string) => {
+      const begin = unwrap(await api.POST("/api/v1/auth/passkeys/registration"));
+      const credential = await createPasskey(begin.options);
+      return unwrap(
+        await api.POST("/api/v1/auth/passkeys", {
+          body: { ceremony_id: begin.ceremony_id, name, credential: credential as Record<string, unknown> },
+        }),
+      );
+    },
+    onMutate: () => {
+      setProblem(null);
+      setCancelled(false);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: qk.passkeys });
+      toast({ title: "Passkey added", description: `You can now sign in at ${rpId} with it.` });
+    },
+    onError: (e) => {
+      if (isCancelled(e)) setCancelled(true);
+      else setProblem(toProblem(e));
+    },
+  });
+  if (!passkeysSupported()) {
+    return <p className="text-sm text-muted">This browser does not support passkeys.</p>;
+  }
+  return (
+    <form onSubmit={handleSubmit((v) => add.mutate(v.name.trim()))} className="max-w-sm space-y-4" noValidate>
+      <FormField label="Name" required error={formState.errors.name?.message} help={`The passkey works on ${rpId} only.`}>
+        <Input maxLength={100} {...register("name", { required: "Enter a name.", validate: (v) => v.trim() !== "" || "Enter a name." })} />
+      </FormField>
+      {cancelled && <p className="text-sm text-muted">Adding the passkey was cancelled.</p>}
+      <ProblemAlert problem={problem} />
+      <Button type="submit" pending={add.isPending}>
+        Add a passkey
+      </Button>
+    </form>
+  );
+}
+
+function PasskeysCard() {
+  const list = useQuery({
+    queryKey: qk.passkeys,
+    queryFn: async () => unwrap(await api.GET("/api/v1/auth/passkeys")),
+  });
+  // Only needed to link to the admin domain when passkeys are unavailable on this address.
+  const unavailable = list.data?.available === false;
+  const wizard = useQuery({
+    queryKey: qk.setupWizard,
+    enabled: unavailable,
+    queryFn: async () => unwrap(await api.GET("/api/v1/setup/wizard")),
+  });
+  const host = wizard.data?.admin_host;
+  const domain = host?.enabled ? host.domains?.find((d) => !d.includes("*")) : undefined;
+  const passkeys = list.data?.passkeys ?? [];
+  return (
+    <Card>
+      <CardHeader
+        title="Passkeys"
+        description="Sign in with the fingerprint, face or PIN of a device instead of a password. A passkey works only on the admin domain it was created for."
+      />
+      <CardContent className="space-y-5">
+        <ProblemAlert problem={list.error ? toProblem(list.error) : null} />
+        {passkeys.length > 0 && (
+          <ul className="divide-y divide-line rounded-lg border border-line">
+            {passkeys.map((p) => (
+              <li key={p.id} className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
+                <div className="min-w-0">
+                  <p className="truncate text-sm font-medium">{p.name}</p>
+                  <p className="text-xs text-muted">
+                    {p.rp_id} · added {formatDateTime(p.created_at)} · {p.last_used_at ? `last used ${formatDateTime(p.last_used_at)}` : "never used"}
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <RenamePasskey passkey={p} />
+                  <DeletePasskey passkey={p} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        {list.data && passkeys.length === 0 && <p className="text-sm text-muted">No passkeys yet.</p>}
+        {list.data?.available && <AddPasskey rpId={list.data.rp_id} />}
+        {unavailable && (
+          <p className="text-sm text-muted">
+            Passkeys work only on your admin domain. Open npme there to add one.
+            {domain && (
+              <>
+                {" "}
+                <a className="font-medium text-accent underline" href={`https://${domain}/account`}>
+                  {domain}/account
+                </a>
+              </>
+            )}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function AccountPage() {
   const me = useMe().data;
   if (!me) return null;
@@ -260,6 +444,7 @@ export function AccountPage() {
       <PageHeader title="Account" description={`Login settings of ${me.username ?? me.label}.`} />
       <div className="max-w-3xl space-y-6">
         <PasswordCard username={me.username ?? me.label} />
+        <PasskeysCard />
         <Card>
           <CardHeader
             title="Two-factor login"

@@ -3,6 +3,8 @@ export const qk = {
   version: ["system", "version"] as const,
   setupStatus: ["setup", "status"] as const,
   me: ["me"] as const,
+  passkeys: ["auth", "passkeys"] as const,
+  setupWizard: ["setup", "wizard"] as const,
   hosts: ["hosts"] as const,
   host: (id: string) => ["hosts", id] as const,
   accessLists: ["access-lists"] as const,

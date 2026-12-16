@@ -25,7 +25,7 @@ export class ApiError extends Error {
 }
 
 // 401 on these paths means wrong credentials or an unclaimed instance, not an expired session.
-const noRedirectOn401 = new Set(["/api/v1/auth/login", "/api/v1/setup/claim", "/api/v1/setup/status"]);
+const noRedirectOn401 = new Set(["/api/v1/auth/login", "/api/v1/auth/passkey-login", "/api/v1/setup/claim", "/api/v1/setup/status"]);
 
 let onUnauthorized: () => void = () => {};
 

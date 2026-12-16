@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, KeyRound } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useForm } from "react-hook-form";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
@@ -11,6 +11,7 @@ import { ProblemAlert } from "../../components/ProblemAlert";
 import { ThemeToggle } from "../../components/ThemeToggle";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
+import { isCancelled, getPasskey, passkeysSupported } from "../../lib/passkeys";
 import { toProblem } from "../../lib/problem";
 import { safeNext } from "../../lib/redirect";
 
@@ -88,6 +89,32 @@ export function LoginPage() {
     },
   });
 
+  const [cancelled, setCancelled] = useState(false);
+  const passkeyLogin = useMutation({
+    mutationFn: async () => {
+      const begin = unwrap(await api.POST("/api/v1/auth/passkey-login/options"));
+      const credential = await getPasskey(begin.options);
+      return unwrap(
+        await api.POST("/api/v1/auth/passkey-login", {
+          body: { ceremony_id: begin.ceremony_id, credential: credential as Record<string, unknown> },
+        }),
+      );
+    },
+    onMutate: () => {
+      setProblem(null);
+      setCancelled(false);
+    },
+    onSuccess: () => {
+      queryClient.clear();
+      navigate(safeNext(params.get("next")), { replace: true });
+    },
+    onError: (e) => {
+      if (isCancelled(e)) setCancelled(true);
+      else setProblem(toProblem(e));
+    },
+  });
+  const showPasskey = step === "password" && status.data?.passkeys_available === true && passkeysSupported();
+
   useEffect(() => {
     if (step === "totp") setFocus("totp_code");
   }, [step, setFocus]);
@@ -103,6 +130,16 @@ export function LoginPage() {
           : "Enter the 6-digit code from your authenticator app."
       }
     >
+      {showPasskey && (
+        <div className="mb-5 space-y-3">
+          <Button variant="secondary" className="w-full justify-center" pending={passkeyLogin.isPending} onClick={() => passkeyLogin.mutate()}>
+            <KeyRound aria-hidden />
+            Sign in with a passkey
+          </Button>
+          {cancelled && <p className="text-sm text-muted">Passkey sign-in was cancelled. You can try again or use your password.</p>}
+          <p className="text-center text-xs text-muted">or use your password</p>
+        </div>
+      )}
       <form onSubmit={handleSubmit((v) => login.mutate(v))} className="space-y-4" noValidate>
         {step === "password" ? (
           <>
