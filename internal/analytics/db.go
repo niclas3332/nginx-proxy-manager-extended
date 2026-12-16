@@ -39,9 +39,12 @@ func Open(ctx context.Context, driver config.DBDriver, dsn string) (*DB, error) 
 	var gd database.Dialect
 	switch driver {
 	case config.DriverSQLite:
-		d.sqlitePath = sqlitePath(dsn)
+		d.sqlitePath = store.SQLitePath(dsn)
+		store.PrepareSQLiteFile(dsn)
 		gd = database.DialectSQLite3
-		w, err := sql.Open("sqlite", withQuery(dsn, "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"))
+		// secure_delete(FAST) overwrites deleted content (truncated IPs, expired rows) in the database pages
+		w, err := sql.Open("sqlite", withQuery(dsn,
+			"_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=secure_delete(FAST)"))
 		if err != nil {
 			return nil, fmt.Errorf("open analytics writer: %w", err)
 		}
@@ -138,12 +141,4 @@ func withQuery(dsn, extra string) string {
 		sep = "&"
 	}
 	return dsn + sep + extra
-}
-
-func sqlitePath(dsn string) string {
-	p := strings.TrimPrefix(dsn, "file:")
-	if i := strings.IndexByte(p, '?'); i >= 0 {
-		p = p[:i]
-	}
-	return p
 }

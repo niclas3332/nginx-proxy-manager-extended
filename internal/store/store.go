@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"os"
 	"strconv"
 	"strings"
 
@@ -36,6 +38,7 @@ func Open(ctx context.Context, driver config.DBDriver, dsn string) (*Store, erro
 	)
 	switch driver {
 	case config.DriverSQLite:
+		PrepareSQLiteFile(dsn)
 		sep := "?"
 		if strings.Contains(dsn, "?") {
 			sep = "&"
@@ -78,6 +81,35 @@ func Open(ctx context.Context, driver config.DBDriver, dsn string) (*Store, erro
 }
 
 func (s *Store) Close() error { return s.DB.Close() }
+
+// SQLitePath returns the file path of a SQLite DSN ("file:<path>?<params>" or "<path>").
+func SQLitePath(dsn string) string {
+	p := strings.TrimPrefix(dsn, "file:")
+	if i := strings.IndexByte(p, '?'); i >= 0 {
+		p = p[:i]
+	}
+	return p
+}
+
+// PrepareSQLiteFile makes the SQLite database file of dsn readable only by the npme user: a missing file is created
+// with mode 0600 (SQLite gives its -wal and -shm files the mode of the database file), an existing file is set to
+// 0600. Failures are logged, not returned: opening the database reports real problems. In-memory databases are
+// skipped.
+func PrepareSQLiteFile(dsn string) {
+	path := SQLitePath(dsn)
+	if path == "" || path == ":memory:" || strings.Contains(dsn, "mode=memory") {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		slog.Warn("create the database file with mode 0600", "path", path, "error", err)
+		return
+	}
+	_ = f.Close()
+	if err := os.Chmod(path, 0o600); err != nil {
+		slog.Warn("set the mode of the database file to 0600", "path", path, "error", err)
+	}
+}
 
 // Rebind converts `?` placeholders to `$1..$n` for PostgreSQL. Question marks
 // inside single-quoted literals are kept. SQLite queries are returned as is.

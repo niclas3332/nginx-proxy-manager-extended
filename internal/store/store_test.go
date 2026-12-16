@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -31,6 +32,23 @@ func TestMigrationsCreateTables(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSQLiteFileMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.db")
+	if err := os.WriteFile(path, nil, 0o644); err != nil { // existing file from an older version
+		t.Fatal(err)
+	}
+	s, err := store.Open(context.Background(), config.DriverSQLite, "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, p := range []string{path, path + "-wal"} {
+		if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: %v %v, want mode 0600", filepath.Base(p), fi, err)
+		}
+	}
 }
 
 func TestRebind(t *testing.T) {
