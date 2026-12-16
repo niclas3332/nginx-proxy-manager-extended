@@ -134,6 +134,14 @@ func (st *Setup) Claim(ctx context.Context, code, username, password string) (Us
 	if _, err := tx.ExecContext(ctx, st.s.Rebind("DELETE FROM kv WHERE key = ?"), setupCodeKey); err != nil {
 		return User{}, err
 	}
+	// A new instance starts the setup wizard; instances claimed before it existed have no key (completed).
+	wizard, err := wizardValue(WizardState{Status: WizardInProgress})
+	if err != nil {
+		return User{}, err
+	}
+	if _, err := tx.ExecContext(ctx, st.s.Rebind(kvUpsert), WizardKey, wizard); err != nil {
+		return User{}, err
+	}
 	if err := tx.Commit(); err != nil {
 		return User{}, err
 	}

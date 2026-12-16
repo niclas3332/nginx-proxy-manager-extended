@@ -952,6 +952,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/setup/wizard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the setup wizard state
+         * @description Combines the stored wizard state with live facts (TOTP, admin host, its certificate, admin port access), so a reload or a second browser resumes at the right step.
+         */
+        get: operations["get-setup-wizard"];
+        /**
+         * Update the setup wizard state
+         * @description Stores the wizard state, the chosen domain and the certificate. skipped and completed end the wizard; in_progress starts it again. Recorded in the audit log as setup.wizard_updated.
+         */
+        put: operations["update-setup-wizard"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/setup/wizard/domain-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check that a domain reaches this npme
+         * @description Resolves the domain, writes a random probe file into the ACME webroot and fetches it through http://<domain>/.well-known/acme-challenge/ (10 s, no redirects, at most 1 KiB read). The result is advisory: a router without NAT loopback makes a working setup fail this check.
+         */
+        post: operations["check-setup-domain"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/setup/wizard/https-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check that nginx serves a trusted certificate for a domain
+         * @description Connects to nginx's HTTPS port on this machine with the domain as SNI, verifies the certificate against the system roots and fetches /healthz through the admin host. 503 means the certificate is not issued yet.
+         */
+        post: operations["check-setup-https"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/version": {
         parameters: {
             query?: never;
@@ -1668,6 +1732,25 @@ export interface components {
             name: string;
             url: string;
         };
+        DomainCheckOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/DomainCheckOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description A and AAAA addresses of the domain */
+            addresses: string[] | null;
+            /** @description Plain text for the UI (error text or HTTP status) */
+            detail: string;
+            /** @description The checked domain, normalized */
+            domain: string;
+            /**
+             * @description ok: npme answered through the domain on port 80. dns_not_found: no A/AAAA record. not_reachable: nothing answered on port 80. other_server: another server answered. nginx_off: nginx does not run.
+             * @enum {string}
+             */
+            result: "ok" | "dns_not_found" | "not_reachable" | "other_server" | "nginx_off";
+        };
         EnrollOutputBody: {
             /**
              * Format: uri
@@ -1884,6 +1967,23 @@ export interface components {
             stream?: components["schemas"]["StreamBody"];
             /** @description Not allowed for stream hosts */
             tls?: components["schemas"]["TlsBody"];
+        };
+        HttpsCheckOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/HttpsCheckOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Plain text for the UI */
+            detail: string;
+            /**
+             * Format: date-time
+             * @description Expiry of the served certificate; null when TLS failed
+             */
+            not_after: string | null;
+            /** @description True when nginx serves a trusted certificate for the domain and the admin host answers */
+            ok: boolean;
         };
         ImportCheckBody: {
             /** @description nginx config diff of the dry run */
@@ -2127,6 +2227,11 @@ export interface components {
             kind: "session" | "token";
             /** @description Username for sessions, token name for API tokens */
             label: string;
+            /**
+             * @description State of the setup wizard; only for sessions. The UI sends the user to the wizard while it is in_progress.
+             * @enum {string}
+             */
+            setup_wizard?: "in_progress" | "completed" | "skipped";
             /** @description Whether TOTP is enabled; only for sessions */
             totp_enabled?: boolean;
             /** @description Username; only for sessions */
@@ -2630,6 +2735,26 @@ export interface components {
             /** @description always false: a saved or validated settings object is valid */
             stored_invalid: boolean;
         };
+        UpdateWizardInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateWizardInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Certificate created for the admin domain; omitted keeps the stored one */
+            certificate_id?: string;
+            /**
+             * @description Admin domain; omitted keeps the stored one. A changed domain without certificate_id clears the stored certificate.
+             * @example npme.example.com
+             */
+            domain?: string;
+            /**
+             * @description New wizard state
+             * @enum {string}
+             */
+            status: "in_progress" | "completed" | "skipped";
+        };
         VersionOutputBody: {
             /**
              * Format: uri
@@ -2647,6 +2772,89 @@ export interface components {
              * @example 1.0.0
              */
             version: string;
+        };
+        WizardAdminHostBody: {
+            certificate_id: string;
+            domains: string[] | null;
+            enabled: boolean;
+            id: string;
+            name: string;
+        } | null;
+        WizardBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/WizardBody.json
+             */
+            readonly $schema?: string;
+            /** @description Address ranges of NPME_ADMIN_ALLOW (loopback included) */
+            admin_allowlist: string[] | null;
+            /** @description The admin host, or null when none exists */
+            admin_host: components["schemas"]["WizardAdminHostBody"];
+            /**
+             * @description Who may use the admin port (8081)
+             * @enum {string}
+             */
+            admin_port_access: "network" | "loopback";
+            /** @description The wizard's certificate, else the admin host's; null when neither exists */
+            certificate: components["schemas"]["WizardCertificateBody"];
+            /** @description Certificate created in the wizard; empty before */
+            certificate_id: string;
+            /** @description Admin domain chosen in the wizard; empty before */
+            domain: string;
+            /**
+             * Format: int64
+             * @description nginx HTTP port inside the container (NPME_HTTP_PORT)
+             */
+            http_port: number;
+            /**
+             * Format: int64
+             * @description nginx HTTPS port inside the container (NPME_HTTPS_PORT)
+             */
+            https_port: number;
+            /**
+             * @description State of the setup wizard; instances claimed before the wizard existed report completed
+             * @enum {string}
+             */
+            status: "in_progress" | "completed" | "skipped";
+            /**
+             * Format: int64
+             * @description Number of stream hosts; a stream relaying to the published HTTP or HTTPS port bypasses the admin host's network rule
+             */
+            stream_hosts: number;
+            /** @description Whether the logged-in user has TOTP enabled */
+            totp_enabled: boolean;
+            /** @description True when this request came through the admin host (admin domain) */
+            via_admin_host: boolean;
+        };
+        WizardCertificateBody: {
+            id: string;
+            /** @description Error of the last failed issuance, as plain text */
+            last_error: string;
+            name: string;
+            /**
+             * Format: date-time
+             * @description Expiry of the issued certificate; null before it is issued
+             */
+            not_after: string | null;
+            /**
+             * @description Issuance status
+             * @enum {string}
+             */
+            status: "pending" | "valid" | "failed";
+        } | null;
+        WizardDomainInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/WizardDomainInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description A full domain name, no wildcard, no IP address
+             * @example npme.example.com
+             */
+            domain: string;
         };
     };
     responses: never;
@@ -5111,6 +5319,134 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StatusOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-setup-wizard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WizardBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-setup-wizard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateWizardInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WizardBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "check-setup-domain": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WizardDomainInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DomainCheckOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "check-setup-https": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WizardDomainInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HttpsCheckOutputBody"];
                 };
             };
             /** @description Error */

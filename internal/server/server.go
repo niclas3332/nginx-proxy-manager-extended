@@ -40,6 +40,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/webui"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/wizard"
 )
 
 const (
@@ -301,6 +302,10 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 
 		AdminGate:  gate,
 		AdminAllow: allow.CIDRs(),
+
+		Checker:   &wizard.Checker{ACMERoot: acmeDir, HTTPSAddr: net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.HTTPSPort)), Nginx: cfg.Nginx},
+		HTTPPort:  cfg.HTTPPort,
+		HTTPSPort: cfg.HTTPSPort,
 	}
 	if adb != nil {
 		deps.Analytics = an // without storage the analytics endpoints answer 503 analytics_unavailable

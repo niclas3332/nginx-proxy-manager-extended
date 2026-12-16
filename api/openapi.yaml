@@ -1096,6 +1096,44 @@ components:
         - credentials
         - additional
       type: object
+    DomainCheckOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/DomainCheckOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        addresses:
+          description: A and AAAA addresses of the domain
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        detail:
+          description: Plain text for the UI (error text or HTTP status)
+          type: string
+        domain:
+          description: The checked domain, normalized
+          type: string
+        result:
+          description: "ok: npme answered through the domain on port 80. dns_not_found: no A/AAAA record. not_reachable: nothing answered on port 80. other_server: another server answered. nginx_off: nginx does not run."
+          enum:
+            - ok
+            - dns_not_found
+            - not_reachable
+            - other_server
+            - nginx_off
+          type: string
+      required:
+        - domain
+        - addresses
+        - result
+        - detail
+      type: object
     EnrollOutputBody:
       additionalProperties: false
       properties:
@@ -1484,6 +1522,33 @@ components:
         - name
         - kind
         - network
+      type: object
+    HttpsCheckOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/HttpsCheckOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        detail:
+          description: Plain text for the UI
+          type: string
+        not_after:
+          description: Expiry of the served certificate; null when TLS failed
+          format: date-time
+          type:
+            - string
+            - "null"
+        ok:
+          description: True when nginx serves a trusted certificate for the domain and the admin host answers
+          type: boolean
+      required:
+        - ok
+        - detail
+        - not_after
       type: object
     ImportCheckBody:
       additionalProperties: false
@@ -1988,6 +2053,13 @@ components:
           type: string
         label:
           description: Username for sessions, token name for API tokens
+          type: string
+        setup_wizard:
+          description: State of the setup wizard; only for sessions. The UI sends the user to the wizard while it is in_progress.
+          enum:
+            - in_progress
+            - completed
+            - skipped
           type: string
         totp_enabled:
           description: Whether TOTP is enabled; only for sessions
@@ -2884,6 +2956,36 @@ components:
         - raw_retention_days
         - bots
       type: object
+    UpdateWizardInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateWizardInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        certificate_id:
+          description: Certificate created for the admin domain; omitted keeps the stored one
+          maxLength: 64
+          type: string
+        domain:
+          description: Admin domain; omitted keeps the stored one. A changed domain without certificate_id clears the stored certificate.
+          examples:
+            - npme.example.com
+          maxLength: 253
+          type: string
+        status:
+          description: New wizard state
+          enum:
+            - in_progress
+            - completed
+            - skipped
+          type: string
+      required:
+        - status
+      type: object
     VersionOutputBody:
       additionalProperties: false
       properties:
@@ -2907,6 +3009,157 @@ components:
       required:
         - version
         - commit
+      type: object
+    WizardAdminHostBody:
+      additionalProperties: false
+      properties:
+        certificate_id:
+          type: string
+        domains:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        enabled:
+          type: boolean
+        id:
+          type: string
+        name:
+          type: string
+      required:
+        - id
+        - name
+        - domains
+        - certificate_id
+        - enabled
+      type:
+        - object
+        - "null"
+    WizardBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/WizardBody.json
+          format: uri
+          readOnly: true
+          type: string
+        admin_allowlist:
+          description: Address ranges of NPME_ADMIN_ALLOW (loopback included)
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        admin_host:
+          $ref: "#/components/schemas/WizardAdminHostBody"
+          description: The admin host, or null when none exists
+        admin_port_access:
+          description: Who may use the admin port (8081)
+          enum:
+            - network
+            - loopback
+          type: string
+        certificate:
+          $ref: "#/components/schemas/WizardCertificateBody"
+          description: The wizard's certificate, else the admin host's; null when neither exists
+        certificate_id:
+          description: Certificate created in the wizard; empty before
+          type: string
+        domain:
+          description: Admin domain chosen in the wizard; empty before
+          type: string
+        http_port:
+          description: nginx HTTP port inside the container (NPME_HTTP_PORT)
+          format: int64
+          type: integer
+        https_port:
+          description: nginx HTTPS port inside the container (NPME_HTTPS_PORT)
+          format: int64
+          type: integer
+        status:
+          description: State of the setup wizard; instances claimed before the wizard existed report completed
+          enum:
+            - in_progress
+            - completed
+            - skipped
+          type: string
+        stream_hosts:
+          description: Number of stream hosts; a stream relaying to the published HTTP or HTTPS port bypasses the admin host's network rule
+          format: int64
+          type: integer
+        totp_enabled:
+          description: Whether the logged-in user has TOTP enabled
+          type: boolean
+        via_admin_host:
+          description: True when this request came through the admin host (admin domain)
+          type: boolean
+      required:
+        - status
+        - domain
+        - certificate_id
+        - totp_enabled
+        - via_admin_host
+        - admin_host
+        - certificate
+        - admin_port_access
+        - admin_allowlist
+        - http_port
+        - https_port
+        - stream_hosts
+      type: object
+    WizardCertificateBody:
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        last_error:
+          description: Error of the last failed issuance, as plain text
+          type: string
+        name:
+          type: string
+        not_after:
+          description: Expiry of the issued certificate; null before it is issued
+          format: date-time
+          type:
+            - string
+            - "null"
+        status:
+          description: Issuance status
+          enum:
+            - pending
+            - valid
+            - failed
+          type: string
+      required:
+        - id
+        - name
+        - status
+        - last_error
+        - not_after
+      type:
+        - object
+        - "null"
+    WizardDomainInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/WizardDomainInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        domain:
+          description: A full domain name, no wildcard, no IP address
+          examples:
+            - npme.example.com
+          maxLength: 253
+          type: string
+      required:
+        - domain
       type: object
   securitySchemes:
     bearer:
@@ -5918,6 +6171,111 @@ paths:
           description: Error
       security: []
       summary: Get setup status
+      tags:
+        - setup
+  /api/v1/setup/wizard:
+    get:
+      description: Combines the stored wizard state with live facts (TOTP, admin host, its certificate, admin port access), so a reload or a second browser resumes at the right step.
+      operationId: get-setup-wizard
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WizardBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Get the setup wizard state
+      tags:
+        - setup
+    put:
+      description: Stores the wizard state, the chosen domain and the certificate. skipped and completed end the wizard; in_progress starts it again. Recorded in the audit log as setup.wizard_updated.
+      operationId: update-setup-wizard
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateWizardInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WizardBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Update the setup wizard state
+      tags:
+        - setup
+  /api/v1/setup/wizard/domain-check:
+    post:
+      description: "Resolves the domain, writes a random probe file into the ACME webroot and fetches it through http://<domain>/.well-known/acme-challenge/ (10 s, no redirects, at most 1 KiB read). The result is advisory: a router without NAT loopback makes a working setup fail this check."
+      operationId: check-setup-domain
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WizardDomainInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DomainCheckOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Check that a domain reaches this npme
+      tags:
+        - setup
+  /api/v1/setup/wizard/https-check:
+    post:
+      description: Connects to nginx's HTTPS port on this machine with the domain as SNI, verifies the certificate against the system roots and fetches /healthz through the admin host. 503 means the certificate is not issued yet.
+      operationId: check-setup-https
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WizardDomainInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HttpsCheckOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Check that nginx serves a trusted certificate for a domain
       tags:
         - setup
   /api/v1/system/version:

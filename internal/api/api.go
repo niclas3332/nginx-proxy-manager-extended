@@ -27,6 +27,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/wizard"
 )
 
 const (
@@ -73,6 +74,11 @@ type Deps struct {
 	AdminGate *adminnet.Gate
 	// AdminAllow are the CIDRs of NPME_ADMIN_ALLOW (with loopback), for display only.
 	AdminAllow []string
+
+	// Checker runs the setup wizard checks; nil answers like NPME_NGINX=off.
+	Checker *wizard.Checker
+	// HTTPPort and HTTPSPort are nginx's ports inside the container (NPME_HTTP_PORT, NPME_HTTPS_PORT), for display.
+	HTTPPort, HTTPSPort int
 }
 
 // New builds the API handler and the huma API that operations register on.
@@ -114,6 +120,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerAnalyticsCSV(h, d)
 	registerNPMImport(h, d)
 	registerAdminPort(h, d)
+	registerWizard(h, d)
 	registerDocs(mux)
 	return problemFallback(mux), h
 }

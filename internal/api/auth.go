@@ -56,6 +56,7 @@ type meOutput struct {
 		Label       string      `json:"label" doc:"Username for sessions, token name for API tokens"`
 		Username    string      `json:"username,omitempty" doc:"Username; only for sessions"`
 		TOTPEnabled *bool       `json:"totp_enabled,omitempty" doc:"Whether TOTP is enabled; only for sessions"`
+		SetupWizard string      `json:"setup_wizard,omitempty" enum:"in_progress,completed,skipped" doc:"State of the setup wizard; only for sessions. The UI sends the user to the wizard while it is in_progress."`
 		Grants      []grantBody `json:"grants" doc:"Scopes and resources the caller may use"`
 	}
 }
@@ -263,6 +264,12 @@ func registerAuth(h huma.API, d Deps) {
 			}
 			out.Body.Username = user.Username
 			out.Body.TOTPEnabled = &user.TOTPEnabled
+			st, err := d.loadWizard(ctx)
+			if err != nil {
+				d.Log.Error("me: load setup wizard state", "error", err)
+				return nil, internalError()
+			}
+			out.Body.SetupWizard = string(st.Status)
 		}
 		return out, nil
 	})
