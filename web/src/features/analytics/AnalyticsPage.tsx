@@ -6,6 +6,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
 import { Button } from "../../components/ui/button";
 import { Select } from "../../components/ui/select";
+import { Skeleton } from "../../components/ui/skeleton";
 import { Switch } from "../../components/ui/switch";
 import { problemCode, toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
@@ -21,7 +22,7 @@ import { RangePicker } from "./components/RangePicker";
 import { TimeseriesChart } from "./components/TimeseriesChart";
 import { TopTable } from "./components/TopTable";
 import { WorldMap } from "./components/WorldMap";
-import { DAY_MS, hasRawFilter, resolveRange, useAnalyticsState, type AnalyticsState, type Bots } from "./state";
+import { DAY_MS, hasRawFilter, resolveRange, useAnalyticsNow, useAnalyticsState, type AnalyticsState, type Bots } from "./state";
 
 const botOptions: { value: Bots; label: string }[] = [
   { value: "include", label: "All requests" },
@@ -55,7 +56,7 @@ function CountriesCard({ state, now, onChange }: { state: AnalyticsState; now: n
 export function AnalyticsPage() {
   const can = useCan();
   const [state, setState] = useAnalyticsState();
-  const [now, setNow] = useState(() => Date.now());
+  const { now, refresh: refreshNow, freshen } = useAnalyticsNow();
   const [auto, setAuto] = useState(false);
   const qc = useQueryClient();
   const ids = useId();
@@ -63,9 +64,9 @@ export function AnalyticsPage() {
   const summary = useSummary(state, now);
 
   const refresh = useCallback(() => {
-    setNow(Date.now());
+    refreshNow();
     void qc.invalidateQueries({ queryKey: qk.analytics });
-  }, [qc]);
+  }, [qc, refreshNow]);
 
   useEffect(() => {
     if (!auto) return;
@@ -73,13 +74,14 @@ export function AnalyticsPage() {
     return () => window.clearInterval(t);
   }, [auto, refresh]);
 
-  // A new range starts at the current time; filter changes keep it, so back and forward hit the cache.
+  // A new range starts at the current time; filter changes keep it unless it is older than a minute.
   const change = useCallback(
     (next: AnalyticsState) => {
-      if (next.range !== state.range || next.from !== state.from || next.to !== state.to) setNow(Date.now());
+      if (next.range !== state.range || next.from !== state.from || next.to !== state.to) refreshNow();
+      else freshen();
       setState(next);
     },
-    [setState, state.range, state.from, state.to],
+    [setState, refreshNow, freshen, state.range, state.from, state.to],
   );
 
   // Raw-only filters (path, referrer, browser, …) need a range inside the raw retention.
@@ -102,6 +104,8 @@ export function AnalyticsPage() {
   }
 
   const off = problemCode(summary.error) === OFF;
+  // The other cards start once the summary has answered, so with analytics off only one request fails.
+  const answered = !summary.isPending;
 
   return (
     <>
@@ -158,13 +162,19 @@ export function AnalyticsPage() {
           </div>
 
           <KpiTiles query={summary} state={state} />
-          <TimeseriesChart state={state} now={now} onChange={change} />
-          <CountriesCard state={state} now={now} onChange={change} />
-          <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
-            {topCards.map((d) => (
-              <TopTable key={d} dimension={d} state={state} now={now} onChange={change} rawBlocked={rawBlocked} />
-            ))}
-          </div>
+          {answered ? (
+            <>
+              <TimeseriesChart state={state} now={now} onChange={change} />
+              <CountriesCard state={state} now={now} onChange={change} />
+              <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+                {topCards.map((d) => (
+                  <TopTable key={d} dimension={d} state={state} now={now} onChange={change} rawBlocked={rawBlocked} />
+                ))}
+              </div>
+            </>
+          ) : (
+            <Skeleton className="h-80 w-full rounded-xl" />
+          )}
         </div>
       )}
     </>

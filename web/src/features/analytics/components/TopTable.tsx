@@ -16,6 +16,8 @@ export type RowAction = {
   rawOnly: boolean;
   /** The row is the active filter: a click removes it. */
   active: boolean;
+  /** Tooltip of the row button; default "Show only this" / "Remove this filter". */
+  hint?: string;
   apply: (s: AnalyticsState) => AnalyticsState;
 };
 
@@ -25,7 +27,10 @@ export function filterAction(s: AnalyticsState, key: FilterKey, value: string, r
   return { key, rawOnly, active, apply: (st) => (active ? withoutFilter(st, key) : withFilter(st, key, value)) };
 }
 
-// Bot top-list keys are the browser name of the bot, or its user agent when the parser found no name.
+// Heuristic: a bot top-list key is the browser name the user-agent parser gave the bot ("Googlebot", "curl"), or the
+// user agent itself (cut to 512 characters) when the parser found no name, or "(no user agent)". The API does not say
+// which, so a key without "/", "(", ")" or ";" and at most 64 characters counts as a name. A real user agent without
+// those characters would set a browser filter that matches nothing; the user can remove that chip.
 function looksLikeBrowserName(key: string): boolean {
   return key !== "(no user agent)" && key.length <= 64 && !/[/();]/.test(key);
 }
@@ -37,6 +42,11 @@ function botAction(s: AnalyticsState, key: string): RowAction {
     key: "bots",
     rawOnly: browser,
     active,
+    hint: active
+      ? "Remove this filter"
+      : browser
+        ? `Show only bot requests from “${key}” (bots only + browser filter)`
+        : "Show only bot requests (this is a user agent, not a bot name, so it cannot be filtered by itself)",
     apply: (st) => {
       if (active) return { ...withoutFilter(st, "browser"), bots: "include" };
       const next = { ...st, bots: "only" as const };
@@ -248,7 +258,7 @@ export function TopRows({
             <button
               type="button"
               aria-pressed={action.active}
-              title={action.active ? "Remove this filter" : "Show only this"}
+              title={action.hint ?? (action.active ? "Remove this filter" : "Show only this")}
               className={cn(cls, "hover:bg-raised")}
               onClick={() => onChange(action.apply(state))}
             >

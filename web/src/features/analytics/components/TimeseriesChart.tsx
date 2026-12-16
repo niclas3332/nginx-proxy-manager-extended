@@ -1,5 +1,6 @@
-import { useMemo, type CSSProperties } from "react";
-import { Area, AreaChart, CartesianGrid, Line, LineChart, Tooltip, XAxis, YAxis, type TooltipContentProps } from "recharts";
+import { useMemo, useState, type CSSProperties } from "react";
+import { Area, AreaChart, CartesianGrid, Line, LineChart, ReferenceArea, Tooltip, XAxis, YAxis, type TooltipContentProps } from "recharts";
+import { Table, TBody, TD, TH, THead, TR } from "../../../components/ui/table";
 import { Select } from "../../../components/ui/select";
 import { cn } from "../../../lib/cn";
 import { formatBytes, formatNumber } from "../../../lib/format";
@@ -80,7 +81,7 @@ function seriesName(group: GroupBy, key: string, hostName: (id: string) => strin
     case "domain":
       return domainLabel(key);
     case "host":
-      return key === "_" ? "Default server" : hostName(key);
+      return hostName(key);
     case "country":
       return key === "unknown" ? "Unknown country" : countryName(key);
     default:
@@ -123,26 +124,42 @@ const axisFormat: Record<Metric, (n: number) => string> = {
 const timeFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
 const dayFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 const dayTimeFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-const fullDayFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+// Day buckets are UTC days: label them in UTC, else a bucket shows the day before for users west of UTC.
+const utcDayFmt = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const utcFullDayFmt = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+
+/** Time range of one bucket, as the tooltip and the table show it. */
+function bucketLabel(t: number, step: string): string {
+  if (step === "day") return `${utcFullDayFmt.format(t)} (UTC)`;
+  return `${dayTimeFmt.format(t)} to ${timeFmt.format(t + (STEP_MS[step] ?? 60_000))}`;
+}
 
 const tickSteps = [5, 15, 30, 60, 180, 360, 720, 1440, 2880, 10080, 43200, 129600, 525600].map((m) => m * 60_000);
 
-/** Up to about 6 ticks on round local times. */
-function timeTicks(from: number, to: number): { ticks: number[]; days: boolean } {
+/** Up to about 6 ticks on round local times (UTC days for day buckets). */
+function timeTicks(from: number, to: number, utc: boolean): { ticks: number[]; days: boolean } {
   const span = to - from;
-  const iv = tickSteps.find((s) => span / s <= 6) ?? tickSteps[tickSteps.length - 1];
-  const tz = new Date(from).getTimezoneOffset() * 60_000;
+  const iv = Math.max(tickSteps.find((s) => span / s <= 6) ?? tickSteps[tickSteps.length - 1], utc ? DAY_MS : 0);
+  const tz = utc ? 0 : new Date(from).getTimezoneOffset() * 60_000;
   const ticks: number[] = [];
   for (let t = Math.ceil((from - tz) / iv) * iv + tz; t <= to; t += iv) ticks.push(t);
   return { ticks, days: iv >= DAY_MS };
 }
 
-function ChartTooltip({ active, payload, label, lines, metric, step, stacked }: TooltipContentProps & { lines: SeriesLine[]; metric: Metric; step: string; stacked: boolean }) {
+function ChartTooltip({
+  active,
+  payload,
+  label,
+  lines,
+  metric,
+  step,
+  stacked,
+  partialFrom,
+}: TooltipContentProps & { lines: SeriesLine[]; metric: Metric; step: string; stacked: boolean; partialFrom: number | null }) {
   if (!active || !payload?.length || typeof label !== "number") return null;
   const row = payload[0]?.payload as Row | undefined;
   if (!row) return null;
-  const size = STEP_MS[step] ?? 60_000;
-  const when = step === "day" ? fullDayFmt.format(label) : `${dayTimeFmt.format(label)} to ${timeFmt.format(label + size)}`;
+  const when = bucketLabel(label, step) + (label === partialFrom ? ", in progress" : "");
   const fmt = valueFormat[metric];
   const shown = lines.length > 1 ? [...lines].reverse() : lines;
   const total = stacked && lines.length > 1 ? lines.reduce((s, l) => s + (row[l.key] ?? 0), 0) : null;
@@ -240,7 +257,10 @@ export function TimeseriesChart({ state, now, onChange }: { state: AnalyticsStat
       rows[i] = row;
     }
     const requests = list.reduce((a, s) => a + s.points.reduce((b, p) => b + p.requests, 0), 0);
-    return { lines, rows, requests, single, step: d.step, from: d.from, to: d.to };
+    // The last bucket is still running when the range ends inside it (hour and day buckets of a relative range).
+    const last = rows[rows.length - 1]?.t;
+    const partialFrom = last !== undefined && last + (STEP_MS[d.step] ?? 60_000) > d.to ? last : null;
+    return { lines, rows, requests, single, step: d.step, from: d.from, to: d.to, partialFrom };
   }, [query.data, group, metric, hostName]);
 
   const header = (
@@ -265,7 +285,7 @@ export function TimeseriesChart({ state, now, onChange }: { state: AnalyticsStat
   return (
     <AnalyticsCard
       title="Over time"
-      description={chart ? `${chart.step === "minute" ? "Per minute" : chart.step === "hour" ? "Per hour" : "Per day"}, in your local time.` : undefined}
+      description={chart ? (chart.step === "day" ? "Per UTC day." : `Per ${chart.step}, in your local time.`) : undefined}
       actions={header}
       query={query}
       loading={<div className="h-[19rem] animate-pulse rounded-md bg-raised" role="status" aria-label="Loading" />}
@@ -281,16 +301,18 @@ export function TimeseriesChart({ state, now, onChange }: { state: AnalyticsStat
   );
 }
 
-type ChartData = { lines: SeriesLine[]; rows: Row[]; single: boolean; step: string; from: number; to: number };
+type ChartData = { lines: SeriesLine[]; rows: Row[]; single: boolean; step: string; from: number; to: number; partialFrom: number | null };
 
 function ChartBody({ chart, metric, stacked, state, onChange }: { chart: ChartData; metric: Metric; stacked: boolean; state: AnalyticsState; onChange: (next: AnalyticsState) => void }) {
-  const { ticks, days } = useMemo(() => timeTicks(chart.from, chart.to), [chart.from, chart.to]);
-  const tickFmt = (t: number) => (days ? dayFmt.format(t) : timeFmt.format(t));
+  const utc = chart.step === "day";
+  const { ticks, days } = useMemo(() => timeTicks(chart.from, chart.to, utc), [chart.from, chart.to, utc]);
+  const tickFmt = (t: number) => (utc ? utcDayFmt.format(t) : days ? dayFmt.format(t) : timeFmt.format(t));
   const many = chart.rows.length > 400;
   const common = {
     data: chart.rows,
     margin: { top: 8, right: 8, bottom: 0, left: 0 },
-    accessibilityLayer: false,
+    // Keyboard: focus the chart, then arrow keys move the tooltip from bucket to bucket.
+    accessibilityLayer: true,
     responsive: true,
     style: { width: "100%", height: 280 },
   };
@@ -318,16 +340,32 @@ function ChartBody({ chart, metric, stacked, state, onChange }: { chart: ChartDa
         allowDecimals={metric !== "requests" && metric !== "errors"}
       />
       <Tooltip
-        content={(p: TooltipContentProps) => <ChartTooltip {...p} lines={chart.lines} metric={metric} step={chart.step} stacked={stacked} />}
+        content={(p: TooltipContentProps) => (
+          <ChartTooltip {...p} lines={chart.lines} metric={metric} step={chart.step} stacked={stacked} partialFrom={chart.partialFrom} />
+        )}
         cursor={{ stroke: "var(--color-muted)", strokeOpacity: 0.5 }}
         isAnimationActive={false}
       />
+      {chart.partialFrom !== null && (
+        // The running bucket: a light wash with a dashed edge, so a low last value does not read as a drop.
+        <ReferenceArea
+          x1={chart.partialFrom}
+          x2={chart.to}
+          fill="var(--color-surface)"
+          fillOpacity={0.45}
+          stroke="var(--color-muted)"
+          strokeDasharray="3 3"
+          strokeOpacity={0.6}
+          ifOverflow="hidden"
+          label={{ value: "in progress", position: "insideTopRight", fill: "var(--color-muted)", fontSize: 10 }}
+        />
+      )}
     </>
   );
-  const summary = `${metricOptions.find((m) => m.value === metric)?.label} over time${chart.lines.length > 1 ? `, ${chart.lines.length} series` : ""}. The legend lists the totals.`;
+  const title = `${metricOptions.find((m) => m.value === metric)?.label} over time`;
   return (
     <div style={slotVars}>
-      <div role="img" aria-label={summary}>
+      <div aria-label={title} role="group">
         {stacked ? (
           <AreaChart {...common}>
             {axes}
@@ -369,6 +407,51 @@ function ChartBody({ chart, metric, stacked, state, onChange }: { chart: ChartDa
         )}
       </div>
       {!chart.single && <Legend lines={chart.lines} metric={metric} state={state} onChange={onChange} />}
+      <DataTable chart={chart} metric={metric} />
+    </div>
+  );
+}
+
+/** The chart as a table (time × series), opened on demand: the accessible and exact form of the chart. */
+function DataTable({ chart, metric }: { chart: ChartData; metric: Metric }) {
+  const [open, setOpen] = useState(false);
+  const fmt = valueFormat[metric];
+  return (
+    <div className="mt-2">
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="text-[13px] font-medium text-accent hover:underline">
+        {open ? "Hide table" : "Show as table"}
+      </button>
+      {open && (
+        <div className="mt-2 max-h-80 overflow-y-auto">
+          <Table>
+            <THead>
+              <TR>
+                <TH className="sticky top-0 bg-surface">{chart.step === "day" ? "UTC day" : "Time"}</TH>
+                {chart.lines.map((l) => (
+                  <TH key={l.key} className="sticky top-0 bg-surface text-right">
+                    {l.name}
+                  </TH>
+                ))}
+              </TR>
+            </THead>
+            <TBody>
+              {chart.rows.map((r) => (
+                <TR key={r.t}>
+                  <TD className="py-1.5 whitespace-nowrap text-muted">
+                    {bucketLabel(r.t, chart.step)}
+                    {r.t === chart.partialFrom && " (in progress)"}
+                  </TD>
+                  {chart.lines.map((l) => (
+                    <TD key={l.key} className="py-1.5 text-right tabular-nums">
+                      {r[l.key] === null || r[l.key] === undefined ? "—" : fmt(r[l.key]!)}
+                    </TD>
+                  ))}
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+        </div>
+      )}
     </div>
   );
 }

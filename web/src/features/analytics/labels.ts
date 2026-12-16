@@ -2,9 +2,11 @@ import { formatMs } from "../../lib/format";
 import { countryName } from "./isoNumeric";
 import type { FilterKey, RangeKey } from "./state";
 
-/** Domain key "_" is the nginx default server: requests for domains no host answers. */
+/** Name of the key "_" (domains and hosts): the nginx default server, which answers requests for domains no host has. */
+export const DEFAULT_SERVER = "Default server (unknown domain)";
+
 export function domainLabel(key: string): string {
-  return key === "_" ? "Unknown domains" : key;
+  return key === "_" ? DEFAULT_SERVER : key;
 }
 
 const deviceNames: Record<string, string> = { desktop: "Desktop", mobile: "Mobile", tablet: "Tablet", bot: "Bot", other: "Other" };

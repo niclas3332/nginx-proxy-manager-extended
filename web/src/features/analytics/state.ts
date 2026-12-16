@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 
 // The analytics page state lives in the URL only (shareable, bookmarkable, back button). Bad or stale values fall
@@ -62,12 +62,24 @@ function text(v: string): boolean {
 
 const ipv4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
+/** IPv6 address syntax as the URL parser checks it (rejects "1:2", ":::", "1::2::3"). */
+function ipv6(addr: string): boolean {
+  if (!addr.includes(":") || !/^[0-9a-fA-F:.]+$/.test(addr) || addr.length > 45) return false;
+  try {
+    new URL(`http://[${addr}]/`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** An IPv4 or IPv6 address, optionally with a CIDR prefix length (0..32 or 0..128). */
 function validIP(v: string): boolean {
   const [addr, bits, ...rest] = v.split("/");
   if (rest.length > 0) return false;
   let max: number;
   if (ipv4.test(addr)) max = 32;
-  else if (addr.includes(":") && /^[0-9a-fA-F:.]+$/.test(addr) && addr.length <= 45) max = 128;
+  else if (ipv6(addr)) max = 128;
   else return false;
   return bits === undefined || (/^\d{1,3}$/.test(bits) && Number(bits) <= max);
 }
@@ -87,10 +99,10 @@ const filterRules: Record<FilterKey, (v: string) => boolean> = {
   ip: validIP,
 };
 
-/** Normalizes a filter value as the API does (country upper case); undefined when it is not valid. */
+/** Normalizes a filter value as the API does (country upper case, domains lower case); undefined when it is not valid. */
 export function cleanFilter(k: FilterKey, v: string | null | undefined): string | undefined {
   if (v === null || v === undefined || v === "") return undefined;
-  const n = k === "country" ? v.toUpperCase() : v;
+  const n = k === "country" ? v.toUpperCase() : k === "domain" || k === "referrer_domain" ? v.toLowerCase() : v;
   return filterRules[k](n) ? n : undefined;
 }
 
@@ -196,4 +208,30 @@ export function useAnalyticsState(): [AnalyticsState, (next: AnalyticsState) => 
   }, [canonical, raw, setSp]);
   const set = useCallback((next: AnalyticsState) => setSp(toSearch(next)), [setSp]);
   return [state, set];
+}
+
+/** How old "now" may get before a filter change or a return to the tab moves relative ranges forward. */
+const NOW_MAX_AGE_MS = 60_000;
+
+/**
+ * The time relative ranges end at. It stays fixed while the user clicks through filters (so Back and Forward hit the
+ * cache), but moves forward when it is older than a minute and the filters change (freshen) or the tab gets focus
+ * again. refresh sets it to the current time in any case.
+ */
+export function useAnalyticsNow(): { now: number; refresh: () => void; freshen: () => void } {
+  const [now, setNow] = useState(() => Date.now());
+  const refresh = useCallback(() => setNow(Date.now()), []);
+  const freshen = useCallback(() => setNow((n) => (Date.now() - n > NOW_MAX_AGE_MS ? Date.now() : n)), []);
+  useEffect(() => {
+    const onShow = () => {
+      if (document.visibilityState === "visible") freshen();
+    };
+    window.addEventListener("focus", onShow);
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      window.removeEventListener("focus", onShow);
+      document.removeEventListener("visibilitychange", onShow);
+    };
+  }, [freshen]);
+  return { now, refresh, freshen };
 }

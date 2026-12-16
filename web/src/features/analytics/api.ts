@@ -6,6 +6,7 @@ import { api, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import type { components } from "../../api/schema";
 import { analyticsRetry } from "../../lib/problem";
+import { DEFAULT_SERVER } from "./labels";
 import { apiParams, type AnalyticsState } from "./state";
 
 export type Summary = components["schemas"]["AnalyticsSummaryBody"];
@@ -52,7 +53,7 @@ export function useHostName(): (id: string) => string {
   const hosts = useHosts(can("hosts:read")).data;
   return useMemo(() => {
     const names = new Map((hosts ?? []).map((h) => [h.id, h.name]));
-    return (id: string) => (id === "_" ? "Default server" : (names.get(id) ?? id));
+    return (id: string) => (id === "_" ? DEFAULT_SERVER : (names.get(id) ?? id));
   }, [hosts]);
 }
 

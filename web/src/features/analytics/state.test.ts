@@ -13,6 +13,15 @@ describe("analytics URL state", () => {
     expect(s).toEqual({ ...DEFAULT_STATE, filters: { domain: "example.com" } });
   });
 
+  it("invalid IP filters are dropped, valid ones kept", () => {
+    for (const ip of ["1:2", ":::", "1::2::3", "999.1.1.1", "203.0.113.0/33", "2001:db8::/129"]) {
+      expect(parse(`ip=${encodeURIComponent(ip)}`).filters.ip).toBeUndefined();
+    }
+    for (const ip of ["203.0.113.5", "203.0.113.0/24", "2001:db8::1", "2001:db8::/48", "::"]) {
+      expect(parse(`ip=${encodeURIComponent(ip)}`).filters.ip).toBe(ip);
+    }
+  });
+
   it("a custom range with from >= to becomes 24h", () => {
     expect(parse("range=custom&from=2000&to=1000").range).toBe("24h");
     expect(parse("range=custom&from=1000&to=1000")).toEqual(DEFAULT_STATE);

@@ -45,7 +45,7 @@ async function loadShapes(): Promise<Shapes> {
 }
 
 // Sequential scale: one hue (the accent) from light to strong, 5 steps on a log scale (traffic is very uneven).
-const steps = [18, 36, 55, 75, 100];
+const steps = [28, 46, 64, 82, 100];
 const stepFill = (i: number) => `color-mix(in oklab, var(--color-accent) ${steps[i]}%, var(--color-surface))`;
 
 function step(v: number, max: number): number {
@@ -134,11 +134,11 @@ export function WorldMap({ items, state, onChange }: { items: TopItem[]; state: 
           none
         </span>
         <span className="flex items-center gap-1">
-          fewer
+          1
           {steps.map((_, i) => (
             <span key={i} className="h-2.5 w-4 first:rounded-l-sm last:rounded-r-sm" style={{ background: stepFill(i) }} />
           ))}
-          more requests
+          {formatNumber(max)} requests
         </span>
       </div>
     </div>

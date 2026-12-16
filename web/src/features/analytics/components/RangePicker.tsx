@@ -10,6 +10,14 @@ const long: Record<RangeKey, string> = { "1h": "Last hour", "24h": "Last 24 hour
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
+const hm = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+const dayHm = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+/** End of a relative range: "19:42", or "15 Dec, 23:59" when it is not today. */
+function untilLabel(to: number, now: number): string {
+  return new Date(to).toDateString() === new Date(now).toDateString() ? hm.format(to) : dayHm.format(to);
+}
+
 /** Unix ms → value of a datetime-local input (local time, minutes). */
 function toLocalInput(ms: number): string {
   const d = new Date(ms);
@@ -86,6 +94,11 @@ export function RangePicker({ state, onChange, now }: { state: AnalyticsState; o
           );
         })}
       </div>
+      {state.range !== "custom" && !editing && (
+        <span className="text-[13px] text-muted tabular-nums" title="The range ends here. It moves forward when you refresh, or change a filter or come back to this tab after a minute.">
+          until {untilLabel(current.to, now)}
+        </span>
+      )}
       {state.range === "custom" && !editing && (
         <button type="button" onClick={openCustom} className="rounded-md px-1 text-[13px] text-muted hover:text-ink hover:underline">
           {formatDateTime(current.from)} to {formatDateTime(current.to)}
