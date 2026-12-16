@@ -235,6 +235,90 @@ scrape_configs:
       - targets: ["192.0.2.10:8081"]
 ```
 
+## MCP server (AI agents)
+
+npme serves the Model Context Protocol at `/mcp` (Streamable HTTP, stateless, JSON responses, POST only), on the admin port and through the admin host. Every tool runs one REST operation in process, so permissions, validation, errors and the audit log are the same as for the REST API.
+
+Tools by group (an agent only sees the tools its token allows):
+
+| Group | Tools |
+|---|---|
+| Hosts | `list_hosts`, `get_host`, `create_host`, `update_host`, `delete_host`, `enable_host`, `disable_host` |
+| Access lists | `list_access_lists`, `get_access_list`, `create_access_list`, `update_access_list`, `delete_access_list` |
+| Networks | `list_networks`, `get_network`, `create_network`, `update_network`, `delete_network` |
+| Proxy profiles | `list_proxy_profiles`, `get_proxy_profile`, `create_proxy_profile`, `update_proxy_profile`, `delete_proxy_profile` |
+| Certificates | `list_certificates`, `get_certificate`, `create_certificate`, `update_certificate`, `delete_certificate`, `renew_certificate` |
+| DNS providers and credentials | `list_dns_providers`, `get_dns_provider`, `list_dns_credentials`, `get_dns_credential`, `create_dns_credential`, `update_dns_credential`, `delete_dns_credential` |
+| Analytics | `get_analytics_summary`, `get_analytics_timeseries`, `get_analytics_top`, `list_analytics_requests`, `get_analytics_settings`, `update_analytics_settings` |
+| System | `list_audit`, `nginx_status`, `nginx_config`, `get_me`, `list_token_scopes` |
+
+Not available through MCP: tokens, login and sessions, the live view and CSV export. Sites, apps, uptime, errors, notifications and config export come with later phases.
+
+### Token
+
+Create a token on the Tokens page with the preset "AI agent". It has no sensitive scopes. Grant `hosts:delete`, `certs:delete`, `hosts:snippets` or `settings:write` only on purpose. `get_me` shows what the token may do.
+
+### URL
+
+Use `https://<admin domain>/mcp` (the admin host has a trusted certificate). On the admin port, `https://<server>:8081/mcp` uses the self-signed certificate. Node-based clients then need `NODE_EXTRA_CA_CERTS=<data>/tls/admin.crt` and a hostname from `NPME_ADMIN_HOSTNAMES`.
+
+### Client setup
+
+Replace `https://npme.example.com/mcp` with your URL and export the token as `NPME_TOKEN` (`npme_...`). Do not write the token into files that you commit.
+
+Claude Code:
+
+```sh
+claude mcp add --transport http npme https://npme.example.com/mcp \
+  --header "Authorization: Bearer ${NPME_TOKEN}"
+```
+
+Claude Desktop (`claude_desktop_config.json`, through `mcp-remote`):
+
+```json
+{
+  "mcpServers": {
+    "npme": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "mcp-remote",
+        "https://npme.example.com/mcp",
+        "--header",
+        "Authorization:${NPME_AUTH}"
+      ],
+      "env": {
+        "NPME_AUTH": "Bearer npme_<id>_<secret>"
+      }
+    }
+  }
+}
+```
+
+Other clients that read `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "npme": {
+      "type": "http",
+      "url": "https://npme.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${NPME_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+### Safety
+
+- The server instructions tell agents to call changing tools with `dry_run=true` first. For hosts, access lists, networks and proxy profiles the result is the nginx config diff.
+- `update_*` replaces the whole object: the agent must read it first and send every field. `update_host` requires `privacy` (`""` keeps the global level).
+- Errors carry a `code` and a `hint`, as in the REST API.
+- Limits: request body 1 MiB, 5 requests per second per token with bursts of 30. Cookies are not accepted (Bearer tokens only), and browser requests from another origin are rejected (403 `origin_not_allowed`).
+- Every change is in the audit log with the token as actor.
+
 ## Security
 
 - With `-p 8081:8081`, Docker may present clients (especially over IPv6, or with Docker Desktop or rootless Docker) with an internal address inside `172.16.0.0/12`, which the default allowlist accepts. On a server that is reachable from the internet, bind the port to a LAN or VPN IP or to 127.0.0.1 (`-p 192.168.1.10:8081:8081` / `-p 127.0.0.1:8081:8081`) and set `NPME_ADMIN_ALLOW`. The active allowlist is logged at startup.
@@ -304,7 +388,7 @@ make e2e   # builds the image, runs the Playwright smoke tests (web/e2e) against
 
 ## Roadmap
 
-Planned for the next phases: MCP server, the NPM importer, and a setup wizard with passkeys.
+Planned for the next phases: the NPM importer, and a setup wizard with passkeys.
 
 ## Third-party data
 

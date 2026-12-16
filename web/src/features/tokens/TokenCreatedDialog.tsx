@@ -71,6 +71,10 @@ export function TokenCreatedDialog({ token, onClose }: { token: CreatedToken | n
             <p className="text-[13px] text-muted">
               Programs send it in the header <span className="font-mono text-ink">Authorization: Bearer &lt;token&gt;</span>.
             </p>
+            <p className="text-[13px] text-muted">
+              AI agents (MCP clients) use the same header with the URL{' '}
+              <span className="font-mono text-ink">{window.location.origin}/mcp</span>. The README explains the client setup.
+            </p>
           </div>
         )}
         <DialogFooter>
