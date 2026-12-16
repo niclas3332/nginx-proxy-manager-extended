@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -241,6 +242,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		case <-time.After(analyticsReadyTimeout):
 			log.Warn("analytics: the visitor salt is not ready yet; the access log reader starts anyway")
 		}
+	}
+	if cfg.Nginx && ctx.Err() == nil { // npme is stopping already: no socket, no nginx
+		warnDgramQueue(log)
 		// nginx sends the access log to this socket: bind it before nginx starts. Without it nginx still runs,
 		// its log lines are dropped.
 		if conn, err := listenAccessLog(accessLogSocket); err != nil {
@@ -255,7 +259,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		startNginx(ctx, bgCtx, &bg, svc, ctl, log)
 		bg.Go(func() { proxy.RefreshCloudflare(bgCtx, svc, fetchCloudflare, 0, log) })
 		bg.Go(func() { certsSvc.Run(bgCtx) })
-	} else {
+	} else if !cfg.Nginx {
 		log.Warn("NPME_NGINX=off: nginx is not started, only the admin API runs; certificates are not ordered or renewed")
 	}
 
@@ -280,8 +284,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	apiHandler, _ := api.New(deps)
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+	healthz := func(w http.ResponseWriter, r *http.Request) {
 		pctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -296,11 +299,18 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 			return
 		}
 		_, _ = w.Write([]byte("ok"))
-	})
-	mux.Handle("GET /metrics", api.MetricsAuth(deps, cfg.MetricsPublic, headWithoutBody(m.Handler())))
-	mux.Handle("/", bodyLimit(apiHandler))
+	}
+	// newMux builds the routes of one listener. NPME_METRICS_PUBLIC opens /metrics only on the admin port, where
+	// the IP allowlist applies; through the admin socket (admin host) /metrics always needs metrics:read.
+	newMux := func(metricsPublic bool) *http.ServeMux {
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /healthz", healthz)
+		mux.Handle("GET /metrics", api.MetricsAuth(deps, metricsPublic, headWithoutBody(m.Handler())))
+		mux.Handle("/", bodyLimit(apiHandler))
+		return mux
+	}
 
-	handler := allow.Middleware(rejectProxied(mux), func(w http.ResponseWriter, r *http.Request) {
+	handler := allow.Middleware(rejectProxied(newMux(cfg.MetricsPublic)), func(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, api.Err(http.StatusForbidden, "admin_network_denied",
 			"This address is not allowed to use the admin port.",
 			"Connect from your local network or add your network to NPME_ADMIN_ALLOW."))
@@ -311,7 +321,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// The admin host in nginx proxies to this unix socket (plain HTTP). Only the same user (nginx) can connect, so
 	// the IP allowlist does not apply here; the admin host's network policy and access list do. The socket also
 	// listens with NPME_NGINX=off: nothing connects to it then.
-	sockSrv := newHTTPServer(rejectProxied(socketClientIP(mux)))
+	sockSrv := newHTTPServer(rejectProxied(socketClientIP(newMux(false))))
 	ln, err := net.Listen("tcp", cfg.AdminListen)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.AdminListen, err)
@@ -410,6 +420,25 @@ func listenAccessLog(path string) (*net.UnixConn, error) {
 		return fail(err)
 	}
 	return conn, nil
+}
+
+// dgramQueueFile holds the Linux limit of datagrams queued on a unix socket (default 10, per network namespace).
+const dgramQueueFile = "/proc/sys/net/unix/max_dgram_qlen"
+
+// warnDgramQueue logs a warning when the kernel queues fewer than 512 datagrams on the access log socket: nginx
+// drops access log lines it cannot send at once, so bursts would be missing from the analytics and metrics.
+func warnDgramQueue(log *slog.Logger) {
+	b, err := os.ReadFile(dgramQueueFile)
+	if err != nil {
+		return // not Linux, or /proc is not readable
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || n >= 512 {
+		return
+	}
+	log.Warn("the kernel queues only a few access log lines: nginx drops lines during request bursts, so they are "+
+		"neither counted nor stored. Start the container with --sysctl net.unix.max_dgram_qlen=512 (see README)",
+		"net.unix.max_dgram_qlen", n)
 }
 
 // headWithoutBody answers HEAD with 200 and no body. promhttp would encode every metric family and log one

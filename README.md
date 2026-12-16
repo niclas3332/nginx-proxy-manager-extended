@@ -15,8 +15,12 @@ docker run -d --name npme \
   -p 8081:8081 \
   -v npme-data:/data \
   -e NPME_MASTER_KEY=<your key> \
+  --sysctl net.unix.max_dgram_qlen=512 \
+  --stop-timeout 30 \
   ghcr.io/niclas3332/nginx-proxy-manager-extended:latest
 ```
+
+`--sysctl net.unix.max_dgram_qlen=512` keeps request bursts in the analytics and metrics, and `--stop-timeout 30` gives `npme` time to store the last requests when the container stops (see [Tracking and analytics](#tracking-and-analytics)).
 
 `NPME_MASTER_KEY` is just random text of at least 32 characters — nothing special, any password generator works (or run `npme genkey`). Keep a copy: without it, stored passwords and API keys can't be decrypted.
 
@@ -143,9 +147,28 @@ Privacy levels:
 | `no_ip` | none | no | yes | yes |
 | `off` | nothing per request | no | no | no |
 
-The geo lookup uses the full IP before it is truncated. A host can override the global level with its `privacy` field (`""` = use the global setting); requests for unknown domains (default server) follow the global level. A stricter level also applies to requests that are already stored; a looser level never restores removed data. `off` still counts the request in `/metrics`.
+The geo lookup uses the full IP before it is truncated. A host can override the global level with its `privacy` field (`""` = use the global setting); requests for unknown domains (default server) follow the global level. A stricter level also applies to requests that are already stored; a looser level never restores removed data. On requests that are already stored, `no_ip` and `off` only remove the IP: these rows stay until the raw retention deletes them (`off` stores no new rows). Truncating or removing stored IPs (after `anonymize_days`, or after a change to a stricter level) runs once an hour, so it can lag up to one hour. `off` still counts the request in `/metrics`.
 
 Retention: raw requests are kept `raw_retention_days` (default 30). Rollups per minute (kept 7 days), per hour (1 year) and per day (forever) count requests, bytes, request time and upstream errors by host, domain, country, status class and bot flag. Daily unique visitors (humans only) and daily top lists (top 100 per host and domain: paths, referrers, browsers, OS, devices, ASNs) are kept forever. All days are UTC days.
+
+Size: with SQLite and the default retention (30 days of raw requests), the analytics work well up to about 20 requests per second on average (about 50 million stored requests). Above that, use PostgreSQL (`NPME_DB_DRIVER=postgres`): queries over raw requests get slow on a large SQLite file.
+
+Request bursts: nginx sends each log line as one datagram and drops a line when the socket queue is full. On Linux this queue holds only 10 datagrams by default (`net.unix.max_dgram_qlen`, set per container), so a burst of requests can lose lines: they are then neither stored nor counted in `/metrics`. Start the container with a larger queue; `npme` logs a warning at start when the value is below 512.
+
+```sh
+docker run ... --sysctl net.unix.max_dgram_qlen=512 ...
+```
+
+```yaml
+services:
+  npme:
+    image: ghcr.io/niclas3332/nginx-proxy-manager-extended:latest
+    sysctls:
+      net.unix.max_dgram_qlen: 512
+    stop_grace_period: 30s
+```
+
+Stopping: when the container stops, `npme` first handles the log lines it has read (up to 5 s) and then stores the queued requests (up to 8 s); requests that are not stored by then are counted in `npme_ingest_dropped_total{reason="shutdown"}`. Docker kills a container 10 s after `docker stop` by default, so give it more time: `docker run --stop-timeout 30` (Compose: `stop_grace_period: 30s`).
 
 Settings (`analytics:read` to read, `settings:write` to change; recorded in the audit log):
 
@@ -177,7 +200,7 @@ IP geolocation by DB-IP, https://db-ip.com, licensed CC BY 4.0. `npme` downloads
 
 `GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up` and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
 
-`/metrics` needs a session or a token with the `metrics:read` scope on all resources (included in the `analytics-readonly` preset). `NPME_METRICS_PUBLIC=1` serves it without authentication; `NPME_ADMIN_ALLOW` still applies.
+`/metrics` needs a session or a token with the `metrics:read` scope on all resources (included in the `analytics-readonly` preset). `NPME_METRICS_PUBLIC=1` serves it without authentication on the admin port only (`NPME_ADMIN_ALLOW` still applies); through an admin host, `/metrics` always needs `metrics:read`.
 
 ```yaml
 scrape_configs:

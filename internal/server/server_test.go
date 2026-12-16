@@ -266,6 +266,7 @@ func TestBodyLimitStreamed(t *testing.T) {
 func TestAdminSocket(t *testing.T) {
 	cfg := testConfig(t.TempDir(), testKey)
 	cfg.RunDir = shortTempDir(t)
+	cfg.MetricsPublic = true // opens /metrics on the admin port only
 	sock := filepath.Join(cfg.RunDir, "admin", "admin.sock")
 	if err := os.Mkdir(filepath.Dir(sock), 0o755); err != nil { // the mode is fixed to 0700
 		t.Fatal(err)
@@ -273,7 +274,7 @@ func TestAdminSocket(t *testing.T) {
 	if err := os.WriteFile(sock, nil, 0o600); err != nil { // stale file from an earlier run
 		t.Fatal(err)
 	}
-	start(t, cfg)
+	r := start(t, cfg)
 	if fi, err := os.Stat(sock); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("socket: %v %v", fi, err)
 	}
@@ -285,8 +286,8 @@ func TestAdminSocket(t *testing.T) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
 		},
 	}}
-	get := func(realIP string) (int, string) {
-		req, _ := http.NewRequest("GET", "http://npme/healthz", nil)
+	get := func(path, realIP string) (int, string) {
+		req, _ := http.NewRequest("GET", "http://npme"+path, nil)
 		if realIP != "" {
 			req.Header.Set("X-Real-IP", realIP)
 		}
@@ -298,10 +299,16 @@ func TestAdminSocket(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(b)
 	}
-	if code, body := get("203.0.113.9"); code != 200 || body != "ok" {
+	if code, body := get("/healthz", "203.0.113.9"); code != 200 || body != "ok" {
 		t.Fatalf("with X-Real-IP: %d %s", code, body)
 	}
-	if code, body := get(""); code != 400 || !strings.Contains(body, `"bad_client_ip"`) {
+	if code, body := get("/healthz", ""); code != 400 || !strings.Contains(body, `"bad_client_ip"`) {
 		t.Fatalf("without X-Real-IP: %d %s", code, body)
+	}
+	if code, body := r.do(t, "GET", "/metrics", "", nil); code != 200 || !strings.Contains(body, "npme_ingest_lines_total") {
+		t.Fatalf("public /metrics on the admin port: %d %.200s", code, body)
+	}
+	if code, body := get("/metrics", "203.0.113.9"); code != 401 || !strings.Contains(body, `"unauthenticated"`) {
+		t.Fatalf("/metrics through the admin socket: %d %.200s", code, body)
 	}
 }
