@@ -15,12 +15,11 @@ import (
 )
 
 const (
-	jobChunk      = 5000 // rows per statement and Exec of the write jobs
-	truncChunk    = 1000 // rows per Exec when IPs are truncated in Go (one UPDATE per row)
-	minuteKeep    = 7 * dayMS
-	hourKeep      = 365 * dayMS
-	kvPrunedDay   = "retention:pruned_day"
-	dictPruneJoin = "LEFT JOIN an_requests r ON r.%s = x.id WHERE r.id IS NULL"
+	jobChunk    = 5000 // rows per statement and Exec of the write jobs
+	truncChunk  = 1000 // rows per Exec when IPs are truncated in Go (one UPDATE per row)
+	minuteKeep  = 7 * dayMS
+	hourKeep    = 365 * dayMS
+	kvPrunedDay = "retention:pruned_day"
 )
 
 // rowKey is the physical row identifier used for chunked deletes on tables
@@ -139,12 +138,16 @@ func (j *Jobs) Prune(ctx context.Context) error {
 	if done {
 		return nil
 	}
+	// Request IDs only grow: rows with id <= maxID are all visible now, rows
+	// stored later have a larger id and are checked again in the delete.
+	var maxID int64
+	if err := j.db.R.QueryRowContext(ctx, "SELECT COALESCE(MAX(id), 0) FROM an_requests").Scan(&maxID); err != nil {
+		return fmt.Errorf("prune: read max request id: %w", err)
+	}
 	for _, d := range []struct{ table, col string }{
 		{"an_paths", "path_id"}, {"an_agents", "agent_id"}, {"an_referrers", "referrer_id"},
 	} {
-		stmt := "DELETE FROM " + d.table + " WHERE id IN (SELECT x.id FROM " + d.table + " x " +
-			fmt.Sprintf(dictPruneJoin, d.col) + " LIMIT " + strconv.Itoa(jobChunk) + ")"
-		if _, err := j.execChunks(ctx, stmt, nil, j.w.ResetDictionaries); err != nil {
+		if err := j.pruneDict(ctx, d.table, d.col, maxID); err != nil {
 			return fmt.Errorf("prune %s: %w", d.table, err)
 		}
 	}
@@ -153,6 +156,45 @@ func (j *Jobs) Prune(ctx context.Context) error {
 	})
 	if err != nil {
 		return fmt.Errorf("prune: %w", err)
+	}
+	return nil
+}
+
+// pruneDict finds the entries of table that no request up to maxID uses with
+// a full scan on the reader, off the writer. It then deletes them through the
+// writer in chunks, skipping entries that a request stored after maxID uses,
+// and clears the writer's dictionary caches in every deleting Exec, so no
+// batch uses a deleted ID.
+func (j *Jobs) pruneDict(ctx context.Context, table, col string, maxID int64) error {
+	rs, err := j.db.R.QueryContext(ctx, j.db.Rebind("SELECT x.id FROM "+table+" x LEFT JOIN an_requests r ON r."+col+
+		" = x.id AND r.id <= ? WHERE r.id IS NULL"), maxID)
+	if err != nil {
+		return err
+	}
+	var ids []any
+	for rs.Next() {
+		var id int64
+		if err := rs.Scan(&id); err != nil {
+			_ = rs.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rs.Err(), rs.Close()); err != nil {
+		return err
+	}
+	for chunk := range chunks(ids, jobChunk) {
+		stmt := j.db.Rebind("DELETE FROM " + table + " WHERE id IN (" + placeholders(len(chunk)) +
+			") AND NOT EXISTS (SELECT 1 FROM an_requests r WHERE r.id > ? AND r." + col + " = " + table + ".id)")
+		args := append(append([]any{}, chunk...), maxID)
+		err := j.w.Exec(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, stmt, args...)
+			j.w.ResetDictionaries()
+			return err
+		})
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -228,7 +270,7 @@ func (j *Jobs) Anonymize(ctx context.Context, s *Snapshot) error {
 // prefix (ip_state 1), at most truncChunk rows per Exec. An IP that does not
 // parse becomes "".
 func (j *Jobs) truncate(ctx context.Context, cond string, args []any) error {
-	sel := j.db.Rebind("SELECT id, ip FROM an_requests WHERE " + cond + " ORDER BY id LIMIT " + strconv.Itoa(truncChunk))
+	sel := j.db.Rebind("SELECT id, ip FROM an_requests WHERE " + cond + " LIMIT " + strconv.Itoa(truncChunk))
 	upd := j.db.Rebind("UPDATE an_requests SET ip = ?, ip_state = 1 WHERE id = ?")
 	for {
 		var n int
