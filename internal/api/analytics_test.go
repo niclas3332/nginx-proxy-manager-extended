@@ -174,4 +174,14 @@ func TestAnalyticsAPIHostGrant(t *testing.T) {
 	if got := domains(nil, cookie); !slices.Equal(got, []string{"_", "a.example.com", "b.example.com"}) {
 		t.Fatalf("session sees %v", got)
 	}
+
+	old := strconv.FormatInt(time.Now().Add(-60*24*time.Hour).UnixMilli(), 10)
+	for _, c := range []struct{ query, code string }{
+		{"asn=abc", "invalid_input"}, {"status=99", "invalid_input"}, {"path=/&from=" + old, "range_outside_raw_retention"},
+	} {
+		rec := f.do("GET", "/api/v1/analytics/summary?"+c.query, "", nil, cookie)
+		if rec.Code != 422 || decode(t, rec)["code"] != c.code {
+			t.Fatalf("%s: %d %s", c.query, rec.Code, rec.Body)
+		}
+	}
 }

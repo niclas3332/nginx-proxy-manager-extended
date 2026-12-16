@@ -136,3 +136,155 @@ func TestQueries(t *testing.T) {
 		}
 	})
 }
+
+func TestRawOnlyFilters(t *testing.T) {
+	storetest.ForEachDSN(t, func(t *testing.T, driver config.DBDriver, dsn string) {
+		d := openTestDB(t, driver, dsn)
+		ctx := context.Background()
+		w := NewWriter(d, metrics.New(), nil)
+		startWriter(t, w)
+		now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+		clock := func() time.Time { return now }
+
+		chrome := Client{Browser: "Chrome", OS: "Windows", Device: "desktop"}
+		firefox := Client{Browser: "Firefox", OS: "Linux", Device: "desktop"}
+		row := func(ago time.Duration, path string, status int, c Client, country string, asn uint32, ip string, ipState int, visitor int64) Row {
+			return Row{Request: Request{TS: now.Add(-ago).UnixMilli(), HostID: "h1", Domain: "example.com", Method: "GET", Path: path,
+				Status: status, UA: "ua-" + c.Browser, BytesOut: 10, RequestMS: 5},
+				IP: ip, IPState: ipState, Geo: Geo{Country: country, ASN: asn}, Client: c, Visitor: visitor}
+		}
+		a := row(50*time.Minute, "/a", 200, chrome, "DE", 64500, "203.0.113.5", 0, 1)
+		a.Referrer, a.ReferrerDomain = "https://www.example.test/", "www.example.test"
+		for _, r := range []Row{a,
+			row(40*time.Minute, "/a", 404, chrome, "DE", 64501, "192.0.2.0/24", 1, 2),
+			row(30*time.Minute, "/b", 404, firefox, "US", 64500, "203.0.113.77", 2, 3), // no_ip row
+			row(20*time.Minute, "/a", 200, firefox, "FR", 0, "203.0.113.9", 0, 1),
+			row(10*time.Minute, "/b", 500, chrome, "US", 64500, "203.0.113.5", 0, 4),
+			row(60*24*time.Hour, "/a", 200, chrome, "DE", 64500, "203.0.113.5", 0, 5), // outside the raw retention
+		} {
+			w.Enqueue(r)
+		}
+		syncWriter(t, w)
+		q := NewQuery(d, clock, nil)
+		hour := Filter{From: now.Add(-time.Hour), To: now}
+		all, err := q.Requests(ctx, hour, "", 0)
+		if err != nil || len(all.Items) != 5 {
+			t.Fatalf("all rows: %d, err %v", len(all.Items), err)
+		}
+
+		for _, c := range []struct {
+			raw  RawFilter
+			want int64
+		}{
+			{RawFilter{Path: "/a"}, 3},
+			{RawFilter{Browser: "Chrome", Status: 404}, 1},
+			{RawFilter{ASN: 64500}, 3},
+			{RawFilter{IP: "203.0.113.77"}, 0},
+			{RawFilter{IP: "203.0.113.5"}, 2},
+			{RawFilter{IP: "192.0.2.0/24"}, 1},
+			{RawFilter{ReferrerDomain: "www.example.test"}, 1},
+			{RawFilter{OS: "Linux", Device: "desktop"}, 2},
+		} {
+			f := hour
+			f.Raw = c.raw
+			s, err := q.Summary(ctx, f, false)
+			if err != nil || s.Requests != c.want {
+				t.Fatalf("%+v: summary requests %d, want %d, err %v", c.raw, s.Requests, c.want, err)
+			}
+			ts, err := q.Timeseries(ctx, f, "none")
+			if err != nil || len(ts.Series) != 1 {
+				t.Fatalf("%+v: timeseries %+v, err %v", c.raw, ts, err)
+			}
+			var sum int64
+			for _, p := range ts.Series[0].Points {
+				sum += p.Requests
+			}
+			if sum != c.want {
+				t.Fatalf("%+v: timeseries sum %d, want %d", c.raw, sum, c.want)
+			}
+			page, err := q.Requests(ctx, f, "", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[int64]bool{}
+			for _, r := range page.Items {
+				got[r.ID] = true
+			}
+			for _, r := range all.Items {
+				if f.Match(r) != got[r.ID] {
+					t.Fatalf("%+v: Match(row %d) = %v, SQL %v", c.raw, r.ID, f.Match(r), got[r.ID])
+				}
+			}
+		}
+
+		f := hour
+		f.Raw.Path = "/a"
+		if s, err := q.Summary(ctx, f, false); err != nil || s.Visitors == nil || *s.Visitors != 2 {
+			t.Fatalf("path /a visitors = %v, err %v", s.Visitors, err)
+		}
+		top, err := q.Top(ctx, f, "countries", 0)
+		if err != nil || top.Source != "raw" || len(top.Items) != 2 || top.Items[0].Key != "DE" || top.Items[0].Requests != 2 || top.Items[1].Key != "FR" {
+			t.Fatalf("top countries with path /a = %+v, err %v", top, err)
+		}
+
+		old := Filter{From: now.Add(-60 * 24 * time.Hour), To: now.Add(-59 * 24 * time.Hour), Raw: RawFilter{Path: "/a"}}
+		if _, err := q.Summary(ctx, old, false); !errors.Is(err, ErrOutsideRawRetention) {
+			t.Fatalf("old summary: err %v", err)
+		}
+		if _, err := q.Timeseries(ctx, old, "none"); !errors.Is(err, ErrOutsideRawRetention) {
+			t.Fatalf("old timeseries: err %v", err)
+		}
+		if _, err := q.Top(ctx, old, "countries", 0); !errors.Is(err, ErrOutsideRawRetention) {
+			t.Fatalf("old top: err %v", err)
+		}
+		// 20 days back: the previous 20 days start before the 30 day raw retention.
+		s, err := q.Summary(ctx, Filter{From: now.Add(-20 * 24 * time.Hour), To: now, Raw: RawFilter{Path: "/a"}}, true)
+		if err != nil || s.Requests != 3 || s.Previous != nil {
+			t.Fatalf("compare = %+v previous %v, err %v", s.Totals, s.Previous, err)
+		}
+	})
+}
+
+func TestTimeseriesGroupByDomain(t *testing.T) {
+	storetest.ForEachDSN(t, func(t *testing.T, driver config.DBDriver, dsn string) {
+		d := openTestDB(t, driver, dsn)
+		ctx := context.Background()
+		w := NewWriter(d, metrics.New(), nil)
+		startWriter(t, w)
+		now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+		clock := func() time.Time { return now }
+		for i, domain := range []string{"a.example.com", "a.example.com", "b.example.com"} {
+			w.Enqueue(Row{Request: Request{TS: now.Add(-time.Duration(10+i*10) * time.Minute).UnixMilli(), HostID: "h1", Domain: domain,
+				Method: "GET", Path: "/", Status: 200}})
+		}
+		syncWriter(t, w)
+		if err := NewJobs(d, w, clock, nil, nil).Rollup(ctx); err != nil {
+			t.Fatal(err)
+		}
+		q := NewQuery(d, clock, nil)
+		// Rollups, and raw rows through a raw-only filter.
+		for _, f := range []Filter{{From: now.Add(-time.Hour), To: now}, {From: now.Add(-time.Hour), To: now, Raw: RawFilter{Status: 200}}} {
+			byDomain, err := q.Timeseries(ctx, f, "domain")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(byDomain.Series) != 2 || byDomain.Series[0].Key != "a.example.com" || byDomain.Series[1].Key != "b.example.com" {
+				t.Fatalf("raw %v: series = %+v", f.NeedsRaw(), byDomain.Series)
+			}
+			none, err := q.Timeseries(ctx, f, "none")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var total int64
+			for i, p := range none.Series[0].Points {
+				if sum := byDomain.Series[0].Points[i].Requests + byDomain.Series[1].Points[i].Requests; sum != p.Requests {
+					t.Fatalf("raw %v: bucket %d: domains sum %d, none %d", f.NeedsRaw(), p.T, sum, p.Requests)
+				}
+				total += p.Requests
+			}
+			if total != 3 {
+				t.Fatalf("raw %v: total %d, want 3", f.NeedsRaw(), total)
+			}
+		}
+	})
+}

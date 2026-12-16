@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -87,13 +88,22 @@ type AnalyticsFilterParams struct {
 	Country     string `query:"country" example:"DE" doc:"Only this ISO 3166-1 alpha-2 country code"`
 	StatusClass string `query:"status_class" example:"5" doc:"Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"`
 	Bots        string `query:"bots" example:"exclude" doc:"include (default), exclude or only"`
+
+	Path           string `query:"path" example:"/index.html" doc:"Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention."`
+	ReferrerDomain string `query:"referrer_domain" example:"www.example.test" doc:"Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention."`
+	Browser        string `query:"browser" example:"Chrome" doc:"Only this browser name. Raw-only filter: needs a range inside the raw retention."`
+	OS             string `query:"os" example:"Windows" doc:"Only this operating system name. Raw-only filter: needs a range inside the raw retention."`
+	Device         string `query:"device" example:"mobile" doc:"Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention."`
+	ASN            string `query:"asn" example:"64500" doc:"Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention."`
+	IP             string `query:"ip" example:"203.0.113.5" doc:"Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."`
+	Status         string `query:"status" example:"404" doc:"Only this status code (100..599). Raw-only filter: needs a range inside the raw retention."`
 }
 
 type AnalyticsTotalsBody struct {
 	Requests      int64   `json:"requests"`
 	BytesOut      int64   `json:"bytes_out" doc:"Bytes sent to clients"`
 	BytesIn       int64   `json:"bytes_in" doc:"Request bytes received"`
-	Visitors      *int64  `json:"visitors" nullable:"true" doc:"Unique visitors without bots: the daily visitors of the whole closed UTC days in the range plus the distinct visitors of the raw rows of the rest. The visitor hash changes every UTC day, so a visitor on several days counts once per day. With the country, status_class or bots filter only raw rows count; null when the range then starts before the raw retention."`
+	Visitors      *int64  `json:"visitors" nullable:"true" doc:"Unique visitors without bots: the daily visitors of the whole closed UTC days in the range plus the distinct visitors of the raw rows of the rest. The visitor hash changes every UTC day, so a visitor on several days counts once per day. With the country, status_class or bots filter only raw rows count; null when the range then starts before the raw retention. With a raw-only filter: the distinct visitors of the raw rows of the range."`
 	ErrorRate     float64 `json:"error_rate" doc:"5xx responses / requests (0..1)"`
 	AvgResponseMS float64 `json:"avg_response_ms" doc:"Average request time in milliseconds"`
 }
@@ -121,7 +131,7 @@ type analyticsPointBody struct {
 }
 
 type analyticsSeriesBody struct {
-	Key    string               `json:"key" doc:"all (group_by none), host ID (_ = default server), country code (unknown = no country), status class (1xx..5xx, other), or other (the rest after the 10 largest series)"`
+	Key    string               `json:"key" doc:"all (group_by none), host ID (_ = default server), domain (_ = default server), country code (unknown = no country), status class (1xx..5xx, other), or other (the rest after the 10 largest series)"`
 	Points []analyticsPointBody `json:"points" doc:"Every bucket from the start of the bucket that contains from up to to, oldest first; buckets without requests have zeros. At most 5000 buckets (422 invalid_input for longer ranges)."`
 }
 
@@ -135,7 +145,7 @@ type analyticsTimeseriesBody struct {
 
 type analyticsTimeseriesInput struct {
 	AnalyticsFilterParams
-	GroupBy string `query:"group_by" example:"status_class" doc:"none (default), host, country or status_class"`
+	GroupBy string `query:"group_by" example:"status_class" doc:"none (default), host, domain, country or status_class"`
 }
 
 type analyticsTimeseriesOutput struct{ Body analyticsTimeseriesBody }
@@ -277,6 +287,30 @@ func analyticsFilter(ctx context.Context, d Deps, in AnalyticsFilterParams) (ana
 		}
 		f.StatusClass = n
 	}
+	f.Raw = analytics.RawFilter{Path: in.Path, ReferrerDomain: strings.ToLower(in.ReferrerDomain), Browser: in.Browser, OS: in.OS, Device: in.Device}
+	if in.ASN != "" {
+		n, err := strconv.ParseInt(in.ASN, 10, 64)
+		if err != nil || n < 1 {
+			return analytics.Filter{}, invalidAnalyticsInput("asn", "must be a decimal number of 1 or more")
+		}
+		f.Raw.ASN = n
+	}
+	if in.Status != "" {
+		n, err := strconv.Atoi(in.Status)
+		if err != nil || n < 100 || n > 599 {
+			return analytics.Filter{}, invalidAnalyticsInput("status", "must be between 100 and 599")
+		}
+		f.Raw.Status = n
+	}
+	if in.IP != "" {
+		if a, err := netip.ParseAddr(in.IP); err == nil {
+			f.Raw.IP = a.Unmap().String()
+		} else if pfx, err := netip.ParsePrefix(in.IP); err == nil {
+			f.Raw.IP = pfx.String()
+		} else {
+			return analytics.Filter{}, invalidAnalyticsInput("ip", "must be an IP address or a CIDR")
+		}
+	}
 	p, _ := authz.FromContext(ctx)
 	if p.Can(authz.ScopeAnalyticsRead, authz.KindHost, "*") {
 		return f, nil
@@ -320,7 +354,7 @@ func analyticsQueryError(ctx context.Context, d Deps, err error) error {
 	case errors.Is(err, analytics.ErrOutsideRawRetention):
 		days := d.Analytics.Settings().RawRetentionDays
 		return Err(http.StatusUnprocessableEntity, "range_outside_raw_retention", err.Error(),
-			fmt.Sprintf("Raw request rows are kept %d days (raw_retention_days). Choose a range that starts within the last %d days; "+
+			fmt.Sprintf("Raw request rows are kept %d days (raw_retention_days). Choose a range that starts within the last %d days, or remove the path, referrer_domain, browser, os, device, asn, ip and status filters; "+
 				"for older ranges use domains, paths, referrers, browsers, os, devices, countries, asns or status (paths, referrers, browsers, os, devices and asns without the country, status_class and bots filters).", days, days))
 	case errors.Is(err, analytics.ErrRangeTooLong):
 		return Err(http.StatusUnprocessableEntity, "invalid_input", err.Error(),
@@ -345,7 +379,8 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		OperationID: "get-analytics-summary", Method: http.MethodGet, Path: "/api/v1/analytics/summary",
 		Summary: "Get analytics totals", Tags: []string{"analytics"},
 		Description: "Requests, traffic, visitors, error rate and average response time of a range, read from the minute, hour or day rollups (see the timeseries step). " +
-			"The range starts at the start of the bucket that contains from, so that bucket is counted whole. Tokens see only the hosts they have analytics:read for.",
+			"The range starts at the start of the bucket that contains from, so that bucket is counted whole. Tokens see only the hosts they have analytics:read for. " +
+			"With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status) the totals come from raw rows: 422 range_outside_raw_retention when from is before the raw retention; with compare=previous, previous is left out when the previous range starts before it.",
 	}, OpMeta{Scope: authz.ScopeAnalyticsRead}, func(ctx context.Context, in *analyticsSummaryInput) (*analyticsSummaryOutput, error) {
 		q, f, err := analyticsQuery(ctx, d, in.AnalyticsFilterParams)
 		if err != nil {
@@ -369,7 +404,8 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "get-analytics-timeseries", Method: http.MethodGet, Path: "/api/v1/analytics/timeseries",
 		Summary: "Get analytics over time", Tags: []string{"analytics"},
-		Description: "Requests, traffic, 5xx errors and average response time per bucket, optionally one series per host, country or status class.",
+		Description: "Requests, traffic, 5xx errors and average response time per bucket, optionally one series per host, domain, country or status class. " +
+			"With a raw-only filter (path, referrer_domain, browser, os, device, asn, ip, status) the buckets are built from raw rows (422 range_outside_raw_retention when from is before the raw retention).",
 	}, OpMeta{Scope: authz.ScopeAnalyticsRead}, func(ctx context.Context, in *analyticsTimeseriesInput) (*analyticsTimeseriesOutput, error) {
 		q, f, err := analyticsQuery(ctx, d, in.AnalyticsFilterParams)
 		if err != nil {
@@ -399,7 +435,7 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		Description: "Ordered by requests (slowest_paths: by average response time). Whole closed UTC days in the range come from daily data, the rest from raw rows " +
 			"(source raw, daily or mixed): domains, countries and status classes from the day rollups; paths, referrers, browsers, os, devices and asns " +
 			"from the daily top lists, which keep the 100 largest keys per day, host and domain, so their sums are approximate. " +
-			"ips, slowest_paths and bots, and paths, referrers, browsers, os, devices and asns with the country, status_class or bots filter, read raw rows for the whole range " +
+			"ips, slowest_paths and bots, paths, referrers, browsers, os, devices and asns with the country, status_class or bots filter, and every dimension with a raw-only filter, read raw rows for the whole range " +
 			"(422 range_outside_raw_retention when it starts before the raw retention). Keys are cut to 512 characters.",
 	}, OpMeta{Scope: authz.ScopeAnalyticsRead}, func(ctx context.Context, in *analyticsTopInput) (*analyticsTopOutput, error) {
 		q, f, err := analyticsQuery(ctx, d, in.AnalyticsFilterParams)

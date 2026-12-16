@@ -46,7 +46,23 @@ type Filter struct {
 	// StatusClass 1..5 (1xx..5xx); 0 = any.
 	StatusClass int
 	Bots        string // include (default) | exclude | only
+	Raw         RawFilter
 }
+
+// RawFilter holds the filters only raw rows can apply ("" and 0 = any). A
+// query with one of them reads raw rows for the whole range.
+type RawFilter struct {
+	Path, ReferrerDomain, Browser, OS, Device string
+	IP                                        string // full IP or CIDR as stored; never matches rows without IP
+	ASN                                       int64
+	Status                                    int // status code 100..599
+}
+
+// NeedsRaw reports whether f has a filter only raw rows can apply.
+func (f Filter) NeedsRaw() bool { return f.Raw != RawFilter{} }
+
+// errRawFilters is returned when a raw-only filter is used outside the raw retention.
+var errRawFilters = fmt.Errorf("%w: the path, referrer_domain, browser, os, device, asn, ip and status filters need raw rows", ErrOutsideRawRetention)
 
 func (f Filter) validate() error {
 	if !f.From.Before(f.To) {
@@ -60,13 +76,46 @@ func (f Filter) validate() error {
 	default:
 		return &hosts.ValidationError{Field: "bots", Reason: "must be include, exclude or only"}
 	}
+	if f.Raw.ASN < 0 {
+		return &hosts.ValidationError{Field: "asn", Reason: "must be 1 or more"}
+	}
+	if f.Raw.Status != 0 && (f.Raw.Status < 100 || f.Raw.Status > 599) {
+		return &hosts.ValidationError{Field: "status", Reason: "must be between 100 and 599"}
+	}
 	return nil
 }
 
-// onlyHostFilters reports whether f has no country, status class or bot
-// filter: the daily visitors and top lists can only filter by host and domain.
+// Match reports whether r passes every filter of f except From and To, with
+// the same rules as the SQL on raw rows (used by the live stream).
+func (f Filter) Match(r RequestRow) bool {
+	host := storedHostID(r.HostID)
+	rf := f.Raw
+	switch {
+	case f.HostIDs != nil && !slices.Contains(f.HostIDs, host),
+		f.Host != "" && storedHostID(f.Host) != host,
+		f.Domain != "" && f.Domain != r.Domain,
+		f.Country != "" && f.Country != r.Country,
+		f.StatusClass != 0 && f.StatusClass != StatusClass(r.Status),
+		f.Bots == "exclude" && r.Bot,
+		f.Bots == "only" && !r.Bot,
+		rf.Path != "" && rf.Path != r.Path,
+		rf.ReferrerDomain != "" && rf.ReferrerDomain != r.ReferrerDomain,
+		rf.Browser != "" && rf.Browser != r.Browser,
+		rf.OS != "" && rf.OS != r.OS,
+		rf.Device != "" && rf.Device != r.Device,
+		rf.ASN != 0 && rf.ASN != r.ASN,
+		rf.IP != "" && (r.IPState == "none" || rf.IP != r.IP),
+		rf.Status != 0 && rf.Status != r.Status:
+		return false
+	}
+	return true
+}
+
+// onlyHostFilters reports whether f has no country, status class, bot or
+// raw-only filter: the daily visitors and top lists can only filter by host
+// and domain.
 func (f Filter) onlyHostFilters() bool {
-	return f.Country == "" && f.StatusClass == 0 && (f.Bots == "" || f.Bots == "include")
+	return f.Country == "" && f.StatusClass == 0 && (f.Bots == "" || f.Bots == "include") && !f.NeedsRaw()
 }
 
 // Query answers analytics queries on the reader pool. Every call has a 15 s
@@ -94,7 +143,8 @@ type Totals struct {
 	// Visitors: non-bot visitors, the sum of the closed days' visitors plus
 	// the distinct visitor hashes of the raw rows of the rest of the range.
 	// With a country, status class or bot filter only raw rows count; nil
-	// when the range then starts before the raw retention.
+	// when the range then starts before the raw retention. With a raw-only
+	// filter: the distinct visitor hashes of the raw rows of the range.
 	Visitors      *int64
 	ErrorRate     float64 // 5xx / requests
 	AvgResponseMS float64
@@ -168,7 +218,7 @@ type Page struct {
 var TopDimensions = []string{"domains", "paths", "referrers", "browsers", "os", "devices", "countries", "asns", "status", "ips", "slowest_paths", "bots"}
 
 // GroupBys are the group_by values of Timeseries.
-var GroupBys = []string{"none", "host", "country", "status_class"}
+var GroupBys = []string{"none", "host", "domain", "country", "status_class"}
 
 // run calls fn with the query timeout and turns its expiry into ErrQueryTimeout.
 func (q *Query) run(ctx context.Context, fn func(ctx context.Context) error) error {
@@ -335,6 +385,42 @@ func dims(w *where, f Filter, p, statusClass string) {
 	}
 }
 
+// rawScope adds the range [from, to) on ts and every filter of f for raw rows
+// of an_requests. p is the table alias with its dot, or "".
+func rawScope(w *where, f Filter, p string, from, to int64) {
+	scope(w, f, p, "ts", from, to)
+	dims(w, f, p, rawStatusClass(p))
+	rf := f.Raw
+	if rf.Path != "" {
+		w.add(p+"path_id IN (SELECT id FROM an_paths WHERE hash = ? AND path = ?)", textHash(rf.Path), rf.Path)
+	}
+	if rf.ReferrerDomain != "" {
+		w.add(p+"referrer_id IN (SELECT id FROM an_referrers WHERE domain = ?)", rf.ReferrerDomain)
+	}
+	var agent where
+	if rf.Browser != "" {
+		agent.add("browser = ?", rf.Browser)
+	}
+	if rf.OS != "" {
+		agent.add("os = ?", rf.OS)
+	}
+	if rf.Device != "" {
+		agent.add("device = ?", rf.Device)
+	}
+	if len(agent.parts) > 0 {
+		w.add(p+"agent_id IN (SELECT id FROM an_agents WHERE "+agent.String()+")", agent.args...)
+	}
+	if rf.ASN != 0 {
+		w.add(p+"asn = ?", rf.ASN)
+	}
+	if rf.IP != "" {
+		w.add(p+"ip = ? AND "+p+"ip_state < 2", rf.IP)
+	}
+	if rf.Status != 0 {
+		w.add(p+"status = ?", rf.Status)
+	}
+}
+
 func rawStatusClass(p string) string {
 	return "CASE WHEN " + p + "status BETWEEN 100 AND 599 THEN " + p + "status / 100 ELSE 0 END"
 }
@@ -364,21 +450,35 @@ func statusClassKey(c string) string {
 // Summary returns the totals of f from the rollups and, with compare, of the
 // range of the same length right before it. Both ranges use the step of f;
 // the range starts at From aligned down to the step, so the previous range
-// ends exactly where the current one starts.
+// ends exactly where the current one starts. With a raw-only filter both
+// ranges read raw rows: a range starting before the raw retention returns
+// ErrOutsideRawRetention; with compare, a previous range starting before it
+// leaves Previous nil.
 func (q *Query) Summary(ctx context.Context, f Filter, compare bool) (Summary, error) {
 	if err := f.validate(); err != nil {
 		return Summary{}, err
 	}
+	raw := f.NeedsRaw()
+	if raw && !q.inRaw(f.From) {
+		return Summary{}, errRawFilters
+	}
 	_, table, size := q.step(f)
 	from, to := alignDown(f.From.UnixMilli(), size), f.To.UnixMilli()
+	totals := func(ctx context.Context, from, to int64) (Totals, error) {
+		if raw {
+			return q.rawTotals(ctx, f, from, to)
+		}
+		return q.totals(ctx, f, table, from, to)
+	}
 	var s Summary
 	err := q.run(ctx, func(ctx context.Context) error {
 		var err error
-		if s.Totals, err = q.totals(ctx, f, table, from, to); err != nil {
+		if s.Totals, err = totals(ctx, from, to); err != nil {
 			return err
 		}
-		if compare {
-			prev, err := q.totals(ctx, f, table, from-(to-from), from)
+		prevFrom := from - (to - from)
+		if compare && (!raw || q.inRaw(time.UnixMilli(prevFrom))) {
+			prev, err := totals(ctx, prevFrom, from)
 			if err != nil {
 				return err
 			}
@@ -412,6 +512,28 @@ FROM `+table+` WHERE `+w.String()), w.args...).Scan(&t.Requests, &t.BytesOut, &t
 	return t, nil
 }
 
+// rawTotals sums the raw rows of [from, to); visitors are the distinct
+// visitor hashes of the non-bot rows.
+func (q *Query) rawTotals(ctx context.Context, f Filter, from, to int64) (Totals, error) {
+	var w where
+	rawScope(&w, f, "", from, to)
+	var t Totals
+	var timeSum, errs, visitors int64
+	err := q.db.R.QueryRowContext(ctx, q.db.Rebind(`SELECT COUNT(*), COALESCE(SUM(bytes_out), 0), COALESCE(SUM(bytes_in), 0),
+	COALESCE(SUM(request_ms), 0), COALESCE(SUM(CASE WHEN status BETWEEN 500 AND 599 THEN 1 ELSE 0 END), 0),
+	COUNT(DISTINCT CASE WHEN bot = 0 THEN visitor END)
+FROM an_requests WHERE `+w.String()), w.args...).Scan(&t.Requests, &t.BytesOut, &t.BytesIn, &timeSum, &errs, &visitors)
+	if err != nil {
+		return Totals{}, fmt.Errorf("raw totals: %w", err)
+	}
+	if t.Requests > 0 {
+		t.ErrorRate = float64(errs) / float64(t.Requests)
+		t.AvgResponseMS = float64(timeSum) / float64(t.Requests)
+	}
+	t.Visitors = &visitors
+	return t, nil
+}
+
 // visitors counts the non-bot visitors of [from, to). With only host and
 // domain filters it sums an_visitors_day for the whole closed days and counts
 // distinct visitors in the raw rows of the rest (the visitor hash changes
@@ -440,8 +562,7 @@ func (q *Query) visitors(ctx context.Context, f Filter, from, to int64) (*int64,
 	}
 	for _, p := range raw {
 		var w where
-		scope(&w, f, "", "ts", p.from, p.to)
-		dims(&w, f, "", rawStatusClass(""))
+		rawScope(&w, f, "", p.from, p.to)
 		w.add("bot = 0")
 		var c int64
 		if err := q.db.R.QueryRowContext(ctx, q.db.Rebind("SELECT COUNT(DISTINCT visitor) FROM an_requests WHERE "+w.String()),
@@ -454,11 +575,13 @@ func (q *Query) visitors(ctx context.Context, f Filter, from, to int64) (*int64,
 }
 
 // Timeseries returns every bucket from From aligned down to the step up to To
-// (buckets without requests are zero), grouped by none | host | country |
-// status_class. The 10 keys with the most requests get their own series, the
-// rest is merged into "other". group_by none always has the series "all"; the
-// other groupings have one series per key with requests. More than 5000
-// buckets return ErrRangeTooLong.
+// (buckets without requests are zero), grouped by none | host | domain |
+// country | status_class. The 10 keys with the most requests get their own
+// series, the rest is merged into "other". group_by none always has the series
+// "all"; the other groupings have one series per key with requests. More than
+// 5000 buckets return ErrRangeTooLong. With a raw-only filter the buckets are
+// built from raw rows with the same step and alignment; a range starting
+// before the raw retention then returns ErrOutsideRawRetention.
 func (q *Query) Timeseries(ctx context.Context, f Filter, groupBy string) (Timeseries, error) {
 	if err := f.validate(); err != nil {
 		return Timeseries{}, err
@@ -466,16 +589,23 @@ func (q *Query) Timeseries(ctx context.Context, f Filter, groupBy string) (Times
 	if groupBy == "" {
 		groupBy = "none"
 	}
-	var key string
+	raw := f.NeedsRaw()
+	statusClass := "r.status_class"
+	if raw {
+		statusClass = rawStatusClass("r.")
+	}
+	var key, join string
 	switch groupBy {
 	case "none":
 		key = "'all'"
 	case "host":
-		key = "host_id"
+		key = "r.host_id"
+	case "domain":
+		key, join = "x.name", " JOIN an_domains x ON x.id = r.domain_id"
 	case "country":
-		key = "country"
+		key = "r.country"
 	case "status_class":
-		key = "CAST(status_class AS TEXT)"
+		key = "CAST(" + statusClass + " AS TEXT)"
 	default:
 		return Timeseries{}, &hosts.ValidationError{Field: "group_by", Reason: "must be one of " + strings.Join(GroupBys, ", ")}
 	}
@@ -486,20 +616,31 @@ func (q *Query) Timeseries(ctx context.Context, f Filter, groupBy string) (Times
 		return Timeseries{}, fmt.Errorf("%w: %d %s buckets, at most %d", ErrRangeTooLong, n, name, maxBuckets)
 	}
 	var w where
-	scope(&w, f, "", "bucket", from, to)
-	dims(&w, f, "", "status_class")
-	group := "bucket"
+	query := `SELECT r.bucket, ` + key + `, SUM(r.requests), SUM(r.bytes_out),
+	SUM(CASE WHEN r.status_class = 5 THEN r.requests ELSE 0 END), SUM(r.time_sum_ms)
+FROM ` + table + ` r`
+	if raw {
+		if !q.inRaw(f.From) {
+			return Timeseries{}, errRawFilters
+		}
+		rawScope(&w, f, "r.", from, to)
+		query = `SELECT r.ts - r.ts % ` + strconv.FormatInt(size, 10) + `, ` + key + `, COUNT(*), SUM(r.bytes_out),
+	SUM(CASE WHEN r.status BETWEEN 500 AND 599 THEN 1 ELSE 0 END), SUM(r.request_ms)
+FROM an_requests r`
+	} else {
+		scope(&w, f, "r.", "bucket", from, to)
+		dims(&w, f, "r.", statusClass)
+	}
+	group := "1"
 	if groupBy != "none" {
-		group += ", " + key
+		group += ", 2"
 	}
 
 	type acc struct{ req, bytes, errs, time int64 }
 	buckets := map[string]map[int64]*acc{}
 	totals := map[string]int64{}
 	err := q.run(ctx, func(ctx context.Context) error {
-		return q.each(ctx, `SELECT bucket, `+key+`, SUM(requests), SUM(bytes_out),
-	SUM(CASE WHEN status_class = 5 THEN requests ELSE 0 END), SUM(time_sum_ms)
-FROM `+table+` WHERE `+w.String()+` GROUP BY `+group, w.args, func(rs *sql.Rows) error {
+		return q.each(ctx, query+join+` WHERE `+w.String()+` GROUP BY `+group, w.args, func(rs *sql.Rows) error {
 			var t int64
 			var k string
 			var a acc
@@ -607,9 +748,9 @@ var dailyTopKinds = map[string]string{
 // domains), browsers, os, devices and asns from the daily top lists. Status
 // keys are codes (200) from raw rows only, else classes (2xx). ips,
 // slowest_paths and bots, and the daily top-list dimensions with a country,
-// status class or bot filter, read raw rows for the whole range and return
-// ErrOutsideRawRetention when it starts before the raw retention. Keys are
-// cut to 512 characters.
+// status class or bot filter, and every dimension with a raw-only filter, read
+// raw rows for the whole range and return ErrOutsideRawRetention when it
+// starts before the raw retention. Keys are cut to 512 characters.
 func (q *Query) Top(ctx context.Context, f Filter, dim string, limit int) (Top, error) {
 	if err := f.validate(); err != nil {
 		return Top{}, err
@@ -625,10 +766,12 @@ func (q *Query) Top(ctx context.Context, f Filter, dim string, limit int) (Top, 
 	}
 	top := Top{Dimension: dim, Source: "raw", Items: []TopItem{}}
 	err := q.run(ctx, func(ctx context.Context) error {
-		daily := dailyTopKinds[dim] != "" && f.onlyHostFilters() || dim == "domains" || dim == "countries" || dim == "status"
+		daily := !f.NeedsRaw() && (dailyTopKinds[dim] != "" && f.onlyHostFilters() || dim == "domains" || dim == "countries" || dim == "status")
 		if !daily {
 			switch {
 			case q.inRaw(f.From):
+			case f.NeedsRaw():
+				return errRawFilters
 			case dailyTopKinds[dim] != "":
 				return fmt.Errorf("%w: the daily %s list cannot filter by country, status_class or bots", ErrOutsideRawRetention, dim)
 			default:
@@ -666,8 +809,7 @@ func (q *Query) Top(ctx context.Context, f Filter, dim string, limit int) (Top, 
 func (q *Query) rawTop(ctx context.Context, f Filter, dim string, limit int) ([]TopItem, error) {
 	d := rawTopDims[dim]
 	var w where
-	scope(&w, f, "r.", "ts", f.From.UnixMilli(), f.To.UnixMilli())
-	dims(&w, f, "r.", rawStatusClass("r."))
+	rawScope(&w, f, "r.", f.From.UnixMilli(), f.To.UnixMilli())
 	if d.extra != "" {
 		w.add(d.extra)
 	}
@@ -794,8 +936,7 @@ GROUP BY key ORDER BY 2 DESC, 1 LIMIT `+strconv.Itoa(mergeKeys), w.args, func(rs
 	}
 	for _, p := range raw {
 		var w where
-		scope(&w, f, "r.", "ts", p.from, p.to)
-		dims(&w, f, "r.", rawStatusClass("r."))
+		rawScope(&w, f, "r.", p.from, p.to)
 		w.add(key + " <> ''")
 		err := q.each(ctx, `SELECT `+key+`, COUNT(*), COUNT(DISTINCT CASE WHEN r.bot = 0 THEN r.visitor END), COALESCE(SUM(r.request_ms), 0)
 FROM an_requests r `+d.join+` WHERE `+w.String()+` GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT `+strconv.Itoa(mergeKeys), w.args,
@@ -894,8 +1035,7 @@ func (q *Query) Requests(ctx context.Context, f Filter, cursor string, limit int
 		return Page{}, &hosts.ValidationError{Field: "limit", Reason: fmt.Sprintf("must be between 1 and %d", requestsMax)}
 	}
 	var w where
-	scope(&w, f, "r.", "ts", f.From.UnixMilli(), f.To.UnixMilli())
-	dims(&w, f, "r.", rawStatusClass("r."))
+	rawScope(&w, f, "r.", f.From.UnixMilli(), f.To.UnixMilli())
 	if cursor != "" {
 		tsText, idText, ok := strings.Cut(cursor, ".")
 		ts, err1 := strconv.ParseInt(tsText, 10, 64)
