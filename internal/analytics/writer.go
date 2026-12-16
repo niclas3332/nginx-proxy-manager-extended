@@ -33,6 +33,8 @@ const (
 	rowsPerInsert = 100 // 31 columns: 3100 parameters per statement (Postgres limit 65535)
 	maxCache      = 100000
 	flushTimeout  = 30 * time.Second
+	// finalFlushTimeout bounds the flush after Run's ctx ended (docker stop waits 10 s by default, see README).
+	finalFlushTimeout = 8 * time.Second
 )
 
 // errWriterStopped is returned by Exec after Run has returned.
@@ -61,6 +63,7 @@ type Writer struct {
 	paths, agents, refs                               map[int64]int64 // text hash → id
 	asns                                              map[uint32]string
 	lastErrLog                                        time.Time
+	shutdownDrops                                     int
 }
 
 func NewWriter(db *DB, m *metrics.Metrics, log *slog.Logger) *Writer {
@@ -90,17 +93,25 @@ func (w *Writer) Enqueue(r Row) bool {
 }
 
 // Run stores queued rows every second or every 1000 rows and runs Exec
-// calls. When ctx ends it stores the rows still queued and returns. Rows
-// enqueued after Run returned are lost: stop the producers (Pipeline.Serve)
-// before cancelling ctx.
+// calls. When ctx ends it stores the rows still queued and returns. This final
+// flush (with a batch that is stored at that moment) ends at most 8 s after
+// ctx ended; rows not stored by then are counted as dropped (reason
+// shutdown). Rows enqueued after Run returned are lost: stop the producers
+// (Pipeline.Serve) before cancelling ctx.
 func (w *Writer) Run(ctx context.Context) {
 	defer close(w.done)
+	// fctx bounds every batch; it is cancelled finalFlushTimeout after ctx ended.
+	fctx, fcancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer fcancel()
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(finalFlushTimeout, fcancel) })
+	defer stop()
+
 	t := time.NewTicker(flushInterval)
 	defer t.Stop()
 	batch := make([]Row, 0, batchSize)
 	flush := func() {
 		if len(batch) > 0 {
-			w.flush(ctx, batch)
+			w.flush(fctx, batch)
 			batch = batch[:0]
 		}
 	}
@@ -118,6 +129,9 @@ func (w *Writer) Run(ctx context.Context) {
 		case <-ctx.Done():
 			drain()
 			flush()
+			if w.shutdownDrops > 0 {
+				w.log.Error("analytics: the final flush ran out of time, rows dropped", "rows", w.shutdownDrops)
+			}
 			return
 		case r := <-w.rows:
 			batch = append(batch, r)
@@ -230,8 +244,15 @@ type batchDicts struct {
 	asns                map[uint32]string
 }
 
+// flush stores batch within flushTimeout. ctx is cancelled only when the
+// final flush ran out of time: the rows are then counted as dropped with
+// reason shutdown, without trying the database.
 func (w *Writer) flush(ctx context.Context, batch []Row) {
-	fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
+	if ctx.Err() != nil {
+		w.dropShutdown(len(batch))
+		return
+	}
+	fctx, cancel := context.WithTimeout(ctx, flushTimeout)
 	defer cancel()
 	oldest := batch[0].TS
 	for _, r := range batch[1:] {
@@ -241,6 +262,10 @@ func (w *Writer) flush(ctx context.Context, batch []Row) {
 		// The commit may have succeeded although it reported an error: read
 		// the IDs from the database again before the next batch.
 		w.loaded = false
+		if ctx.Err() != nil {
+			w.dropShutdown(len(batch))
+			return
+		}
 		for range batch {
 			w.m.IngestDropped("write")
 		}
@@ -250,6 +275,14 @@ func (w *Writer) flush(ctx context.Context, batch []Row) {
 		}
 	}
 	w.m.SetIngestLag(float64(time.Now().UnixMilli()-oldest) / 1000)
+}
+
+// dropShutdown counts n rows that the final flush could not store in time.
+func (w *Writer) dropShutdown(n int) {
+	w.shutdownDrops += n
+	for range n {
+		w.m.IngestDropped("shutdown")
+	}
 }
 
 func (w *Writer) store(ctx context.Context, batch []Row) (err error) {
