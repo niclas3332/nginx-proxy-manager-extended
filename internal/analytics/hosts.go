@@ -1,7 +1,9 @@
 package analytics
 
 import (
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
@@ -13,9 +15,51 @@ type HostInfo struct {
 	Privacy string   // "" = global setting
 }
 
-// Snapshot maps host IDs to their info. It is never changed after creation.
+// Snapshot maps host IDs to their info. It is never changed after it is handed to the pipeline.
 type Snapshot struct {
 	Hosts map[string]HostInfo
+	caps  *wildcardCap // nil: no limit on wildcard domains
+}
+
+// wildcardDomainsPerDay is the number of distinct domains a wildcard can
+// produce per host and UTC day; further ones are counted under the pattern.
+const wildcardDomainsPerDay = 500
+
+// wildcardCap remembers the domains that wildcard patterns produced per host
+// on the current UTC day. It is shared by all snapshots of a Service, so a
+// host change does not reset it. Safe for concurrent use.
+type wildcardCap struct {
+	mu   sync.Mutex
+	day  int64                          // start of the UTC day of seen (unix ms)
+	seen map[string]map[string]struct{} // host ID → domains
+}
+
+func newWildcardCap() *wildcardCap { return &wildcardCap{seen: map[string]map[string]struct{}{}} }
+
+// allow reports whether domain may be stored for hostID on the UTC day of ts:
+// it was seen today or the host has fewer than wildcardDomainsPerDay domains
+// today. A newer day starts an empty set; a late row of an older day counts
+// against the current day.
+func (c *wildcardCap) allow(hostID, domain string, ts int64) bool {
+	day := alignDown(ts, dayMS)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if day > c.day {
+		c.day, c.seen = day, map[string]map[string]struct{}{}
+	}
+	m := c.seen[hostID]
+	if _, ok := m[domain]; ok {
+		return true
+	}
+	if len(m) >= wildcardDomainsPerDay {
+		return false
+	}
+	if m == nil {
+		m = map[string]struct{}{}
+		c.seen[hostID] = m
+	}
+	m[domain] = struct{}{}
+	return true
 }
 
 // SnapshotFromState builds a snapshot of all non-stream hosts (streams are not tracked).
@@ -34,10 +78,11 @@ func SnapshotFromState(st hosts.State) *Snapshot {
 	return s
 }
 
-// Domain returns the domain a request is counted under: the lowercased host without port if it matches
-// one of the host's domains (a wildcard "*.x" matches every subdomain of x), else the host's first domain.
-// An empty or unknown host ID gives "_".
-func (s *Snapshot) Domain(hostID, host string) string {
+// Domain returns the domain a request at ts (unix ms) is counted under: the lowercased host without port
+// if it matches one of the host's domains (a wildcard "*.x" matches every subdomain of x), else the host's
+// first domain. A wildcard produces at most 500 distinct domains per host and UTC day; further subdomains
+// are counted under the wildcard pattern itself ("*.x"). An empty or unknown host ID gives "_".
+func (s *Snapshot) Domain(hostID, host string, ts int64) string {
 	if s == nil || hostID == "" {
 		return "_"
 	}
@@ -47,11 +92,14 @@ func (s *Snapshot) Domain(hostID, host string) string {
 	}
 	h := strings.ToLower(stripPort(host))
 	if h != "" {
+		if slices.Contains(info.Domains, h) {
+			return h
+		}
 		for _, d := range info.Domains {
-			if d == h {
-				return h
-			}
 			if strings.HasPrefix(d, "*.") && strings.HasSuffix(h, d[1:]) && len(h) > len(d)-1 {
+				if s.caps != nil && !s.caps.allow(hostID, h, ts) {
+					return d
+				}
 				return h
 			}
 		}

@@ -50,6 +50,10 @@ func TestUpdateFallsBackToPreviousMonth(t *testing.T) {
 	defer srv.Close()
 
 	dir := t.TempDir()
+	leftover := filepath.Join(dir, "download-1.tmp") // from an interrupted run
+	if err := os.WriteFile(leftover, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	u := &GeoUpdater{
 		Dir: dir, Client: srv.Client(), DBIPBase: srv.URL,
 		Now:      func() time.Time { return time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC) },
@@ -63,6 +67,9 @@ func TestUpdateFallsBackToPreviousMonth(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(dir, n)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+		t.Fatalf("leftover temp file not removed: %v", err)
 	}
 	changed, err = u.Update(context.Background())
 	if err != nil || changed {

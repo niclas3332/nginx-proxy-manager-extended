@@ -218,10 +218,18 @@ func (u *GeoUpdater) saveState(st geoState) error {
 }
 
 // Update downloads newer databases. changed is true if at least one file was
-// replaced. An error for one database does not stop the other.
+// replaced. An error for one database does not stop the other. It first
+// deletes the *.tmp files an interrupted earlier run left in Dir.
 func (u *GeoUpdater) Update(ctx context.Context) (changed bool, err error) {
 	if err := os.MkdirAll(u.Dir, 0o700); err != nil {
 		return false, err
+	}
+	if tmps, err := filepath.Glob(filepath.Join(u.Dir, "*.tmp")); err == nil {
+		for _, p := range tmps {
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				u.logger().Warn("geoip: remove leftover temp file", "file", filepath.Base(p), "error", err)
+			}
+		}
 	}
 	st := u.loadState()
 	var errs []error

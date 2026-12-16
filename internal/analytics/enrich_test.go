@@ -1,6 +1,7 @@
 package analytics
 
 import (
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -50,6 +51,7 @@ func TestStripQuery(t *testing.T) {
 		"Password=1":          "",
 		"%74oken=x&c":         "c",
 		"api_key=1&x=2&jwt=3": "x=2",
+		"a=1;token=x&b=2;c=3": "a=1&b=2;c=3",
 		"":                    "",
 	} {
 		if got := StripQuery(in); got != want {
@@ -92,9 +94,30 @@ func TestNormalize(t *testing.T) {
 	if r := norm(func(l *Line) { l.CFRay, l.TrustedProxy = "8a1b", "1" }); r.CFRay != "8a1b" {
 		t.Errorf("trusted cf_ray: %q", r.CFRay)
 	}
+	if r := norm(func(l *Line) { l.URI = "/app;JSESSIONID=abc/x;v=1?q=1" }); r.Path != "/app/x;v=1" || r.Query != "q=1" {
+		t.Errorf("path parameters: path %q query %q", r.Path, r.Query)
+	}
 	r = norm(func(l *Line) { l.Referer = "https://x.org/p?token=a&q=1" })
 	if r.Referrer != "https://x.org/p?q=1" || r.ReferrerDomain != "x.org" {
 		t.Errorf("referrer %q domain %q", r.Referrer, r.ReferrerDomain)
+	}
+}
+
+func TestWildcardDomainCap(t *testing.T) {
+	s := &Snapshot{Hosts: map[string]HostInfo{"h1": {Domains: []string{"*.example.com"}}}, caps: newWildcardCap()}
+	day := int64(1765843200000) // 2025-12-16 00:00 UTC
+	for i := range wildcardDomainsPerDay {
+		if d := fmt.Sprintf("a%d.example.com", i); s.Domain("h1", d, day) != d {
+			t.Fatalf("domain %d of the day not stored as itself", i)
+		}
+	}
+	for host, want := range map[string]string{"new.example.com": "*.example.com", "a0.example.com": "a0.example.com"} {
+		if got := s.Domain("h1", host, day+1); got != want {
+			t.Errorf("after the cap: %s → %q, want %q", host, got, want)
+		}
+	}
+	if got := s.Domain("h1", "new.example.com", day+dayMS); got != "new.example.com" {
+		t.Errorf("next day: %q", got)
 	}
 }
 

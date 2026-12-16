@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -89,10 +90,10 @@ func Normalize(l Line, s *Snapshot) (Request, error) {
 	if hostIDRe.MatchString(l.HostID) {
 		r.HostID = l.HostID
 	}
-	r.Domain = clean(s.Domain(r.HostID, l.Host), maxField)
+	r.Domain = clean(s.Domain(r.HostID, l.Host, r.TS), maxField)
 
 	path, query, _ := strings.Cut(l.URI, "?")
-	r.Path = clean(path, maxPath)
+	r.Path = clean(StripPathParams(path), maxPath)
 	r.Query = clean(StripQuery(query), maxQuery)
 	r.Method = clean(l.Method, maxField)
 	r.Proto = clean(l.Proto, maxField)
@@ -116,24 +117,67 @@ var secretParams = map[string]bool{
 	"signature": true, "jwt": true,
 }
 
-// StripQuery drops every &-separated parameter whose percent-decoded, lowercased name is a secret name.
-// The other parameters keep their order and raw form.
+// isSecretParam reports whether the percent-decoded, lowercased name of the
+// parameter p ("name=value") is a secret name. extra are further secret names.
+func isSecretParam(p string, extra ...string) bool {
+	name, _, _ := strings.Cut(p, "=")
+	if dec, err := url.QueryUnescape(name); err == nil {
+		name = dec
+	}
+	name = strings.ToLower(name)
+	return secretParams[name] || slices.Contains(extra, name)
+}
+
+// StripQuery drops every parameter (separated by & or ;) whose percent-decoded, lowercased name is a
+// secret name. The other parameters keep their order, raw form and the separator in front of them.
 func StripQuery(q string) string {
 	if q == "" {
 		return ""
 	}
-	parts := strings.Split(q, "&")
-	kept := parts[:0]
-	for _, p := range parts {
-		name, _, _ := strings.Cut(p, "=")
-		if dec, err := url.QueryUnescape(name); err == nil {
-			name = dec
+	var b strings.Builder
+	sep, wrote := "", false
+	for {
+		i := strings.IndexAny(q, "&;")
+		p := q
+		if i >= 0 {
+			p = q[:i]
 		}
-		if !secretParams[strings.ToLower(name)] {
-			kept = append(kept, p)
+		if !isSecretParam(p) {
+			if wrote {
+				b.WriteString(sep)
+			}
+			b.WriteString(p)
+			wrote = true
 		}
+		if i < 0 {
+			return b.String()
+		}
+		sep, q = q[i:i+1], q[i+1:]
 	}
-	return strings.Join(kept, "&")
+}
+
+// StripPathParams removes path parameters (";name=value" in a path segment,
+// such as ";jsessionid=...") whose name is a secret name or jsessionid. Other
+// path parameters stay as sent.
+func StripPathParams(path string) string {
+	if !strings.Contains(path, ";") {
+		return path
+	}
+	segs := strings.Split(path, "/")
+	for i, seg := range segs {
+		if !strings.Contains(seg, ";") {
+			continue
+		}
+		parts := strings.Split(seg, ";")
+		kept := parts[:1]
+		for _, p := range parts[1:] {
+			if !isSecretParam(p, "jsessionid") {
+				kept = append(kept, p)
+			}
+		}
+		segs[i] = strings.Join(kept, ";")
+	}
+	return strings.Join(segs, "/")
 }
 
 // TruncateIP returns the /24 (IPv4) or /48 (IPv6) network of a as CIDR text; IPv4-mapped IPv6 is unmapped first.
@@ -222,8 +266,8 @@ func clean(s string, max int) string {
 	return s[:i]
 }
 
-// cleanReferrer strips secret query parameters, the fragment and user info from a referrer URL and
-// returns it with its lowercased host name.
+// cleanReferrer strips secret query and path parameters, the fragment and user info from a referrer URL
+// and returns it with its lowercased host name.
 func cleanReferrer(ref string) (string, string) {
 	if ref == "" {
 		return "", ""
@@ -238,6 +282,7 @@ func cleanReferrer(ref string) (string, string) {
 			base = u.String()
 		}
 	}
+	base = StripPathParams(base)
 	if hasQuery {
 		if q := StripQuery(query); q != "" {
 			base += "?" + q
