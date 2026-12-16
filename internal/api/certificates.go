@@ -85,7 +85,8 @@ type updateCertificateInput struct {
 
 type renewCertificateInput struct {
 	clientInfo
-	ID string `path:"id"`
+	ID     string `path:"id"`
+	DryRun bool   `query:"dry_run" doc:"Check that the certificate can be renewed and return it as it would be after the request, without changing anything"`
 }
 
 func certificateModel(b certificateInputBody) certs.Certificate {
@@ -249,10 +250,10 @@ func registerCertificates(h huma.API, d Deps) {
 		if err := requireGlobal(ctx, authz.ScopeCertsWrite); err != nil {
 			return nil, err
 		}
-		c, err := d.Certs.RenewCertificate(ctx, actorOf(ctx, in.ip), in.ID)
+		c, err := d.Certs.RenewCertificate(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
 		if err != nil {
 			return nil, certsError(ctx, d.Log, err)
 		}
-		return change(http.StatusOK, c, false), nil
+		return change(http.StatusOK, c, in.DryRun), nil
 	})
 }

@@ -681,7 +681,7 @@ export interface paths {
         get: operations["get-analytics-settings"];
         /**
          * Change the analytics settings
-         * @description Replaces all settings and returns the saved settings. Recorded in the audit log as analytics_settings.updated.
+         * @description Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. Recorded in the audit log as analytics_settings.updated.
          */
         put: operations["update-analytics-settings"];
         post?: never;
@@ -2072,6 +2072,40 @@ export interface components {
             readonly $schema?: string;
             tokens: components["schemas"]["TokenBody"][] | null;
         };
+        UpdateAnalyticsSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateAnalyticsSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description For anonymize_after: days until a full IP is truncated (1..3650)
+             * @example 7
+             */
+            anonymize_days: number;
+            /**
+             * @description store or drop (bot requests get no row; metrics still count)
+             * @example store
+             */
+            bots: string;
+            /** @description true when the settings were only validated and not saved */
+            dry_run: boolean;
+            /**
+             * @description Global privacy level: full, anonymize_after, anonymous (IPv4 /24, IPv6 /48), no_ip or off (no rows; metrics still count). Hosts can set their own level. A stricter level also applies to stored rows; a looser level never restores data.
+             * @example anonymize_after
+             */
+            privacy: string;
+            /**
+             * Format: int64
+             * @description Days raw request rows are kept (1..3650). Minute rollups are kept 7 days, hour rollups 365 days, day rollups forever.
+             * @example 30
+             */
+            raw_retention_days: number;
+            /** @description always false: a saved or validated settings object is valid */
+            stored_invalid: boolean;
+        };
         VersionOutputBody: {
             /**
              * Format: uri
@@ -3070,7 +3104,10 @@ export interface operations {
     };
     "renew-certificate": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Check that the certificate can be renewed and return it as it would be after the request, without changing anything */
+                dry_run?: boolean;
+            };
             header?: never;
             path: {
                 id: string;
@@ -3993,7 +4030,10 @@ export interface operations {
     };
     "update-analytics-settings": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Validate the settings without saving them */
+                dry_run?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -4010,7 +4050,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AnalyticsSettingsOutputBody"];
+                    "application/json": components["schemas"]["UpdateAnalyticsSettingsOutputBody"];
                 };
             };
             /** @description Error */

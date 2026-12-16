@@ -30,7 +30,21 @@ import (
 const (
 	sessionCookie = "__Host-npme_session"
 	csrfHeader    = "X-NPME-Request"
+
+	// WWWAuthenticate is the WWW-Authenticate header value of every 401 response.
+	WWWAuthenticate = `Bearer realm="npme"`
 )
+
+// BearerToken returns the token of an "Authorization: <scheme> <token>" header
+// value when the scheme is Bearer (case-insensitive) and the token is not empty.
+func BearerToken(authorization string) (string, bool) {
+	scheme, token, ok := strings.Cut(authorization, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return "", false
+	}
+	token = strings.TrimSpace(token)
+	return token, token != ""
+}
 
 // Deps are the services the API uses. Any field may be nil (for example for
 // the OpenAPI export); a nil service means its credential type never matches.
@@ -113,7 +127,7 @@ func problemFallback(mux *http.ServeMux) http.Handler {
 			p = Err(http.StatusNotFound, "not_found", "There is no API endpoint at this path.",
 				"Check the path; the API docs at /api/docs list every operation.")
 		}
-		writeHTTPProblem(w, p)
+		WriteProblem(w, p)
 	})
 }
 
@@ -136,12 +150,7 @@ func (p *statusProbe) Write(b []byte) (int, error) {
 
 func authMiddleware(d Deps) func(huma.Context, func(huma.Context)) {
 	return func(ctx huma.Context, next func(huma.Context)) {
-		var meta OpMeta
-		if op := ctx.Operation(); op != nil {
-			if m, ok := op.Metadata[metaKey].(OpMeta); ok {
-				meta = m
-			}
-		}
+		meta := MetaOf(ctx.Operation())
 
 		p, fromCookie, err := resolvePrincipal(ctx, d)
 		if err != nil {
@@ -198,11 +207,11 @@ func resolvePrincipal(ctx huma.Context, d Deps) (p authz.Principal, fromCookie b
 // is present; a non-nil error means the backend failed.
 func authenticate(reqCtx context.Context, d Deps, authorization, cookie, remoteAddr string) (p authz.Principal, fromCookie bool, err error) {
 	if authorization != "" {
-		token, ok := strings.CutPrefix(authorization, "Bearer ")
+		token, ok := BearerToken(authorization)
 		if !ok || d.Tokens == nil {
 			return authz.Principal{}, false, nil
 		}
-		p, err := d.Tokens.Authenticate(reqCtx, strings.TrimSpace(token), hostOf(remoteAddr))
+		p, err := d.Tokens.Authenticate(reqCtx, token, hostOf(remoteAddr))
 		if errors.Is(err, authz.ErrTokenInvalid) {
 			return authz.Principal{}, false, nil
 		}
@@ -268,6 +277,9 @@ func limitKey(ip string) string {
 
 func writeProblem(ctx huma.Context, err error) {
 	p := err.(*Problem)
+	if p.Status == http.StatusUnauthorized {
+		ctx.SetHeader("WWW-Authenticate", WWWAuthenticate)
+	}
 	ctx.SetHeader("Content-Type", "application/problem+json")
 	ctx.SetStatus(p.Status)
 	_ = json.NewEncoder(ctx.BodyWriter()).Encode(p)

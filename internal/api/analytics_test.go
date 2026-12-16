@@ -57,16 +57,30 @@ func TestAnalyticsSettingsAPI(t *testing.T) {
 		t.Fatalf("get after put: %d %s", rec.Code, rec.Body)
 	}
 
+	rec = f.do("PUT", path+"?dry_run=true", `{"privacy":"full","anonymize_days":7,"raw_retention_days":90,"bots":"drop"}`, csrf, cookie)
+	if got := decode(t, rec); rec.Code != 200 || got["dry_run"] != true || got["privacy"] != "full" {
+		t.Fatalf("dry run: %d %s", rec.Code, rec.Body)
+	}
+	if got := decode(t, f.do("GET", path, "", bearer, "")); got["privacy"] != "anonymous" {
+		t.Fatalf("dry run saved: %v", got)
+	}
+	rec = f.do("PUT", path+"?dry_run=true", `{"privacy":"anonymous","anonymize_days":7,"raw_retention_days":0,"bots":"drop"}`, csrf, cookie)
+	if rec.Code != 422 || decode(t, rec)["code"] != "invalid_input" {
+		t.Fatalf("dry run raw_retention_days 0: %d %s", rec.Code, rec.Body)
+	}
+
 	entries, err := f.deps.Audit.List(ctx, 10, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
+	updated := 0
 	for _, e := range entries {
-		found = found || e.Action == "analytics_settings.updated"
+		if e.Action == "analytics_settings.updated" {
+			updated++
+		}
 	}
-	if !found {
-		t.Fatal("no analytics_settings.updated audit entry")
+	if updated != 1 {
+		t.Fatalf("%d analytics_settings.updated audit entries, want 1", updated)
 	}
 
 	// Corrupt stored settings: the service starts with the global level off; a PUT repairs them.

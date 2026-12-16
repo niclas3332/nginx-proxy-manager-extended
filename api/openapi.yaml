@@ -2243,6 +2243,52 @@ components:
       required:
         - tokens
       type: object
+    UpdateAnalyticsSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateAnalyticsSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        anonymize_days:
+          description: "For anonymize_after: days until a full IP is truncated (1..3650)"
+          examples:
+            - 7
+          format: int64
+          type: integer
+        bots:
+          description: store or drop (bot requests get no row; metrics still count)
+          examples:
+            - store
+          type: string
+        dry_run:
+          description: true when the settings were only validated and not saved
+          type: boolean
+        privacy:
+          description: "Global privacy level: full, anonymize_after, anonymous (IPv4 /24, IPv6 /48), no_ip or off (no rows; metrics still count). Hosts can set their own level. A stricter level also applies to stored rows; a looser level never restores data."
+          examples:
+            - anonymize_after
+          type: string
+        raw_retention_days:
+          description: Days raw request rows are kept (1..3650). Minute rollups are kept 7 days, hour rollups 365 days, day rollups forever.
+          examples:
+            - 30
+          format: int64
+          type: integer
+        stored_invalid:
+          description: "always false: a saved or validated settings object is valid"
+          type: boolean
+      required:
+        - stored_invalid
+        - dry_run
+        - privacy
+        - anonymize_days
+        - raw_retention_days
+        - bots
+      type: object
     VersionOutputBody:
       additionalProperties: false
       properties:
@@ -3921,6 +3967,13 @@ paths:
           required: true
           schema:
             type: string
+        - description: Check that the certificate can be renewed and return it as it would be after the request, without changing anything
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check that the certificate can be renewed and return it as it would be after the request, without changing anything
+            type: boolean
       responses:
         "200":
           content:
@@ -4789,8 +4842,16 @@ paths:
       tags:
         - analytics
     put:
-      description: Replaces all settings and returns the saved settings. Recorded in the audit log as analytics_settings.updated.
+      description: Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. Recorded in the audit log as analytics_settings.updated.
       operationId: update-analytics-settings
+      parameters:
+        - description: Validate the settings without saving them
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the settings without saving them
+            type: boolean
       requestBody:
         content:
           application/json:
@@ -4802,7 +4863,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AnalyticsSettingsOutputBody"
+                $ref: "#/components/schemas/UpdateAnalyticsSettingsOutputBody"
           description: OK
         default:
           content:

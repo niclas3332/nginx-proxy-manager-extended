@@ -181,6 +181,9 @@ func TestUnauthenticated(t *testing.T) {
 	if c := decode(t, rec)["code"]; c != "unauthenticated" {
 		t.Fatalf("code %v", c)
 	}
+	if got := rec.Header().Get("WWW-Authenticate"); got != "Bearer realm=\"npme\"" {
+		t.Fatalf("WWW-Authenticate %q", got)
+	}
 }
 
 func (f *fixture) token(t *testing.T, scope authz.Scope) string {
@@ -284,7 +287,12 @@ func TestCredentialEdgeCases(t *testing.T) {
 	}
 	bad := map[string]string{"Authorization": "Bearer npme_garbage"}
 
-	rec := f.do("GET", "/api/v1/test/audit", "", bad, cookie)
+	lower := map[string]string{"Authorization": "bearer " + f.token(t, authz.ScopeAuditRead)}
+	rec := f.do("GET", "/api/v1/test/audit", "", lower, "")
+	if rec.Code != 200 {
+		t.Errorf("lowercase bearer scheme: %d %s", rec.Code, rec.Body)
+	}
+	rec = f.do("GET", "/api/v1/test/audit", "", bad, cookie)
 	if rec.Code != 401 || decode(t, rec)["code"] != "unauthenticated" {
 		t.Errorf("invalid bearer + valid cookie: %d %s", rec.Code, rec.Body)
 	}

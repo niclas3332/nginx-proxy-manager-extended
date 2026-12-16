@@ -138,10 +138,14 @@ func (s *Service) SettingsInvalid() bool { return s.invalid.Load() }
 
 // UpdateSettings validates and stores in, records the audit entry
 // analytics_settings.updated and applies the settings at once. Validation
-// errors are *hosts.ValidationError.
-func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip string, in Settings) (Settings, error) {
+// errors are *hosts.ValidationError. With dryRun it only validates and returns
+// in: nothing is saved, audited or applied.
+func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip string, in Settings, dryRun bool) (Settings, error) {
 	if err := in.Validate(); err != nil {
 		return Settings{}, err
+	}
+	if dryRun {
+		return in, nil
 	}
 	if s.o.Config == nil {
 		return Settings{}, fmt.Errorf("analytics: no config store")

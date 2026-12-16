@@ -434,11 +434,12 @@ func (s *Service) DeleteCertificate(ctx context.Context, a proxy.Actor, id strin
 }
 
 // RenewCertificate asks the worker to order the ACME certificate now and resets the failure backoff and last error.
-// ErrNotRenewable for custom certificates.
-func (s *Service) RenewCertificate(ctx context.Context, a proxy.Actor, id string) (Certificate, error) {
+// ErrNotRenewable for custom certificates. With dryRun it returns the certificate as it would be after the call
+// and changes nothing (no write, no audit entry, no worker kick).
+func (s *Service) RenewCertificate(ctx context.Context, a proxy.Actor, id string, dryRun bool) (Certificate, error) {
 	var c Certificate
 	err := s.locked(func() error {
-		return s.write(ctx, false, func(tx *sql.Tx) error {
+		return s.write(ctx, dryRun, func(tx *sql.Tx) error {
 			var err error
 			if c, err = s.repo.GetCertificate(ctx, tx, id); err != nil {
 				return err
@@ -452,6 +453,9 @@ func (s *Service) RenewCertificate(ctx context.Context, a proxy.Actor, id string
 	})
 	if err != nil {
 		return Certificate{}, err
+	}
+	if dryRun {
+		return withoutKey(c), nil
 	}
 	s.record(ctx, a, "certificate.updated", "certificate", id, map[string]any{"name": c.Name, "renew_requested": true})
 	s.Kick()

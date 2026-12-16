@@ -39,7 +39,18 @@ type analyticsSettingsOutput struct {
 
 type updateAnalyticsSettingsInput struct {
 	clientInfo
-	Body AnalyticsSettingsBody
+	DryRun bool `query:"dry_run" doc:"Validate the settings without saving them"`
+	Body   AnalyticsSettingsBody
+}
+
+type updateAnalyticsSettingsOutputBody struct {
+	AnalyticsSettingsBody
+	StoredInvalid bool `json:"stored_invalid" doc:"always false: a saved or validated settings object is valid"`
+	DryRun        bool `json:"dry_run" doc:"true when the settings were only validated and not saved"`
+}
+
+type updateAnalyticsSettingsOutput struct {
+	Body updateAnalyticsSettingsOutputBody
 }
 
 func analyticsSettingsResponse(s analytics.Settings, invalid bool) *analyticsSettingsOutput {
@@ -65,13 +76,13 @@ func registerAnalytics(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "update-analytics-settings", Method: http.MethodPut, Path: "/api/v1/settings/analytics",
 		Summary: "Change the analytics settings", Tags: []string{"analytics"},
-		Description: "Replaces all settings and returns the saved settings. Recorded in the audit log as analytics_settings.updated.",
-	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateAnalyticsSettingsInput) (*analyticsSettingsOutput, error) {
+		Description: "Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. Recorded in the audit log as analytics_settings.updated.",
+	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateAnalyticsSettingsInput) (*updateAnalyticsSettingsOutput, error) {
 		if d.Analytics == nil {
 			return nil, analyticsUnavailable()
 		}
 		p, _ := authz.FromContext(ctx)
-		saved, err := d.Analytics.UpdateSettings(ctx, p, in.ip, analytics.Settings(in.Body))
+		saved, err := d.Analytics.UpdateSettings(ctx, p, in.ip, analytics.Settings(in.Body), in.DryRun)
 		if errors.Is(err, hosts.ErrInvalid) {
 			return nil, Err(http.StatusUnprocessableEntity, "invalid_input", err.Error(),
 				"Fix the field named in the detail and send the request again.")
@@ -80,7 +91,7 @@ func registerAnalytics(h huma.API, d Deps) {
 			d.Log.Error("update analytics settings", "error", err)
 			return nil, internalError()
 		}
-		return analyticsSettingsResponse(saved, false), nil
+		return &updateAnalyticsSettingsOutput{Body: updateAnalyticsSettingsOutputBody{AnalyticsSettingsBody: AnalyticsSettingsBody(saved), DryRun: in.DryRun}}, nil
 	})
 
 	registerAnalyticsQueries(h, d)

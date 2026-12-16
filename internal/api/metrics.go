@@ -31,14 +31,14 @@ func MetricsAuth(d Deps, public bool, next http.Handler) http.Handler {
 		switch {
 		case err != nil:
 			log.Error("resolve credentials", "error", err)
-			writeHTTPProblem(w, Err(http.StatusInternalServerError, "internal_error",
+			WriteProblem(w, Err(http.StatusInternalServerError, "internal_error",
 				"Internal error.", "Try again later; if it persists, check the server logs."))
 		case p.Kind == "":
-			writeHTTPProblem(w, Err(http.StatusUnauthorized, "unauthenticated",
+			WriteProblem(w, Err(http.StatusUnauthorized, "unauthenticated",
 				"Authentication required.",
 				"Send an API token as \"Authorization: Bearer <token>\" or log in to get a session cookie."))
 		case !p.Can(authz.ScopeMetricsRead, authz.KindAll, "*"):
-			writeHTTPProblem(w, Err(http.StatusForbidden, "missing_scope",
+			WriteProblem(w, Err(http.StatusForbidden, "missing_scope",
 				fmt.Sprintf("Missing scope %q.", authz.ScopeMetricsRead),
 				fmt.Sprintf("This token needs the %q scope on all resources (kind \"*\").", authz.ScopeMetricsRead)))
 		default:
@@ -47,8 +47,12 @@ func MetricsAuth(d Deps, public bool, next http.Handler) http.Handler {
 	})
 }
 
-func writeHTTPProblem(w http.ResponseWriter, err error) {
+// WriteProblem writes err, which must be a *Problem, as problem+json. A 401 carries WWW-Authenticate.
+func WriteProblem(w http.ResponseWriter, err error) {
 	p := err.(*Problem)
+	if p.Status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", WWWAuthenticate)
+	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(p.Status)
 	_ = json.NewEncoder(w).Encode(p)

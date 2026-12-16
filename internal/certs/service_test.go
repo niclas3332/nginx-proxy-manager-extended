@@ -116,7 +116,7 @@ func TestWorkerFailureBackoffAndScrub(t *testing.T) {
 		ts.svc.runOnce(ctx) // first order succeeds: CHAIN-1 is the old PEM below
 
 		ts.iss.err = errors.New("token secret-value-123 rejected")
-		if _, err := ts.svc.RenewCertificate(ctx, testActor, c.ID); err != nil {
+		if _, err := ts.svc.RenewCertificate(ctx, testActor, c.ID, false); err != nil {
 			t.Fatal(err)
 		}
 		start := ts.clock
@@ -139,7 +139,7 @@ func TestWorkerFailureBackoffAndScrub(t *testing.T) {
 			t.Fatalf("after second failure: failures %d next %v pem %q", got.Failures, got.NextAttemptAt, got.CertPEM)
 		}
 
-		got, err = ts.svc.RenewCertificate(ctx, testActor, c.ID)
+		got, err = ts.svc.RenewCertificate(ctx, testActor, c.ID, false)
 		if err != nil || !got.NextAttemptAt.Equal(ts.clock) || got.Failures != 0 || got.LastError != "" {
 			t.Fatalf("renew: next %v failures %d last_error %q %v", got.NextAttemptAt, got.Failures, got.LastError, err)
 		}
@@ -151,6 +151,53 @@ func TestWorkerFailureBackoffAndScrub(t *testing.T) {
 		raw, _ := json.Marshal(entries)
 		if strings.Contains(string(raw), "secret-value-123") || !strings.Contains(string(raw), "certificate.failed") {
 			t.Errorf("audit leaks the value or misses certificate.failed: %s", raw)
+		}
+	})
+}
+
+func TestRenewDryRun(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx, ts := context.Background(), newTestService(t, s)
+		c, err := ts.svc.CreateCertificate(ctx, testActor, acmeCert("web", "a.example.com"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts.svc.runOnce(ctx)
+		ts.iss.err = errors.New("order rejected")
+		if _, err := ts.svc.RenewCertificate(ctx, testActor, c.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		ts.svc.runOnce(ctx)
+		ts.clock = ts.clock.Add(time.Hour)
+		ts.svc.runOnce(ctx)
+		before, _ := ts.svc.GetCertificate(ctx, c.ID)
+		if before.Status != StatusFailed || before.Failures != 2 || before.LastError == "" {
+			t.Fatalf("setup: %s %d %q", before.Status, before.Failures, before.LastError)
+		}
+		entriesBefore, _ := ts.al.List(ctx, 100, nil)
+
+		got, err := ts.svc.RenewCertificate(ctx, testActor, c.ID, true)
+		if err != nil || got.Status != StatusPending || got.Failures != 0 || got.LastError != "" {
+			t.Fatalf("dry run: %s %d %q %v", got.Status, got.Failures, got.LastError, err)
+		}
+		after, _ := ts.svc.GetCertificate(ctx, c.ID)
+		if after.Status != StatusFailed || after.Failures != 2 {
+			t.Fatalf("dry run changed the row: %s %d", after.Status, after.Failures)
+		}
+		entriesAfter, _ := ts.al.List(ctx, 100, nil)
+		if len(entriesAfter) != len(entriesBefore) {
+			t.Fatalf("dry run wrote an audit entry: %d -> %d", len(entriesBefore), len(entriesAfter))
+		}
+
+		certPEM, key, _, _ := selfSigned(t, "b.example.com")
+		der, _ := x509.MarshalPKCS8PrivateKey(key)
+		custom, err := ts.svc.CreateCertificate(ctx, testActor, Certificate{Name: "custom", Source: SourceCustom, CertPEM: certPEM,
+			KeyPEM: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ts.svc.RenewCertificate(ctx, testActor, custom.ID, true); !errors.Is(err, ErrNotRenewable) {
+			t.Fatalf("custom dry run: %v, want ErrNotRenewable", err)
 		}
 	})
 }

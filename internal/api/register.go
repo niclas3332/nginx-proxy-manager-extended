@@ -33,3 +33,12 @@ func Register[I, O any](h huma.API, op huma.Operation, meta OpMeta, handler func
 	}
 	huma.Register(h, op, handler)
 }
+
+// MetaOf returns the OpMeta that Register stored on op, or the zero OpMeta.
+func MetaOf(op *huma.Operation) OpMeta {
+	if op == nil {
+		return OpMeta{}
+	}
+	m, _ := op.Metadata[metaKey].(OpMeta)
+	return m
+}
