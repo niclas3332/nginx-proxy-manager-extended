@@ -9,42 +9,33 @@
  *   ink      main text                muted    secondary text             line    borders and dividers
  *   accent   links, primary actions, the active route in the sidebar
  *   ok / warn / danger   status (valid, expiring, failed); *-soft = tinted backgrounds for badges and diff lines
+ * Each token is light-dark(<light>, <dark>); color-scheme on <html> (.light / .dark, else the system) picks one.
  */
 :root {
-  --npme-canvas: #f4f6f7;
-  --npme-surface: #ffffff;
-  --npme-raised: #edf1f2;
-  --npme-ink: #172126;
-  --npme-muted: #56666e;
-  --npme-line: #d9e0e3;
-  --npme-accent: #0b6e7f;
-  --npme-accent-ink: #ffffff;
-  --npme-accent-soft: #dff0f2;
-  --npme-ok: #1c7c45;
-  --npme-ok-soft: #e0f2e7;
-  --npme-warn: #9a6200;
-  --npme-warn-soft: #fbf0d9;
-  --npme-danger: #b93a26;
-  --npme-danger-soft: #fae5e1;
+  /* Until main.tsx sets .light or .dark, the system preference picks the colors (no flash of the wrong theme). */
+  color-scheme: light dark;
+  --npme-canvas: light-dark(#f4f6f7, #101618);
+  --npme-surface: light-dark(#ffffff, #172024);
+  --npme-raised: light-dark(#edf1f2, #1e292e);
+  --npme-ink: light-dark(#172126, #e2e9eb);
+  --npme-muted: light-dark(#56666e, #93a3a9);
+  --npme-line: light-dark(#d9e0e3, #2a373d);
+  --npme-accent: light-dark(#0b6e7f, #4fb8c9);
+  --npme-accent-ink: light-dark(#ffffff, #0b1a1d);
+  --npme-accent-soft: light-dark(#dff0f2, #173a40);
+  --npme-ok: light-dark(#1c7c45, #5cc78a);
+  --npme-ok-soft: light-dark(#e0f2e7, #173726);
+  --npme-warn: light-dark(#9a6200, #e2ae4a);
+  --npme-warn-soft: light-dark(#fbf0d9, #3a2e14);
+  --npme-danger: light-dark(#b93a26, #f0826f);
+  --npme-danger-soft: light-dark(#fae5e1, #3a1d18);
+}
+
+.light {
   color-scheme: light;
 }
 
 .dark {
-  --npme-canvas: #101618;
-  --npme-surface: #172024;
-  --npme-raised: #1e292e;
-  --npme-ink: #e2e9eb;
-  --npme-muted: #93a3a9;
-  --npme-line: #2a373d;
-  --npme-accent: #4fb8c9;
-  --npme-accent-ink: #0b1a1d;
-  --npme-accent-soft: #173a40;
-  --npme-ok: #5cc78a;
-  --npme-ok-soft: #173726;
-  --npme-warn: #e2ae4a;
-  --npme-warn-soft: #3a2e14;
-  --npme-danger: #f0826f;
-  --npme-danger-soft: #3a1d18;
   color-scheme: dark;
 }
 

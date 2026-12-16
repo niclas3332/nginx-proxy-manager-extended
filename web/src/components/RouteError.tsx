@@ -22,8 +22,8 @@ export function RouteError() {
     return (
       <Message
         icon={<RefreshCw />}
-        title="A new version is available"
-        text="npme was updated while this page was open. Reload to load the new version."
+        title="A new version is available, or the connection dropped."
+        text="Part of this page could not be loaded. Reload to get the current version of npme."
       >
         <Button onClick={() => window.location.reload()}>
           <RefreshCw aria-hidden />

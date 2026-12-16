@@ -23,7 +23,10 @@ export function RadioCards({
   className?: string;
   id?: string;
   "aria-label"?: string;
+  "aria-labelledby"?: string;
   "aria-describedby"?: string;
+  "aria-invalid"?: boolean;
+  "aria-required"?: boolean;
 }) {
   return (
     <RadioGroup.Root

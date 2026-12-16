@@ -7,7 +7,6 @@ export type Theme = "system" | "light" | "dark";
 
 // The theme preference is the only thing the UI keeps in localStorage.
 const storageKey = "npme-theme";
-const media = () => window.matchMedia("(prefers-color-scheme: dark)");
 const listeners = new Set<() => void>();
 
 function readTheme(): Theme {
@@ -21,11 +20,20 @@ function readTheme(): Theme {
 
 let current: Theme = typeof window === "undefined" ? "system" : readTheme();
 
-/** Sets the "dark" class on <html> for the current theme. Called once in main.tsx before the first render. */
+// One listener for the whole app: follows system changes while the theme is "system".
+const systemDark = typeof window === "undefined" ? null : window.matchMedia("(prefers-color-scheme: dark)");
+systemDark?.addEventListener("change", () => {
+  if (current === "system") applyTheme();
+});
+
+/**
+ * Sets "dark" or "light" on <html> for the current theme (Tailwind dark: variant and the color-scheme of the tokens).
+ * Called once in main.tsx before the first render; before that, styles.css follows the system preference.
+ */
 export function applyTheme(): void {
-  const dark = current === "dark" || (current === "system" && media().matches);
+  const dark = current === "dark" || (current === "system" && systemDark?.matches === true);
   document.documentElement.classList.toggle("dark", dark);
-  media().onchange = () => current === "system" && applyTheme();
+  document.documentElement.classList.toggle("light", !dark);
 }
 
 export function setTheme(t: Theme): void {

@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { useId, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { cn } from "../lib/cn";
 import { fieldClass } from "./ui/input";
 
@@ -24,11 +24,14 @@ export function ListInput({
   help?: string;
   id?: string;
   className?: string;
+  "aria-labelledby"?: string;
   "aria-describedby"?: string;
   "aria-invalid"?: boolean;
   "aria-required"?: boolean;
 }) {
   const [text, setText] = useState("");
+  const helpId = `${useId()}-help`;
+  const describedBy = [aria["aria-describedby"], help ? helpId : undefined].filter(Boolean).join(" ") || undefined;
 
   const add = (raw: string) => {
     const parts = raw.split(/[\s,]+/).map((p) => p.trim()).filter(Boolean);
@@ -91,9 +94,14 @@ export function ListInput({
           placeholder={value.length === 0 ? placeholder : undefined}
           className="h-7 min-w-32 flex-1 bg-transparent px-1.5 font-mono text-[13px] outline-none placeholder:font-sans placeholder:text-muted/70"
           {...aria}
+          aria-describedby={describedBy}
         />
       </div>
-      {help && <p className="mt-1.5 text-[13px] text-muted">{help}</p>}
+      {help && (
+        <p id={helpId} className="mt-1.5 text-[13px] text-muted">
+          {help}
+        </p>
+      )}
     </div>
   );
 }

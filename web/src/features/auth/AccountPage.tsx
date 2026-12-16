@@ -89,17 +89,28 @@ function PasswordCard({ username }: { username: string }) {
 }
 
 function QRImage({ url }: { url: string }) {
-  const [src, setSrc] = useState<string | null>(null);
+  const [qr, setQr] = useState<{ url: string; src: string | null } | null>(null);
   useEffect(() => {
     let alive = true;
-    QRCode.toDataURL(url, { margin: 1, width: 176, errorCorrectionLevel: "M" }).then((d) => alive && setSrc(d));
+    QRCode.toDataURL(url, { margin: 1, width: 176, errorCorrectionLevel: "M" }).then(
+      (src) => alive && setQr({ url, src }),
+      () => alive && setQr({ url, src: null }),
+    );
     return () => {
       alive = false;
     };
   }, [url]);
+  const current = qr?.url === url ? qr : null;
+  if (current && !current.src) {
+    return (
+      <div className="grid size-[192px] shrink-0 place-items-center rounded-lg border border-dashed border-line p-4 text-center text-sm text-muted">
+        The QR code could not be drawn. Use the key below.
+      </div>
+    );
+  }
   return (
     <div className="grid size-[192px] shrink-0 place-items-center rounded-lg border border-line bg-white p-2">
-      {src ? <img src={src} width={176} height={176} alt="QR code for your authenticator app" /> : null}
+      {current?.src ? <img src={current.src} width={176} height={176} alt="QR code for your authenticator app" /> : null}
     </div>
   );
 }
@@ -111,11 +122,13 @@ function EnableTOTP() {
   const confirm = useMutation({
     mutationFn: async (code: string) => unwrap(await api.POST("/api/v1/auth/totp/confirm", { body: { code } })),
     onSuccess: () => {
+      setProblem(null);
       enroll.reset();
       void queryClient.invalidateQueries({ queryKey: qk.me });
       toast({ title: "Two-factor login turned on" });
     },
     onError: (e) => {
+      setProblem(null);
       const p = toProblem(e);
       if (p.code === "totp_invalid") setError("code", { message: withHint(p) }, { shouldFocus: true });
       else setProblem(p);
@@ -184,11 +197,13 @@ function DisableTOTP() {
   const disable = useMutation({
     mutationFn: async (code: string) => unwrap(await api.POST("/api/v1/auth/totp/disable", { body: { code } })),
     onSuccess: () => {
+      setProblem(null);
       setOpen(false);
       void queryClient.invalidateQueries({ queryKey: qk.me });
       toast({ title: "Two-factor login turned off" });
     },
     onError: (e) => {
+      setProblem(null);
       const p = toProblem(e);
       if (p.code === "totp_invalid") setError("code", { message: withHint(p) }, { shouldFocus: true });
       else setProblem(p);
