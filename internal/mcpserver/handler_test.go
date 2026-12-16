@@ -133,8 +133,8 @@ func TestHandlerGate(t *testing.T) {
 
 	// Request 1: the tool list only has tools the token may call.
 	res, b = post(list, bearer)
-	if res.StatusCode != 200 {
-		t.Fatalf("tools/list: %d %s", res.StatusCode, b)
+	if res.StatusCode != 200 || res.Header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("tools/list: %d %q %s", res.StatusCode, res.Header.Get("Cache-Control"), b)
 	}
 	var lr struct {
 		Result struct {
@@ -174,10 +174,10 @@ func TestHandlerGate(t *testing.T) {
 		t.Fatalf("metrics lack %q", want)
 	}
 
-	// Request 3 passes, request 4 is over the burst of 3.
-	if res, b = post(list, bearer); res.StatusCode != 200 {
-		t.Fatalf("request 3: %d %s", res.StatusCode, b)
-	}
+	// Request 3 (subscriptions/listen) is rejected before the SDK, request 4 is over the burst of 3.
+	res, b = post(`{"jsonrpc":"2.0","id":3,"method":"subscriptions/listen","params":{}}`,
+		map[string]string{"Authorization": "Bearer " + token, "Mcp-Method": "subscriptions/listen"})
+	problem(res, b, 400, "invalid_input")
 	res, b = post(list, bearer)
 	problem(res, b, 429, "rate_limited")
 	if res.Header.Get("Retry-After") != "1" {

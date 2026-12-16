@@ -3,9 +3,11 @@ package mcpserver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,6 +34,9 @@ const (
 	maxLimiters = 1000
 	// limiterIdle is how long an entry must be unused before it may be dropped.
 	limiterIdle = 10 * time.Minute
+
+	// requestTimeout bounds one /mcp request in the SDK (backstop against long-lived streams).
+	requestTimeout = 90 * time.Second
 )
 
 // Options configure NewHandler.
@@ -70,6 +75,7 @@ func NewHandler(o Options) http.Handler {
 	if o.Burst == 0 {
 		o.Burst = defaultBurst
 	}
+	checkTools(o.Tools)
 	h := &handler{o: o, limiters: map[string]*limiterEntry{}}
 	h.mcp = mcp.NewStreamableHTTPHandler(h.server, &mcp.StreamableHTTPOptions{
 		Stateless:           true,
@@ -123,8 +129,76 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.mcp.ServeHTTP(w, r.WithContext(authz.WithPrincipal(r.Context(), p)))
+	if isListen(r) {
+		api.WriteProblem(w, api.Err(http.StatusBadRequest, "invalid_input",
+			"Subscriptions are not supported.", "npme's MCP server is stateless; poll the list and get tools instead."))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(authz.WithPrincipal(r.Context(), p), requestTimeout)
+	defer cancel()
+	h.mcp.ServeHTTP(&noStoreWriter{ResponseWriter: w}, r.WithContext(ctx))
 }
+
+// isListen reports whether the request is a subscriptions/listen call (Mcp-Method header), which would open
+// an SSE stream that stays open.
+func isListen(r *http.Request) bool {
+	for _, v := range r.Header.Values("Mcp-Method") {
+		if strings.TrimSpace(v) == "subscriptions/listen" {
+			return true
+		}
+	}
+	return false
+}
+
+// checkTools adds every tool to a throw-away server, so a tool the SDK rejects panics at startup with a clear
+// message instead of on the first request.
+func checkTools(tools []Tool) {
+	s := mcp.NewServer(&mcp.Implementation{Name: "npme", Version: version.Version}, nil)
+	for _, t := range tools {
+		func() {
+			defer func() {
+				if v := recover(); v != nil {
+					panic(fmt.Sprintf("mcpserver: tool %q is not valid for the MCP SDK: %v", t.Def.Name, v))
+				}
+			}()
+			s.AddTool(t.Def, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) { return nil, nil })
+		}()
+	}
+}
+
+// noStoreWriter sets Cache-Control: no-store again when the headers are sent: the SDK overwrites it with
+// "no-cache, no-transform".
+type noStoreWriter struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (w *noStoreWriter) setHeader() {
+	if !w.wrote {
+		w.wrote = true
+		w.Header().Set("Cache-Control", "no-store")
+	}
+}
+
+func (w *noStoreWriter) WriteHeader(status int) {
+	w.setHeader()
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *noStoreWriter) Write(b []byte) (int, error) {
+	w.setHeader()
+	return w.ResponseWriter.Write(b)
+}
+
+// FlushError is used by http.NewResponseController; a flush also sends the headers.
+func (w *noStoreWriter) FlushError() error {
+	w.setHeader()
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+// Unwrap lets http.NewResponseController reach the underlying writer.
+func (w *noStoreWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func writeUnauthenticated(w http.ResponseWriter) {
 	api.WriteProblem(w, api.Err(http.StatusUnauthorized, "unauthenticated",
