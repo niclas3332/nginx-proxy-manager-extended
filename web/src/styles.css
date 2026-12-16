@@ -1,3 +1,123 @@
 @import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Design tokens. Components use the semantic colors (bg-surface, text-muted, border-line, bg-accent, …), never raw
+ * palette colors, so light and dark mode stay in one place.
+ *   canvas   page background          surface  cards, inputs, dialogs     raised  hover rows, code blocks
+ *   ink      main text                muted    secondary text             line    borders and dividers
+ *   accent   links, primary actions, the active route in the sidebar
+ *   ok / warn / danger   status (valid, expiring, failed); *-soft = tinted backgrounds for badges and diff lines
+ */
+:root {
+  --npme-canvas: #f4f6f7;
+  --npme-surface: #ffffff;
+  --npme-raised: #edf1f2;
+  --npme-ink: #172126;
+  --npme-muted: #56666e;
+  --npme-line: #d9e0e3;
+  --npme-accent: #0b6e7f;
+  --npme-accent-ink: #ffffff;
+  --npme-accent-soft: #dff0f2;
+  --npme-ok: #1c7c45;
+  --npme-ok-soft: #e0f2e7;
+  --npme-warn: #9a6200;
+  --npme-warn-soft: #fbf0d9;
+  --npme-danger: #b93a26;
+  --npme-danger-soft: #fae5e1;
+  color-scheme: light;
+}
+
+.dark {
+  --npme-canvas: #101618;
+  --npme-surface: #172024;
+  --npme-raised: #1e292e;
+  --npme-ink: #e2e9eb;
+  --npme-muted: #93a3a9;
+  --npme-line: #2a373d;
+  --npme-accent: #4fb8c9;
+  --npme-accent-ink: #0b1a1d;
+  --npme-accent-soft: #173a40;
+  --npme-ok: #5cc78a;
+  --npme-ok-soft: #173726;
+  --npme-warn: #e2ae4a;
+  --npme-warn-soft: #3a2e14;
+  --npme-danger: #f0826f;
+  --npme-danger-soft: #3a1d18;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-canvas: var(--npme-canvas);
+  --color-surface: var(--npme-surface);
+  --color-raised: var(--npme-raised);
+  --color-ink: var(--npme-ink);
+  --color-muted: var(--npme-muted);
+  --color-line: var(--npme-line);
+  --color-accent: var(--npme-accent);
+  --color-accent-ink: var(--npme-accent-ink);
+  --color-accent-soft: var(--npme-accent-soft);
+  --color-ok: var(--npme-ok);
+  --color-ok-soft: var(--npme-ok-soft);
+  --color-warn: var(--npme-warn);
+  --color-warn-soft: var(--npme-warn-soft);
+  --color-danger: var(--npme-danger);
+  --color-danger-soft: var(--npme-danger-soft);
+}
+
+@theme {
+  /* System fonts only: the SPA loads nothing from other origins (CSP). */
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* Motion only answers an action: overlays fade in, sheets slide in. */
+  --animate-fade-in: fade-in 120ms ease-out;
+  --animate-pop-in: pop-in 140ms ease-out;
+  --animate-slide-in-left: slide-in-left 180ms ease-out;
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes pop-in {
+    from {
+      opacity: 0;
+      transform: translateY(4px) scale(0.98);
+    }
+  }
+  @keyframes slide-in-left {
+    from {
+      transform: translateX(-100%);
+    }
+  }
+}
+
+@layer base {
+  html {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    min-height: 100dvh;
+  }
+  /* One visible focus style for every interactive element. */
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background-color: var(--color-accent-soft);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

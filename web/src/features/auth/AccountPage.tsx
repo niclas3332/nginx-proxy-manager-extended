@@ -1,0 +1,265 @@
+import { useMutation } from "@tanstack/react-query";
+import QRCode from "qrcode";
+import { useEffect, useState } from "react";
+import { useForm } from "react-hook-form";
+import { api, unwrap, type Problem } from "../../api/client";
+import { qk } from "../../api/keys";
+import { queryClient } from "../../api/queryClient";
+import { CopyButton } from "../../components/CopyButton";
+import { FormField } from "../../components/FormField";
+import { PageHeader } from "../../components/PageHeader";
+import { ProblemAlert } from "../../components/ProblemAlert";
+import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import { Card, CardContent, CardHeader } from "../../components/ui/card";
+import { Dialog, DialogClose, DialogContent, DialogFooter, DialogTrigger } from "../../components/ui/dialog";
+import { Input } from "../../components/ui/input";
+import { toast } from "../../components/ui/toast";
+import { toProblem } from "../../lib/problem";
+import { useMe } from "./useMe";
+
+function withHint(p: Problem): string {
+  return `${p.detail ?? p.code} ${p.hint ?? ""}`.trim();
+}
+
+type PasswordValues = { current_password: string; new_password: string; repeat: string };
+
+function PasswordCard({ username }: { username: string }) {
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const { register, handleSubmit, setError, getValues, reset, formState } = useForm<PasswordValues>({
+    defaultValues: { current_password: "", new_password: "", repeat: "" },
+  });
+  const change = useMutation({
+    mutationFn: async (v: PasswordValues) =>
+      unwrap(await api.POST("/api/v1/auth/password", { body: { current_password: v.current_password, new_password: v.new_password } })),
+    onSuccess: () => {
+      setProblem(null);
+      reset();
+      void queryClient.invalidateQueries({ queryKey: qk.me });
+      toast({ title: "Password changed", description: "Other browsers were logged out." });
+    },
+    onError: (e) => {
+      const p = toProblem(e);
+      if (p.code === "wrong_password") {
+        setProblem(null);
+        setError("current_password", { message: withHint(p) }, { shouldFocus: true });
+      } else if (p.code === "password_too_short") {
+        setProblem(null);
+        setError("new_password", { message: withHint(p) }, { shouldFocus: true });
+      } else {
+        setProblem(p);
+      }
+    },
+  });
+  return (
+    <Card>
+      <CardHeader
+        title="Password"
+        description="Changing the password logs out every other browser. API tokens keep working; revoke them on the Tokens page if needed."
+      />
+      <CardContent>
+        <form onSubmit={handleSubmit((v) => change.mutate(v))} className="max-w-sm space-y-4" noValidate>
+          {/* Hidden username: password managers store the new password for the right account. */}
+          <input type="text" name="username" autoComplete="username" value={username} readOnly hidden />
+          <FormField label="Current password" required error={formState.errors.current_password?.message}>
+            <Input type="password" autoComplete="current-password" {...register("current_password", { required: "Enter your current password." })} />
+          </FormField>
+          <FormField label="New password" required error={formState.errors.new_password?.message} help="At least 12 characters.">
+            <Input
+              type="password"
+              autoComplete="new-password"
+              {...register("new_password", { required: "Enter a new password.", minLength: { value: 12, message: "Use at least 12 characters." } })}
+            />
+          </FormField>
+          <FormField label="Repeat new password" required error={formState.errors.repeat?.message}>
+            <Input
+              type="password"
+              autoComplete="new-password"
+              {...register("repeat", { validate: (v) => v === getValues("new_password") || "The passwords do not match." })}
+            />
+          </FormField>
+          <ProblemAlert problem={problem} />
+          <Button type="submit" pending={change.isPending}>
+            Change password
+          </Button>
+        </form>
+      </CardContent>
+    </Card>
+  );
+}
+
+function QRImage({ url }: { url: string }) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    QRCode.toDataURL(url, { margin: 1, width: 176, errorCorrectionLevel: "M" }).then((d) => alive && setSrc(d));
+    return () => {
+      alive = false;
+    };
+  }, [url]);
+  return (
+    <div className="grid size-[192px] shrink-0 place-items-center rounded-lg border border-line bg-white p-2">
+      {src ? <img src={src} width={176} height={176} alt="QR code for your authenticator app" /> : null}
+    </div>
+  );
+}
+
+function EnableTOTP() {
+  const enroll = useMutation({ mutationFn: async () => unwrap(await api.POST("/api/v1/auth/totp/enroll")) });
+  const { register, handleSubmit, setError, formState } = useForm<{ code: string }>({ defaultValues: { code: "" } });
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const confirm = useMutation({
+    mutationFn: async (code: string) => unwrap(await api.POST("/api/v1/auth/totp/confirm", { body: { code } })),
+    onSuccess: () => {
+      enroll.reset();
+      void queryClient.invalidateQueries({ queryKey: qk.me });
+      toast({ title: "Two-factor login turned on" });
+    },
+    onError: (e) => {
+      const p = toProblem(e);
+      if (p.code === "totp_invalid") setError("code", { message: withHint(p) }, { shouldFocus: true });
+      else setProblem(p);
+    },
+  });
+
+  if (!enroll.data) {
+    return (
+      <div className="space-y-3">
+        <p className="max-w-prose text-sm text-muted">
+          After turning it on, the login asks for your password and a 6-digit code from an authenticator app (for example
+          Aegis, 2FAS, Google Authenticator or 1Password).
+        </p>
+        <ProblemAlert problem={enroll.error ? toProblem(enroll.error) : null} />
+        <Button onClick={() => enroll.mutate()} pending={enroll.isPending}>
+          Set up two-factor login
+        </Button>
+      </div>
+    );
+  }
+
+  const { secret, otpauth_url } = enroll.data;
+  return (
+    <div className="flex flex-col gap-6 sm:flex-row">
+      <QRImage url={otpauth_url} />
+      <form onSubmit={handleSubmit((v) => confirm.mutate(v.code.trim()))} className="min-w-0 flex-1 space-y-4" noValidate>
+        <ol className="list-decimal space-y-1 pl-5 text-sm">
+          <li>Scan the QR code with your authenticator app.</li>
+          <li>Enter the code the app shows to confirm.</li>
+        </ol>
+        <div>
+          <p className="mb-1.5 text-sm font-medium">Can't scan? Enter this key in the app</p>
+          <div className="flex items-center gap-1 rounded-md border border-line bg-canvas py-0.5 pr-0.5 pl-3">
+            <code className="min-w-0 flex-1 font-mono text-[13px] break-all">{secret}</code>
+            <CopyButton value={secret} label="Copy key" />
+          </div>
+        </div>
+        <FormField label="Code from the app" required error={formState.errors.code?.message}>
+          <Input
+            mono
+            inputMode="numeric"
+            autoComplete="one-time-code"
+            placeholder="123456"
+            className="max-w-40 tracking-[0.2em]"
+            {...register("code", { required: "Enter the code from your app." })}
+          />
+        </FormField>
+        <ProblemAlert problem={problem} />
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" pending={confirm.isPending}>
+            Turn on
+          </Button>
+          <Button variant="secondary" onClick={() => enroll.reset()}>
+            Cancel
+          </Button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function DisableTOTP() {
+  const [open, setOpen] = useState(false);
+  const { register, handleSubmit, setError, reset, formState } = useForm<{ code: string }>({ defaultValues: { code: "" } });
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const disable = useMutation({
+    mutationFn: async (code: string) => unwrap(await api.POST("/api/v1/auth/totp/disable", { body: { code } })),
+    onSuccess: () => {
+      setOpen(false);
+      void queryClient.invalidateQueries({ queryKey: qk.me });
+      toast({ title: "Two-factor login turned off" });
+    },
+    onError: (e) => {
+      const p = toProblem(e);
+      if (p.code === "totp_invalid") setError("code", { message: withHint(p) }, { shouldFocus: true });
+      else setProblem(p);
+    },
+  });
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o);
+        if (!o) {
+          reset();
+          setProblem(null);
+        }
+      }}
+    >
+      <DialogTrigger asChild>
+        <Button variant="secondary">Turn off two-factor login</Button>
+      </DialogTrigger>
+      <DialogContent title="Turn off two-factor login?" description="The login will only ask for your password. Enter a current code to confirm.">
+        <form onSubmit={handleSubmit((v) => disable.mutate(v.code.trim()))} noValidate>
+          <FormField label="Code from the app" required error={formState.errors.code?.message}>
+            <Input
+              mono
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              placeholder="123456"
+              autoFocus
+              className="max-w-40 tracking-[0.2em]"
+              {...register("code", { required: "Enter the code from your app." })}
+            />
+          </FormField>
+          <ProblemAlert problem={problem} className="mt-4" />
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="secondary">Cancel</Button>
+            </DialogClose>
+            <Button type="submit" variant="destructive" pending={disable.isPending}>
+              Turn off
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function AccountPage() {
+  const me = useMe().data;
+  if (!me) return null;
+  const enabled = me.totp_enabled === true;
+  return (
+    <>
+      <PageHeader title="Account" description={`Login settings of ${me.username ?? me.label}.`} />
+      <div className="max-w-3xl space-y-6">
+        <PasswordCard username={me.username ?? me.label} />
+        <Card>
+          <CardHeader
+            title="Two-factor login"
+            description="A code from an app on your phone in addition to the password, so a leaked password alone cannot log in."
+            actions={
+              <Badge tone={enabled ? "ok" : "neutral"} dot>
+                {enabled ? "On" : "Off"}
+              </Badge>
+            }
+          />
+          <CardContent>
+            {enabled ? <DisableTOTP /> : <EnableTOTP />}
+          </CardContent>
+        </Card>
+      </div>
+    </>
+  );
+}
