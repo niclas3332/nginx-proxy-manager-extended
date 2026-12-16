@@ -870,6 +870,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/admin-port": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the admin port access
+         * @description Returns who may use the admin port (8081): network (NPME_ADMIN_ALLOW) or loopback (only this machine).
+         */
+        get: operations["get-admin-port-settings"];
+        /**
+         * Change the admin port access
+         * @description loopback limits the admin port (8081) to this machine and needs an enabled admin host whose certificate is valid (409 admin_host_required). npme reset-admin --admin-port-only sets network again. Recorded in the audit log as settings.admin_port_updated.
+         */
+        put: operations["update-admin-port-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/analytics": {
         parameters: {
             query?: never;
@@ -1076,6 +1100,22 @@ export interface components {
             password?: string;
             /** @example alice */
             username: string;
+        };
+        AdminPortSettingsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AdminPortSettingsBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description network: the admin port (8081) accepts the addresses of NPME_ADMIN_ALLOW. loopback: only this machine (127.0.0.0/8, ::1), for example the Docker health check; use npme through the admin host.
+             * @example network
+             * @enum {string}
+             */
+            access: "network" | "loopback";
+            /** @description Address ranges of NPME_ADMIN_ALLOW that the admin port accepts in mode network (loopback is always included) */
+            allowlist: string[] | null;
         };
         AnalyticsPointBody: {
             /** Format: double */
@@ -2541,6 +2581,20 @@ export interface components {
              */
             readonly $schema?: string;
             tokens: components["schemas"]["TokenBody"][] | null;
+        };
+        UpdateAdminPortSettingsInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateAdminPortSettingsInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description loopback needs an enabled admin host whose certificate is valid (else 409 admin_host_required)
+             * @example loopback
+             * @enum {string}
+             */
+            access: "network" | "loopback";
         };
         UpdateAnalyticsSettingsOutputBody: {
             /**
@@ -4867,6 +4921,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProxyProfileChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-admin-port-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPortSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-admin-port-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateAdminPortSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPortSettingsBody"];
                 };
             };
             /** @description Error */

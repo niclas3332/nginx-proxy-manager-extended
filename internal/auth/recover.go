@@ -1,0 +1,65 @@
+package auth
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+)
+
+// ResetAdmin gives the admin account (the only user: the oldest by created_at) a new password, turns TOTP off,
+// deletes its passkeys and ends all its sessions, in one transaction. It returns ErrNotFound when no user exists.
+// It needs no master key: the sealed TOTP secret is deleted, not decrypted.
+func ResetAdmin(ctx context.Context, s *store.Store, password string) (User, error) {
+	if err := checkPassword(password); err != nil {
+		return User{}, err
+	}
+	// argon2 runs before the transaction, so the transaction stays short.
+	hash, err := HashPassword(ctx, password)
+	if err != nil {
+		return User{}, err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return User{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	// The write comes first: SQLite then takes the write lock at once (waiting up to the busy timeout while a
+	// running server writes) instead of failing on a lock upgrade after a read.
+	const admin = "(SELECT id FROM users ORDER BY created_at, id LIMIT 1)"
+	res, err := tx.ExecContext(ctx, s.Rebind(
+		"UPDATE users SET password_hash = ?, totp_enabled = 0, totp_secret_enc = NULL, totp_last_step = 0, updated_at = ? WHERE id = "+admin),
+		hash, time.Now().UTC().UnixMilli())
+	if err != nil {
+		return User{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return User{}, err
+	} else if n == 0 {
+		return User{}, ErrNotFound
+	}
+	var (
+		u       User
+		created int64
+	)
+	err = tx.QueryRowContext(ctx, "SELECT id, username, created_at FROM users WHERE id = "+admin).Scan(&u.ID, &u.Username, &created)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, err
+	}
+	u.CreatedAt = time.UnixMilli(created).UTC()
+	for _, q := range []string{"DELETE FROM passkeys WHERE user_id = ?", "DELETE FROM sessions WHERE user_id = ?"} {
+		if _, err := tx.ExecContext(ctx, s.Rebind(q), u.ID); err != nil {
+			return User{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return User{}, err
+	}
+	return u, nil
+}

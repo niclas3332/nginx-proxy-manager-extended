@@ -16,6 +16,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/adminnet"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
@@ -67,6 +68,11 @@ type Deps struct {
 	Import    *npmimport.Service
 	Now       func() time.Time
 	Log       *slog.Logger // nil uses slog.Default()
+
+	// AdminGate may be nil (tests, OpenAPI export): a changed admin port access then applies at the next re-read.
+	AdminGate *adminnet.Gate
+	// AdminAllow are the CIDRs of NPME_ADMIN_ALLOW (with loopback), for display only.
+	AdminAllow []string
 }
 
 // New builds the API handler and the huma API that operations register on.
@@ -107,6 +113,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerAnalyticsLive(h, d)
 	registerAnalyticsCSV(h, d)
 	registerNPMImport(h, d)
+	registerAdminPort(h, d)
 	registerDocs(mux)
 	return problemFallback(mux), h
 }

@@ -11,6 +11,8 @@ const (
 	PrincipalSession   PrincipalKind = "session"
 	PrincipalToken     PrincipalKind = "token"
 	PrincipalAnonymous PrincipalKind = "anonymous"
+	// PrincipalSystem is npme itself, for example the npme reset-admin command in the audit log. It has no grants.
+	PrincipalSystem PrincipalKind = "system"
 )
 
 type Principal struct {

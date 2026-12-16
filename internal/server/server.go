@@ -52,6 +52,8 @@ const (
 	analyticsReadyTimeout = 15 * time.Second
 	sessionSweepInterval  = time.Hour
 	accessLogReadBuffer   = 4 << 20 // SO_RCVBUF of the access log socket
+
+	adminAccessRefresh = 30 * time.Second // how often the admin port access setting is re-read
 )
 
 var cloudflareClient = &http.Client{Timeout: 30 * time.Second}
@@ -106,6 +108,15 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	log.Info("admin allowlist", "cidrs", allow.CIDRs())
 	if allow.AllowsEverything() {
 		log.Warn("admin allowlist allows every address; the admin port is reachable from any network")
+	}
+	gate := adminnet.NewGate(allow)
+	access, err := adminnet.LoadAccess(ctx, st)
+	if err != nil {
+		log.Error("admin port access setting", "error", err) // an unreadable setting means network
+	}
+	if access == adminnet.AccessLoopback {
+		gate.Set(access)
+		log.Info("admin port limited to this machine (setting)")
 	}
 
 	_, adminPortText, err := net.SplitHostPort(cfg.AdminListen)
@@ -236,6 +247,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}()
 	sessions := auth.NewSessions(st, now)
 	bg.Go(func() { sweepSessions(bgCtx, sessions, log) })
+	bg.Go(func() { refreshAdminAccess(bgCtx, st, gate, log) })
 	anWG.Go(func() { an.Run(anCtx) })
 	if cfg.Nginx {
 		// Run prepares today's visitor salt first, so the socket reader does not create it.
@@ -286,6 +298,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Import:   importSvc,
 		Now:      now,
 		Log:      log,
+
+		AdminGate:  gate,
+		AdminAllow: allow.CIDRs(),
 	}
 	if adb != nil {
 		deps.Analytics = an // without storage the analytics endpoints answer 503 analytics_unavailable
@@ -328,7 +343,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		return mux
 	}
 
-	handler := securityHeaders(allow.Middleware(rejectProxied(newMux(cfg.MetricsPublic)), func(w http.ResponseWriter, r *http.Request) {
+	// The gate (NPME_ADMIN_ALLOW, or only loopback by setting) applies to the admin port only, never to the socket.
+	handler := securityHeaders(gate.Middleware(rejectProxied(newMux(cfg.MetricsPublic)), func(w http.ResponseWriter, r *http.Request, a adminnet.Access) {
+		if a == adminnet.AccessLoopback {
+			writeProblem(w, api.Err(http.StatusForbidden, "admin_network_denied",
+				"The admin port is limited to this machine.",
+				"Open npme on your admin domain, or run: docker exec npme npme reset-admin --admin-port-only"))
+			return
+		}
 		writeProblem(w, api.Err(http.StatusForbidden, "admin_network_denied",
 			"This address is not allowed to use the admin port.",
 			"Connect from your local network or add your network to NPME_ADMIN_ALLOW."))
@@ -594,6 +616,36 @@ func configDBSize(ctx context.Context, cfg config.Config, st *store.Store) (int6
 		total += fi.Size()
 	}
 	return total, nil
+}
+
+// refreshAdminAccess re-reads the admin port access every 30 s, so npme reset-admin (another process) takes effect
+// without a restart. It logs only changes. A database error keeps the current mode (logged once until a read
+// works again); an invalid stored value means network, so a broken value never locks the admin out.
+func refreshAdminAccess(ctx context.Context, st *store.Store, gate *adminnet.Gate, log *slog.Logger) {
+	t := time.NewTicker(adminAccessRefresh)
+	defer t.Stop()
+	failing := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		a, err := adminnet.LoadAccess(ctx, st)
+		if err != nil && ctx.Err() == nil && !failing {
+			log.Error("read the admin port access setting", "error", err)
+		}
+		failing = err != nil
+		if a == "" || a == gate.Access() {
+			continue
+		}
+		gate.Set(a)
+		if a == adminnet.AccessLoopback {
+			log.Info("admin port limited to this machine (setting)")
+		} else {
+			log.Info("admin port accepts NPME_ADMIN_ALLOW again (setting)")
+		}
+	}
 }
 
 // sweepSessions deletes expired and idle sessions at start and then every hour until ctx ends.

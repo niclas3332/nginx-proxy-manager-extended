@@ -122,6 +122,35 @@ components:
       required:
         - username
       type: object
+    AdminPortSettingsBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AdminPortSettingsBody.json
+          format: uri
+          readOnly: true
+          type: string
+        access:
+          description: "network: the admin port (8081) accepts the addresses of NPME_ADMIN_ALLOW. loopback: only this machine (127.0.0.0/8, ::1), for example the Docker health check; use npme through the admin host."
+          enum:
+            - network
+            - loopback
+          examples:
+            - network
+          type: string
+        allowlist:
+          description: Address ranges of NPME_ADMIN_ALLOW that the admin port accepts in mode network (loopback is always included)
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+      required:
+        - access
+        - allowlist
+      type: object
     AnalyticsPointBody:
       additionalProperties: false
       properties:
@@ -2787,6 +2816,27 @@ components:
             - "null"
       required:
         - tokens
+      type: object
+    UpdateAdminPortSettingsInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateAdminPortSettingsInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        access:
+          description: loopback needs an enabled admin host whose certificate is valid (else 409 admin_host_required)
+          enum:
+            - network
+            - loopback
+          examples:
+            - loopback
+          type: string
+      required:
+        - access
       type: object
     UpdateAnalyticsSettingsOutputBody:
       additionalProperties: false
@@ -5711,6 +5761,56 @@ paths:
       summary: Replace a proxy profile
       tags:
         - proxy-profiles
+  /api/v1/settings/admin-port:
+    get:
+      description: "Returns who may use the admin port (8081): network (NPME_ADMIN_ALLOW) or loopback (only this machine)."
+      operationId: get-admin-port-settings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminPortSettingsBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the admin port access
+      tags:
+        - settings
+    put:
+      description: loopback limits the admin port (8081) to this machine and needs an enabled admin host whose certificate is valid (409 admin_host_required). npme reset-admin --admin-port-only sets network again. Recorded in the audit log as settings.admin_port_updated.
+      operationId: update-admin-port-settings
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAdminPortSettingsInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminPortSettingsBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Change the admin port access
+      tags:
+        - settings
   /api/v1/settings/analytics:
     get:
       operationId: get-analytics-settings
