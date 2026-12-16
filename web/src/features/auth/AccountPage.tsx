@@ -287,7 +287,7 @@ function RenamePasskey({ passkey }: { passkey: PasskeyItem }) {
       <DialogContent title="Rename passkey">
         <form onSubmit={handleSubmit((v) => rename.mutate(v.name.trim()))} noValidate>
           <FormField label="Name" required error={formState.errors.name?.message}>
-            <Input autoFocus maxLength={100} {...register("name", { required: "Enter a name.", validate: (v) => v.trim() !== "" || "Enter a name." })} />
+            <Input autoFocus maxLength={64} {...register("name", { required: "Enter a name.", validate: (v) => v.trim() !== "" || "Enter a name." })} />
           </FormField>
           <ProblemAlert problem={problem} className="mt-4" />
           <DialogFooter>
@@ -363,7 +363,7 @@ function AddPasskey({ rpId }: { rpId: string }) {
   return (
     <form onSubmit={handleSubmit((v) => add.mutate(v.name.trim()))} className="max-w-sm space-y-4" noValidate>
       <FormField label="Name" required error={formState.errors.name?.message} help={`The passkey works on ${rpId} only.`}>
-        <Input maxLength={100} {...register("name", { required: "Enter a name.", validate: (v) => v.trim() !== "" || "Enter a name." })} />
+        <Input maxLength={64} {...register("name", { required: "Enter a name.", validate: (v) => v.trim() !== "" || "Enter a name." })} />
       </FormField>
       {cancelled && <p className="text-sm text-muted">Adding the passkey was cancelled.</p>}
       <ProblemAlert problem={problem} />

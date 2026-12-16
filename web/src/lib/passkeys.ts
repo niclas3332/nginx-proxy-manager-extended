@@ -97,7 +97,7 @@ async function run<T>(fn: () => Promise<T | null>): Promise<T> {
     if (!cred) throw new Error("The browser returned no passkey.");
     return cred;
   } catch (e) {
-    if (e instanceof DOMException && e.name === "NotAllowedError") throw new Error("Cancelled", { cause: e });
+    if (e instanceof DOMException && (e.name === "NotAllowedError" || e.name === "AbortError")) throw new Error("Cancelled", { cause: e });
     throw e;
   }
 }
