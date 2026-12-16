@@ -2900,7 +2900,7 @@ components:
           readOnly: true
           type: string
         access:
-          description: loopback needs an enabled admin host whose certificate is valid (else 409 admin_host_required)
+          description: loopback needs an enabled admin host whose certificate is valid and not expired, and a request through the admin host or from this machine (else 409 admin_host_required)
           enum:
             - network
             - loopback
@@ -6038,7 +6038,7 @@ paths:
       tags:
         - settings
     put:
-      description: loopback limits the admin port (8081) to this machine and needs an enabled admin host whose certificate is valid (409 admin_host_required). npme reset-admin --admin-port-only sets network again. Recorded in the audit log as settings.admin_port_updated.
+      description: loopback limits the admin port (8081) to this machine. It needs an enabled admin host whose certificate is valid and not expired, and the request must come through the admin host or from this machine (else 409 admin_host_required). npme reset-admin --admin-port-only sets network again. Recorded in the audit log as settings.admin_port_updated.
       operationId: update-admin-port-settings
       requestBody:
         content:

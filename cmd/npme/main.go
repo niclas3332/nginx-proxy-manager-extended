@@ -34,6 +34,10 @@ const (
 	keyLength   = 48
 
 	resetPasswordLength = 20 // new admin password of npme reset-admin
+
+	// masterKeyCheckKey is the kv key of the master key check value that secretbox.VerifyOrInit stores at the first
+	// start of npme serve.
+	masterKeyCheckKey = "secretbox.check"
 )
 
 func main() {
@@ -144,10 +148,29 @@ func resetAdmin(ctx context.Context, getenv func(string) string, args []string, 
 	if err != nil {
 		return err
 	}
+	// A database without the master key check value was never used by npme serve (a wrong or empty database, for
+	// example a wrong NPME_DB_DSN): VerifyOrInit would accept any key there.
+	if _, ok, err := st.KVGet(ctx, masterKeyCheckKey); err != nil {
+		return err
+	} else if !ok {
+		return errors.New("this database was never used by npme (check NPME_DATA_DIR and NPME_DB_DSN)")
+	}
 	// A wrong master key fails here, before anything changes.
 	if err := secretbox.VerifyOrInit(ctx, st, box); err != nil {
 		return fmt.Errorf("verify master key: %w", err)
 	}
+
+	// record writes the audit entry; it never contains the password.
+	record := func(userID string, loginReset bool) error {
+		targetKind := ""
+		if userID != "" {
+			targetKind = "user"
+		}
+		actor := authz.Principal{Kind: authz.PrincipalSystem, Label: "npme reset-admin"}
+		return audit.NewLogger(st, time.Now).Record(ctx, actor, "local", "auth.admin_reset", targetKind, userID,
+			map[string]any{"admin_port": string(adminnet.AccessNetwork), "login_reset": loginReset})
+	}
+	const portLine = "Port 8081 accepts your local network again (within 30 seconds)."
 
 	var user auth.User
 	if !portOnly {
@@ -168,27 +191,31 @@ func resetAdmin(ctx context.Context, getenv func(string) string, args []string, 
 			return err
 		}
 		user, err = auth.ResetAdmin(ctx, st, password)
-		if errors.Is(err, auth.ErrNotFound) {
-			return errors.New("no admin account yet: restart npme and use the setup code from its log")
-		}
 		if err != nil {
-			return fmt.Errorf("reset the admin account: %w", err)
+			// The admin port is reset already: say so and record it.
+			_, _ = fmt.Fprintln(out, portLine)
+			if errors.Is(err, auth.ErrNotFound) {
+				err = errors.New("no admin account yet: restart npme and use the setup code from its log")
+			} else {
+				err = fmt.Errorf("reset the admin account: %w", err)
+			}
+			if aerr := record("", false); aerr != nil {
+				err = errors.Join(err, fmt.Errorf("store the audit entry: %w", aerr))
+			}
+			return err
 		}
-		if _, err := fmt.Fprintf(out, "Admin %q: new password %s\nTwo-factor login and passkeys were removed; all sessions ended.\n",
+		if _, err := fmt.Fprintf(out, "Admin %q: new password %s\n"+
+			"Two-factor login and passkeys were removed; all sessions ended.\n"+
+			"If sign-in answers 429, wait 15 minutes or restart npme.\n"+
+			"API tokens were not changed; review them under Tokens.\n",
 			user.Username, password); err != nil {
 			return err
 		}
 	}
-	if _, err := fmt.Fprintln(out, "Port 8081 accepts your local network again (within 30 seconds)."); err != nil {
+	if _, err := fmt.Fprintln(out, portLine); err != nil {
 		return err
 	}
-	targetKind := ""
-	if user.ID != "" {
-		targetKind = "user"
-	}
-	actor := authz.Principal{Kind: authz.PrincipalSystem, Label: "npme reset-admin"}
-	if err := audit.NewLogger(st, time.Now).Record(ctx, actor, "local", "auth.admin_reset", targetKind, user.ID,
-		map[string]any{"admin_port": string(adminnet.AccessNetwork), "login_reset": !portOnly}); err != nil {
+	if err := record(user.ID, !portOnly); err != nil {
 		return fmt.Errorf("the reset is done, but the audit entry could not be stored: %w", err)
 	}
 	return nil
