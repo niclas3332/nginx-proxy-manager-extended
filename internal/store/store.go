@@ -92,9 +92,9 @@ func SQLitePath(dsn string) string {
 }
 
 // PrepareSQLiteFile makes the SQLite database file of dsn readable only by the npme user: a missing file is created
-// with mode 0600 (SQLite gives its -wal and -shm files the mode of the database file), an existing file is set to
-// 0600. Failures are logged, not returned: opening the database reports real problems. In-memory databases are
-// skipped.
+// with mode 0600 (SQLite gives new -wal and -shm files the mode of the database file), an existing file and its
+// existing -wal and -shm files are set to 0600. Failures are logged, not returned: opening the database reports real
+// problems. In-memory databases are skipped.
 func PrepareSQLiteFile(dsn string) {
 	path := SQLitePath(dsn)
 	if path == "" || path == ":memory:" || strings.Contains(dsn, "mode=memory") {
@@ -108,6 +108,11 @@ func PrepareSQLiteFile(dsn string) {
 	_ = f.Close()
 	if err := os.Chmod(path, 0o600); err != nil {
 		slog.Warn("set the mode of the database file to 0600", "path", path, "error", err)
+	}
+	for _, p := range []string{path + "-wal", path + "-shm"} {
+		if err := os.Chmod(p, 0o600); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("set the mode of the database file to 0600", "path", p, "error", err)
+		}
 	}
 }
 

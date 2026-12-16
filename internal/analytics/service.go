@@ -49,14 +49,30 @@ type Service struct {
 
 	settings atomic.Pointer[Settings]
 	// invalid: the stored settings did not parse or validate; until
-	// UpdateSettings saves valid ones nothing is stored (global level off) and
-	// the jobs that act on the settings wait.
+	// UpdateSettings saves valid ones no row is stored (the pipeline sees
+	// every host at level off) and the jobs that act on the settings wait.
 	invalid atomic.Bool
 	hosts   atomic.Pointer[Snapshot] // nil until the first SetHosts
 	caps    *wildcardCap             // shared by all host snapshots
 	kick    chan struct{}
 	ready   chan struct{}
 	mu      sync.Mutex // serializes UpdateSettings
+	hostsMu sync.Mutex // serializes handing hosts to the pipeline with clearing invalid
+}
+
+// pipelineHosts returns the snapshot the pipeline gets: snap, or while the
+// settings are invalid a copy with every host at level off, so no row is
+// stored (metrics still count).
+func (s *Service) pipelineHosts(snap *Snapshot) *Snapshot {
+	if snap == nil || !s.invalid.Load() {
+		return snap
+	}
+	off := &Snapshot{Hosts: make(map[string]HostInfo, len(snap.Hosts)), caps: snap.caps}
+	for id, h := range snap.Hosts {
+		h.Privacy = "off"
+		off.Hosts[id] = h
+	}
+	return off
 }
 
 // NewService loads the settings and the GeoIP files in GeoDir and builds the
@@ -126,7 +142,14 @@ func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip 
 	}
 	s.settings.Store(&in)
 	s.p.SetSettings(in)
-	s.invalid.Store(false)
+	if s.invalid.Load() {
+		s.hostsMu.Lock()
+		s.invalid.Store(false)
+		if snap := s.hosts.Load(); snap != nil {
+			s.p.SetHosts(snap)
+		}
+		s.hostsMu.Unlock()
+	}
 	if s.o.Audit != nil {
 		if err := s.o.Audit.Record(context.WithoutCancel(ctx), actor, ip, "analytics_settings.updated", "analytics_settings", "",
 			map[string]any{"before": before, "after": in}); err != nil {
@@ -142,8 +165,10 @@ func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip 
 func (s *Service) SetHosts(st hosts.State) {
 	snap := SnapshotFromState(st)
 	snap.caps = s.caps
+	s.hostsMu.Lock()
 	s.hosts.Store(snap)
-	s.p.SetHosts(snap)
+	s.p.SetHosts(s.pipelineHosts(snap))
+	s.hostsMu.Unlock()
 	names := make(map[string]string, len(snap.Hosts))
 	for id, h := range snap.Hosts {
 		names[id] = h.Name

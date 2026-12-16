@@ -97,7 +97,8 @@ func (s *Snapshot) Domain(hostID, host string, ts int64) string {
 		}
 		for _, d := range info.Domains {
 			if strings.HasPrefix(d, "*.") && strings.HasSuffix(h, d[1:]) && len(h) > len(d)-1 {
-				if s.caps != nil && !s.caps.allow(hostID, h, ts) {
+				// The set keeps the name as stored (cut to 256 bytes), so long host headers cannot pin much memory.
+				if s.caps != nil && !s.caps.allow(hostID, clean(h, maxField), ts) {
 					return d
 				}
 				return h

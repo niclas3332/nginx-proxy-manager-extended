@@ -3,14 +3,17 @@ package api
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 )
 
@@ -70,8 +73,30 @@ func TestAnalyticsSettingsAPI(t *testing.T) {
 	if err := f.deps.Store.KVSet(ctx, "analytics_settings", "{broken"); err != nil {
 		t.Fatal(err)
 	}
-	if svc, err = analytics.NewService(ctx, analytics.Options{Config: f.deps.Store, Audit: f.deps.Audit, Metrics: metrics.New()}); err != nil {
+	adb, err := analytics.Open(ctx, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "analytics.db"))
+	if err != nil {
 		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = adb.Close() })
+	if svc, err = analytics.NewService(ctx, analytics.Options{DB: adb, Config: f.deps.Store, Audit: f.deps.Audit, Metrics: metrics.New()}); err != nil {
+		t.Fatal(err)
+	}
+	// While the settings are invalid no row is stored, also not for a host with its own level.
+	rctx, stop := context.WithCancel(ctx)
+	ran := make(chan struct{})
+	go func() { svc.Run(rctx); close(ran) }()
+	<-svc.Ready()
+	svc.SetHosts(hosts.State{Hosts: []hosts.Host{{ID: "h1", Kind: hosts.KindProxy, Domains: []string{"a.example.com"}, Privacy: "full"}}})
+	for _, id := range []string{"h1", ""} {
+		line, _ := json.Marshal(analytics.Line{Msec: strconv.FormatInt(time.Now().Unix(), 10), HostID: id, Host: "a.example.com", Method: "GET",
+			URI: "/", Status: "200", RemoteAddr: "203.0.113.7", UA: "Mozilla/5.0"})
+		svc.Pipeline().Handle(append([]byte("<190>Dec 16 12:00:00 npme: "), line...))
+	}
+	stop()
+	<-ran // the writer stores every queued row before Run returns
+	var rows int
+	if err := adb.R.QueryRowContext(ctx, "SELECT COUNT(*) FROM an_requests").Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("rows stored with invalid settings: %d, err %v", rows, err)
 	}
 	f.deps.Analytics = svc
 	f.handler, _ = New(f.deps)
