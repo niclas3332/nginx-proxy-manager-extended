@@ -1,0 +1,231 @@
+package analytics
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+)
+
+const (
+	minuteInterval  = time.Minute
+	hourlyInterval  = time.Hour
+	geoInterval     = 24 * time.Hour
+	startupRotateTO = 10 * time.Second
+)
+
+// Options configure a Service.
+type Options struct {
+	DB         *DB          // nil: storage off, only metrics are counted
+	Config     *store.Store // config database: settings
+	Audit      *audit.Logger
+	Metrics    *metrics.Metrics
+	GeoIP      *GeoIP
+	GeoUpdater *GeoUpdater // nil: no downloads
+	GeoDir     string
+	Now        func() time.Time
+	Log        *slog.Logger
+}
+
+// Service owns the analytics pipeline, the writer and the periodic jobs.
+type Service struct {
+	o     Options
+	log   *slog.Logger
+	now   func() time.Time
+	m     *metrics.Metrics
+	w     *Writer // nil when storage is off
+	salts *Salts
+	jobs  *Jobs
+	p     *Pipeline
+
+	settings atomic.Pointer[Settings]
+	hosts    atomic.Pointer[Snapshot] // nil until the first SetHosts
+	kick     chan struct{}
+	ready    chan struct{}
+	mu       sync.Mutex // serializes UpdateSettings
+}
+
+// NewService loads the settings and the GeoIP files in GeoDir and builds the
+// pipeline. Start Run, wait for Ready, then start Pipeline().Serve.
+func NewService(ctx context.Context, o Options) (*Service, error) {
+	s := &Service{o: o, log: o.Log, now: o.Now, m: o.Metrics, kick: make(chan struct{}, 1), ready: make(chan struct{})}
+	if s.log == nil {
+		s.log = slog.Default()
+	}
+	if s.now == nil {
+		s.now = time.Now
+	}
+	if s.m == nil {
+		s.m = metrics.New()
+	}
+	settings := DefaultSettings()
+	if o.Config != nil {
+		var err error
+		if settings, err = LoadSettings(ctx, o.Config); err != nil {
+			return nil, err
+		}
+	}
+	s.settings.Store(&settings)
+	if o.GeoIP != nil && o.GeoDir != "" {
+		if err := o.GeoIP.Load(o.GeoDir); err != nil {
+			s.log.Error("analytics: load GeoIP databases", "error", err)
+		}
+	}
+	if o.DB != nil {
+		s.w = NewWriter(o.DB, s.m, s.log)
+		s.salts = NewSalts(s.w, s.now)
+		s.jobs = NewJobs(o.DB, s.w, s.now, s.Settings, s.log)
+	} else {
+		close(s.ready)
+	}
+	s.p = NewPipeline(s.w, o.GeoIP, s.m, s.salts, s.now, s.log)
+	s.p.SetSettings(settings)
+	return s, nil
+}
+
+// Settings returns the current global settings.
+func (s *Service) Settings() Settings { return *s.settings.Load() }
+
+// UpdateSettings validates and stores in, records the audit entry
+// analytics_settings.updated and applies the settings at once. Validation
+// errors are *hosts.ValidationError.
+func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip string, in Settings) (Settings, error) {
+	if err := in.Validate(); err != nil {
+		return Settings{}, err
+	}
+	if s.o.Config == nil {
+		return Settings{}, fmt.Errorf("analytics: no config store")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	before := s.Settings()
+	if err := SaveSettings(ctx, s.o.Config, in); err != nil {
+		return Settings{}, err
+	}
+	s.settings.Store(&in)
+	s.p.SetSettings(in)
+	if s.o.Audit != nil {
+		if err := s.o.Audit.Record(context.WithoutCancel(ctx), actor, ip, "analytics_settings.updated", "analytics_settings", "",
+			map[string]any{"before": before, "after": in}); err != nil {
+			s.log.Error("writing audit entry failed", "action", "analytics_settings.updated", "error", err)
+		}
+	}
+	s.Kick()
+	return in, nil
+}
+
+// SetHosts hands the new host state to the pipeline and the metrics and
+// wakes the anonymize job. It does not block: it is the proxy's onApplied hook.
+func (s *Service) SetHosts(st hosts.State) {
+	snap := SnapshotFromState(st)
+	s.hosts.Store(snap)
+	s.p.SetHosts(snap)
+	names := make(map[string]string, len(snap.Hosts))
+	for id, h := range snap.Hosts {
+		names[id] = h.Name
+	}
+	s.m.SetHosts(names)
+	s.Kick()
+}
+
+// Pipeline returns the pipeline that handles access log datagrams.
+func (s *Service) Pipeline() *Pipeline { return s.p }
+
+// Ready is closed once Run has prepared today's visitor salt (at once when
+// storage is off). Start Pipeline().Serve after it, so the first rows of the
+// day do not create the salt on the socket reader.
+func (s *Service) Ready() <-chan struct{} { return s.ready }
+
+// Kick runs the anonymize, retention and prune jobs soon. It never blocks.
+func (s *Service) Kick() {
+	select {
+	case s.kick <- struct{}{}:
+	default:
+	}
+}
+
+// Run runs the writer and the jobs until ctx ends: every minute Rollup,
+// CloseDays and Salts.Rotate; every hour and on Kick Anonymize (once the
+// first hosts are set), Retention and Prune; every day the GeoIP download.
+// It prepares today's salt before Ready is closed. When ctx ends, the job
+// loops stop first, then the writer stores the queued rows; stop
+// Pipeline().Serve before cancelling ctx. Without storage it returns at once.
+func (s *Service) Run(ctx context.Context) {
+	if s.w == nil {
+		return
+	}
+	wctx, wcancel := context.WithCancel(context.WithoutCancel(ctx))
+	wdone := make(chan struct{})
+	go func() { s.w.Run(wctx); close(wdone) }()
+	defer func() { wcancel(); <-wdone }()
+
+	rctx, cancel := context.WithTimeout(ctx, startupRotateTO)
+	if err := s.salts.Rotate(rctx); err != nil && ctx.Err() == nil {
+		s.log.Error("analytics: prepare visitor salt", "error", err)
+	}
+	cancel()
+	close(s.ready)
+
+	var wg sync.WaitGroup
+	wg.Go(func() { s.every(ctx, minuteInterval, nil, s.minuteJobs) })
+	wg.Go(func() { s.every(ctx, hourlyInterval, s.kick, s.hourlyJobs) })
+	if s.o.GeoUpdater != nil {
+		wg.Go(func() { s.every(ctx, geoInterval, nil, s.geoJobs) })
+	}
+	wg.Wait()
+}
+
+// every runs fn at once and then on every tick or kick until ctx ends.
+func (s *Service) every(ctx context.Context, d time.Duration, kick <-chan struct{}, fn func(context.Context)) {
+	t := time.NewTicker(d)
+	defer t.Stop()
+	for {
+		fn(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-kick:
+		}
+	}
+}
+
+func (s *Service) logJob(ctx context.Context, job string, err error) {
+	if err != nil && ctx.Err() == nil {
+		s.log.Error("analytics: "+job+" failed", "error", err)
+	}
+}
+
+func (s *Service) minuteJobs(ctx context.Context) {
+	s.logJob(ctx, "rollup", s.jobs.Rollup(ctx))
+	s.logJob(ctx, "close days", s.jobs.CloseDays(ctx))
+	s.logJob(ctx, "salt rotation", s.salts.Rotate(ctx))
+}
+
+func (s *Service) hourlyJobs(ctx context.Context) {
+	// Before the first SetHosts every host would follow the global level,
+	// which could truncate IPs of hosts with a looser level.
+	if snap := s.hosts.Load(); snap != nil {
+		s.logJob(ctx, "anonymize", s.jobs.Anonymize(ctx, snap))
+	}
+	s.logJob(ctx, "retention", s.jobs.Retention(ctx))
+	s.logJob(ctx, "prune", s.jobs.Prune(ctx))
+}
+
+func (s *Service) geoJobs(ctx context.Context) {
+	changed, err := s.o.GeoUpdater.Update(ctx)
+	s.logJob(ctx, "GeoIP update", err)
+	if changed && s.o.GeoIP != nil {
+		if err := s.o.GeoIP.Load(s.o.GeoDir); err != nil {
+			s.log.Error("analytics: load GeoIP databases", "error", err)
+		}
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
@@ -45,8 +46,10 @@ type Deps struct {
 	Proxy    *proxy.Service
 	Certs    *certs.Service
 	Nginx    *nginx.Controller // may be nil: /nginx/* answers 503
-	Now      func() time.Time
-	Log      *slog.Logger // nil uses slog.Default()
+	// Analytics may be nil: the analytics endpoints answer 503 analytics_unavailable.
+	Analytics *analytics.Service
+	Now       func() time.Time
+	Log       *slog.Logger // nil uses slog.Default()
 }
 
 // New builds the API handler and the huma API that operations register on.
@@ -82,6 +85,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerDNSCredentials(h, d)
 	registerCertificates(h, d)
 	registerNginx(h, d)
+	registerAnalytics(h, d)
 	return mux, h
 }
 

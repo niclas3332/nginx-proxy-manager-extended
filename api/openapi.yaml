@@ -122,6 +122,44 @@ components:
       required:
         - username
       type: object
+    AnalyticsSettingsBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AnalyticsSettingsBody.json
+          format: uri
+          readOnly: true
+          type: string
+        anonymize_days:
+          description: "For anonymize_after: days until a full IP is truncated (1..3650)"
+          examples:
+            - 7
+          format: int64
+          type: integer
+        bots:
+          description: store or drop (bot requests get no row; metrics still count)
+          examples:
+            - store
+          type: string
+        privacy:
+          description: "Global privacy level: full, anonymize_after, anonymous (IPv4 /24, IPv6 /48), no_ip or off (no rows; metrics still count). Hosts can set their own level. A stricter level also applies to stored rows; a looser level never restores data."
+          examples:
+            - anonymize_after
+          type: string
+        raw_retention_days:
+          description: Days raw request rows are kept (1..3650). Minute rollups are kept 7 days, hour rollups 365 days, day rollups forever.
+          examples:
+            - 30
+          format: int64
+          type: integer
+      required:
+        - privacy
+        - anonymize_days
+        - raw_retention_days
+        - bots
+      type: object
     AuditEntryBody:
       additionalProperties: false
       properties:
@@ -3085,6 +3123,56 @@ paths:
       summary: Replace a proxy profile
       tags:
         - proxy-profiles
+  /api/v1/settings/analytics:
+    get:
+      operationId: get-analytics-settings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsSettingsBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the analytics settings
+      tags:
+        - analytics
+    put:
+      description: Replaces all settings and returns the saved settings. Recorded in the audit log as analytics_settings.updated.
+      operationId: update-analytics-settings
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AnalyticsSettingsBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsSettingsBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Change the analytics settings
+      tags:
+        - analytics
   /api/v1/setup/claim:
     post:
       description: Creates the admin account and logs it in. Only works once.

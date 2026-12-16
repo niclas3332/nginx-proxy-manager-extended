@@ -1,11 +1,17 @@
 package analytics
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
+
+// settingsKey is the config kv key of the global analytics settings.
+const settingsKey = "analytics_settings"
 
 // Settings are the global analytics settings (config kv key analytics_settings).
 type Settings struct {
@@ -33,6 +39,38 @@ func (s Settings) Validate() error {
 	}
 	if s.Bots != "store" && s.Bots != "drop" {
 		return &hosts.ValidationError{Field: "bots", Reason: "must be store or drop"}
+	}
+	return nil
+}
+
+// LoadSettings reads the settings from the config store. A missing key gives
+// DefaultSettings; stored settings that do not parse or validate are an error.
+func LoadSettings(ctx context.Context, st *store.Store) (Settings, error) {
+	v, ok, err := st.KVGet(ctx, settingsKey)
+	if err != nil {
+		return Settings{}, fmt.Errorf("read analytics settings: %w", err)
+	}
+	if !ok {
+		return DefaultSettings(), nil
+	}
+	s := DefaultSettings()
+	if err := json.Unmarshal([]byte(v), &s); err != nil {
+		return Settings{}, fmt.Errorf("parse analytics settings: %w", err)
+	}
+	if err := s.Validate(); err != nil {
+		return Settings{}, fmt.Errorf("stored analytics settings: %w", err)
+	}
+	return s, nil
+}
+
+// SaveSettings stores s in the config store. It does not validate s.
+func SaveSettings(ctx context.Context, st *store.Store, s Settings) error {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	if err := st.KVSet(ctx, settingsKey, string(b)); err != nil {
+		return fmt.Errorf("save analytics settings: %w", err)
 	}
 	return nil
 }
