@@ -1,0 +1,457 @@
+// Package mcpserver serves the REST API as MCP tools. Every tool is exactly one REST operation.
+package mcpserver
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/api"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+)
+
+// Tool is one MCP tool backed by exactly one REST operation.
+type Tool struct {
+	Def         *mcp.Tool // Name, Title, Description, InputSchema (map[string]any), OutputSchema (map[string]any or nil), Annotations
+	OperationID string
+	Scope       authz.Scope // api.MetaOf(op).Scope; "" = any authenticated principal
+	Method      string      // GET, POST, PUT or DELETE
+	Path        string      // huma path template, e.g. "/api/v1/hosts/{id}"
+	PathParams  []string
+	QueryParams []string
+	HasBody     bool
+	Require     []string // extra required arguments that Call checks: ["privacy"] for update_host
+}
+
+// Notes appended to tool descriptions as a last paragraph.
+const (
+	noteReplace  = "This replaces the whole object: read it with the matching get tool first, change the fields and send every field back. Omitted fields are reset."
+	noteHost     = "For hosts this resets privacy to the global level, proxy_profile_ids to all enabled profiles, and removes certificate_id, access_list_id and locations when omitted. privacy is required here: send \"\" to keep the global level."
+	noteDelete   = "This cannot be undone. Call it with dry_run=true first."
+	notePoll     = "ACME certificates are ordered in the background: poll get_certificate until status is valid or failed."
+	noteLongList = "The list is long (180+ providers). Use get_dns_provider with a code when you know the provider."
+	noteRows     = "Rows are large: use a small limit such as 20 and page with cursor."
+
+	dryRunLine = "\nSet dry_run=true to validate the change and preview it without saving it (hosts, access lists, networks and proxy profiles return the nginx config diff)."
+
+	// maxRefDepth limits nested $ref resolution (and stops recursive schemas).
+	maxRefDepth = 32
+)
+
+type catalogEntry struct {
+	op      string
+	notes   []string
+	require []string
+}
+
+// catalog lists the exposed operations in tool order.
+var catalog = []catalogEntry{
+	{op: "list-hosts"},
+	{op: "get-host"},
+	{op: "create-host"},
+	{op: "update-host", notes: []string{noteReplace, noteHost}, require: []string{"privacy"}},
+	{op: "delete-host", notes: []string{noteDelete}},
+	{op: "enable-host"},
+	{op: "disable-host"},
+
+	{op: "list-access-lists"},
+	{op: "get-access-list"},
+	{op: "create-access-list"},
+	{op: "update-access-list", notes: []string{noteReplace}},
+	{op: "delete-access-list", notes: []string{noteDelete}},
+
+	{op: "list-networks"},
+	{op: "get-network"},
+	{op: "create-network"},
+	{op: "update-network", notes: []string{noteReplace}},
+	{op: "delete-network", notes: []string{noteDelete}},
+
+	{op: "list-proxy-profiles"},
+	{op: "get-proxy-profile"},
+	{op: "create-proxy-profile"},
+	{op: "update-proxy-profile", notes: []string{noteReplace}},
+	{op: "delete-proxy-profile", notes: []string{noteDelete}},
+
+	{op: "list-certificates"},
+	{op: "get-certificate"},
+	{op: "create-certificate", notes: []string{notePoll}},
+	{op: "update-certificate", notes: []string{noteReplace, notePoll}},
+	{op: "delete-certificate", notes: []string{noteDelete}},
+	{op: "renew-certificate", notes: []string{notePoll}},
+
+	{op: "list-dns-providers", notes: []string{noteLongList}},
+	{op: "get-dns-provider"},
+	{op: "list-dns-credentials"},
+	{op: "get-dns-credential"},
+	{op: "create-dns-credential"},
+	{op: "update-dns-credential", notes: []string{noteReplace}},
+	{op: "delete-dns-credential", notes: []string{noteDelete}},
+
+	{op: "get-analytics-summary"},
+	{op: "get-analytics-timeseries"},
+	{op: "get-analytics-top"},
+	{op: "list-analytics-requests", notes: []string{noteRows}},
+	{op: "get-analytics-settings"},
+	{op: "update-analytics-settings"},
+
+	{op: "list-audit"},
+	{op: "nginx-status"},
+	{op: "nginx-config"},
+	{op: "get-me"},
+	{op: "list-token-scopes"},
+}
+
+// openWorld are the operations that talk to an outside system (ACME CA or DNS provider).
+var openWorld = map[string]bool{
+	"create-certificate":    true,
+	"update-certificate":    true,
+	"renew-certificate":     true,
+	"create-dns-credential": true,
+	"update-dns-credential": true,
+}
+
+type goOp struct {
+	method string
+	path   string
+	op     *huma.Operation
+}
+
+// BuildCatalog builds the tools in catalog order. It fails when an operation is missing, is Public or
+// SessionOnly, a schema $ref cannot be resolved (or nests deeper than 32), a body property collides with a
+// param name, or two tools get the same name.
+func BuildCatalog(h huma.API) ([]Tool, error) {
+	oapi := h.OpenAPI()
+	ops := map[string]goOp{}
+	for path, item := range oapi.Paths {
+		for _, m := range []struct {
+			method string
+			op     *huma.Operation
+		}{{http.MethodGet, item.Get}, {http.MethodPost, item.Post}, {http.MethodPut, item.Put}, {http.MethodDelete, item.Delete}, {http.MethodPatch, item.Patch}} {
+			if m.op != nil && m.op.OperationID != "" {
+				ops[m.op.OperationID] = goOp{method: m.method, path: path, op: m.op}
+			}
+		}
+	}
+
+	raw, err := json.Marshal(oapi)
+	if err != nil {
+		return nil, fmt.Errorf("mcpserver: marshal OpenAPI: %w", err)
+	}
+	var doc struct {
+		Paths      map[string]map[string]any `json:"paths"`
+		Components struct {
+			Schemas map[string]any `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("mcpserver: read OpenAPI: %w", err)
+	}
+	r := resolver{schemas: doc.Components.Schemas}
+
+	tools := make([]Tool, 0, len(catalog))
+	names := map[string]bool{}
+	for _, e := range catalog {
+		g, ok := ops[e.op]
+		if !ok {
+			return nil, fmt.Errorf("mcpserver: operation %q does not exist", e.op)
+		}
+		meta := api.MetaOf(g.op)
+		if meta.Public || meta.SessionOnly {
+			return nil, fmt.Errorf("mcpserver: operation %q is public or session-only", e.op)
+		}
+		jop, ok := doc.Paths[g.path][strings.ToLower(g.method)].(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("mcpserver: operation %q not in the OpenAPI document", e.op)
+		}
+		t, err := buildTool(e, g, meta, jop, r)
+		if err != nil {
+			return nil, fmt.Errorf("mcpserver: %s: %w", e.op, err)
+		}
+		if names[t.Def.Name] {
+			return nil, fmt.Errorf("mcpserver: duplicate tool name %q", t.Def.Name)
+		}
+		names[t.Def.Name] = true
+		tools = append(tools, t)
+	}
+	return tools, nil
+}
+
+func buildTool(e catalogEntry, g goOp, meta api.OpMeta, jop map[string]any, r resolver) (Tool, error) {
+	t := Tool{
+		OperationID: e.op,
+		Scope:       meta.Scope,
+		Method:      g.method,
+		Path:        g.path,
+		Require:     e.require,
+	}
+	props := map[string]any{}
+	required := []string{}
+
+	params, _ := jop["parameters"].([]any)
+	hasDryRun := false
+	for _, p := range params {
+		pv, err := r.inline(p, 0)
+		if err != nil {
+			return Tool{}, err
+		}
+		pm, _ := pv.(map[string]any)
+		name, _ := pm["name"].(string)
+		in, _ := pm["in"].(string)
+		if name == "" {
+			return Tool{}, fmt.Errorf("parameter without a name")
+		}
+		if _, dup := props[name]; dup {
+			return Tool{}, fmt.Errorf("parameter %q appears twice", name)
+		}
+		schema, _ := pm["schema"].(map[string]any)
+		if schema == nil {
+			schema = map[string]any{}
+		}
+		if d, ok := pm["description"].(string); ok && d != "" {
+			if _, set := schema["description"]; !set {
+				schema["description"] = d
+			}
+		}
+		switch in {
+		case "path":
+			t.PathParams = append(t.PathParams, name)
+			required = append(required, name)
+		case "query":
+			t.QueryParams = append(t.QueryParams, name)
+			if name == "dry_run" {
+				hasDryRun = true
+			}
+		default:
+			return Tool{}, fmt.Errorf("parameter %q in %q is not supported", name, in)
+		}
+		props[name] = schema
+	}
+
+	if rb, ok := jop["requestBody"].(map[string]any); ok {
+		content, _ := rb["content"].(map[string]any)
+		media, _ := content["application/json"].(map[string]any)
+		if media == nil {
+			return Tool{}, fmt.Errorf("request body is not application/json")
+		}
+		bv, err := r.inline(media["schema"], 0)
+		if err != nil {
+			return Tool{}, err
+		}
+		body, _ := bv.(map[string]any)
+		if body == nil || body["type"] != "object" {
+			return Tool{}, fmt.Errorf("request body is not an object")
+		}
+		stripSchemaProp(body)
+		bprops, _ := body["properties"].(map[string]any)
+		for name, s := range bprops {
+			if _, dup := props[name]; dup {
+				return Tool{}, fmt.Errorf("body property %q collides with a parameter", name)
+			}
+			props[name] = s
+		}
+		breq, _ := body["required"].([]any)
+		for _, n := range breq {
+			if s, ok := n.(string); ok {
+				required = append(required, s)
+			}
+		}
+		t.HasBody = true
+	}
+	for _, n := range e.require {
+		if _, ok := props[n]; !ok {
+			return Tool{}, fmt.Errorf("required argument %q is not a parameter or body property", n)
+		}
+		required = append(required, n)
+	}
+
+	out, err := outputSchema(jop, r)
+	if err != nil {
+		return Tool{}, err
+	}
+	var output any // stays a nil interface without a schema: the SDK checks OutputSchema != nil
+	if out != nil {
+		output = out
+	}
+
+	summary, _ := jop["summary"].(string)
+	t.Def = &mcp.Tool{
+		Name:        strings.ReplaceAll(e.op, "-", "_"),
+		Title:       summary,
+		Description: description(summary, jop, meta.Scope, hasDryRun, e.notes),
+		InputSchema: map[string]any{
+			"type":                 "object",
+			"properties":           props,
+			"required":             dedupe(required),
+			"additionalProperties": false,
+		},
+		OutputSchema: output,
+		Annotations:  annotations(e.op, g.method),
+	}
+	return t, nil
+}
+
+// outputSchema returns the inlined schema of the first 2xx application/json response, or nil when there is
+// none or its root is not an object.
+func outputSchema(jop map[string]any, r resolver) (map[string]any, error) {
+	responses, _ := jop["responses"].(map[string]any)
+	codes := make([]string, 0, len(responses))
+	for c := range responses {
+		if len(c) == 3 && c[0] == '2' {
+			codes = append(codes, c)
+		}
+	}
+	slices.Sort(codes)
+	for _, c := range codes {
+		resp, _ := responses[c].(map[string]any)
+		content, _ := resp["content"].(map[string]any)
+		media, _ := content["application/json"].(map[string]any)
+		if media == nil {
+			continue
+		}
+		v, err := r.inline(media["schema"], 0)
+		if err != nil {
+			return nil, err
+		}
+		m, _ := v.(map[string]any)
+		if m == nil || m["type"] != "object" {
+			return nil, nil
+		}
+		return m, nil
+	}
+	return nil, nil
+}
+
+func description(summary string, jop map[string]any, scope authz.Scope, dryRun bool, notes []string) string {
+	var b strings.Builder
+	b.WriteString(strings.TrimSuffix(summary, "."))
+	b.WriteString(".")
+	if d, _ := jop["description"].(string); d != "" {
+		b.WriteString(" ")
+		b.WriteString(d)
+	}
+	if scope == "" {
+		b.WriteString("\n\nNeeds any valid API token.")
+	} else {
+		b.WriteString("\n\nNeeds the " + string(scope) + " scope.")
+	}
+	if dryRun {
+		b.WriteString(dryRunLine)
+	}
+	if len(notes) > 0 {
+		b.WriteString("\n\n")
+		b.WriteString(strings.Join(notes, " "))
+	}
+	return b.String()
+}
+
+// annotations follow Ruling 14: GET is read-only; PUT and DELETE are destructive (PUT also idempotent);
+// POST is not destructive except disable-host; enable-host and disable-host are idempotent; only operations
+// that talk to the ACME CA or a DNS provider are open-world.
+func annotations(op, method string) *mcp.ToolAnnotations {
+	a := &mcp.ToolAnnotations{OpenWorldHint: new(openWorld[op])}
+	switch method {
+	case http.MethodGet:
+		a.ReadOnlyHint = true
+	case http.MethodPut:
+		a.DestructiveHint = new(true)
+		a.IdempotentHint = true
+	case http.MethodDelete:
+		a.DestructiveHint = new(true)
+	default:
+		a.DestructiveHint = new(op == "disable-host")
+	}
+	if op == "enable-host" || op == "disable-host" {
+		a.IdempotentHint = true
+	}
+	return a
+}
+
+func dedupe(s []string) []string {
+	out := make([]string, 0, len(s))
+	for _, v := range s {
+		if !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// resolver inlines "#/components/schemas/<name>" references.
+type resolver struct {
+	schemas map[string]any
+}
+
+// inline returns a deep copy of v with every $ref replaced by its schema (sibling keys of a $ref, such as
+// description, override the referenced schema's keys) and "$schema" removed from every object's properties
+// and required.
+func (r resolver) inline(v any, depth int) (any, error) {
+	switch x := v.(type) {
+	case map[string]any:
+		if ref, ok := x["$ref"].(string); ok {
+			if depth >= maxRefDepth {
+				return nil, fmt.Errorf("schema $ref %q nests deeper than %d", ref, maxRefDepth)
+			}
+			name, ok := strings.CutPrefix(ref, "#/components/schemas/")
+			target, found := r.schemas[name]
+			if !ok || !found {
+				return nil, fmt.Errorf("cannot resolve schema $ref %q", ref)
+			}
+			rv, err := r.inline(target, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			m, _ := rv.(map[string]any)
+			if m == nil {
+				return nil, fmt.Errorf("schema $ref %q is not an object", ref)
+			}
+			for k, sv := range x {
+				if k == "$ref" {
+					continue
+				}
+				iv, err := r.inline(sv, depth)
+				if err != nil {
+					return nil, err
+				}
+				m[k] = iv
+			}
+			return m, nil
+		}
+		m := make(map[string]any, len(x))
+		for k, sv := range x {
+			iv, err := r.inline(sv, depth)
+			if err != nil {
+				return nil, err
+			}
+			m[k] = iv
+		}
+		stripSchemaProp(m)
+		return m, nil
+	case []any:
+		s := make([]any, len(x))
+		for i, sv := range x {
+			iv, err := r.inline(sv, depth)
+			if err != nil {
+				return nil, err
+			}
+			s[i] = iv
+		}
+		return s, nil
+	default:
+		return v, nil
+	}
+}
+
+// stripSchemaProp removes the "$schema" property huma adds to response and request bodies.
+func stripSchemaProp(m map[string]any) {
+	if props, ok := m["properties"].(map[string]any); ok {
+		delete(props, "$schema")
+	}
+	if req, ok := m["required"].([]any); ok {
+		m["required"] = slices.DeleteFunc(req, func(v any) bool { return v == "$schema" })
+	}
+}
