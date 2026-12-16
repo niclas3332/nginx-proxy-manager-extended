@@ -46,6 +46,15 @@ func TestMetricsAuth(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); ct != "application/problem+json" {
 		t.Fatalf("content type %q", ct)
 	}
+	oneHost, _, err := f.deps.Tokens.Create(context.Background(), authz.SessionPrincipal(f.userID, "admin"), "h",
+		[]authz.Grant{{Scope: authz.ScopeMetricsRead, Kind: authz.KindHost, ID: "h1"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = get(guarded, bearer(oneHost), "")
+	if rec.Code != 403 || decode(t, rec)["code"] != "missing_scope" {
+		t.Fatalf("metrics:read on one host: %d %s", rec.Code, rec.Body)
+	}
 	wantMetrics("metrics:read token", get(guarded, bearer(f.token(t, authz.ScopeMetricsRead)), ""))
 
 	cookie, _, err := f.deps.Sessions.Create(context.Background(), f.userID, "127.0.0.1", "ua")

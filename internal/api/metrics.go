@@ -10,7 +10,8 @@ import (
 )
 
 // MetricsAuth guards the /metrics handler: a session cookie or a Bearer token
-// with the metrics:read scope is required, unless public is true. /metrics is
+// with the metrics:read scope on all resources is required (the metrics cover
+// every host), unless public is true. /metrics is
 // read-only, so a cookie request needs no CSRF header. Errors are problem+json.
 func MetricsAuth(d Deps, public bool, next http.Handler) http.Handler {
 	log := d.Log
@@ -36,10 +37,10 @@ func MetricsAuth(d Deps, public bool, next http.Handler) http.Handler {
 			writeHTTPProblem(w, Err(http.StatusUnauthorized, "unauthenticated",
 				"Authentication required.",
 				"Send an API token as \"Authorization: Bearer <token>\" or log in to get a session cookie."))
-		case !p.CanAny(authz.ScopeMetricsRead):
+		case !p.Can(authz.ScopeMetricsRead, authz.KindAll, "*"):
 			writeHTTPProblem(w, Err(http.StatusForbidden, "missing_scope",
 				fmt.Sprintf("Missing scope %q.", authz.ScopeMetricsRead),
-				fmt.Sprintf("This token needs the %q scope.", authz.ScopeMetricsRead)))
+				fmt.Sprintf("This token needs the %q scope on all resources (kind \"*\").", authz.ScopeMetricsRead)))
 		default:
 			next.ServeHTTP(w, r)
 		}

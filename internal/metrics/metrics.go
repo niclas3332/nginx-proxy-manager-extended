@@ -184,8 +184,11 @@ type CertExpiry struct {
 }
 
 // RegisterCertExpiry adds npme_cert_expiry_timestamp_seconds; list runs at scrape time
-// with a 2 s timeout. Call it at most once.
+// with a 2 s timeout. A nil list registers nothing. Call it at most once.
 func (m *Metrics) RegisterCertExpiry(list func(ctx context.Context) ([]CertExpiry, error)) {
+	if list == nil {
+		return
+	}
 	desc := prometheus.NewDesc("npme_cert_expiry_timestamp_seconds",
 		"Expiry of a certificate as a unix timestamp.", []string{"certificate", "name"}, nil)
 	m.reg.MustRegister(&funcCollector{desc: desc, collect: func(ch chan<- prometheus.Metric) {
@@ -196,19 +199,34 @@ func (m *Metrics) RegisterCertExpiry(list func(ctx context.Context) ([]CertExpir
 			slog.Warn("metrics: list certificates", "error", err)
 			return
 		}
+		done := make(map[string]struct{}, len(certs))
 		for _, c := range certs {
+			if _, dup := done[c.ID]; dup {
+				continue // a duplicate series would fail the whole scrape
+			}
+			done[c.ID] = struct{}{}
 			ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue,
 				float64(c.NotAfter.Unix()), c.ID, c.Name)
 		}
 	}})
 }
 
-// RegisterNginxUp adds npme_nginx_up (1 while up returns true). Call it at most once.
+// RegisterNginxUp adds npme_nginx_up (1 while up returns true). A nil up
+// registers nothing. Call it at most once.
 func (m *Metrics) RegisterNginxUp(up func() bool) {
+	if up == nil {
+		return
+	}
 	m.reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 		Name: "npme_nginx_up",
 		Help: "1 if nginx is running, else 0.",
-	}, func() float64 {
+	}, func() (v float64) {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("metrics: nginx status panicked", "panic", r)
+				v = 0
+			}
+		}()
 		if up() {
 			return 1
 		}
@@ -217,8 +235,12 @@ func (m *Metrics) RegisterNginxUp(up func() bool) {
 }
 
 // RegisterDBSize adds npme_db_size_bytes{db}; sizes runs at scrape time with a
-// 2 s timeout and returns sizes by DB name (config, analytics). Call it at most once.
+// 2 s timeout and returns sizes by DB name (config, analytics). A nil sizes
+// registers nothing. Call it at most once.
 func (m *Metrics) RegisterDBSize(sizes func(ctx context.Context) (map[string]int64, error)) {
+	if sizes == nil {
+		return
+	}
 	desc := prometheus.NewDesc("npme_db_size_bytes", "Size of a database in bytes.", []string{"db"}, nil)
 	m.reg.MustRegister(&funcCollector{desc: desc, collect: func(ch chan<- prometheus.Metric) {
 		ctx, cancel := context.WithTimeout(context.Background(), scrapeTimeout)
@@ -240,4 +262,14 @@ type funcCollector struct {
 }
 
 func (c *funcCollector) Describe(ch chan<- *prometheus.Desc) { ch <- c.desc }
-func (c *funcCollector) Collect(ch chan<- prometheus.Metric) { c.collect(ch) }
+
+// Collect runs the function; a panic in it is logged and the metric skipped,
+// so a broken callback never takes the scrape or the process down.
+func (c *funcCollector) Collect(ch chan<- prometheus.Metric) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("metrics: collector panicked", "metric", c.desc.String(), "panic", r)
+		}
+	}()
+	c.collect(ch)
+}
