@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, unwrap } from "../../api/client";
+import { api, ApiError, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
@@ -31,7 +31,9 @@ export function useCertificate(id: string) {
     queryKey: qk.certificate(id),
     queryFn: async (): Promise<Certificate> =>
       unwrap(await api.GET("/api/v1/certificates/{id}", { params: { path: { id } } })).certificate,
-    refetchInterval: (q) => (q.state.data?.status === "pending" ? pollMs : false),
+    // A deleted certificate (404) stops the polling even though the last data said pending.
+    refetchInterval: (q) =>
+      q.state.data?.status === "pending" && !(q.state.error instanceof ApiError && q.state.error.status === 404) ? pollMs : false,
   });
 }
 

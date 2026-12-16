@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
 import { QueryState } from "../../components/QueryState";
+import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { certState, type Certificate } from "../../lib/certs";
@@ -98,7 +99,14 @@ export function CertificatesPage() {
                       )}
                     </TD>
                     <TD>
-                      <CertStateBadge cert={c} now={now} />
+                      <span className="flex flex-wrap items-center gap-1">
+                        <CertStateBadge cert={c} now={now} />
+                        {c.staging && (
+                          <Badge tone="warn" className="md:hidden" title="Test certificate: browsers show a warning">
+                            Test
+                          </Badge>
+                        )}
+                      </span>
                       {c.not_after && <span className="mt-1 block text-xs text-muted sm:hidden">{formatRelative(c.not_after, now)}</span>}
                     </TD>
                     <TD className="hidden text-[13px] md:table-cell">

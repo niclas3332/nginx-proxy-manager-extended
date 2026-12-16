@@ -30,7 +30,8 @@ export function DialogContent({
       <D.Overlay className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-ink/40 p-3 animate-fade-in sm:p-6 dark:bg-black/60">
         <D.Content
           className={cn(
-            "relative w-full rounded-xl border border-line bg-surface p-5 shadow-xl animate-pop-in",
+            // min-w-0: a grid item is otherwise as wide as its longest unbreakable line, wider than a 360 px screen.
+            "relative w-full min-w-0 rounded-xl border border-line bg-surface p-5 shadow-xl animate-pop-in",
             wide ? "max-w-3xl" : "max-w-md",
             className,
           )}

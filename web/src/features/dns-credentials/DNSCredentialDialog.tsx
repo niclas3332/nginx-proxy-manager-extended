@@ -43,7 +43,7 @@ function SecretInput({ label, ...props }: ComponentProps<"input"> & { label: str
   const [shown, setShown] = useState(false);
   return (
     <div className="relative">
-      <Input type={shown ? "text" : "password"} autoComplete="off" spellCheck={false} mono className="pr-10" {...props} />
+      <Input type={shown ? "text" : "password"} autoComplete="new-password" spellCheck={false} mono className="pr-10" {...props} />
       <button
         type="button"
         onClick={() => setShown((s) => !s)}
@@ -304,7 +304,7 @@ export function DNSCredentialDialog({
       <DialogContent
         title={credential ? `Edit "${credential.name}"` : "Add DNS credential"}
         description="Lets npme create the temporary DNS record that proves to Let's Encrypt that you own the domain (DNS challenge)."
-        className="max-w-lg min-w-0"
+        className="max-w-lg"
       >
         {open &&
           (providers.isPending ? (

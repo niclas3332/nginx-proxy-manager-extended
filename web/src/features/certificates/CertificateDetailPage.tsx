@@ -105,7 +105,7 @@ function StatusNotice({ cert, now }: { cert: Certificate; now: number }) {
             {cert.not_after && Date.parse(cert.not_after) > now ? "The current certificate is still served. " : ""}
             Fix the cause below, then use Renew now to try at once.
           </p>
-          {cert.last_error && <CodeBlock text={cert.last_error} copy className="mt-2 [&_pre]:whitespace-pre-wrap" />}
+          {cert.last_error && <CodeBlock text={cert.last_error} copy className="mt-2 [&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere" />}
         </div>
       </div>
     );
@@ -144,6 +144,9 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
   const [saved, setSaved] = useState<{ key: number; cert: Certificate } | null>(null);
   const users = hosts.data?.filter((h) => h.certificate_id === cert.id);
   const usedByAdmin = users?.some((h) => h.kind === "admin");
+  // The API refuses changes to the admin host's certificate without settings:write (renewing it is allowed).
+  const adminLocked = Boolean(usedByAdmin) && !can("settings:write");
+  const usersText = users && users.length > 0 ? users.map((h) => h.name).join(", ") : null;
   const cred = creds.data?.find((c) => c.id === cert.dns_credential_id);
   const acme = cert.source === "acme";
 
@@ -158,7 +161,13 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
             </Button>
           }
           title={`Renew "${cert.name}" now?`}
-          description="npme orders a new certificate right away. The current one is served until the new one arrives."
+          description={[
+            "npme orders a new certificate right away.",
+            cert.not_after ? "The current one is served until the new one arrives." : "",
+            usersText ? `Used by ${usersText}.` : "",
+          ]
+            .filter(Boolean)
+            .join(" ")}
           confirmLabel="Renew now"
           pending={renew.isPending}
           problem={renew.error ? toProblem(renew.error) : null}
@@ -172,16 +181,18 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
       {can("certs:delete") && (
         <ConfirmDialog
           trigger={
-            <Button variant="secondary" className="text-danger">
+            <Button variant="secondary" className="text-danger" disabled={adminLocked}>
               <Trash2 aria-hidden />
               Delete
             </Button>
           }
           title={`Delete certificate "${cert.name}"?`}
           description={
-            users && users.length > 0
-              ? `Used by ${users.map((h) => h.name).join(", ")}. Choose another certificate on these hosts first.`
-              : "No host uses it. The certificate and its key are deleted; this cannot be undone."
+            usersText
+              ? `Used by ${usersText}. Choose another certificate on these hosts first.`
+              : users
+                ? "No host uses it. The certificate and its key are deleted; this cannot be undone."
+                : "If a host uses it, npme refuses the delete. Otherwise the certificate and its key are deleted; this cannot be undone."
           }
           confirmLabel="Delete certificate"
           destructive
@@ -267,7 +278,11 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
           <div>
             <h2 className="text-[15px] font-semibold">Edit</h2>
             {usedByAdmin && (
-              <p className="mt-0.5 text-[13px] text-muted">The admin UI host uses this certificate, so changing it also needs the settings:write permission.</p>
+              <p className="mt-0.5 text-[13px] text-muted">
+                {adminLocked
+                  ? "The admin UI host uses this certificate. Changing or deleting it needs the settings:write permission, which you do not have."
+                  : "The admin UI host uses this certificate, so changing it also needs the settings:write permission."}
+              </p>
             )}
           </div>
           <CertificateForm
@@ -275,6 +290,7 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
             source={cert.source as Source}
             cert={saved?.cert ?? cert}
             cancel={null}
+            readOnly={adminLocked}
             onSaved={(c) => {
               toast({ title: "Certificate saved", description: c.name });
               setSaved((s) => ({ key: (s?.key ?? 0) + 1, cert: c }));
