@@ -6,8 +6,9 @@ import { changedKeys, jsonLines } from "./changes";
 
 const secretNote = "Secret values (passwords, DNS credential values, keys) are never written to the audit log.";
 
-// Kinds whose secrets are left out of the entry; their entries always carry the note.
-const kindsWithSecrets = new Set(["access_list", "dns_credential"]);
+// Entries whose objects have secrets that the log leaves out (passwords, DNS values, keys, token secrets, login codes).
+const kindsWithSecrets = new Set(["access_list", "dns_credential", "certificate", "token"]);
+const hasSecrets = (e: AuditEntry) => kindsWithSecrets.has(e.target_kind) || e.action.startsWith("auth.");
 
 const redactionTitle = {
   hidden: "Hidden: only logins with the hosts:snippets scope see snippets.",
@@ -105,9 +106,13 @@ export function AuditDetails({ entry }: { entry: AuditEntry }) {
               <span className="font-mono">{changed.join(", ")}</span>
             </p>
           ) : (
-            unchanged && <p className="text-[13px] text-muted">No recorded value changed. {secretNote}</p>
+            unchanged && (
+              <p className="text-[13px] text-muted">
+                No recorded value changed.{hasSecrets(entry) && ` ${secretNote}`}
+              </p>
+            )
           )}
-          {!unchanged && kindsWithSecrets.has(entry.target_kind) && <p className="text-[13px] text-muted">{secretNote}</p>}
+          {!unchanged && hasSecrets(entry) && <p className="text-[13px] text-muted">{secretNote}</p>}
           <div className="grid gap-3 lg:grid-cols-2">
             <section className="min-w-0 space-y-1.5">
               <h4 className="text-xs font-medium text-muted">Before</h4>
@@ -128,7 +133,7 @@ export function AuditDetails({ entry }: { entry: AuditEntry }) {
         </section>
       )}
       {!hasChange && Object.keys(rest).length === 0 && <p className="text-[13px] text-muted">This entry has no further details.</p>}
-      {!hasChange && kindsWithSecrets.has(entry.target_kind) && <p className="text-[13px] text-muted">{secretNote}</p>}
+      {!hasChange && hasSecrets(entry) && <p className="text-[13px] text-muted">{secretNote}</p>}
     </div>
   );
 }

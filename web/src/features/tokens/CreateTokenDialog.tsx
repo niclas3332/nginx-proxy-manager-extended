@@ -192,7 +192,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
                       return {
                         value: p.id,
                         title: p.name,
-                        disabled: !grants.every((g) => can(own, g.scope, g.kind === "*" ? "host" : (g.kind as ResourceKind), g.id || "*")),
+                        disabled: !grants.every((g) => can(own, g.scope, g.kind as ResourceKind | "*", g.id || "*")),
                         description: (
                           <>
                             <span className="block">{p.description}</span>

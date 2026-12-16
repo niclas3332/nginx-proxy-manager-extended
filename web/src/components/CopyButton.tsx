@@ -12,11 +12,13 @@ export function CopyButton({
   value,
   label = "Copy",
   className,
+  onCopied,
   onFail,
 }: {
   value: string;
   label?: string;
   className?: string;
+  onCopied?: () => void;
   onFail?: () => void;
 }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
@@ -31,6 +33,7 @@ export function CopyButton({
       if (!navigator.clipboard?.writeText) throw new Error("clipboard not available");
       await navigator.clipboard.writeText(value);
       setState("copied");
+      onCopied?.();
     } catch {
       setState("failed");
       if (onFail) onFail();

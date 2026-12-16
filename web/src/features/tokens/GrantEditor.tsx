@@ -127,7 +127,8 @@ function ScopeRow({
   const id = useId();
   const perHost = hostScopes.has(info.scope);
   // A session has every scope; a token can only pass on what it has itself.
-  const canAll = can(own, info.scope, "host", "*");
+  // "All" sends kind "*", which only an own kind "*" grant covers.
+  const canAll = can(own, info.scope, "*");
   const canSome = canAll || (perHost && own.some((g) => g.scope === info.scope && g.kind === "host"));
   return (
     <li className={cn("px-3 py-2.5", choice && "bg-accent-soft/40")}>

@@ -28,6 +28,7 @@ function TokenValue({ token }: { token: string }) {
           value={token}
           label="Copy token"
           className="absolute top-1.5 right-1.5"
+          onCopied={() => setFailed(false)}
           onFail={() => {
             setFailed(true);
             selectText(box.current);

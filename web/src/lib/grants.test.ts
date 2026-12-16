@@ -13,6 +13,10 @@ describe("can", () => {
     expect(can(grants, "hosts:read", "host", "a")).toBe(true);
     expect(can(grants, "hosts:read", "host", "b")).toBe(false);
   });
+  it("kind * is covered only by kind *, not by host:*", () => {
+    expect(can([{ scope: "hosts:read", kind: "host", id: "*" }], "hosts:read", "*")).toBe(false);
+    expect(can([{ scope: "hosts:read", kind: "*", id: "*" }], "hosts:read", "*")).toBe(true);
+  });
   it("wrong scope is false", () => {
     expect(can([{ scope: "hosts:read", kind: "*", id: "*" }], "hosts:write")).toBe(false);
   });
