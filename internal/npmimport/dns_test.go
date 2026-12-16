@@ -69,6 +69,16 @@ func TestMapDNS(t *testing.T) {
 		{"google", "google", `{"type":"service_account","project_id":"proj-1"}`,
 			DNSMapping{Provider: "gcloud", Values: map[string]string{
 				"GCE_SERVICE_ACCOUNT": `{"type":"service_account","project_id":"proj-1"}`, "GCE_PROJECT": "proj-1"}}},
+		{"rfc2136 md5", "rfc2136", "dns_rfc2136_server=192.0.2.53\ndns_rfc2136_port=5353\ndns_rfc2136_name=k.\ndns_rfc2136_secret=s\ndns_rfc2136_algorithm=HMAC-MD5\n",
+			DNSMapping{Provider: "rfc2136", Values: map[string]string{
+				"DNSUPDATE_NAMESERVER": "192.0.2.53:5353", "DNSUPDATE_TSIG_KEY": "k.", "DNSUPDATE_TSIG_SECRET": "s",
+				"DNSUPDATE_TSIG_ALGORITHM": "hmac-md5.sig-alg.reg.int."}}},
+		{"cloudflare token and key", "cloudflare", "dns_cloudflare_api_token = tok-1\ndns_cloudflare_email = a@example.test\ndns_cloudflare_api_key = key-1\n",
+			DNSMapping{Provider: "cloudflare", Values: map[string]string{"CF_DNS_API_TOKEN": "tok-1"},
+				Dropped: []string{"dns_cloudflare_api_key", "dns_cloudflare_email"}}},
+		{"gandi token and key", "gandi", "dns_gandi_api_key = key-1\ndns_gandi_token = pat-1\n",
+			DNSMapping{Provider: "gandiv5", Values: map[string]string{"GANDIV5_PERSONAL_ACCESS_TOKEN": "pat-1"},
+				Dropped: []string{"dns_gandi_api_key"}}},
 		{"linode dropped key", "linode", "dns_linode_key = k\ndns_linode_version = 4\n",
 			DNSMapping{Provider: "linode", Values: map[string]string{"LINODE_TOKEN": "k"}, Dropped: []string{"dns_linode_version"}}},
 	}
@@ -97,6 +107,23 @@ func TestMapDNS(t *testing.T) {
 	} {
 		if m, ok := MapDNS(c.plugin, c.creds); ok {
 			t.Errorf("%s: ok with %+v, want not ok", c.plugin, m)
+		}
+	}
+}
+
+func TestParseINI(t *testing.T) {
+	for _, c := range []struct {
+		name, text string
+		want       []iniPair
+	}{
+		{"crlf", "a = 1\r\nb=2\r\n", []iniPair{{"a", "1"}, {"b", "2"}}},
+		{"bom", "\xef\xbb\xbfdns_x_token = t\n", []iniPair{{"dns_x_token", "t"}}},
+		{"inline comment", "a = v1 # note\nb = 'v 2' ; note\nc = p#ss\n", []iniPair{{"a", "v1"}, {"b", "v 2"}, {"c", "p#ss"}}},
+		{"prefix", "certbot_dns_x:dns_x_key = k\n", []iniPair{{"dns_x_key", "k"}}},
+		{"duplicate", "A = 1\na = 2\n", []iniPair{{"a", "1"}}},
+	} {
+		if got := parseINI(c.text); !slices.Equal(got, c.want) {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}
 }

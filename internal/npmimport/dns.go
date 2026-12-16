@@ -129,12 +129,24 @@ var dnsPlugins = map[string]pluginMap{
 // iniPair is one `key = value` line of a certbot credentials file.
 type iniPair struct{ key, value string }
 
-// parseINI reads certbot credentials: `key = value` lines; comments (#, ;), [section] headers and lines
-// without `=` are ignored. Keys are lower-case without a `certbot_dns_<x>:` prefix; values are trimmed and
-// lose one pair of surrounding quotes. The first occurrence of a key wins.
+// dnsNotes are plain-language notes for NPM plugins whose credentials need user action in npme.
+var dnsNotes = map[string]string{
+	"hetzner":    "Hetzner: an old DNS Console token does not work any more. Create an API token in the Hetzner Console (Security → API tokens) and update this DNS credential.",
+	"selectelv2": "Selectel: npme needs the project ID, but NPM stores only the project name. Add SELECTELV2_PROJECT_ID to this DNS credential.",
+	"cpanel":     "cPanel: npme needs an API token; a password alone does not work. Create an API token in cPanel and add it to this DNS credential.",
+}
+
+// DNSNote returns the note for an NPM plugin that needs user action, or "".
+func DNSNote(plugin string) string { return dnsNotes[plugin] }
+
+// parseINI reads certbot credentials: `key = value` lines; a leading UTF-8 BOM, comments (#, ;), [section]
+// headers and lines without `=` are ignored. Keys are lower-case without a `certbot_dns_<x>:` prefix; values
+// are trimmed, lose one pair of surrounding quotes and, like configobj, an inline comment (` #` or ` ;`).
+// The first occurrence of a key wins.
 func parseINI(text string) []iniPair {
 	var out []iniPair
 	seen := map[string]bool{}
+	text = strings.TrimPrefix(text, "\xef\xbb\xbf")
 	for line := range strings.Lines(text) {
 		line = strings.TrimSpace(line)
 		if line == "" || line[0] == '#' || line[0] == ';' || line[0] == '[' {
@@ -150,10 +162,7 @@ func parseINI(text string) []iniPair {
 				k = strings.TrimSpace(rest)
 			}
 		}
-		v = strings.TrimSpace(v)
-		if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') && v[len(v)-1] == v[0] {
-			v = v[1 : len(v)-1]
-		}
+		v = iniValue(strings.TrimSpace(v))
 		if k == "" || seen[k] {
 			continue
 		}
@@ -161,6 +170,25 @@ func parseINI(text string) []iniPair {
 		out = append(out, iniPair{k, v})
 	}
 	return out
+}
+
+// iniValue removes one pair of surrounding quotes or, for an unquoted value, an inline comment that starts
+// with whitespace followed by # or ;.
+func iniValue(v string) string {
+	if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') {
+		if end := strings.IndexByte(v[1:], v[0]) + 1; end > 0 {
+			rest := strings.TrimSpace(v[end+1:])
+			if rest == "" || rest[0] == '#' || rest[0] == ';' {
+				return v[1:end]
+			}
+		}
+	}
+	for i := 1; i < len(v); i++ {
+		if (v[i] == '#' || v[i] == ';') && (v[i-1] == ' ' || v[i-1] == '\t') {
+			return strings.TrimSpace(v[:i])
+		}
+	}
+	return v
 }
 
 // MapDNS maps an NPM plugin id and its credentials text. ok is false for an unmapped or unknown plugin,
