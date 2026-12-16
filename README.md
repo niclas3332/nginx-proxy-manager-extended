@@ -34,19 +34,40 @@ On first start, `npme` prints a one-time setup code. Read it with:
 docker logs npme
 ```
 
-Claim the instance with the setup code. This creates the admin user (password: at least 12 characters):
+Open `https://<host>:8081/` and claim the instance with the setup code. This creates the admin user (password: at least 12 characters) and logs you in. See [Web UI](#web-ui).
+
+To claim from a script instead, send the code to the API:
 
 ```sh
 curl -k -X POST https://<host>:8081/api/v1/setup/claim -H 'Content-Type: application/json' -H 'X-NPME-Request: 1' -d '{"code":"XXXX-XXXX-XXXX","username":"admin","password":"..."}'
 ```
 
-You can also send this request from the API docs at `https://<host>:8081/api/docs`. A web UI follows in a later version.
+You can also send this request from the API docs at `https://<host>:8081/api/docs`.
 
 The admin UI uses a self-signed certificate on port 8081. A browser warning is expected. The certificate's SHA-256 fingerprint is in the log, so you can compare it.
 
 By default only loopback, private and link-local addresses can reach the admin port. Change this with `NPME_ADMIN_ALLOW`.
 
 `npme healthcheck` probes `https://127.0.0.1:<port>/healthz`. The image uses it as its Docker `HEALTHCHECK`.
+
+## Web UI
+
+The web UI is part of the admin server: open `https://<host>:8081/` (or your [admin host](#admin-host)). On the first visit it asks for the setup code from the log (`docker logs npme`) and creates the admin account; after that it shows the login. Pages:
+
+- **Dashboard**: requests of the last 24 hours, things that need attention (certificates, nginx), hosts and top domains.
+- **Analytics**: totals, time series, world map and top lists for any range, with filters in the URL. **Requests** lists single stored requests with all details and a CSV export, **Live** shows new requests as nginx answers them.
+- **Hosts**: proxy, redirect, stream, 404 and admin hosts. Every change shows the nginx config diff before it is saved.
+- **Access lists**, **Networks**, **Proxy profiles**: logins and IP rules, named CIDR lists, and trusted proxies that send the real client IP.
+- **Certificates**, **DNS credentials**: Let's Encrypt (HTTP-01 or DNS-01) and uploaded certificates, and the DNS provider keys for DNS-01.
+- **Tokens**: API tokens with scopes and resource grants.
+- **Audit log**: who changed what and when.
+- **Settings**: analytics privacy and retention, nginx status and the active nginx config, version.
+- **Account**: change the password, turn two-factor login (TOTP) on or off.
+- **API docs**: the OpenAPI reference, where you can also send requests.
+
+Light and dark mode follow the system; switch between system, light and dark in the account menu (or on the login page). The browser stores only this choice; the login is an HttpOnly session cookie.
+
+The UI is served with a strict Content Security Policy: scripts and styles only from `npme` itself (with a new nonce for every page load), no external fonts or CDNs, no framing. The API docs page loads Swagger UI from unpkg.com with Subresource Integrity hashes.
 
 ## Proxy hosts
 
@@ -274,17 +295,20 @@ cd web && NPME_API=https://127.0.0.1:18081 npm run dev
 
 In `web/`: `npm run typecheck`, `npm run lint`, `npm test`, and `npm run gen:api` after `make openapi` (regenerates
 the typed API client `src/api/schema.d.ts`; CI checks that it is up to date). `make web` builds the UI into
-`internal/webui/dist` for packaging; the container image does this in its own build stage. A Go build without it
+`internal/webui/dist` for packaging only; the container image does this in its own build stage. A Go build without it
 serves a "UI not built" page.
+
+```sh
+make e2e   # builds the image, runs the Playwright smoke tests (web/e2e) against a fresh container, removes it
+```
 
 ## Roadmap
 
-Planned for the next phases: web UI, MCP server and the NPM importer.
+Planned for the next phases: MCP server, the NPM importer, and a setup wizard with passkeys.
 
 ## Third-party data
 
-The world map in the analytics page uses country shapes from Natural Earth (public domain), packaged by
-[world-atlas](https://github.com/topojson/world-atlas) (ISC).
+World map: Natural Earth (public domain) via [world-atlas](https://github.com/topojson/world-atlas) (ISC).
 
 ## License
 

@@ -21,6 +21,8 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    // e2e/*.spec.ts are Playwright tests (npx playwright test), not unit tests.
+    include: ["src/**/*.test.{ts,tsx}"],
     passWithNoTests: true,
   },
 });

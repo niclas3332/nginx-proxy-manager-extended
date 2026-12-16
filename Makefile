@@ -80,7 +80,7 @@ e2e-image:
 	docker build -t npme:e2e .
 
 e2e-up:
-	docker run -d --rm --name npme-e2e -p 127.0.0.1:18080:8080 -p 127.0.0.1:18081:8081 \
+	docker run -d --rm --name npme-e2e --sysctl net.unix.max_dgram_qlen=512 -p 127.0.0.1:18080:8080 -p 127.0.0.1:18081:8081 \
 		-e NPME_MASTER_KEY=e2e-0123456789abcdef0123456789abcdef -e NPME_GEOIP=off npme:e2e
 	@for i in $$(seq 60); do curl -sfk -o /dev/null https://127.0.0.1:18081/healthz && exit 0; sleep 1; done; \
 		echo "npme-e2e is not healthy after 60 s"; docker logs npme-e2e; exit 1
@@ -88,4 +88,13 @@ e2e-up:
 e2e-down:
 	docker rm -f npme-e2e
 
-.PHONY: web dev-api e2e-image e2e-up e2e-down pebble-up pebble-down test-acme openapi dnsproviders test test-nginx pg-up pg-down test-pg vuln check
+# e2e-test runs the Playwright smoke tests against a fresh e2e container (make e2e-up).
+e2e-test:
+	cd web && npx playwright install chromium && npx playwright test
+
+# e2e builds the image, runs the smoke tests against a fresh container and always removes it.
+e2e:
+	$(MAKE) e2e-image
+	$(MAKE) e2e-up e2e-test; rc=$$?; $(MAKE) e2e-down; exit $$rc
+
+.PHONY: web dev-api e2e-image e2e-up e2e-down e2e-test e2e pebble-up pebble-down test-acme openapi dnsproviders test test-nginx pg-up pg-down test-pg vuln check
