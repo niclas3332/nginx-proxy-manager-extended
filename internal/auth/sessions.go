@@ -110,3 +110,15 @@ func (x *Sessions) RevokeAllForUser(ctx context.Context, userID string) error {
 	_, err := x.s.DB.ExecContext(ctx, x.s.Rebind("DELETE FROM sessions WHERE user_id = ?"), userID)
 	return err
 }
+
+// DeleteExpired deletes sessions past their absolute lifetime or idle longer than the idle timeout and returns
+// how many it deleted. Lookup already rejects them; this only keeps the table small.
+func (x *Sessions) DeleteExpired(ctx context.Context) (int64, error) {
+	now := x.now().UTC()
+	res, err := x.s.DB.ExecContext(ctx, x.s.Rebind("DELETE FROM sessions WHERE expires_at < ? OR last_seen_at < ?"),
+		now.UnixMilli(), now.Add(-sessionIdleTimeout).UnixMilli())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

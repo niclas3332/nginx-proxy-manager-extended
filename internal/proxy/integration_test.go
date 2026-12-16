@@ -20,14 +20,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
@@ -41,6 +46,7 @@ var itActor = proxy.Actor{Principal: authz.SessionPrincipal("u1", "admin"), IP: 
 // realNginx runs a real nginx through Controller and Supervisor, with an empty store and an upstream that answers 200.
 type realNginx struct {
 	svc      *proxy.Service
+	ctl      *nginx.Controller
 	store    *store.Store
 	opts     nginx.Options
 	port     int
@@ -95,6 +101,7 @@ func startNginx(t *testing.T, resolver string, prepare func(n *realNginx)) *real
 	ctl := &nginx.Controller{Manager: mgr, Supervisor: sup, Options: opts}
 	n := &realNginx{
 		svc:      proxy.NewService(s, hosts.NewRepo(s, time.Now), proxy.NginxApplier(ctl), audit.NewLogger(s, time.Now), []int{opts.HTTPPort}),
+		ctl:      ctl,
 		store:    s,
 		opts:     opts,
 		port:     opts.HTTPPort,
@@ -419,4 +426,113 @@ func TestHTTPSAndACMEPath(t *testing.T) {
 		CertificateID: c.ID, Network: hosts.NetworkPolicy{Mode: "local"},
 	})
 	n.expectAnswer(t, "https", "admin.example.com", "/healthz", map[string]string{"X-NPME-Proxied": "1"}, answer{status: http.StatusOK, body: "ok"})
+}
+
+func TestAccessLogTracking(t *testing.T) {
+	ctx := context.Background()
+	m := metrics.New()
+	var adb *analytics.DB
+	n := startNginx(t, "", func(n *realNginx) {
+		// like the server: the socket is bound and the analytics service runs before nginx starts
+		sock := filepath.Join(filepath.Dir(n.opts.AdminSocket), "access.sock")
+		n.ctl.Options.AccessLogSocket = sock
+		conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: sock, Net: "unixgram"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.SetReadBuffer(4 << 20); err != nil {
+			t.Fatal(err)
+		}
+		if adb, err = analytics.Open(ctx, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "analytics.db")); err != nil {
+			t.Fatal(err)
+		}
+		// NPME_GEOIP=off semantics: no updater, no GeoIP files
+		an, err := analytics.NewService(ctx, analytics.Options{DB: adb, Config: n.store, Metrics: m, GeoIP: analytics.NewGeoIP()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.svc.SetOnApplied(an.SetHosts)
+		runCtx, runCancel := context.WithCancel(ctx)
+		serveCtx, serveCancel := context.WithCancel(ctx)
+		runDone, serveDone := make(chan struct{}), make(chan struct{})
+		go func() { an.Run(runCtx); close(runDone) }()
+		<-an.Ready()
+		go func() { an.Pipeline().Serve(serveCtx, conn); close(serveDone) }()
+		t.Cleanup(func() { // runs after nginx stopped
+			serveCancel()
+			<-serveDone
+			runCancel()
+			<-runDone
+			_ = adb.Close()
+		})
+	})
+	h := n.createHost(t, n.proxyHost(t, "track.example.com", ""))
+	chrome := map[string]string{"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"}
+	n.expectAnswer(t, "http", "track.example.com", "/p?a=1&token=x", chrome, answer{status: http.StatusOK})
+	long := "/" + strings.Repeat("a", 16384)
+	if a := n.do(t, "http", "track.example.com", long, nil); a.status != http.StatusOK {
+		t.Fatalf("GET of a 16 KiB URI: status %d, want 200", a.status)
+	}
+	if a := n.do(t, "http", "unknown.example", "/unknown-host", nil); a.status != http.StatusNotFound {
+		t.Fatalf("unknown host: status %d, want 404", a.status)
+	}
+
+	// waitRow polls the analytics database until query returns a row (the writer flushes every second).
+	waitRow := func(what, query string, args []any, dest ...any) {
+		t.Helper()
+		var err error
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			if err = adb.R.QueryRowContext(ctx, query, args...).Scan(dest...); err == nil {
+				return
+			}
+		}
+		t.Fatalf("%s: no row within 5 s: %v", what, err)
+	}
+	const sel = `SELECT r.host_id, d.name, r.method, r.query, r.status, r.bytes_out, r.upstream_addr, r.upstream_status, a.browser, r.bot
+FROM an_requests r JOIN an_domains d ON d.id = r.domain_id JOIN an_paths p ON p.id = r.path_id JOIN an_agents a ON a.id = r.agent_id
+WHERE p.path = ? LIMIT 1`
+	type row struct {
+		hostID, domain, method, query string
+		status                        int
+		bytesOut                      int64
+		upstreamAddr                  string
+		upstreamStatus                int
+		browser                       string
+		bot                           int
+	}
+	var r row
+	scan := []any{&r.hostID, &r.domain, &r.method, &r.query, &r.status, &r.bytesOut, &r.upstreamAddr, &r.upstreamStatus, &r.browser, &r.bot}
+	waitRow("GET /p", sel, []any{"/p"}, scan...)
+	want := row{hostID: h.ID, domain: "track.example.com", method: "GET", query: "a=1", status: 200, upstreamAddr: n.upstream.Listener.Addr().String(),
+		upstreamStatus: 200, browser: "Chrome", bot: 0}
+	if r.bytesOut <= 0 {
+		t.Errorf("bytes_out = %d, want > 0", r.bytesOut)
+	}
+	want.bytesOut = r.bytesOut
+	if r != want {
+		t.Errorf("row of GET /p = %+v, want %+v", r, want)
+	}
+
+	var pathLen int
+	waitRow("16 KiB URI", `SELECT LENGTH(p.path) FROM an_requests r JOIN an_paths p ON p.id = r.path_id
+WHERE r.host_id = ? AND LENGTH(p.path) > 16000 LIMIT 1`, []any{h.ID}, &pathLen)
+	if pathLen != len(long) {
+		t.Errorf("stored path length = %d, want %d", pathLen, len(long))
+	}
+
+	waitRow("unknown host", sel, []any{"/unknown-host"}, scan...)
+	if r.hostID != "" || r.domain != "_" {
+		t.Errorf("unknown host: host_id %q, domain %q, want \"\" and _", r.hostID, r.domain)
+	}
+
+	rec := httptest.NewRecorder()
+	m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	re := regexp.MustCompile(`(?m)^npme_http_requests_total\{host="` + regexp.QuoteMeta(h.ID) + `",status_class="2xx"\} (\S+)$`)
+	match := re.FindStringSubmatch(rec.Body.String())
+	if match == nil {
+		t.Fatalf("no npme_http_requests_total series for host %s and 2xx", h.ID)
+	}
+	if v, err := strconv.ParseFloat(match[1], 64); err != nil || v < 1 {
+		t.Errorf("npme_http_requests_total{host=%q,status_class=\"2xx\"} = %s, want >= 1", h.ID, match[1])
+	}
 }

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/adminnet"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/api"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
@@ -29,6 +30,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
@@ -41,6 +43,11 @@ const (
 	shutdownTimeout = 10 * time.Second
 
 	maxCloudflareBody = 64 << 10
+
+	// analyticsReadyTimeout bounds the wait for the visitor salt before the access log reader starts.
+	analyticsReadyTimeout = 15 * time.Second
+	sessionSweepInterval  = time.Hour
+	accessLogReadBuffer   = 4 << 20 // SO_RCVBUF of the access log socket
 )
 
 var cloudflareClient = &http.Client{Timeout: 30 * time.Second}
@@ -123,6 +130,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		return fmt.Errorf("NPME_RUN_DIR: %w", err)
 	}
 	adminSocket := filepath.Join(runDir, "admin", "admin.sock")
+	accessLogSocket := filepath.Join(runDir, "log", "access.sock")
 
 	repo := hosts.NewRepo(st, now)
 	if err := seedDefaults(ctx, st, repo); err != nil {
@@ -151,6 +159,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		CertsDir: certsDir, ACMEWebroot: acmeDir, AdminSocket: adminSocket,
 	}
 	if cfg.Nginx {
+		opts.AccessLogSocket = accessLogSocket // streams are not tracked; the ingest runs only with nginx
+	}
+	if cfg.Nginx {
 		check := opts
 		check.GenDir = filepath.Join(nginxDir, "gens", "0") // the real generation dirs differ only in the last element
 		if err := check.Validate(); err != nil {
@@ -174,6 +185,24 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	svc.SetLogger(log)
 	svc.SetAdminPort(adminPort)
 
+	// Analytics: the database closes after the analytics service has stored its last rows (this defer runs after
+	// the background defer below). The hook is set before the first Apply (startNginx).
+	m := metrics.New()
+	an, adb := openAnalytics(ctx, cfg, dataDir, st, auditLog, m, log)
+	if adb != nil {
+		defer func() {
+			if err := adb.Close(); err != nil {
+				log.Error("close analytics database", "error", err)
+			}
+		}()
+	}
+	svc.SetOnApplied(an.SetHosts)
+	if state, err := repo.LoadState(ctx, st.DB); err != nil {
+		log.Error("analytics: load hosts", "error", err)
+	} else {
+		an.SetHosts(state)
+	}
+
 	certRepo := certs.NewRepo(st, box, now)
 	issuer := &certs.LegoIssuer{Accounts: certRepo, Webroot: acmeDir, CAURL: cfg.ACMECAURL}
 	certsSvc := certs.NewService(st, certRepo, issuer, certsDir, svc, auditLog, now)
@@ -186,15 +215,43 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		return fmt.Errorf("write certificate files to %s: %w", certsDir, err)
 	}
 
-	// nginx, the Cloudflare refresh and the certificate worker stop after the admin server has shut down
-	// (deferred, before st.Close).
+	// nginx, the Cloudflare refresh, the certificate worker and the session sweeper stop after the admin server
+	// has shut down (deferred, before st.Close). Then the access log reader stops (nginx sends no more lines),
+	// then the analytics service, whose writer stores the queued rows before the analytics database closes.
 	bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
-	var bg sync.WaitGroup
+	serveCtx, serveCancel := context.WithCancel(context.WithoutCancel(ctx))
+	anCtx, anCancel := context.WithCancel(context.WithoutCancel(ctx))
+	var bg, serveWG, anWG sync.WaitGroup
 	defer func() {
 		bgCancel()
 		bg.Wait()
+		serveCancel()
+		serveWG.Wait()
+		anCancel()
+		anWG.Wait()
 	}()
+	sessions := auth.NewSessions(st, now)
+	bg.Go(func() { sweepSessions(bgCtx, sessions, log) })
+	anWG.Go(func() { an.Run(anCtx) })
 	if cfg.Nginx {
+		// Run prepares today's visitor salt first, so the socket reader does not create it.
+		select {
+		case <-an.Ready():
+		case <-ctx.Done():
+		case <-time.After(analyticsReadyTimeout):
+			log.Warn("analytics: the visitor salt is not ready yet; the access log reader starts anyway")
+		}
+		// nginx sends the access log to this socket: bind it before nginx starts. Without it nginx still runs,
+		// its log lines are dropped.
+		if conn, err := listenAccessLog(accessLogSocket); err != nil {
+			log.Error("access log socket: requests are not tracked and not counted (check NPME_RUN_DIR)",
+				"socket", accessLogSocket, "error", err)
+		} else {
+			serveWG.Go(func() {
+				an.Pipeline().Serve(serveCtx, conn)
+				_ = os.Remove(accessLogSocket)
+			})
+		}
 		startNginx(ctx, bgCtx, &bg, svc, ctl, log)
 		bg.Go(func() { proxy.RefreshCloudflare(bgCtx, svc, fetchCloudflare, 0, log) })
 		bg.Go(func() { certsSvc.Run(bgCtx) })
@@ -202,11 +259,12 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		log.Warn("NPME_NGINX=off: nginx is not started, only the admin API runs; certificates are not ordered or renewed")
 	}
 
-	apiHandler, _ := api.New(api.Deps{
+	registerMetrics(m, cfg, st, adb, certsSvc, ctl)
+	deps := api.Deps{
 		Store:    st,
 		Users:    users,
 		Setup:    setup,
-		Sessions: auth.NewSessions(st, now),
+		Sessions: sessions,
 		Limiter:  auth.NewLoginLimiter(now),
 		TOTP:     auth.NewTOTP(st, box, now),
 		Tokens:   authz.NewTokens(st, now),
@@ -216,7 +274,11 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Nginx:    ctl,
 		Now:      now,
 		Log:      log,
-	})
+	}
+	if adb != nil {
+		deps.Analytics = an // without storage the analytics endpoints answer 503 analytics_unavailable
+	}
+	apiHandler, _ := api.New(deps)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -235,6 +297,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		}
 		_, _ = w.Write([]byte("ok"))
 	})
+	mux.Handle("GET /metrics", api.MetricsAuth(deps, cfg.MetricsPublic, m.Handler()))
 	mux.Handle("/", bodyLimit(apiHandler))
 
 	handler := allow.Middleware(rejectProxied(mux), func(w http.ResponseWriter, r *http.Request) {
@@ -320,6 +383,172 @@ func listenAdminSocket(path string) (net.Listener, error) {
 		return nil, err
 	}
 	return ln, nil
+}
+
+// listenAccessLog prepares the socket directory, removes a stale socket file and binds the unix datagram socket
+// that nginx sends the access log to (mode 0600, 4 MiB receive buffer). The caller removes the file after closing.
+func listenAccessLog(path string) (*net.UnixConn, error) {
+	if err := ensureSocketDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("remove stale socket: %w", err)
+	}
+	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+	if err != nil {
+		return nil, err
+	}
+	fail := func(err error) (*net.UnixConn, error) {
+		_ = conn.Close()
+		_ = os.Remove(path)
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return fail(err)
+	}
+	if err := conn.SetReadBuffer(accessLogReadBuffer); err != nil {
+		return fail(err)
+	}
+	return conn, nil
+}
+
+// openAnalytics opens the analytics database (unless NPME_ANALYTICS=off) and builds the analytics service. If
+// the database or the stored analytics settings cannot be loaded, it logs the error and returns a service
+// without storage (db nil): the proxy never stops because of analytics, and the metrics still count.
+func openAnalytics(ctx context.Context, cfg config.Config, dataDir string, st *store.Store, auditLog *audit.Logger,
+	m *metrics.Metrics, log *slog.Logger) (*analytics.Service, *analytics.DB) {
+	metricsOnly := func() (*analytics.Service, *analytics.DB) {
+		an, err := analytics.NewService(ctx, analytics.Options{Metrics: m, Log: log}) // fails only on the config store
+		if err != nil {
+			panic(err)
+		}
+		return an, nil
+	}
+	if !cfg.Analytics {
+		log.Warn("NPME_ANALYTICS=off: requests are not stored, only the metrics count them")
+		return metricsOnly()
+	}
+	dsn := cfg.DBDSN
+	if cfg.DBDriver == config.DriverSQLite {
+		dsn = "file:" + filepath.Join(dataDir, "analytics.db")
+	}
+	adb, err := analytics.Open(ctx, cfg.DBDriver, dsn)
+	if err != nil {
+		log.Error("the analytics database cannot be opened: requests are not stored, only the metrics count them", "error", err)
+		return metricsOnly()
+	}
+
+	geoDir := filepath.Join(dataDir, "geoip")
+	if err := os.MkdirAll(geoDir, 0o700); err == nil {
+		err = os.Chmod(geoDir, 0o700) // MkdirAll keeps the mode of an existing directory
+		if err != nil {
+			log.Error("GeoIP directory", "dir", geoDir, "error", err)
+		}
+	} else {
+		log.Error("GeoIP directory", "dir", geoDir, "error", err)
+	}
+	var updater *analytics.GeoUpdater
+	switch {
+	case !cfg.GeoIP:
+		log.Info("NPME_GEOIP=off: GeoIP databases are not downloaded; existing files are used", "dir", geoDir)
+	case cfg.MaxMindAccountID != "":
+		log.Info("GeoIP databases: MaxMind GeoLite2", "dir", geoDir)
+	default:
+		log.Info("GeoIP databases: DB-IP Lite (IP geolocation by DB-IP, https://db-ip.com, CC BY 4.0)", "dir", geoDir)
+	}
+	if cfg.GeoIP {
+		updater = &analytics.GeoUpdater{Dir: geoDir, Log: log, MaxMindAccount: cfg.MaxMindAccountID, MaxMindKey: cfg.MaxMindLicenseKey}
+	}
+	an, err := analytics.NewService(ctx, analytics.Options{
+		DB: adb, Config: st, Audit: auditLog, Metrics: m,
+		GeoIP: analytics.NewGeoIP(), GeoUpdater: updater, GeoDir: geoDir, Log: log,
+	})
+	if err != nil {
+		_ = adb.Close()
+		log.Error("analytics cannot start: requests are not stored, only the metrics count them", "error", err)
+		return metricsOnly()
+	}
+	return an, adb
+}
+
+// registerMetrics adds the scrape-time metrics: certificate expiry, nginx state and database sizes.
+func registerMetrics(m *metrics.Metrics, cfg config.Config, st *store.Store, adb *analytics.DB, certsSvc *certs.Service, ctl *nginx.Controller) {
+	m.RegisterCertExpiry(func(ctx context.Context) ([]metrics.CertExpiry, error) {
+		list, err := certsSvc.ListCertificates(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]metrics.CertExpiry, 0, len(list))
+		for _, c := range list {
+			if c.Ready() && !c.NotAfter.IsZero() {
+				out = append(out, metrics.CertExpiry{ID: c.ID, Name: c.Name, NotAfter: c.NotAfter})
+			}
+		}
+		return out, nil
+	})
+	m.RegisterNginxUp(func() bool { return ctl != nil && ctl.Supervisor.Status().Running })
+	m.RegisterDBSize(func(ctx context.Context) (map[string]int64, error) {
+		sizes := map[string]int64{}
+		var errs []error
+		if n, err := configDBSize(ctx, cfg, st); err != nil {
+			errs = append(errs, fmt.Errorf("config database: %w", err))
+		} else {
+			sizes["config"] = n
+		}
+		if adb != nil {
+			if n, err := adb.SizeBytes(ctx); err != nil {
+				errs = append(errs, fmt.Errorf("analytics database: %w", err))
+			} else {
+				sizes["analytics"] = n
+			}
+		}
+		return sizes, errors.Join(errs...)
+	})
+}
+
+// configDBSize returns the size of the config database: the SQLite file plus its WAL, or pg_database_size.
+func configDBSize(ctx context.Context, cfg config.Config, st *store.Store) (int64, error) {
+	if cfg.DBDriver == config.DriverPostgres {
+		var n int64
+		err := st.DB.QueryRowContext(ctx, "SELECT pg_database_size(current_database())").Scan(&n)
+		return n, err
+	}
+	p := strings.TrimPrefix(cfg.DBDSN, "file:")
+	if i := strings.IndexByte(p, '?'); i >= 0 {
+		p = p[:i]
+	}
+	var total int64
+	for _, f := range []string{p, p + "-wal"} {
+		fi, err := os.Stat(f)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		total += fi.Size()
+	}
+	return total, nil
+}
+
+// sweepSessions deletes expired and idle sessions at start and then every hour until ctx ends.
+func sweepSessions(ctx context.Context, sessions *auth.Sessions, log *slog.Logger) {
+	t := time.NewTicker(sessionSweepInterval)
+	defer t.Stop()
+	for {
+		if n, err := sessions.DeleteExpired(ctx); err != nil {
+			if ctx.Err() == nil {
+				log.Error("delete expired sessions", "error", err)
+			}
+		} else if n > 0 {
+			log.Debug("deleted expired sessions", "count", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // ensureSocketDir creates dir with mode 0700. An existing dir must be a real directory (not a symlink) owned by

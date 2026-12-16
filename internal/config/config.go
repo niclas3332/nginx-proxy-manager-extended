@@ -38,6 +38,12 @@ type Config struct {
 	Resolver     string // DNS resolver for upstreams given by name; "" = none
 	RunDir       string // nginx pid, temp paths and cache
 	Nginx        bool   // false (NPME_NGINX=off): no nginx, admin API only
+
+	Analytics         bool   // false (NPME_ANALYTICS=off): no analytics database, metrics still count
+	GeoIP             bool   // false (NPME_GEOIP=off): no GeoIP downloads, existing files still load
+	MaxMindAccountID  string // with MaxMindLicenseKey: GeoLite2 instead of DB-IP Lite
+	MaxMindLicenseKey string // secret: never log it
+	MetricsPublic     bool   // NPME_METRICS_PUBLIC=1: /metrics without authentication
 }
 
 const defaultStreamModule = "/usr/lib/nginx/modules/ngx_stream_module.so"
@@ -90,6 +96,25 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("invalid NPME_NGINX %q (use on or off)", s)
 	}
 
+	if cfg.Analytics, err = loadSwitch(getenv, "NPME_ANALYTICS"); err != nil {
+		return Config{}, err
+	}
+	if cfg.GeoIP, err = loadSwitch(getenv, "NPME_GEOIP"); err != nil {
+		return Config{}, err
+	}
+	cfg.MaxMindAccountID = strings.TrimSpace(getenv("NPME_MAXMIND_ACCOUNT_ID"))
+	cfg.MaxMindLicenseKey = strings.TrimSpace(getenv("NPME_MAXMIND_LICENSE_KEY"))
+	if (cfg.MaxMindAccountID == "") != (cfg.MaxMindLicenseKey == "") {
+		return Config{}, fmt.Errorf("set both NPME_MAXMIND_ACCOUNT_ID and NPME_MAXMIND_LICENSE_KEY, or neither")
+	}
+	switch s := valueOr(getenv("NPME_METRICS_PUBLIC"), "0"); s {
+	case "0":
+	case "1":
+		cfg.MetricsPublic = true
+	default:
+		return Config{}, fmt.Errorf("invalid NPME_METRICS_PUBLIC %q (use 0 or 1)", s)
+	}
+
 	switch cfg.DBDriver {
 	case DriverSQLite:
 		if cfg.DBDSN == "" {
@@ -130,6 +155,18 @@ func firstNameserver(path string) string {
 		}
 	}
 	return ""
+}
+
+// loadSwitch reads an on|off env var; empty means on.
+func loadSwitch(getenv func(string) string, name string) (bool, error) {
+	switch s := valueOr(getenv(name), "on"); s {
+	case "on":
+		return true, nil
+	case "off":
+		return false, nil
+	default:
+		return false, fmt.Errorf("invalid %s %q (use on or off)", name, s)
+	}
 }
 
 // loadPort reads a port from 1 to 65535 from the env var name (def if empty).

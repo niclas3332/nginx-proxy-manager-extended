@@ -127,6 +127,70 @@ An admin host (`"kind":"admin"`) serves the admin API through nginx under your o
 
 nginx reaches the admin server through a unix socket in `NPME_RUN_DIR`. This only works if `npme` does not run as root (as root, the nginx workers run as another user and the admin host answers 502; `npme` logs a warning at start). The image runs as a non-root user by default.
 
+## Tracking and analytics
+
+nginx sends every HTTP request of every host (and of the default server) as one JSON line to `npme` over a unix socket in `NPME_RUN_DIR`. `npme` stores it in its own analytics tables (prefix `an_`): with SQLite in `<data>/analytics.db`, with PostgreSQL in the same database as the configuration. Stream hosts are not tracked. Turn storage off with `NPME_ANALYTICS=off`; the metrics (below) still count. If the analytics database cannot be opened, `npme` logs an error and keeps running without analytics; the analytics endpoints then answer 503 `analytics_unavailable`.
+
+Stored per request: time, host and domain, method, path, query (parameters such as `token`, `password`, `key`, `secret`, `code`, `session` or `sig` are removed, also in the referrer), status, HTTP version, bytes sent and received, request time, upstream time, address and status, client IP (depending on the privacy level), country, region, city, ASN and organization, browser, OS, device type, bot flag, referrer and its domain, TLS version, cache status, request ID, `CF-Ray` (only from a trusted proxy profile) and a visitor hash. The visitor hash is built from IP, user agent, domain and a random salt per UTC day; the salt of a past day is deleted, so a visitor cannot be followed across days. The API never returns visitor hashes.
+
+Privacy levels:
+
+| Level | Stored IP | Top IPs | Geo | Unique visitors |
+| --- | --- | --- | --- | --- |
+| `full` | full IP while the raw request is kept | yes | yes | yes |
+| `anonymize_after` (default, 7 days) | full IP, truncated after `anonymize_days` | for `anonymize_days` | yes | yes |
+| `anonymous` | IPv4 /24, IPv6 /48 (for example `203.0.113.0/24`) | network ranges only | yes | yes |
+| `no_ip` | none | no | yes | yes |
+| `off` | nothing per request | no | no | no |
+
+The geo lookup uses the full IP before it is truncated. A host can override the global level with its `privacy` field (`""` = use the global setting); requests for unknown domains (default server) follow the global level. A stricter level also applies to requests that are already stored; a looser level never restores removed data. `off` still counts the request in `/metrics`.
+
+Retention: raw requests are kept `raw_retention_days` (default 30). Rollups per minute (kept 7 days), per hour (1 year) and per day (forever) count requests, bytes, request time and upstream errors by host, domain, country, status class and bot flag. Daily unique visitors (humans only) and daily top lists (top 100 per host and domain: paths, referrers, browsers, OS, devices, ASNs) are kept forever. All days are UTC days.
+
+Settings (`analytics:read` to read, `settings:write` to change; recorded in the audit log):
+
+```sh
+curl -sk -b cookies.txt -X PUT https://<host>:8081/api/v1/settings/analytics -H 'Content-Type: application/json' -H 'X-NPME-Request: 1' \
+  -d '{"privacy":"anonymize_after","anonymize_days":7,"raw_retention_days":30,"bots":"store"}'
+```
+
+`bots: drop` stores no rows for bot requests (they are still counted in `/metrics`).
+
+Queries need the `analytics:read` scope (a token limited to some hosts sees only those hosts):
+
+- `GET /api/v1/analytics/summary`: requests, visitors, bytes, error rate, average request time; `compare=previous` adds the previous range.
+- `GET /api/v1/analytics/timeseries`: buckets per minute, hour or day (chosen from the range), `group_by` = `none`, `host`, `country` or `status_class`.
+- `GET /api/v1/analytics/top/{dimension}`: `domains`, `paths`, `referrers`, `browsers`, `os`, `devices`, `countries`, `asns`, `status`, `ips`, `slowest_paths`, `bots`.
+- `GET /api/v1/analytics/requests`: raw requests, newest first, with a cursor.
+
+All take `from` and `to` (unix ms or RFC 3339, default the last 24 hours) and the filters `host`, `domain`, `country`, `status_class` and `bots` (`include`, `exclude`, `only`). Ranges older than the raw retention are answered from the rollups; lists that need raw data answer 422 `range_outside_raw_retention` there. A query that runs longer than 15 s answers 503 `analytics_query_timeout`.
+
+```sh
+curl -sk -H 'Authorization: Bearer npme_...' 'https://<host>:8081/api/v1/analytics/top/paths?from=2026-12-01T00:00:00Z&domain=app.example.com'
+```
+
+### GeoIP
+
+IP geolocation by DB-IP, https://db-ip.com, licensed CC BY 4.0. `npme` downloads the free DB-IP Lite city and ASN databases to `<data>/geoip` at start and checks once a day for a new monthly release (only while analytics storage is on). To use MaxMind GeoLite2 instead, set `NPME_MAXMIND_ACCOUNT_ID` and `NPME_MAXMIND_LICENSE_KEY` (free MaxMind account). `NPME_GEOIP=off` turns the downloads off; databases that are already in `<data>/geoip` (`city.mmdb`, `asn.mmdb`, MaxMind DB format) are still used. Without a database, the geo fields stay empty.
+
+## Metrics
+
+`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up` and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
+
+`/metrics` needs a session or a token with the `metrics:read` scope on all resources (included in the `analytics-readonly` preset). `NPME_METRICS_PUBLIC=1` serves it without authentication; `NPME_ADMIN_ALLOW` still applies.
+
+```yaml
+scrape_configs:
+  - job_name: npme
+    scheme: https
+    tls_config:
+      insecure_skip_verify: true # self-signed admin certificate
+    authorization:
+      credentials: <token with metrics:read>
+    static_configs:
+      - targets: ["192.0.2.10:8081"]
+```
+
 ## Security
 
 - With `-p 8081:8081`, Docker may present clients (especially over IPv6, or with Docker Desktop or rootless Docker) with an internal address inside `172.16.0.0/12`, which the default allowlist accepts. On a server that is reachable from the internet, bind the port to a LAN or VPN IP or to 127.0.0.1 (`-p 192.168.1.10:8081:8081` / `-p 127.0.0.1:8081:8081`) and set `NPME_ADMIN_ALLOW`. The active allowlist is logged at startup.
@@ -154,6 +218,11 @@ nginx reaches the admin server through a unix socket in `NPME_RUN_DIR`. This onl
 | `NPME_RESOLVER` | first `nameserver` in `/etc/resolv.conf` | DNS server nginx uses to look up upstream names. |
 | `NPME_RUN_DIR` | `/tmp/npme` | Directory for the nginx pid file, temp files, cache and the admin socket. Keep the path short (a unix socket path is limited to about 100 bytes) and owned by the `npme` user. |
 | `NPME_NGINX` | `on` | `off` starts no nginx and only runs the admin API. |
+| `NPME_ANALYTICS` | `on` | `off` stores no requests (no analytics database); `/metrics` still counts them. |
+| `NPME_GEOIP` | `on` | `off` downloads no GeoIP databases; files already in `<data>/geoip` are still used. |
+| `NPME_MAXMIND_ACCOUNT_ID` | none | MaxMind account ID: use GeoLite2 instead of DB-IP Lite. Set together with `NPME_MAXMIND_LICENSE_KEY`. |
+| `NPME_MAXMIND_LICENSE_KEY` | none | MaxMind license key (never logged). Set together with `NPME_MAXMIND_ACCOUNT_ID`. |
+| `NPME_METRICS_PUBLIC` | `0` | `1` serves `/metrics` without authentication (the admin allowlist still applies). |
 
 ## Development
 
@@ -167,7 +236,7 @@ make pebble-up test-acme pebble-down  # ACME issuer test against a local Pebble 
 
 ## Roadmap
 
-Planned for the next phases: tracking, web UI, MCP server and the NPM importer.
+Planned for the next phases: web UI, MCP server and the NPM importer.
 
 ## License
 

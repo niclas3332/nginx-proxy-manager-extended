@@ -34,6 +34,20 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.LogLevel != slog.LevelInfo {
 		t.Errorf("LogLevel = %v", cfg.LogLevel)
 	}
+	if !cfg.Analytics || !cfg.GeoIP || cfg.MetricsPublic {
+		t.Errorf("Analytics = %v, GeoIP = %v, MetricsPublic = %v", cfg.Analytics, cfg.GeoIP, cfg.MetricsPublic)
+	}
+}
+
+func TestLoadAnalyticsErrors(t *testing.T) {
+	for name, m := range map[string]map[string]string{
+		"maxmind account without key": {"NPME_MAXMIND_ACCOUNT_ID": "123456"},
+		"metrics public yes":          {"NPME_METRICS_PUBLIC": "yes"},
+	} {
+		if _, err := Load(env(m)); err == nil {
+			t.Errorf("%s: Load succeeded, want an error", name)
+		}
+	}
 }
 
 func TestLoadPostgresRequiresDSN(t *testing.T) {

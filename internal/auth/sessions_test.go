@@ -103,3 +103,39 @@ func TestSessionTokenStoredHashed(t *testing.T) {
 		}
 	})
 }
+
+func TestDeleteExpired(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		sessions, clock, uid := newSessionFixture(t, s)
+		create := func() string {
+			token, _, err := sessions.Create(ctx, uid, "1.2.3.4", "ua")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return token
+		}
+		expired := create()
+		for i := 0; i < 7; i++ { // expired stays in use until +161 h
+			clock.Add(23 * time.Hour)
+			if _, err := sessions.Lookup(ctx, expired); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				create() // idle: never used again
+			}
+		}
+		clock.Add(8 * time.Hour) // +169 h: expired is past its 7 days but was seen 8 h ago
+		valid := create()
+		n, err := sessions.DeleteExpired(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n != 2 {
+			t.Fatalf("deleted %d sessions, want 2", n)
+		}
+		if _, err := sessions.Lookup(ctx, valid); err != nil {
+			t.Fatalf("valid session after DeleteExpired: %v", err)
+		}
+	})
+}
