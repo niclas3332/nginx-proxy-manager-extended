@@ -3,8 +3,10 @@ package analytics
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -160,29 +162,30 @@ func (j *Jobs) Prune(ctx context.Context) error {
 	return nil
 }
 
-// pruneDict finds the entries of table that no request up to maxID uses with
-// a full scan on the reader, off the writer. It then deletes them through the
-// writer in chunks, skipping entries that a request stored after maxID uses,
-// and clears the writer's dictionary caches in every deleting Exec, so no
-// batch uses a deleted ID.
+// pruneDict finds the entries of table that no request up to maxID uses on
+// the reader, off the writer: it collects the IDs the requests use into a Go
+// set and checks every entry against it. It then deletes the unused entries
+// through the writer in chunks, skipping entries that a request stored after
+// maxID uses, and clears the writer's dictionary caches in every deleting
+// Exec, so no batch uses a deleted ID.
 func (j *Jobs) pruneDict(ctx context.Context, table, col string, maxID int64) error {
-	rs, err := j.db.R.QueryContext(ctx, j.db.Rebind("SELECT x.id FROM "+table+" x LEFT JOIN an_requests r ON r."+col+
-		" = x.id AND r.id <= ? WHERE r.id IS NULL"), maxID)
+	used := map[int64]struct{}{}
+	err := j.readIDs(ctx, "SELECT DISTINCT "+col+" FROM an_requests WHERE id <= ?", []any{maxID}, func(id int64) {
+		used[id] = struct{}{}
+	})
 	if err != nil {
 		return err
 	}
 	var ids []any
-	for rs.Next() {
-		var id int64
-		if err := rs.Scan(&id); err != nil {
-			_ = rs.Close()
-			return err
+	err = j.readIDs(ctx, "SELECT id FROM "+table, nil, func(id int64) {
+		if _, ok := used[id]; !ok {
+			ids = append(ids, id)
 		}
-		ids = append(ids, id)
-	}
-	if err := errors.Join(rs.Err(), rs.Close()); err != nil {
+	})
+	if err != nil {
 		return err
 	}
+	used = nil // let the GC free the set before the deletes
 	for chunk := range chunks(ids, jobChunk) {
 		stmt := j.db.Rebind("DELETE FROM " + table + " WHERE id IN (" + placeholders(len(chunk)) +
 			") AND NOT EXISTS (SELECT 1 FROM an_requests r WHERE r.id > ? AND r." + col + " = " + table + ".id)")
@@ -199,46 +202,156 @@ func (j *Jobs) pruneDict(ctx context.Context, table, col string, maxID int64) er
 	return nil
 }
 
-// Anonymize applies the privacy levels to stored rows. Per level of the hosts
-// in s (hosts not in s and the default server follow the global level):
-// anonymize_after schedules ip_anon_at (only earlier, never later),
-// anonymous truncates full IPs, no_ip and off clear them. Then the full IPs
-// of all hosts whose ip_anon_at has passed are truncated. full changes
-// nothing: a looser level never restores data.
+// kvAnonPolicy is the an_kv key of the privacy policy the anonymize job last
+// applied to the stored rows (JSON anonPolicy).
+const kvAnonPolicy = "anonymize:policy"
+
+// anonPolicy is a privacy policy: the global level and anonymize_days, and
+// the level of every host whose effective level differs from the global one.
+type anonPolicy struct {
+	Global string            `json:"global"`
+	Days   int               `json:"days"`
+	Hosts  map[string]string `json:"hosts"`
+}
+
+// level returns the level of hostID under p.
+func (p *anonPolicy) level(hostID string) string {
+	if l, ok := p.Hosts[hostID]; ok {
+		return l
+	}
+	return p.Global
+}
+
+// levelRank orders the levels by how much of a stored IP they keep: a higher
+// rank keeps less. no_ip and off do the same to stored rows.
+var levelRank = map[string]int{"full": 0, "anonymize_after": 1, "anonymous": 2, "no_ip": 3, "off": 3}
+
+// needsPass reports whether rows stored under oldLevel of the policy old need
+// a pass to meet level with days: the level keeps less, or both are
+// anonymize_after and days is shorter. With old nil (nothing applied yet)
+// every level except full needs its pass.
+func needsPass(level string, days int, old *anonPolicy, oldLevel string) bool {
+	if old == nil {
+		return level != "full"
+	}
+	if r, o := levelRank[level], levelRank[oldLevel]; r != o {
+		return r > o
+	}
+	return level == "anonymize_after" && days < old.Days
+}
+
+// loadPolicy returns the last applied policy, or nil when there is none or it
+// does not parse (then every pass runs again).
+func (j *Jobs) loadPolicy(ctx context.Context) (*anonPolicy, error) {
+	var v string
+	err := j.db.R.QueryRowContext(ctx, j.db.Rebind("SELECT value FROM an_kv WHERE key = ?"), kvAnonPolicy).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", kvAnonPolicy, err)
+	}
+	var p anonPolicy
+	if err := json.Unmarshal([]byte(v), &p); err != nil {
+		j.log.Warn("analytics: stored anonymize policy does not parse; applying the privacy levels to all rows again", "error", err)
+		return nil, nil
+	}
+	return &p, nil
+}
+
+// readIDs runs query on the reader and calls fn with the integer of every row.
+func (j *Jobs) readIDs(ctx context.Context, query string, args []any, fn func(int64)) error {
+	rs, err := j.db.R.QueryContext(ctx, j.db.Rebind(query), args...)
+	if err != nil {
+		return err
+	}
+	for rs.Next() {
+		var id int64
+		if err := rs.Scan(&id); err != nil {
+			_ = rs.Close()
+			return err
+		}
+		fn(id)
+	}
+	return errors.Join(rs.Err(), rs.Close())
+}
+
+// Anonymize applies the privacy levels to stored rows. It compares the
+// current policy (global settings and the levels of the hosts in s; hosts not
+// in s and the default server follow the global level) with the policy it
+// applied last (an_kv anonymize:policy) and runs a pass only for the hosts
+// whose level became stricter: anonymize_after schedules ip_anon_at (only
+// earlier, never later), anonymous truncates full IPs, no_ip and off clear
+// them. A new host is compared with the global level that applied to its
+// rows before. full and every looser level change nothing: a looser level
+// never restores data. Then the full IPs whose ip_anon_at has passed are
+// truncated (TruncateDue). The policy is stored only after all passes
+// succeeded; with no stored policy every pass runs. With an unchanged policy
+// a run only does the indexed due truncation.
 func (j *Jobs) Anonymize(ctx context.Context, s *Snapshot) error {
 	settings := j.settings()
-	byLevel := map[string][]string{} // explicit level other than the global one → host IDs
-	var explicit []string            // hosts that do not follow the global level
+	cur := anonPolicy{Global: settings.Privacy, Days: settings.AnonymizeDays, Hosts: map[string]string{}}
 	if s != nil {
 		for id := range s.Hosts {
 			if l := s.Level(id, settings); l != settings.Privacy {
-				byLevel[l] = append(byLevel[l], id)
-				explicit = append(explicit, id)
+				cur.Hosts[id] = l
 			}
 		}
 	}
-	slices.Sort(explicit)
+	old, err := j.loadPolicy(ctx)
+	if err != nil {
+		return fmt.Errorf("anonymize: %w", err)
+	}
+	oldLevel := func(id string) string {
+		if old == nil {
+			return ""
+		}
+		return old.level(id)
+	}
 
 	type group struct {
 		level string
 		cond  string
 		args  []any
 	}
-	groups := []group{{level: settings.Privacy}}
-	if len(explicit) > 0 {
-		groups[0].cond, groups[0].args = "host_id NOT IN ("+placeholders(len(explicit))+")", anySlice(explicit)
-	} else {
-		groups[0].cond = "1 = 1"
-	}
-	levels := make([]string, 0, len(byLevel))
-	for l := range byLevel {
-		levels = append(levels, l)
-	}
-	slices.Sort(levels)
-	for _, l := range levels {
-		ids := byLevel[l]
+	var groups []group
+	inHosts := func(level string, ids []string) group {
 		slices.Sort(ids)
-		groups = append(groups, group{level: l, cond: "host_id IN (" + placeholders(len(ids)) + ")", args: anySlice(ids)})
+		return group{level: level, cond: "host_id IN (" + placeholders(len(ids)) + ")", args: anySlice(ids)}
+	}
+	// Rows that follow the global level: the default server, unknown and
+	// deleted hosts and hosts without an own level.
+	oldGlobal := ""
+	if old != nil {
+		oldGlobal = old.Global
+	}
+	if needsPass(cur.Global, cur.Days, old, oldGlobal) {
+		explicit := slices.Sorted(maps.Keys(cur.Hosts))
+		g := group{level: cur.Global, cond: "1 = 1"}
+		if len(explicit) > 0 {
+			g.cond, g.args = "host_id NOT IN ("+placeholders(len(explicit))+")", anySlice(explicit)
+		}
+		groups = append(groups, g)
+	} else if old != nil {
+		// Hosts that had an own, looser level and follow the global level now.
+		var ids []string
+		for id, l := range old.Hosts {
+			if _, ok := cur.Hosts[id]; !ok && needsPass(cur.Global, cur.Days, old, l) {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) > 0 {
+			groups = append(groups, inHosts(cur.Global, ids))
+		}
+	}
+	byLevel := map[string][]string{} // own level → hosts whose level became stricter
+	for id, l := range cur.Hosts {
+		if needsPass(l, cur.Days, old, oldLevel(id)) {
+			byLevel[l] = append(byLevel[l], id)
+		}
+	}
+	for _, l := range slices.Sorted(maps.Keys(byLevel)) {
+		groups = append(groups, inHosts(l, byLevel[l]))
 	}
 
 	lim := " LIMIT " + strconv.Itoa(jobChunk) + ")"
@@ -260,7 +373,25 @@ func (j *Jobs) Anonymize(ctx context.Context, s *Snapshot) error {
 			return fmt.Errorf("anonymize (%s): %w", g.level, err)
 		}
 	}
-	if err := j.truncate(ctx, "ip_state = 0 AND ip_anon_at > 0 AND ip_anon_at <= ?", []any{j.now().UnixMilli()}); err != nil {
+	if err := j.TruncateDue(ctx); err != nil {
+		return err
+	}
+	b, err := json.Marshal(cur)
+	if err != nil {
+		return err
+	}
+	if err := j.w.Exec(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return setKV(ctx, j.db, tx, kvAnonPolicy, string(b))
+	}); err != nil {
+		return fmt.Errorf("anonymize: %w", err)
+	}
+	return nil
+}
+
+// TruncateDue truncates the full IPs whose ip_anon_at has passed. It reads
+// only the due rows (index an_requests_ip_anon).
+func (j *Jobs) TruncateDue(ctx context.Context) error {
+	if err := j.truncate(ctx, "ip_state = 0 AND ip_anon_at BETWEEN 1 AND ?", []any{j.now().UnixMilli()}); err != nil {
 		return fmt.Errorf("anonymize due rows: %w", err)
 	}
 	return nil

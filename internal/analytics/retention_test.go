@@ -72,6 +72,28 @@ func TestAnonymize(t *testing.T) {
 		if _, _, anonAt := get("future"); anonAt != nowMS-time.Hour.Milliseconds()+7*day {
 			t.Errorf("future: ip_anon_at changed to %d", anonAt)
 		}
+
+		// Same policy: no pass runs, so a full IP of the anonymous host stays.
+		row("probe", "ha", nowMS, ip, 0, 0)
+		syncWriter(t, w)
+		if err := j.Anonymize(ctx, snap); err != nil {
+			t.Fatal(err)
+		}
+		if gotIP, gotState, _ := get("probe"); gotIP != ip || gotState != 0 {
+			t.Errorf("unchanged policy scanned: probe ip %q state %d", gotIP, gotState)
+		}
+		// A stricter level for the host is applied to its rows.
+		snap = &Snapshot{Hosts: map[string]HostInfo{
+			"ha": {Privacy: "no_ip"}, "hn": {Privacy: "no_ip"}, "hx": {Privacy: "anonymize_after"}, "hf": {Privacy: "full"},
+		}}
+		if err := j.Anonymize(ctx, snap); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"probe", "to-anonymous"} {
+			if gotIP, gotState, _ := get(id); gotIP != "" || gotState != 2 {
+				t.Errorf("stricter level: %s ip %q state %d", id, gotIP, gotState)
+			}
+		}
 	})
 }
 
