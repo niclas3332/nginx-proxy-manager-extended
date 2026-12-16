@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -121,6 +122,30 @@ func TestReadArchive(t *testing.T) {
 		if f.DBPath == "" || !strings.HasPrefix(f.DBPath, work+string(filepath.Separator)) {
 			t.Fatalf("DBPath = %q", f.DBPath)
 		}
+
+		// Many 64 KiB chain-only PEMs (never complete, so never dropped) end the read at the memory cap.
+		pr, pw := io.Pipe()
+		go func() {
+			tw := tar.NewWriter(pw)
+			chunk := bytes.Repeat([]byte("A"), 64<<10)
+			for i := 1; i <= MaxPEMBytes/len(chunk)+1; i++ {
+				h := &tar.Header{Name: fmt.Sprintf("letsencrypt/archive/npm-%d/fullchain1.pem", i), Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(chunk))}
+				if tw.WriteHeader(h) != nil {
+					return
+				}
+				if _, err := tw.Write(chunk); err != nil {
+					return
+				}
+			}
+			pw.CloseWithError(tw.Close())
+		}()
+		capWork := t.TempDir()
+		_, err = ReadArchive(pr, capWork)
+		pr.Close()
+		if !errors.Is(err, ErrSourceInvalid) || !strings.Contains(err.Error(), "64 MiB") {
+			t.Fatalf("err = %v, want the PEM memory cap", err)
+		}
+		assertEmpty(t, capWork)
 	})
 
 	t.Run("not an archive", func(t *testing.T) {

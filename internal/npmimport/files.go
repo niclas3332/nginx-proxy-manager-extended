@@ -4,7 +4,9 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bufio"
+	"bytes"
 	"compress/gzip"
+	"container/heap"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // Limits for archives and folders (global constraints).
@@ -23,7 +26,8 @@ const (
 	maxUncompressed = 2 << 30   // bytes read after decompression, and bytes read from entries
 	maxEntries      = 100_000   // archive entries or folder entries
 	maxDBBytes      = 1 << 30   // database.sqlite and database.sqlite-wal, each
-	maxPEMBytes     = 64 << 10  // each PEM file; bigger files are ignored
+	maxPEMFileBytes = 64 << 10  // each PEM file; bigger files are ignored
+	MaxPEMBytes     = 64 << 20  // all PEM bytes held in memory during one read
 	maxDirDepth     = 6         // folder source: deepest path below the root
 )
 
@@ -38,6 +42,7 @@ type Files struct {
 	LetsEncrypt                      map[int]PEMPair // NPM certificate id → chain and key
 	CustomSSL                        map[int]PEMPair
 	FoundLetsEncrypt, FoundCustomSSL bool // a letsencrypt/ (live/ or archive/) or custom_ssl/ directory was seen
+	Unreadable                       int  // ReadDir only: entries skipped because of missing permissions
 
 	dir string // <workDir>/<random>, removed by Cleanup
 }
@@ -67,6 +72,7 @@ var (
 	errUploadTooBig   = invalid("archive is larger than %d MiB", MaxUploadBytes>>20)
 	errExpandsTooBig  = invalid("archive expands to more than %d GiB", maxUncompressed>>30)
 	errTooManyEntries = invalid("more than %d entries", maxEntries)
+	errPEMTooBig      = invalid("certificate files exceed %d MiB", MaxPEMBytes>>20)
 )
 
 // capReader returns err once more than *left bytes were read through it. left may be shared.
@@ -119,8 +125,9 @@ func ReadArchive(r io.Reader, workDir string) (_ Files, err error) {
 	if err != nil {
 		return Files{}, err
 	}
+	done := false
 	defer func() {
-		if err != nil {
+		if !done { // error or panic
 			os.RemoveAll(c.tmp)
 		}
 	}()
@@ -141,7 +148,12 @@ func ReadArchive(r io.Reader, workDir string) (_ Files, err error) {
 	if err != nil {
 		return Files{}, err
 	}
-	return c.finish()
+	f, err := c.finish()
+	if err != nil {
+		return Files{}, err
+	}
+	done = true
+	return f, nil
 }
 
 // ReadDir reads a mounted NPM folder read-only: max depth 6, directories named "logs" are skipped,
@@ -161,8 +173,9 @@ func ReadDir(root, workDir string) (_ Files, err error) {
 	if err != nil {
 		return Files{}, err
 	}
+	done := false
 	defer func() {
-		if err != nil {
+		if !done { // error or panic
 			os.RemoveAll(c.tmp)
 		}
 	}()
@@ -174,8 +187,11 @@ func ReadDir(root, workDir string) (_ Files, err error) {
 			}
 			return nil
 		}
-		if werr != nil {
-			return nil // unreadable entry: skipped
+		if werr != nil { // unreadable entry: skipped
+			if errors.Is(werr, fs.ErrPermission) {
+				c.files.Unreadable++
+			}
+			return nil
 		}
 		if count++; count > maxEntries {
 			return errTooManyEntries
@@ -195,24 +211,30 @@ func ReadDir(root, workDir string) (_ Files, err error) {
 		if t.kind == kindNone || (!d.Type().IsRegular() && d.Type()&fs.ModeSymlink == 0) {
 			return nil
 		}
-		st, serr := rt.Stat(rel) // follows a symlink only inside the root
-		if serr != nil || !st.Mode().IsRegular() {
-			return nil
-		}
-		f, oerr := rt.Open(rel)
+		// Follows a symlink only inside the root. O_NONBLOCK: a FIFO in the folder must not block the open.
+		f, oerr := rt.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if oerr != nil {
+			if errors.Is(oerr, fs.ErrPermission) {
+				c.files.Unreadable++
+			}
 			return nil
 		}
 		defer f.Close()
-		if fi, ferr := f.Stat(); ferr != nil || !fi.Mode().IsRegular() {
+		fi, ferr := f.Stat()
+		if ferr != nil || !fi.Mode().IsRegular() {
 			return nil
 		}
-		return c.add(t, st.Size(), f)
+		return c.add(t, fi.Size(), f)
 	})
 	if err != nil {
 		return Files{}, err
 	}
-	return c.finish()
+	f, err := c.finish()
+	if err != nil {
+		return Files{}, err
+	}
+	done = true
+	return f, nil
 }
 
 type kind int
@@ -256,10 +278,12 @@ type pemParts struct {
 type collector struct {
 	tmp       string // <workDir>/<random>
 	extracted int64  // remaining bytes that may be read from entries
+	pemHeld   int64  // PEM bytes held in pems
 	files     Files
 	seen      map[string]bool
 	slots     map[string]*dbSlot
 	pems      map[pemKey]*pemParts
+	archDirs  map[string]*archiveDir
 	dirOrder  map[string]int
 }
 
@@ -273,7 +297,7 @@ func newCollector(workDir string) (*collector, error) {
 	}
 	return &collector{
 		tmp: tmp, extracted: maxUncompressed,
-		seen: map[string]bool{}, slots: map[string]*dbSlot{}, pems: map[pemKey]*pemParts{}, dirOrder: map[string]int{},
+		seen: map[string]bool{}, slots: map[string]*dbSlot{}, pems: map[pemKey]*pemParts{}, archDirs: map[string]*archiveDir{}, dirOrder: map[string]int{},
 	}, nil
 }
 
@@ -311,12 +335,18 @@ func (c *collector) readZip(r io.Reader) error {
 		os.Remove(spool.Name())
 	}()
 	src := &readTagger{r: r}
-	size, err := io.Copy(spool, src)
+	sigs := &sigCounter{}
+	size, err := io.Copy(io.MultiWriter(spool, sigs), src)
 	if err != nil {
 		if src.err != nil {
 			return asInvalid(src.err)
 		}
 		return err
+	}
+	// zip.NewReader parses central directory headers until the signature stops (it checks the EOCD count only
+	// modulo 65536), so the signature count is an upper bound on what it allocates.
+	if sigs.n > maxEntries {
+		return errTooManyEntries
 	}
 	zr, err := zip.NewReader(spool, size)
 	if err != nil && !errors.Is(err, zip.ErrInsecurePath) { // names are never used as paths
@@ -341,6 +371,22 @@ func (c *collector) readZip(r io.Reader) error {
 		}
 	}
 	return nil
+}
+
+var centralDirSig = []byte("PK\x01\x02")
+
+// sigCounter counts central directory header signatures in a byte stream, also across write boundaries.
+type sigCounter struct {
+	tail []byte // last up to 3 bytes written
+	n    int
+}
+
+func (s *sigCounter) Write(p []byte) (int, error) {
+	s.n += bytes.Count(append(append([]byte(nil), s.tail...), p[:min(len(p), 3)]...), centralDirSig) // spanning matches
+	s.n += bytes.Count(p, centralDirSig)
+	all := append(s.tail, p[max(0, len(p)-3):]...)
+	s.tail = append([]byte(nil), all[max(0, len(all)-3):]...)
+	return len(p), nil
 }
 
 // npmNumber parses a positive decimal without sign or leading zero (so "npm-01" cannot alias "npm-1").
@@ -430,14 +476,24 @@ func (c *collector) add(t target, size int64, r io.Reader) error {
 		}
 		return c.addDB(t, r)
 	}
-	if size > maxPEMBytes {
+	if size > maxPEMFileBytes {
 		return nil // ignored
 	}
-	b, err := io.ReadAll(io.LimitReader(r, maxPEMBytes+1))
+	var ad *archiveDir
+	if t.kind == kindArchive {
+		if ad = c.archDirs[t.dir]; ad == nil {
+			ad = &archiveDir{}
+			c.archDirs[t.dir] = ad
+		}
+		if t.k < ad.best {
+			return nil // a higher K of this directory is already complete
+		}
+	}
+	b, err := io.ReadAll(io.LimitReader(r, maxPEMFileBytes+1))
 	if err != nil {
 		return asInvalid(err)
 	}
-	if len(b) > maxPEMBytes {
+	if len(b) > maxPEMFileBytes {
 		return nil // ignored
 	}
 	key := pemKey{kind: t.kind, dir: t.dir, k: t.k}
@@ -450,13 +506,50 @@ func (c *collector) add(t target, size int64, r io.Reader) error {
 		}
 		p = &pemParts{n: t.n, order: order}
 		c.pems[key] = p
+		if ad != nil {
+			heap.Push(&ad.ks, t.k)
+		}
 	}
 	if t.part == "fullchain" {
 		p.chain = string(b)
 	} else {
 		p.key = string(b)
 	}
+	c.pemHeld += int64(len(b))
+	// Archive: once K is complete, the parts of every lower K of the directory are dropped.
+	if ad != nil && p.chain != "" && p.key != "" && t.k > ad.best {
+		ad.best = t.k
+		for ad.ks.Len() > 0 && ad.ks[0] < ad.best {
+			lower := pemKey{kind: kindArchive, dir: t.dir, k: heap.Pop(&ad.ks).(int)}
+			if q := c.pems[lower]; q != nil {
+				c.pemHeld -= int64(len(q.chain) + len(q.key))
+				delete(c.pems, lower)
+			}
+		}
+	}
+	if c.pemHeld > MaxPEMBytes {
+		return errPEMTooBig
+	}
 	return nil
+}
+
+// archiveDir tracks one letsencrypt archive/npm-<N> directory.
+type archiveDir struct {
+	best int   // highest complete K, 0 = none yet
+	ks   kHeap // Ks with parts held, smallest first
+}
+
+type kHeap []int
+
+func (h kHeap) Len() int           { return len(h) }
+func (h kHeap) Less(i, j int) bool { return h[i] < h[j] }
+func (h kHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *kHeap) Push(x any)        { *h = append(*h, x.(int)) }
+func (h *kHeap) Pop() any {
+	old := *h
+	x := old[len(old)-1]
+	*h = old[:len(old)-1]
+	return x
 }
 
 // addDB copies a database.sqlite(-wal) into its own slot directory; finish keeps the shortest path.
