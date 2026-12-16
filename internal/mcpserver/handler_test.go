@@ -60,6 +60,12 @@ func TestHandlerGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A second token for the subscriptions/listen cases, so they do not use up the first token's burst.
+	listenToken, _, err := tokens.Create(ctx, authz.SessionPrincipal(user.ID, "admin"), "listen",
+		[]authz.Grant{{Scope: authz.ScopeHostsRead, Kind: authz.KindAll, ID: "*"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	_, h := api.New(api.Deps{})
 	tools, err := BuildCatalog(h)
@@ -174,10 +180,19 @@ func TestHandlerGate(t *testing.T) {
 		t.Fatalf("metrics lack %q", want)
 	}
 
-	// Request 3 (subscriptions/listen) is rejected before the SDK, request 4 is over the burst of 3.
-	res, b = post(`{"jsonrpc":"2.0","id":3,"method":"subscriptions/listen","params":{}}`,
-		map[string]string{"Authorization": "Bearer " + token, "Mcp-Method": "subscriptions/listen"})
+	// subscriptions/listen is rejected before the SDK: by header, by body method alone and inside a batch.
+	listen := `{"jsonrpc":"2.0","id":3,"method":"subscriptions/listen","params":{}}`
+	res, b = post(listen, map[string]string{"Authorization": "Bearer " + listenToken, "Mcp-Method": "subscriptions/listen"})
 	problem(res, b, 400, "invalid_input")
+	res, b = post(listen, map[string]string{"Authorization": "Bearer " + listenToken})
+	problem(res, b, 400, "invalid_input")
+	res, b = post("["+list+","+listen+"]", map[string]string{"Authorization": "Bearer " + listenToken})
+	problem(res, b, 400, "invalid_input")
+
+	// Request 3 passes, request 4 is over the burst of 3.
+	if res, b = post(list, bearer); res.StatusCode != 200 {
+		t.Fatalf("request 3: %d %s", res.StatusCode, b)
+	}
 	res, b = post(list, bearer)
 	problem(res, b, 429, "rate_limited")
 	if res.Header.Get("Retry-After") != "1" {

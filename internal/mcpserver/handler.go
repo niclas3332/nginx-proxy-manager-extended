@@ -1,9 +1,12 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -129,7 +132,21 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if isListen(r) {
+	r.Body = http.MaxBytesReader(w, r.Body, MaxBodyBytes)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+			api.WriteProblem(w, api.Err(http.StatusRequestEntityTooLarge, "body_too_large",
+				"The request body is larger than 1 MiB.", "Send a smaller request."))
+			return
+		}
+		api.WriteProblem(w, api.Err(http.StatusBadRequest, "bad_request",
+			"The request body cannot be read.", "Send the request again."))
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+
+	if isListen(r) || bodyListen(body) {
 		api.WriteProblem(w, api.Err(http.StatusBadRequest, "invalid_input",
 			"Subscriptions are not supported.", "npme's MCP server is stateless; poll the list and get tools instead."))
 		return
@@ -149,6 +166,30 @@ func isListen(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+// bodyListen reports whether the JSON-RPC message, or any message of a batch, has the method
+// subscriptions/listen. A body that is not valid JSON is left to the SDK.
+func bodyListen(body []byte) bool {
+	type msg struct {
+		Method string `json:"method"`
+	}
+	body = bytes.TrimSpace(body)
+	if len(body) > 0 && body[0] == '[' {
+		var batch []json.RawMessage
+		if json.Unmarshal(body, &batch) != nil {
+			return false
+		}
+		for _, raw := range batch {
+			var m msg
+			if json.Unmarshal(raw, &m) == nil && m.Method == "subscriptions/listen" {
+				return true
+			}
+		}
+		return false
+	}
+	var m msg
+	return json.Unmarshal(body, &m) == nil && m.Method == "subscriptions/listen"
 }
 
 // checkTools adds every tool to a throw-away server, so a tool the SDK rejects panics at startup with a clear
