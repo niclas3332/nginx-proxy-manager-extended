@@ -525,14 +525,87 @@ WHERE r.host_id = ? AND LENGTH(p.path) > 16000 LIMIT 1`, []any{h.ID}, &pathLen)
 		t.Errorf("unknown host: host_id %q, domain %q, want \"\" and _", r.hostID, r.domain)
 	}
 
+	// requests2xx returns npme_http_requests_total of host h and status class 2xx.
+	re := regexp.MustCompile(`(?m)^npme_http_requests_total\{host="` + regexp.QuoteMeta(h.ID) + `",status_class="2xx"\} (\S+)$`)
+	requests2xx := func() float64 {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		match := re.FindStringSubmatch(rec.Body.String())
+		if match == nil {
+			t.Fatalf("no npme_http_requests_total series for host %s and 2xx", h.ID)
+		}
+		v, err := strconv.ParseFloat(match[1], 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if v := requests2xx(); v < 1 {
+		t.Errorf("npme_http_requests_total{host=%q,status_class=\"2xx\"} = %v, want >= 1", h.ID, v)
+	}
+
+	// Burst: 500 requests from 50 workers must all be counted. nginx drops access log lines the socket cannot
+	// queue at once; the reader only copies datagrams into a queue so the socket empties fast. With the Linux
+	// default of 10 queued datagrams lines get lost (README), so the burst runs only with a queue of 512 or more
+	// (make test-nginx sets it).
+	b, _ := os.ReadFile("/proc/sys/net/unix/max_dgram_qlen")
+	if qlen, err := strconv.Atoi(strings.TrimSpace(string(b))); err != nil || qlen < 512 {
+		t.Logf("burst check skipped: it needs net.unix.max_dgram_qlen >= 512 (got %q)", strings.TrimSpace(string(b)))
+		return
+	}
+	base := requests2xx()
+	for prev := -1.0; base != prev; base = requests2xx() { // wait until late lines of earlier requests arrived
+		prev = base
+		time.Sleep(300 * time.Millisecond)
+	}
+	const workers, perWorker = 50, 10
+	errs := make(chan error, workers)
+	for range workers {
+		go func() {
+			client := &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+			for range perWorker {
+				req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/burst", n.port), nil)
+				req.Host = "track.example.com"
+				resp, err := client.Do(req)
+				if err != nil {
+					errs <- err
+					return
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					errs <- fmt.Errorf("burst request: status %d", resp.StatusCode)
+					return
+				}
+			}
+			errs <- nil
+		}()
+	}
+	for range workers {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := requests2xx() - base
+	for deadline := time.Now().Add(5 * time.Second); got < workers*perWorker && time.Now().Before(deadline); got = requests2xx() - base {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if got != workers*perWorker {
+		t.Errorf("burst: %v of %d requests counted (dropped lines: %v)", got, workers*perWorker, droppedLines(t, m))
+	}
+}
+
+// droppedLines returns the npme_ingest_dropped_total series as text.
+func droppedLines(t *testing.T, m *metrics.Metrics) string {
+	t.Helper()
 	rec := httptest.NewRecorder()
 	m.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	re := regexp.MustCompile(`(?m)^npme_http_requests_total\{host="` + regexp.QuoteMeta(h.ID) + `",status_class="2xx"\} (\S+)$`)
-	match := re.FindStringSubmatch(rec.Body.String())
-	if match == nil {
-		t.Fatalf("no npme_http_requests_total series for host %s and 2xx", h.ID)
+	var out []string
+	for _, l := range strings.Split(rec.Body.String(), "\n") {
+		if strings.HasPrefix(l, "npme_ingest_dropped_total{") {
+			out = append(out, l)
+		}
 	}
-	if v, err := strconv.ParseFloat(match[1], 64); err != nil || v < 1 {
-		t.Errorf("npme_http_requests_total{host=%q,status_class=\"2xx\"} = %s, want >= 1", h.ID, match[1])
-	}
+	return strings.Join(out, "; ")
 }

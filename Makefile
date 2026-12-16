@@ -25,7 +25,8 @@ test-acme:
 # test-nginx runs all tests in Debian trixie with a real nginx (1.26 + stream module), as uid 10001 like the
 # production container: a root nginx master would run its workers as nobody, which cannot read the 0700/0600
 # generation files (htpasswd). policy-rc.d keeps the package from starting a system nginx; --init reaps
-# orphaned processes (the supervisor test checks that killed nginx workers are gone).
+# orphaned processes (the supervisor test checks that killed nginx workers are gone). The sysctl lets the access log
+# socket queue 512 datagrams like the README asks for production (the burst test in TestAccessLogTracking needs it).
 TEST_NGINX_IMAGE := golang:1.26-trixie
 TEST_NGINX_SCRIPT := set -e; \
 	echo "exit 101" > /usr/sbin/policy-rc.d; chmod +x /usr/sbin/policy-rc.d; \
@@ -39,7 +40,7 @@ TEST_NGINX_SCRIPT := set -e; \
 	go test -race ./...
 
 test-nginx:
-	docker run --rm --init -v "$(CURDIR)":/src:ro -v npme-test-gomod:/go/pkg/mod -v npme-test-gocache:/cache \
+	docker run --rm --init --sysctl net.unix.max_dgram_qlen=512 -v "$(CURDIR)":/src:ro -v npme-test-gomod:/go/pkg/mod -v npme-test-gocache:/cache \
 		-w /src $(TEST_NGINX_IMAGE) sh -c '$(TEST_NGINX_SCRIPT)'
 
 openapi:

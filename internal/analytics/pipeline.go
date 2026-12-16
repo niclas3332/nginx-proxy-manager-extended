@@ -1,6 +1,7 @@
 package analytics
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
@@ -24,6 +25,9 @@ const (
 	saltErrPause   = 30 * time.Second // For returns the last error at once for this long
 	readBuffer     = 256 << 10
 	readErrPause   = 100 * time.Millisecond
+	readQueueSize  = 65536    // datagrams read from the socket and not handled yet
+	readQueueBytes = 64 << 20 // and their bytes
+	drainTimeout   = 5 * time.Second
 	dayMS          = 86400000
 )
 
@@ -319,10 +323,45 @@ func (p *Pipeline) Handle(b []byte) {
 	p.w.Enqueue(row)
 }
 
-// Serve reads datagrams from conn until ctx ends, then closes conn.
+// Serve reads datagrams from conn until ctx ends, then closes conn. The read
+// loop only copies each datagram into a queue (65536 datagrams, at most
+// 64 MiB), so the socket is emptied fast even when a datagram takes long to
+// handle; one worker goroutine runs Handle. A full queue drops the datagram
+// (reason queue_full). After ctx ends, Serve waits up to 5 s for the worker to
+// handle the queued datagrams; the rest is counted as dropped (reason
+// shutdown). Serve returns only after the worker has stopped.
 func (p *Pipeline) Serve(ctx context.Context, conn *net.UnixConn) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
+
+	queue := make(chan []byte, readQueueSize)
+	var queuedBytes atomic.Int64
+	var abort atomic.Bool
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for b := range queue {
+			queuedBytes.Add(-int64(len(b)))
+			if abort.Load() {
+				p.m.IngestLine()
+				p.m.IngestDropped("shutdown")
+				continue
+			}
+			p.Handle(b)
+		}
+	}()
+	defer func() {
+		close(queue)
+		t := time.NewTimer(drainTimeout)
+		defer t.Stop()
+		select {
+		case <-done:
+		case <-t.C:
+			abort.Store(true)
+			<-done // at most the datagram in Handle now is still handled
+		}
+	}()
+
 	buf := make([]byte, readBuffer)
 	for {
 		n, err := conn.Read(buf)
@@ -334,7 +373,19 @@ func (p *Pipeline) Serve(ctx context.Context, conn *net.UnixConn) {
 			time.Sleep(readErrPause)
 			continue
 		}
-		p.Handle(buf[:n])
+		if queuedBytes.Add(int64(n)) > readQueueBytes {
+			queuedBytes.Add(-int64(n))
+			p.m.IngestLine()
+			p.m.IngestDropped("queue_full")
+			continue
+		}
+		select {
+		case queue <- bytes.Clone(buf[:n]):
+		default:
+			queuedBytes.Add(-int64(n))
+			p.m.IngestLine()
+			p.m.IngestDropped("queue_full")
+		}
 	}
 }
 
