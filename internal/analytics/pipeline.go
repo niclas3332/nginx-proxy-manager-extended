@@ -17,21 +17,27 @@ import (
 )
 
 const (
-	saltPrefix    = "salt:"
-	saltRotateMin = 5 // salts of past days are deleted from today 00:05 UTC
-	saltTimeout   = 10 * time.Second
-	readBuffer    = 256 << 10
-	dayMS         = 86400000
+	saltPrefix     = "salt:"
+	saltRotateMin  = 5  // salts of past days are deleted from today 00:05 UTC
+	saltTomorrowAt = 55 // from 23:55 UTC Rotate also prepares tomorrow's salt
+	saltTimeout    = 10 * time.Second
+	saltErrPause   = 30 * time.Second // For returns the last error at once for this long
+	readBuffer     = 256 << 10
+	readErrPause   = 100 * time.Millisecond
+	dayMS          = 86400000
 )
 
 // Salts hands out the visitor hash salt of a UTC day (an_kv key salt:<yyyy-mm-dd>).
-// Salts are created only for today; a row of a past day without salt uses today's.
+// Salts are created only for today and tomorrow; a row of a past day without
+// salt uses today's.
 type Salts struct {
 	w   *Writer
 	now func() time.Time
 
-	mu    sync.Mutex
-	cache map[string][]byte // day → salt used for rows of that day
+	mu       sync.Mutex
+	cache    map[string][]byte // day → salt used for rows of that day
+	errUntil time.Time         // wall clock; until then For returns lastErr on a cache miss
+	lastErr  error
 }
 
 func NewSalts(w *Writer, now func() time.Time) *Salts {
@@ -43,7 +49,12 @@ func NewSalts(w *Writer, now func() time.Time) *Salts {
 
 func utcDay(t time.Time) string { return t.UTC().Format(time.DateOnly) }
 
-// For returns the salt for a row with timestamp ts (unix ms).
+// For returns the salt for a row with timestamp ts (unix ms). It normally
+// answers from the cache, because Rotate prepares today's and tomorrow's salt.
+// With a cold cache it does a short database read; only when today's salt
+// does not exist yet (Rotate has not run) it creates it through Writer.Exec.
+// After an error it returns that error at once for 30 s, so the socket reader
+// does not wait for a failing database again and again.
 func (s *Salts) For(ts int64) ([]byte, error) {
 	today := utcDay(s.now())
 	day := utcDay(time.UnixMilli(ts))
@@ -51,52 +62,79 @@ func (s *Salts) For(ts int64) ([]byte, error) {
 		day = today
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if salt, ok := s.cache[day]; ok {
+	salt, ok := s.cache[day]
+	if !ok && time.Now().Before(s.errUntil) {
+		err := s.lastErr
+		s.mu.Unlock()
+		return nil, err
+	}
+	s.mu.Unlock()
+	if ok {
 		return salt, nil
 	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), saltTimeout)
 	defer cancel()
-
+	var err error
 	if day != today {
-		salt, err := s.read(ctx, day)
-		if err != nil {
-			return nil, err
+		salt, err = s.read(ctx, day)
+		if err == nil && salt == nil {
+			salt, err = s.ensure(ctx, today)
 		}
-		if salt == nil {
-			if salt, err = s.today(ctx, today); err != nil {
-				return nil, err
-			}
-		}
-		s.cache[day] = salt
-		return salt, nil
+	} else {
+		salt, err = s.ensure(ctx, today)
 	}
-	salt, err := s.today(ctx, today)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err != nil {
+		s.errUntil, s.lastErr = time.Now().Add(saltErrPause), err
 		return nil, err
+	}
+	if old, ok := s.cache[day]; ok {
+		return old, nil
 	}
 	s.cache[day] = salt
 	return salt, nil
 }
 
-// today returns today's salt from the cache or the database and creates it if missing.
-func (s *Salts) today(ctx context.Context, today string) ([]byte, error) {
-	if salt, ok := s.cache[today]; ok {
+// ensure returns the salt of day from the cache or the database and creates
+// it if missing. It does not hold s.mu while it waits for the database.
+func (s *Salts) ensure(ctx context.Context, day string) ([]byte, error) {
+	s.mu.Lock()
+	salt, ok := s.cache[day]
+	s.mu.Unlock()
+	if ok {
 		return salt, nil
 	}
-	salt, err := s.read(ctx, today)
-	if err != nil || salt != nil {
-		if salt != nil {
-			s.cache[today] = salt
-		}
-		return salt, err
+	salt, err := s.read(ctx, day)
+	if err != nil {
+		return nil, err
 	}
+	if salt == nil {
+		if salt, err = s.create(ctx, day); err != nil {
+			return nil, err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.errUntil, s.lastErr = time.Time{}, nil
+	if old, ok := s.cache[day]; ok {
+		return old, nil
+	}
+	s.cache[day] = salt
+	return salt, nil
+}
+
+// create stores a new random salt for day unless one exists and returns the stored one.
+func (s *Salts) create(ctx context.Context, day string) ([]byte, error) {
 	fresh := make([]byte, 32)
 	if _, err := rand.Read(fresh); err != nil {
 		return nil, err
 	}
-	key := saltPrefix + today
-	err = s.w.Exec(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	key := saltPrefix + day
+	var salt []byte
+	err := s.w.Exec(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, s.w.db.Rebind("INSERT INTO an_kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING"),
 			key, hex.EncodeToString(fresh)); err != nil {
 			return err
@@ -107,7 +145,7 @@ func (s *Salts) today(ctx context.Context, today string) ([]byte, error) {
 		}
 		b, err := hex.DecodeString(v)
 		if err != nil {
-			return fmt.Errorf("salt %s: %w", today, err)
+			return fmt.Errorf("salt %s: %w", day, err)
 		}
 		salt = b
 		return nil
@@ -115,7 +153,6 @@ func (s *Salts) today(ctx context.Context, today string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create salt: %w", err)
 	}
-	s.cache[today] = salt
 	return salt, nil
 }
 
@@ -136,13 +173,24 @@ func (s *Salts) read(ctx context.Context, day string) ([]byte, error) {
 	return b, nil
 }
 
-// Rotate deletes the salts of past days once it is 00:05 UTC or later.
+// Rotate prepares today's salt and, from 23:55 UTC, tomorrow's, so For
+// normally answers from the cache. From 00:05 UTC it also deletes the salts of
+// past days. Call it once before Pipeline.Serve starts and then every minute.
 func (s *Salts) Rotate(ctx context.Context) error {
 	now := s.now().UTC()
+	today := utcDay(now)
+	days := []string{today}
+	if now.Hour() == 23 && now.Minute() >= saltTomorrowAt {
+		days = append(days, utcDay(now.AddDate(0, 0, 1)))
+	}
+	for _, d := range days {
+		if _, err := s.ensure(ctx, d); err != nil {
+			return fmt.Errorf("prepare salt: %w", err)
+		}
+	}
 	if now.Hour() == 0 && now.Minute() < saltRotateMin {
 		return nil
 	}
-	today := utcDay(now)
 	err := s.w.Exec(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, s.w.db.Rebind("DELETE FROM an_kv WHERE key LIKE 'salt:%' AND key < ?"), saltPrefix+today)
 		return err
@@ -202,6 +250,7 @@ func (p *Pipeline) SetSettings(s Settings) { p.settings.Store(&s) }
 
 // Handle processes one datagram.
 func (p *Pipeline) Handle(b []byte) {
+	p.m.IngestLine()
 	l, err := ParseDatagram(b)
 	if err != nil {
 		p.m.IngestDropped("parse")
@@ -213,7 +262,6 @@ func (p *Pipeline) Handle(b []byte) {
 		p.m.IngestDropped("parse")
 		return
 	}
-	p.m.IngestLine()
 	label := r.HostID
 	if label == "" {
 		label = metrics.DefaultHost
@@ -283,6 +331,7 @@ func (p *Pipeline) Serve(ctx context.Context, conn *net.UnixConn) {
 				return
 			}
 			p.logError("analytics: read access log socket", err)
+			time.Sleep(readErrPause)
 			continue
 		}
 		p.Handle(buf[:n])

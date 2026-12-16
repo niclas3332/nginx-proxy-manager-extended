@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"time"
 
@@ -89,7 +90,9 @@ func (w *Writer) Enqueue(r Row) bool {
 }
 
 // Run stores queued rows every second or every 1000 rows and runs Exec
-// calls. When ctx ends it stores the rows still queued and returns.
+// calls. When ctx ends it stores the rows still queued and returns. Rows
+// enqueued after Run returned are lost: stop the producers (Pipeline.Serve)
+// before cancelling ctx.
 func (w *Writer) Run(ctx context.Context) {
 	defer close(w.done)
 	t := time.NewTicker(flushInterval)
@@ -132,7 +135,9 @@ func (w *Writer) Run(ctx context.Context) {
 }
 
 // Exec runs fn in its own transaction on the writer goroutine, after the rows
-// queued before the call are stored. It blocks until fn is done.
+// queued before the call are stored. It blocks until fn is done or ctx ends.
+// fn must not call Exec (also not through Salts.For or Salts.Rotate): the
+// nested call waits for the writer goroutine that runs fn and deadlocks.
 func (w *Writer) Exec(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx) error) error {
 	e := execReq{ctx: ctx, fn: fn, res: make(chan error, 1)}
 	select {
@@ -142,10 +147,18 @@ func (w *Writer) Exec(ctx context.Context, fn func(ctx context.Context, tx *sql.
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	return <-e.res
+	select {
+	case err := <-e.res:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (w *Writer) runExec(e execReq) (err error) {
+	if err := e.ctx.Err(); err != nil {
+		return err // the caller gave up while the rows were stored
+	}
 	tx, err := w.db.W.BeginTx(e.ctx, nil)
 	if err != nil {
 		return err
@@ -174,7 +187,9 @@ func (w *Writer) ResetDictionaries() {
 	w.asns = map[uint32]string{}
 }
 
-// load reads the next free IDs once.
+// load reads the next free IDs. The next request ID is also above the rollup
+// watermark: after retention deleted all raw rows, new rows must still get IDs
+// the rollup has not passed yet.
 func (w *Writer) load(ctx context.Context) error {
 	if w.loaded {
 		return nil
@@ -191,6 +206,17 @@ func (w *Writer) load(ctx context.Context) error {
 			return fmt.Errorf("read max id of %s: %w", x.table, err)
 		}
 		*x.next = maxID + 1
+	}
+	var v string
+	err := w.db.W.QueryRowContext(ctx, w.db.Rebind("SELECT value FROM an_kv WHERE key = ?"), kvRollupLastID).Scan(&v)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return fmt.Errorf("read rollup watermark: %w", err)
+	default:
+		if last, perr := strconv.ParseInt(strings.TrimSpace(v), 10, 64); perr == nil && last >= w.nextReq {
+			w.nextReq = last + 1
+		}
 	}
 	w.loaded = true
 	return nil
@@ -212,6 +238,9 @@ func (w *Writer) flush(ctx context.Context, batch []Row) {
 		oldest = min(oldest, r.TS)
 	}
 	if err := w.store(fctx, batch); err != nil {
+		// The commit may have succeeded although it reported an error: read
+		// the IDs from the database again before the next batch.
+		w.loaded = false
 		for range batch {
 			w.m.IngestDropped("write")
 		}

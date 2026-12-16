@@ -107,13 +107,33 @@ func TestWriterDictionaries(t *testing.T) {
 		}
 
 		w2 := NewWriter(d, m, nil)
-		startWriter(t, w2)
+		stop2 := startWriter(t, w2)
 		w2.Enqueue(row(long))
 		w2.Enqueue(row("/new"))
 		syncWriter(t, w2)
 		ids = pathIDs()
 		if len(ids) != 4 || ids[2] != ids[0] || ids[3] != ids[0]+1 {
 			t.Fatalf("path ids after restart %v", ids)
+		}
+
+		// Retention deleted all raw rows after the rollup passed id 1000: new IDs stay above the watermark.
+		if err := w2.Exec(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM an_requests"); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, d.Rebind("INSERT INTO an_kv (key, value) VALUES (?, ?)"), kvRollupLastID, "1000")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		stop2()
+		w3 := NewWriter(d, m, nil)
+		startWriter(t, w3)
+		w3.Enqueue(row("/after"))
+		syncWriter(t, w3)
+		var id int64
+		if err := d.R.QueryRowContext(ctx, "SELECT id FROM an_requests").Scan(&id); err != nil || id <= 1000 {
+			t.Fatalf("request id after watermark 1000 = %d, err %v", id, err)
 		}
 	})
 }
