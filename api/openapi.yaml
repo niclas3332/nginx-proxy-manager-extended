@@ -310,7 +310,7 @@ components:
           description: all (group_by none), host ID (_ = default server), country code (unknown = no country), status class (1xx..5xx, other), or other (the rest after the 10 largest series)
           type: string
         points:
-          description: Buckets with requests, oldest first; buckets without requests are left out
+          description: Every bucket from the start of the bucket that contains from up to to, oldest first; buckets without requests have zeros. At most 5000 buckets (422 invalid_input for longer ranges).
           items:
             $ref: "#/components/schemas/AnalyticsPointBody"
           type:
@@ -390,7 +390,7 @@ components:
           type: integer
         previous:
           $ref: "#/components/schemas/AnalyticsTotalsBody"
-          description: "With compare=previous: the totals of the range of the same length right before from"
+          description: "With compare=previous: the totals of the range of the same length that ends where the first bucket of this range starts (same step)"
         requests:
           format: int64
           type: integer
@@ -487,7 +487,7 @@ components:
       additionalProperties: false
       properties:
         avg_response_ms:
-          description: Average request time in milliseconds; null for daily top lists
+          description: Average request time in milliseconds; null for paths, referrers, browsers, os, devices and asns from the daily top lists (source daily)
           format: double
           type:
             - number
@@ -2362,9 +2362,8 @@ paths:
           schema:
             description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
             examples:
-              - 5
-            format: int64
-            type: integer
+              - "5"
+            type: string
         - description: include (default), exclude or only
           explode: false
           in: query
@@ -2388,9 +2387,8 @@ paths:
           schema:
             description: 1..500, default 100
             examples:
-              - 100
-            format: int64
-            type: integer
+              - "100"
+            type: string
       responses:
         "200":
           content:
@@ -2412,7 +2410,7 @@ paths:
         - analytics
   /api/v1/analytics/summary:
     get:
-      description: Requests, traffic, visitors, error rate and average response time of a range, read from the minute, hour or day rollups (see the timeseries step). Buckets that start before from are counted whole. Tokens see only the hosts they have analytics:read for.
+      description: Requests, traffic, visitors, error rate and average response time of a range, read from the minute, hour or day rollups (see the timeseries step). The range starts at the start of the bucket that contains from, so that bucket is counted whole. Tokens see only the hosts they have analytics:read for.
       operationId: get-analytics-summary
       parameters:
         - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
@@ -2465,9 +2463,8 @@ paths:
           schema:
             description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
             examples:
-              - 5
-            format: int64
-            type: integer
+              - "5"
+            type: string
         - description: include (default), exclude or only
           explode: false
           in: query
@@ -2560,9 +2557,8 @@ paths:
           schema:
             description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
             examples:
-              - 5
-            format: int64
-            type: integer
+              - "5"
+            type: string
         - description: include (default), exclude or only
           explode: false
           in: query
@@ -2655,9 +2651,8 @@ paths:
           schema:
             description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
             examples:
-              - 5
-            format: int64
-            type: integer
+              - "5"
+            type: string
         - description: include (default), exclude or only
           explode: false
           in: query
@@ -2683,9 +2678,8 @@ paths:
           schema:
             description: 1..100, default 10
             examples:
-              - 10
-            format: int64
-            type: integer
+              - "10"
+            type: string
       responses:
         "200":
           content:

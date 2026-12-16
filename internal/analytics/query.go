@@ -23,12 +23,15 @@ const (
 	topMax          = 100
 	requestsDefault = 100
 	requestsMax     = 500
+	maxBuckets      = 5000 // points per timeseries series
 )
 
 var (
 	// ErrOutsideRawRetention: the answer needs raw rows, but the range starts
 	// before now - raw_retention_days.
 	ErrOutsideRawRetention = errors.New("range outside raw retention")
+	// ErrRangeTooLong: a timeseries would have more than 5000 buckets.
+	ErrRangeTooLong = errors.New("range too long for this step")
 	// ErrQueryTimeout: a query ran longer than 15 s.
 	ErrQueryTimeout = errors.New("analytics query timed out")
 )
@@ -299,21 +302,23 @@ func statusClassKey(c string) string {
 }
 
 // Summary returns the totals of f from the rollups and, with compare, of the
-// range of the same length right before f.From.
+// range of the same length right before it. Both ranges use the step of f;
+// the range starts at From aligned down to the step, so the previous range
+// ends exactly where the current one starts.
 func (q *Query) Summary(ctx context.Context, f Filter, compare bool) (Summary, error) {
 	if err := f.validate(); err != nil {
 		return Summary{}, err
 	}
+	_, table, size := q.step(f)
+	from, to := alignDown(f.From.UnixMilli(), size), f.To.UnixMilli()
 	var s Summary
 	err := q.run(ctx, func(ctx context.Context) error {
 		var err error
-		if s.Totals, err = q.totals(ctx, f); err != nil {
+		if s.Totals, err = q.totals(ctx, f, table, from, to); err != nil {
 			return err
 		}
 		if compare {
-			p := f
-			p.From, p.To = f.From.Add(-f.To.Sub(f.From)), f.From
-			prev, err := q.totals(ctx, p)
+			prev, err := q.totals(ctx, f, table, from-(to-from), from)
 			if err != nil {
 				return err
 			}
@@ -324,10 +329,10 @@ func (q *Query) Summary(ctx context.Context, f Filter, compare bool) (Summary, e
 	return s, err
 }
 
-func (q *Query) totals(ctx context.Context, f Filter) (Totals, error) {
-	_, table, size := q.step(f)
+// totals sums table over the buckets in [from, to); the raw visitors use the same bounds.
+func (q *Query) totals(ctx context.Context, f Filter, table string, from, to int64) (Totals, error) {
 	var w where
-	scope(&w, f, "", "bucket", alignDown(f.From.UnixMilli(), size), f.To.UnixMilli())
+	scope(&w, f, "", "bucket", from, to)
 	dims(&w, f, "", "status_class")
 	var t Totals
 	var timeSum, errs int64
@@ -341,19 +346,20 @@ FROM `+table+` WHERE `+w.String()), w.args...).Scan(&t.Requests, &t.BytesOut, &t
 		t.ErrorRate = float64(errs) / float64(t.Requests)
 		t.AvgResponseMS = float64(timeSum) / float64(t.Requests)
 	}
-	if t.Visitors, err = q.visitors(ctx, f); err != nil {
+	if t.Visitors, err = q.visitors(ctx, f, from, to); err != nil {
 		return Totals{}, err
 	}
 	return t, nil
 }
 
-// visitors counts distinct non-bot visitors in the raw rows inside the raw
-// retention, else sums an_visitors_day (nil with country, status or bot filters).
-func (q *Query) visitors(ctx context.Context, f Filter) (*int64, error) {
+// visitors counts distinct non-bot visitors in the raw rows of [from, to)
+// when from is inside the raw retention, else sums an_visitors_day (nil with
+// country, status or bot filters).
+func (q *Query) visitors(ctx context.Context, f Filter, from, to int64) (*int64, error) {
 	var n int64
 	var w where
-	if q.inRaw(f.From) {
-		scope(&w, f, "", "ts", f.From.UnixMilli(), f.To.UnixMilli())
+	if q.inRaw(time.UnixMilli(from)) {
+		scope(&w, f, "", "ts", from, to)
 		dims(&w, f, "", rawStatusClass(""))
 		w.add("bot = 0")
 		if err := q.db.R.QueryRowContext(ctx, q.db.Rebind("SELECT COUNT(DISTINCT visitor) FROM an_requests WHERE "+w.String()),
@@ -365,7 +371,7 @@ func (q *Query) visitors(ctx context.Context, f Filter) (*int64, error) {
 	if !f.onlyHostFilters() {
 		return nil, nil
 	}
-	scope(&w, f, "", "day", alignDown(f.From.UnixMilli(), dayMS), f.To.UnixMilli())
+	scope(&w, f, "", "day", alignDown(from, dayMS), to)
 	if err := q.db.R.QueryRowContext(ctx, q.db.Rebind("SELECT COALESCE(SUM(visitors), 0) FROM an_visitors_day WHERE "+w.String()),
 		w.args...).Scan(&n); err != nil {
 		return nil, fmt.Errorf("visitors: %w", err)
@@ -373,10 +379,12 @@ func (q *Query) visitors(ctx context.Context, f Filter) (*int64, error) {
 	return &n, nil
 }
 
-// Timeseries returns the buckets of f from the rollups, grouped by
-// none | host | country | status_class. The 10 keys with the most requests
-// get their own series, the rest is merged into "other". Buckets without
-// requests are left out.
+// Timeseries returns every bucket from From aligned down to the step up to To
+// (buckets without requests are zero), grouped by none | host | country |
+// status_class. The 10 keys with the most requests get their own series, the
+// rest is merged into "other". group_by none always has the series "all"; the
+// other groupings have one series per key with requests. More than 5000
+// buckets return ErrRangeTooLong.
 func (q *Query) Timeseries(ctx context.Context, f Filter, groupBy string) (Timeseries, error) {
 	if err := f.validate(); err != nil {
 		return Timeseries{}, err
@@ -398,8 +406,13 @@ func (q *Query) Timeseries(ctx context.Context, f Filter, groupBy string) (Times
 		return Timeseries{}, &hosts.ValidationError{Field: "group_by", Reason: "must be one of " + strings.Join(GroupBys, ", ")}
 	}
 	name, table, size := q.step(f)
+	from, to := alignDown(f.From.UnixMilli(), size), f.To.UnixMilli()
+	n := (to - from + size - 1) / size
+	if n > maxBuckets {
+		return Timeseries{}, fmt.Errorf("%w: %d %s buckets, at most %d", ErrRangeTooLong, n, name, maxBuckets)
+	}
 	var w where
-	scope(&w, f, "", "bucket", alignDown(f.From.UnixMilli(), size), f.To.UnixMilli())
+	scope(&w, f, "", "bucket", from, to)
 	dims(&w, f, "", "status_class")
 	group := "bucket"
 	if groupBy != "none" {
@@ -447,6 +460,10 @@ FROM `+table+` WHERE `+w.String()+` GROUP BY `+group, w.args, func(rs *sql.Rows)
 		return Timeseries{}, err
 	}
 
+	if groupBy == "none" && len(totals) == 0 {
+		totals["all"] = 0
+		buckets["all"] = map[int64]*acc{}
+	}
 	keys := make([]string, 0, len(totals))
 	for k := range totals {
 		keys = append(keys, k)
@@ -471,15 +488,17 @@ FROM `+table+` WHERE `+w.String()+` GROUP BY `+group, w.args, func(rs *sql.Rows)
 	}
 	ts := Timeseries{Step: name, Series: make([]Series, 0, len(keys))}
 	for _, k := range keys {
-		s := Series{Key: k, Points: make([]Point, 0, len(buckets[k]))}
-		for t, a := range buckets[k] {
-			p := Point{T: t, Requests: a.req, BytesOut: a.bytes, Errors: a.errs}
-			if a.req > 0 {
-				p.AvgResponseMS = float64(a.time) / float64(a.req)
+		s := Series{Key: k, Points: make([]Point, 0, n)}
+		for t := from; t < to; t += size {
+			p := Point{T: t}
+			if a := buckets[k][t]; a != nil {
+				p.Requests, p.BytesOut, p.Errors = a.req, a.bytes, a.errs
+				if a.req > 0 {
+					p.AvgResponseMS = float64(a.time) / float64(a.req)
+				}
 			}
 			s.Points = append(s.Points, p)
 		}
-		slices.SortFunc(s.Points, func(a, b Point) int { return cmp.Compare(a.T, b.T) })
 		ts.Series = append(ts.Series, s)
 	}
 	return ts, nil
@@ -741,7 +760,8 @@ func (q *Query) Requests(ctx context.Context, f Filter, cursor string, limit int
 		if !ok || err1 != nil || err2 != nil {
 			return Page{}, &hosts.ValidationError{Field: "cursor", Reason: "must be the next_cursor of the previous page"}
 		}
-		w.add("(r.ts < ? OR (r.ts = ? AND r.id < ?))", ts, ts, id)
+		// r.ts <= ? lets Postgres use the ts index for the OR.
+		w.add("r.ts <= ? AND (r.ts < ? OR (r.ts = ? AND r.id < ?))", ts, ts, ts, id)
 	}
 	page := Page{Items: []RequestRow{}}
 	err := q.run(ctx, func(ctx context.Context) error {

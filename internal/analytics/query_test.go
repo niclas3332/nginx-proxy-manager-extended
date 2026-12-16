@@ -70,6 +70,9 @@ func TestQueries(t *testing.T) {
 			if err != nil || ts.Step != c.step {
 				t.Fatalf("range %v: step %q, err %v", c.d, ts.Step, err)
 			}
+			if c.d == time.Hour && (len(ts.Series) != 1 || len(ts.Series[0].Points) != 60) {
+				t.Fatalf("1 h range: %d series, want 1 with 60 points", len(ts.Series))
+			}
 		}
 		ts, err := q.Timeseries(ctx, hour, "status_class")
 		if err != nil {

@@ -85,7 +85,7 @@ type AnalyticsFilterParams struct {
 	Host        string `query:"host" doc:"Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host."`
 	Domain      string `query:"domain" example:"example.com" doc:"Only this domain; _ is the default server"`
 	Country     string `query:"country" example:"DE" doc:"Only this ISO 3166-1 alpha-2 country code"`
-	StatusClass int    `query:"status_class" example:"5" doc:"Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"`
+	StatusClass string `query:"status_class" example:"5" doc:"Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"`
 	Bots        string `query:"bots" example:"exclude" doc:"include (default), exclude or only"`
 }
 
@@ -102,7 +102,7 @@ type analyticsSummaryBody struct {
 	From int64 `json:"from" doc:"Start of the range (unix ms)"`
 	To   int64 `json:"to" doc:"End of the range (unix ms, exclusive)"`
 	AnalyticsTotalsBody
-	Previous *AnalyticsTotalsBody `json:"previous,omitempty" doc:"With compare=previous: the totals of the range of the same length right before from"`
+	Previous *AnalyticsTotalsBody `json:"previous,omitempty" doc:"With compare=previous: the totals of the range of the same length that ends where the first bucket of this range starts (same step)"`
 }
 
 type analyticsSummaryInput struct {
@@ -122,7 +122,7 @@ type analyticsPointBody struct {
 
 type analyticsSeriesBody struct {
 	Key    string               `json:"key" doc:"all (group_by none), host ID (_ = default server), country code (unknown = no country), status class (1xx..5xx, other), or other (the rest after the 10 largest series)"`
-	Points []analyticsPointBody `json:"points" doc:"Buckets with requests, oldest first; buckets without requests are left out"`
+	Points []analyticsPointBody `json:"points" doc:"Every bucket from the start of the bucket that contains from up to to, oldest first; buckets without requests have zeros. At most 5000 buckets (422 invalid_input for longer ranges)."`
 }
 
 type analyticsTimeseriesBody struct {
@@ -145,7 +145,7 @@ type analyticsTopItemBody struct {
 	Label         string   `json:"label" doc:"Display name: the ASN organization for asns, else the key"`
 	Requests      int64    `json:"requests"`
 	Visitors      *int64   `json:"visitors" nullable:"true" doc:"Unique visitors without bots; null where not known (bots, countries and status from daily data)"`
-	AvgResponseMS *float64 `json:"avg_response_ms" nullable:"true" doc:"Average request time in milliseconds; null for daily top lists"`
+	AvgResponseMS *float64 `json:"avg_response_ms" nullable:"true" doc:"Average request time in milliseconds; null for paths, referrers, browsers, os, devices and asns from the daily top lists (source daily)"`
 }
 
 type analyticsTopBody struct {
@@ -159,7 +159,7 @@ type analyticsTopBody struct {
 type analyticsTopInput struct {
 	AnalyticsFilterParams
 	Dimension string `path:"dimension" example:"paths" doc:"domains, paths, referrers, browsers, os, devices, countries, asns, status, ips, slowest_paths or bots. ips, slowest_paths and bots need raw rows."`
-	Limit     int    `query:"limit" example:"10" doc:"1..100, default 10"`
+	Limit     string `query:"limit" example:"10" doc:"1..100, default 10"`
 }
 
 type analyticsTopOutput struct{ Body analyticsTopBody }
@@ -210,7 +210,7 @@ type analyticsRequestsBody struct {
 type analyticsRequestsInput struct {
 	AnalyticsFilterParams
 	Cursor string `query:"cursor" doc:"next_cursor of the previous page"`
-	Limit  int    `query:"limit" example:"100" doc:"1..500, default 100"`
+	Limit  string `query:"limit" example:"100" doc:"1..500, default 100"`
 }
 
 type analyticsRequestsOutput struct{ Body analyticsRequestsBody }
@@ -218,6 +218,19 @@ type analyticsRequestsOutput struct{ Body analyticsRequestsBody }
 func invalidAnalyticsInput(field, reason string) error {
 	return Err(http.StatusUnprocessableEntity, "invalid_input", field+": "+reason,
 		"Fix the field named in the detail and send the request again.")
+}
+
+// parseAnalyticsLimit parses the limit parameter; "" is 0 (the default of the
+// query). The range is checked by the query.
+func parseAnalyticsLimit(v string) (int, error) {
+	if v == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		return 0, invalidAnalyticsInput("limit", "must be a positive integer")
+	}
+	return n, nil
 }
 
 // parseAnalyticsTime parses unix ms or RFC 3339.
@@ -255,7 +268,14 @@ func analyticsFilter(ctx context.Context, d Deps, in AnalyticsFilterParams) (ana
 	}
 	f := analytics.Filter{
 		From: from, To: to, Host: in.Host, Domain: strings.ToLower(in.Domain), Country: strings.ToUpper(in.Country),
-		StatusClass: in.StatusClass, Bots: in.Bots,
+		Bots: in.Bots,
+	}
+	if in.StatusClass != "" {
+		n, err := strconv.Atoi(in.StatusClass)
+		if err != nil || n < 0 || n > 5 {
+			return analytics.Filter{}, invalidAnalyticsInput("status_class", "must be between 1 and 5")
+		}
+		f.StatusClass = n
 	}
 	p, _ := authz.FromContext(ctx)
 	if p.Can(authz.ScopeAnalyticsRead, authz.KindHost, "*") {
@@ -302,6 +322,9 @@ func analyticsQueryError(ctx context.Context, d Deps, err error) error {
 		return Err(http.StatusUnprocessableEntity, "range_outside_raw_retention", err.Error(),
 			fmt.Sprintf("Raw request rows are kept %d days (raw_retention_days). Choose a range that starts within the last %d days; "+
 				"for older ranges use domains, paths, referrers, browsers, os, devices, countries, asns or status (paths, referrers, browsers, os, devices and asns without the country, status_class and bots filters).", days, days))
+	case errors.Is(err, analytics.ErrRangeTooLong):
+		return Err(http.StatusUnprocessableEntity, "invalid_input", err.Error(),
+			"A timeseries has at most 5000 buckets; ranges over 90 days use day buckets (about 13 years). Choose a later from.")
 	case errors.Is(err, analytics.ErrQueryTimeout):
 		return Err(http.StatusServiceUnavailable, "analytics_query_timeout", "The analytics query took longer than 15 seconds.",
 			"Choose a shorter range or add filters, then try again.")
@@ -322,7 +345,7 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		OperationID: "get-analytics-summary", Method: http.MethodGet, Path: "/api/v1/analytics/summary",
 		Summary: "Get analytics totals", Tags: []string{"analytics"},
 		Description: "Requests, traffic, visitors, error rate and average response time of a range, read from the minute, hour or day rollups (see the timeseries step). " +
-			"Buckets that start before from are counted whole. Tokens see only the hosts they have analytics:read for.",
+			"The range starts at the start of the bucket that contains from, so that bucket is counted whole. Tokens see only the hosts they have analytics:read for.",
 	}, OpMeta{Scope: authz.ScopeAnalyticsRead}, func(ctx context.Context, in *analyticsSummaryInput) (*analyticsSummaryOutput, error) {
 		q, f, err := analyticsQuery(ctx, d, in.AnalyticsFilterParams)
 		if err != nil {
@@ -382,7 +405,11 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		if err != nil {
 			return nil, err
 		}
-		top, err := q.Top(ctx, f, in.Dimension, in.Limit)
+		limit, err := parseAnalyticsLimit(in.Limit)
+		if err != nil {
+			return nil, err
+		}
+		top, err := q.Top(ctx, f, in.Dimension, limit)
 		if err != nil {
 			return nil, analyticsQueryError(ctx, d, err)
 		}
@@ -405,7 +432,11 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		if err != nil {
 			return nil, err
 		}
-		page, err := q.Requests(ctx, f, in.Cursor, in.Limit)
+		limit, err := parseAnalyticsLimit(in.Limit)
+		if err != nil {
+			return nil, err
+		}
+		page, err := q.Requests(ctx, f, in.Cursor, limit)
 		if err != nil {
 			return nil, analyticsQueryError(ctx, d, err)
 		}
