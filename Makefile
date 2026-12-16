@@ -80,7 +80,8 @@ e2e-image:
 	docker build -t npme:e2e .
 
 e2e-up:
-	docker run -d --rm --name npme-e2e --sysctl net.unix.max_dgram_qlen=512 -p 127.0.0.1:18080:8080 -p 127.0.0.1:18081:8081 \
+	docker run -d --rm --name npme-e2e --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
+		--sysctl net.unix.max_dgram_qlen=512 -p 127.0.0.1:18080:8080 -p 127.0.0.1:18081:8081 \
 		-e NPME_MASTER_KEY=e2e-0123456789abcdef0123456789abcdef -e NPME_GEOIP=off npme:e2e
 	@for i in $$(seq 60); do curl -sfk -o /dev/null https://127.0.0.1:18081/healthz && exit 0; sleep 1; done; \
 		echo "npme-e2e is not healthy after 60 s"; docker logs npme-e2e; exit 1
