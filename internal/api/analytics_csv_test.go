@@ -22,7 +22,7 @@ func TestRequestsCSV(t *testing.T) {
 				Path: "/" + strconv.Itoa(i), Status: 200, UA: "Mozilla/5.0"}}
 		}
 		evil := row(0, ids[0], "a.example.com")
-		evil.Path, evil.Query, evil.UA = "/"+formula, formula, "@SUM(1)"
+		evil.Path, evil.Query, evil.UA = "/a;"+formula, formula, "@SUM(1)"
 		return []analytics.Row{evil, row(1, ids[1], "b.example.com"), row(2, ids[0], "a.example.com"),
 			row(3, ids[0], "a.example.com"), row(4, ids[0], "a.example.com")}
 	})
@@ -32,7 +32,7 @@ func TestRequestsCSV(t *testing.T) {
 
 	from, to := now.Add(-2*time.Hour).UnixMilli(), now.UnixMilli()
 	query := "/api/v1/analytics/requests.csv?from=" + strconv.FormatInt(from, 10) + "&to=" + strconv.FormatInt(to, 10)
-	read := func(hdr map[string]string, cookie string) [][]string {
+	read := func(hdr map[string]string, cookie string) ([][]string, string) {
 		t.Helper()
 		rec := f.do("GET", query, "", hdr, cookie)
 		if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/csv") {
@@ -42,18 +42,19 @@ func TestRequestsCSV(t *testing.T) {
 		if got := rec.Header().Get("Content-Disposition"); got != want {
 			t.Fatalf("Content-Disposition %q, want %q", got, want)
 		}
-		records, err := csv.NewReader(rec.Body).ReadAll()
+		body := rec.Body.String()
+		records, err := csv.NewReader(strings.NewReader(body)).ReadAll()
 		if err != nil {
-			t.Fatalf("parse CSV: %v\n%s", err, rec.Body)
+			t.Fatalf("parse CSV: %v\n%s", err, body)
 		}
-		return records
+		return records, body
 	}
 	col := map[string]int{}
 	for i, name := range csvHeader {
 		col[name] = i
 	}
 
-	records := read(nil, f.sessionCookie(t))
+	records, body := read(nil, f.sessionCookie(t))
 	if len(records) != 4 || strings.Join(records[0], ",") != strings.Join(csvHeader, ",") {
 		t.Fatalf("want header + 3 rows, got %d records: %v", len(records), records)
 	}
@@ -61,15 +62,19 @@ func TestRequestsCSV(t *testing.T) {
 	if evil[col["time"]] != time.UnixMilli(base).UTC().Format("2006-01-02T15:04:05.000Z07:00") {
 		t.Fatalf("time %q", evil[col["time"]])
 	}
-	if evil[col["user_agent"]] != "'@SUM(1)" || evil[col["query"]] != "'"+formula || evil[col["path"]] != "/"+formula {
+	if evil[col["user_agent"]] != "'@SUM(1)" || evil[col["query"]] != "'"+formula || evil[col["path"]] != "/a;"+formula {
 		t.Fatalf("formula cells: ua %q, query %q, path %q", evil[col["user_agent"]], evil[col["query"]], evil[col["path"]])
+	}
+	// Quoted, so a ';' separator (German Excel) cannot split the path into a formula cell.
+	if !strings.Contains(body, `,"/a;=cmd|' /C calc'!A0",`) {
+		t.Fatalf("path cell not quoted:\n%s", body)
 	}
 	if records[2][col["host_id"]] != ids[1] {
 		t.Fatalf("second row host %q, want host B for the session", records[2][col["host_id"]])
 	}
 
 	csvMaxRows = 100
-	records = read(tokenWith(t, f, authz.Grant{Scope: authz.ScopeAnalyticsRead, Kind: authz.KindHost, ID: ids[0]}), "")
+	records, _ = read(tokenWith(t, f, authz.Grant{Scope: authz.ScopeAnalyticsRead, Kind: authz.KindHost, ID: ids[0]}), "")
 	if len(records) != 5 {
 		t.Fatalf("token for host A: %d records, want header + 4 rows", len(records))
 	}

@@ -17,12 +17,13 @@ import (
 )
 
 const (
-	minuteInterval  = time.Minute
-	hourlyInterval  = time.Hour
-	geoInterval     = 24 * time.Hour
-	startupRotateTO = 10 * time.Second
-	liveStreams     = 8   // concurrent live streams
-	liveBuffer      = 256 // rows buffered per live stream
+	minuteInterval    = time.Minute
+	hourlyInterval    = time.Hour
+	geoInterval       = 24 * time.Hour
+	startupRotateTO   = 10 * time.Second
+	liveStreams       = 8   // concurrent live streams
+	liveStreamsPerKey = 3   // concurrent live streams of one user or token
+	liveBuffer        = 256 // rows buffered per live stream
 )
 
 // Options configure a Service.
@@ -122,7 +123,7 @@ func NewService(ctx context.Context, o Options) (*Service, error) {
 	s.p = NewPipeline(s.w, o.GeoIP, s.m, s.salts, s.now, s.log)
 	s.p.SetSettings(settings)
 	if s.w != nil {
-		s.live = NewLive(liveStreams, liveBuffer)
+		s.live = NewLive(liveStreams, liveStreamsPerKey, liveBuffer)
 		s.p.SetLive(s.live)
 	}
 	return s, nil

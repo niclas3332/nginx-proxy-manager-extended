@@ -254,6 +254,9 @@ func (q *Query) rawStart() int64 {
 // inRaw reports whether from is inside the raw retention.
 func (q *Query) inRaw(from time.Time) bool { return from.UnixMilli() >= q.rawStart() }
 
+// InRaw reports whether from is inside the raw retention (now - raw_retention_days or later).
+func (q *Query) InRaw(from time.Time) bool { return q.inRaw(from) }
+
 // span is the range [from, to) in unix ms.
 type span struct{ from, to int64 }
 

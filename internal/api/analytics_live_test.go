@@ -137,20 +137,57 @@ func TestLiveStream(t *testing.T) {
 		t.Fatalf("first event %q, want the row of host A", data)
 	}
 
-	// Session cookie without the CSRF header: GET needs none. 8 streams at most.
+	tooMany := func(resp *http.Response, what string) {
+		t.Helper()
+		var p map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&p); err != nil || resp.StatusCode != 429 || p["code"] != "too_many_live_streams" {
+			t.Fatalf("%s: %d %v %v", what, resp.StatusCode, p, err)
+		}
+	}
+	// Session cookie without the CSRF header: GET needs none. 3 streams per user or token.
 	cookie := f.sessionCookie(t)
 	streams := []<-chan string{first}
-	for range 7 {
+	for range 3 {
 		resp := get(nil, cookie)
 		if resp.StatusCode != 200 {
 			t.Fatalf("stream with session cookie: %d", resp.StatusCode)
 		}
 		streams = append(streams, lines(resp))
 	}
-	resp = get(nil, cookie)
-	var p map[string]any
-	if err := json.NewDecoder(resp.Body).Decode(&p); err != nil || resp.StatusCode != 429 || p["code"] != "too_many_live_streams" {
-		t.Fatalf("9th stream: %d %v %v", resp.StatusCode, p, err)
+	tooMany(get(nil, cookie), "4th stream of the user")
+	// 8 streams in total.
+	var tokenIDs []string
+	for range 4 {
+		plain, tok, err := f.deps.Tokens.Create(context.Background(), authz.SessionPrincipal(f.userID, "admin"), "t",
+			[]authz.Grant{{Scope: authz.ScopeAnalyticsRead, Kind: authz.KindAll, ID: "*"}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp := get(map[string]string{"Authorization": "Bearer " + plain}, "")
+		if resp.StatusCode != 200 {
+			t.Fatalf("stream with token: %d", resp.StatusCode)
+		}
+		streams = append(streams, lines(resp))
+		tokenIDs = append(tokenIDs, tok.ID)
+	}
+	tooMany(get(map[string]string{"Authorization": "Bearer " + f.token(t, authz.ScopeAnalyticsRead)}, ""), "9th stream")
+
+	// A revoked token ends its stream at the next heartbeat.
+	if err := f.deps.Tokens.Revoke(context.Background(), tokenIDs[0]); err != nil {
+		t.Fatal(err)
+	}
+	revoked := streams[len(streams)-4]
+	streams = append(streams[:len(streams)-4], streams[len(streams)-3:]...)
+	for timeout := time.After(time.Second); ; {
+		select {
+		case _, ok := <-revoked:
+			if ok {
+				continue
+			}
+		case <-timeout:
+			t.Fatal("stream of the revoked token still open after 1 s")
+		}
+		break
 	}
 
 	// The stream outlives the server's WriteTimeout (1 s) and never sends host B's row.

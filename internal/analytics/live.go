@@ -7,7 +7,8 @@ import (
 )
 
 var (
-	// ErrTooManyStreams: Subscribe found the maximum number of subscriptions.
+	// ErrTooManyStreams: Subscribe found the maximum number of subscriptions,
+	// in total or for the key.
 	ErrTooManyStreams = errors.New("too many live streams")
 	// ErrLiveClosed: Subscribe after Close (the server is stopping).
 	ErrLiveClosed = errors.New("live stream closed")
@@ -17,17 +18,19 @@ var (
 // subscribers. Publish never blocks: a subscriber whose buffer is full misses
 // the row, and the row is counted in its dropped counter.
 type Live struct {
-	max, buffer int
+	max, maxPerKey, buffer int
 
 	mu     sync.RWMutex // Publish holds the read lock; channels are closed under the write lock
 	subs   map[*Subscription]struct{}
+	perKey map[string]int
 	closed bool
 	n      atomic.Int32 // len(subs), read by Active without the lock
 }
 
-// NewLive returns a hub for at most maxStreams subscriptions with buffer rows each.
-func NewLive(maxStreams, buffer int) *Live {
-	return &Live{max: maxStreams, buffer: buffer, subs: map[*Subscription]struct{}{}}
+// NewLive returns a hub for at most maxStreams subscriptions, at most
+// maxPerKey of them with the same key, with buffer rows each.
+func NewLive(maxStreams, maxPerKey, buffer int) *Live {
+	return &Live{max: maxStreams, maxPerKey: maxPerKey, buffer: buffer, subs: map[*Subscription]struct{}{}, perKey: map[string]int{}}
 }
 
 // Subscription receives the rows that match its filter on C. C is closed by
@@ -36,26 +39,29 @@ type Subscription struct {
 	C <-chan RequestRow
 
 	c       chan RequestRow
+	key     string
 	f       Filter
 	l       *Live
 	dropped atomic.Int64
 }
 
-// Subscribe adds a subscription for the rows that match f (From and To are
-// not used). It returns ErrTooManyStreams at the maximum and ErrLiveClosed
+// Subscribe adds a subscription of key (the caller, such as a user or token)
+// for the rows that match f (From and To are not used). It returns
+// ErrTooManyStreams at the maximum in total or for key, and ErrLiveClosed
 // after Close.
-func (l *Live) Subscribe(f Filter) (*Subscription, error) {
+func (l *Live) Subscribe(key string, f Filter) (*Subscription, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
 		return nil, ErrLiveClosed
 	}
-	if len(l.subs) >= l.max {
+	if len(l.subs) >= l.max || l.perKey[key] >= l.maxPerKey {
 		return nil, ErrTooManyStreams
 	}
 	c := make(chan RequestRow, l.buffer)
-	s := &Subscription{C: c, c: c, f: f, l: l}
+	s := &Subscription{C: c, c: c, key: key, f: f, l: l}
 	l.subs[s] = struct{}{}
+	l.perKey[key]++
 	l.n.Store(int32(len(l.subs)))
 	return s, nil
 }
@@ -94,6 +100,7 @@ func (l *Live) Close() {
 		close(s.c)
 	}
 	clear(l.subs)
+	clear(l.perKey)
 	l.n.Store(0)
 }
 
@@ -109,6 +116,9 @@ func (s *Subscription) Close() {
 		return // already closed, also by Live.Close
 	}
 	delete(l.subs, s)
+	if l.perKey[s.key]--; l.perKey[s.key] <= 0 {
+		delete(l.perKey, s.key)
+	}
 	close(s.c)
 	l.n.Store(int32(len(l.subs)))
 }

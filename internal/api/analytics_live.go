@@ -36,7 +36,8 @@ func registerAnalyticsLive(h huma.API, d Deps) {
 			"The stream starts with \"retry: 5000\". Each request is an event \"request\" whose data is a request object as in the request list (id is 0). " +
 			"Every 15 seconds the server sends the comment \": ping\" and, when rows were dropped because the client read too slowly (256 rows buffered), " +
 			"an event \"dropped\" with data {\"count\":n}. The stream ends after 10 minutes; EventSource reconnects. " +
-			"At most 8 streams run at the same time (429 too_many_live_streams).",
+			"At most 8 streams run at the same time, at most 3 per user or token (429 too_many_live_streams). " +
+			"Every 15 seconds the server checks the credentials again and ends the stream when the session or token is no longer valid.",
 		Responses: map[string]*huma.Response{"200": {
 			Description: "Event stream",
 			Content:     map[string]*huma.MediaType{"text/event-stream": {Schema: &huma.Schema{Type: "string"}}},
@@ -51,10 +52,12 @@ func registerAnalyticsLive(h huma.API, d Deps) {
 		if err != nil {
 			return nil, err
 		}
-		sub, err := d.Analytics.Live().Subscribe(f)
+		p, _ := authz.FromContext(ctx)
+		sub, err := d.Analytics.Live().Subscribe(string(p.Kind)+":"+p.UserID+":"+p.TokenID, f)
 		switch {
 		case errors.Is(err, analytics.ErrTooManyStreams):
-			return nil, Err(http.StatusTooManyRequests, "too_many_live_streams", "8 live streams are open already.",
+			return nil, Err(http.StatusTooManyRequests, "too_many_live_streams",
+				"Too many live streams are open: at most 8 in total and 3 per user or token.",
 				"Close a live view in another tab or wait until a stream ends, then try again.")
 		case errors.Is(err, analytics.ErrLiveClosed):
 			return nil, Err(http.StatusServiceUnavailable, "analytics_unavailable", "The server is stopping.",
@@ -66,15 +69,33 @@ func registerAnalyticsLive(h huma.API, d Deps) {
 		return &huma.StreamResponse{Body: func(hctx huma.Context) {
 			defer sub.Close()
 			_, w := humago.Unwrap(hctx)
-			streamLive(hctx.Context(), w, sub)
+			streamLive(hctx.Context(), w, sub, liveRecheck(hctx, d))
 		}}, nil
 	})
 }
 
+// liveRecheck returns a check that authenticates the credentials of the
+// request again (one lookup) and reports whether they still belong to the
+// same caller: a logged-out or expired session and a revoked or expired token
+// end the stream.
+func liveRecheck(hctx huma.Context, d Deps) func(context.Context) bool {
+	authorization, remoteAddr := hctx.Header("Authorization"), hctx.RemoteAddr()
+	cookie := ""
+	if c, err := huma.ReadCookie(hctx, sessionCookie); err == nil {
+		cookie = c.Value
+	}
+	want, _ := authz.FromContext(hctx.Context())
+	return func(ctx context.Context) bool {
+		p, _, err := authenticate(ctx, d, authorization, cookie, remoteAddr)
+		return err == nil && p.Kind != "" && p.Kind == want.Kind && p.UserID == want.UserID && p.TokenID == want.TokenID
+	}
+}
+
 // streamLive writes the events of sub until the lifetime ends, ctx ends, sub
-// is closed or a write fails. Every write gets its own deadline, so the stream
-// outlives the server's WriteTimeout.
-func streamLive(ctx context.Context, w http.ResponseWriter, sub *analytics.Subscription) {
+// is closed, a write fails or, at a heartbeat, valid reports that the
+// credentials are no longer valid. Every write gets its own deadline, so the
+// stream outlives the server's WriteTimeout.
+func streamLive(ctx context.Context, w http.ResponseWriter, sub *analytics.Subscription, valid func(context.Context) bool) {
 	rc := http.NewResponseController(w)
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -103,6 +124,9 @@ func streamLive(ctx context.Context, w http.ResponseWriter, sub *analytics.Subsc
 		case <-end.C:
 			return
 		case <-beat.C:
+			if !valid(ctx) {
+				return
+			}
 			msg := ": ping\n\n"
 			if n := sub.TakeDropped(); n > 0 {
 				msg += fmt.Sprintf("event: dropped\ndata: {\"count\":%d}\n\n", n)

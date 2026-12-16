@@ -1,11 +1,12 @@
 package api
 
 import (
+	"bufio"
 	"context"
-	"encoding/csv"
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -21,10 +22,7 @@ var (
 	csvPageSize = 500    // rows per query
 )
 
-const (
-	csvTimeFormat = "2006-01-02T15:04:05.000Z07:00"
-	dayMillis     = 86400000
-)
+const csvTimeFormat = "2006-01-02T15:04:05.000Z07:00"
 
 var csvHeader = []string{"time", "host_id", "domain", "method", "path", "query", "status", "proto", "bytes_out", "bytes_in",
 	"request_ms", "upstream_ms", "upstream_addr", "upstream_status", "upstream_error", "ip", "ip_state", "country", "region",
@@ -48,17 +46,25 @@ func csvCell(s string) string {
 	return s
 }
 
-func csvRecord(r analytics.RequestRow) []string {
+// csvText returns a text cell after the formula rule, always in double
+// quotes: in locales with ';' as separator (German Excel) an unquoted
+// "/a;=cmd" would split into two cells and the second one would run.
+func csvText(s string) string {
+	return `"` + strings.ReplaceAll(csvCell(s), `"`, `""`) + `"`
+}
+
+// csvLine returns the CSV line of r (LF line end).
+func csvLine(r analytics.RequestRow) string {
 	i := strconv.FormatInt
-	return []string{
-		time.UnixMilli(r.TS).UTC().Format(csvTimeFormat), csvCell(r.HostID), csvCell(r.Domain), csvCell(r.Method), csvCell(r.Path),
-		csvCell(r.Query), strconv.Itoa(r.Status), csvCell(r.Proto), i(r.BytesOut, 10), i(r.BytesIn, 10),
-		i(r.RequestMS, 10), i(r.UpstreamMS, 10), csvCell(r.UpstreamAddr), strconv.Itoa(r.UpstreamStatus), strconv.FormatBool(r.UpstreamError),
-		csvCell(r.IP), csvCell(r.IPState), csvCell(r.Country), csvCell(r.Region),
-		csvCell(r.City), i(r.ASN, 10), csvCell(r.ASNOrg), csvCell(r.UserAgent), csvCell(r.Browser), csvCell(r.OS), csvCell(r.Device),
-		strconv.FormatBool(r.Bot), csvCell(r.Referrer), csvCell(r.ReferrerDomain), csvCell(r.TLS), csvCell(r.Cache),
-		csvCell(r.RequestID), csvCell(r.CFRay),
-	}
+	return strings.Join([]string{
+		time.UnixMilli(r.TS).UTC().Format(csvTimeFormat), csvText(r.HostID), csvText(r.Domain), csvText(r.Method), csvText(r.Path),
+		csvText(r.Query), strconv.Itoa(r.Status), csvText(r.Proto), i(r.BytesOut, 10), i(r.BytesIn, 10),
+		i(r.RequestMS, 10), i(r.UpstreamMS, 10), csvText(r.UpstreamAddr), strconv.Itoa(r.UpstreamStatus), strconv.FormatBool(r.UpstreamError),
+		csvText(r.IP), csvText(r.IPState), csvText(r.Country), csvText(r.Region),
+		csvText(r.City), i(r.ASN, 10), csvText(r.ASNOrg), csvText(r.UserAgent), csvText(r.Browser), csvText(r.OS), csvText(r.Device),
+		strconv.FormatBool(r.Bot), csvText(r.Referrer), csvText(r.ReferrerDomain), csvText(r.TLS), csvText(r.Cache),
+		csvText(r.RequestID), csvText(r.CFRay),
+	}, ",") + "\n"
 }
 
 func registerAnalyticsCSV(h huma.API, d Deps) {
@@ -67,7 +73,7 @@ func registerAnalyticsCSV(h huma.API, d Deps) {
 		Summary: "Export raw requests as CSV", Tags: []string{"analytics"},
 		Description: "The raw request rows of the range and filters as a CSV file, newest first, at most 100 000 rows (choose a shorter range for more). " +
 			"The range must start inside the raw retention (422 range_outside_raw_retention). Times are UTC (RFC 3339 with milliseconds). " +
-			"Text cells that start with =, +, -, @, TAB or CR get a leading ' so spreadsheet apps do not run them as formulas. " +
+			"Text cells are always in double quotes, and those that start with =, +, -, @, TAB or CR get a leading ' so spreadsheet apps do not run them as formulas. " +
 			"Tokens see only the hosts they have analytics:read for.",
 		Responses: map[string]*huma.Response{"200": {
 			Description: "CSV file",
@@ -77,14 +83,14 @@ func registerAnalyticsCSV(h huma.API, d Deps) {
 		if d.Analytics == nil {
 			return nil, analyticsUnavailable()
 		}
-		// rawStart is read before the filter, so a default from (now - 24 h) is never before it.
-		days := d.Analytics.Settings().RawRetentionDays
-		rawStart := d.Now().UnixMilli() - int64(days)*dayMillis
 		q, f, err := analyticsQuery(ctx, d, in.AnalyticsFilterParams)
 		if err != nil {
 			return nil, err
 		}
-		if f.From.UnixMilli() < rawStart {
+		// Without from and to the range is the last 24 h, always inside the raw retention (at least 1 day);
+		// checking it would fail by the milliseconds between the two clock reads at 1 day.
+		if (in.From != "" || in.To != "") && !q.InRaw(f.From) {
+			days := d.Analytics.Settings().RawRetentionDays
 			return nil, Err(http.StatusUnprocessableEntity, "range_outside_raw_retention", "The range starts before the raw retention.",
 				fmt.Sprintf("Raw request rows are kept %d days (raw_retention_days). The CSV export contains raw rows only: choose a range that starts within the last %d days.", days, days))
 		}
@@ -112,21 +118,20 @@ func writeRequestsCSV(ctx context.Context, d Deps, w http.ResponseWriter, q *ana
 	h.Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 
-	cw := csv.NewWriter(w)
+	bw := bufio.NewWriterSize(w, 64<<10)
 	_ = rc.SetWriteDeadline(time.Now().Add(streamWriteTimeout)) // not supported by every writer (tests)
-	if cw.Write(csvHeader) != nil {
+	if _, err := bw.WriteString(strings.Join(csvHeader, ",") + "\n"); err != nil {
 		return
 	}
 	written := 0
 	for {
 		_ = rc.SetWriteDeadline(time.Now().Add(streamWriteTimeout))
 		for _, r := range page.Items {
-			if cw.Write(csvRecord(r)) != nil {
+			if _, err := bw.WriteString(csvLine(r)); err != nil {
 				return
 			}
 		}
-		cw.Flush()
-		if cw.Error() != nil || rc.Flush() != nil {
+		if bw.Flush() != nil || rc.Flush() != nil {
 			return
 		}
 		written += len(page.Items)
