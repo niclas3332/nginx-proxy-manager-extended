@@ -26,7 +26,7 @@ export function currentStep(s: StepInput): WizardStep {
   if (!s.totpEnabled && !s.totpSkipped) return "two-factor";
   if (!s.domain || !s.domainConfirmed) return "domain";
   if (!s.certificate) return "certificate";
-  if (!s.adminHost || s.certificate.status !== "valid") return "admin-host";
+  if (!s.adminHost || !s.adminHost.enabled || s.certificate.status !== "valid") return "admin-host";
   if (!s.viaAdminHost) return "switch";
   return "admin-port";
 }

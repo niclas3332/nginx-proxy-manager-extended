@@ -34,6 +34,9 @@ describe("currentStep", () => {
   it("valid certificate, admin host, not on the admin host → switch", () => {
     expect(currentStep(ready)).toBe("switch");
   });
+  it("valid certificate, disabled admin host → admin-host", () => {
+    expect(currentStep({ ...ready, adminHost: { enabled: false } })).toBe("admin-host");
+  });
   it("valid certificate, admin host, on the admin host → admin-port", () => {
     expect(currentStep({ ...ready, viaAdminHost: true })).toBe("admin-port");
   });

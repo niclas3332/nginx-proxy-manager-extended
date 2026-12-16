@@ -9,9 +9,7 @@ import { passkeysSupported } from "../../lib/passkeys";
 import { toProblem } from "../../lib/problem";
 import { AddPasskey } from "../auth/AccountPage";
 import { useHttpsCheck, type Wizard } from "./api";
-import { Note, StepCard } from "./StepCard";
-
-const Mono = ({ children }: { children: string }) => <span className="font-mono text-[13px]">{children}</span>;
+import { Mono, Note, StepCard } from "./StepCard";
 
 /** Step 5 (on port 8081): test HTTPS on the admin domain, then open it there. */
 export function StepSwitch({ wizard }: { wizard: Wizard }) {

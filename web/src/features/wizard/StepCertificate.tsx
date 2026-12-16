@@ -44,6 +44,8 @@ export function StepCertificate({
   const [addCred, setAddCred] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
+  // Certificate saved, but storing it in the wizard failed: a retry only repeats the wizard update.
+  const [savedId, setSavedId] = useState<string | null>(null);
   const providers = useDNSProviders();
   const creds = useDNSCredentials();
   const update = useUpdateWizard();
@@ -53,14 +55,16 @@ export function StepCertificate({
   const create = async () => {
     setProblem(null);
     const dns = reach === "no";
-    if (dns && !credId) {
+    if (!savedId && dns && !credId) {
       setProblem({ status: 0, code: "invalid_input", detail: "Choose or add the login of your DNS provider." });
       return;
     }
     setPending(true);
     try {
       let id: string;
-      if (redo && wizard.certificate) {
+      if (savedId) {
+        id = savedId;
+      } else if (redo && wizard.certificate) {
         // Keep everything of the existing certificate; only the challenge changes. A new order starts.
         const c = unwrap(await api.GET("/api/v1/certificates/{id}", { params: { path: { id: wizard.certificate.id } } })).certificate;
         const r = await saveCertificate(
@@ -93,6 +97,7 @@ export function StepCertificate({
         );
         id = r.certificate.id;
       }
+      setSavedId(id);
       await update.mutateAsync({ status: "in_progress", certificate_id: id });
       onDone();
     } catch (e) {
@@ -109,11 +114,9 @@ export function StepCertificate({
     >
       <p className="text-sm">
         Domain: <span className="font-mono text-[13px]">{domain}</span>
-        {!redo && (
-          <Button variant="ghost" size="sm" className="ml-2" onClick={onChangeDomain}>
-            Change domain
-          </Button>
-        )}
+        <Button variant="ghost" size="sm" className="ml-2" onClick={onChangeDomain}>
+          Change domain
+        </Button>
       </p>
 
       <FormField label={`Can the internet reach this server on port 80 for ${domain}?`}>

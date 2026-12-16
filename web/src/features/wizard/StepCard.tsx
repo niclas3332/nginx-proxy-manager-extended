@@ -36,3 +36,8 @@ export function Note({ tone = "neutral", className, children }: { tone?: "ok" | 
     </div>
   );
 }
+
+/** Domains, addresses and commands inside step texts. */
+export function Mono({ children }: { children: ReactNode }) {
+  return <span className="font-mono text-[13px]">{children}</span>;
+}

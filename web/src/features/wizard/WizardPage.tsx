@@ -1,5 +1,5 @@
 import { Check } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { PageHeader } from "../../components/PageHeader";
@@ -7,7 +7,7 @@ import { QueryState } from "../../components/QueryState";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/cn";
 import { toProblem } from "../../lib/problem";
-import { useMe } from "../auth/useMe";
+import { setMeWizard, useMe } from "../auth/useMe";
 import { useUpdateWizard, useWizard, type Wizard } from "./api";
 import { StepAdminHost } from "./StepAdminHost";
 import { StepAdminPort } from "./StepAdminPort";
@@ -23,7 +23,8 @@ function StepList({ step }: { step: WizardStep }) {
   return (
     <ol className="mb-6 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6" aria-label="Steps">
       {stepItems.map((item, i) => {
-        const done = i < current;
+        // The account exists since the claim, so "Account" is done also while its two-factor step shows.
+        const done = i === 0 || i < current;
         const active = i === current;
         return (
           <li
@@ -90,6 +91,11 @@ function Steps({ wizard }: { wizard: Wizard }) {
     viaAdminHost: wizard.via_admin_host,
   });
   const step: WizardStep = redoCert && base === "admin-host" ? "certificate" : base;
+  // A new domain needs a new certificate: the server clears it when the domain changes.
+  const changeDomain = () => {
+    setRedoCert(false);
+    setEditDomain(true);
+  };
 
   return (
     <>
@@ -105,10 +111,10 @@ function Steps({ wizard }: { wizard: Wizard }) {
             redo={redoCert}
             onDone={() => setRedoCert(false)}
             onCancel={() => setRedoCert(false)}
-            onChangeDomain={() => setEditDomain(true)}
+            onChangeDomain={changeDomain}
           />
         )}
-        {step === "admin-host" && <StepAdminHost wizard={wizard} onUseDNS={() => setRedoCert(true)} />}
+        {step === "admin-host" && <StepAdminHost wizard={wizard} onUseDNS={() => setRedoCert(true)} onChangeDomain={changeDomain} />}
         {step === "switch" && <StepSwitch wizard={wizard} />}
         {step === "admin-port" && <StepAdminPort wizard={wizard} />}
         {step === "done" && (
@@ -129,12 +135,18 @@ function Steps({ wizard }: { wizard: Wizard }) {
 /** Setup wizard: two-factor login, admin domain, certificate, admin host, switch to HTTPS, admin port. */
 export function WizardPage() {
   const wizard = useWizard();
+  const running = useMe().data?.setup_wizard === "in_progress";
+  const status = wizard.data?.status;
+  // Ended elsewhere (another tab or browser): the cached user must not keep sending pages here.
+  useEffect(() => {
+    if (running && status && status !== "in_progress") setMeWizard(status);
+  }, [running, status]);
   return (
     <div className="max-w-3xl">
       <PageHeader
         title="Set up npme"
         description="A few steps to reach npme under your own domain with HTTPS. Each step says why it matters."
-        actions={wizard.data?.status === "in_progress" && <SkipWizard />}
+        actions={running && <SkipWizard />}
       />
       <QueryState query={wizard}>{(w) => <Steps wizard={w} />}</QueryState>
     </div>

@@ -13,13 +13,13 @@ import { SwitchedNote } from "./StepSwitch";
 /** Step 6 (on the admin domain): limit port 8081 to this machine or keep it for the local network, then finish. */
 export function StepAdminPort({ wizard }: { wizard: Wizard }) {
   const navigate = useNavigate();
-  const [access, setAccess] = useState<AdminPortAccess>("loopback");
+  const [access, setAccess] = useState<AdminPortAccess>(wizard.admin_port_access);
   const setPort = useSetAdminPort();
   const update = useUpdateWizard();
   const finish = useMutation({
     mutationFn: async () => {
-      // Only loopback is a change: network is the default and stays as it is.
-      if (access === "loopback") await setPort.mutateAsync("loopback");
+      // Only a changed choice is sent (also network on an instance that is on loopback now).
+      if (access !== wizard.admin_port_access) await setPort.mutateAsync(access);
       await update.mutateAsync({ status: "completed" });
     },
     onSuccess: () => {

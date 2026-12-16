@@ -1,6 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
 import { LoaderCircle, TriangleAlert } from "lucide-react";
-import { Link } from "react-router";
 import { api, unwrap } from "../../api/client";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Button } from "../../components/ui/button";
@@ -8,12 +7,10 @@ import { problemCode, toProblem } from "../../lib/problem";
 import { savedButNotLoaded } from "../../lib/useDryRunSave";
 import { useCan } from "../auth/useMe";
 import { useRenewCertificate } from "../certificates/api";
-import { saveHost } from "../hosts/api";
+import { saveHost, useSetHostEnabled } from "../hosts/api";
 import { toBody, toForm } from "../hosts/model";
 import { invalidateWizard, type Wizard } from "./api";
-import { Note, StepCard } from "./StepCard";
-
-const Mono = ({ children }: { children: string }) => <span className="font-mono text-[13px]">{children}</span>;
+import { Mono, Note, StepCard } from "./StepCard";
 
 /** A failed nginx reload still saved the host: the toast says so, the step goes on. */
 function shownProblem(e: unknown) {
@@ -24,7 +21,7 @@ function shownProblem(e: unknown) {
  * Step 4: create the admin host (or reuse the existing one) with the wizard's certificate, then wait until the
  * certificate is issued. The page polls the wizard state every 3 s while the certificate is pending.
  */
-export function StepAdminHost({ wizard, onUseDNS }: { wizard: Wizard; onUseDNS: () => void }) {
+export function StepAdminHost({ wizard, onUseDNS, onChangeDomain }: { wizard: Wizard; onUseDNS: () => void; onChangeDomain: () => void }) {
   const can = useCan();
   const cert = wizard.certificate;
   const host = wizard.admin_host;
@@ -47,6 +44,7 @@ export function StepAdminHost({ wizard, onUseDNS }: { wizard: Wizard; onUseDNS: 
     onSettled: () => invalidateWizard(),
   });
   const renew = useRenewCertificate();
+  const enable = useSetHostEnabled();
 
   if (!cert) return null;
   const usesCert = host?.certificate_id === cert.id;
@@ -64,11 +62,7 @@ export function StepAdminHost({ wizard, onUseDNS }: { wizard: Wizard; onUseDNS: 
           </p>
           <p>
             A stream that forwards to npme's own HTTP or HTTPS port (inside the container {wizard.http_port} or {wizard.https_port}) skips the admin
-            host's network rule: whoever reaches that stream port reaches the admin UI. Check your streams on the{" "}
-            <Link to="/hosts" className="font-medium text-accent underline underline-offset-2">
-              Hosts page
-            </Link>
-            .
+            host's network rule: whoever reaches that stream port reaches the admin UI. Check your streams on the Hosts page after the wizard.
           </p>
         </Note>
       )}
@@ -80,16 +74,37 @@ export function StepAdminHost({ wizard, onUseDNS }: { wizard: Wizard; onUseDNS: 
             network (private addresses such as 192.168.x.x or 10.x.x.x). You can change that later on the Hosts page.
           </p>
           <ProblemAlert problem={shownProblem(create.error)} />
-          <Button pending={create.isPending} onClick={() => create.mutate()}>
-            Create admin host
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button pending={create.isPending} onClick={() => create.mutate()}>
+              Create admin host
+            </Button>
+            <Button variant="secondary" onClick={onChangeDomain}>
+              Change domain
+            </Button>
+          </div>
         </div>
       ) : (
         <div className="space-y-3">
           <p className="text-sm">
             Admin host <q>{host.name}</q> for <Mono>{(host.domains ?? []).join(", ")}</Mono>
-            {host.enabled ? "." : " is turned off. Turn it on on the Hosts page."}
+            {host.enabled ? "." : " is turned off, so nginx does not serve it."}
           </p>
+          {!host.enabled && (
+            <>
+              <ProblemAlert problem={shownProblem(enable.error)} />
+              <Button
+                pending={enable.isPending}
+                onClick={() =>
+                  enable.mutate(
+                    { id: host.id, enabled: true },
+                    { onError: (e) => savedButNotLoaded(e, "admin host"), onSettled: () => invalidateWizard() },
+                  )
+                }
+              >
+                Turn on
+              </Button>
+            </>
+          )}
           {!usesCert && (
             <>
               <p className="text-sm">
