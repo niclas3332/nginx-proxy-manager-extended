@@ -18,6 +18,11 @@ export function LocationsSection({ form, canSnippets }: { form: HostFormApi; can
       description="Send some paths somewhere else, for example /api to a separate backend. All other paths go to the upstream above."
     >
       {fields.length === 0 && <p className="text-sm text-muted">No custom locations. Every path goes to the upstream.</p>}
+      {fields.length > 0 && !canSnippets && (
+        <p className="text-[13px] text-muted">
+          nginx snippets of locations are hidden from you. A location that has one cannot be renamed or removed.
+        </p>
+      )}
       <ol className="space-y-4">
         {fields.map((f, i) => {
           const own = locations[i]?.own_upstream;
@@ -62,7 +67,7 @@ export function LocationsSection({ form, canSnippets }: { form: HostFormApi; can
                       control={form.control}
                       name={`proxy.locations.${i}.scheme`}
                       render={({ field }) => (
-                        <FormField label="Scheme" error={errorOf(form, `proxy.locations.${i}.scheme`)}>
+                        <FormField label="Scheme" help="How npme talks to it." error={errorOf(form, `proxy.locations.${i}.scheme`)}>
                           <Select value={field.value} onValueChange={field.onChange} options={schemeOptions} />
                         </FormField>
                       )}
@@ -76,7 +81,7 @@ export function LocationsSection({ form, canSnippets }: { form: HostFormApi; can
                         })}
                       />
                     </FormField>
-                    <FormField label="Port" required error={errorOf(form, `proxy.locations.${i}.forward_port`)}>
+                    <FormField label="Port" required help="Port of the service." error={errorOf(form, `proxy.locations.${i}.forward_port`)}>
                       <Input
                         mono
                         inputMode="numeric"

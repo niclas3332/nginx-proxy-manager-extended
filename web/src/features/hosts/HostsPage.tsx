@@ -59,7 +59,8 @@ function matches(h: Host, q: string): boolean {
   return [h.name, ...sourceOf(v), targetOf(v)].some((s) => s.toLowerCase().includes(q));
 }
 
-function RowMenu({ host, onDelete }: { host: Host; onDelete: () => void }) {
+/** Disabling the admin host can cut off the admin UI the user is on, so the list asks first (onDisableAdmin). */
+function RowMenu({ host, onDelete, onDisableAdmin }: { host: Host; onDelete: () => void; onDisableAdmin: () => void }) {
   const navigate = useNavigate();
   const can = useCan();
   const toggle = useSetHostEnabled();
@@ -79,7 +80,11 @@ function RowMenu({ host, onDelete }: { host: Host; onDelete: () => void }) {
         </DropdownMenuItem>
         {write && (
           <DropdownMenuItem
-            onSelect={() => toggle.mutate({ id: host.id, enabled: !host.enabled }, toggleFeedback(host.name, !host.enabled))}
+            onSelect={() =>
+              host.enabled && host.kind === "admin"
+                ? onDisableAdmin()
+                : toggle.mutate({ id: host.id, enabled: !host.enabled }, toggleFeedback(host.name, !host.enabled))
+            }
           >
             {host.enabled ? <PowerOff aria-hidden /> : <Power aria-hidden />}
             {host.enabled ? "Disable" : "Enable"}
@@ -99,7 +104,7 @@ function RowMenu({ host, onDelete }: { host: Host; onDelete: () => void }) {
   );
 }
 
-function EnabledSwitch({ host }: { host: Host }) {
+function EnabledSwitch({ host, onDisableAdmin }: { host: Host; onDisableAdmin: () => void }) {
   const can = useCan();
   const toggle = useSetHostEnabled();
   // Shows the requested state while the request runs.
@@ -108,7 +113,9 @@ function EnabledSwitch({ host }: { host: Host }) {
     <Switch
       checked={checked}
       disabled={!can("hosts:write", "host", host.id) || toggle.isPending}
-      onCheckedChange={(enabled) => toggle.mutate({ id: host.id, enabled }, toggleFeedback(host.name, enabled))}
+      onCheckedChange={(enabled) =>
+        !enabled && host.kind === "admin" ? onDisableAdmin() : toggle.mutate({ id: host.id, enabled }, toggleFeedback(host.name, enabled))
+      }
       aria-label={`${host.name} enabled`}
       className="relative z-10"
     />
@@ -129,6 +136,8 @@ function toggleFeedback(name: string, enabled: boolean) {
 function HostsTable({ hosts, certs }: { hosts: Host[]; certs: Map<string, Certificate> | null }) {
   const del = useDeleteHost();
   const [deleting, setDeleting] = useState<Host | null>(null);
+  const disable = useSetHostEnabled();
+  const [disablingAdmin, setDisablingAdmin] = useState<Host | null>(null);
   // Time for the certificate states; fixed for the life of the table.
   const [now] = useState(() => Date.now());
   return (
@@ -189,10 +198,10 @@ function HostsTable({ hosts, certs }: { hosts: Host[]; certs: Map<string, Certif
                   )}
                 </TD>
                 <TD>
-                  <EnabledSwitch host={h} />
+                  <EnabledSwitch host={h} onDisableAdmin={() => setDisablingAdmin(h)} />
                 </TD>
                 <TD className="w-10 pr-2 text-right">
-                  <RowMenu host={h} onDelete={() => setDeleting(h)} />
+                  <RowMenu host={h} onDelete={() => setDeleting(h)} onDisableAdmin={() => setDisablingAdmin(h)} />
                 </TD>
               </TR>
             );
@@ -221,6 +230,26 @@ function HostsTable({ hosts, certs }: { hosts: Host[]; certs: Map<string, Certif
           if (!deleting) return;
           await del.mutateAsync(deleting.id);
           toast({ title: "Host deleted", description: deleting.name });
+        }}
+      />
+      <ConfirmDialog
+        open={disablingAdmin !== null}
+        onOpenChange={(o) => {
+          if (!o) {
+            setDisablingAdmin(null);
+            disable.reset();
+          }
+        }}
+        title={`Disable admin host "${disablingAdmin?.name ?? ""}"?`}
+        description={`You may lose access to this admin UI through ${(disablingAdmin?.domains ?? []).join(", ") || "its domain"}. nginx stops serving it until you enable the host again.`}
+        confirmLabel="Disable admin host"
+        destructive
+        pending={disable.isPending}
+        problem={disable.error ? toProblem(disable.error) : null}
+        onConfirm={async () => {
+          if (!disablingAdmin) return;
+          await disable.mutateAsync({ id: disablingAdmin.id, enabled: false });
+          toast({ title: "Host disabled", description: disablingAdmin.name });
         }}
       />
     </>

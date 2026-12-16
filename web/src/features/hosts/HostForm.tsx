@@ -1,4 +1,4 @@
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, Lock } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useForm, useWatch, type Control, type FieldPath } from "react-hook-form";
 import { Link, useNavigate } from "react-router";
@@ -66,6 +66,8 @@ function mapProblem(p: Problem, v: HostFormValues, canSnippets: boolean): Mapped
   return { fields, alert: { ...p, errors } };
 }
 
+const focusable = 'input:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 /** Live summary at the top of the form: where requests come in and where npme sends them. */
 function RouteSummary({ control }: { control: Control<HostFormValues> }) {
   const v = useWatch({ control }) as HostFormValues;
@@ -120,6 +122,7 @@ export function HostForm({ host, kind }: { host?: Host; kind: Kind }) {
   const can = useCan();
   const id = host?.id;
   const canSnippets = can("hosts:snippets", "host", id ?? "*");
+  const canWrite = can("hosts:write", "host", id ?? "*");
   const form = useForm<HostFormValues>({ defaultValues: toForm(host, kind), shouldFocusError: false });
 
   const certs = useCertificates();
@@ -132,8 +135,20 @@ export function HostForm({ host, kind }: { host?: Host; kind: Kind }) {
   const save = useDryRunSave(send);
   const alertRef = useRef<HTMLDivElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
-  // Focuses the first marked field in page order (also list inputs and selects, which take no ref).
-  const focusFirstError = useCallback(() => formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(), []);
+  // Focuses the first marked field in page order (also list inputs, selects and groups, which take no ref). A block
+  // without a focusable control is scrolled into view; with nothing marked, the alert is.
+  const focusFirstError = useCallback(() => {
+    const el = formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"], [data-invalid]');
+    if (!el) {
+      alertRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+      return;
+    }
+    const target = el.matches(focusable)
+      ? el
+      : (el.querySelector<HTMLElement>('[aria-checked="true"]:not([disabled])') ?? el.querySelector<HTMLElement>(focusable));
+    if (target) target.focus();
+    else el.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, []);
 
   const mapped = useMemo(
     () => (save.problem ? mapProblem(save.problem, form.getValues(), canSnippets) : null),
@@ -180,23 +195,36 @@ export function HostForm({ host, kind }: { host?: Host; kind: Kind }) {
       ref={formRef}
       noValidate
       onSubmit={(e) => {
+        if (!canWrite) {
+          e.preventDefault();
+          return;
+        }
         form.clearErrors();
         return form.handleSubmit(onSubmit, () => requestAnimationFrame(focusFirstError))(e);
       }}
       className="space-y-5"
     >
       <RouteSummary control={form.control} />
-      <GeneralSection form={form} />
-      {k === "proxy" && <ProxySection form={form} />}
-      {k === "proxy" && <LocationsSection form={form} canSnippets={canSnippets} />}
-      {k === "redirect" && <RedirectSection form={form} />}
-      {k === "stream" && <StreamSection form={form} />}
-      {http && <TLSSection form={form} certificates={certs.data ?? []} certsError={certs.isError} />}
-      {http && <AccessSection form={form} accessLists={accessLists.data ?? []} />}
-      <NetworkSection form={form} networks={networks.data ?? []} />
-      {k === "proxy" && <ProfilesSection form={form} profiles={profiles.data ?? []} />}
-      {http && k !== "admin" && <PrivacySection form={form} globalLevel={analytics.data?.privacy} />}
-      {canSnippets && hasSnippetSection(k) && <SnippetSection form={form} />}
+      {!canWrite && (
+        <p className="flex items-center gap-2 rounded-lg border border-line bg-raised/60 px-3.5 py-2.5 text-sm text-muted">
+          <Lock className="size-4 shrink-0" aria-hidden />
+          Read only: changing hosts needs the hosts:write permission.
+        </p>
+      )}
+      {/* A disabled fieldset disables every input, switch, select and button inside it. */}
+      <fieldset disabled={!canWrite} className="min-w-0 space-y-5">
+        <GeneralSection form={form} />
+        {k === "proxy" && <ProxySection form={form} />}
+        {k === "proxy" && <LocationsSection form={form} canSnippets={canSnippets} />}
+        {k === "redirect" && <RedirectSection form={form} />}
+        {k === "stream" && <StreamSection form={form} />}
+        {http && <TLSSection form={form} certificates={certs.data ?? []} certsError={certs.isError} />}
+        {http && <AccessSection form={form} accessLists={accessLists.data ?? []} />}
+        <NetworkSection form={form} networks={networks.data ?? []} />
+        {k === "proxy" && <ProfilesSection form={form} profiles={profiles.data ?? []} />}
+        {http && k !== "admin" && <PrivacySection form={form} globalLevel={analytics.data?.privacy} />}
+        {canSnippets && hasSnippetSection(k) && <SnippetSection form={form} />}
+      </fieldset>
 
       <div ref={alertRef} className="scroll-mt-4">
         {problem?.code === "nginx_config_invalid" ? (
@@ -206,15 +234,17 @@ export function HostForm({ host, kind }: { host?: Host; kind: Kind }) {
         )}
       </div>
 
-      <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-end gap-2 border-t border-line bg-canvas/95 px-4 py-3 backdrop-blur sm:mx-0 sm:rounded-xl sm:border sm:bg-surface/95">
-        <p className="mr-auto hidden text-[13px] text-muted sm:block">You see the nginx changes before anything is saved.</p>
-        <Button asChild variant="secondary">
-          <Link to="/hosts">Cancel</Link>
-        </Button>
-        <Button type="submit" pending={save.pending && save.diff === null}>
-          Preview changes
-        </Button>
-      </div>
+      {canWrite && (
+        <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-end gap-2 border-t border-line bg-canvas/95 px-4 py-3 backdrop-blur sm:mx-0 sm:rounded-xl sm:border sm:bg-surface/95">
+          <p className="mr-auto hidden text-[13px] text-muted sm:block">You see the nginx changes before anything is saved.</p>
+          <Button asChild variant="secondary">
+            <Link to="/hosts">Cancel</Link>
+          </Button>
+          <Button type="submit" pending={save.pending && save.diff === null}>
+            Preview changes
+          </Button>
+        </div>
+      )}
 
       <ChangePreviewDialog
         open={save.diff !== null}

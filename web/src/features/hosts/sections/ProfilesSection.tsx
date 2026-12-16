@@ -2,7 +2,7 @@ import { Controller } from "react-hook-form";
 import { Link } from "react-router";
 import { RadioCards } from "../../../components/ui/radio-cards";
 import type { ProxyProfile } from "../api";
-import { CheckList, errorOf, Section, type HostFormApi } from "./fields";
+import { CheckList, errorOf, invalidBlock, Section, type HostFormApi } from "./fields";
 
 const modes = [
   { value: "all", title: "All enabled profiles", description: "Recommended. New profiles apply automatically." },
@@ -39,9 +39,10 @@ export function ProfilesSection({ form, profiles }: { form: HostFormApi; profile
           control={form.control}
           name="proxy_profile_ids"
           render={({ field }) => (
-            <div>
+            <div {...invalidBlock(errorOf(form, "proxy_profile_ids"))}>
               {profiles.length > 0 ? (
                 <CheckList
+                  invalid={errorOf(form, "proxy_profile_ids") !== undefined}
                   label="Proxy profiles"
                   value={field.value}
                   onChange={field.onChange}

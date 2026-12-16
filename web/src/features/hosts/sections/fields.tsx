@@ -3,6 +3,7 @@ import { Controller, type FieldPath, type FieldPathValue, type UseFormReturn } f
 import { Card, CardContent, CardHeader } from "../../../components/ui/card";
 import { Checkbox } from "../../../components/ui/checkbox";
 import { Switch } from "../../../components/ui/switch";
+import { cn } from "../../../lib/cn";
 import type { HostFormValues } from "../model";
 
 export type HostFormApi = UseFormReturn<HostFormValues>;
@@ -80,21 +81,36 @@ export function SwitchField({
   );
 }
 
+/**
+ * Marks the block of a field that has no single input (radio cards, checkbox lists) for the form's focus-first-error
+ * step: <div {...invalidBlock(error)}>…</div>
+ */
+export function invalidBlock(error: string | undefined): { "data-invalid"?: true } {
+  return error ? { "data-invalid": true } : {};
+}
+
 /** Multi-select as a list of checkboxes: <CheckList value={ids} onChange={…} options={[{ value, label, detail }]} /> */
 export function CheckList({
   value,
   onChange,
   options,
   label,
+  invalid,
 }: {
   value: string[];
   onChange: (v: string[]) => void;
   options: { value: string; label: string; detail?: ReactNode }[];
   label: string;
+  invalid?: boolean;
 }) {
   const base = useId();
   return (
-    <ul role="group" aria-label={label} className="divide-y divide-line rounded-lg border border-line">
+    <ul
+      role="group"
+      aria-label={label}
+      aria-invalid={invalid || undefined}
+      className={cn("divide-y divide-line rounded-lg border border-line", invalid && "border-danger")}
+    >
       {options.map((o, i) => {
         const id = `${base}-${i}`;
         const checked = value.includes(o.value);

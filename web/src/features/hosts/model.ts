@@ -226,7 +226,8 @@ export function hasField(name: string, kind: Kind, canSnippets: boolean): boolea
   if (name === "name" || name === "network.mode" || name === "network.cidrs" || name === "network.network_ids") return true;
   if (name === "snippet") return canSnippets && hasSnippetSection(kind);
   if (stream) return /^stream\.(port|protocol|forward_host|forward_port)$/.test(name);
-  if (["domains", "certificate_id", "access_list_id", "privacy", "network.deny"].includes(name)) return true;
+  if (["domains", "certificate_id", "access_list_id", "network.deny"].includes(name)) return true;
+  if (name === "privacy") return kind !== "admin";
   if (name.startsWith("tls.")) return kind !== "admin";
   if (kind === "redirect") return /^redirect\.(scheme|domain|code)$/.test(name);
   if (kind === "proxy") {

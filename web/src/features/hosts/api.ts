@@ -35,11 +35,14 @@ export function useHost(id: string) {
 /** Creates (id undefined) or replaces a host. dryRun only renders the nginx diff; nothing is saved. */
 export async function saveHost(body: HostInput, id: string | undefined, dryRun: boolean): Promise<HostChange> {
   const query = { dry_run: dryRun };
-  const res = id
-    ? unwrap(await api.PUT("/api/v1/hosts/{id}", { params: { path: { id }, query }, body }))
-    : unwrap(await api.POST("/api/v1/hosts", { params: { query }, body }));
-  if (!dryRun) await invalidateHosts();
-  return res;
+  try {
+    return id
+      ? unwrap(await api.PUT("/api/v1/hosts/{id}", { params: { path: { id }, query }, body }))
+      : unwrap(await api.POST("/api/v1/hosts", { params: { query }, body }));
+  } finally {
+    // Also after an error: nginx_reload_failed means the change is saved.
+    if (!dryRun) await invalidateHosts();
+  }
 }
 
 export function useSetHostEnabled() {
@@ -55,7 +58,7 @@ export function useSetHostEnabled() {
 export function useDeleteHost() {
   return useMutation({
     mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/hosts/{id}", { params: { path: { id } } })),
-    onSuccess: invalidateHosts,
+    onSettled: invalidateHosts,
   });
 }
 

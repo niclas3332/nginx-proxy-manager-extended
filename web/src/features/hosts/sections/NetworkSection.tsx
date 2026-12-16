@@ -5,7 +5,7 @@ import { ListInput } from "../../../components/ListInput";
 import { RadioCards } from "../../../components/ui/radio-cards";
 import { Select } from "../../../components/ui/select";
 import type { Network } from "../api";
-import { CheckList, errorOf, Section, type HostFormApi } from "./fields";
+import { CheckList, errorOf, invalidBlock, Section, type HostFormApi } from "./fields";
 
 const modes = [
   { value: "everyone", title: "Everyone", description: "Anyone on the internet can reach it." },
@@ -32,7 +32,7 @@ export function NetworkSection({ form, networks }: { form: HostFormApi; networks
         control={form.control}
         name="network.mode"
         render={({ field }) => (
-          <div>
+          <div {...invalidBlock(errorOf(form, "network.mode"))}>
             <RadioCards value={field.value} onValueChange={field.onChange} options={modes} aria-label="Who may reach this host" />
             {errorOf(form, "network.mode") && <p className="mt-1.5 text-[13px] text-danger">{errorOf(form, "network.mode")}</p>}
           </div>
@@ -44,10 +44,11 @@ export function NetworkSection({ form, networks }: { form: HostFormApi; networks
             control={form.control}
             name="network.network_ids"
             render={({ field }) => (
-              <div>
+              <div {...invalidBlock(errorOf(form, "network.network_ids"))}>
                 <p className="mb-1.5 text-sm font-medium">Named networks</p>
                 {networks.length > 0 ? (
                   <CheckList
+                    invalid={errorOf(form, "network.network_ids") !== undefined}
                     label="Named networks"
                     value={field.value}
                     onChange={field.onChange}
