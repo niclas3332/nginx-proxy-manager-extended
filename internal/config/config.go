@@ -160,7 +160,12 @@ func fileOrEnv(getenv func(string) string, name string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s_FILE: %w", name, err)
 	}
-	return strings.TrimRight(string(b), " \t\r\n"), nil
+	s := strings.TrimRight(string(b), " \t\r\n")
+	if s == "" {
+		// an empty secret file must not silently fall back to a default (e.g. the SQLite DSN)
+		return "", fmt.Errorf("%s_FILE: file is empty", name)
+	}
+	return s, nil
 }
 
 // firstNameserver returns the first "nameserver" address of a resolv.conf file, or "" if there is none.
