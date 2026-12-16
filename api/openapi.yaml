@@ -1099,6 +1099,56 @@ components:
         value:
           description: The value at the given location
       type: object
+    FinishPasskeyLoginInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/FinishPasskeyLoginInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        ceremony_id:
+          maxLength: 64
+          type: string
+        credential:
+          additionalProperties: {}
+          description: Response of navigator.credentials.get (PublicKeyCredential.toJSON())
+          type: object
+      required:
+        - ceremony_id
+        - credential
+      type: object
+    FinishPasskeyRegistrationInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/FinishPasskeyRegistrationInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        ceremony_id:
+          maxLength: 64
+          type: string
+        credential:
+          additionalProperties: {}
+          description: Response of navigator.credentials.create (PublicKeyCredential.toJSON())
+          type: object
+        name:
+          description: Name that tells the passkey apart, for example the device
+          examples:
+            - Laptop
+          maxLength: 64
+          minLength: 1
+          type: string
+      required:
+        - ceremony_id
+        - name
+        - credential
+      type: object
     GetAccessListOutputBody:
       additionalProperties: false
       properties:
@@ -2143,6 +2193,92 @@ components:
       required:
         - path
       type: object
+    PasskeyBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/PasskeyBody.json
+          format: uri
+          readOnly: true
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        id:
+          type: string
+        last_used_at:
+          description: Last sign-in with this passkey; null when never used
+          format: date-time
+          type:
+            - string
+            - "null"
+        name:
+          examples:
+            - Laptop
+          type: string
+        rp_id:
+          description: Admin domain the passkey belongs to; it signs in only there
+          examples:
+            - npme.example.com
+          type: string
+      required:
+        - id
+        - name
+        - rp_id
+        - created_at
+        - last_used_at
+      type: object
+    PasskeyCeremonyOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/PasskeyCeremonyOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        ceremony_id:
+          description: Send it back with the response of the authenticator; valid once, for 5 minutes
+          type: string
+        options:
+          additionalProperties: {}
+          description: WebAuthn options ({"publicKey":{...}}) for navigator.credentials.create or .get
+          type: object
+      required:
+        - ceremony_id
+        - options
+      type: object
+    PasskeyListOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/PasskeyListOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        available:
+          description: True when this request came through the admin host, where passkeys can be added and used
+          type: boolean
+        passkeys:
+          description: Passkeys of the user for every admin domain, newest first
+          items:
+            $ref: "#/components/schemas/PasskeyBody"
+          type:
+            - array
+            - "null"
+        rp_id:
+          description: Admin domain of this request; empty when passkeys are not available here
+          type: string
+      required:
+        - available
+        - rp_id
+        - passkeys
+      type: object
     PresetBody:
       additionalProperties: false
       properties:
@@ -2440,6 +2576,25 @@ components:
         - domain
         - code
       type: object
+    RenamePasskeyInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/RenamePasskeyInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        name:
+          examples:
+            - Phone
+          maxLength: 64
+          minLength: 1
+          type: string
+      required:
+        - name
+      type: object
     RunNPMImportInputBody:
       additionalProperties: false
       properties:
@@ -2534,8 +2689,12 @@ components:
         claimed:
           description: True once the instance has an admin account
           type: boolean
+        passkeys_available:
+          description: True when this request came through the admin host, where passkeys work
+          type: boolean
       required:
         - claimed
+        - passkeys_available
       type: object
     StreamBody:
       additionalProperties: false
@@ -4079,6 +4238,187 @@ paths:
         - bearer: []
         - session: []
       summary: Get the identity and grants of the caller
+      tags:
+        - auth
+  /api/v1/auth/passkey-login:
+    post:
+      description: "Verifies the response of navigator.credentials.get and returns a session cookie. A passkey sign-in needs no password and no TOTP code: the passkey checks possession and the PIN or biometric of the device."
+      operationId: finish-passkey-login
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FinishPasskeyLoginInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionOutputBody"
+          description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security: []
+      summary: Sign in with a passkey
+      tags:
+        - auth
+  /api/v1/auth/passkey-login/options:
+    post:
+      description: Works only through the admin host. Pass the options to navigator.credentials.get and send the result to POST /api/v1/auth/passkey-login. At most 10 starts per minute per address (429 too_many_attempts).
+      operationId: begin-passkey-login
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasskeyCeremonyOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security: []
+      summary: Start a sign-in with a passkey
+      tags:
+        - auth
+  /api/v1/auth/passkeys:
+    get:
+      operationId: list-passkeys
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasskeyListOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: List the passkeys of the logged-in user
+      tags:
+        - auth
+    post:
+      description: Verifies the response of navigator.credentials.create and stores the passkey for the admin domain of this request.
+      operationId: finish-passkey-registration
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FinishPasskeyRegistrationInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasskeyBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Add a passkey
+      tags:
+        - auth
+  /api/v1/auth/passkeys/registration:
+    post:
+      description: Works only through the admin host. Pass the options to navigator.credentials.create and send the result to POST /api/v1/auth/passkeys.
+      operationId: begin-passkey-registration
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasskeyCeremonyOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Start adding a passkey
+      tags:
+        - auth
+  /api/v1/auth/passkeys/{id}:
+    delete:
+      operationId: delete-passkey
+      parameters:
+        - description: Passkey ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Passkey ID
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Delete a passkey
+      tags:
+        - auth
+    put:
+      operationId: rename-passkey
+      parameters:
+        - description: Passkey ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Passkey ID
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RenamePasskeyInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PasskeyBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Rename a passkey
       tags:
         - auth
   /api/v1/auth/password:

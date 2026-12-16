@@ -79,7 +79,8 @@ type claimInput struct {
 
 type statusOutput struct {
 	Body struct {
-		Claimed bool `json:"claimed" doc:"True once the instance has an admin account"`
+		Claimed           bool `json:"claimed" doc:"True once the instance has an admin account"`
+		PasskeysAvailable bool `json:"passkeys_available" doc:"True when this request came through the admin host, where passkeys work"`
 	}
 }
 
@@ -98,6 +99,8 @@ func registerSetup(h huma.API, d Deps) {
 		}
 		out := &statusOutput{}
 		out.Body.Claimed = claimed
+		_, admin := adminRequestFrom(ctx)
+		out.Body.PasskeysAvailable = admin && d.Passkeys != nil
 		return out, nil
 	})
 

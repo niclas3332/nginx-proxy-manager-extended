@@ -254,6 +254,7 @@ func TestRenderAdminHost(t *testing.T) {
 	st := hosts.State{Hosts: []hosts.Host{h}, ReadyCerts: map[string]bool{"cert-1": true}}
 	text := string(mustRender(t, st, o)["http/"+idA+".conf"])
 	mustContain(t, "ready admin host", text, "proxy_pass http://unix:/tmp/npme/admin.sock:;", `proxy_set_header X-NPME-Proxied "";`,
+		"proxy_set_header X-Forwarded-Host $http_host;",
 		"listen 8443 ssl;", "http2 on;", "if ($npme_need_https) {", `add_header Strict-Transport-Security "max-age=63072000" always;`,
 		"location ^~ /.well-known/acme-challenge/ {", "location = /api/v1/import/npm/upload {", "client_max_body_size 256m;",
 		"proxy_request_buffering off;", "proxy_read_timeout 600s;")

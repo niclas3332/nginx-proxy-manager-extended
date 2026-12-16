@@ -56,6 +56,7 @@ type Deps struct {
 	Sessions *auth.Sessions
 	Limiter  *auth.LoginLimiter
 	TOTP     *auth.TOTP
+	Passkeys *auth.Passkeys // nil: passkeys are unavailable
 	Tokens   *authz.Tokens
 	Audit    *audit.Logger
 	Proxy    *proxy.Service
@@ -91,6 +92,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerSystem(h)
 	registerSetup(h, d)
 	registerAuth(h, d)
+	registerPasskeys(h, d)
 	registerTokens(h, d)
 	registerAudit(h, d)
 	registerHosts(h, d)

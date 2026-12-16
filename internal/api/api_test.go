@@ -82,6 +82,7 @@ func newFixtureWith(t *testing.T, withUser bool) *fixture {
 		Sessions: auth.NewSessions(s, now),
 		Limiter:  auth.NewLoginLimiter(now),
 		TOTP:     auth.NewTOTP(s, box, now),
+		Passkeys: auth.NewPasskeys(s, users, now),
 		Tokens:   authz.NewTokens(s, now),
 		Audit:    audit.NewLogger(s, now),
 		Proxy:    proxy.NewService(s, hosts.NewRepo(s, now), ap, audit.NewLogger(s, now), []int{8080, 8081}),

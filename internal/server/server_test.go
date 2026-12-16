@@ -318,6 +318,25 @@ func TestAdminSocket(t *testing.T) {
 	if code, body := get("/metrics", "203.0.113.9"); code != 401 || !strings.Contains(body, `"unauthenticated"`) {
 		t.Fatalf("/metrics through the admin socket: %d %.200s", code, body)
 	}
+
+	// Requests through the admin host are marked (passkeys work there); the admin port ignores X-Forwarded-Host.
+	req, _ := http.NewRequest("GET", "http://npme/api/v1/setup/status", nil)
+	req.Host = "npme.example.test"
+	req.Header.Set("X-Real-IP", "203.0.113.9")
+	req.Header.Set("X-Forwarded-Host", "npme.example.test:8443")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(b), `"passkeys_available":true`) {
+		t.Fatalf("setup status through the admin socket: %d %s", resp.StatusCode, b)
+	}
+	hdr := map[string]string{"X-Forwarded-Host": "npme.example.test:8443"}
+	if code, body := r.do(t, "GET", "/api/v1/setup/status", "", hdr); code != 200 || !strings.Contains(body, `"passkeys_available":false`) {
+		t.Fatalf("setup status on the admin port: %d %s", code, body)
+	}
 }
 
 func TestAdminServesUI(t *testing.T) {

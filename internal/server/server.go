@@ -277,6 +277,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Sessions: sessions,
 		Limiter:  auth.NewLoginLimiter(now),
 		TOTP:     auth.NewTOTP(st, box, now),
+		Passkeys: auth.NewPasskeys(st, users, now),
 		Tokens:   authz.NewTokens(st, now),
 		Audit:    auditLog,
 		Proxy:    svc,
@@ -338,7 +339,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// The admin host in nginx proxies to this unix socket (plain HTTP). Only the same user (nginx) can connect, so
 	// the IP allowlist does not apply here; the admin host's network policy and access list do. The socket also
 	// listens with NPME_NGINX=off: nothing connects to it then.
-	sockSrv := newHTTPServer(securityHeaders(rejectProxied(socketClientIP(newMux(false)))))
+	sockSrv := newHTTPServer(securityHeaders(rejectProxied(socketClientIP(adminRequest(newMux(false))))))
 	// Shutdown does not cancel running requests: end the live streams, so the shutdown is not stuck on them.
 	if l := an.Live(); l != nil {
 		srv.RegisterOnShutdown(l.Close)
@@ -666,6 +667,43 @@ func socketClientIP(next http.Handler) http.Handler {
 		r.RemoteAddr = net.JoinHostPort(ip.WithZone("").String(), "0")
 		next.ServeHTTP(w, r)
 	})
+}
+
+// adminRequest marks a request on the admin socket as a request through the admin host (api.WithAdminRequest):
+// host = the request host (nginx $host) without port, origin = "https://" + X-Forwarded-Host (nginx $http_host,
+// keeps a published port other than 443) when its hostname equals host, else "https://<host>". Only the socket
+// chain uses it: on the admin port X-Forwarded-Host is never read.
+func adminRequest(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := hostnameOf(r.Host)
+		if host != "" {
+			origin := "https://" + host
+			if fh := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))); fh != "" && hostnameOf(fh) == host && validPort(fh) {
+				origin = "https://" + fh
+			}
+			r = r.WithContext(api.WithAdminRequest(r.Context(), host, origin))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// hostnameOf returns the lowercased host of "host[:port]" without port and IPv6 brackets.
+func hostnameOf(hostport string) string {
+	h := hostport
+	if host, _, err := net.SplitHostPort(hostport); err == nil {
+		h = host
+	}
+	return strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(h, "["), "]"))
+}
+
+// validPort reports whether the port of "host[:port]", if any, is a number from 1 to 65535.
+func validPort(hostport string) bool {
+	_, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return true // no port
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535 && strconv.Itoa(n) == port
 }
 
 // seedDefaults creates the default proxy profiles once, in one transaction.
