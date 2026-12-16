@@ -74,7 +74,7 @@ func New() *Metrics {
 		}),
 		ingestDropped: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "npme_ingest_dropped_total",
-			Help: "Access log lines not stored, by reason (queue_full, parse, write).",
+			Help: "Access log lines not stored, by reason (queue_full, parse, write, shutdown).",
 		}, []string{"reason"}),
 		ingestLag: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "npme_ingest_lag_seconds",
@@ -83,7 +83,7 @@ func New() *Metrics {
 		seen:  map[string]struct{}{},
 		names: map[string]string{},
 	}
-	for _, r := range []string{"queue_full", "parse", "write"} {
+	for _, r := range []string{"queue_full", "parse", "write", "shutdown"} {
 		m.ingestDropped.WithLabelValues(r)
 	}
 	m.reg.MustRegister(
@@ -142,7 +142,7 @@ func (m *Metrics) ObserveRequest(host string, status int, seconds float64, bytes
 // IngestLine counts one received access log line.
 func (m *Metrics) IngestLine() { m.ingestLines.Inc() }
 
-// IngestDropped counts one line that was not stored: reason is queue_full, parse or write.
+// IngestDropped counts one line that was not stored: reason is queue_full, parse, write or shutdown.
 func (m *Metrics) IngestDropped(reason string) { m.ingestDropped.WithLabelValues(reason).Inc() }
 
 // SetIngestLag sets the delay of the last processed line.

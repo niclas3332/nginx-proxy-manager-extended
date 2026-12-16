@@ -41,6 +41,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y nginx libnginx-mod-stream
           sudo systemctl stop nginx || true
+      - name: Raise unix datagram queue (access log burst test)
+        run: sudo sysctl -w net.unix.max_dgram_qlen=512
       - run: go vet ./...
       - name: OpenAPI drift check
         run: |
