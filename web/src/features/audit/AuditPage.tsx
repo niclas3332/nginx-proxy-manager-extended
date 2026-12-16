@@ -28,6 +28,7 @@ const actionGroups: { value: string; label: string }[] = [
   { value: "dns_credential.", label: "DNS credentials" },
   { value: "token.", label: "API tokens" },
   { value: "analytics_settings.", label: "Analytics settings" },
+  { value: "npm_import.", label: "NPM import" },
 ];
 
 const targetKinds: { value: string; label: string }[] = [
@@ -40,6 +41,7 @@ const targetKinds: { value: string; label: string }[] = [
   { value: "token", label: "API token" },
   { value: "user", label: "User" },
   { value: "analytics_settings", label: "Analytics settings" },
+  { value: "npm_import", label: "NPM import" },
 ];
 
 // Radix Select does not allow "" as a value.
