@@ -98,4 +98,11 @@ e2e:
 	$(MAKE) e2e-image
 	$(MAKE) e2e-up e2e-test; rc=$$?; $(MAKE) e2e-down; exit $$rc
 
-.PHONY: web dev-api e2e-image e2e-up e2e-down e2e-test e2e pebble-up pebble-down test-acme openapi dnsproviders test test-nginx pg-up pg-down test-pg vuln check
+# screenshots renews docs/images/setup-*.png (docs/setup.md) from a fresh e2e container and always removes it.
+# Never together with the smoke tests: both claim the instance.
+screenshots:
+	$(MAKE) e2e-image
+	$(MAKE) e2e-up && (cd web && npx playwright install chromium && NPME_SCREENSHOTS=1 npx playwright test e2e/screenshots.spec.ts); \
+		rc=$$?; $(MAKE) e2e-down; exit $$rc
+
+.PHONY: web dev-api e2e-image e2e-up e2e-down e2e-test e2e screenshots pebble-up pebble-down test-acme openapi dnsproviders test test-nginx pg-up pg-down test-pg vuln check

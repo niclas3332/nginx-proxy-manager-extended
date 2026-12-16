@@ -1,0 +1,47 @@
+# npme with SQLite (configuration and analytics in the volume npme-data).
+# Setup guide: docs/setup.md
+#
+# Before the first start, create the master key (random text that encrypts stored passwords and keys):
+#
+#   mkdir secrets && docker run --rm ghcr.io/niclas3332/nginx-proxy-manager-extended:latest genkey > secrets/master_key
+#
+# Keep a copy of secrets/master_key somewhere safe. Without it, stored passwords, keys and certificates
+# cannot be decrypted. The container user (uid 10001) must be able to read the file (the default mode 644 works).
+#
+# Then: docker compose up -d && docker compose logs npme   (the log shows the setup code)
+
+services:
+  npme:
+    image: ghcr.io/niclas3332/nginx-proxy-manager-extended:latest
+    container_name: npme
+    restart: unless-stopped
+    ports:
+      - "80:8080" # HTTP of your sites
+      - "443:8443" # HTTPS of your sites
+      - "8081:8081" # admin UI (self-signed certificate); remove after the setup wizard if you like
+    volumes:
+      - npme-data:/data
+      # Optional, for the NPM importer: your Nginx Proxy Manager folder, read-only.
+      # - /path/to/npm:/import:ro
+    secrets:
+      - npme_master_key
+    environment:
+      NPME_MASTER_KEY_FILE: /run/secrets/npme_master_key
+      TZ: Etc/UTC
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    sysctls:
+      net.unix.max_dgram_qlen: 512 # keeps request bursts in the analytics
+    stop_grace_period: 30s # time to store the last requests on stop
+
+secrets:
+  npme_master_key:
+    file: ./secrets/master_key
+
+volumes:
+  npme-data: {}

@@ -4,9 +4,19 @@
 
 `npme` is a reverse proxy manager with an admin server, an HTTP API and an encrypted configuration database (SQLite or PostgreSQL). It runs as one small container for `linux/amd64` and `linux/arm64`.
 
-Independent project, not affiliated with Nginx Proxy Manager; it can import an NPM configuration (planned).
+Independent project, not affiliated with Nginx Proxy Manager; it can import an NPM configuration (see [Import](#import-from-nginx-proxy-manager)).
 
 ## Quick start
+
+New to reverse proxies? The [setup guide](docs/setup.md) explains every step in plain words, with screenshots: install on Unraid or with Docker Compose, the setup code, the setup wizard and what to do when something fails.
+
+Ready-made setups:
+
+- Docker Compose with SQLite: [`compose.yaml`](compose.yaml)
+- Docker Compose with PostgreSQL: [`compose.postgres.yaml`](compose.postgres.yaml)
+- Unraid: [template](https://github.com/niclas3332/unraid-templates/blob/main/templates/nginx-proxy-manager-extended.xml) in the template repository `https://github.com/niclas3332/unraid-templates` (see the [setup guide](docs/setup.md#unraid))
+
+With `docker run`:
 
 ```sh
 docker run -d --name npme \
@@ -15,12 +25,14 @@ docker run -d --name npme \
   -p 8081:8081 \
   -v npme-data:/data \
   -e NPME_MASTER_KEY=<your key> \
+  --read-only --tmpfs /tmp \
+  --cap-drop ALL --security-opt no-new-privileges \
   --sysctl net.unix.max_dgram_qlen=512 \
   --stop-timeout 30 \
   ghcr.io/niclas3332/nginx-proxy-manager-extended:latest
 ```
 
-`--sysctl net.unix.max_dgram_qlen=512` keeps request bursts in the analytics and metrics, and `--stop-timeout 30` gives `npme` time to store the last requests when the container stops (see [Tracking and analytics](#tracking-and-analytics)).
+`--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges` runs npme with a read-only root filesystem and without any Linux capabilities (see [Security](#security)). `--sysctl net.unix.max_dgram_qlen=512` keeps request bursts in the analytics and metrics, and `--stop-timeout 30` gives `npme` time to store the last requests when the container stops (see [Tracking and analytics](#tracking-and-analytics)).
 
 `NPME_MASTER_KEY` is just random text of at least 32 characters — nothing special, any password generator works (or run `npme genkey`). Keep a copy: without it, stored passwords and API keys can't be decrypted.
 
@@ -34,7 +46,7 @@ On first start, `npme` prints a one-time setup code. Read it with:
 docker logs npme
 ```
 
-Open `https://<host>:8081/` and claim the instance with the setup code. This creates the admin user (password: at least 12 characters) and logs you in. See [Web UI](#web-ui).
+Open `https://<host>:8081/` and claim the instance with the setup code. This creates the admin user (password: at least 12 characters) and logs you in. Then the setup wizard guides you through two-factor login, your admin domain, its certificate and the admin host (see [Web UI](#web-ui) and the [setup guide](docs/setup.md)).
 
 To claim from a script instead, send the code to the API:
 
@@ -46,14 +58,15 @@ You can also send this request from the API docs at `https://<host>:8081/api/doc
 
 The admin UI uses a self-signed certificate on port 8081. A browser warning is expected. The certificate's SHA-256 fingerprint is in the log, so you can compare it.
 
-By default only loopback, private and link-local addresses can reach the admin port. Change this with `NPME_ADMIN_ALLOW`.
+By default only loopback, private and link-local addresses can reach the admin port. Change this with `NPME_ADMIN_ALLOW`. Once the admin domain works, you can limit the admin port to the container itself (see [Security](#security)).
 
 `npme healthcheck` probes `https://127.0.0.1:<port>/healthz`. The image uses it as its Docker `HEALTHCHECK`.
 
 ## Web UI
 
-The web UI is part of the admin server: open `https://<host>:8081/` (or your [admin host](#admin-host)). On the first visit it asks for the setup code from the log (`docker logs npme`) and creates the admin account; after that it shows the login. Pages:
+The web UI is part of the admin server: open `https://<host>:8081/` (or your [admin host](#admin-host)). On the first visit it asks for the setup code from the log (`docker logs npme`), creates the admin account and starts the setup wizard; after that it shows the login. Pages:
 
+- **Setup wizard**: after the first login, six steps to your own admin domain with HTTPS: two-factor login, domain (with a DNS and port 80 check), Let's Encrypt certificate, admin host, switch to HTTPS, admin port. Each step says why it matters. Skip it at any time; Settings starts it again.
 - **Dashboard**: requests of the last 24 hours, things that need attention (certificates, nginx), hosts and top domains.
 - **Analytics**: totals, time series, world map and top lists for any range, with filters in the URL. **Requests** lists single stored requests with all details and a CSV export, **Live** shows new requests as nginx answers them.
 - **Hosts**: proxy, redirect, stream, 404 and admin hosts. Every change shows the nginx config diff before it is saved.
@@ -61,8 +74,8 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Certificates**, **DNS credentials**: Let's Encrypt (HTTP-01 or DNS-01) and uploaded certificates, and the DNS provider keys for DNS-01.
 - **Tokens**: API tokens with scopes and resource grants.
 - **Audit log**: who changed what and when.
-- **Settings**: analytics privacy and retention, nginx status and the active nginx config, version.
-- **Account**: change the password, turn two-factor login (TOTP) on or off.
+- **Settings**: analytics privacy and retention, the admin port, nginx status and the active nginx config, the setup wizard, version.
+- **Account**: change the password, turn two-factor login (TOTP) on or off, passkeys (on the admin domain).
 - **API docs**: the OpenAPI reference, where you can also send requests.
 
 Light and dark mode follow the system; switch between system, light and dark in the account menu (or on the login page). The browser stores only this choice; the login is an HttpOnly session cookie.
@@ -148,7 +161,7 @@ HSTS: nginx drops the server's `add_header` lines in a location whose snippet ad
 
 An admin host (`"kind":"admin"`) serves the admin API through nginx under your own domain and certificate, for example `https://npme.example.com`. It needs a certificate and answers 503 until the certificate has been issued. It always uses HTTPS with HTTP/2 and HSTS.
 
-`NPME_ADMIN_ALLOW` does not apply to it: the admin host is protected only by its own network policy (`network`) and access list. Keep it on `local` or `vpn` unless you really want the admin login on the internet. Creating, changing, deleting, enabling or disabling the admin host, and changing the access list, network or certificate it uses, needs the `settings:write` scope. While an admin host exists, creating, changing or enabling a stream host also needs `settings:write`: a stream that relays to the published HTTP or HTTPS port (for example through the Docker host's address) makes the admin host see the relay as the client, which bypasses its network policy. Streams to the HTTP, HTTPS or admin port of this machine are always rejected. The setup wizard of a later version will create it as local-only by default.
+`NPME_ADMIN_ALLOW` does not apply to it: the admin host is protected only by its own network policy (`network`) and access list. Keep it on `local` or `vpn` unless you really want the admin login on the internet. Creating, changing, deleting, enabling or disabling the admin host, and changing the access list, network or certificate it uses, needs the `settings:write` scope. While an admin host exists, creating, changing or enabling a stream host also needs `settings:write`: a stream that relays to the published HTTP or HTTPS port (for example through the Docker host's address) makes the admin host see the relay as the client, which bypasses its network policy. Streams to the HTTP, HTTPS or admin port of this machine are always rejected. The setup wizard creates it local-only.
 
 nginx reaches the admin server through a unix socket in `NPME_RUN_DIR`. This only works if `npme` does not run as root (as root, the nginx workers run as another user and the admin host answers 502; `npme` logs a warning at start). The image runs as a non-root user by default.
 
@@ -285,7 +298,7 @@ Queries need the `analytics:read` scope (a token limited to some hosts sees only
 
 - `GET /api/v1/analytics/summary`: requests, visitors, bytes, error rate, average request time; `compare=previous` adds the previous range.
 - `GET /api/v1/analytics/timeseries`: buckets per minute, hour or day (chosen from the range), `group_by` = `none`, `host`, `country` or `status_class`.
-- `GET /api/v1/analytics/top/{dimension}`: `domains`, `paths`, `referrers`, `browsers`, `os`, `devices`, `countries`, `asns`, `status`, `ips`, `slowest_paths`, `bots`.
+- `GET /api/v1/analytics/top/{dimension}`: `domains`, `paths`, `referrers`, `browsers`, `os`, `devices`, `countries`, `asns`, `status`, `ips`, `slowest_paths`, `bots`. Keys of the top lists are cut at 512 characters, so a longer path from a top list does not match the exact `path` filter.
 - `GET /api/v1/analytics/requests`: raw requests, newest first, with a cursor.
 
 All take `from` and `to` (unix ms or RFC 3339, default the last 24 hours) and the filters `host`, `domain`, `country`, `status_class` and `bots` (`include`, `exclude`, `only`). Ranges older than the raw retention are answered from the rollups; lists that need raw data answer 422 `range_outside_raw_retention` there. A query that runs longer than 15 s answers 503 `analytics_query_timeout`.
@@ -302,7 +315,7 @@ IP geolocation by DB-IP, https://db-ip.com, licensed CC BY 4.0. `npme` downloads
 
 `GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up` and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
 
-`/metrics` needs a session or a token with the `metrics:read` scope on all resources (included in the `analytics-readonly` preset). `NPME_METRICS_PUBLIC=1` serves it without authentication on the admin port only (`NPME_ADMIN_ALLOW` still applies); through an admin host, `/metrics` always needs `metrics:read`.
+`/metrics` needs a session or a token with the `metrics:read` scope on all resources (included in the `analytics-readonly` preset). `NPME_METRICS_PUBLIC=1` serves it without authentication on the admin port only (`NPME_ADMIN_ALLOW` still applies); through an admin host, `/metrics` always needs `metrics:read`. When the admin port is limited to this machine (see [Security](#security)), scrape `https://<admin domain>/metrics` with a token instead.
 
 ```yaml
 scrape_configs:
@@ -400,8 +413,30 @@ Other clients that read `.mcp.json`:
 - Limits: request body 1 MiB, 5 requests per second per token with bursts of 30, 55 seconds per request. JSON-RPC batches and `subscriptions/listen` are rejected (400 `invalid_input`). Cookies are not accepted (Bearer tokens only), and browser requests from another origin are rejected (403 `origin_not_allowed`).
 - Every change is in the audit log with the token as actor.
 
+## Recovery
+
+Forgot the password, lost the TOTP device or the passkeys? Run on the server:
+
+```sh
+docker exec -it npme npme reset-admin
+```
+
+It prints a new random password once (only to your terminal, never to a log), turns TOTP off, deletes all passkeys, ends all sessions and opens the admin port to the network again (`NPME_ADMIN_ALLOW`). If the login then answers 429, wait 15 minutes or restart the container. API tokens are not changed: review them on the Tokens page. The reset is recorded in the audit log (`auth.admin_reset`).
+
+```sh
+docker exec npme npme reset-admin --admin-port-only
+```
+
+only opens the admin port to the network again (after it was limited to this machine and the admin domain stopped working). The running npme picks this up within 30 seconds, without a restart.
+
+Before the instance is claimed, there is nothing to reset: restart the container and use the new setup code from the log. On Unraid the container is named `nginx-proxy-manager-extended`; use that name, or run `npme reset-admin` in the container's console. More in the [setup guide](docs/setup.md#12-troubleshooting), including what to do without the master key.
+
 ## Security
 
+- Hardened container: npme writes only to `/data` and `/tmp`, so it runs with `--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges` (Docker 20.10 or newer; ports below 1024 in macvlan mode need no capability). The Compose files and the Unraid template use these flags, and the CI end-to-end tests run the image this way. The nginx proxy cache lives in `NPME_RUN_DIR` (`/tmp/npme`), which is RAM with `--tmpfs /tmp`; set `NPME_RUN_DIR=/data/run` for a cache on disk.
+- Admin port access: once an admin host with a valid certificate works, limit port 8081 to this machine (setup wizard step 6, Settings → Admin port 8081, or `PUT /api/v1/settings/admin-port` with `{"access":"loopback"}`; needs `settings:write` and a login session). Inside Docker, "this machine" means the inside of the container (Docker health check, `docker exec`): the Docker host is blocked too, because Docker changes the source address of published ports, and Prometheus can no longer scrape `/metrics` on port 8081 (scrape through the admin domain with a token). The switch to `loopback` works only from the admin domain or from the container itself, else 409 `admin_host_required`. npme re-reads the setting every 30 seconds; `npme reset-admin --admin-port-only` sets it back to `network` (see [Recovery](#recovery)). To close the port completely, also remove the port mapping.
+- Password login (`POST /api/v1/auth/login`) and the claim (`POST /api/v1/setup/claim`) need the header `X-NPME-Request: 1`, like every other request with the session cookie that changes something. The web UI sends it. Scripts should use API tokens (`Authorization: Bearer ...`) instead of a password login.
+- Passkeys work only on the admin domain (HTTPS through the admin host), never on the admin port. A passkey belongs to the domain it was created for; the browser origin may include a port (for example `https://npme.example.com:18443`).
 - With `-p 8081:8081`, Docker may present clients (especially over IPv6, or with Docker Desktop or rootless Docker) with an internal address inside `172.16.0.0/12`, which the default allowlist accepts. On a server that is reachable from the internet, bind the port to a LAN or VPN IP or to 127.0.0.1 (`-p 192.168.1.10:8081:8081` / `-p 127.0.0.1:8081:8081`) and set `NPME_ADMIN_ALLOW`. The active allowlist is logged at startup.
 - A token created with an API token must have an expiry, and it can't expire later than the token that created it. Revoking a token does not revoke tokens it created; they expire no later than it.
 - Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
@@ -468,11 +503,29 @@ serves a "UI not built" page.
 
 ```sh
 make e2e   # builds the image, runs the Playwright smoke tests (web/e2e) against a fresh container, removes it
+make screenshots  # renews the screenshots of docs/setup.md (docs/images) from a fresh container
 ```
+
+## Releases
+
+Releases are git tags `vX.Y.Z` ([semantic versioning](https://semver.org)). Each release publishes the image as `:X.Y.Z`, `:X.Y` (and `:X` from 1.0 on) and `:latest`, so `:latest` is always the newest release. Builds of the `main` branch are published as `:main` and `:<full commit sha>`; use them only for testing. Prereleases (`vX.Y.Z-rc.1`) get only their own tag.
+
+[CHANGELOG.md](CHANGELOG.md) lists the changes and the upgrade notes of every release; read it before you update. Every [GitHub release](https://github.com/niclas3332/nginx-proxy-manager-extended/releases) has the OpenAPI spec (`openapi.yaml`) of that version attached.
+
+Update with Compose: `docker compose pull && docker compose up -d`.
 
 ## Roadmap
 
-Planned for the next phases: a setup wizard with passkeys.
+Planned for phase 2:
+
+- Static sites (with a CLI deploy)
+- Uptime checks
+- Notifications
+- Error grouping
+- Scanner blocker
+- Backups
+- OIDC login
+- Config export and import (YAML)
 
 ## Third-party data
 

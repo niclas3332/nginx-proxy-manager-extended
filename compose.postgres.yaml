@@ -1,0 +1,78 @@
+# npme with PostgreSQL (configuration and analytics in the database; npme-data keeps certificates and keys).
+# Use it for busy sites (more than about 20 requests per second on average). Setup guide: docs/setup.md
+#
+# Before the first start, create three secret files:
+#
+#   mkdir secrets && docker run --rm ghcr.io/niclas3332/nginx-proxy-manager-extended:latest genkey > secrets/master_key
+#   openssl rand -hex 24 > secrets/postgres_password
+#   echo "postgres://npme:$(cat secrets/postgres_password)@db:5432/npme?sslmode=disable" > secrets/db_dsn
+#
+# Keep a copy of secrets/master_key somewhere safe. Without it, stored passwords, keys and certificates
+# cannot be decrypted. The containers must be able to read the files (the default mode 644 works).
+#
+# Then: docker compose -f compose.postgres.yaml up -d && docker compose -f compose.postgres.yaml logs npme
+
+services:
+  npme:
+    image: ghcr.io/niclas3332/nginx-proxy-manager-extended:latest
+    container_name: npme
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "80:8080" # HTTP of your sites
+      - "443:8443" # HTTPS of your sites
+      - "8081:8081" # admin UI (self-signed certificate); remove after the setup wizard if you like
+    volumes:
+      - npme-data:/data
+      # Optional, for the NPM importer: your Nginx Proxy Manager folder, read-only.
+      # - /path/to/npm:/import:ro
+    secrets:
+      - npme_master_key
+      - npme_db_dsn
+    environment:
+      NPME_MASTER_KEY_FILE: /run/secrets/npme_master_key
+      NPME_DB_DRIVER: postgres
+      NPME_DB_DSN_FILE: /run/secrets/npme_db_dsn
+      TZ: Etc/UTC
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    sysctls:
+      net.unix.max_dgram_qlen: 512 # keeps request bursts in the analytics
+    stop_grace_period: 30s # time to store the last requests on stop
+
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    secrets:
+      - postgres_password
+    environment:
+      POSTGRES_USER: npme
+      POSTGRES_DB: npme
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    volumes:
+      - npme-pg:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "npme", "-d", "npme"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    stop_grace_period: 30s
+
+secrets:
+  npme_master_key:
+    file: ./secrets/master_key
+  npme_db_dsn:
+    file: ./secrets/db_dsn
+  postgres_password:
+    file: ./secrets/postgres_password
+
+volumes:
+  npme-data: {}
+  npme-pg: {}
