@@ -132,30 +132,33 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, MaxBodyBytes)
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
-			api.WriteProblem(w, api.Err(http.StatusRequestEntityTooLarge, "body_too_large",
-				"The request body is larger than 1 MiB.", "Send a smaller request."))
+	// Only POST carries a JSON-RPC body; the SDK answers other methods with 405 and Allow: POST.
+	if r.Method == http.MethodPost {
+		r.Body = http.MaxBytesReader(w, r.Body, MaxBodyBytes)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+				api.WriteProblem(w, api.Err(http.StatusRequestEntityTooLarge, "body_too_large",
+					"The request body is larger than 1 MiB.", "Send a smaller request."))
+				return
+			}
+			api.WriteProblem(w, api.Err(http.StatusBadRequest, "bad_request",
+				"The request body cannot be read.", "Send the request again."))
 			return
 		}
-		api.WriteProblem(w, api.Err(http.StatusBadRequest, "bad_request",
-			"The request body cannot be read.", "Send the request again."))
-		return
-	}
-	r.Body = io.NopCloser(bytes.NewReader(body))
+		r.Body = io.NopCloser(bytes.NewReader(body))
 
-	listen, valid := bodyListen(body)
-	if !valid {
-		api.WriteProblem(w, api.Err(http.StatusBadRequest, "invalid_input",
-			"The request body is not a single valid JSON value.", "Send one JSON-RPC message or one batch array."))
-		return
-	}
-	if listen || isListen(r) {
-		api.WriteProblem(w, api.Err(http.StatusBadRequest, "invalid_input",
-			"Subscriptions are not supported.", "npme's MCP server is stateless; poll the list and get tools instead."))
-		return
+		listen, valid := bodyListen(body)
+		if !valid {
+			api.WriteProblem(w, api.Err(http.StatusBadRequest, "invalid_input",
+				"The request body is not a single valid JSON value.", "Send one JSON-RPC message or one batch array."))
+			return
+		}
+		if listen || isListen(r) {
+			api.WriteProblem(w, api.Err(http.StatusBadRequest, "invalid_input",
+				"Subscriptions are not supported.", "npme's MCP server is stateless; poll the list and get tools instead."))
+			return
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(authz.WithPrincipal(r.Context(), p), requestTimeout)
@@ -182,6 +185,7 @@ func bodyListen(body []byte) (listen, valid bool) {
 		return false, false
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber() // a number beyond float64 (1e400) is valid JSON
 	first, err := dec.Token()
 	if err != nil {
 		return false, false

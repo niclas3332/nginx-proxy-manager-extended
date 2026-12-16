@@ -201,6 +201,24 @@ func TestHandlerGate(t *testing.T) {
 		}
 	}
 
+	// GET (the SSE probe of clients) keeps the SDK's 405 with Allow: POST.
+	getTok, _, err := tokens.Create(ctx, authz.SessionPrincipal(user.ID, "admin"), "get",
+		[]authz.Grant{{Scope: authz.ScopeHostsRead, Kind: authz.KindAll, ID: "*"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	greq, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	greq.Header.Set("Authorization", "Bearer "+getTok)
+	greq.Header.Set("Accept", "text/event-stream")
+	gres, err := srv.Client().Do(greq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gres.Body.Close()
+	if gres.StatusCode != http.StatusMethodNotAllowed || gres.Header.Get("Allow") != "POST" {
+		t.Fatalf("GET: %d, Allow %q", gres.StatusCode, gres.Header.Get("Allow"))
+	}
+
 	// Request 3 passes, request 4 is over the burst of 3.
 	if res, b = post(list, bearer); res.StatusCode != 200 {
 		t.Fatalf("request 3: %d %s", res.StatusCode, b)
