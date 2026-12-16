@@ -14,4 +14,8 @@ export const qk = {
   dnsCredentials: ["dns-credentials"] as const,
   dnsProviders: ["dns-providers"] as const,
   analyticsSettings: ["settings", "analytics"] as const,
+  tokens: ["tokens"] as const,
+  tokenPresets: ["tokens", "presets"] as const,
+  tokenScopes: ["tokens", "scopes"] as const,
+  audit: ["audit"] as const,
 };
