@@ -25,4 +25,5 @@ export const qk = {
   tokenPresets: ["tokens", "presets"] as const,
   tokenScopes: ["tokens", "scopes"] as const,
   audit: ["audit"] as const,
+  npmImport: ["import", "npm"] as const,
 };

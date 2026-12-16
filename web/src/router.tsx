@@ -61,6 +61,7 @@ export const router = createBrowserRouter(
         { path: "analytics/live", lazy: page(() => import("./features/analytics/LivePage"), (m) => m.LivePage) },
         { path: "tokens", lazy: page(() => import("./features/tokens/TokensPage"), (m) => m.TokensPage) },
         { path: "audit", lazy: page(() => import("./features/audit/AuditPage"), (m) => m.AuditPage) },
+        { path: "import", lazy: page(() => import("./features/import/ImportPage"), (m) => m.ImportPage) },
         { path: "settings", lazy: page(() => import("./features/settings/SettingsPage"), (m) => m.SettingsPage) },
         { path: "account", lazy: page(() => import("./features/auth/AccountPage"), (m) => m.AccountPage) },
         { path: "*", Component: NotFoundPage },
