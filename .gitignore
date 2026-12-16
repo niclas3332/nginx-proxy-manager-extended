@@ -16,6 +16,7 @@ coverage.*
 node_modules/
 /web/test-results/
 /web/playwright-report/
+.playwright-mcp/
 /internal/webui/dist/*
 !/internal/webui/dist/.gitkeep
 

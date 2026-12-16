@@ -8,12 +8,12 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 1 : 0,
+  retries: 0, // the suite is serial and claims the instance once, so a retry cannot pass
   reporter: process.env.CI ? [["list"], ["github"]] : "list",
   use: {
     baseURL: process.env.NPME_E2E_URL ?? "https://127.0.0.1:18081",
     ignoreHTTPSErrors: true,
-    trace: "on-first-retry",
+    trace: "retain-on-failure",
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
 });

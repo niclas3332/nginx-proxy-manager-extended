@@ -16,7 +16,7 @@ export default defineConfig({
     // Dev loop: `make dev-api` serves the API on the admin port (self-signed TLS). No changeOrigin, so the API
     // sees the browser's Host; SSE responses pass through the proxy unbuffered.
     proxy: {
-      "/api": { target: process.env.NPME_API ?? "https://127.0.0.1:8081", secure: false },
+      "/api": { target: process.env.NPME_API || "https://127.0.0.1:8081", secure: false },
     },
   },
   test: {

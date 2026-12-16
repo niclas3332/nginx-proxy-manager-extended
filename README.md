@@ -278,7 +278,7 @@ make test-nginx # all tests with a real nginx in a Debian container (needs Docke
 make pebble-up test-acme pebble-down  # ACME issuer test against a local Pebble CA (needs Docker)
 ```
 
-The web UI lives in `web/` (React, TypeScript, Vite, Tailwind CSS; Node.js 22 or newer). For development, run
+The web UI lives in `web/` (React, TypeScript, Vite, Tailwind CSS; Node.js 22.13 or a newer 22.x, or Node.js 24 or newer). For development, run
 the API and the Vite dev server side by side; Vite proxies `/api` to the API:
 
 ```sh
