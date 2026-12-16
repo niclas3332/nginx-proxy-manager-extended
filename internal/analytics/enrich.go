@@ -1,0 +1,306 @@
+package analytics
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"math"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/mileusna/useragent"
+)
+
+// Request is one normalized access log entry. Every string is valid UTF-8 without NUL bytes and cut to its limit.
+type Request struct {
+	TS                                       int64 // unix ms UTC
+	HostID, Domain, Method, Path, Query      string
+	Proto                                    string
+	Status                                   int
+	BytesOut, BytesIn, RequestMS, UpstreamMS int64 // UpstreamMS -1 = no upstream
+	UpstreamAddr                             string
+	UpstreamStatus                           int // 0 = none
+	UpstreamError                            bool
+	IP                                       netip.Addr // full client IP (IPv4-mapped IPv6 unmapped)
+	UA, Referrer, ReferrerDomain, TLS        string
+	Cache, RequestID, CFRay, CFCountry       string
+}
+
+// Byte limits of stored strings.
+const (
+	maxPath         = 32 << 10
+	maxQuery        = 8 << 10
+	maxReferrer     = 8 << 10
+	maxUA           = 4 << 10
+	maxUpstreamAddr = 512
+	maxField        = 256
+)
+
+var hostIDRe = regexp.MustCompile(`^[a-z0-9-]{0,64}$`)
+
+// Normalize turns a parsed log line into a Request (ingest and text hygiene rules).
+// It fails when msec, status or remote_addr is missing or invalid, or a number field is not a number.
+func Normalize(l Line, s *Snapshot) (Request, error) {
+	var r Request
+	var err error
+	if r.TS, err = parseMsec(l.Msec); err != nil {
+		return Request{}, err
+	}
+	if r.Status, err = strconv.Atoi(l.Status); err != nil {
+		return Request{}, fmt.Errorf("status %q: %w", l.Status, err)
+	}
+	ip, err := netip.ParseAddr(l.RemoteAddr)
+	if err != nil {
+		return Request{}, fmt.Errorf("remote_addr: %w", err)
+	}
+	r.IP = ip.Unmap()
+	if r.BytesOut, err = parseCount(l.BytesSent); err != nil {
+		return Request{}, fmt.Errorf("bytes_sent: %w", err)
+	}
+	if r.BytesIn, err = parseCount(l.RequestLength); err != nil {
+		return Request{}, fmt.Errorf("request_length: %w", err)
+	}
+	if r.RequestMS, err = parseSeconds(l.RequestTime); err != nil {
+		return Request{}, fmt.Errorf("request_time: %w", err)
+	}
+	if r.RequestMS < 0 {
+		r.RequestMS = 0
+	}
+
+	r.UpstreamMS = -1
+	if v := lastValue(l.UpstreamTime); v != "" {
+		if r.UpstreamMS, err = parseSeconds(v); err != nil {
+			return Request{}, fmt.Errorf("upstream_time: %w", err)
+		}
+	}
+	if v := lastValue(l.UpstreamStatus); v != "" {
+		if r.UpstreamStatus, err = strconv.Atoi(v); err != nil {
+			return Request{}, fmt.Errorf("upstream_status: %w", err)
+		}
+	}
+	r.UpstreamError = r.UpstreamStatus >= 500 || (r.UpstreamStatus == 0 && (r.Status == 502 || r.Status == 504))
+	r.UpstreamAddr = clean(lastValue(l.UpstreamAddr), maxUpstreamAddr)
+
+	if hostIDRe.MatchString(l.HostID) {
+		r.HostID = l.HostID
+	}
+	r.Domain = clean(s.Domain(r.HostID, l.Host), maxField)
+
+	path, query, _ := strings.Cut(l.URI, "?")
+	r.Path = clean(path, maxPath)
+	r.Query = clean(StripQuery(query), maxQuery)
+	r.Method = clean(l.Method, maxField)
+	r.Proto = clean(l.Proto, maxField)
+	r.UA = clean(dash(l.UA), maxUA)
+	r.Referrer, r.ReferrerDomain = cleanReferrer(dash(l.Referer))
+	r.TLS = clean(dash(l.TLS), maxField)
+	r.Cache = clean(dash(l.Cache), maxField)
+	r.RequestID = clean(dash(l.RequestID), maxField)
+	if l.TrustedProxy == "1" {
+		r.CFRay = clean(dash(l.CFRay), maxField)
+		r.CFCountry = clean(dash(l.CFCountry), maxField)
+	}
+	return r, nil
+}
+
+// secretParams are query parameter names (lowercased, decoded) that are never stored.
+var secretParams = map[string]bool{
+	"token": true, "access_token": true, "refresh_token": true, "id_token": true, "password": true, "passwd": true,
+	"pass": true, "pwd": true, "secret": true, "client_secret": true, "key": true, "api_key": true, "apikey": true,
+	"auth": true, "authorization": true, "code": true, "session": true, "sessionid": true, "sid": true, "sig": true,
+	"signature": true, "jwt": true,
+}
+
+// StripQuery drops every &-separated parameter whose percent-decoded, lowercased name is a secret name.
+// The other parameters keep their order and raw form.
+func StripQuery(q string) string {
+	if q == "" {
+		return ""
+	}
+	parts := strings.Split(q, "&")
+	kept := parts[:0]
+	for _, p := range parts {
+		name, _, _ := strings.Cut(p, "=")
+		if dec, err := url.QueryUnescape(name); err == nil {
+			name = dec
+		}
+		if !secretParams[strings.ToLower(name)] {
+			kept = append(kept, p)
+		}
+	}
+	return strings.Join(kept, "&")
+}
+
+// TruncateIP returns the /24 (IPv4) or /48 (IPv6) network of a as CIDR text; IPv4-mapped IPv6 is unmapped first.
+func TruncateIP(a netip.Addr) string {
+	if !a.IsValid() {
+		return ""
+	}
+	a = a.Unmap()
+	bits := 48
+	if a.Is4() {
+		bits = 24
+	}
+	p, err := a.Prefix(bits)
+	if err != nil {
+		return ""
+	}
+	return p.String()
+}
+
+// Client is the classified user agent.
+type Client struct {
+	Browser, OS, Device string // Device: desktop|mobile|tablet|bot|other
+	Bot                 bool
+}
+
+var botWords = []string{"bot", "crawl", "spider", "slurp", "curl", "wget", "python-requests", "go-http-client", "headless"}
+
+// ClassifyUA parses a user agent. Empty agents and agents with typical bot words count as bots.
+func ClassifyUA(ua string) Client {
+	p := useragent.Parse(ua)
+	c := Client{Browser: clean(p.Name, maxField), OS: clean(p.OS, maxField), Bot: p.Bot || ua == ""}
+	if !c.Bot {
+		lower := strings.ToLower(ua)
+		for _, w := range botWords {
+			if strings.Contains(lower, w) {
+				c.Bot = true
+				break
+			}
+		}
+	}
+	switch {
+	case c.Bot:
+		c.Device = "bot"
+	case p.Tablet:
+		c.Device = "tablet"
+	case p.Mobile:
+		c.Device = "mobile"
+	case p.Desktop:
+		c.Device = "desktop"
+	default:
+		c.Device = "other"
+	}
+	return c
+}
+
+// StatusClass returns 1..5 for status codes 100..599, else 0.
+func StatusClass(status int) int {
+	if status < 100 || status > 599 {
+		return 0
+	}
+	return status / 100
+}
+
+// VisitorHash is the first 8 bytes of SHA-256(salt ‖ ip ‖ 0x00 ‖ ua ‖ 0x00 ‖ domain) as int64.
+func VisitorHash(salt []byte, ip, ua, domain string) int64 {
+	h := sha256.New()
+	h.Write(salt)
+	h.Write([]byte(ip))
+	h.Write([]byte{0})
+	h.Write([]byte(ua))
+	h.Write([]byte{0})
+	h.Write([]byte(domain))
+	return int64(binary.BigEndian.Uint64(h.Sum(nil)[:8]))
+}
+
+// clean makes s valid UTF-8 without NUL bytes and cuts it to at most max bytes at a rune boundary.
+func clean(s string, max int) string {
+	s = strings.ReplaceAll(strings.ToValidUTF8(s, "�"), "\x00", "")
+	if len(s) <= max {
+		return s
+	}
+	i := max
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
+}
+
+// cleanReferrer strips secret query parameters, the fragment and user info from a referrer URL and
+// returns it with its lowercased host name.
+func cleanReferrer(ref string) (string, string) {
+	if ref == "" {
+		return "", ""
+	}
+	ref, _, _ = strings.Cut(ref, "#")
+	base, query, hasQuery := strings.Cut(ref, "?")
+	domain := ""
+	if u, err := url.Parse(base); err == nil {
+		domain = strings.ToLower(u.Hostname())
+		if u.User != nil {
+			u.User = nil
+			base = u.String()
+		}
+	}
+	if hasQuery {
+		if q := StripQuery(query); q != "" {
+			base += "?" + q
+		}
+	}
+	return clean(base, maxReferrer), clean(domain, maxField)
+}
+
+// dash maps nginx's "-" (no value) to "".
+func dash(s string) string {
+	if s == "-" {
+		return ""
+	}
+	return s
+}
+
+// lastValue returns the last of several upstream values ("a, b" or "a : b"); "-" is none.
+func lastValue(s string) string {
+	if i := max(strings.LastIndex(s, ", "), strings.LastIndex(s, " : ")); i >= 0 {
+		s = s[i+2:]
+	}
+	return dash(strings.TrimSpace(s))
+}
+
+// parseMsec parses nginx $msec ("1765886400.123") into unix ms.
+func parseMsec(s string) (int64, error) {
+	sec, frac, _ := strings.Cut(s, ".")
+	n, err := strconv.ParseInt(sec, 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("msec %q: invalid", s)
+	}
+	ms := int64(0)
+	if frac != "" {
+		frac = (frac + "000")[:3]
+		f, err := strconv.ParseInt(frac, 10, 64)
+		if err != nil || f < 0 {
+			return 0, fmt.Errorf("msec %q: invalid", s)
+		}
+		ms = f
+	}
+	return n*1000 + ms, nil
+}
+
+// parseCount parses a non-negative integer; "" and "-" are 0.
+func parseCount(s string) (int64, error) {
+	if s = dash(s); s == "" {
+		return 0, nil
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n < 0 {
+		return 0, errors.New("not a count")
+	}
+	return n, nil
+}
+
+// parseSeconds parses nginx seconds with ms resolution ("0.010") into ms; "" and "-" are 0.
+func parseSeconds(s string) (int64, error) {
+	if s = dash(s); s == "" {
+		return 0, nil
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, errors.New("not a duration")
+	}
+	return int64(math.Round(f * 1000)), nil
+}

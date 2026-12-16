@@ -1,0 +1,70 @@
+package analytics
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+// Line is one access log entry as nginx writes it (log_format npme_json). All values are strings;
+// "-" or "" means empty for most variables.
+type Line struct {
+	Msec             string `json:"msec"`
+	HostID           string `json:"host_id"`
+	Host             string `json:"host"`
+	Method           string `json:"method"`
+	URI              string `json:"uri"`
+	Status           string `json:"status"`
+	Proto            string `json:"proto"`
+	BytesSent        string `json:"bytes_sent"`
+	RequestLength    string `json:"request_length"`
+	RequestTime      string `json:"request_time"`
+	UpstreamTime     string `json:"upstream_time"`
+	UpstreamAddr     string `json:"upstream_addr"`
+	UpstreamStatus   string `json:"upstream_status"`
+	RemoteAddr       string `json:"remote_addr"`
+	RealIPRemoteAddr string `json:"realip_remote_addr"`
+	UA               string `json:"ua"`
+	Referer          string `json:"referer"`
+	TLS              string `json:"tls"`
+	Cache            string `json:"cache"`
+	RequestID        string `json:"request_id"`
+	CFRay            string `json:"cf_ray"`
+	CFCountry        string `json:"cf_country"`
+	TrustedProxy     string `json:"trusted_proxy"`
+}
+
+// syslogTag is the tag nginx sets with "nohostname,tag=npme".
+var syslogTag = []byte("npme: ")
+
+// ParseDatagram parses one syslog datagram from nginx: "<PRI>Mmm dd hh:mm:ss npme: <json>".
+// Any other framing or tag and invalid JSON are errors.
+func ParseDatagram(b []byte) (Line, error) {
+	var l Line
+	if len(b) < 2 || b[0] != '<' {
+		return l, errors.New("syslog: missing priority")
+	}
+	end := bytes.IndexByte(b[:min(len(b), 5)], '>')
+	if end < 2 {
+		return l, errors.New("syslog: invalid priority")
+	}
+	for _, c := range b[1:end] {
+		if c < '0' || c > '9' {
+			return l, errors.New("syslog: invalid priority")
+		}
+	}
+	rest := b[end+1:]
+	// Timestamp "Mmm dd hh:mm:ss" (15 bytes, day space-padded) and one space.
+	if len(rest) < 16 || rest[15] != ' ' {
+		return l, errors.New("syslog: invalid timestamp")
+	}
+	rest = rest[16:]
+	if !bytes.HasPrefix(rest, syslogTag) {
+		return l, errors.New("syslog: unexpected tag")
+	}
+	if err := json.Unmarshal(rest[len(syslogTag):], &l); err != nil {
+		return Line{}, fmt.Errorf("access log json: %w", err)
+	}
+	return l, nil
+}
