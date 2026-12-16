@@ -192,6 +192,18 @@ func TestBuildPlan(t *testing.T) {
 		if h := item(t, p, "proxy_host:1"); h.Status != "blocked" || !hasIssue(h, "dependency_blocked") {
 			t.Fatalf("other rules: proxy_host:1 = %+v", h)
 		}
+		// an NPM list with an invalid rule stays blocked even when the valid rest equals an existing list
+		s := Snapshot{AccessLists: []AccessList{{ID: 1, Name: "Office", Clients: []AccessClient{
+			{Address: "198.51.100.0/24", Directive: "allow"}, {Address: "bad.host.name", Directive: "deny"}}}}}
+		valid := hosts.AccessList{ID: "ex-office", Name: "Office", Satisfy: "all", Rules: []hosts.IPRule{
+			{Action: "allow", CIDR: "198.51.100.0/24"}, {Action: "deny", CIDR: "0.0.0.0/0"}, {Action: "deny", CIDR: "::/0"}}}
+		bp, err := BuildPlan(s, Files{}, Existing{AccessLists: []hosts.AccessList{valid}}, ck)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if it := item(t, bp, "access_list:1"); it.Status != "blocked" || !hasIssue(it, "ip_rule_invalid") {
+			t.Fatalf("invalid rule: access_list:1 = %+v", it)
+		}
 	})
 
 	t.Run("stable dns credential names", func(t *testing.T) {

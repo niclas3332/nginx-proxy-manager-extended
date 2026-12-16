@@ -748,7 +748,9 @@ func (p *planner) accessList(a AccessList) *Item {
 	}
 	it.Summary = oneLine(fmt.Sprintf("satisfy %s, %s, %s", al.Satisfy, plural(len(al.Users), "user"), plural(len(al.Rules), "IP rule")), 200)
 	if i := slices.IndexFunc(p.ex.AccessLists, func(e hosts.AccessList) bool { return e.Name == name }); i >= 0 {
-		if e := p.ex.AccessLists[i]; sameAccessList(e, al) {
+		// a list with blocking issues is never "exists": that would drop the issues and attach hosts to a list
+		// that may grant more than NPM's
+		if e := p.ex.AccessLists[i]; !it.blocked() && sameAccessList(e, al) {
 			it.exists(e.ID, fmt.Sprintf("access list %q", name))
 			return it
 		}
