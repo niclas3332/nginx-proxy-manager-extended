@@ -1,0 +1,169 @@
+import { ArrowLeft, Lock, SearchX } from "lucide-react";
+import { Link, useParams, useSearchParams } from "react-router";
+import { ApiError } from "../../api/client";
+import { EmptyState } from "../../components/EmptyState";
+import { PageHeader } from "../../components/PageHeader";
+import { QueryState } from "../../components/QueryState";
+import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import { cn } from "../../lib/cn";
+import { useCan } from "../auth/useMe";
+import { useHost, useHosts } from "./api";
+import { HostForm } from "./HostForm";
+import { kindMeta } from "./kinds";
+import { isKind, kinds, type Kind } from "./model";
+
+function BackLink() {
+  return (
+    <Link to="/hosts" className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink">
+      <ArrowLeft className="size-4" aria-hidden />
+      Hosts
+    </Link>
+  );
+}
+
+function NeedsSettingsWrite() {
+  return (
+    <EmptyState
+      icon={<Lock />}
+      title="Only administrators can manage the admin host"
+      description="Serving the admin UI through nginx needs the settings:write permission."
+      action={
+        <Button asChild variant="secondary">
+          <Link to="/hosts">Back to hosts</Link>
+        </Button>
+      }
+    />
+  );
+}
+
+/** Kind picker of /hosts/new without a valid ?kind=. */
+function KindPicker() {
+  const can = useCan();
+  const hosts = useHosts();
+  const adminExists = hosts.data?.some((h) => h.kind === "admin") ?? false;
+  const shown = kinds.filter((k) => k !== "admin" || can("settings:write", "host", "*"));
+  return (
+    <>
+      <PageHeader title="Add host" description="What should nginx do with the requests?" />
+      <ul className="grid gap-3 sm:grid-cols-2">
+        {shown.map((k) => {
+          const { label, icon: Icon, description } = kindMeta[k];
+          const blocked = k === "admin" && adminExists;
+          const body = (
+            <>
+              <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent">
+                <Icon className="size-4.5" aria-hidden />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[15px] font-medium">{k === "dead" ? "404 host" : label}</span>
+                <span className="mt-0.5 block text-[13px] text-muted">
+                  {blocked ? "There is already an admin host. There can be only one; edit it in the list." : description}
+                </span>
+              </span>
+            </>
+          );
+          const cls = "flex h-full items-start gap-3 rounded-xl border border-line bg-surface p-4 text-left";
+          return (
+            <li key={k}>
+              {blocked ? (
+                <div className={cn(cls, "opacity-60")} aria-disabled>
+                  {body}
+                </div>
+              ) : (
+                <Link to={`/hosts/new?kind=${k}`} className={cn(cls, "transition-colors hover:border-accent hover:bg-accent-soft/40")}>
+                  {body}
+                </Link>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </>
+  );
+}
+
+const newTitle: Record<Kind, string> = {
+  proxy: "New proxy host",
+  redirect: "New redirect host",
+  stream: "New stream host",
+  dead: "New 404 host",
+  admin: "New admin host",
+};
+
+function NewHost({ kind }: { kind: Kind }) {
+  const can = useCan();
+  const meta = kindMeta[kind];
+  return (
+    <>
+      <BackLink />
+      <PageHeader title={newTitle[kind]} description={meta.description} />
+      {kind === "admin" && !can("settings:write", "host", "*") ? <NeedsSettingsWrite /> : <HostForm key={kind} kind={kind} />}
+    </>
+  );
+}
+
+function EditHost({ id }: { id: string }) {
+  const host = useHost(id);
+  const can = useCan();
+  if (host.error instanceof ApiError && host.error.status === 404) {
+    return (
+      <>
+        <BackLink />
+        <EmptyState
+          icon={<SearchX />}
+          title="Host not found"
+          description="It may have been deleted. The hosts list shows all hosts."
+          action={
+            <Button asChild variant="secondary">
+              <Link to="/hosts">Back to hosts</Link>
+            </Button>
+          }
+        />
+      </>
+    );
+  }
+  return (
+    <>
+      <BackLink />
+      <QueryState query={host}>
+        {(h) => {
+          const kind = isKind(h.kind) ? h.kind : "proxy";
+          const meta = kindMeta[kind];
+          return (
+            <>
+              <PageHeader
+                title={h.name}
+                description={meta.description}
+                actions={
+                  <>
+                    <Badge tone="accent">{meta.label}</Badge>
+                    {!h.enabled && (
+                      <Badge tone="neutral" dot>
+                        Disabled
+                      </Badge>
+                    )}
+                  </>
+                }
+              />
+              {kind === "admin" && !can("settings:write", "host", "*") ? (
+                <NeedsSettingsWrite />
+              ) : (
+                <HostForm key={`${h.id}-${h.updated_at}`} host={h} kind={kind} />
+              )}
+            </>
+          );
+        }}
+      </QueryState>
+    </>
+  );
+}
+
+/** /hosts/new (kind picker, then the form of ?kind=) and /hosts/:id. */
+export function HostEditPage() {
+  const { id } = useParams();
+  const [params] = useSearchParams();
+  if (id) return <EditHost id={id} />;
+  const kind = params.get("kind");
+  return isKind(kind) ? <NewHost kind={kind} /> : <KindPicker />;
+}

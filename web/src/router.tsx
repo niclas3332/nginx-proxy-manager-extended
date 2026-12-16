@@ -49,7 +49,9 @@ export const router = createBrowserRouter(
       HydrateFallback: AppLoading,
       children: [
         { index: true, ...placeholder("Dashboard") },
-        { path: "hosts", ...placeholder("Hosts") },
+        { path: "hosts", lazy: page(() => import("./features/hosts/HostsPage"), (m) => m.HostsPage) },
+        { path: "hosts/new", lazy: page(() => import("./features/hosts/HostEditPage"), (m) => m.HostEditPage) },
+        { path: "hosts/:id", lazy: page(() => import("./features/hosts/HostEditPage"), (m) => m.HostEditPage) },
         { path: "access-lists", ...placeholder("Access lists") },
         { path: "networks", ...placeholder("Networks") },
         { path: "proxy-profiles", ...placeholder("Proxy profiles") },

@@ -1,0 +1,31 @@
+import { Ban, Cable, CornerUpRight, Globe, LayoutPanelLeft, type LucideIcon } from "lucide-react";
+import type { Kind } from "./model";
+
+/** Name, icon and one-line explanation of each host kind (list badges, kind picker, page titles). */
+export const kindMeta: Record<Kind, { label: string; icon: LucideIcon; description: string }> = {
+  proxy: {
+    label: "Proxy",
+    icon: Globe,
+    description: "Forwards requests for your domains to a service, for example a container or a server in your network.",
+  },
+  redirect: {
+    label: "Redirect",
+    icon: CornerUpRight,
+    description: "Sends visitors on to another domain, for example from an old name to a new one.",
+  },
+  stream: {
+    label: "Stream",
+    icon: Cable,
+    description: "Forwards raw TCP or UDP traffic on a port, for example for SSH, a database or a game server.",
+  },
+  dead: {
+    label: "404",
+    icon: Ban,
+    description: "Answers every request with 404 Not Found, so a domain shows nothing.",
+  },
+  admin: {
+    label: "Admin UI",
+    icon: LayoutPanelLeft,
+    description: "Serves this admin UI through nginx under your own domain, always with HTTPS.",
+  },
+};

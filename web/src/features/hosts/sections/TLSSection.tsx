@@ -1,0 +1,117 @@
+import { Link } from "react-router";
+import { Controller } from "react-hook-form";
+import { FormField } from "../../../components/FormField";
+import { Select, type SelectOption } from "../../../components/ui/select";
+import { certState, type Certificate, type CertState } from "../../../lib/certs";
+import { errorOf, Section, SwitchField, type HostFormApi } from "./fields";
+
+// Radix Select does not allow "" as a value.
+const none = "none";
+
+const stateText: Record<CertState, string> = {
+  valid: "valid",
+  expiring: "expires soon",
+  expired: "expired",
+  pending: "waiting to be issued",
+  failed: "issuing failed",
+};
+
+function certOptions(certs: Certificate[], withNone: boolean): SelectOption[] {
+  const now = Date.now();
+  const opts: SelectOption[] = certs.map((c) => ({
+    value: c.id,
+    label: c.name,
+    description: `${(c.domains ?? []).join(", ") || "no domains"} · ${stateText[certState(c, now)]}`,
+  }));
+  return withNone ? [{ value: none, label: "No certificate (HTTP only)" }, ...opts] : opts;
+}
+
+/**
+ * Certificate and HTTPS options. Admin hosts need a certificate and always use HTTPS with HTTP/2 and HSTS, so they
+ * get no switches.
+ */
+export function TLSSection({ form, certificates, certsError }: { form: HostFormApi; certificates: Certificate[]; certsError: boolean }) {
+  const kind = form.watch("kind");
+  const admin = kind === "admin";
+  const certId = form.watch("certificate_id");
+  const hsts = form.watch("tls.hsts");
+  const known = certificates.some((c) => c.id === certId);
+  const options = certOptions(certificates, !admin);
+  if (certId && !known) options.push({ value: certId, label: "Certificate not visible to you", description: certId });
+  const clearHTTPS = () => {
+    form.setValue("tls.force_https", false);
+    form.setValue("tls.hsts", false);
+    form.setValue("tls.hsts_subdomains", false);
+  };
+  return (
+    <Section
+      title="HTTPS"
+      description={
+        admin
+          ? "The admin UI is only served over HTTPS (with HTTP/2 and HSTS). Until the certificate is issued, the address answers 503."
+          : "With a certificate, visitors can use https://. The host stays HTTP-only until the certificate has been issued."
+      }
+    >
+      <Controller
+        control={form.control}
+        name="certificate_id"
+        rules={{ validate: (v) => !admin || v !== "" || "Choose a certificate. The admin UI needs HTTPS." }}
+        render={({ field }) => (
+          <FormField
+            label="Certificate"
+            required={admin}
+            error={errorOf(form, "certificate_id")}
+            help={
+              certsError ? (
+                "You may not list certificates. The current choice is kept."
+              ) : (
+                <>
+                  Must cover the domains above. Add certificates on the <Link to="/certificates" className="text-accent underline-offset-2 hover:underline">Certificates</Link> page.
+                </>
+              )
+            }
+          >
+            <Select
+              value={field.value || (admin ? undefined : none)}
+              onValueChange={(v) => {
+                const id = v === none ? "" : v;
+                field.onChange(id);
+                if (!id) clearHTTPS();
+              }}
+              options={options}
+              placeholder="Choose a certificate"
+              disabled={certsError}
+            />
+          </FormField>
+        )}
+      />
+      {!admin && (
+        <div className="space-y-4 border-t border-line pt-4">
+          <SwitchField
+            form={form}
+            name="tls.force_https"
+            label="Force HTTPS"
+            help="Sends visitors who open http:// to https://."
+            disabled={!certId}
+          />
+          <SwitchField form={form} name="tls.http2" label="HTTP/2" help="Faster page loads over HTTPS. Leave on unless a client has problems." />
+          <SwitchField
+            form={form}
+            name="tls.hsts"
+            label="HSTS"
+            help="Tells browsers to use only HTTPS for this domain for two years. Hard to undo: turn on when HTTPS works."
+            disabled={!certId}
+            onChanged={(v) => !v && form.setValue("tls.hsts_subdomains", false)}
+          />
+          <SwitchField
+            form={form}
+            name="tls.hsts_subdomains"
+            label="HSTS for subdomains"
+            help="Applies HSTS to every subdomain too. Only when all subdomains have HTTPS."
+            disabled={!certId || !hsts}
+          />
+        </div>
+      )}
+    </Section>
+  );
+}

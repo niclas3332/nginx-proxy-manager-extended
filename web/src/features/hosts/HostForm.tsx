@@ -1,0 +1,230 @@
+import { CircleAlert } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useForm, useWatch, type Control, type FieldPath } from "react-hook-form";
+import { Link, useNavigate } from "react-router";
+import type { Problem } from "../../api/client";
+import { ChangePreviewDialog } from "../../components/ChangePreviewDialog";
+import { CodeBlock } from "../../components/CodeBlock";
+import { ProblemAlert } from "../../components/ProblemAlert";
+import { Button } from "../../components/ui/button";
+import { toast } from "../../components/ui/toast";
+import { fieldErrors, problemCode } from "../../lib/problem";
+import { useDryRunSave } from "../../lib/useDryRunSave";
+import { useCan } from "../auth/useMe";
+import {
+  saveHost,
+  useAccessLists,
+  useAnalyticsSettings,
+  useCertificates,
+  useNetworks,
+  useProxyProfiles,
+  type Host,
+  type HostInput,
+} from "./api";
+import { formFieldErrors, hasField, hasSnippetSection, sourceOf, targetOf, toBody, toForm, type HostFormValues, type Kind } from "./model";
+import { AccessSection } from "./sections/AccessSection";
+import { GeneralSection } from "./sections/GeneralSection";
+import { LocationsSection } from "./sections/LocationsSection";
+import { NetworkSection } from "./sections/NetworkSection";
+import { PrivacySection } from "./sections/PrivacySection";
+import { ProfilesSection } from "./sections/ProfilesSection";
+import { ProxySection } from "./sections/ProxySection";
+import { RedirectSection } from "./sections/RedirectSection";
+import { SnippetSection } from "./sections/SnippetSection";
+import { StreamSection } from "./sections/StreamSection";
+import { TLSSection } from "./sections/TLSSection";
+
+/** Problems that belong to one field: shown there as "detail hint". */
+const codeFields: Record<string, FieldPath<HostFormValues>> = {
+  domain_taken: "domains",
+  port_taken: "stream.port",
+  port_unavailable: "stream.port",
+  name_taken: "name",
+};
+
+type MappedProblem = {
+  /** Errors to show at form fields. */
+  fields: { name: FieldPath<HostFormValues>; message: string }[];
+  /** What the alert below the form shows; null when everything is shown at fields. */
+  alert: Problem | null;
+};
+
+function mapProblem(p: Problem, v: HostFormValues, canSnippets: boolean): MappedProblem {
+  const single = codeFields[p.code];
+  if (single && hasField(single, v.kind, canSnippets)) {
+    return { fields: [{ name: single, message: [p.detail, p.hint].filter(Boolean).join(" ") }], alert: null };
+  }
+  const all = formFieldErrors(fieldErrors(p), v);
+  const placed = all.filter((e) => hasField(e.name, v.kind, canSnippets));
+  const fields = placed.map((e) => ({ name: e.name as FieldPath<HostFormValues>, message: e.message }));
+  if (all.length > 0 && placed.length === all.length) {
+    return { fields, alert: { status: p.status, code: p.code, detail: "Fix the fields marked in red, then preview again." } };
+  }
+  // Field errors that have no input stay in the alert's list; drop the ones shown at fields.
+  const shown = new Set(placed.map((e) => e.raw));
+  const errors = p.errors?.filter((e) => !e.location || !shown.has(e.location.replace(/^body\.?/, "").replace(/\[(\d+)\]/g, ".$1")));
+  return { fields, alert: { ...p, errors } };
+}
+
+/** Live summary at the top of the form: where requests come in and where npme sends them. */
+function RouteSummary({ control }: { control: Control<HostFormValues> }) {
+  const v = useWatch({ control }) as HostFormValues;
+  const from = sourceOf(v);
+  const to = targetOf(v);
+  const first = from[0];
+  return (
+    <div className="flex items-center gap-3 overflow-hidden rounded-xl border border-line bg-surface px-4 py-3 font-mono text-[13px]">
+      <span className="min-w-0 truncate">
+        {first ? (
+          <>
+            {first}
+            {from.length > 1 && <span className="text-muted"> +{from.length - 1}</span>}
+          </>
+        ) : (
+          <span className="font-sans text-muted">{v.kind === "stream" ? "port" : "your domain"}</span>
+        )}
+      </span>
+      {/* The node in the middle is npme, as in the logo. */}
+      <span aria-hidden className="relative h-px min-w-10 flex-1 bg-line">
+        <span className="absolute top-1/2 left-1/2 size-2.5 -translate-1/2 rounded-full bg-accent ring-4 ring-surface" />
+      </span>
+      <span className="min-w-0 truncate text-right">{to || <span className="font-sans text-muted">target</span>}</span>
+      <span className="sr-only">
+        Requests for {from.join(", ") || "this host"} go to {to || "the target you enter below"}.
+      </span>
+    </div>
+  );
+}
+
+function NginxError({ problem }: { problem: Problem }) {
+  return (
+    <div role="alert" className="space-y-3 rounded-lg border border-danger/30 bg-danger-soft px-3.5 py-3 text-sm">
+      <div className="flex gap-3">
+        <CircleAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden />
+        <div className="space-y-1">
+          <p className="font-medium">nginx rejected the new configuration. Nothing was changed.</p>
+          {problem.hint && <p className="text-[13px] text-muted">{problem.hint}</p>}
+        </div>
+      </div>
+      {problem.detail && <CodeBlock text={problem.detail} copy className="bg-surface" />}
+    </div>
+  );
+}
+
+/**
+ * Create or edit form of a host. kind is fixed for the life of the form. Save flow: Preview changes (dry run) →
+ * nginx diff → Save.
+ */
+export function HostForm({ host, kind }: { host?: Host; kind: Kind }) {
+  const navigate = useNavigate();
+  const can = useCan();
+  const id = host?.id;
+  const canSnippets = can("hosts:snippets", "host", id ?? "*");
+  const form = useForm<HostFormValues>({ defaultValues: toForm(host, kind), shouldFocusError: false });
+
+  const certs = useCertificates();
+  const accessLists = useAccessLists();
+  const networks = useNetworks();
+  const profiles = useProxyProfiles();
+  const analytics = useAnalyticsSettings();
+
+  const send = useCallback((body: HostInput, dryRun: boolean) => saveHost(body, id, dryRun), [id]);
+  const save = useDryRunSave(send);
+  const alertRef = useRef<HTMLDivElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  // Focuses the first marked field in page order (also list inputs and selects, which take no ref).
+  const focusFirstError = useCallback(() => formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(), []);
+
+  const mapped = useMemo(
+    () => (save.problem ? mapProblem(save.problem, form.getValues(), canSnippets) : null),
+    [save.problem, form, canSnippets],
+  );
+
+  useEffect(() => {
+    if (!mapped) return;
+    for (const f of mapped.fields) form.setError(f.name, { type: "server", message: f.message });
+    if (mapped.fields.length === 0) {
+      alertRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
+      return;
+    }
+    const t = requestAnimationFrame(focusFirstError);
+    return () => cancelAnimationFrame(t);
+  }, [mapped, form, focusFirstError]);
+
+  const onSubmit = (v: HostFormValues) => save.preview(toBody(v, canSnippets));
+
+  const confirm = () =>
+    save.confirm().then(
+      (r) => {
+        toast({ title: id ? "Host saved" : "Host created", description: r.host.name });
+        navigate("/hosts");
+      },
+      (e) => {
+        if (problemCode(e) === "nginx_reload_failed") {
+          toast({
+            tone: "danger",
+            title: "Saved, but nginx did not load the change",
+            description: "The host is saved. nginx still runs the previous configuration; the next successful change applies it again.",
+          });
+          navigate("/hosts");
+        }
+      },
+    );
+
+  const k = kind;
+  const http = k !== "stream";
+  const problem = save.problem;
+
+  return (
+    <form
+      ref={formRef}
+      noValidate
+      onSubmit={(e) => {
+        form.clearErrors();
+        return form.handleSubmit(onSubmit, () => requestAnimationFrame(focusFirstError))(e);
+      }}
+      className="space-y-5"
+    >
+      <RouteSummary control={form.control} />
+      <GeneralSection form={form} />
+      {k === "proxy" && <ProxySection form={form} />}
+      {k === "proxy" && <LocationsSection form={form} canSnippets={canSnippets} />}
+      {k === "redirect" && <RedirectSection form={form} />}
+      {k === "stream" && <StreamSection form={form} />}
+      {http && <TLSSection form={form} certificates={certs.data ?? []} certsError={certs.isError} />}
+      {http && <AccessSection form={form} accessLists={accessLists.data ?? []} />}
+      <NetworkSection form={form} networks={networks.data ?? []} />
+      {k === "proxy" && <ProfilesSection form={form} profiles={profiles.data ?? []} />}
+      {http && k !== "admin" && <PrivacySection form={form} globalLevel={analytics.data?.privacy} />}
+      {canSnippets && hasSnippetSection(k) && <SnippetSection form={form} />}
+
+      <div ref={alertRef} className="scroll-mt-4">
+        {problem?.code === "nginx_config_invalid" ? (
+          <NginxError problem={problem} />
+        ) : (
+          <ProblemAlert problem={mapped?.alert ?? null} fields={[]} />
+        )}
+      </div>
+
+      <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-end gap-2 border-t border-line bg-canvas/95 px-4 py-3 backdrop-blur sm:mx-0 sm:rounded-xl sm:border sm:bg-surface/95">
+        <p className="mr-auto hidden text-[13px] text-muted sm:block">You see the nginx changes before anything is saved.</p>
+        <Button asChild variant="secondary">
+          <Link to="/hosts">Cancel</Link>
+        </Button>
+        <Button type="submit" pending={save.pending && save.diff === null}>
+          Preview changes
+        </Button>
+      </div>
+
+      <ChangePreviewDialog
+        open={save.diff !== null}
+        diff={save.diff ?? ""}
+        pending={save.pending}
+        title={id ? `Save "${host?.name}"` : "Create host"}
+        confirmLabel={id ? "Save host" : "Create host"}
+        onOpenChange={(o) => !o && save.reset()}
+        onConfirm={confirm}
+      />
+    </form>
+  );
+}
