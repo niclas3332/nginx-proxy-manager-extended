@@ -177,6 +177,23 @@ func TestBuildPlan(t *testing.T) {
 		}
 	})
 
+	t.Run("existing access list with the same name", func(t *testing.T) {
+		same := *item(t, plan, "access_list:1").AccessList
+		same.ID = "ex-al"
+		if it := item(t, build(t, Existing{AccessLists: []hosts.AccessList{same}}, ck), "access_list:1"); it.Status != "exists" || it.ExistingID != "ex-al" {
+			t.Fatalf("same rules: access_list:1 = %+v", it)
+		}
+		other := same
+		other.Rules = []hosts.IPRule{{Action: "allow", CIDR: "0.0.0.0/0"}}
+		p := build(t, Existing{AccessLists: []hosts.AccessList{other}}, ck)
+		if it := item(t, p, "access_list:1"); it.Status != "blocked" || !hasIssue(it, "name_taken") {
+			t.Fatalf("other rules: access_list:1 = %+v", it)
+		}
+		if h := item(t, p, "proxy_host:1"); h.Status != "blocked" || !hasIssue(h, "dependency_blocked") {
+			t.Fatalf("other rules: proxy_host:1 = %+v", h)
+		}
+	})
+
 	t.Run("stable dns credential names", func(t *testing.T) {
 		s := Snapshot{Certificates: []Certificate{
 			{ID: 1, Provider: "letsencrypt", Domains: []string{"x.example.test"}, DNSChallenge: true, DNSProvider: "cloudflare", DNSCredentials: "dns_cloudflare_api_token = tok-one"},

@@ -448,7 +448,7 @@ func certProvider(c Certificate) string {
 
 // credentials groups the mapped DNS credentials of all Let's Encrypt certificates with a DNS challenge (Ruling 7),
 // in NPM id order, so group numbers and names are the same for the same snapshot whatever exists in npme; then it
-// checks the new ones.
+// checks the new ones that a certificate to import (neither existing nor merged) needs.
 func (p *planner) credentials(infos []*certInfo) []*credGroup {
 	var groups []*credGroup
 	byKey := map[string]*credGroup{}
@@ -483,6 +483,12 @@ func (p *planner) credentials(infos []*certInfo) []*credGroup {
 		}
 		ci.cred = g
 	}
+	needed := map[*credGroup]bool{}
+	for _, ci := range infos {
+		if ci.cred != nil && ci.kept == nil && ci.item == nil { // ci.item is set here only for existing certificates
+			needed[ci.cred] = true
+		}
+	}
 
 	perProvider := map[string]int{}
 	for n, g := range groups {
@@ -505,7 +511,7 @@ func (p *planner) credentials(infos []*certInfo) []*credGroup {
 		if len(g.dropped) > 0 {
 			var shown []string
 			for _, d := range g.dropped {
-				if iniKeyRe.MatchString(d) {
+				if safeKeyName(d) {
 					shown = append(shown, d)
 				}
 			}
@@ -520,7 +526,7 @@ func (p *planner) credentials(infos []*certInfo) []*credGroup {
 				it.add(SeverityWarning, "dns_credentials_check", "%s", note)
 			}
 		}
-		if p.ck.DNS != nil {
+		if p.ck.DNS != nil && needed[g] {
 			err := p.ck.DNS(g.m.Provider, g.m.Values)
 			if errors.Is(err, certs.ErrIssuanceBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				if p.err == nil {
@@ -538,8 +544,13 @@ func (p *planner) credentials(infos []*certInfo) []*credGroup {
 	return groups
 }
 
-// iniKeyRe matches INI key names that are safe to show.
+// iniKeyRe matches INI key names that may be shown.
 var iniKeyRe = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
+
+// safeKeyName reports whether a dropped INI key (as written in NPM) is shown by name. A line without a real key
+// (for example a bare base64 secret that contains "=") must not be shown, so the name must be lower-case as written
+// and contain "_" like every certbot key (dns_*, certbot_dns_*, aws_*).
+func safeKeyName(k string) bool { return iniKeyRe.MatchString(k) && strings.Contains(k, "_") }
 
 // certificate builds the item of one NPM certificate (Rulings 5 and 6).
 func (p *planner) certificate(ci *certInfo) *Item {
@@ -737,8 +748,12 @@ func (p *planner) accessList(a AccessList) *Item {
 	}
 	it.Summary = oneLine(fmt.Sprintf("satisfy %s, %s, %s", al.Satisfy, plural(len(al.Users), "user"), plural(len(al.Rules), "IP rule")), 200)
 	if i := slices.IndexFunc(p.ex.AccessLists, func(e hosts.AccessList) bool { return e.Name == name }); i >= 0 {
-		it.exists(p.ex.AccessLists[i].ID, fmt.Sprintf("access list %q", name))
-		return it
+		if e := p.ex.AccessLists[i]; sameAccessList(e, al) {
+			it.exists(e.ID, fmt.Sprintf("access list %q", name))
+			return it
+		}
+		it.add(SeverityBlocking, "name_taken",
+			"An access list with this name already exists in npme with different rules or users. Rename one of them.")
 	}
 	it.settle()
 	it.AccessList = &al
@@ -746,6 +761,21 @@ func (p *planner) accessList(a AccessList) *Item {
 }
 
 const maxNameRunes = 100
+
+// sameAccessList reports whether an existing npme access list grants the same as the mapped one: satisfy, pass auth,
+// the IP rules in order and the set of usernames (Ruling 11; a list with other rules must not be reused).
+func sameAccessList(e, al hosts.AccessList) bool {
+	names := func(us []hosts.BasicUser) []string {
+		out := make([]string, 0, len(us))
+		for _, u := range us {
+			out = append(out, u.Username)
+		}
+		slices.Sort(out)
+		return out
+	}
+	return e.Satisfy == al.Satisfy && e.PassAuth == al.PassAuth && slices.Equal(e.Rules, al.Rules) &&
+		slices.Equal(names(e.Users), names(al.Users))
+}
 
 func endsWithDenyAll(rules []hosts.IPRule) bool {
 	n := len(rules)

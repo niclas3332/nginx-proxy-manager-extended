@@ -14,7 +14,7 @@ import (
 type DNSMapping struct {
 	Provider string            // lego code
 	Values   map[string]string // lego field → value; empty values dropped
-	Dropped  []string          // INI keys that were not mapped (names only, sorted)
+	Dropped  []string          // INI keys that were not mapped (names only, as written in NPM, sorted)
 }
 
 // npmPlugins are the plugin ids of NPM's backend/certbot/dns-plugins.json (mapped + unmapped), sorted.
@@ -144,7 +144,13 @@ func DNSNote(plugin string) string { return dnsNotes[plugin] }
 // are trimmed, lose one pair of surrounding quotes and, like configobj, an inline comment (` #` or ` ;`).
 // The first occurrence of a key wins.
 func parseINI(text string) []iniPair {
-	var out []iniPair
+	pairs, _ := parseINIKeys(text)
+	return pairs
+}
+
+// parseINIKeys is parseINI that also returns the key of every pair as written (case kept, prefix removed).
+func parseINIKeys(text string) (out []iniPair, written map[string]string) {
+	written = map[string]string{}
 	seen := map[string]bool{}
 	text = strings.TrimPrefix(text, "\xef\xbb\xbf")
 	for line := range strings.Lines(text) {
@@ -156,10 +162,13 @@ func parseINI(text string) []iniPair {
 		if !ok {
 			continue
 		}
-		k = strings.ToLower(strings.TrimSpace(k))
+		raw := strings.TrimSpace(k)
+		k = strings.ToLower(raw)
 		if strings.HasPrefix(k, "certbot_dns_") {
 			if _, rest, ok := strings.Cut(k, ":"); ok {
 				k = strings.TrimSpace(rest)
+				_, raw, _ = strings.Cut(raw, ":")
+				raw = strings.TrimSpace(raw)
 			}
 		}
 		v = iniValue(strings.TrimSpace(v))
@@ -167,9 +176,10 @@ func parseINI(text string) []iniPair {
 			continue
 		}
 		seen[k] = true
+		written[k] = raw
 		out = append(out, iniPair{k, v})
 	}
-	return out
+	return out, written
 }
 
 // iniValue removes one pair of surrounding quotes or, for an unquoted value, an inline comment that starts
@@ -219,13 +229,14 @@ func MapDNS(plugin, credentials string) (m DNSMapping, ok bool) {
 		return m, true
 	}
 
-	pairs := parseINI(credentials)
+	pairs, written := parseINIKeys(credentials)
 	kv := make(map[string]string, len(pairs))
 	for _, p := range pairs {
 		kv[p.key] = p.value
 	}
 	used := map[string]bool{}
-	drop := func(key string) { m.Dropped = append(m.Dropped, key) }
+	// drop records the key as written in NPM: only a key that is lower-case as written is shown by name.
+	drop := func(key string) { m.Dropped = append(m.Dropped, written[key]) }
 
 	switch plugin {
 	case "dnsmulti":

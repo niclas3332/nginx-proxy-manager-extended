@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,7 +24,8 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
-// badApplier rejects every state with a host for bad.example.test, as nginx -t would.
+// badApplier rejects every state with a host for bad.example.test, as nginx -t would. A host for nofile.example.test
+// gets an [emerg] line that names no file.
 type badApplier struct{}
 
 type okPending struct{}
@@ -36,9 +38,12 @@ func (badApplier) Prepare(_ context.Context, st hosts.State) (proxy.Pending, err
 	// A [warn] line for another host comes first, as nginx prints it; only the [emerg] line names the bad host.
 	warn, bad := "", ""
 	for _, h := range st.Hosts {
-		if slices.Contains(h.Domains, "bad.example.test") {
+		switch {
+		case slices.Contains(h.Domains, "bad.example.test"):
 			bad = "nginx: [emerg] unknown directive \"x\" in /gen/http/" + h.ID + ".conf:3\n"
-		} else if warn == "" && h.Kind != hosts.KindStream {
+		case slices.Contains(h.Domains, "nofile.example.test"):
+			bad = "nginx: [emerg] could not build server_names_hash, you should increase server_names_hash_bucket_size: 64\n"
+		case warn == "" && h.Kind != hosts.KindStream:
 			warn = "nginx: [warn] protocol options redefined in /gen/http/" + h.ID + ".conf:7\n"
 		}
 	}
@@ -104,6 +109,20 @@ func TestPreviewCheckLoop(t *testing.T) {
 		"forwarding_host": "198.51.100.6", "forwarding_port": 25, "tcp_forwarding": 1, "udp_forwarding": 0, "enabled": 1, "certificate_id": 0, "meta": "{}"})
 
 	a := proxy.Actor{Principal: authz.Principal{Kind: authz.PrincipalSession, UserID: "u1", Label: "admin"}}
+
+	// An [emerg] line without a file: the [warn] line names an innocent host, so nothing is blocked and the check fails.
+	nofile := npmtest.Default(t)
+	row := map[string]any{}
+	for k, v := range nofile.Rows["proxy_host"][1] {
+		row[k] = v
+	}
+	row["id"], row["domain_names"], row["certificate_id"], row["enabled"] = 8, `["nofile.example.test"]`, 0, 1
+	nofile.Rows["proxy_host"] = append(nofile.Rows["proxy_host"], row)
+	if sess, err := svc.OpenUpload(ctx, a, bytes.NewReader(npmtest.Archive(t, nofile, "tgz"))); err != nil || sess.Check.Err == nil ||
+		slices.ContainsFunc(sess.Plan.Items, func(it Item) bool { return it.Status == StatusBlocked }) {
+		t.Fatalf("[emerg] without a file: err %v, check %+v, plan %+v", err, sess.Check, sess.Plan.Items)
+	}
+
 	sess, err := svc.OpenUpload(ctx, a, bytes.NewReader(npmtest.Archive(t, fx, "tgz")))
 	if err != nil {
 		t.Fatal(err)
@@ -157,5 +176,17 @@ func TestPreviewCheckLoop(t *testing.T) {
 
 	if _, err := svc.OpenPath(ctx, a, "../x"); !errors.Is(err, ErrPathUnavailable) {
 		t.Fatalf("OpenPath(../x): %v", err)
+	}
+}
+
+func TestNewKeepsImportPathInWorkDir(t *testing.T) {
+	work := filepath.Join(t.TempDir(), "import")
+	npm := filepath.Join(work, "npm")
+	if err := os.MkdirAll(npm, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	New(Deps{WorkDir: work, ImportPath: npm})
+	if _, err := os.Stat(npm); err != nil {
+		t.Fatalf("NPM data inside the work dir was removed: %v", err)
 	}
 }

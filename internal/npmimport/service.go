@@ -152,6 +152,9 @@ func New(d Deps) *Service {
 	}
 	if clean := filepath.Clean(d.WorkDir); d.WorkDir != "" && (clean == "/" || clean == "." || filepath.Base(clean) != "import") {
 		s.log.Error("NPM import work dir must be a folder named import; not cleaned", "dir", d.WorkDir)
+	} else if d.WorkDir != "" && within(d.ImportPath, d.WorkDir) {
+		// NPM's data mounted there would be deleted.
+		s.log.Warn("NPME_IMPORT_PATH is the NPM import work dir or inside it; the work dir is not cleaned", "dir", d.WorkDir, "import_path", d.ImportPath)
 	} else if d.WorkDir != "" {
 		if err := os.RemoveAll(d.WorkDir); err != nil {
 			s.log.Error("cleaning the NPM import work dir failed", "dir", d.WorkDir, "error", err)
@@ -161,6 +164,29 @@ func New(d Deps) *Service {
 		}
 	}
 	return s
+}
+
+// within reports whether path is dir or inside it, compared as given (cleaned, absolute) and with symlinks resolved.
+func within(path, dir string) bool {
+	if path == "" || dir == "" {
+		return false
+	}
+	real := func(p string) string {
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		return p
+	}
+	inside := func(p, d string) bool {
+		r, err := filepath.Rel(d, p)
+		return err == nil && r != ".." && !strings.HasPrefix(r, ".."+string(filepath.Separator))
+	}
+	absPath, errP := filepath.Abs(path)
+	absDir, errD := filepath.Abs(dir)
+	return (errP == nil && errD == nil && inside(absPath, absDir)) || inside(real(path), real(dir))
 }
 
 // OpenUpload reads an uploaded NPM archive and builds a new session.
@@ -353,7 +379,12 @@ func (s *Service) buildPlan(ctx context.Context, snap Snapshot, files Files) (Pl
 			return out, err
 		},
 		DNS: func(provider string, values map[string]string) error {
-			return keep(s.d.Certs.CheckDNSCredential(ctx, certs.DNSCredential{Name: "NPM import check", Provider: provider, Values: values}))
+			if transient != nil {
+				return transient // the open fails anyway: no further DNS checks
+			}
+			err := s.d.Certs.CheckDNSCredential(ctx, certs.DNSCredential{Name: "NPM import check", Provider: provider, Values: values})
+			_ = keep(err) // records a transient error; the open fails below
+			return err
 		},
 		Now: s.now(),
 	}
@@ -554,13 +585,15 @@ func failure(sel Selected, err error) error {
 	}
 	var te *nginx.TestError
 	if errors.As(err, &te) {
-		// The error line names the host; [warn] lines before it may name other hosts.
-		severe, _ := severeLines(te.Output)
-		for _, text := range []string{strings.Join(severe, "\n"), te.Output} {
-			for i, h := range sel.Hosts {
-				if strings.Contains(text, "/http/"+h.ID+".conf") || strings.Contains(text, "/stream/"+h.ID+".conf") {
-					return at(sel.HostKeys, i)
-				}
+		// The error line names the host; [warn] lines before it may name other hosts, so the whole output is searched
+		// only when it has no severe line at all.
+		text := te.Output
+		if severe, _ := severeLines(te.Output); len(severe) > 0 {
+			text = strings.Join(severe, "\n")
+		}
+		for i, h := range sel.Hosts {
+			if strings.Contains(text, "/http/"+h.ID+".conf") || strings.Contains(text, "/stream/"+h.ID+".conf") {
+				return at(sel.HostKeys, i)
 			}
 		}
 		return err
