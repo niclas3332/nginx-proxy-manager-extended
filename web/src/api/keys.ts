@@ -10,5 +10,8 @@ export const qk = {
   networks: ["networks"] as const,
   proxyProfiles: ["proxy-profiles"] as const,
   certificates: ["certificates"] as const,
+  certificate: (id: string) => ["certificates", id] as const,
+  dnsCredentials: ["dns-credentials"] as const,
+  dnsProviders: ["dns-providers"] as const,
   analyticsSettings: ["settings", "analytics"] as const,
 };
