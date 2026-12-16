@@ -65,6 +65,25 @@ func TestAnalyticsSettingsAPI(t *testing.T) {
 	if !found {
 		t.Fatal("no analytics_settings.updated audit entry")
 	}
+
+	// Corrupt stored settings: the service starts with the global level off; a PUT repairs them.
+	if err := f.deps.Store.KVSet(ctx, "analytics_settings", "{broken"); err != nil {
+		t.Fatal(err)
+	}
+	if svc, err = analytics.NewService(ctx, analytics.Options{Config: f.deps.Store, Audit: f.deps.Audit, Metrics: metrics.New()}); err != nil {
+		t.Fatal(err)
+	}
+	f.deps.Analytics = svc
+	f.handler, _ = New(f.deps)
+	if rec := f.do("GET", path, "", bearer, ""); rec.Code != 200 || decode(t, rec)["privacy"] != "off" {
+		t.Fatalf("get with corrupt settings: %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.do("PUT", path, valid, csrf, cookie); rec.Code != 200 {
+		t.Fatalf("repairing put: %d %s", rec.Code, rec.Body)
+	}
+	if s, err := analytics.LoadSettings(ctx, f.deps.Store); err != nil || s.Privacy != "anonymous" {
+		t.Fatalf("stored after repair: %+v, err %v", s, err)
+	}
 }
 
 func TestAnalyticsAPIHostGrant(t *testing.T) {

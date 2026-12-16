@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -47,16 +48,23 @@ type Service struct {
 	p     *Pipeline
 
 	settings atomic.Pointer[Settings]
-	hosts    atomic.Pointer[Snapshot] // nil until the first SetHosts
-	kick     chan struct{}
-	ready    chan struct{}
-	mu       sync.Mutex // serializes UpdateSettings
+	// invalid: the stored settings did not parse or validate; until
+	// UpdateSettings saves valid ones nothing is stored (global level off) and
+	// the jobs that act on the settings wait.
+	invalid atomic.Bool
+	hosts   atomic.Pointer[Snapshot] // nil until the first SetHosts
+	caps    *wildcardCap             // shared by all host snapshots
+	kick    chan struct{}
+	ready   chan struct{}
+	mu      sync.Mutex // serializes UpdateSettings
 }
 
 // NewService loads the settings and the GeoIP files in GeoDir and builds the
-// pipeline. Start Run, wait for Ready, then start Pipeline().Serve.
+// pipeline. Start Run, wait for Ready, then start Pipeline().Serve. Stored
+// settings that do not parse or validate are logged; the service then uses
+// the defaults with the global level off until an admin saves valid settings.
 func NewService(ctx context.Context, o Options) (*Service, error) {
-	s := &Service{o: o, log: o.Log, now: o.Now, m: o.Metrics, kick: make(chan struct{}, 1), ready: make(chan struct{})}
+	s := &Service{o: o, log: o.Log, now: o.Now, m: o.Metrics, caps: newWildcardCap(), kick: make(chan struct{}, 1), ready: make(chan struct{})}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -70,7 +78,13 @@ func NewService(ctx context.Context, o Options) (*Service, error) {
 	if o.Config != nil {
 		var err error
 		if settings, err = LoadSettings(ctx, o.Config); err != nil {
-			return nil, err
+			if !errors.Is(err, ErrInvalidSettings) {
+				return nil, err
+			}
+			s.log.Error("analytics: stored settings are invalid; no requests are stored until the analytics settings are saved again", "error", err)
+			settings = DefaultSettings()
+			settings.Privacy = "off"
+			s.invalid.Store(true)
 		}
 	}
 	s.settings.Store(&settings)
@@ -112,6 +126,7 @@ func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip 
 	}
 	s.settings.Store(&in)
 	s.p.SetSettings(in)
+	s.invalid.Store(false)
 	if s.o.Audit != nil {
 		if err := s.o.Audit.Record(context.WithoutCancel(ctx), actor, ip, "analytics_settings.updated", "analytics_settings", "",
 			map[string]any{"before": before, "after": in}); err != nil {
@@ -126,6 +141,7 @@ func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip 
 // wakes the anonymize job. It does not block: it is the proxy's onApplied hook.
 func (s *Service) SetHosts(st hosts.State) {
 	snap := SnapshotFromState(st)
+	snap.caps = s.caps
 	s.hosts.Store(snap)
 	s.p.SetHosts(snap)
 	names := make(map[string]string, len(snap.Hosts))
@@ -219,10 +235,20 @@ func (s *Service) minuteJobs(ctx context.Context) {
 }
 
 func (s *Service) hourlyJobs(ctx context.Context) {
+	if s.invalid.Load() {
+		// The settings in effect are not the admin's: neither apply their
+		// level to stored rows nor delete rows by their retention. Only the
+		// IPs whose truncation is already due are truncated.
+		s.logJob(ctx, "anonymize", s.jobs.TruncateDue(ctx))
+		s.logJob(ctx, "prune", s.jobs.Prune(ctx))
+		return
+	}
 	// Before the first SetHosts every host would follow the global level,
 	// which could truncate IPs of hosts with a looser level.
 	if snap := s.hosts.Load(); snap != nil {
 		s.logJob(ctx, "anonymize", s.jobs.Anonymize(ctx, snap))
+	} else {
+		s.logJob(ctx, "anonymize", s.jobs.TruncateDue(ctx))
 	}
 	s.logJob(ctx, "retention", s.jobs.Retention(ctx))
 	s.logJob(ctx, "prune", s.jobs.Prune(ctx))

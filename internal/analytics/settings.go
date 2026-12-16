@@ -3,6 +3,7 @@ package analytics
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -43,8 +44,12 @@ func (s Settings) Validate() error {
 	return nil
 }
 
+// ErrInvalidSettings: the stored settings do not parse or validate.
+var ErrInvalidSettings = errors.New("stored analytics settings are invalid")
+
 // LoadSettings reads the settings from the config store. A missing key gives
-// DefaultSettings; stored settings that do not parse or validate are an error.
+// DefaultSettings; stored settings that do not parse or validate are an
+// ErrInvalidSettings error.
 func LoadSettings(ctx context.Context, st *store.Store) (Settings, error) {
 	v, ok, err := st.KVGet(ctx, settingsKey)
 	if err != nil {
@@ -55,10 +60,10 @@ func LoadSettings(ctx context.Context, st *store.Store) (Settings, error) {
 	}
 	s := DefaultSettings()
 	if err := json.Unmarshal([]byte(v), &s); err != nil {
-		return Settings{}, fmt.Errorf("parse analytics settings: %w", err)
+		return Settings{}, fmt.Errorf("%w: %w", ErrInvalidSettings, err)
 	}
 	if err := s.Validate(); err != nil {
-		return Settings{}, fmt.Errorf("stored analytics settings: %w", err)
+		return Settings{}, fmt.Errorf("%w: %w", ErrInvalidSettings, err)
 	}
 	return s, nil
 }
