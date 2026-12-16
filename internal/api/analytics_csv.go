@@ -97,7 +97,7 @@ func registerAnalyticsCSV(h huma.API, d Deps) {
 		// The first page is read before any byte is written, so its errors are problem responses.
 		page, err := q.Requests(ctx, f, "", min(csvPageSize, csvMaxRows))
 		if err != nil {
-			return nil, analyticsQueryError(ctx, d, err)
+			return nil, analyticsQueryError(ctx, d, f, err)
 		}
 		name := fmt.Sprintf("npme-requests-%d-%d.csv", f.From.UnixMilli(), f.To.UnixMilli())
 		return &huma.StreamResponse{Body: func(hctx huma.Context) {
@@ -116,6 +116,7 @@ func writeRequestsCSV(ctx context.Context, d Deps, w http.ResponseWriter, q *ana
 	h.Set("Content-Type", "text/csv; charset=utf-8")
 	h.Set("Content-Disposition", `attachment; filename="`+name+`"`)
 	h.Set("Cache-Control", "no-store")
+	h.Set("X-Accel-Buffering", "no") // the admin host's nginx must not spool the export
 	w.WriteHeader(http.StatusOK)
 
 	bw := bufio.NewWriterSize(w, 64<<10)

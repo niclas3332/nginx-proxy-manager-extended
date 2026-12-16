@@ -41,7 +41,7 @@ func Handler() http.Handler {
 }
 
 // New serves the UI from fsys, whose root holds the build output (index.html, assets/, ...).
-// /assets/<file> serves the file or 404. Other paths serve an existing file of the build root, and every other
+// /assets/<file> serves the file or 404; /assets itself and paths with a segment that starts with "." are 404. Other paths serve an existing file of the build root, and every other
 // path serves index.html, so the client router handles it.
 func New(fsys fs.FS) http.Handler {
 	h := &handler{fsys: fsys}
@@ -68,6 +68,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+	if name == "assets" || hasDotSegment(name) {
+		http.Error(w, "Not found.", http.StatusNotFound)
+		return
+	}
 	if strings.HasPrefix(name, "assets/") {
 		if !h.serveFile(w, r, name, cachePolicyAssets) {
 			http.Error(w, "Not found.", http.StatusNotFound)
@@ -78,6 +82,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.serveIndex(w, r)
+}
+
+// hasDotSegment reports whether a segment of name starts with "." (e.g. .gitkeep): such files are never served.
+func hasDotSegment(name string) bool {
+	return strings.HasPrefix(name, ".") || strings.Contains(name, "/.")
 }
 
 // serveFile serves the regular file name of the build with the given Cache-Control. It reports false, without

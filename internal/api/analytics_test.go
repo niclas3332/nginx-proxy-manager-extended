@@ -178,6 +178,7 @@ func TestAnalyticsAPIHostGrant(t *testing.T) {
 	old := strconv.FormatInt(time.Now().Add(-60*24*time.Hour).UnixMilli(), 10)
 	for _, c := range []struct{ query, code string }{
 		{"asn=abc", "invalid_input"}, {"status=99", "invalid_input"}, {"path=/&from=" + old, "range_outside_raw_retention"},
+		{"path=/a%00", "invalid_input"}, {"browser=%FF", "invalid_input"}, {"ip=192.0.2.5/24", "invalid_input"},
 	} {
 		rec := f.do("GET", "/api/v1/analytics/summary?"+c.query, "", nil, cookie)
 		if rec.Code != 422 || decode(t, rec)["code"] != c.code {

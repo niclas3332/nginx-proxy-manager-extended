@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -86,22 +87,24 @@ func registerAnalytics(h huma.API, d Deps) {
 }
 
 // AnalyticsFilterParams are the filter query parameters of every analytics query.
+// Text filters are at most 2048 (path, referrer_domain) or 512 characters, valid
+// UTF-8 and without NUL bytes (Postgres rejects both in text).
 type AnalyticsFilterParams struct {
 	From        string `query:"from" example:"2026-12-15T00:00:00Z" doc:"Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."`
 	To          string `query:"to" example:"1765929600000" doc:"End of the range (exclusive): unix ms or RFC 3339. Default: now."`
-	Host        string `query:"host" doc:"Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host."`
-	Domain      string `query:"domain" example:"example.com" doc:"Only this domain; _ is the default server"`
-	Country     string `query:"country" example:"DE" doc:"Only this ISO 3166-1 alpha-2 country code"`
+	Host        string `query:"host" maxLength:"512" doc:"Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host."`
+	Domain      string `query:"domain" maxLength:"512" example:"example.com" doc:"Only this domain; _ is the default server"`
+	Country     string `query:"country" maxLength:"512" example:"DE" doc:"Only this ISO 3166-1 alpha-2 country code"`
 	StatusClass string `query:"status_class" example:"5" doc:"Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"`
 	Bots        string `query:"bots" example:"exclude" doc:"include (default), exclude or only"`
 
-	Path           string `query:"path" example:"/index.html" doc:"Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention."`
-	ReferrerDomain string `query:"referrer_domain" example:"www.example.test" doc:"Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention."`
-	Browser        string `query:"browser" example:"Chrome" doc:"Only this browser name. Raw-only filter: needs a range inside the raw retention."`
-	OS             string `query:"os" example:"Windows" doc:"Only this operating system name. Raw-only filter: needs a range inside the raw retention."`
-	Device         string `query:"device" example:"mobile" doc:"Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention."`
+	Path           string `query:"path" maxLength:"2048" example:"/index.html" doc:"Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention."`
+	ReferrerDomain string `query:"referrer_domain" maxLength:"2048" example:"www.example.test" doc:"Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention."`
+	Browser        string `query:"browser" maxLength:"512" example:"Chrome" doc:"Only this browser name. Raw-only filter: needs a range inside the raw retention."`
+	OS             string `query:"os" maxLength:"512" example:"Windows" doc:"Only this operating system name. Raw-only filter: needs a range inside the raw retention."`
+	Device         string `query:"device" maxLength:"512" example:"mobile" doc:"Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention."`
 	ASN            string `query:"asn" example:"64500" doc:"Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention."`
-	IP             string `query:"ip" example:"203.0.113.5" doc:"Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."`
+	IP             string `query:"ip" maxLength:"512" example:"203.0.113.5" doc:"Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."`
 	Status         string `query:"status" example:"404" doc:"Only this status code (100..599). Raw-only filter: needs a range inside the raw retention."`
 }
 
@@ -236,6 +239,18 @@ func invalidAnalyticsInput(field, reason string) error {
 		"Fix the field named in the detail and send the request again.")
 }
 
+// checkText returns 422 invalid_input for the first value (pairs of field
+// name and value) that is not valid UTF-8 or has a NUL byte: Postgres rejects
+// both in text columns.
+func checkText(pairs ...string) error {
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if v := pairs[i+1]; !utf8.ValidString(v) || strings.ContainsRune(v, 0) {
+			return invalidAnalyticsInput(pairs[i], "must be valid UTF-8 without NUL characters")
+		}
+	}
+	return nil
+}
+
 // parseAnalyticsLimit parses the limit parameter; "" is 0 (the default of the
 // query). The range is checked by the query.
 func parseAnalyticsLimit(v string) (int, error) {
@@ -268,6 +283,10 @@ func parseAnalyticsTime(field, v string) (time.Time, error) {
 // analytics:read on all hosts see only their granted hosts (never the default
 // server); a host filter outside the grants is 403 missing_scope.
 func analyticsFilter(ctx context.Context, d Deps, in AnalyticsFilterParams) (analytics.Filter, error) {
+	if err := checkText("host", in.Host, "domain", in.Domain, "country", in.Country, "path", in.Path,
+		"referrer_domain", in.ReferrerDomain, "browser", in.Browser, "os", in.OS, "device", in.Device); err != nil {
+		return analytics.Filter{}, err
+	}
 	to := d.Now().UTC()
 	if in.To != "" {
 		var err error
@@ -312,6 +331,13 @@ func analyticsFilter(ctx context.Context, d Deps, in AnalyticsFilterParams) (ana
 		if a, err := netip.ParseAddr(in.IP); err == nil {
 			f.Raw.IP = a.Unmap().String()
 		} else if pfx, err := netip.ParsePrefix(in.IP); err == nil {
+			if pfx != pfx.Masked() {
+				return analytics.Filter{}, invalidAnalyticsInput("ip", "the CIDR must not have host bits set, e.g. "+pfx.Masked().String())
+			}
+			// IPv4 is stored without the IPv4-mapped IPv6 form.
+			if pfx.Addr().Is4In6() && pfx.Bits() >= 96 {
+				pfx = netip.PrefixFrom(pfx.Addr().Unmap(), pfx.Bits()-96)
+			}
 			f.Raw.IP = pfx.String()
 		} else {
 			return analytics.Filter{}, invalidAnalyticsInput("ip", "must be an IP address or a CIDR")
@@ -352,16 +378,20 @@ func analyticsQuery(ctx context.Context, d Deps, in AnalyticsFilterParams) (*ana
 	return q, f, err
 }
 
-func analyticsQueryError(ctx context.Context, d Deps, err error) error {
+func analyticsQueryError(ctx context.Context, d Deps, f analytics.Filter, err error) error {
 	var verr *hosts.ValidationError
 	switch {
 	case errors.As(err, &verr):
 		return invalidAnalyticsInput(verr.Field, verr.Reason)
 	case errors.Is(err, analytics.ErrOutsideRawRetention):
 		days := d.Analytics.Settings().RawRetentionDays
+		removeFilters := ""
+		if f.NeedsRaw() {
+			removeFilters = ", or remove the path, referrer_domain, browser, os, device, asn, ip and status filters"
+		}
 		return Err(http.StatusUnprocessableEntity, "range_outside_raw_retention", err.Error(),
-			fmt.Sprintf("Raw request rows are kept %d days (raw_retention_days). Choose a range that starts within the last %d days, or remove the path, referrer_domain, browser, os, device, asn, ip and status filters; "+
-				"for older ranges use domains, paths, referrers, browsers, os, devices, countries, asns or status (paths, referrers, browsers, os, devices and asns without the country, status_class and bots filters).", days, days))
+			fmt.Sprintf("Raw request rows are kept %d days (raw_retention_days). Choose a range that starts within the last %d days%s; "+
+				"for older ranges use domains, paths, referrers, browsers, os, devices, countries, asns or status (paths, referrers, browsers, os, devices and asns without the country, status_class and bots filters).", days, days, removeFilters))
 	case errors.Is(err, analytics.ErrRangeTooLong):
 		return Err(http.StatusUnprocessableEntity, "invalid_input", err.Error(),
 			"A timeseries has at most 5000 buckets; ranges over 90 days use day buckets (about 13 years). Choose a later from.")
@@ -397,7 +427,7 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		}
 		s, err := q.Summary(ctx, f, in.Compare == "previous")
 		if err != nil {
-			return nil, analyticsQueryError(ctx, d, err)
+			return nil, analyticsQueryError(ctx, d, f, err)
 		}
 		out := &analyticsSummaryOutput{Body: analyticsSummaryBody{From: f.From.UnixMilli(), To: f.To.UnixMilli(), AnalyticsTotalsBody: totalsBody(s.Totals)}}
 		if s.Previous != nil {
@@ -420,7 +450,7 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		groupBy := cmp.Or(in.GroupBy, "none")
 		ts, err := q.Timeseries(ctx, f, groupBy)
 		if err != nil {
-			return nil, analyticsQueryError(ctx, d, err)
+			return nil, analyticsQueryError(ctx, d, f, err)
 		}
 		out := &analyticsTimeseriesOutput{Body: analyticsTimeseriesBody{
 			From: f.From.UnixMilli(), To: f.To.UnixMilli(), Step: ts.Step, GroupBy: groupBy, Series: make([]analyticsSeriesBody, 0, len(ts.Series)),
@@ -454,7 +484,7 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		}
 		top, err := q.Top(ctx, f, in.Dimension, limit)
 		if err != nil {
-			return nil, analyticsQueryError(ctx, d, err)
+			return nil, analyticsQueryError(ctx, d, f, err)
 		}
 		out := &analyticsTopOutput{Body: analyticsTopBody{
 			Dimension: top.Dimension, Source: top.Source, From: f.From.UnixMilli(), To: f.To.UnixMilli(),
@@ -481,7 +511,7 @@ func registerAnalyticsQueries(h huma.API, d Deps) {
 		}
 		page, err := q.Requests(ctx, f, in.Cursor, limit)
 		if err != nil {
-			return nil, analyticsQueryError(ctx, d, err)
+			return nil, analyticsQueryError(ctx, d, f, err)
 		}
 		out := &analyticsRequestsOutput{Body: analyticsRequestsBody{Items: make([]analyticsRequestBody, len(page.Items)), NextCursor: page.NextCursor}}
 		for i, r := range page.Items {

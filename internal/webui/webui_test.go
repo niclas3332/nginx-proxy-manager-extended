@@ -15,6 +15,7 @@ func TestSPAHandler(t *testing.T) {
 			`<script nonce="__NPME_CSP_NONCE__" src="/assets/app-1.js"></script></head><body></body></html>`)},
 		"assets/app-1.js": {Data: []byte("console.log(1)")},
 		"favicon.svg":     {Data: []byte("<svg></svg>")},
+		".gitkeep":        {Data: []byte{}},
 	})
 	do := func(method, target string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
@@ -56,8 +57,10 @@ func TestSPAHandler(t *testing.T) {
 	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" {
 		t.Errorf("asset: %d %q", rec.Code, rec.Header().Get("Cache-Control"))
 	}
-	if rec := do("GET", "/assets/missing.js"); rec.Code != 404 {
-		t.Errorf("missing asset: %d", rec.Code)
+	for _, target := range []string{"/assets/missing.js", "/assets", "/assets/", "/.gitkeep", "/x/.env"} {
+		if rec := do("GET", target); rec.Code != 404 {
+			t.Errorf("%s: %d", target, rec.Code)
+		}
 	}
 	rec = do("GET", "/favicon.svg")
 	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-cache" || rec.Body.String() != "<svg></svg>" {
