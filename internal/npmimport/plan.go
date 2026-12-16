@@ -1,6 +1,7 @@
 package npmimport
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -66,7 +67,9 @@ var kindOrder = map[string]int{
 	kindCredential: 0, kindCertificate: 1, kindAccessList: 2, kindProxyHost: 3, kindRedirection: 4, kindDeadHost: 5, kindStream: 6,
 }
 
-type Issue struct{ Severity, Code, Message string } // severity info | warning | blocking
+// Issue is one finding about an item. Severity is info, warning or blocking (a blocking issue sets status blocked);
+// Code is a stable snake_case identifier; Message is short plain English without secrets.
+type Issue struct{ Severity, Code, Message string }
 
 // Item is one NPM object (or one DNS credential group) and what the import does with it. Name, Summary and Issues
 // never contain secrets; the mapped objects (Host, AccessList, Cert, Credential) do and must not be returned.
@@ -126,11 +129,19 @@ type Selected struct {
 	AutoIncluded                                              []string
 }
 
-// DefaultSelection returns the key of every new item.
+// DefaultSelection returns the key of every new item. A DNS credential is included only when a new item depends on it.
 func (p Plan) DefaultSelection() []string {
-	var out []string
+	needed := map[string]bool{}
 	for _, it := range p.Items {
 		if it.Status == StatusNew {
+			for _, d := range it.DependsOn {
+				needed[d] = true
+			}
+		}
+	}
+	var out []string
+	for _, it := range p.Items {
+		if it.Status == StatusNew && (it.Kind != kindCredential || needed[it.Key]) {
 			out = append(out, it.Key)
 		}
 	}
@@ -435,13 +446,17 @@ func certProvider(c Certificate) string {
 	return "other"
 }
 
-// credentials groups the mapped DNS credentials of the new Let's Encrypt certificates (Ruling 7) and checks them.
+// credentials groups the mapped DNS credentials of all Let's Encrypt certificates with a DNS challenge (Ruling 7),
+// in NPM id order, so group numbers and names are the same for the same snapshot whatever exists in npme; then it
+// checks the new ones.
 func (p *planner) credentials(infos []*certInfo) []*credGroup {
 	var groups []*credGroup
 	byKey := map[string]*credGroup{}
-	for _, ci := range infos {
+	sorted := slices.Clone(infos)
+	slices.SortStableFunc(sorted, func(a, b *certInfo) int { return a.npm.ID - b.npm.ID })
+	for _, ci := range sorted {
 		c := ci.npm
-		if ci.kept != nil || ci.item != nil || c.Provider != "letsencrypt" || !c.DNSChallenge {
+		if c.Provider != "letsencrypt" || !c.DNSChallenge {
 			continue
 		}
 		m, ok := MapDNS(c.DNSProvider, c.DNSCredentials)
@@ -488,8 +503,17 @@ func (p *planner) credentials(infos []*certInfo) []*credGroup {
 			continue
 		}
 		if len(g.dropped) > 0 {
-			slices.Sort(g.dropped)
-			it.add(SeverityInfo, "dns_field_dropped", "NPM credential keys npme does not use: %s.", strings.Join(g.dropped, ", "))
+			var shown []string
+			for _, d := range g.dropped {
+				if iniKeyRe.MatchString(d) {
+					shown = append(shown, d)
+				}
+			}
+			slices.Sort(shown)
+			if other := len(g.dropped) - len(shown); other > 0 {
+				shown = append(shown, plural(other, "other key"))
+			}
+			it.add(SeverityInfo, "dns_field_dropped", "NPM credential keys npme does not use: %s.", strings.Join(shown, ", "))
 		}
 		for _, pl := range g.plugins {
 			if note := DNSNote(pl); note != "" {
@@ -497,7 +521,12 @@ func (p *planner) credentials(infos []*certInfo) []*credGroup {
 			}
 		}
 		if p.ck.DNS != nil {
-			if err := p.ck.DNS(g.m.Provider, g.m.Values); err != nil {
+			err := p.ck.DNS(g.m.Provider, g.m.Values)
+			if errors.Is(err, certs.ErrIssuanceBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				if p.err == nil {
+					p.err = err // retryable: the preview fails as a whole
+				}
+			} else if err != nil {
 				it.add(SeverityBlocking, "dns_credentials_invalid", "The DNS credentials did not pass the check: %s", scrubValues(err.Error(), g.m.Values))
 			}
 		}
@@ -508,6 +537,9 @@ func (p *planner) credentials(infos []*certInfo) []*credGroup {
 	}
 	return groups
 }
+
+// iniKeyRe matches INI key names that are safe to show.
+var iniKeyRe = regexp.MustCompile(`^[a-z0-9_.-]{1,64}$`)
 
 // certificate builds the item of one NPM certificate (Rulings 5 and 6).
 func (p *planner) certificate(ci *certInfo) *Item {
@@ -687,6 +719,16 @@ func (p *planner) accessList(a AccessList) *Item {
 			it.add(SeverityBlocking, "ip_rule_invalid", "IP rule %d: %q is not an IP address or CIDR.", i+1, cut(addr, 64))
 		}
 	}
+	// NPM's _access.conf always ends the client rules with "deny all"; npme adds it only after an allow rule.
+	if len(a.Clients) > 0 && !endsWithDenyAll(al.Rules) {
+		al.Rules = append(al.Rules, hosts.IPRule{Action: "deny", CIDR: "0.0.0.0/0"}, hosts.IPRule{Action: "deny", CIDR: "::/0"})
+	}
+	// Without the NPM users the list would be less strict, unless satisfy any keeps an allow rule (IP only is stricter).
+	if len(a.Users) > 0 && len(al.Users) == 0 &&
+		!(al.Satisfy == "any" && slices.ContainsFunc(al.Rules, func(r hosts.IPRule) bool { return r.Action == "allow" })) {
+		it.add(SeverityBlocking, "access_list_users_invalid",
+			"None of the NPM users can be imported; without them the access list would let more clients in than in NPM.")
+	}
 	checked, err := proxy.CheckAccessList(al)
 	if err != nil {
 		it.add(SeverityBlocking, "invalid", "%s", err.Error())
@@ -704,6 +746,11 @@ func (p *planner) accessList(a AccessList) *Item {
 }
 
 const maxNameRunes = 100
+
+func endsWithDenyAll(rules []hosts.IPRule) bool {
+	n := len(rules)
+	return n >= 2 && rules[n-2] == hosts.IPRule{Action: "deny", CIDR: "0.0.0.0/0"} && rules[n-1] == hosts.IPRule{Action: "deny", CIDR: "::/0"}
+}
 
 func clientCIDR(addr string) (string, bool) {
 	if pfx, err := netip.ParsePrefix(addr); err == nil {
@@ -877,6 +924,8 @@ func (p *planner) proxyHost(ph ProxyHost) *Item {
 			it.add(SeverityBlocking, "location_access_list", "Location %q has its own access list, which npme does not support.", cut(path, 100))
 		case !locPathRe.MatchString(path):
 			it.add(SeverityWarning, "location_skipped", "Location %q skipped: npme supports only plain path prefixes (no modifiers or regular expressions).", cut(path, 100))
+		case path == "/" && l.ForwardPath != "":
+			it.add(SeverityBlocking, "location_unsupported", "Location / has a forward path (%s), which npme does not support for the host target.", cut(l.ForwardPath, 100))
 		case l.ForwardPath != "":
 			it.add(SeverityWarning, "location_skipped", "Location %q skipped: npme does not support a forward path (%s).", cut(path, 100), cut(l.ForwardPath, 100))
 		case path == "/":

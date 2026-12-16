@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport/npmtest"
 )
@@ -150,6 +151,48 @@ func TestBuildPlan(t *testing.T) {
 		}
 		if c := item(t, p, "certificate:2"); c.Status != "blocked" || !hasIssue(c, "certificate_unavailable") {
 			t.Fatalf("certificate:2 = %+v", c)
+		}
+	})
+
+	t.Run("access lists stay as strict as in NPM", func(t *testing.T) {
+		s := snap
+		s.AccessLists = []AccessList{
+			{ID: 7, Name: "Deny only", SatisfyAny: true, Users: []AccessUser{{"bob", "bob-pw"}}, Clients: []AccessClient{{"192.0.2.5", "deny"}}},
+			{ID: 8, Name: "Bad users", Users: []AccessUser{{"bad user", "pw"}}},
+			{ID: 9, Name: "Bad users, IP", SatisfyAny: true, Users: []AccessUser{{"bad user", "pw"}}, Clients: []AccessClient{{"192.0.2.0/24", "allow"}}},
+		}
+		p, err := BuildPlan(s, files, Existing{}, ck)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []hosts.IPRule{{Action: "deny", CIDR: "192.0.2.5/32"}, {Action: "deny", CIDR: "0.0.0.0/0"}, {Action: "deny", CIDR: "::/0"}}
+		if al := item(t, p, "access_list:7").AccessList; al == nil || !slices.Equal(al.Rules, want) {
+			t.Fatalf("access_list:7 = %+v", al)
+		}
+		if it := item(t, p, "access_list:8"); it.Status != "blocked" || !hasIssue(it, "access_list_users_invalid") {
+			t.Fatalf("access_list:8 = %+v", it)
+		}
+		if it := item(t, p, "access_list:9"); it.Status != "new" || !hasIssue(it, "user_skipped") {
+			t.Fatalf("access_list:9 = %+v", it)
+		}
+	})
+
+	t.Run("stable dns credential names", func(t *testing.T) {
+		s := Snapshot{Certificates: []Certificate{
+			{ID: 1, Provider: "letsencrypt", Domains: []string{"x.example.test"}, DNSChallenge: true, DNSProvider: "cloudflare", DNSCredentials: "dns_cloudflare_api_token = tok-one"},
+			{ID: 2, Provider: "letsencrypt", Domains: []string{"y.example.test"}, DNSChallenge: true, DNSProvider: "cloudflare", DNSCredentials: "dns_cloudflare_api_token = tok-two"},
+		}}
+		// run 1 imported certificate 1 and its credential
+		ex := Existing{Certificates: []certs.Certificate{{ID: "c1", Name: "x.example.test", Domains: []string{"x.example.test"}}},
+			Credentials: []certs.DNSCredential{{ID: "d1", Name: "Cloudflare (NPM)"}}}
+		p, err := BuildPlan(s, Files{}, ex, ck)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cred, cert := item(t, p, "dns_credential:2"), item(t, p, "certificate:2")
+		if item(t, p, "dns_credential:1").Status != "exists" || cred.Name != "Cloudflare (NPM 2)" || cred.Credential == nil ||
+			cred.Credential.Values["CF_DNS_API_TOKEN"] != "tok-two" || !slices.Contains(cert.DependsOn, "dns_credential:2") {
+			t.Fatalf("dns_credential:2 = %+v, certificate:2 = %+v", cred, cert)
 		}
 	})
 
