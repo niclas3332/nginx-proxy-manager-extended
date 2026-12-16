@@ -48,7 +48,7 @@ export const router = createBrowserRouter(
       // Rendered while the lazy page of the first URL loads.
       HydrateFallback: AppLoading,
       children: [
-        { index: true, ...placeholder("Dashboard") },
+        { index: true, lazy: page(() => import("./features/dashboard/DashboardPage"), (m) => m.DashboardPage) },
         { path: "hosts", lazy: page(() => import("./features/hosts/HostsPage"), (m) => m.HostsPage) },
         { path: "hosts/new", lazy: page(() => import("./features/hosts/HostEditPage"), (m) => m.HostEditPage) },
         { path: "hosts/:id", lazy: page(() => import("./features/hosts/HostEditPage"), (m) => m.HostEditPage) },
@@ -64,7 +64,7 @@ export const router = createBrowserRouter(
         { path: "analytics", ...placeholder("Analytics") },
         { path: "tokens", lazy: page(() => import("./features/tokens/TokensPage"), (m) => m.TokensPage) },
         { path: "audit", lazy: page(() => import("./features/audit/AuditPage"), (m) => m.AuditPage) },
-        { path: "settings", ...placeholder("Settings") },
+        { path: "settings", lazy: page(() => import("./features/settings/SettingsPage"), (m) => m.SettingsPage) },
         { path: "account", lazy: page(() => import("./features/auth/AccountPage"), (m) => m.AccountPage) },
         { path: "*", Component: NotFoundPage },
       ],
