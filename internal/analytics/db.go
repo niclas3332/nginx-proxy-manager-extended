@@ -7,6 +7,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -92,9 +93,9 @@ func Open(ctx context.Context, driver config.DBDriver, dsn string) (*DB, error) 
 			if r.Source.Version == 2 {
 				// the rowid rebuild wrote every copied row into the WAL; the writer connection stays open for the
 				// whole process, so shrink the WAL file now instead of keeping that disk space until shutdown
+				// the migration is already committed, so a failed checkpoint only costs disk space
 				if _, err := d.W.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
-					_ = d.W.Close()
-					return nil, fmt.Errorf("checkpoint analytics database: %w", err)
+					slog.Warn("checkpoint the analytics database after the rowid migration", "error", err)
 				}
 			}
 		}

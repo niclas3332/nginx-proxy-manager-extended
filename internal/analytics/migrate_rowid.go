@@ -47,11 +47,25 @@ var rowidIndexes = []string{
 // version insert, so a failure leaves the database at version 1. Every table
 // is copied with one INSERT ... SELECT statement. The analytics tables have no
 // foreign keys, triggers or views.
+//
+// The writer runs with secure_delete(FAST), which leaves the pages of a
+// dropped table unzeroed on the freelist: full IPs that are anonymized later
+// would stay readable in the file. The migration therefore switches the
+// connection to secure_delete=ON while it drops the old tables and back to
+// FAST afterwards, also on error.
 func rowidMigration(driver config.DBDriver) *goose.Migration {
-	return goose.NewGoMigration(2, &goose.GoFunc{RunTx: func(ctx context.Context, tx *sql.Tx) error {
+	return goose.NewGoMigration(2, &goose.GoFunc{RunTx: func(ctx context.Context, tx *sql.Tx) (err error) {
 		if driver != config.DriverSQLite {
 			return nil
 		}
+		if _, err := tx.ExecContext(ctx, `PRAGMA secure_delete = ON`); err != nil {
+			return fmt.Errorf("enable secure_delete: %w", err)
+		}
+		defer func() {
+			if _, e := tx.ExecContext(ctx, `PRAGMA secure_delete = FAST`); e != nil && err == nil {
+				err = fmt.Errorf("restore secure_delete: %w", e)
+			}
+		}()
 		for _, t := range rowidTables {
 			for _, q := range []string{
 				`CREATE TABLE ` + t.name + `_new (` + t.columns + `)`,
