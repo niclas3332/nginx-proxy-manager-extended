@@ -287,7 +287,7 @@ func TestRenderAccessLog(t *testing.T) {
 	conf := string(f["nginx.conf"])
 	mustContain(t, "nginx.conf", conf, "log_format npme_json escape=json",
 		"access_log syslog:server=unix:/run/npme/log/access.sock,nohostname,tag=npme npme_json;",
-		"large_client_header_buffers 4 32k;", `set $npme_host "";`)
+		"large_client_header_buffers 4 32k;", "server_names_hash_bucket_size 512;", `set $npme_host "";`)
 	if strings.Contains(conf, "access_log off") {
 		t.Errorf("nginx.conf with socket contains access_log off:\n%s", conf)
 	}

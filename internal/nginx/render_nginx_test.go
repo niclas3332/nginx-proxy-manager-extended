@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,7 +72,7 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 	redirect.CertificateID = "cert-1"
 	redirect.TLS = hosts.TLSOptions{ForceHTTPS: true}
 	dead := proxyHost("0190ab12-0000-7000-8000-00000000000c", "")
-	dead.Kind, dead.Proxy, dead.Domains = hosts.KindDead, nil, []string{"dead.example.com"}
+	dead.Kind, dead.Proxy, dead.Domains = hosts.KindDead, nil, []string{"dead.example.com", strings.Repeat("a", 63) + "." + strings.Repeat("b", 24) + ".example.com"} // 100 characters
 	dead.CertificateID = "cert-1"
 	dead.TLS = hosts.TLSOptions{HTTP2: true}
 	admin := proxyHost("0190ab12-0000-7000-8000-00000000000d", "")
