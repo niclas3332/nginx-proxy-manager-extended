@@ -63,4 +63,27 @@ check:
 	$(MAKE) test-pg; rc=$$?; $(MAKE) pg-down; exit $$rc
 	$(MAKE) vuln
 
-.PHONY: pebble-up pebble-down test-acme openapi dnsproviders test test-nginx pg-up pg-down test-pg vuln check
+# web builds the UI into internal/webui/dist (embedded by the Go build). Packaging only: during development run
+# `make dev-api` and `cd web && npm run dev` instead.
+web:
+	cd web && npm ci && npm run build
+
+# dev-api runs the API for the Vite dev server (web/vite.config.ts proxies /api to https://127.0.0.1:8081).
+dev-api:
+	@mkdir -p -m 0700 $(CURDIR)/data/dev
+	NPME_DATA_DIR=$(CURDIR)/data/dev NPME_MASTER_KEY=dev-0123456789abcdef0123456789abcdef NPME_NGINX=off \
+		NPME_ADMIN_LISTEN=127.0.0.1:8081 NPME_RUN_DIR=/tmp/npme-dev go run ./cmd/npme serve
+
+e2e-image:
+	docker build -t npme:e2e .
+
+e2e-up:
+	docker run -d --rm --name npme-e2e -p 127.0.0.1:18080:8080 -p 127.0.0.1:18081:8081 \
+		-e NPME_MASTER_KEY=e2e-0123456789abcdef0123456789abcdef -e NPME_GEOIP=off npme:e2e
+	@for i in $$(seq 60); do curl -sfk -o /dev/null https://127.0.0.1:18081/healthz && exit 0; sleep 1; done; \
+		echo "npme-e2e is not healthy after 60 s"; docker logs npme-e2e; exit 1
+
+e2e-down:
+	docker rm -f npme-e2e
+
+.PHONY: web dev-api e2e-image e2e-up e2e-down pebble-up pebble-down test-acme openapi dnsproviders test test-nginx pg-up pg-down test-pg vuln check

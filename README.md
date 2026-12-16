@@ -257,6 +257,26 @@ make test-nginx # all tests with a real nginx in a Debian container (needs Docke
 make pebble-up test-acme pebble-down  # ACME issuer test against a local Pebble CA (needs Docker)
 ```
 
+The web UI lives in `web/` (React, TypeScript, Vite, Tailwind CSS; Node.js 22 or newer). For development, run
+the API and the Vite dev server side by side; Vite proxies `/api` to the API:
+
+```sh
+make dev-api                 # API on https://127.0.0.1:8081 (data in ./data/dev, nginx off)
+cd web && npm ci && npm run dev   # UI on http://localhost:5173
+```
+
+For real analytics data, run the container image instead of `make dev-api` and point Vite at it:
+
+```sh
+make e2e-image e2e-up        # image on https://127.0.0.1:18081 (proxy port 18080); make e2e-down stops it
+cd web && NPME_API=https://127.0.0.1:18081 npm run dev
+```
+
+In `web/`: `npm run typecheck`, `npm run lint`, `npm test`, and `npm run gen:api` after `make openapi` (regenerates
+the typed API client `src/api/schema.d.ts`; CI checks that it is up to date). `make web` builds the UI into
+`internal/webui/dist` for packaging; the container image does this in its own build stage. A Go build without it
+serves a "UI not built" page.
+
 ## Roadmap
 
 Planned for the next phases: web UI, MCP server and the NPM importer.

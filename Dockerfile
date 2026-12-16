@@ -1,9 +1,18 @@
+FROM --platform=$BUILDPLATFORM node:24-trixie-slim AS web
+WORKDIR /src/web
+COPY web/package.json web/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci
+COPY web/ ./
+# Uses the committed src/api/schema.d.ts and writes /src/internal/webui/dist.
+RUN npm run build
+
 FROM --platform=$BUILDPLATFORM golang:1.26-trixie AS build
 ARG TARGETOS TARGETARCH VERSION=dev COMMIT=unknown
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
+COPY --from=web /src/internal/webui/dist ./internal/webui/dist
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
     -ldflags "-s -w -X github.com/niclas3332/nginx-proxy-manager-extended/internal/version.Version=$VERSION -X github.com/niclas3332/nginx-proxy-manager-extended/internal/version.Commit=$COMMIT" \
