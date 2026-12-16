@@ -197,7 +197,8 @@ func SelfSigned(t testing.TB, notAfter time.Time, domains ...string) (chainPEM, 
 
 // Archive packs the fixture like an NPM data + letsencrypt backup: "tgz" or "zip".
 // Layout: data/database.sqlite, data/custom_ssl/npm-<id>/{fullchain,privkey}.pem,
-// letsencrypt/archive/npm-<id>/{fullchain,privkey}2.pem.
+// letsencrypt/archive/npm-<id>/{fullchain,privkey}{1,2}.pem (2 = the fixture pair, 1 = an older pair),
+// letsencrypt/live/npm-<id>/{fullchain,privkey}.pem as symlinks to the index-2 files, data/logs/proxy-host-1_access.log.
 func Archive(t testing.TB, f Fixture, format string) []byte {
 	t.Helper()
 	dbPath := t.TempDir() + "/database.sqlite"
@@ -206,17 +207,29 @@ func Archive(t testing.TB, f Fixture, format string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files := map[string][]byte{"data/database.sqlite": dbBytes}
+	files := map[string][]byte{
+		"data/database.sqlite":              dbBytes,
+		"data/logs/proxy-host-1_access.log": []byte("192.0.2.1 - - [16/Dec/2026:10:00:00 +0000] \"GET / HTTP/1.1\" 200 0\n"),
+	}
+	links := map[string]string{}
 	for id, p := range f.CustomSSL {
 		files[fmt.Sprintf("data/custom_ssl/npm-%d/fullchain.pem", id)] = []byte(p.Chain)
 		files[fmt.Sprintf("data/custom_ssl/npm-%d/privkey.pem", id)] = []byte(p.Key)
 	}
 	for id, p := range f.LetsEncrypt {
+		oldChain, oldKey := SelfSigned(t, time.Now().Add(10*24*time.Hour), "old.example.test")
+		files[fmt.Sprintf("letsencrypt/archive/npm-%d/fullchain1.pem", id)] = []byte(oldChain)
+		files[fmt.Sprintf("letsencrypt/archive/npm-%d/privkey1.pem", id)] = []byte(oldKey)
 		files[fmt.Sprintf("letsencrypt/archive/npm-%d/fullchain2.pem", id)] = []byte(p.Chain)
 		files[fmt.Sprintf("letsencrypt/archive/npm-%d/privkey2.pem", id)] = []byte(p.Key)
+		links[fmt.Sprintf("letsencrypt/live/npm-%d/fullchain.pem", id)] = fmt.Sprintf("../../archive/npm-%d/fullchain2.pem", id)
+		links[fmt.Sprintf("letsencrypt/live/npm-%d/privkey.pem", id)] = fmt.Sprintf("../../archive/npm-%d/privkey2.pem", id)
 	}
-	names := make([]string, 0, len(files))
+	names := make([]string, 0, len(files)+len(links))
 	for n := range files {
+		names = append(names, n)
+	}
+	for n := range links {
 		names = append(names, n)
 	}
 	sort.Strings(names)
@@ -226,7 +239,11 @@ func Archive(t testing.TB, f Fixture, format string) []byte {
 		gz := gzip.NewWriter(&buf)
 		tw := tar.NewWriter(gz)
 		for _, n := range names {
-			if err := tw.WriteHeader(&tar.Header{Name: n, Mode: 0o644, Size: int64(len(files[n])), Typeflag: tar.TypeReg}); err != nil {
+			hdr := &tar.Header{Name: n, Mode: 0o644, Size: int64(len(files[n])), Typeflag: tar.TypeReg}
+			if target, ok := links[n]; ok {
+				hdr = &tar.Header{Name: n, Mode: 0o777, Typeflag: tar.TypeSymlink, Linkname: target}
+			}
+			if err := tw.WriteHeader(hdr); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := tw.Write(files[n]); err != nil {
@@ -242,11 +259,18 @@ func Archive(t testing.TB, f Fixture, format string) []byte {
 	case "zip":
 		zw := zip.NewWriter(&buf)
 		for _, n := range names {
-			w, err := zw.Create(n)
+			data := files[n]
+			hdr := &zip.FileHeader{Name: n, Method: zip.Deflate}
+			hdr.SetMode(0o644)
+			if target, ok := links[n]; ok {
+				hdr.SetMode(os.ModeSymlink | 0o777)
+				data = []byte(target)
+			}
+			w, err := zw.CreateHeader(hdr)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := w.Write(files[n]); err != nil {
+			if _, err := w.Write(data); err != nil {
 				t.Fatal(err)
 			}
 		}
