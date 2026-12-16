@@ -82,6 +82,21 @@ func TestReadDB(t *testing.T) {
 		}
 	})
 
+	t.Run("cancelled context", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "database.sqlite")
+		npmtest.WriteSQLite(t, path, npmtest.Default(t))
+		db, err := OpenSQLite(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		cctx, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := ReadDB(cctx, db, "sqlite"); !errors.Is(err, ErrDatabase) {
+			t.Fatalf("err = %v, want ErrDatabase", err)
+		}
+	})
+
 	t.Run("empty file", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "empty.sqlite")
 		if err := os.WriteFile(path, nil, 0o600); err != nil {

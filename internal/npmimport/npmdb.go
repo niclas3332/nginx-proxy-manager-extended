@@ -2,10 +2,13 @@ package npmimport
 
 import (
 	"context"
+	"crypto/tls"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 )
@@ -25,7 +29,9 @@ func dbErr(format string, a ...any) error {
 
 // OpenSQLite opens an NPM SQLite file read-only.
 func OpenSQLite(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=query_only(1)")
+	u := url.URL{Scheme: "file", Opaque: (&url.URL{Path: path}).EscapedPath()}
+	u.RawQuery = url.Values{"mode": {"ro"}, "_pragma": {"query_only(1)"}}.Encode()
+	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return nil, dbErr("open sqlite: %v", err)
 	}
@@ -50,6 +56,8 @@ func OpenServer(ctx context.Context, c DBConn) (*sql.DB, error) {
 		cfg.Addr = net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
 		cfg.DBName = c.Name
 		cfg.Timeout = 10 * time.Second
+		cfg.ReadTimeout = 30 * time.Second
+		cfg.WriteTimeout = 30 * time.Second
 		conn, err := mysql.NewConnector(cfg)
 		if err != nil {
 			return nil, dbErr("mysql config: %v", err)
@@ -66,7 +74,11 @@ func OpenServer(ctx context.Context, c DBConn) (*sql.DB, error) {
 		cfg.Password = c.Password
 		cfg.Database = c.Name
 		cfg.ConnectTimeout = 10 * time.Second
-		cfg.RuntimeParams["default_transaction_read_only"] = "on"
+		// ParseConfig("") reads PG* env vars and .pgpass: every connection field is overwritten here.
+		// Like sslmode=prefer: TLS without certificate verification, plaintext fallback.
+		cfg.TLSConfig = &tls.Config{InsecureSkipVerify: true, ServerName: c.Host} //nolint:gosec // sslmode=prefer semantics
+		cfg.Fallbacks = []*pgconn.FallbackConfig{{Host: c.Host, Port: uint16(c.Port)}}
+		cfg.RuntimeParams = map[string]string{"default_transaction_read_only": "on"}
 		db = stdlib.OpenDB(*cfg)
 	default:
 		return nil, dbErr("unknown engine %q", c.Engine)
@@ -85,13 +97,31 @@ func redact(s, secret string) string {
 	return strings.ReplaceAll(s, secret, "***")
 }
 
+func isMissingTable(err error) bool {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		return pg.Code == "42P01"
+	}
+	var my *mysql.MySQLError
+	if errors.As(err, &my) {
+		return my.Number == 1146
+	}
+	return strings.Contains(err.Error(), "no such table")
+}
+
 func readTable(ctx context.Context, db *sql.DB, table string, required bool) ([]row, error) {
 	rs, err := db.QueryContext(ctx, "SELECT * FROM "+table)
 	if err != nil {
-		if required {
-			return nil, dbErr("not an NPM database (table %s: %v)", table, err)
+		if ctx.Err() != nil {
+			return nil, dbErr("table %s: %v", table, ctx.Err())
 		}
-		return nil, nil
+		if isMissingTable(err) {
+			if required {
+				return nil, dbErr("not an NPM database (table %s is missing)", table)
+			}
+			return nil, nil
+		}
+		return nil, dbErr("table %s: %v", table, err)
 	}
 	defer rs.Close()
 	cols, err := rs.Columns()
