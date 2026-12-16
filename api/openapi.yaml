@@ -648,8 +648,12 @@ components:
           type:
             - array
             - "null"
+        next_cursor:
+          description: Pass as cursor to get the next page; empty when this page has fewer entries than limit
+          type: string
       required:
         - entries
+        - next_cursor
       type: object
     CertificateBody:
       additionalProperties: false
@@ -3503,14 +3507,22 @@ paths:
             maximum: 500
             minimum: 1
             type: integer
-        - description: Only entries older than this RFC 3339 timestamp
+        - description: "Only entries older than this RFC 3339 timestamp. To page, use cursor instead: entries in the same millisecond are never skipped."
           explode: false
           in: query
           name: before
           schema:
-            description: Only entries older than this RFC 3339 timestamp
+            description: "Only entries older than this RFC 3339 timestamp. To page, use cursor instead: entries in the same millisecond are never skipped."
             examples:
               - "2026-12-15T10:00:00Z"
+            type: string
+        - description: next_cursor of the previous page
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: next_cursor of the previous page
+            maxLength: 100
             type: string
         - description: Only entries whose action starts with this text
           explode: false

@@ -10,24 +10,27 @@ export type AuditFilters = { action: string; targetKind: string; targetID: strin
 
 export const pageSize = 50;
 
+type AuditPage = { entries: AuditEntry[]; next: string };
+
 /**
- * Audit entries, newest first, in pages of 50. The next page starts before the time of the last entry
- * (the API's `before` cursor), so "Load more" continues where the list ends.
+ * Audit entries, newest first, in pages of 50. The next page starts after the last entry (the API's `next_cursor`
+ * of time and ID), so "Load more" continues where the list ends, also across entries of the same millisecond.
  */
 export function useAudit(f: AuditFilters) {
   return useInfiniteQuery({
     queryKey: [...qk.audit, f],
     initialPageParam: "",
-    queryFn: async ({ pageParam }): Promise<AuditEntry[]> => {
+    queryFn: async ({ pageParam }): Promise<AuditPage> => {
       const query = {
         limit: pageSize,
-        ...(pageParam ? { before: pageParam } : {}),
+        ...(pageParam ? { cursor: pageParam } : {}),
         ...(f.action ? { action: f.action } : {}),
         ...(f.targetKind ? { target_kind: f.targetKind } : {}),
         ...(f.targetID ? { target_id: f.targetID } : {}),
       };
-      return unwrap(await api.GET("/api/v1/audit", { params: { query } })).entries ?? [];
+      const body = unwrap(await api.GET("/api/v1/audit", { params: { query } }));
+      return { entries: body.entries ?? [], next: body.next_cursor };
     },
-    getNextPageParam: (last) => (last.length < pageSize ? undefined : last[last.length - 1].time),
+    getNextPageParam: (last) => last.next || undefined,
   });
 }

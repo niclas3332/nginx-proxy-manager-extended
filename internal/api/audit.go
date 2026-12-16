@@ -14,7 +14,8 @@ import (
 
 type auditInput struct {
 	Limit      int    `query:"limit" default:"50" minimum:"1" maximum:"500" doc:"Maximum number of entries"`
-	Before     string `query:"before" example:"2026-12-15T10:00:00Z" doc:"Only entries older than this RFC 3339 timestamp"`
+	Before     string `query:"before" example:"2026-12-15T10:00:00Z" doc:"Only entries older than this RFC 3339 timestamp. To page, use cursor instead: entries in the same millisecond are never skipped."`
+	Cursor     string `query:"cursor" maxLength:"100" doc:"next_cursor of the previous page"`
 	Action     string `query:"action" maxLength:"100" example:"host." doc:"Only entries whose action starts with this text"`
 	TargetKind string `query:"target_kind" maxLength:"100" example:"host" doc:"Only entries for this target kind"`
 	TargetID   string `query:"target_id" maxLength:"100" doc:"Only entries for this target ID"`
@@ -35,7 +36,8 @@ type auditEntryBody struct {
 
 type auditOutput struct {
 	Body struct {
-		Entries []auditEntryBody `json:"entries" doc:"Newest first"`
+		Entries    []auditEntryBody `json:"entries" doc:"Newest first"`
+		NextCursor string           `json:"next_cursor" doc:"Pass as cursor to get the next page; empty when this page has fewer entries than limit"`
 	}
 }
 
@@ -56,8 +58,19 @@ func registerAudit(h huma.API, d Deps) {
 			}
 			before = &t
 		}
+		var after *audit.Cursor
+		if in.Cursor != "" {
+			c, err := audit.ParseCursor(in.Cursor)
+			if err != nil {
+				return nil, invalidAnalyticsInput("cursor", "must be next_cursor of the previous page")
+			}
+			after = &c
+		}
+		if err := checkText("action", in.Action, "target_kind", in.TargetKind, "target_id", in.TargetID); err != nil {
+			return nil, err
+		}
 		entries, err := d.Audit.Find(ctx, audit.ListOptions{
-			Limit: in.Limit, Before: before, ActionPrefix: in.Action, TargetKind: in.TargetKind, TargetID: in.TargetID,
+			Limit: in.Limit, Before: before, After: after, ActionPrefix: in.Action, TargetKind: in.TargetKind, TargetID: in.TargetID,
 		})
 		if err != nil {
 			d.Log.Error("list audit", "error", err)
@@ -79,6 +92,9 @@ func registerAudit(h huma.API, d Deps) {
 				ID: e.ID, Time: e.Time, ActorKind: e.ActorKind, ActorID: e.ActorID, ActorLabel: e.ActorLabel,
 				IP: e.IP, Action: e.Action, TargetKind: e.TargetKind, TargetID: e.TargetID, Details: details,
 			})
+		}
+		if len(entries) > 0 && len(entries) >= in.Limit {
+			out.Body.NextCursor = audit.CursorOf(entries[len(entries)-1]).String()
 		}
 		return out, nil
 	})

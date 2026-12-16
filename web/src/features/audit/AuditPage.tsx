@@ -107,7 +107,7 @@ export function AuditPage() {
   const isGroup = actionGroups.some((g) => g.value === f.action);
   const actionSelect = otherPicked || (f.action !== "" && !isGroup) ? otherValue : f.action || anyValue;
   const filtered = f.action !== "" || f.targetKind !== "" || f.targetID !== "";
-  const entries = audit.data?.pages.flat() ?? [];
+  const entries = audit.data?.pages.flatMap((p) => p.entries) ?? [];
   const now = audit.dataUpdatedAt;
   const clear = () => {
     setOtherPicked(false);

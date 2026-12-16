@@ -4,7 +4,9 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -75,10 +77,39 @@ func (l *Logger) Record(ctx context.Context, actor authz.Principal, ip, action, 
 	return nil
 }
 
-// ListOptions filters Find. Empty strings and a nil Before mean no filter.
+// Cursor is a position in the newest-first order (ts DESC, id DESC).
+type Cursor struct {
+	TS int64 // unix ms
+	ID string
+}
+
+// CursorOf returns the cursor that points just after e.
+func CursorOf(e Entry) Cursor { return Cursor{TS: e.Time.UnixMilli(), ID: e.ID} }
+
+// String encodes the cursor as "<ts>.<id>".
+func (c Cursor) String() string { return strconv.FormatInt(c.TS, 10) + "." + c.ID }
+
+// ParseCursor decodes a cursor made by [Cursor.String].
+func ParseCursor(s string) (Cursor, error) {
+	tsText, id, ok := strings.Cut(s, ".")
+	if !ok {
+		return Cursor{}, errors.New("cursor has no separator")
+	}
+	ts, err := strconv.ParseInt(tsText, 10, 64)
+	if err != nil || ts < 0 {
+		return Cursor{}, errors.New("cursor time is not a number")
+	}
+	if _, err := uuid.Parse(id); err != nil {
+		return Cursor{}, errors.New("cursor id is not a UUID")
+	}
+	return Cursor{TS: ts, ID: id}, nil
+}
+
+// ListOptions filters Find. Empty strings and nil pointers mean no filter.
 type ListOptions struct {
 	Limit        int        // clamped to 1..500
 	Before       *time.Time // only entries strictly older than this time
+	After        *Cursor    // only entries after this position (next page)
 	ActionPrefix string     // only actions that start with this text, e.g. "host."
 	TargetKind   string
 	TargetID     string
@@ -100,6 +131,11 @@ func (l *Logger) Find(ctx context.Context, o ListOptions) ([]Entry, error) {
 	if o.Before != nil {
 		where = append(where, `ts < ?`)
 		args = append(args, o.Before.UTC().UnixMilli())
+	}
+	if o.After != nil {
+		// Same-millisecond entries are ordered by id, so none is skipped.
+		where = append(where, `(ts < ? OR (ts = ? AND id < ?))`)
+		args = append(args, o.After.TS, o.After.TS, o.After.ID)
 	}
 	if o.ActionPrefix != "" {
 		// SUBSTR instead of LIKE, so "_" and "%" in the prefix are plain text.

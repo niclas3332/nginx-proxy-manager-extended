@@ -1194,6 +1194,8 @@ export interface components {
             readonly $schema?: string;
             /** @description Newest first */
             entries: components["schemas"]["AuditEntryBody"][] | null;
+            /** @description Pass as cursor to get the next page; empty when this page has fewer entries than limit */
+            next_cursor: string;
         };
         CertificateBody: {
             challenge?: string;
@@ -2643,8 +2645,10 @@ export interface operations {
             query?: {
                 /** @description Maximum number of entries */
                 limit?: number;
-                /** @description Only entries older than this RFC 3339 timestamp */
+                /** @description Only entries older than this RFC 3339 timestamp. To page, use cursor instead: entries in the same millisecond are never skipped. */
                 before?: string;
+                /** @description next_cursor of the previous page */
+                cursor?: string;
                 /** @description Only entries whose action starts with this text */
                 action?: string;
                 /** @description Only entries for this target kind */

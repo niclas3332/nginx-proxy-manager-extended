@@ -110,3 +110,42 @@ func TestRecordStripsSecretKeys(t *testing.T) {
 		}
 	})
 }
+
+func TestFindCursorSameMillisecond(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		l := NewLogger(s, func() time.Time { return base })
+		p := authz.SessionPrincipal("u1", "admin")
+		for _, action := range []string{"host.created", "host.updated", "token.created"} {
+			if err := l.Record(ctx, p, "", action, "", "", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		seen := map[string]bool{}
+		var after *Cursor
+		for page := 0; page < 3; page++ {
+			entries, err := l.Find(ctx, ListOptions{Limit: 2, After: after})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				seen[e.ID] = true
+			}
+			if len(entries) < 2 {
+				break
+			}
+			c, err := ParseCursor(CursorOf(entries[len(entries)-1]).String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			after = &c
+		}
+		if len(seen) != 3 {
+			t.Fatalf("saw %d of 3 entries", len(seen))
+		}
+		hosts, err := l.Find(ctx, ListOptions{Limit: 10, ActionPrefix: "host."})
+		if err != nil || len(hosts) != 2 {
+			t.Fatalf("action prefix: %d %v", len(hosts), err)
+		}
+	})
+}
