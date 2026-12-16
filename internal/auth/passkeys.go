@@ -24,9 +24,11 @@ import (
 const (
 	passkeyRPName          = "npme"
 	passkeyCeremonyTTL     = 5 * time.Minute
-	maxPasskeyCeremonies   = 64
+	maxLoginCeremonies     = 64
+	maxRegisterCeremonies  = 16 // own cap, so a flood of public login begins cannot evict a registration
 	maxPasskeyNameRunes    = 64
 	passkeyCeremonyIDBytes = 16
+	maxPasskeyErrorDetail  = 200
 )
 
 var (
@@ -77,8 +79,8 @@ func NewPasskeys(s *store.Store, users *Users, now func() time.Time) *Passkeys {
 	return &Passkeys{s: s, users: users, now: now, ceremonies: map[string]ceremony{}}
 }
 
-// put stores a ceremony and returns its random ID. Expired ceremonies are removed; when 64 remain, the oldest
-// one is dropped.
+// put stores a ceremony and returns its random ID. Expired ceremonies are removed; when the cap of its kind is
+// reached (64 login, 16 registration ceremonies), the oldest ceremony of that kind is dropped.
 func (p *Passkeys) put(c ceremony) (string, error) {
 	raw := make([]byte, passkeyCeremonyIDBytes)
 	if _, err := rand.Read(raw); err != nil {
@@ -95,12 +97,23 @@ func (p *Passkeys) put(c ceremony) (string, error) {
 			delete(p.ceremonies, k)
 		}
 	}
-	for len(p.ceremonies) >= maxPasskeyCeremonies {
-		oldest := ""
+	limit := maxLoginCeremonies
+	if c.kind == ceremonyRegister {
+		limit = maxRegisterCeremonies
+	}
+	for {
+		n, oldest := 0, ""
 		for k, v := range p.ceremonies {
+			if v.kind != c.kind {
+				continue
+			}
+			n++
 			if oldest == "" || v.expires.Before(p.ceremonies[oldest].expires) {
 				oldest = k
 			}
+		}
+		if n < limit {
+			break
 		}
 		delete(p.ceremonies, oldest)
 	}
@@ -128,14 +141,18 @@ func newWebAuthn(rp RP) (*webauthn.WebAuthn, error) {
 	return w, nil
 }
 
-// invalid maps a go-webauthn error to ErrPasskeyInvalid. Only the fixed description of a protocol error is kept
-// (for the log); its info text can contain client data.
+// invalid maps a go-webauthn error to ErrPasskeyInvalid. For the log it keeps the error type and the details of a
+// protocol error, cut to 200 bytes: the details can contain client-chosen text (DevInfo is never kept).
 func invalid(err error) error {
 	var perr *protocol.Error
-	if errors.As(err, &perr) && perr.Details != "" {
-		return fmt.Errorf("%w: %s", ErrPasskeyInvalid, perr.Details)
+	if !errors.As(err, &perr) {
+		return ErrPasskeyInvalid
 	}
-	return ErrPasskeyInvalid
+	details := perr.Details
+	if len(details) > maxPasskeyErrorDetail {
+		details = strings.ToValidUTF8(details[:maxPasskeyErrorDetail], "")
+	}
+	return fmt.Errorf("%w: %s: %q", ErrPasskeyInvalid, perr.Type, details)
 }
 
 // storedPasskey is one row with its decoded credential.
@@ -225,11 +242,13 @@ func (p *Passkeys) get(ctx context.Context, userID, id string) (Passkey, error) 
 	return pk, err
 }
 
-// checkPasskeyName trims the name and checks it: 1 to 64 characters of valid UTF-8 without control characters.
+// checkPasskeyName trims the name and checks it: 1 to 64 characters of valid UTF-8 without control (Cc) and
+// format (Cf, e.g. U+202E right-to-left override) characters.
 func checkPasskeyName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	n := utf8.RuneCountInString(name)
-	if n == 0 || n > maxPasskeyNameRunes || !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+	bad := func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }
+	if n == 0 || n > maxPasskeyNameRunes || !utf8.ValidString(name) || strings.IndexFunc(name, bad) >= 0 {
 		return "", ErrPasskeyName
 	}
 	return name, nil

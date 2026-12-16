@@ -29,11 +29,17 @@ func TestPasskeyCeremonies(t *testing.T) {
 		authn := virtualwebauthn.NewAuthenticator()
 		cred := virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2)
 
-		register := func() Passkey {
+		// register adds cred; loginFlood login ceremonies are started between begin and finish.
+		register := func(loginFlood int) Passkey {
 			t.Helper()
 			id, options, err := pk.BeginRegistration(ctx, rp, user)
 			if err != nil {
 				t.Fatalf("BeginRegistration: %v", err)
+			}
+			for range loginFlood {
+				if _, _, err := pk.BeginLogin(ctx, rp); err != nil {
+					t.Fatal(err)
+				}
 			}
 			opts, err := virtualwebauthn.ParseAttestationOptions(string(options))
 			if err != nil {
@@ -47,7 +53,7 @@ func TestPasskeyCeremonies(t *testing.T) {
 			return key
 		}
 
-		key := register()
+		key := register(0)
 		if key.RPID != "a.example.test" || key.Name != "Laptop" || key.UserID != user.ID {
 			t.Fatalf("passkey = %+v", key)
 		}
@@ -109,8 +115,10 @@ func TestPasskeyCeremonies(t *testing.T) {
 			t.Fatalf("expired: err = %v, want ErrPasskeyInvalid", err)
 		}
 
-		if _, err := pk.Rename(ctx, user.ID, key.ID, ""); !errors.Is(err, ErrPasskeyName) {
-			t.Fatalf("empty name: err = %v, want ErrPasskeyName", err)
+		for _, name := range []string{"", "Laptop\u202e"} {
+			if _, err := pk.Rename(ctx, user.ID, key.ID, name); !errors.Is(err, ErrPasskeyName) {
+				t.Fatalf("name %q: err = %v, want ErrPasskeyName", name, err)
+			}
 		}
 		if renamed, err := pk.Rename(ctx, user.ID, key.ID, "Phone"); err != nil || renamed.Name != "Phone" {
 			t.Fatalf("Rename = %+v, %v", renamed, err)
@@ -126,7 +134,7 @@ func TestPasskeyCeremonies(t *testing.T) {
 		}
 
 		// Deleting the user deletes its passkeys.
-		register()
+		register(maxLoginCeremonies + 1) // a flood of login begins does not evict a registration
 		if _, err := s.DB.ExecContext(ctx, s.Rebind("DELETE FROM users WHERE id = ?"), user.ID); err != nil {
 			t.Fatal(err)
 		}
