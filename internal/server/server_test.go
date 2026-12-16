@@ -140,13 +140,9 @@ func shortTempDir(t *testing.T) string {
 
 var codeRe = regexp.MustCompile(`"code":"([A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4})"`)
 
-func TestServeEndToEnd(t *testing.T) {
-	dir := t.TempDir()
-	r := start(t, testConfig(dir, testKey))
-
-	if code, body := r.do(t, "GET", "/healthz", "", nil); code != 200 || body != "ok" {
-		t.Fatalf("healthz: %d %q", code, body)
-	}
+// claim claims the instance with the setup code from the log and returns the session cookie.
+func claim(t *testing.T, r *running) *http.Cookie {
+	t.Helper()
 	m := codeRe.FindStringSubmatch(r.log.String())
 	if m == nil {
 		t.Fatalf("no setup code in log: %s", r.log.String())
@@ -171,9 +167,20 @@ func TestServeEndToEnd(t *testing.T) {
 	if cookie == nil {
 		t.Fatal("no session cookie")
 	}
-	req, _ = http.NewRequest("GET", "https://"+r.addr+"/api/v1/auth/me", nil)
+	return cookie
+}
+
+func TestServeEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	r := start(t, testConfig(dir, testKey))
+
+	if code, body := r.do(t, "GET", "/healthz", "", nil); code != 200 || body != "ok" {
+		t.Fatalf("healthz: %d %q", code, body)
+	}
+	cookie := claim(t, r)
+	req, _ := http.NewRequest("GET", "https://"+r.addr+"/api/v1/auth/me", nil)
 	req.AddCookie(cookie)
-	resp, err = r.client.Do(req)
+	resp, err := r.client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

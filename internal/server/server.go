@@ -31,6 +31,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/mcpserver"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
@@ -283,7 +284,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if adb != nil {
 		deps.Analytics = an // without storage the analytics endpoints answer 503 analytics_unavailable
 	}
-	apiHandler, _ := api.New(deps)
+	apiHandler, humaAPI := api.New(deps)
+	tools, err := mcpserver.BuildCatalog(humaAPI)
+	if err != nil {
+		return fmt.Errorf("mcp tools: %w", err)
+	}
+	// One handler for both listeners: they share its rate limiter.
+	mcpHandler := mcpserver.NewHandler(mcpserver.Options{API: apiHandler, Tools: tools, Tokens: deps.Tokens, Metrics: m, Log: log})
+	log.Info("MCP server ready", "path", "/mcp", "tools", len(tools))
 
 	healthz := func(w http.ResponseWriter, r *http.Request) {
 		pctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
@@ -309,6 +317,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		mux.HandleFunc("GET /healthz", healthz)
 		mux.Handle("GET /metrics", api.MetricsAuth(deps, metricsPublic, headWithoutBody(m.Handler())))
 		mux.Handle("/api/", bodyLimit(apiHandler))
+		mux.Handle("/mcp", mcpHandler)
 		mux.Handle("/", ui)
 		return mux
 	}

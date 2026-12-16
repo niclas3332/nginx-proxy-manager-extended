@@ -75,6 +75,8 @@ func NewHandler(o Options) http.Handler {
 		Stateless:           true,
 		JSONResponse:        true,
 		MaxRequestBodyBytes: MaxBodyBytes,
+		// DNS rebinding needs a browser, which has no Bearer token; Origin is checked by CrossOriginProtection.
+		DisableLocalhostProtection: true,
 	})
 
 	cop := http.NewCrossOriginProtection()
