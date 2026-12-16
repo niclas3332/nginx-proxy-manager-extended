@@ -97,17 +97,24 @@ func (u *Users) GetByID(ctx context.Context, id string) (User, error) {
 	return usr, err
 }
 
-// SetPassword replaces the password of a user. It returns ErrPasswordTooShort
-// for short passwords and ErrNotFound for unknown users.
+// SetPassword replaces the password of a user and deletes all sessions of the
+// user in the same transaction. It returns ErrPasswordTooShort for short
+// passwords and ErrNotFound for unknown users.
 func (u *Users) SetPassword(ctx context.Context, id, password string) error {
 	if err := checkPassword(password); err != nil {
 		return err
 	}
+	// argon2 runs before the transaction, so the transaction stays short.
 	hash, err := HashPassword(ctx, password)
 	if err != nil {
 		return err
 	}
-	res, err := u.s.DB.ExecContext(ctx, u.s.Rebind(
+	tx, err := u.s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx, u.s.Rebind(
 		"UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?"),
 		hash, time.Now().UTC().UnixMilli(), id)
 	if err != nil {
@@ -120,7 +127,10 @@ func (u *Users) SetPassword(ctx context.Context, id, password string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, u.s.Rebind("DELETE FROM sessions WHERE user_id = ?"), id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (u *Users) Count(ctx context.Context) (int, error) {

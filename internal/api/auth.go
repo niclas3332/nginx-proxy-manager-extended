@@ -185,7 +185,7 @@ func registerAuth(h huma.API, d Deps) {
 		Method:      http.MethodPost,
 		Path:        "/api/v1/auth/password",
 		Summary:     "Change the password of the logged-in user",
-		Description: "Ends every session of the user, including other browsers, and returns a new session cookie.",
+		Description: "Ends every session of the user, including other browsers, and returns a new session cookie. API tokens stay valid; revoke them on the Tokens page if needed.",
 		Tags:        []string{"auth"},
 	}, OpMeta{SessionOnly: true}, func(ctx context.Context, in *changePasswordInput) (*sessionOutput, error) {
 		p, _ := authz.FromContext(ctx)
@@ -217,10 +217,12 @@ func registerAuth(h huma.API, d Deps) {
 		}
 		if !match {
 			failed = true
+			d.record(ctx, p, in.ip, "auth.password_change_failed", "user", user.ID, nil)
 			// 403, not 401: the session is still valid, so the UI must not log the user out.
 			return nil, Err(http.StatusForbidden, "wrong_password",
 				"The current password is wrong.", "Enter the password you use to log in now.")
 		}
+		// SetPassword also deletes every session of the user in the same transaction.
 		err = d.Users.SetPassword(ctx, user.ID, in.Body.NewPassword)
 		switch {
 		case errors.Is(err, auth.ErrPasswordTooShort):
@@ -232,10 +234,6 @@ func registerAuth(h huma.API, d Deps) {
 			} else {
 				d.Log.Error("change password: set password", "error", err)
 			}
-			return nil, internalError()
-		}
-		if err := d.Sessions.RevokeAllForUser(ctx, user.ID); err != nil {
-			d.Log.Error("change password: revoke sessions", "error", err)
 			return nil, internalError()
 		}
 		d.record(ctx, p, in.ip, "auth.password_changed", "user", user.ID, nil)

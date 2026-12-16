@@ -37,32 +37,32 @@ var scopeDescriptions = map[authz.Scope]string{
 	authz.ScopeHostsWrite:          "Create and change hosts, access lists and networks. Custom nginx snippets need hosts:snippets.",
 	authz.ScopeCertsRead:           "See certificates, their expiry dates and the names of DNS credentials.",
 	authz.ScopeCertsWrite:          "Request, upload and renew certificates and save DNS credentials.",
-	authz.ScopeSitesRead:           "See static sites and their deployments.",
-	authz.ScopeSitesDeploy:         "Upload new versions of static sites.",
-	authz.ScopeAppsRead:            "See apps and their status.",
-	authz.ScopeAppsWrite:           "Create, change and restart apps.",
+	authz.ScopeSitesRead:           "See static sites and their deployments. Not used yet (planned feature).",
+	authz.ScopeSitesDeploy:         "Upload new versions of static sites. Not used yet (planned feature).",
+	authz.ScopeAppsRead:            "See apps and their status. Not used yet (planned feature).",
+	authz.ScopeAppsWrite:           "Create, change and restart apps. Not used yet (planned feature).",
 	authz.ScopeAnalyticsRead:       "See visitor numbers, requests and other traffic analytics.",
-	authz.ScopeLogsRead:            "Read access and error logs.",
-	authz.ScopeUptimeRead:          "See uptime checks and their results.",
-	authz.ScopeNotificationsWrite:  "Set up where notifications are sent.",
-	authz.ScopeConfigExport:        "Export the configuration without secrets.",
+	authz.ScopeLogsRead:            "Read access and error logs. Not used yet (planned feature).",
+	authz.ScopeUptimeRead:          "See uptime checks and their results. Not used yet (planned feature).",
+	authz.ScopeNotificationsWrite:  "Set up where notifications are sent. Not used yet (planned feature).",
+	authz.ScopeConfigExport:        "Export the configuration without secrets. Not used yet (planned feature).",
 	authz.ScopeAuditRead:           "Read the audit log: who changed what and when.",
 	authz.ScopeTokensRead:          "See API tokens and presets. Token secrets are never shown.",
 	authz.ScopeMetricsRead:         "Read Prometheus metrics from /metrics.",
-	authz.ScopeHostsSnippets:       "Write raw nginx snippets. A snippet can read the database and the master key, so this is full admin access.",
+	authz.ScopeHostsSnippets:       "Read and write raw nginx snippets and see the full nginx config (full admin access).",
 	authz.ScopeHostsDelete:         "Delete hosts, access lists and networks.",
 	authz.ScopeCertsDelete:         "Delete certificates and DNS credentials.",
-	authz.ScopeSitesDelete:         "Delete static sites.",
-	authz.ScopeAppsDelete:          "Delete apps.",
-	authz.ScopeSecretsRead:         "Read stored secrets in plain text.",
-	authz.ScopeConfigExportSecrets: "Export the configuration including secrets.",
+	authz.ScopeSitesDelete:         "Delete static sites. Not used yet (planned feature).",
+	authz.ScopeAppsDelete:          "Delete apps. Not used yet (planned feature).",
+	authz.ScopeSecretsRead:         "Read stored secrets in plain text. Not used yet (planned feature).",
+	authz.ScopeConfigExportSecrets: "Export the configuration including secrets. Not used yet (planned feature).",
 	authz.ScopeTokensWrite:         "Create and revoke API tokens. A new token never gets more than the token or user that creates it.",
 	authz.ScopeSettingsWrite:       "Change analytics settings, proxy profiles, the admin host and stream hosts.",
 }
 
 type scopeBody struct {
 	Scope       string `json:"scope" example:"hosts:read"`
-	Sensitive   bool   `json:"sensitive" doc:"Whether the scope is sensitive: it allows deleting, reading secrets or full admin access; grant it only on purpose"`
+	Sensitive   bool   `json:"sensitive" doc:"Whether the scope is sensitive: it allows deleting, secrets, tokens, settings or full admin access; grant it only on purpose"`
 	Description string `json:"description" doc:"What the scope allows, in plain language"`
 }
 

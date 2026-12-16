@@ -2013,7 +2013,7 @@ components:
             - hosts:read
           type: string
         sensitive:
-          description: "Whether the scope is sensitive: it allows deleting, reading secrets or full admin access; grant it only on purpose"
+          description: "Whether the scope is sensitive: it allows deleting, secrets, tokens, settings or full admin access; grant it only on purpose"
           type: boolean
       required:
         - scope
@@ -2910,7 +2910,7 @@ paths:
         - auth
   /api/v1/auth/password:
     post:
-      description: Ends every session of the user, including other browsers, and returns a new session cookie.
+      description: Ends every session of the user, including other browsers, and returns a new session cookie. API tokens stay valid; revoke them on the Tokens page if needed.
       operationId: change-password
       requestBody:
         content:
