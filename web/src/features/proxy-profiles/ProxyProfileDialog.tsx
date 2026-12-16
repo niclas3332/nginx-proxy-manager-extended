@@ -14,6 +14,7 @@ import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { fieldErrors } from "../../lib/problem";
 import { useDryRunSave } from "../../lib/useDryRunSave";
+import { StaleNote, useStaleGuard } from "../access-lists/useStaleGuard";
 import { saveProxyProfile, useProxyProfiles, type ProxyProfile, type ProxyProfileInput } from "./api";
 
 export const kindOptions = [
@@ -48,6 +49,15 @@ const defaultHeader = (k: string) => (isCloudflare(k) ? "CF-Connecting-IP" : "X-
 
 type Values = { name: string; kind: string; header: string; cidrs: string[]; enabled: boolean; auto_update: boolean };
 type Field = "name" | "kind" | "header" | "cidrs";
+
+const toValues = (p?: ProxyProfile): Values => ({
+  name: p?.name ?? "",
+  kind: p?.kind ?? "generic",
+  header: p?.header ?? "X-Forwarded-For",
+  cidrs: p?.cidrs ?? [],
+  enabled: p?.enabled ?? true,
+  auto_update: p?.auto_update ?? false,
+});
 
 /** Field errors of a problem placed at the inputs; "cidrs.3" becomes an error at the list naming the value. */
 function placeErrors(p: Problem, v: Values): { fields: Partial<Record<Field, string>>; alert: Problem | null } {
@@ -88,30 +98,25 @@ function SwitchRow({ label, help, checked, onChange }: { label: string; help: Re
 function ProfileForm({ profile, onDone }: { profile?: ProxyProfile; onDone: () => void }) {
   const id = profile?.id;
   const all = useProxyProfiles();
-  const form = useForm<Values>({
-    defaultValues: {
-      name: profile?.name ?? "",
-      kind: profile?.kind ?? "generic",
-      header: profile?.header ?? "X-Forwarded-For",
-      cidrs: profile?.cidrs ?? [],
-      enabled: profile?.enabled ?? true,
-      auto_update: profile?.auto_update ?? false,
-    },
-  });
+  const form = useForm<Values>({ defaultValues: toValues(profile) });
+  const guard = useStaleGuard(form, profile?.updated_at, () => toValues(profile));
   const [kind, autoUpdate] = useWatch({ control: form.control, name: ["kind", "auto_update"] });
   const send = useCallback((body: ProxyProfileInput, dryRun: boolean) => saveProxyProfile(body, id, dryRun), [id]);
   const save = useDryRunSave(send);
   const placed = useMemo(() => (save.problem ? placeErrors(save.problem, form.getValues()) : null), [save.problem, form]);
   const err = (f: Field) => form.formState.errors[f]?.message ?? placed?.fields[f];
 
+  // A new kind brings its default header and auto update; switching an existing profile back to its stored kind
+  // restores the stored values.
   const changeKind = (k: string) => {
-    form.setValue("kind", k);
-    form.setValue("header", defaultHeader(k));
-    form.setValue("auto_update", k === "cloudflare");
+    const stored = profile?.kind === k;
+    form.setValue("kind", k, { shouldDirty: true });
+    form.setValue("header", stored ? profile.header : defaultHeader(k), { shouldDirty: true });
+    form.setValue("auto_update", stored ? profile.auto_update === true : k === "cloudflare", { shouldDirty: true });
     // A new Cloudflare profile starts with the ranges another Cloudflare profile already keeps up to date.
     if (k === "cloudflare" && form.getValues("cidrs").length === 0) {
       const source = all.data?.find((p) => p.kind === "cloudflare" && p.auto_update && (p.cidrs?.length ?? 0) > 0);
-      if (source) form.setValue("cidrs", [...(source.cidrs ?? [])]);
+      if (source) form.setValue("cidrs", [...(source.cidrs ?? [])], { shouldDirty: true });
     }
   };
 
@@ -127,6 +132,7 @@ function ProfileForm({ profile, onDone }: { profile?: ProxyProfile; onDone: () =
 
   return (
     <form noValidate onSubmit={form.handleSubmit(onSubmit)} className="space-y-5">
+      {guard.stale && <StaleNote what="profile" onReload={guard.reload} />}
       <FormField label="Name" required help="Shown on hosts when you choose which profiles apply." error={err("name")}>
         <Input autoFocus placeholder="Office router" {...form.register("name", { validate: (v) => v.trim() !== "" || "Enter a name." })} />
       </FormField>
@@ -241,7 +247,8 @@ export function ProxyProfileDialog({
         title={profile ? `Edit "${profile.name}"` : "New proxy profile"}
         description="Tells npme which proxy to trust for the visitor's real address."
       >
-        {open && <ProfileForm key={profile ? `${profile.id}-${profile.updated_at}` : "new"} profile={profile} onDone={() => onOpenChange(false)} />}
+        {/* Remount per opened object; a background refetch of the same object does not reset the form. */}
+        {open && <ProfileForm key={profile?.id ?? "new"} profile={profile} onDone={() => onOpenChange(false)} />}
       </DialogContent>
     </Dialog>
   );

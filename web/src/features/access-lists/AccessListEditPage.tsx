@@ -22,6 +22,7 @@ import { fieldErrors } from "../../lib/problem";
 import { useDryRunSave } from "../../lib/useDryRunSave";
 import { useCan } from "../auth/useMe";
 import { saveAccessList, useAccessList, type AccessList, type AccessListInput } from "./api";
+import { StaleNote, useStaleGuard } from "./useStaleGuard";
 
 type UserValues = { username: string; password: string; /** Username as stored; "" for a user added in this form. */ stored: string };
 type Values = {
@@ -77,6 +78,24 @@ function mapProblem(p: Problem): { fields: { name: FieldPath<Values>; message: s
 
 const utf8 = new TextEncoder();
 
+/**
+ * What happens to addresses no IP rule matches, as nginx renders the list: after an allow rule it adds "deny all";
+ * with logins, satisfy any lets a visitor in by login instead, satisfy all needs both.
+ */
+function otherAddresses(hasRules: boolean, hasAllow: boolean, hasUsers: boolean, satisfy: string): { text: string; blocked: boolean } {
+  if (!hasRules) return { text: "No IP rules: visitors from every address may continue.", blocked: false };
+  if (hasAllow) {
+    if (!hasUsers) return { text: "Every other address is blocked.", blocked: true };
+    if (satisfy === "any") return { text: "Every other address must log in.", blocked: false };
+    return { text: "Every other address is blocked; allowed addresses must also log in.", blocked: true };
+  }
+  if (!hasUsers) return { text: "Every other address may continue (there is no allow rule).", blocked: false };
+  if (satisfy === "any") {
+    return { text: "Every other address may continue without logging in (there is no allow rule); blocked addresses can still log in.", blocked: false };
+  }
+  return { text: "Every other address may continue to the login (there is no allow rule).", blocked: false };
+}
+
 function Section({ title, description, children, actions }: { title: string; description?: ReactNode; children: ReactNode; actions?: ReactNode }) {
   return (
     <Card>
@@ -127,6 +146,7 @@ function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boole
   const focusFirstError = useCallback(() => formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(), []);
   const mapped = useMemo(() => (save.problem ? mapProblem(save.problem) : null), [save.problem]);
   const err = (name: FieldPath<Values>) => form.getFieldState(name, form.formState).error?.message;
+  const guard = useStaleGuard(form, list?.updated_at, () => toForm(list));
 
   useEffect(() => {
     if (!mapped) return;
@@ -139,8 +159,11 @@ function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boole
     return () => cancelAnimationFrame(t);
   }, [mapped, form, focusFirstError]);
 
+  const satisfy = useWatch({ control: form.control, name: "satisfy" });
   const hasAllow = ruleValues.some((r) => r.action === "allow");
-  const both = userValues.length > 0 && ruleValues.length > 0;
+  const hasUsers = userValues.length > 0;
+  const both = hasUsers && ruleValues.length > 0;
+  const rest = otherAddresses(ruleValues.length > 0, hasAllow, hasUsers, satisfy);
 
   return (
     <form
@@ -152,6 +175,7 @@ function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boole
       }}
       className="space-y-5"
     >
+      {guard.stale && <StaleNote what="access list" onReload={guard.reload} />}
       <fieldset disabled={readOnly} className="min-w-0 space-y-5">
         <Section title="General">
           <FormField label="Name" required help='Shown when you pick the list on a host, for example "Family" or "Office only".' error={err("name")}>
@@ -170,7 +194,12 @@ function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boole
               const keeps = Boolean(u?.stored) && u?.stored === u?.username.trim();
               return (
                 <li key={f.id} className="grid items-start gap-3 rounded-lg border border-line bg-canvas/50 p-3 sm:grid-cols-[1fr_1fr_auto]">
-                  <FormField label="Username" required error={err(`users.${i}.username`)}>
+                  <FormField
+                    label="Username"
+                    required
+                    error={err(`users.${i}.username`)}
+                    help="What visitors type at the login prompt; letters, digits and . _ @ -"
+                  >
                     <Input
                       autoComplete="off"
                       {...form.register(`users.${i}.username`, {
@@ -202,15 +231,17 @@ function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boole
                       })}
                     />
                   </FormField>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className="text-muted sm:mt-6"
-                    aria-label={`Remove login ${u?.username || i + 1}`}
-                    onClick={() => users.remove(i)}
-                  >
-                    <Trash2 aria-hidden />
-                  </Button>
+                  {!readOnly && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="text-muted sm:mt-6"
+                      aria-label={`Remove login ${u?.username || i + 1}`}
+                      onClick={() => users.remove(i)}
+                    >
+                      <Trash2 aria-hidden />
+                    </Button>
+                  )}
                 </li>
               );
             })}
@@ -254,6 +285,9 @@ function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boole
                     </span>
                     {/* Narrow screens: action and buttons in the first row, the address below; wider: one row. */}
                     <div className="col-start-2 row-start-1">
+                      <span id={`${f.id}-action`} className="sr-only">
+                        Action of rule {i + 1}
+                      </span>
                       <Controller
                         control={form.control}
                         name={`rules.${i}.action`}
@@ -263,6 +297,7 @@ function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boole
                             onValueChange={field.onChange}
                             options={actionOptions}
                             disabled={readOnly}
+                            aria-labelledby={`${f.id}-action`}
                             aria-invalid={err(`rules.${i}.action`) ? true : undefined}
                             className={cn(field.value === "deny" && "text-danger")}
                           />
@@ -312,14 +347,10 @@ function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boole
           <p
             className={cn(
               "rounded-lg border border-dashed px-3 py-2.5 text-[13px]",
-              rules.fields.length > 0 && hasAllow ? "border-danger/40 text-danger" : "border-line text-muted",
+              rest.blocked ? "border-danger/40 text-danger" : "border-line text-muted",
             )}
           >
-            {rules.fields.length === 0
-              ? "No IP rules: visitors from every address may continue."
-              : hasAllow
-                ? "Every other address is blocked."
-                : "Every other address may continue (there is no allow rule)."}
+            {rest.text}
           </p>
           {!readOnly && (
             <Button variant="secondary" size="sm" onClick={() => rules.append({ action: "allow", cidr: "" })}>
@@ -416,7 +447,7 @@ function EditAccessList({ id }: { id: string }) {
         {(a) => (
           <>
             <PageHeader title={a.name} description={description} />
-            <AccessListForm key={`${a.id}-${a.updated_at}`} list={a} readOnly={!can("hosts:write")} />
+            <AccessListForm key={a.id} list={a} readOnly={!can("hosts:write")} />
           </>
         )}
       </QueryState>

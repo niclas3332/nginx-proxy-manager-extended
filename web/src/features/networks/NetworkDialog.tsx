@@ -12,6 +12,7 @@ import { toast } from "../../components/ui/toast";
 import { describeCIDR } from "../../lib/cidr";
 import { fieldErrors } from "../../lib/problem";
 import { useDryRunSave } from "../../lib/useDryRunSave";
+import { StaleNote, useStaleGuard } from "../access-lists/useStaleGuard";
 import { saveNetwork, type Network, type NetworkInput } from "./api";
 
 type Values = { name: string; cidrs: string[] };
@@ -50,9 +51,12 @@ function RangeHints({ cidrs }: { cidrs: string[] }) {
   );
 }
 
-function NetworkForm({ network, onDone }: { network?: Network; onDone: () => void }) {
+const toValues = (n?: Network): Values => ({ name: n?.name ?? "", cidrs: n?.cidrs ?? [] });
+
+function NetworkForm({ network, readOnly, onDone }: { network?: Network; readOnly: boolean; onDone: () => void }) {
   const id = network?.id;
-  const form = useForm<Values>({ defaultValues: { name: network?.name ?? "", cidrs: network?.cidrs ?? [] } });
+  const form = useForm<Values>({ defaultValues: toValues(network) });
+  const guard = useStaleGuard(form, network?.updated_at, () => toValues(network));
   const cidrs = useWatch({ control: form.control, name: "cidrs" });
   const send = useCallback((body: NetworkInput, dryRun: boolean) => saveNetwork(body, id, dryRun), [id]);
   const save = useDryRunSave(send);
@@ -66,33 +70,38 @@ function NetworkForm({ network, onDone }: { network?: Network; onDone: () => voi
       onSubmit={form.handleSubmit((v) => save.preview({ name: v.name.trim(), cidrs: v.cidrs }))}
       className="space-y-5"
     >
-      <FormField label="Name" required help='A name you recognise when you pick it on a host, for example "Office" or "Home".' error={nameError}>
-        <Input autoFocus placeholder="Office" {...form.register("name", { validate: (v) => v.trim() !== "" || "Enter a name." })} />
-      </FormField>
-      <Controller
-        control={form.control}
-        name="cidrs"
-        rules={{ validate: (v) => v.length > 0 || "Add at least one address range." }}
-        render={({ field }) => (
-          <FormField
-            label="Address ranges"
-            required
-            error={cidrsError}
-            help="Type a range and press Enter. 192.0.2.0/24 covers 192.0.2.0 to 192.0.2.255; 192.0.2.7/32 is a single address."
-          >
-            <ListInput value={field.value} onChange={field.onChange} placeholder="192.0.2.0/24" />
-          </FormField>
-        )}
-      />
-      <RangeHints cidrs={cidrs} />
+      {guard.stale && <StaleNote what="network" onReload={guard.reload} />}
+      <fieldset disabled={readOnly} className="min-w-0 space-y-5">
+        <FormField label="Name" required help='A name you recognise when you pick it on a host, for example "Office" or "Home".' error={nameError}>
+          <Input autoFocus={!readOnly} placeholder="Office" {...form.register("name", { validate: (v) => v.trim() !== "" || "Enter a name." })} />
+        </FormField>
+        <Controller
+          control={form.control}
+          name="cidrs"
+          rules={{ validate: (v) => v.length > 0 || "Add at least one address range." }}
+          render={({ field }) => (
+            <FormField
+              label="Address ranges"
+              required
+              error={cidrsError}
+              help="Type a range and press Enter. 192.0.2.0/24 covers 192.0.2.0 to 192.0.2.255; 192.0.2.7/32 is a single address."
+            >
+              <ListInput value={field.value} onChange={field.onChange} placeholder="192.0.2.0/24" />
+            </FormField>
+          )}
+        />
+        <RangeHints cidrs={cidrs} />
+      </fieldset>
       <ProblemAlert problem={placed?.alert ?? null} fields={[]} />
       <DialogFooter>
         <DialogClose asChild>
-          <Button variant="secondary">Cancel</Button>
+          <Button variant="secondary">{readOnly ? "Close" : "Cancel"}</Button>
         </DialogClose>
-        <Button type="submit" pending={save.pending && save.diff === null}>
-          Preview changes
-        </Button>
+        {!readOnly && (
+          <Button type="submit" pending={save.pending && save.diff === null}>
+            Preview changes
+          </Button>
+        )}
       </DialogFooter>
       <ChangePreviewDialog
         open={save.diff !== null}
@@ -115,16 +124,29 @@ function NetworkForm({ network, onDone }: { network?: Network; onDone: () => voi
   );
 }
 
-/** Create (network undefined) or edit a named network. Save = preview the nginx diff, then confirm. */
-export function NetworkDialog({ open, onOpenChange, network }: { open: boolean; onOpenChange: (o: boolean) => void; network?: Network }) {
+/**
+ * Create (network undefined) or edit a named network. Save = preview the nginx diff, then confirm.
+ * readOnly shows the stored values without save (users without hosts:write).
+ */
+export function NetworkDialog({
+  open,
+  onOpenChange,
+  network,
+  readOnly = false,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  network?: Network;
+  readOnly?: boolean;
+}) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        title={network ? `Edit "${network.name}"` : "New network"}
+        title={network ? (readOnly ? network.name : `Edit "${network.name}"`) : "New network"}
         description="A named list of address ranges, like your office or home network. Hosts set to “Custom” can allow it with one tick."
       >
-        {/* Remount per opened object, so the form starts from the stored values. */}
-        {open && <NetworkForm key={network ? `${network.id}-${network.updated_at}` : "new"} network={network} onDone={() => onOpenChange(false)} />}
+        {/* Remount per opened object; a background refetch of the same object does not reset the form. */}
+        {open && <NetworkForm key={network?.id ?? "new"} network={network} readOnly={readOnly} onDone={() => onOpenChange(false)} />}
       </DialogContent>
     </Dialog>
   );

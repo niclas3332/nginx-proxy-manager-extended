@@ -16,9 +16,12 @@ import { useHosts, type Host } from "../hosts/api";
 import { useDeleteProxyProfile, useProxyProfiles, type ProxyProfile } from "./api";
 import { kindLabel, ProxyProfileDialog } from "./ProxyProfileDialog";
 
-/** Proxy hosts the profile applies to: hosts that picked it, and (while enabled) hosts set to "All enabled profiles". */
+/**
+ * HTTP hosts (every kind but stream) the profile applies to: hosts that picked it, and (while enabled) hosts on
+ * "All enabled profiles" (proxy_profile_ids null).
+ */
 function appliesTo(p: ProxyProfile, hosts: Host[]): Host[] {
-  return hosts.filter((h) => h.kind === "proxy" && (h.proxy_profile_ids ? h.proxy_profile_ids.includes(p.id) : p.enabled === true));
+  return hosts.filter((h) => h.kind !== "stream" && (h.proxy_profile_ids ? h.proxy_profile_ids.includes(p.id) : p.enabled === true));
 }
 
 export function ProxyProfilesPage() {
@@ -26,7 +29,8 @@ export function ProxyProfilesPage() {
   const profiles = useProxyProfiles();
   const hosts = useHosts();
   const del = useDeleteProxyProfile();
-  const [editing, setEditing] = useState<ProxyProfile | "new" | null>(null);
+  // id of the opened profile ("new" = create); the dialog gets the latest copy from the list.
+  const [editing, setEditing] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<ProxyProfile | null>(null);
   // Profiles decide which client addresses nginx trusts: only administrators change them.
   const write = can("settings:write");
@@ -37,6 +41,8 @@ export function ProxyProfilesPage() {
       Add profile
     </Button>
   );
+  // Latest copy of the opened profile; undefined once it is deleted elsewhere (the dialog closes).
+  const opened = editing && editing !== "new" ? profiles.data?.find((p) => p.id === editing) : undefined;
   const picked = deleting ? (hosts.data ?? []).filter((h) => h.proxy_profile_ids?.includes(deleting.id)) : [];
 
   return (
@@ -82,7 +88,7 @@ export function ProxyProfilesPage() {
                         {write ? (
                           <button
                             type="button"
-                            onClick={() => setEditing(p)}
+                            onClick={() => setEditing(p.id)}
                             className="block max-w-full truncate text-left font-medium after:absolute after:inset-0 hover:underline"
                           >
                             {p.name}
@@ -118,9 +124,9 @@ export function ProxyProfilesPage() {
                         {used === undefined ? (
                           <span className="text-xs text-muted">–</span>
                         ) : used.length === 0 ? (
-                          <span className="text-xs text-muted">No proxy host</span>
+                          <span className="text-xs text-muted">No host</span>
                         ) : (
-                          `${used.length} proxy ${used.length === 1 ? "host" : "hosts"}`
+                          `${used.length} ${used.length === 1 ? "host" : "hosts"}`
                         )}
                       </TD>
                       <TD className="w-10 pr-2 text-right">
@@ -132,7 +138,7 @@ export function ProxyProfilesPage() {
                               </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end">
-                              <DropdownMenuItem onSelect={() => setEditing(p)}>
+                              <DropdownMenuItem onSelect={() => setEditing(p.id)}>
                                 <Pencil aria-hidden />
                                 Edit
                               </DropdownMenuItem>
@@ -157,9 +163,9 @@ export function ProxyProfilesPage() {
       )}
 
       <ProxyProfileDialog
-        open={editing !== null}
+        open={editing === "new" || opened !== undefined}
         onOpenChange={(o) => !o && setEditing(null)}
-        profile={editing === "new" || editing === null ? undefined : editing}
+        profile={opened}
       />
       <ConfirmDialog
         open={deleting !== null}

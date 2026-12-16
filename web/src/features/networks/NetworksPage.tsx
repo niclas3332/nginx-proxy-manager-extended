@@ -76,7 +76,8 @@ export function NetworksPage() {
   const networks = useNetworks();
   const hosts = useHosts();
   const del = useDeleteNetwork();
-  const [editing, setEditing] = useState<Network | "new" | null>(null);
+  // id of the opened network ("new" = create); the dialog gets the latest copy from the list.
+  const [editing, setEditing] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<Network | null>(null);
   const write = can("hosts:write");
   const remove = can("hosts:delete");
@@ -89,6 +90,8 @@ export function NetworksPage() {
     </Button>
   );
   const deletingUsers = deleting ? usersOf(deleting.id) : undefined;
+  // Latest copy of the opened network; undefined once it is deleted elsewhere (the dialog closes).
+  const opened = editing && editing !== "new" ? networks.data?.find((n) => n.id === editing) : undefined;
 
   return (
     <>
@@ -127,17 +130,14 @@ export function NetworksPage() {
                 .map((n) => (
                   <TR key={n.id} className="relative">
                     <TD className="max-w-40 sm:max-w-56">
-                      {write ? (
-                        <button
-                          type="button"
-                          onClick={() => setEditing(n)}
-                          className="block max-w-full truncate text-left font-medium after:absolute after:inset-0 hover:underline"
-                        >
-                          {n.name}
-                        </button>
-                      ) : (
-                        <span className="block truncate font-medium">{n.name}</span>
-                      )}
+                      {/* Opens the dialog; read-only without hosts:write, so every address range stays visible. */}
+                      <button
+                        type="button"
+                        onClick={() => setEditing(n.id)}
+                        className="block max-w-full truncate text-left font-medium after:absolute after:inset-0 hover:underline"
+                      >
+                        {n.name}
+                      </button>
                       <span className="mt-1 block text-xs text-muted sm:hidden">
                         {(() => {
                           const u = usersOf(n.id);
@@ -161,7 +161,7 @@ export function NetworksPage() {
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end">
                             {write && (
-                              <DropdownMenuItem onSelect={() => setEditing(n)}>
+                              <DropdownMenuItem onSelect={() => setEditing(n.id)}>
                                 <Pencil aria-hidden />
                                 Edit
                               </DropdownMenuItem>
@@ -187,9 +187,10 @@ export function NetworksPage() {
       </QueryState>
 
       <NetworkDialog
-        open={editing !== null}
+        open={editing === "new" || opened !== undefined}
         onOpenChange={(o) => !o && setEditing(null)}
-        network={editing === "new" || editing === null ? undefined : editing}
+        network={opened}
+        readOnly={!write}
       />
       <ConfirmDialog
         open={deleting !== null}
