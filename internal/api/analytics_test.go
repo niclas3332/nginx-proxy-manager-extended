@@ -2,10 +2,15 @@ package api
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 )
 
@@ -59,5 +64,70 @@ func TestAnalyticsSettingsAPI(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("no analytics_settings.updated audit entry")
+	}
+}
+
+func TestAnalyticsAPIHostGrant(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	cookie, csrf := f.sessionCookie(t), map[string]string{"X-NPME-Request": "1"}
+	var ids []string
+	for _, c := range []struct{ name, domain string }{{"a", "a.example.com"}, {"b", "b.example.com"}} {
+		rec := f.do("POST", "/api/v1/hosts", hostJSON(c.name, c.domain, ""), csrf, cookie)
+		if rec.Code != 201 {
+			t.Fatalf("create: %d %s", rec.Code, rec.Body)
+		}
+		ids = append(ids, decode(t, rec)["host"].(map[string]any)["id"].(string))
+	}
+
+	db, err := analytics.Open(ctx, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "analytics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	w := analytics.NewWriter(db, metrics.New(), nil)
+	wctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { w.Run(wctx); close(done) }()
+	ts := time.Now().Add(-time.Hour).UnixMilli()
+	for _, r := range []struct{ host, domain string }{{ids[0], "a.example.com"}, {ids[1], "b.example.com"}, {"", "_"}} {
+		w.Enqueue(analytics.Row{Request: analytics.Request{TS: ts, HostID: r.host, Domain: r.domain, Method: "GET", Path: "/", Status: 200}})
+	}
+	if err := w.Exec(ctx, func(context.Context, *sql.Tx) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	<-done
+
+	svc, err := analytics.NewService(ctx, analytics.Options{DB: db, Config: f.deps.Store, Metrics: metrics.New()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.deps.Analytics = svc
+	f.handler, _ = New(f.deps)
+
+	domains := func(hdr map[string]string, cookie string) []string {
+		t.Helper()
+		rec := f.do("GET", "/api/v1/analytics/top/domains", "", hdr, cookie)
+		if rec.Code != 200 {
+			t.Fatalf("top domains: %d %s", rec.Code, rec.Body)
+		}
+		var keys []string
+		for _, it := range decode(t, rec)["items"].([]any) {
+			keys = append(keys, it.(map[string]any)["key"].(string))
+		}
+		slices.Sort(keys)
+		return keys
+	}
+	bearer := tokenWith(t, f, authz.Grant{Scope: authz.ScopeAnalyticsRead, Kind: authz.KindHost, ID: ids[0]})
+	if got := domains(bearer, ""); !slices.Equal(got, []string{"a.example.com"}) {
+		t.Fatalf("token sees %v", got)
+	}
+	rec := f.do("GET", "/api/v1/analytics/top/domains?host="+ids[1], "", bearer, "")
+	if rec.Code != 403 || decode(t, rec)["code"] != "missing_scope" {
+		t.Fatalf("host B: %d %s", rec.Code, rec.Body)
+	}
+	if got := domains(nil, cookie); !slices.Equal(got, []string{"_", "a.example.com", "b.example.com"}) {
+		t.Fatalf("session sees %v", got)
 	}
 }

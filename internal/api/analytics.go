@@ -1,9 +1,15 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -67,5 +73,346 @@ func registerAnalytics(h huma.API, d Deps) {
 			return nil, internalError()
 		}
 		return analyticsSettingsResponse(saved), nil
+	})
+
+	registerAnalyticsQueries(h, d)
+}
+
+// AnalyticsFilterParams are the filter query parameters of every analytics query.
+type AnalyticsFilterParams struct {
+	From        string `query:"from" example:"2026-12-15T00:00:00Z" doc:"Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."`
+	To          string `query:"to" example:"1765929600000" doc:"End of the range (exclusive): unix ms or RFC 3339. Default: now."`
+	Host        string `query:"host" doc:"Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host."`
+	Domain      string `query:"domain" example:"example.com" doc:"Only this domain; _ is the default server"`
+	Country     string `query:"country" example:"DE" doc:"Only this ISO 3166-1 alpha-2 country code"`
+	StatusClass int    `query:"status_class" example:"5" doc:"Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"`
+	Bots        string `query:"bots" example:"exclude" doc:"include (default), exclude or only"`
+}
+
+type AnalyticsTotalsBody struct {
+	Requests      int64   `json:"requests"`
+	BytesOut      int64   `json:"bytes_out" doc:"Bytes sent to clients"`
+	BytesIn       int64   `json:"bytes_in" doc:"Request bytes received"`
+	Visitors      *int64  `json:"visitors" nullable:"true" doc:"Unique visitors without bots. Inside the raw retention: distinct visitors of the range; the visitor hash changes every UTC day, so a visitor on several days counts once per day. Older ranges: sum of the daily visitors of the closed UTC days; null with the country, status_class or bots filter."`
+	ErrorRate     float64 `json:"error_rate" doc:"5xx responses / requests (0..1)"`
+	AvgResponseMS float64 `json:"avg_response_ms" doc:"Average request time in milliseconds"`
+}
+
+type analyticsSummaryBody struct {
+	From int64 `json:"from" doc:"Start of the range (unix ms)"`
+	To   int64 `json:"to" doc:"End of the range (unix ms, exclusive)"`
+	AnalyticsTotalsBody
+	Previous *AnalyticsTotalsBody `json:"previous,omitempty" doc:"With compare=previous: the totals of the range of the same length right before from"`
+}
+
+type analyticsSummaryInput struct {
+	AnalyticsFilterParams
+	Compare string `query:"compare" example:"previous" doc:"previous: also return the totals of the previous range of the same length"`
+}
+
+type analyticsSummaryOutput struct{ Body analyticsSummaryBody }
+
+type analyticsPointBody struct {
+	T             int64   `json:"t" doc:"Bucket start (unix ms)"`
+	Requests      int64   `json:"requests"`
+	BytesOut      int64   `json:"bytes_out"`
+	Errors        int64   `json:"errors" doc:"5xx responses"`
+	AvgResponseMS float64 `json:"avg_response_ms"`
+}
+
+type analyticsSeriesBody struct {
+	Key    string               `json:"key" doc:"all (group_by none), host ID (_ = default server), country code (unknown = no country), status class (1xx..5xx, other), or other (the rest after the 10 largest series)"`
+	Points []analyticsPointBody `json:"points" doc:"Buckets with requests, oldest first; buckets without requests are left out"`
+}
+
+type analyticsTimeseriesBody struct {
+	From    int64                 `json:"from"`
+	To      int64                 `json:"to"`
+	Step    string                `json:"step" doc:"minute (range up to 48 h starting in the last 7 days), hour (up to 90 days starting in the last 365 days) or day"`
+	GroupBy string                `json:"group_by"`
+	Series  []analyticsSeriesBody `json:"series" doc:"The 10 series with the most requests, then other"`
+}
+
+type analyticsTimeseriesInput struct {
+	AnalyticsFilterParams
+	GroupBy string `query:"group_by" example:"status_class" doc:"none (default), host, country or status_class"`
+}
+
+type analyticsTimeseriesOutput struct{ Body analyticsTimeseriesBody }
+
+type analyticsTopItemBody struct {
+	Key           string   `json:"key" doc:"Value to filter by: domain, path, referrer domain, browser, OS, device, country code, ASN, status code (raw) or class (daily, 2xx), IP or CIDR, bot name"`
+	Label         string   `json:"label" doc:"Display name: the ASN organization for asns, else the key"`
+	Requests      int64    `json:"requests"`
+	Visitors      *int64   `json:"visitors" nullable:"true" doc:"Unique visitors without bots; null where not known (bots, countries and status from daily data)"`
+	AvgResponseMS *float64 `json:"avg_response_ms" nullable:"true" doc:"Average request time in milliseconds; null for daily top lists"`
+}
+
+type analyticsTopBody struct {
+	Dimension string                 `json:"dimension"`
+	Source    string                 `json:"source" doc:"raw (range starts inside the raw retention) or daily (day rollups and daily top lists of whole UTC days)"`
+	From      int64                  `json:"from"`
+	To        int64                  `json:"to"`
+	Items     []analyticsTopItemBody `json:"items"`
+}
+
+type analyticsTopInput struct {
+	AnalyticsFilterParams
+	Dimension string `path:"dimension" example:"paths" doc:"domains, paths, referrers, browsers, os, devices, countries, asns, status, ips, slowest_paths or bots. ips, slowest_paths and bots need raw rows."`
+	Limit     int    `query:"limit" example:"10" doc:"1..100, default 10"`
+}
+
+type analyticsTopOutput struct{ Body analyticsTopBody }
+
+type analyticsRequestBody struct {
+	ID             int64  `json:"id"`
+	TS             int64  `json:"ts" doc:"Unix ms"`
+	HostID         string `json:"host_id" doc:"_ = default server"`
+	Domain         string `json:"domain"`
+	Method         string `json:"method"`
+	Path           string `json:"path"`
+	Query          string `json:"query" doc:"Query string without secret parameters"`
+	Status         int    `json:"status"`
+	Proto          string `json:"proto"`
+	BytesOut       int64  `json:"bytes_out"`
+	BytesIn        int64  `json:"bytes_in"`
+	RequestMS      int64  `json:"request_ms"`
+	UpstreamMS     int64  `json:"upstream_ms" doc:"-1 = no upstream"`
+	UpstreamAddr   string `json:"upstream_addr"`
+	UpstreamStatus int    `json:"upstream_status" doc:"0 = none"`
+	UpstreamError  bool   `json:"upstream_error"`
+	IP             string `json:"ip" doc:"Client IP, a CIDR (truncated) or empty (not stored)"`
+	IPState        string `json:"ip_state" doc:"full, truncated or none"`
+	IPAnonAt       int64  `json:"ip_anon_at" doc:"Unix ms when a full IP gets truncated; 0 = never"`
+	Country        string `json:"country"`
+	Region         string `json:"region"`
+	City           string `json:"city"`
+	ASN            int64  `json:"asn" doc:"0 = unknown"`
+	ASNOrg         string `json:"asn_org"`
+	UserAgent      string `json:"user_agent"`
+	Browser        string `json:"browser"`
+	OS             string `json:"os"`
+	Device         string `json:"device" doc:"desktop, mobile, tablet, bot or other"`
+	Bot            bool   `json:"bot"`
+	Referrer       string `json:"referrer"`
+	ReferrerDomain string `json:"referrer_domain"`
+	TLS            string `json:"tls"`
+	Cache          string `json:"cache"`
+	RequestID      string `json:"request_id"`
+	CFRay          string `json:"cf_ray"`
+}
+
+type analyticsRequestsBody struct {
+	Items      []analyticsRequestBody `json:"items" doc:"Newest first"`
+	NextCursor string                 `json:"next_cursor" doc:"Pass as cursor to get the next page; empty on the last page"`
+}
+
+type analyticsRequestsInput struct {
+	AnalyticsFilterParams
+	Cursor string `query:"cursor" doc:"next_cursor of the previous page"`
+	Limit  int    `query:"limit" example:"100" doc:"1..500, default 100"`
+}
+
+type analyticsRequestsOutput struct{ Body analyticsRequestsBody }
+
+func invalidAnalyticsInput(field, reason string) error {
+	return Err(http.StatusUnprocessableEntity, "invalid_input", field+": "+reason,
+		"Fix the field named in the detail and send the request again.")
+}
+
+// parseAnalyticsTime parses unix ms or RFC 3339.
+func parseAnalyticsTime(field, v string) (time.Time, error) {
+	if ms, err := strconv.ParseInt(v, 10, 64); err == nil {
+		if ms < 0 {
+			return time.Time{}, invalidAnalyticsInput(field, "must not be negative")
+		}
+		return time.UnixMilli(ms).UTC(), nil
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return time.Time{}, invalidAnalyticsInput(field, "must be unix milliseconds or an RFC 3339 time")
+	}
+	return t.UTC(), nil
+}
+
+// analyticsFilter builds the filter for the principal: tokens without
+// analytics:read on all hosts see only their granted hosts (never the default
+// server); a host filter outside the grants is 403 missing_scope.
+func analyticsFilter(ctx context.Context, d Deps, in AnalyticsFilterParams) (analytics.Filter, error) {
+	to := d.Now().UTC()
+	if in.To != "" {
+		var err error
+		if to, err = parseAnalyticsTime("to", in.To); err != nil {
+			return analytics.Filter{}, err
+		}
+	}
+	from := to.Add(-24 * time.Hour)
+	if in.From != "" {
+		var err error
+		if from, err = parseAnalyticsTime("from", in.From); err != nil {
+			return analytics.Filter{}, err
+		}
+	}
+	f := analytics.Filter{
+		From: from, To: to, Host: in.Host, Domain: strings.ToLower(in.Domain), Country: strings.ToUpper(in.Country),
+		StatusClass: in.StatusClass, Bots: in.Bots,
+	}
+	p, _ := authz.FromContext(ctx)
+	if p.Can(authz.ScopeAnalyticsRead, authz.KindHost, "*") {
+		return f, nil
+	}
+	f.HostIDs = []string{}
+	if d.Proxy != nil {
+		all, err := d.Proxy.ListHosts(ctx)
+		if err != nil {
+			return analytics.Filter{}, proxyError(ctx, d.Log, err, "host_not_found")
+		}
+		for _, h := range all {
+			if p.Can(authz.ScopeAnalyticsRead, authz.KindHost, h.ID) {
+				f.HostIDs = append(f.HostIDs, h.ID)
+			}
+		}
+	}
+	if f.Host != "" && !slices.Contains(f.HostIDs, f.Host) {
+		return analytics.Filter{}, missingScope(authz.ScopeAnalyticsRead)
+	}
+	return f, nil
+}
+
+// analyticsQuery returns the query API and the filter of a request.
+func analyticsQuery(ctx context.Context, d Deps, in AnalyticsFilterParams) (*analytics.Query, analytics.Filter, error) {
+	if d.Analytics == nil {
+		return nil, analytics.Filter{}, analyticsUnavailable()
+	}
+	q := d.Analytics.Query()
+	if q == nil {
+		return nil, analytics.Filter{}, analyticsUnavailable()
+	}
+	f, err := analyticsFilter(ctx, d, in)
+	return q, f, err
+}
+
+func analyticsQueryError(ctx context.Context, d Deps, err error) error {
+	var verr *hosts.ValidationError
+	switch {
+	case errors.As(err, &verr):
+		return invalidAnalyticsInput(verr.Field, verr.Reason)
+	case errors.Is(err, analytics.ErrOutsideRawRetention):
+		days := d.Analytics.Settings().RawRetentionDays
+		return Err(http.StatusUnprocessableEntity, "range_outside_raw_retention", err.Error(),
+			fmt.Sprintf("Raw request rows are kept %d days (raw_retention_days). Choose a range that starts within the last %d days; "+
+				"for older ranges use domains, paths, referrers, browsers, os, devices, countries, asns or status (paths, referrers, browsers, os, devices and asns without the country, status_class and bots filters).", days, days))
+	case errors.Is(err, analytics.ErrQueryTimeout):
+		return Err(http.StatusServiceUnavailable, "analytics_query_timeout", "The analytics query took longer than 15 seconds.",
+			"Choose a shorter range or add filters, then try again.")
+	}
+	if ctx.Err() == nil {
+		d.Log.Error("analytics query", "error", err)
+	}
+	return internalError()
+}
+
+func totalsBody(t analytics.Totals) AnalyticsTotalsBody {
+	return AnalyticsTotalsBody{Requests: t.Requests, BytesOut: t.BytesOut, BytesIn: t.BytesIn, Visitors: t.Visitors,
+		ErrorRate: t.ErrorRate, AvgResponseMS: t.AvgResponseMS}
+}
+
+func registerAnalyticsQueries(h huma.API, d Deps) {
+	Register(h, huma.Operation{
+		OperationID: "get-analytics-summary", Method: http.MethodGet, Path: "/api/v1/analytics/summary",
+		Summary: "Get analytics totals", Tags: []string{"analytics"},
+		Description: "Requests, traffic, visitors, error rate and average response time of a range, read from the minute, hour or day rollups (see the timeseries step). " +
+			"Buckets that start before from are counted whole. Tokens see only the hosts they have analytics:read for.",
+	}, OpMeta{Scope: authz.ScopeAnalyticsRead}, func(ctx context.Context, in *analyticsSummaryInput) (*analyticsSummaryOutput, error) {
+		q, f, err := analyticsQuery(ctx, d, in.AnalyticsFilterParams)
+		if err != nil {
+			return nil, err
+		}
+		if in.Compare != "" && in.Compare != "previous" {
+			return nil, invalidAnalyticsInput("compare", "must be previous or empty")
+		}
+		s, err := q.Summary(ctx, f, in.Compare == "previous")
+		if err != nil {
+			return nil, analyticsQueryError(ctx, d, err)
+		}
+		out := &analyticsSummaryOutput{Body: analyticsSummaryBody{From: f.From.UnixMilli(), To: f.To.UnixMilli(), AnalyticsTotalsBody: totalsBody(s.Totals)}}
+		if s.Previous != nil {
+			prev := totalsBody(*s.Previous)
+			out.Body.Previous = &prev
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "get-analytics-timeseries", Method: http.MethodGet, Path: "/api/v1/analytics/timeseries",
+		Summary: "Get analytics over time", Tags: []string{"analytics"},
+		Description: "Requests, traffic, 5xx errors and average response time per bucket, optionally one series per host, country or status class.",
+	}, OpMeta{Scope: authz.ScopeAnalyticsRead}, func(ctx context.Context, in *analyticsTimeseriesInput) (*analyticsTimeseriesOutput, error) {
+		q, f, err := analyticsQuery(ctx, d, in.AnalyticsFilterParams)
+		if err != nil {
+			return nil, err
+		}
+		groupBy := cmp.Or(in.GroupBy, "none")
+		ts, err := q.Timeseries(ctx, f, groupBy)
+		if err != nil {
+			return nil, analyticsQueryError(ctx, d, err)
+		}
+		out := &analyticsTimeseriesOutput{Body: analyticsTimeseriesBody{
+			From: f.From.UnixMilli(), To: f.To.UnixMilli(), Step: ts.Step, GroupBy: groupBy, Series: make([]analyticsSeriesBody, 0, len(ts.Series)),
+		}}
+		for _, s := range ts.Series {
+			sb := analyticsSeriesBody{Key: s.Key, Points: make([]analyticsPointBody, len(s.Points))}
+			for i, p := range s.Points {
+				sb.Points[i] = analyticsPointBody(p)
+			}
+			out.Body.Series = append(out.Body.Series, sb)
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "get-analytics-top", Method: http.MethodGet, Path: "/api/v1/analytics/top/{dimension}",
+		Summary: "Get the top values of a dimension", Tags: []string{"analytics"},
+		Description: "Ordered by requests (slowest_paths: by average response time). Ranges that start inside the raw retention read raw rows (source raw). " +
+			"Older ranges read whole UTC days (source daily): domains, countries and status classes from the day rollups; paths, referrers, browsers, os, devices and asns " +
+			"from the daily top lists, which keep the 100 largest keys per day, host and domain and support no country, status_class or bots filter. " +
+			"ips, slowest_paths and bots need raw rows (422 range_outside_raw_retention). Keys are cut to 512 characters.",
+	}, OpMeta{Scope: authz.ScopeAnalyticsRead}, func(ctx context.Context, in *analyticsTopInput) (*analyticsTopOutput, error) {
+		q, f, err := analyticsQuery(ctx, d, in.AnalyticsFilterParams)
+		if err != nil {
+			return nil, err
+		}
+		top, err := q.Top(ctx, f, in.Dimension, in.Limit)
+		if err != nil {
+			return nil, analyticsQueryError(ctx, d, err)
+		}
+		out := &analyticsTopOutput{Body: analyticsTopBody{
+			Dimension: top.Dimension, Source: top.Source, From: f.From.UnixMilli(), To: f.To.UnixMilli(),
+			Items: make([]analyticsTopItemBody, len(top.Items)),
+		}}
+		for i, it := range top.Items {
+			out.Body.Items[i] = analyticsTopItemBody(it)
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "list-analytics-requests", Method: http.MethodGet, Path: "/api/v1/analytics/requests",
+		Summary: "List raw requests", Tags: []string{"analytics"},
+		Description: "Raw request rows, newest first, paged with cursor. Only rows inside the raw retention exist. IPs are returned only where the privacy level keeps one (full or truncated).",
+	}, OpMeta{Scope: authz.ScopeAnalyticsRead}, func(ctx context.Context, in *analyticsRequestsInput) (*analyticsRequestsOutput, error) {
+		q, f, err := analyticsQuery(ctx, d, in.AnalyticsFilterParams)
+		if err != nil {
+			return nil, err
+		}
+		page, err := q.Requests(ctx, f, in.Cursor, in.Limit)
+		if err != nil {
+			return nil, analyticsQueryError(ctx, d, err)
+		}
+		out := &analyticsRequestsOutput{Body: analyticsRequestsBody{Items: make([]analyticsRequestBody, len(page.Items)), NextCursor: page.NextCursor}}
+		for i, r := range page.Items {
+			out.Body.Items[i] = analyticsRequestBody(r)
+		}
+		return out, nil
 	})
 }

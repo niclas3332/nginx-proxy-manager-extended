@@ -136,6 +136,14 @@ func (s *Service) SetHosts(st hosts.State) {
 	s.Kick()
 }
 
+// Query returns the query API on the reader pool, or nil when storage is off.
+func (s *Service) Query() *Query {
+	if s.o.DB == nil {
+		return nil
+	}
+	return NewQuery(s.o.DB, s.now, s.Settings)
+}
+
 // Pipeline returns the pipeline that handles access log datagrams.
 func (s *Service) Pipeline() *Pipeline { return s.p }
 

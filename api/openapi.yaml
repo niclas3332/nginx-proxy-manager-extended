@@ -122,6 +122,204 @@ components:
       required:
         - username
       type: object
+    AnalyticsPointBody:
+      additionalProperties: false
+      properties:
+        avg_response_ms:
+          format: double
+          type: number
+        bytes_out:
+          format: int64
+          type: integer
+        errors:
+          description: 5xx responses
+          format: int64
+          type: integer
+        requests:
+          format: int64
+          type: integer
+        t:
+          description: Bucket start (unix ms)
+          format: int64
+          type: integer
+      required:
+        - t
+        - requests
+        - bytes_out
+        - errors
+        - avg_response_ms
+      type: object
+    AnalyticsRequestBody:
+      additionalProperties: false
+      properties:
+        asn:
+          description: 0 = unknown
+          format: int64
+          type: integer
+        asn_org:
+          type: string
+        bot:
+          type: boolean
+        browser:
+          type: string
+        bytes_in:
+          format: int64
+          type: integer
+        bytes_out:
+          format: int64
+          type: integer
+        cache:
+          type: string
+        cf_ray:
+          type: string
+        city:
+          type: string
+        country:
+          type: string
+        device:
+          description: desktop, mobile, tablet, bot or other
+          type: string
+        domain:
+          type: string
+        host_id:
+          description: _ = default server
+          type: string
+        id:
+          format: int64
+          type: integer
+        ip:
+          description: Client IP, a CIDR (truncated) or empty (not stored)
+          type: string
+        ip_anon_at:
+          description: Unix ms when a full IP gets truncated; 0 = never
+          format: int64
+          type: integer
+        ip_state:
+          description: full, truncated or none
+          type: string
+        method:
+          type: string
+        os:
+          type: string
+        path:
+          type: string
+        proto:
+          type: string
+        query:
+          description: Query string without secret parameters
+          type: string
+        referrer:
+          type: string
+        referrer_domain:
+          type: string
+        region:
+          type: string
+        request_id:
+          type: string
+        request_ms:
+          format: int64
+          type: integer
+        status:
+          format: int64
+          type: integer
+        tls:
+          type: string
+        ts:
+          description: Unix ms
+          format: int64
+          type: integer
+        upstream_addr:
+          type: string
+        upstream_error:
+          type: boolean
+        upstream_ms:
+          description: -1 = no upstream
+          format: int64
+          type: integer
+        upstream_status:
+          description: 0 = none
+          format: int64
+          type: integer
+        user_agent:
+          type: string
+      required:
+        - id
+        - ts
+        - host_id
+        - domain
+        - method
+        - path
+        - query
+        - status
+        - proto
+        - bytes_out
+        - bytes_in
+        - request_ms
+        - upstream_ms
+        - upstream_addr
+        - upstream_status
+        - upstream_error
+        - ip
+        - ip_state
+        - ip_anon_at
+        - country
+        - region
+        - city
+        - asn
+        - asn_org
+        - user_agent
+        - browser
+        - os
+        - device
+        - bot
+        - referrer
+        - referrer_domain
+        - tls
+        - cache
+        - request_id
+        - cf_ray
+      type: object
+    AnalyticsRequestsBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AnalyticsRequestsBody.json
+          format: uri
+          readOnly: true
+          type: string
+        items:
+          description: Newest first
+          items:
+            $ref: "#/components/schemas/AnalyticsRequestBody"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as cursor to get the next page; empty on the last page
+          type: string
+      required:
+        - items
+        - next_cursor
+      type: object
+    AnalyticsSeriesBody:
+      additionalProperties: false
+      properties:
+        key:
+          description: all (group_by none), host ID (_ = default server), country code (unknown = no country), status class (1xx..5xx, other), or other (the rest after the 10 largest series)
+          type: string
+        points:
+          description: Buckets with requests, oldest first; buckets without requests are left out
+          items:
+            $ref: "#/components/schemas/AnalyticsPointBody"
+          type:
+            - array
+            - "null"
+      required:
+        - key
+        - points
+      type: object
     AnalyticsSettingsBody:
       additionalProperties: false
       properties:
@@ -159,6 +357,198 @@ components:
         - anonymize_days
         - raw_retention_days
         - bots
+      type: object
+    AnalyticsSummaryBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AnalyticsSummaryBody.json
+          format: uri
+          readOnly: true
+          type: string
+        avg_response_ms:
+          description: Average request time in milliseconds
+          format: double
+          type: number
+        bytes_in:
+          description: Request bytes received
+          format: int64
+          type: integer
+        bytes_out:
+          description: Bytes sent to clients
+          format: int64
+          type: integer
+        error_rate:
+          description: 5xx responses / requests (0..1)
+          format: double
+          type: number
+        from:
+          description: Start of the range (unix ms)
+          format: int64
+          type: integer
+        previous:
+          $ref: "#/components/schemas/AnalyticsTotalsBody"
+          description: "With compare=previous: the totals of the range of the same length right before from"
+        requests:
+          format: int64
+          type: integer
+        to:
+          description: End of the range (unix ms, exclusive)
+          format: int64
+          type: integer
+        visitors:
+          description: "Unique visitors without bots. Inside the raw retention: distinct visitors of the range; the visitor hash changes every UTC day, so a visitor on several days counts once per day. Older ranges: sum of the daily visitors of the closed UTC days; null with the country, status_class or bots filter."
+          format: int64
+          type:
+            - integer
+            - "null"
+      required:
+        - from
+        - to
+        - requests
+        - bytes_out
+        - bytes_in
+        - visitors
+        - error_rate
+        - avg_response_ms
+      type: object
+    AnalyticsTimeseriesBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AnalyticsTimeseriesBody.json
+          format: uri
+          readOnly: true
+          type: string
+        from:
+          format: int64
+          type: integer
+        group_by:
+          type: string
+        series:
+          description: The 10 series with the most requests, then other
+          items:
+            $ref: "#/components/schemas/AnalyticsSeriesBody"
+          type:
+            - array
+            - "null"
+        step:
+          description: minute (range up to 48 h starting in the last 7 days), hour (up to 90 days starting in the last 365 days) or day
+          type: string
+        to:
+          format: int64
+          type: integer
+      required:
+        - from
+        - to
+        - step
+        - group_by
+        - series
+      type: object
+    AnalyticsTopBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AnalyticsTopBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dimension:
+          type: string
+        from:
+          format: int64
+          type: integer
+        items:
+          items:
+            $ref: "#/components/schemas/AnalyticsTopItemBody"
+          type:
+            - array
+            - "null"
+        source:
+          description: raw (range starts inside the raw retention) or daily (day rollups and daily top lists of whole UTC days)
+          type: string
+        to:
+          format: int64
+          type: integer
+      required:
+        - dimension
+        - source
+        - from
+        - to
+        - items
+      type: object
+    AnalyticsTopItemBody:
+      additionalProperties: false
+      properties:
+        avg_response_ms:
+          description: Average request time in milliseconds; null for daily top lists
+          format: double
+          type:
+            - number
+            - "null"
+        key:
+          description: "Value to filter by: domain, path, referrer domain, browser, OS, device, country code, ASN, status code (raw) or class (daily, 2xx), IP or CIDR, bot name"
+          type: string
+        label:
+          description: "Display name: the ASN organization for asns, else the key"
+          type: string
+        requests:
+          format: int64
+          type: integer
+        visitors:
+          description: Unique visitors without bots; null where not known (bots, countries and status from daily data)
+          format: int64
+          type:
+            - integer
+            - "null"
+      required:
+        - key
+        - label
+        - requests
+        - visitors
+        - avg_response_ms
+      type: object
+    AnalyticsTotalsBody:
+      additionalProperties: false
+      properties:
+        avg_response_ms:
+          description: Average request time in milliseconds
+          format: double
+          type: number
+        bytes_in:
+          description: Request bytes received
+          format: int64
+          type: integer
+        bytes_out:
+          description: Bytes sent to clients
+          format: int64
+          type: integer
+        error_rate:
+          description: 5xx responses / requests (0..1)
+          format: double
+          type: number
+        requests:
+          format: int64
+          type: integer
+        visitors:
+          description: "Unique visitors without bots. Inside the raw retention: distinct visitors of the range; the visitor hash changes every UTC day, so a visitor on several days counts once per day. Older ranges: sum of the daily visitors of the closed UTC days; null with the country, status_class or bots filter."
+          format: int64
+          type:
+            - integer
+            - "null"
+      required:
+        - requests
+        - bytes_out
+        - bytes_in
+        - visitors
+        - error_rate
+        - avg_response_ms
       type: object
     AuditEntryBody:
       additionalProperties: false
@@ -1917,6 +2307,404 @@ paths:
       summary: Replace an access list
       tags:
         - access-lists
+  /api/v1/analytics/requests:
+    get:
+      description: Raw request rows, newest first, paged with cursor. Only rows inside the raw retention exist. IPs are returned only where the privacy level keeps one (full or truncated).
+      operationId: list-analytics-requests
+      parameters:
+        - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+          explode: false
+          in: query
+          name: from
+          schema:
+            description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+            examples:
+              - "2026-12-15T00:00:00Z"
+            type: string
+        - description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+          explode: false
+          in: query
+          name: to
+          schema:
+            description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+            examples:
+              - "1765929600000"
+            type: string
+        - description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+          explode: false
+          in: query
+          name: host
+          schema:
+            description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+            type: string
+        - description: Only this domain; _ is the default server
+          explode: false
+          in: query
+          name: domain
+          schema:
+            description: Only this domain; _ is the default server
+            examples:
+              - example.com
+            type: string
+        - description: Only this ISO 3166-1 alpha-2 country code
+          explode: false
+          in: query
+          name: country
+          schema:
+            description: Only this ISO 3166-1 alpha-2 country code
+            examples:
+              - DE
+            type: string
+        - description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+          explode: false
+          in: query
+          name: status_class
+          schema:
+            description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+            examples:
+              - 5
+            format: int64
+            type: integer
+        - description: include (default), exclude or only
+          explode: false
+          in: query
+          name: bots
+          schema:
+            description: include (default), exclude or only
+            examples:
+              - exclude
+            type: string
+        - description: next_cursor of the previous page
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: next_cursor of the previous page
+            type: string
+        - description: 1..500, default 100
+          explode: false
+          in: query
+          name: limit
+          schema:
+            description: 1..500, default 100
+            examples:
+              - 100
+            format: int64
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsRequestsBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List raw requests
+      tags:
+        - analytics
+  /api/v1/analytics/summary:
+    get:
+      description: Requests, traffic, visitors, error rate and average response time of a range, read from the minute, hour or day rollups (see the timeseries step). Buckets that start before from are counted whole. Tokens see only the hosts they have analytics:read for.
+      operationId: get-analytics-summary
+      parameters:
+        - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+          explode: false
+          in: query
+          name: from
+          schema:
+            description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+            examples:
+              - "2026-12-15T00:00:00Z"
+            type: string
+        - description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+          explode: false
+          in: query
+          name: to
+          schema:
+            description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+            examples:
+              - "1765929600000"
+            type: string
+        - description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+          explode: false
+          in: query
+          name: host
+          schema:
+            description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+            type: string
+        - description: Only this domain; _ is the default server
+          explode: false
+          in: query
+          name: domain
+          schema:
+            description: Only this domain; _ is the default server
+            examples:
+              - example.com
+            type: string
+        - description: Only this ISO 3166-1 alpha-2 country code
+          explode: false
+          in: query
+          name: country
+          schema:
+            description: Only this ISO 3166-1 alpha-2 country code
+            examples:
+              - DE
+            type: string
+        - description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+          explode: false
+          in: query
+          name: status_class
+          schema:
+            description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+            examples:
+              - 5
+            format: int64
+            type: integer
+        - description: include (default), exclude or only
+          explode: false
+          in: query
+          name: bots
+          schema:
+            description: include (default), exclude or only
+            examples:
+              - exclude
+            type: string
+        - description: "previous: also return the totals of the previous range of the same length"
+          explode: false
+          in: query
+          name: compare
+          schema:
+            description: "previous: also return the totals of the previous range of the same length"
+            examples:
+              - previous
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsSummaryBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get analytics totals
+      tags:
+        - analytics
+  /api/v1/analytics/timeseries:
+    get:
+      description: Requests, traffic, 5xx errors and average response time per bucket, optionally one series per host, country or status class.
+      operationId: get-analytics-timeseries
+      parameters:
+        - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+          explode: false
+          in: query
+          name: from
+          schema:
+            description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+            examples:
+              - "2026-12-15T00:00:00Z"
+            type: string
+        - description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+          explode: false
+          in: query
+          name: to
+          schema:
+            description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+            examples:
+              - "1765929600000"
+            type: string
+        - description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+          explode: false
+          in: query
+          name: host
+          schema:
+            description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+            type: string
+        - description: Only this domain; _ is the default server
+          explode: false
+          in: query
+          name: domain
+          schema:
+            description: Only this domain; _ is the default server
+            examples:
+              - example.com
+            type: string
+        - description: Only this ISO 3166-1 alpha-2 country code
+          explode: false
+          in: query
+          name: country
+          schema:
+            description: Only this ISO 3166-1 alpha-2 country code
+            examples:
+              - DE
+            type: string
+        - description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+          explode: false
+          in: query
+          name: status_class
+          schema:
+            description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+            examples:
+              - 5
+            format: int64
+            type: integer
+        - description: include (default), exclude or only
+          explode: false
+          in: query
+          name: bots
+          schema:
+            description: include (default), exclude or only
+            examples:
+              - exclude
+            type: string
+        - description: none (default), host, country or status_class
+          explode: false
+          in: query
+          name: group_by
+          schema:
+            description: none (default), host, country or status_class
+            examples:
+              - status_class
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsTimeseriesBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get analytics over time
+      tags:
+        - analytics
+  /api/v1/analytics/top/{dimension}:
+    get:
+      description: "Ordered by requests (slowest_paths: by average response time). Ranges that start inside the raw retention read raw rows (source raw). Older ranges read whole UTC days (source daily): domains, countries and status classes from the day rollups; paths, referrers, browsers, os, devices and asns from the daily top lists, which keep the 100 largest keys per day, host and domain and support no country, status_class or bots filter. ips, slowest_paths and bots need raw rows (422 range_outside_raw_retention). Keys are cut to 512 characters."
+      operationId: get-analytics-top
+      parameters:
+        - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+          explode: false
+          in: query
+          name: from
+          schema:
+            description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+            examples:
+              - "2026-12-15T00:00:00Z"
+            type: string
+        - description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+          explode: false
+          in: query
+          name: to
+          schema:
+            description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+            examples:
+              - "1765929600000"
+            type: string
+        - description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+          explode: false
+          in: query
+          name: host
+          schema:
+            description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+            type: string
+        - description: Only this domain; _ is the default server
+          explode: false
+          in: query
+          name: domain
+          schema:
+            description: Only this domain; _ is the default server
+            examples:
+              - example.com
+            type: string
+        - description: Only this ISO 3166-1 alpha-2 country code
+          explode: false
+          in: query
+          name: country
+          schema:
+            description: Only this ISO 3166-1 alpha-2 country code
+            examples:
+              - DE
+            type: string
+        - description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+          explode: false
+          in: query
+          name: status_class
+          schema:
+            description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+            examples:
+              - 5
+            format: int64
+            type: integer
+        - description: include (default), exclude or only
+          explode: false
+          in: query
+          name: bots
+          schema:
+            description: include (default), exclude or only
+            examples:
+              - exclude
+            type: string
+        - description: domains, paths, referrers, browsers, os, devices, countries, asns, status, ips, slowest_paths or bots. ips, slowest_paths and bots need raw rows.
+          in: path
+          name: dimension
+          required: true
+          schema:
+            description: domains, paths, referrers, browsers, os, devices, countries, asns, status, ips, slowest_paths or bots. ips, slowest_paths and bots need raw rows.
+            examples:
+              - paths
+            type: string
+        - description: 1..100, default 10
+          explode: false
+          in: query
+          name: limit
+          schema:
+            description: 1..100, default 10
+            examples:
+              - 10
+            format: int64
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AnalyticsTopBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the top values of a dimension
+      tags:
+        - analytics
   /api/v1/audit:
     get:
       operationId: list-audit
