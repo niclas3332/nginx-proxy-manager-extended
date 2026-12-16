@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Problem } from "../../api/client";
 import { qk } from "../../api/keys";
 import type { AnalyticsRequest } from "./api";
-import { pushNewest } from "./ring";
+import { pushNewestMany } from "./ring";
 
 /** Rows the live view keeps in memory; older rows are dropped. */
 export const LIVE_MAX_ROWS = 200;
@@ -14,8 +14,11 @@ const RATE_WINDOW_MS = 10_000;
 // New rows are collected and shown at most every 250 ms, so a burst of requests renders once.
 const FLUSH_MS = 250;
 
-// The server sends "retry: 5000"; npme uses the same wait when it reconnects itself.
+// The server sends "retry: 5000"; npme uses the same wait when it reconnects itself after a server error.
 const RETRY_MS = 5_000;
+
+// Each failed attempt in a row doubles the wait before the next one, up to this.
+const MAX_RETRY_MS = 30_000;
 
 export type LiveStatus = "connecting" | "open" | "paused" | "closed";
 
@@ -100,11 +103,8 @@ export function useLiveStream(params: Record<string, string>): LiveStream {
       const batch = incoming.current;
       if (batch.length > 0) {
         incoming.current = [];
-        let list = buffer.current;
-        for (const r of batch) {
-          list = pushNewest(list, r, LIVE_MAX_ROWS);
-          arrivals.current.push(now);
-        }
+        const list = pushNewestMany(buffer.current, batch, LIVE_MAX_ROWS);
+        for (let k = 0; k < batch.length; k++) arrivals.current.push(now);
         buffer.current = list;
         if (pausedRef.current) setPending((p) => p + batch.length);
         else setRows(list);
@@ -124,8 +124,13 @@ export function useLiveStream(params: Record<string, string>): LiveStream {
     let probe: AbortController | null = null;
     let timer: number | undefined;
     let stopped = false;
+    // Attempts in a row that did not end in an open stream; reset when the stream opens.
+    let fails = 0;
 
-    const later = (ms: number) => {
+    // Connects again after base ms, doubled for every failed attempt in a row (at most MAX_RETRY_MS).
+    const later = (base: number) => {
+      const ms = Math.min(base * 2 ** fails, MAX_RETRY_MS);
+      fails++;
       timer = window.setTimeout(() => {
         if (!stopped) connect();
       }, ms);
@@ -170,6 +175,7 @@ export function useLiveStream(params: Record<string, string>): LiveStream {
       const source = new EventSource(url);
       es = source;
       source.onopen = () => {
+        fails = 0;
         setConn("open");
         setReconnecting(false);
         setProblem(null);

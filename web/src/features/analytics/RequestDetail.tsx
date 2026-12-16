@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 import { Dialog as D } from "radix-ui";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 import { Badge, type BadgeTone } from "../../components/ui/badge";
 import { cn } from "../../lib/cn";
 import { formatBytes, formatNumber } from "../../lib/format";
@@ -200,12 +200,26 @@ function Details({ r, now }: { r: AnalyticsRequest; now: number }) {
  * <RequestDetail request={row} now={now} onClose={() => setRow(null)} />
  */
 export function RequestDetail({ request, now, onClose }: { request: AnalyticsRequest | null; now: number; onClose: () => void }) {
+  // The sheet opens without a Dialog trigger, so Radix does not know where focus came from: remember the opener
+  // (the focused row button) and return focus there on close.
+  const opener = useRef<HTMLElement | null>(null);
   return (
     <D.Root open={request !== null} onOpenChange={(o) => !o && onClose()}>
       <D.Portal>
         <D.Overlay className="fixed inset-0 z-50 bg-ink/40 animate-fade-in dark:bg-black/60" />
         <D.Content
           aria-describedby={undefined}
+          onOpenAutoFocus={() => {
+            opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          }}
+          onCloseAutoFocus={(e) => {
+            const el = opener.current;
+            opener.current = null;
+            if (el?.isConnected) {
+              e.preventDefault();
+              el.focus();
+            }
+          }}
           className="fixed inset-y-0 right-0 z-50 flex w-[34rem] max-w-full flex-col border-l border-line bg-surface shadow-xl animate-slide-in-right"
         >
           {request && (

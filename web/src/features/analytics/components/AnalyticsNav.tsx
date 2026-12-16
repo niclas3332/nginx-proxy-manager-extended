@@ -40,41 +40,52 @@ export function AnalyticsViews({ state }: { state: AnalyticsState }) {
 }
 
 /** Why the CSV export is not possible for this range (it must start inside the raw retention), or null. */
-export function useCsvBlocked(state: AnalyticsState, now: number): string | null {
+export function useCsvBlocked(state: AnalyticsState, now: number): { reason: string; days: number } | null {
   const days = useAnalyticsSettings().data?.raw_retention_days;
   if (days === undefined) return null;
   const { from } = resolveRange(state, now);
   if (from >= now - days * DAY_MS) return null;
-  return `Single requests are kept for ${days} days, and the export lists single requests. Choose a range within the last ${days} days.`;
+  return {
+    reason: `Single requests are kept for ${days} days, and the export lists single requests. Choose a range within the last ${days} days.`,
+    days,
+  };
 }
 
 export const csvNote = `Single requests of this range and these filters, newest first, up to ${formatNumber(CSV_MAX_ROWS)} rows. Times are UTC.`;
 
 /**
  * Download of the single requests of the range and filters as CSV (a plain link: the browser downloads it with the
- * session cookie). Disabled with an explanation when the range starts before the raw retention.
+ * session cookie), with a short visible note. Disabled with an explanation when the range starts before the raw
+ * retention.
  */
 export function CsvLink({ state, now }: { state: AnalyticsState; now: number }) {
   const blocked = useCsvBlocked(state, now);
+  const note = "text-xs text-muted";
   if (blocked) {
     return (
-      <Tooltip content={blocked}>
-        <Button variant="secondary" size="sm" aria-disabled className="cursor-not-allowed opacity-50" onClick={(e) => e.preventDefault()}>
-          <Download aria-hidden />
-          Download CSV
-        </Button>
-      </Tooltip>
+      <span className="inline-flex items-center gap-2">
+        <Tooltip content={blocked.reason}>
+          <Button variant="secondary" size="sm" aria-disabled className="cursor-not-allowed opacity-50" onClick={(e) => e.preventDefault()}>
+            <Download aria-hidden />
+            Download CSV
+          </Button>
+        </Tooltip>
+        <span className={note}>Only for the last {blocked.days} days</span>
+      </span>
     );
   }
   return (
-    <Tooltip content={csvNote}>
-      <Button asChild variant="secondary" size="sm">
-        <a href={requestsCsvUrl(state, now)} download>
-          <Download aria-hidden />
-          Download CSV
-        </a>
-      </Button>
-    </Tooltip>
+    <span className="inline-flex items-center gap-2">
+      <Tooltip content={csvNote}>
+        <Button asChild variant="secondary" size="sm">
+          <a href={requestsCsvUrl(state, now)} download>
+            <Download aria-hidden />
+            Download CSV
+          </a>
+        </Button>
+      </Tooltip>
+      <span className={note}>Up to {formatNumber(CSV_MAX_ROWS)} rows</span>
+    </span>
   );
 }
 

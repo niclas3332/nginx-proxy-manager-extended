@@ -52,8 +52,8 @@ function StatusLine({ live }: { live: LiveStream }) {
     text = "Reconnecting…";
   }
   return (
-    <div className="flex items-center gap-3 text-[13px]" role="status">
-      <span className="inline-flex items-center gap-2 font-medium">
+    <div className="flex items-center gap-3 text-[13px]">
+      <span className="inline-flex items-center gap-2 font-medium" role="status">
         <span className={cn("size-2 rounded-full", dot)} aria-hidden />
         {text}
       </span>
@@ -157,7 +157,7 @@ function LiveView({ params, state, onChange }: { params: Record<string, string>;
       )}
       {live.status !== "closed" && live.problem && (
         <p role="status" className="rounded-lg bg-warn-soft/60 px-3.5 py-2.5 text-[13px]">
-          {live.problem.detail || "The live stream is not available."} Trying again every 5 seconds.
+          {live.problem.detail || "The live stream is not available."} Trying again in a few seconds; the wait grows with each failed try, up to 30 seconds.
         </p>
       )}
       {live.dropped > 0 && (

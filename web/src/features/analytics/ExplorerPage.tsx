@@ -16,13 +16,13 @@ import { useCan } from "../auth/useMe";
 import { useAnalyticsSettings } from "../hosts/api";
 import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
 import { OFF, useRequests, type AnalyticsRequest } from "./api";
-import { AnalyticsViews, BotsSelect, CsvLink, csvNote, useCsvBlocked } from "./components/AnalyticsNav";
+import { AnalyticsViews, BotsSelect, CsvLink } from "./components/AnalyticsNav";
 import { FilterBar } from "./components/FilterBar";
 import { RangePicker } from "./components/RangePicker";
 import { countryName } from "./isoNumeric";
 import { deviceLabel, domainLabel, filterNames, filterValueLabel, fineMs } from "./labels";
 import { requestTime, requestTimeFull, RequestDetail, statusTone } from "./RequestDetail";
-import { cleanFilter, DAY_MS, resolveRange, useAnalyticsState, withFilter, withoutFilter, type AnalyticsState, type FilterKey } from "./state";
+import { cleanFilter, DAY_MS, MINUTE_MS, resolveRange, useAnalyticsState, withFilter, withoutFilter, type AnalyticsState, type FilterKey } from "./state";
 
 type Change = (next: AnalyticsState) => void;
 
@@ -81,7 +81,7 @@ function Rows({ rows, state, onChange, now, onOpen }: { rows: AnalyticsRequest[]
           <TH>IP address</TH>
           <TH>Country</TH>
           <TH className="hidden md:table-cell">Browser, OS, device</TH>
-          <TH className="hidden 2xl:table-cell">Referrer</TH>
+          <TH className="hidden xl:table-cell">Referrer</TH>
         </tr>
       </THead>
       <TBody>
@@ -146,7 +146,7 @@ function Rows({ rows, state, onChange, now, onOpen }: { rows: AnalyticsRequest[]
                 <span className="truncate text-xs text-muted">{[r.os, r.device && deviceLabel(r.device)].filter(Boolean).join(", ")}</span>
               </span>
             </TD>
-            <TD className="hidden max-w-48 font-mono text-[13px] whitespace-nowrap 2xl:table-cell">
+            <TD className="hidden max-w-48 font-mono text-[13px] whitespace-nowrap xl:table-cell">
               {r.referrer_domain ? <FilterValue k="referrer_domain" value={r.referrer_domain} state={state} onChange={onChange} /> : <span className="text-muted">–</span>}
             </TD>
           </TR>
@@ -164,9 +164,11 @@ export function ExplorerPage() {
   const [open, setOpen] = useState<AnalyticsRequest | null>(null);
   const qc = useQueryClient();
   const ids = useId();
-  const requests = useRequests(state, now);
+  // Relative ranges end at the start of the next minute (resolveRange floors "now" to the minute), so the list and the
+  // CSV include the requests of the current minute.
+  const end = Math.floor(now / MINUTE_MS) * MINUTE_MS + MINUTE_MS;
+  const requests = useRequests(state, end);
   const days = useAnalyticsSettings().data?.raw_retention_days;
-  const csvBlocked = useCsvBlocked(state, now);
 
   const change = useCallback(
     (next: AnalyticsState) => {
@@ -202,7 +204,7 @@ export function ExplorerPage() {
 
   const rows = requests.data?.pages.flatMap((p) => p.items ?? []) ?? [];
   const filtered = Object.keys(state.filters).length > 0 || state.bots !== "include";
-  const { from } = resolveRange(state, now);
+  const { from } = resolveRange(state, end);
   const oldest = days !== undefined ? now - days * DAY_MS : undefined;
   const reloading = requests.isPlaceholderData;
 
@@ -241,6 +243,7 @@ export function ExplorerPage() {
   } else {
     body = (
       <>
+        {requests.isError && !requests.isFetchNextPageError && <ProblemAlert className="mb-3" problem={toProblem(requests.error)} />}
         <div aria-busy={reloading || undefined} className={cn("transition-opacity", reloading && "opacity-60")}>
           <Rows rows={rows} state={state} onChange={change} now={now} onOpen={setOpen} />
         </div>
@@ -270,21 +273,18 @@ export function ExplorerPage() {
             <RangePicker state={state} onChange={change} now={now} />
             <BotsSelect state={state} onChange={change} id={`${ids}-bots`} />
             <div className="flex items-center gap-2 sm:ml-auto">
-              <CsvLink state={state} now={now} />
+              <CsvLink state={state} now={end} />
               <Button variant="ghost" size="icon" aria-label="Refresh now" title="Refresh now" onClick={refresh}>
                 <RotateCw className={requests.isFetching && !requests.isFetchingNextPage ? "animate-spin" : undefined} aria-hidden />
               </Button>
             </div>
           </div>
           <FilterBar state={state} onChange={change} />
-          <div className="space-y-1 text-xs text-muted">
-            {oldest !== undefined && from < oldest && (
-              <p>
-                Single requests are kept for {days} days, so this list goes back to {formatDateTime(oldest)} only.
-              </p>
-            )}
-            <p>{csvBlocked ? `CSV export: ${csvBlocked}` : `CSV export: ${csvNote}`}</p>
-          </div>
+          {oldest !== undefined && from < oldest && (
+            <p className="text-xs text-muted">
+              Single requests are kept for {days} days, so this list goes back to {formatDateTime(oldest)} only.
+            </p>
+          )}
         </div>
         {body}
       </div>
