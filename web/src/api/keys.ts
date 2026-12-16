@@ -17,6 +17,8 @@ export const qk = {
   /** Prefix of every analytics query (summary, timeseries, top lists). */
   analytics: ["analytics"] as const,
   analyticsQuery: (endpoint: string, params: Record<string, string>) => ["analytics", endpoint, params] as const,
+  /** Country shapes of the analytics world map (a static asset, loaded once). */
+  worldAtlas: ["world-atlas"] as const,
   nginxStatus: ["nginx", "status"] as const,
   nginxConfig: ["nginx", "config"] as const,
   tokens: ["tokens"] as const,

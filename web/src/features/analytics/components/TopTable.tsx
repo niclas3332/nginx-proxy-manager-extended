@@ -1,0 +1,295 @@
+import type { ReactNode } from "react";
+import { Tooltip } from "../../../components/ui/tooltip";
+import { cn } from "../../../lib/cn";
+import { formatNumber } from "../../../lib/format";
+import { useTop, type Dimension, type TopItem } from "../api";
+import { countryName } from "../isoNumeric";
+import { deviceLabel, domainLabel, filterNames, fineMs } from "../labels";
+import { withFilter, withoutFilter, type AnalyticsState, type FilterKey } from "../state";
+import { AnalyticsCard } from "./AnalyticsCard";
+
+/** What a click on a row does. */
+export type RowAction = {
+  /** The filter it sets (for the tooltip of disabled rows). */
+  key: FilterKey | "bots";
+  /** Needs single stored requests (raw-only filter). */
+  rawOnly: boolean;
+  /** The row is the active filter: a click removes it. */
+  active: boolean;
+  apply: (s: AnalyticsState) => AnalyticsState;
+};
+
+/** Toggle of one filter value: sets it, or removes it when it is already set. */
+export function filterAction(s: AnalyticsState, key: FilterKey, value: string, rawOnly: boolean): RowAction {
+  const active = s.filters[key] === value;
+  return { key, rawOnly, active, apply: (st) => (active ? withoutFilter(st, key) : withFilter(st, key, value)) };
+}
+
+// Bot top-list keys are the browser name of the bot, or its user agent when the parser found no name.
+function looksLikeBrowserName(key: string): boolean {
+  return key !== "(no user agent)" && key.length <= 64 && !/[/();]/.test(key);
+}
+
+function botAction(s: AnalyticsState, key: string): RowAction {
+  const browser = looksLikeBrowserName(key);
+  const active = s.bots === "only" && (!browser || s.filters.browser === key);
+  return {
+    key: "bots",
+    rawOnly: browser,
+    active,
+    apply: (st) => {
+      if (active) return { ...withoutFilter(st, "browser"), bots: "include" };
+      const next = { ...st, bots: "only" as const };
+      return browser ? withFilter(next, "browser", key) : next;
+    },
+  };
+}
+
+type Spec = {
+  title: string;
+  description: string;
+  empty: string;
+  action: (s: AnalyticsState, item: TopItem, source: string) => RowAction | null;
+  label?: (item: TopItem) => ReactNode;
+  mono?: boolean;
+  /** Slowest paths: the bar and the main number are the average response time. */
+  byTime?: boolean;
+};
+
+export const topSpecs: Partial<Record<Dimension, Spec>> = {
+  domains: {
+    title: "Domains",
+    description: "Requested domains.",
+    empty: "No requests in this range.",
+    action: (s, i) => filterAction(s, "domain", i.key, false),
+    label: (i) => (i.key === "_" ? <span className="text-muted italic">{domainLabel(i.key)}</span> : i.key),
+    mono: true,
+  },
+  paths: {
+    title: "Pages",
+    description: "Requested paths, without the query string.",
+    empty: "No requests in this range.",
+    action: (s, i) => filterAction(s, "path", i.key, true),
+    mono: true,
+  },
+  referrers: {
+    title: "Referrers",
+    description: "Websites that linked to yours.",
+    empty: "No request came with a referrer from another site.",
+    action: (s, i) => filterAction(s, "referrer_domain", i.key, true),
+    mono: true,
+  },
+  browsers: {
+    title: "Browsers",
+    description: "From the user agent.",
+    empty: "No browsers recognized in this range.",
+    action: (s, i) => filterAction(s, "browser", i.key, true),
+  },
+  os: {
+    title: "Operating systems",
+    description: "From the user agent.",
+    empty: "No operating systems recognized in this range.",
+    action: (s, i) => filterAction(s, "os", i.key, true),
+  },
+  devices: {
+    title: "Devices",
+    description: "Desktop, mobile, tablet, bot or other.",
+    empty: "No requests in this range.",
+    action: (s, i) => filterAction(s, "device", i.key, true),
+    label: (i) => deviceLabel(i.key),
+  },
+  status: {
+    title: "Status codes",
+    description: "HTTP answers; codes from single requests, classes (2xx) from daily data.",
+    empty: "No requests in this range.",
+    action: (s, i, source) => {
+      if (source === "raw") return filterAction(s, "status", i.key, true);
+      const m = /^([1-5])xx$/.exec(i.key);
+      return m ? filterAction(s, "status_class", m[1], false) : null;
+    },
+    mono: true,
+  },
+  slowest_paths: {
+    title: "Slowest pages",
+    description: "Paths by average response time.",
+    empty: "No requests in this range.",
+    action: (s, i) => filterAction(s, "path", i.key, true),
+    mono: true,
+    byTime: true,
+  },
+  ips: {
+    title: "IP addresses",
+    description: "Shortened addresses show as a network range (CIDR).",
+    empty: "No stored IP addresses in this range (the privacy level may store none).",
+    action: (s, i) => filterAction(s, "ip", i.key, true),
+    mono: true,
+  },
+  asns: {
+    title: "Networks",
+    description: "Autonomous systems (internet providers, hosting companies).",
+    empty: "No networks recognized in this range (needs a GeoIP database).",
+    action: (s, i) => filterAction(s, "asn", i.key, true),
+    label: (i) => (
+      <>
+        {i.label !== i.key && i.label ? i.label : `AS${i.key}`}
+        {i.label !== i.key && i.label && <span className="ml-1.5 font-mono text-xs text-muted">AS{i.key}</span>}
+      </>
+    ),
+  },
+  bots: {
+    title: "Bots",
+    description: "Crawlers and scripts, by name or user agent.",
+    empty: "No bot requests in this range.",
+    action: (s, i) => botAction(s, i.key),
+  },
+};
+
+export const countrySpec: Spec = {
+  title: "Countries",
+  description: "",
+  empty: "No requests with a known country in this range.",
+  action: (s, i) => filterAction(s, "country", i.key, false),
+  label: (i) => (
+    <>
+      {countryName(i.key)}
+      <span className="ml-1.5 font-mono text-xs text-muted">{i.key}</span>
+    </>
+  ),
+};
+
+/**
+ * Rows of a top list: each row is a button that adds (or removes) its filter, with a share bar relative to the top
+ * row. Raw-only filters are disabled with an explanation when the range is older than the raw retention.
+ */
+export function TopRows({
+  spec,
+  items,
+  source,
+  state,
+  onChange,
+  rawBlocked,
+}: {
+  spec: Spec;
+  items: TopItem[];
+  source: string;
+  state: AnalyticsState;
+  onChange: (next: AnalyticsState) => void;
+  rawBlocked: string | null;
+}) {
+  const value = (i: TopItem) => (spec.byTime ? (i.avg_response_ms ?? 0) : i.requests);
+  const max = Math.max(...items.map(value), 1);
+  const showVisitors = !spec.byTime && items.some((i) => i.visitors !== null);
+  return (
+    <div>
+      <p className="-mx-2 flex justify-end px-2 pb-1 text-[11px] text-muted" aria-hidden>
+        {spec.byTime ? (
+          <>
+            <span className="w-16 text-right">Requests</span>
+            <span className="w-16 text-right">Avg. time</span>
+          </>
+        ) : (
+          <>
+            {showVisitors && <span className="w-16 text-right">Visitors</span>}
+            <span className="w-16 text-right">Requests</span>
+          </>
+        )}
+      </p>
+    <ul className="-mx-2 space-y-px">
+      {items.map((i) => {
+        const action = spec.action(state, i, source);
+        const blocked = action?.rawOnly && rawBlocked ? rawBlocked.replace("{filter}", filterNames[action.key as FilterKey] ?? "this") : null;
+        const text = typeof spec.label === "function" ? spec.label(i) : i.key;
+        const content = (
+          <>
+            <span className="flex items-baseline justify-between gap-3 text-sm">
+              <span className={cn("min-w-0 truncate", spec.mono && "font-mono text-[13px]")} title={i.key}>
+                {text}
+              </span>
+              <span className="flex shrink-0 items-baseline tabular-nums">
+                {spec.byTime ? (
+                  <>
+                    <span className="w-16 text-right text-xs text-muted">{formatNumber(i.requests)}</span>
+                    <span className="w-16 text-right">{i.avg_response_ms !== null ? fineMs(i.avg_response_ms) : "—"}</span>
+                  </>
+                ) : (
+                  <>
+                    {showVisitors && <span className="w-16 text-right text-xs text-muted">{i.visitors !== null ? formatNumber(i.visitors) : "—"}</span>}
+                    <span className="w-16 text-right">{formatNumber(i.requests)}</span>
+                  </>
+                )}
+              </span>
+            </span>
+            <span className="mt-1 block h-1 rounded-full bg-accent-soft" aria-hidden>
+              <span className={cn("block h-full rounded-full", action?.active ? "bg-ink" : "bg-accent")} style={{ width: `${(value(i) / max) * 100}%` }} />
+            </span>
+          </>
+        );
+        const cls = cn("block w-full rounded-md px-2 py-1.5 text-left", action?.active && "bg-accent-soft/70");
+        if (!action) {
+          return (
+            <li key={i.key} className={cls}>
+              {content}
+            </li>
+          );
+        }
+        if (blocked) {
+          return (
+            <li key={i.key}>
+              <Tooltip content={blocked}>
+                <button type="button" aria-disabled className={cn(cls, "cursor-not-allowed text-muted [&_.bg-accent]:bg-muted/50")} onClick={(e) => e.preventDefault()}>
+                  {content}
+                </button>
+              </Tooltip>
+            </li>
+          );
+        }
+        return (
+          <li key={i.key}>
+            <button
+              type="button"
+              aria-pressed={action.active}
+              title={action.active ? "Remove this filter" : "Show only this"}
+              className={cn(cls, "hover:bg-raised")}
+              onClick={() => onChange(action.apply(state))}
+            >
+              {content}
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+    </div>
+  );
+}
+
+/** One top-list card (domains, pages, referrers, …) of the analytics page. */
+export function TopTable({
+  dimension,
+  state,
+  now,
+  onChange,
+  rawBlocked,
+}: {
+  dimension: Dimension;
+  state: AnalyticsState;
+  now: number;
+  onChange: (next: AnalyticsState) => void;
+  /** Tooltip for raw-only rows when the range is older than the raw retention ({filter} = filter name); null = allowed. */
+  rawBlocked: (source: string) => string | null;
+}) {
+  const spec = topSpecs[dimension]!;
+  const query = useTop(state, now, dimension);
+  const source = query.data?.source ?? "raw";
+  return (
+    <AnalyticsCard
+      title={spec.title}
+      description={spec.description}
+      source={query.data?.source}
+      query={query}
+      isEmpty={(d) => (d.items ?? []).length === 0}
+      empty={spec.empty}
+    >
+      {(d) => <TopRows spec={spec} items={d.items ?? []} source={source} state={state} onChange={onChange} rawBlocked={rawBlocked(source)} />}
+    </AnalyticsCard>
+  );
+}

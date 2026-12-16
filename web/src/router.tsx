@@ -27,11 +27,6 @@ function page<M>(load: () => Promise<M>, pick: (m: M) => ComponentType): RouteOb
   };
 }
 
-const placeholder = (title: string): Pick<RouteObject, "lazy" | "handle"> => ({
-  handle: { title },
-  lazy: page(() => import("./features/PlaceholderPage"), (m) => m.PlaceholderPage),
-});
-
 const errorElement = <RouteError />;
 
 // Every route gets the error element, so a failing page keeps the shell and a stale chunk asks for a reload.
@@ -61,7 +56,7 @@ export const router = createBrowserRouter(
         { path: "certificates/new", lazy: page(() => import("./features/certificates/CertificateNewPage"), (m) => m.CertificateNewPage) },
         { path: "certificates/:id", lazy: page(() => import("./features/certificates/CertificateDetailPage"), (m) => m.CertificateDetailPage) },
         { path: "dns-credentials", lazy: page(() => import("./features/dns-credentials/DNSCredentialsPage"), (m) => m.DNSCredentialsPage) },
-        { path: "analytics", ...placeholder("Analytics") },
+        { path: "analytics", lazy: page(() => import("./features/analytics/AnalyticsPage"), (m) => m.AnalyticsPage) },
         { path: "tokens", lazy: page(() => import("./features/tokens/TokensPage"), (m) => m.TokensPage) },
         { path: "audit", lazy: page(() => import("./features/audit/AuditPage"), (m) => m.AuditPage) },
         { path: "settings", lazy: page(() => import("./features/settings/SettingsPage"), (m) => m.SettingsPage) },

@@ -1,0 +1,67 @@
+import { describe, expect, it } from "vitest";
+import { apiParams, DEFAULT_STATE, parseState, resolveRange, toSearch, withFilter, withoutFilter, type AnalyticsState } from "./state";
+
+const parse = (q: string) => parseState(new URLSearchParams(q));
+
+describe("analytics URL state", () => {
+  it("empty params give the defaults", () => {
+    expect(parse("")).toEqual(DEFAULT_STATE);
+  });
+
+  it("bad values fall back to the defaults of those parts", () => {
+    const s = parse("range=abc&from=NaN&status_class=9&bots=x&foo=1&domain=example.com");
+    expect(s).toEqual({ ...DEFAULT_STATE, filters: { domain: "example.com" } });
+  });
+
+  it("a custom range with from >= to becomes 24h", () => {
+    expect(parse("range=custom&from=2000&to=1000").range).toBe("24h");
+    expect(parse("range=custom&from=1000&to=1000")).toEqual(DEFAULT_STATE);
+  });
+
+  it("toSearch and parseState round trip a full state", () => {
+    const full: AnalyticsState = {
+      range: "custom",
+      from: 1_765_800_000_000,
+      to: 1_765_900_000_000,
+      compare: true,
+      bots: "only",
+      group: "status_class",
+      metric: "avg_response_ms",
+      filters: {
+        host: "0190a1b2-0000-7000-8000-000000000001",
+        domain: "example.com",
+        country: "DE",
+        status_class: "4",
+        status: "404",
+        path: "/a b?",
+        referrer_domain: "ref.example",
+        browser: "Chrome",
+        os: "Windows",
+        device: "mobile",
+        asn: "64500",
+        ip: "203.0.113.0/24",
+      },
+    };
+    expect(parseState(toSearch(full))).toEqual(full);
+  });
+
+  it("relative ranges end on a whole minute", () => {
+    const now = 1_765_929_612_345;
+    const r = resolveRange({ ...DEFAULT_STATE, range: "24h" }, now);
+    expect(r.to % 60_000).toBe(0);
+    expect(r.to - r.from).toBe(86_400_000);
+  });
+
+  it("withFilter then withoutFilter returns the original", () => {
+    const s = parse("range=7d&domain=example.com");
+    expect(withoutFilter(withFilter(s, "path", "/x"), "path")).toEqual(s);
+  });
+
+  it("apiParams never contains empty values", () => {
+    const s: AnalyticsState = { ...DEFAULT_STATE, filters: { domain: "", path: "/x" } };
+    const p = apiParams(s, 1_765_929_612_345);
+    expect(Object.values(p).every((v) => v !== "")).toBe(true);
+    expect(p.path).toBe("/x");
+    expect("domain" in p).toBe(false);
+  });
+});

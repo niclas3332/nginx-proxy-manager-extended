@@ -281,6 +281,11 @@ serves a "UI not built" page.
 
 Planned for the next phases: web UI, MCP server and the NPM importer.
 
+## Third-party data
+
+The world map in the analytics page uses country shapes from Natural Earth (public domain), packaged by
+[world-atlas](https://github.com/topojson/world-atlas) (ISC).
+
 ## License
 
 MIT, see [LICENSE](LICENSE).

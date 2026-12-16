@@ -1,0 +1,162 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { BarChart3, RotateCw } from "lucide-react";
+import { useCallback, useEffect, useId, useState } from "react";
+import { qk } from "../../api/keys";
+import { EmptyState } from "../../components/EmptyState";
+import { PageHeader } from "../../components/PageHeader";
+import { Button } from "../../components/ui/button";
+import { Select } from "../../components/ui/select";
+import { Switch } from "../../components/ui/switch";
+import { problemCode, toProblem } from "../../lib/problem";
+import { useCan } from "../auth/useMe";
+import { useAnalyticsSettings } from "../hosts/api";
+import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
+import { OFF, useSummary, useTop, type Dimension } from "./api";
+import { AnalyticsCard } from "./components/AnalyticsCard";
+import { CountryTable } from "./components/CountryTable";
+import { FilterBar } from "./components/FilterBar";
+import { KpiTiles } from "./components/KpiTiles";
+import { RangePicker } from "./components/RangePicker";
+import { TimeseriesChart } from "./components/TimeseriesChart";
+import { TopTable } from "./components/TopTable";
+import { WorldMap } from "./components/WorldMap";
+import { DAY_MS, hasRawFilter, resolveRange, useAnalyticsState, type AnalyticsState, type Bots } from "./state";
+
+const botOptions: { value: Bots; label: string }[] = [
+  { value: "include", label: "All requests" },
+  { value: "exclude", label: "Without bots" },
+  { value: "only", label: "Bots only" },
+];
+
+const topCards: Dimension[] = ["domains", "paths", "referrers", "browsers", "os", "devices", "status", "slowest_paths", "ips", "asns", "bots"];
+
+/** Countries: world map and list from one top-list query (up to 100 countries). */
+function CountriesCard({ state, now, onChange }: { state: AnalyticsState; now: number; onChange: (next: AnalyticsState) => void }) {
+  const query = useTop(state, now, "countries", 100);
+  return (
+    <AnalyticsCard
+      title="Countries"
+      description="Where requests come from (GeoIP). Click a country to filter by it."
+      source={query.data?.source}
+      query={query}
+    >
+      {(d) => (
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
+          <WorldMap items={d.items ?? []} state={state} onChange={onChange} />
+          <CountryTable items={d.items ?? []} source={d.source} state={state} onChange={onChange} />
+        </div>
+      )}
+    </AnalyticsCard>
+  );
+}
+
+/** Analytics overview (spec §6.4): range, filters in the URL, totals, time series, map and top lists. */
+export function AnalyticsPage() {
+  const can = useCan();
+  const [state, setState] = useAnalyticsState();
+  const [now, setNow] = useState(() => Date.now());
+  const [auto, setAuto] = useState(false);
+  const qc = useQueryClient();
+  const ids = useId();
+  const settings = useAnalyticsSettings();
+  const summary = useSummary(state, now);
+
+  const refresh = useCallback(() => {
+    setNow(Date.now());
+    void qc.invalidateQueries({ queryKey: qk.analytics });
+  }, [qc]);
+
+  useEffect(() => {
+    if (!auto) return;
+    const t = window.setInterval(refresh, 60_000);
+    return () => window.clearInterval(t);
+  }, [auto, refresh]);
+
+  // A new range starts at the current time; filter changes keep it, so back and forward hit the cache.
+  const change = useCallback(
+    (next: AnalyticsState) => {
+      if (next.range !== state.range || next.from !== state.from || next.to !== state.to) setNow(Date.now());
+      setState(next);
+    },
+    [setState, state.range, state.from, state.to],
+  );
+
+  // Raw-only filters (path, referrer, browser, …) need a range inside the raw retention.
+  const days = settings.data?.raw_retention_days;
+  const { from } = resolveRange(state, now);
+  const rawBlocked = (source: string): string | null => {
+    const outside = days !== undefined ? from < now - days * DAY_MS : source === "daily";
+    if (!outside) return null;
+    const kept = days !== undefined ? `Single requests are kept for ${days} days` : "Single requests are no longer stored for this range";
+    return `${kept}, and the {filter} filter needs them. Choose a range within the last ${days ?? "few"} days to filter by it.`;
+  };
+
+  if (!can("analytics:read")) {
+    return (
+      <>
+        <PageHeader title="Analytics" />
+        <EmptyState icon={<BarChart3 />} title="No access to analytics" description="Your account or token needs the analytics:read permission." />
+      </>
+    );
+  }
+
+  const off = problemCode(summary.error) === OFF;
+
+  return (
+    <>
+      <PageHeader title="Analytics" description="Requests to your hosts. Click any row to filter by it; the filters are part of the URL, so you can bookmark or share a view." />
+      {off ? (
+        <AnalyticsOff hint={toProblem(summary.error).hint} />
+      ) : (
+        <div className="space-y-5">
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+              <RangePicker state={state} onChange={change} now={now} />
+              <label className="flex items-center gap-2 text-[13px]" htmlFor={`${ids}-cmp`}>
+                <Switch id={`${ids}-cmp`} checked={state.compare} onCheckedChange={(v) => change({ ...state, compare: v })} />
+                Compare with previous period
+              </label>
+              <div className="flex items-center gap-2">
+                <span id={`${ids}-bots`} className="text-[13px] text-muted">
+                  Bots
+                </span>
+                <Select
+                  aria-labelledby={`${ids}-bots`}
+                  value={state.bots}
+                  onValueChange={(v) => change({ ...state, bots: v as Bots })}
+                  options={botOptions}
+                  className="h-8 w-36"
+                />
+              </div>
+              <div className="flex items-center gap-2 sm:ml-auto">
+                <label className="flex items-center gap-2 text-[13px]" htmlFor={`${ids}-auto`} title="Moves a relative range forward and reloads every minute">
+                  <Switch id={`${ids}-auto`} checked={auto} onCheckedChange={setAuto} />
+                  Refresh every minute
+                </label>
+                <Button variant="ghost" size="icon" aria-label="Refresh now" title="Refresh now" onClick={refresh}>
+                  <RotateCw className={summary.isFetching ? "animate-spin" : undefined} aria-hidden />
+                </Button>
+              </div>
+            </div>
+            <FilterBar state={state} onChange={change} />
+            {hasRawFilter(state) && (
+              <p className="text-xs text-muted">
+                Path, referrer, browser, OS, device, network, IP and status code filters read single stored requests
+                {days !== undefined ? `, which are kept for ${days} days` : ""}.
+              </p>
+            )}
+          </div>
+
+          <KpiTiles query={summary} state={state} />
+          <TimeseriesChart state={state} now={now} onChange={change} />
+          <CountriesCard state={state} now={now} onChange={change} />
+          <div className="grid gap-5 md:grid-cols-2 xl:grid-cols-3">
+            {topCards.map((d) => (
+              <TopTable key={d} dimension={d} state={state} now={now} onChange={change} rawBlocked={rawBlocked} />
+            ))}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
