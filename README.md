@@ -341,7 +341,7 @@ Create a token on the Tokens page with the preset "AI agent". It has no sensitiv
 
 ### URL
 
-Use `https://<admin domain>/mcp` (the admin host has a trusted certificate). If the admin host has an access list with users and passwords, nginx asks for Basic auth and removes the `Authorization` header before it reaches npme, so the Bearer token never arrives: for MCP through the admin host, use an access list with IP rules only (or none). On the admin port, `https://<server>:8081/mcp` uses the self-signed certificate. Node-based clients then need `NODE_EXTRA_CA_CERTS=<data>/tls/admin.crt` and a hostname from `NPME_ADMIN_HOSTNAMES`. `NPME_ADMIN_HOSTNAMES` is only used when npme generates the admin certificate: after you change it, delete `<data>/tls/admin.crt` and `<data>/tls/admin.key` and restart npme.
+Use `https://<admin domain>/mcp` (the admin host has a trusted certificate). If the admin host has an access list with users and passwords, nginx asks for Basic auth and removes the `Authorization` header before it reaches npme, so the Bearer token never arrives: for MCP through the admin host, use an access list with IP rules only (or none). On the admin port, `https://<server>:8081/mcp` uses the self-signed certificate. Node-based clients then need `NODE_EXTRA_CA_CERTS=<data>/tls/admin.crt` and a hostname from `NPME_ADMIN_HOSTNAMES`. If a name in `NPME_ADMIN_HOSTNAMES` is missing from the self-signed admin certificate, npme generates a new certificate at the next start (the new fingerprint is logged).
 
 ### Client setup
 
@@ -415,6 +415,7 @@ Other clients that read `.mcp.json`:
 | `NPME_DATA_DIR` | `/data` | Directory for the SQLite file and other data. |
 | `NPME_DB_DRIVER` | `sqlite` | `sqlite` or `postgres`. |
 | `NPME_DB_DSN` | `file:/data/config.db` (SQLite) | Database DSN. Required for `postgres`. |
+| `NPME_DB_DSN_FILE` | none | Path to a file that contains the database DSN, for example a Docker secret. Not together with `NPME_DB_DSN`. |
 | `NPME_ADMIN_LISTEN` | `:8081` | Address of the admin server (HTTPS). |
 | `NPME_ADMIN_ALLOW` | loopback and private ranges | Comma-separated CIDRs that may reach the admin port. `127.0.0.0/8` and `::1/128` are always added, so the Docker health check keeps working. |
 | `NPME_ADMIN_HOSTNAMES` | none | Comma-separated extra hostnames for the admin certificate. |
@@ -431,6 +432,7 @@ Other clients that read `.mcp.json`:
 | `NPME_GEOIP` | `on` | `off` downloads no GeoIP databases; files already in `<data>/geoip` are still used. |
 | `NPME_MAXMIND_ACCOUNT_ID` | none | MaxMind account ID: use GeoLite2 instead of DB-IP Lite. Set together with `NPME_MAXMIND_LICENSE_KEY`. |
 | `NPME_MAXMIND_LICENSE_KEY` | none | MaxMind license key (never logged). Set together with `NPME_MAXMIND_ACCOUNT_ID`. |
+| `NPME_MAXMIND_LICENSE_KEY_FILE` | none | Path to a file that contains the MaxMind license key. Not together with `NPME_MAXMIND_LICENSE_KEY`. |
 | `NPME_METRICS_PUBLIC` | `0` | `1` serves `/metrics` without authentication (the admin allowlist still applies). |
 | `NPME_IMPORT_PATH` | `/import` | Folder the NPM importer reads when you choose "Server folder". Mount NPM's folder there read-only. |
 

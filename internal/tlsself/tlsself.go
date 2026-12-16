@@ -27,8 +27,10 @@ const (
 
 // EnsureCert returns the admin certificate stored in dir. It reuses existing
 // files if they parse and are not expired, otherwise it generates a new
-// ECDSA P-256 certificate valid for 10 years. The SANs are localhost,
-// 127.0.0.1, ::1, the OS hostname and hosts. The fingerprint is the SHA-256 of
+// ECDSA P-256 certificate valid for 10 years. An existing certificate is only
+// reused if every name in hosts is one of its SANs (the OS hostname is not
+// checked, so the fingerprint stays stable across container recreation).
+// The SANs are localhost, 127.0.0.1, ::1, the OS hostname and hosts. The fingerprint is the SHA-256 of
 // the DER certificate as colon-separated uppercase hex.
 func EnsureCert(dir string, hosts []string) (cert tls.Certificate, fp string, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -37,7 +39,9 @@ func EnsureCert(dir string, hosts []string) (cert tls.Certificate, fp string, er
 	if c, err := tls.LoadX509KeyPair(filepath.Join(dir, certFile), filepath.Join(dir, keyFile)); err == nil {
 		if leaf, err := x509.ParseCertificate(c.Certificate[0]); err == nil && time.Now().Before(leaf.NotAfter) {
 			c.Leaf = leaf
-			return c, fingerprint(c.Certificate[0]), nil
+			if coversHosts(leaf, hosts) {
+				return c, fingerprint(c.Certificate[0]), nil
+			}
 		}
 	}
 
@@ -96,6 +100,36 @@ func EnsureCert(dir string, hosts []string) (cert tls.Certificate, fp string, er
 		return tls.Certificate{}, "", fmt.Errorf("parse certificate: %w", err)
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, fingerprint(der), nil
+}
+
+// coversHosts reports whether every non-empty entry of hosts is a DNS or IP SAN of leaf.
+func coversHosts(leaf *x509.Certificate, hosts []string) bool {
+	for _, h := range hosts {
+		h = strings.TrimSpace(h)
+		if h == "" {
+			continue
+		}
+		found := false
+		if ip := net.ParseIP(h); ip != nil {
+			for _, a := range leaf.IPAddresses {
+				if a.Equal(ip) {
+					found = true
+					break
+				}
+			}
+		} else {
+			for _, n := range leaf.DNSNames {
+				if n == h {
+					found = true
+					break
+				}
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // writeAtomic writes data to a temp file in the same directory (mode 0600) and renames it to path.

@@ -77,6 +77,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 
 	var err error
+	if cfg.DBDSN, err = fileOrEnv(getenv, "NPME_DB_DSN"); err != nil {
+		return Config{}, err
+	}
 	if cfg.HTTPPort, err = loadPort(getenv, "NPME_HTTP_PORT", "8080"); err != nil {
 		return Config{}, err
 	}
@@ -106,7 +109,10 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	cfg.MaxMindAccountID = strings.TrimSpace(getenv("NPME_MAXMIND_ACCOUNT_ID"))
-	cfg.MaxMindLicenseKey = strings.TrimSpace(getenv("NPME_MAXMIND_LICENSE_KEY"))
+	if cfg.MaxMindLicenseKey, err = fileOrEnv(getenv, "NPME_MAXMIND_LICENSE_KEY"); err != nil {
+		return Config{}, err
+	}
+	cfg.MaxMindLicenseKey = strings.TrimSpace(cfg.MaxMindLicenseKey)
 	if (cfg.MaxMindAccountID == "") != (cfg.MaxMindLicenseKey == "") {
 		return Config{}, fmt.Errorf("set both NPME_MAXMIND_ACCOUNT_ID and NPME_MAXMIND_LICENSE_KEY, or neither")
 	}
@@ -137,6 +143,24 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+// fileOrEnv returns the value of the env var name, or the content of the file
+// named by name+"_FILE" (trailing whitespace removed). Setting both is an error.
+// The file content is a secret: errors name the variable and the OS error only.
+func fileOrEnv(getenv func(string) string, name string) (string, error) {
+	v, path := getenv(name), getenv(name+"_FILE")
+	if v != "" && path != "" {
+		return "", fmt.Errorf("set %s or %s_FILE, not both", name, name)
+	}
+	if path == "" {
+		return v, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("%s_FILE: %w", name, err)
+	}
+	return strings.TrimRight(string(b), " \t\r\n"), nil
 }
 
 // firstNameserver returns the first "nameserver" address of a resolv.conf file, or "" if there is none.

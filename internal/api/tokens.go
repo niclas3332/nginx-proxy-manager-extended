@@ -279,16 +279,28 @@ func registerTokens(h huma.API, d Deps) {
 		DefaultStatus: http.StatusNoContent,
 	}, OpMeta{Scope: authz.ScopeTokensWrite}, func(ctx context.Context, in *tokenIDInput) (*struct{}, error) {
 		p, _ := authz.FromContext(ctx)
-		// The name is only for the audit entry; a missing token is caught by Revoke.
+		// The name is for the audit entry; the grants bound the revoke: a caller
+		// cannot revoke a token that has more than the caller has.
+		tokens, err := d.Tokens.List(ctx)
+		if err != nil {
+			d.Log.Error("revoke token", "error", err)
+			return nil, internalError()
+		}
 		name := ""
-		if tokens, err := d.Tokens.List(ctx); err == nil {
-			for _, t := range tokens {
-				if t.ID == in.ID {
-					name = t.Name
+		for _, t := range tokens {
+			if t.ID != in.ID {
+				continue
+			}
+			name = t.Name
+			for _, g := range t.Grants {
+				if !p.Covers(g) {
+					return nil, Err(http.StatusForbidden, "grant_exceeds_own",
+						"This token has grants that you do not have.",
+						"Revoke it with a session or a token that has all of its grants.")
 				}
 			}
 		}
-		err := d.Tokens.Revoke(ctx, in.ID)
+		err = d.Tokens.Revoke(ctx, in.ID)
 		if errors.Is(err, authz.ErrTokenNotFound) {
 			return nil, Err(http.StatusNotFound, "token_not_found",
 				"No token with this ID.", "List tokens with GET /api/v1/tokens to find the ID.")

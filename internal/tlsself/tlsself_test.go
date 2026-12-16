@@ -85,3 +85,27 @@ func TestEnsureCertRegeneratesExpired(t *testing.T) {
 		t.Error("expired certificate was reused")
 	}
 }
+
+func TestEnsureCertRegeneratesOnNewHostname(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "tls")
+	_, fp1, err := EnsureCert(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, fp, err := EnsureCert(dir, nil); err != nil || fp != fp1 {
+		t.Fatalf("not reused: %v %s", err, fp)
+	}
+	cert, fp2, err := EnsureCert(dir, []string{"npme.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fp2 == fp1 {
+		t.Fatal("certificate was not regenerated for a new name")
+	}
+	if err := cert.Leaf.VerifyHostname("npme.example.test"); err != nil {
+		t.Fatalf("name missing: %v", err)
+	}
+	if _, fp, err := EnsureCert(dir, []string{"npme.example.test"}); err != nil || fp != fp2 {
+		t.Fatalf("not reused after regenerate: %v %s", err, fp)
+	}
+}

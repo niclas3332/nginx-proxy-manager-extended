@@ -130,7 +130,7 @@ func registerSetup(h huma.API, d Deps) {
 				"This instance already has an admin account.", "Log in with the existing account.")
 		case errors.Is(err, auth.ErrInvalidSetupCode):
 			return nil, Err(http.StatusUnauthorized, "invalid_setup_code",
-				"The setup code is wrong.", "Use the setup code from the server log or run the setup-code command again.")
+				"The setup code is wrong.", "Use the setup code from the server log (docker logs npme). Restart npme to print a new code.")
 		case errors.Is(err, auth.ErrPasswordTooShort):
 			return nil, Err(http.StatusUnprocessableEntity, "password_too_short",
 				"The password is too short.", "Use a password with at least 12 characters.")

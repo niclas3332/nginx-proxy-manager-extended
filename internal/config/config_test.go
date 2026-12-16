@@ -2,6 +2,8 @@ package config
 
 import (
 	"log/slog"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -94,5 +96,38 @@ func TestLoadDataDirChangesSQLiteDSN(t *testing.T) {
 	}
 	if cfg.DBDSN != "file:/tmp/x/config.db" {
 		t.Errorf("DBDSN = %q", cfg.DBDSN)
+	}
+}
+
+func TestLoadSecretFiles(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	dsn := write("dsn", "postgres://u:p@db/n\n")
+	key := write("key", "license-key \r\n")
+
+	cfg, err := Load(env(map[string]string{
+		"NPME_DB_DRIVER": "postgres", "NPME_DB_DSN_FILE": dsn,
+		"NPME_MAXMIND_ACCOUNT_ID": "1", "NPME_MAXMIND_LICENSE_KEY_FILE": key,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DBDSN != "postgres://u:p@db/n" || cfg.MaxMindLicenseKey != "license-key" {
+		t.Fatalf("dsn %q key %q", cfg.DBDSN, cfg.MaxMindLicenseKey)
+	}
+
+	_, err = Load(env(map[string]string{"NPME_DB_DSN": "file:x", "NPME_DB_DSN_FILE": dsn}))
+	if err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("both set: %v", err)
+	}
+	_, err = Load(env(map[string]string{"NPME_DB_DSN_FILE": filepath.Join(dir, "missing")}))
+	if err == nil || !strings.Contains(err.Error(), "NPME_DB_DSN_FILE") {
+		t.Fatalf("missing file: %v", err)
 	}
 }

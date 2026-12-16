@@ -113,3 +113,32 @@ func TestTokenScopes(t *testing.T) {
 		}
 	}
 }
+
+func TestRevokeTokenNeedsCoveringGrants(t *testing.T) {
+	f := newFixture(t)
+	cookie := f.sessionCookie(t)
+	hdr := map[string]string{"X-NPME-Request": "1"}
+	rec := f.do("POST", "/api/v1/tokens",
+		`{"name":"a","grants":[{"scope":"tokens:write","kind":"*","id":"*"},{"scope":"tokens:read","kind":"*","id":"*"}]}`, hdr, cookie)
+	if rec.Code != 201 {
+		t.Fatalf("create a: %d %s", rec.Code, rec.Body)
+	}
+	a := decode(t, rec)["token"].(string)
+	rec = f.do("POST", "/api/v1/tokens", `{"name":"b","grants":[{"scope":"hosts:write","kind":"*","id":"*"}]}`, hdr, cookie)
+	if rec.Code != 201 {
+		t.Fatalf("create b: %d %s", rec.Code, rec.Body)
+	}
+	bm := decode(t, rec)
+	bID, bBearer := bm["id"].(string), map[string]string{"Authorization": "Bearer " + bm["token"].(string)}
+
+	rec = f.do("DELETE", "/api/v1/tokens/"+bID, "", map[string]string{"Authorization": "Bearer " + a}, "")
+	if rec.Code != 403 || decode(t, rec)["code"] != "grant_exceeds_own" {
+		t.Fatalf("revoke by a: %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.do("GET", "/api/v1/hosts", "", bBearer, ""); rec.Code == 401 {
+		t.Fatalf("b was revoked: %d %s", rec.Code, rec.Body)
+	}
+	if rec := f.do("DELETE", "/api/v1/tokens/"+bID, "", hdr, cookie); rec.Code != 204 {
+		t.Fatalf("revoke by session: %d %s", rec.Code, rec.Body)
+	}
+}
