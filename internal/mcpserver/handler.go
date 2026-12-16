@@ -38,8 +38,9 @@ const (
 	// limiterIdle is how long an entry must be unused before it may be dropped.
 	limiterIdle = 10 * time.Minute
 
-	// requestTimeout bounds one /mcp request in the SDK (backstop against long-lived streams).
-	requestTimeout = 90 * time.Second
+	// requestTimeout bounds one /mcp request in the SDK (backstop against long-lived streams). It stays below
+	// the admin server's WriteTimeout of 60 s.
+	requestTimeout = 55 * time.Second
 )
 
 // Options configure NewHandler.
@@ -151,7 +152,14 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 		listen, valid := bodyListen(body)
 		if !valid {
 			api.WriteProblem(w, api.Err(http.StatusBadRequest, "invalid_input",
-				"The request body is not a single valid JSON value.", "Send one JSON-RPC message or one batch array."))
+				"The request body is not a single valid JSON value.", "Send one JSON-RPC message."))
+			return
+		}
+		// A batch would run its messages in parallel past the per-token rate limit; MCP dropped batches in
+		// 2025-06-18.
+		if trimmed := bytes.TrimSpace(body); len(trimmed) > 0 && trimmed[0] == '[' {
+			api.WriteProblem(w, api.Err(http.StatusBadRequest, "invalid_input",
+				"Batches are not supported.", "Send one JSON-RPC message per request."))
 			return
 		}
 		if listen || isListen(r) {
@@ -340,7 +348,8 @@ func (h *handler) server(r *http.Request) *mcp.Server {
 		return nil // the SDK answers 400; serve always sets the principal
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "npme", Title: "nginx-proxy-manager-extended", Version: version.Version},
-		&mcp.ServerOptions{Instructions: Instructions})
+		// Only tools, without listChanged and logging: a stateless server cannot deliver notifications.
+		&mcp.ServerOptions{Instructions: Instructions, Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}}})
 	for _, t := range h.o.Tools {
 		if t.Scope != "" && !p.CanAny(t.Scope) {
 			continue
@@ -359,7 +368,7 @@ func (h *handler) toolHandler(r *http.Request, p authz.Principal, t Tool) mcp.To
 		if req.Params != nil {
 			args = req.Params.Arguments
 		}
-		res, code := Call(ctx, h.o.API, r, t, args)
+		res, code := Call(ctx, h.o.API, r, t, args, h.o.Log)
 		outcome := "ok"
 		if res.IsError {
 			outcome = "error"

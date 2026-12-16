@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -40,7 +41,7 @@ func TestCall(t *testing.T) {
 	req := Tool{Def: &mcp.Tool{Name: "update_host"}, Method: "PUT", Path: "/api/v1/hosts", HasBody: true, Require: []string{"privacy"}}
 
 	answer = func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{}`)) }
-	res, code := Call(context.Background(), fake, outer, get, json.RawMessage(`{"id":"a/b"}`))
+	res, code := Call(context.Background(), fake, outer, get, json.RawMessage(`{"id":"a/b"}`), nil)
 	if res.IsError || code != "" || len(inner) != 1 {
 		t.Fatalf("get: %+v %q", res, code)
 	}
@@ -54,7 +55,7 @@ func TestCall(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"$schema":"https://example.test/s.json","dry_run":true,"n":9007199254740993}`))
 	}
-	res, code = Call(context.Background(), fake, outer, post, json.RawMessage(`{"dry_run":true,"name":"x","domains":["a.example.test"]}`))
+	res, code = Call(context.Background(), fake, outer, post, json.RawMessage(`{"dry_run":true,"name":"x","domains":["a.example.test"]}`), nil)
 	if res.IsError || code != "" {
 		t.Fatalf("post: %+v %q", res, code)
 	}
@@ -72,7 +73,7 @@ func TestCall(t *testing.T) {
 		w.WriteHeader(403)
 		w.Write([]byte(`{"status":403,"code":"missing_scope","detail":"Missing scope \"hosts:write\".","hint":"Ask for a token with hosts:write."}`))
 	}
-	res, code = Call(context.Background(), fake, outer, post, json.RawMessage(`{"name":"x"}`))
+	res, code = Call(context.Background(), fake, outer, post, json.RawMessage(`{"name":"x"}`), nil)
 	if !res.IsError || code != "missing_scope" || res.StructuredContent != nil ||
 		!strings.Contains(text(res), "missing_scope") || !strings.Contains(text(res), "Ask for a token") {
 		t.Fatalf("problem: %+v %q", res, code)
@@ -89,12 +90,19 @@ func TestCall(t *testing.T) {
 		{post, `{"dry_run":[true]}`, "dry_run"},
 		{req, `{"name":"x"}`, "privacy"},
 	} {
-		res, code = Call(context.Background(), fake, outer, c.tool, json.RawMessage(c.args))
+		res, code = Call(context.Background(), fake, outer, c.tool, json.RawMessage(c.args), nil)
 		if !res.IsError || code != "invalid_input" || !strings.Contains(text(res), c.want) {
 			t.Fatalf("%s: %+v %q", c.args, res, code)
 		}
 	}
 	if len(inner) != before {
 		t.Fatalf("the API was called for invalid arguments")
+	}
+
+	// A panic in the REST handler becomes a tool error instead of ending the process.
+	answer = func(w http.ResponseWriter, r *http.Request) { panic("boom") }
+	res, code = Call(context.Background(), fake, outer, get, json.RawMessage(`{"id":"a"}`), slog.New(slog.DiscardHandler))
+	if !res.IsError || code != "internal_error" {
+		t.Fatalf("panic: %+v %q", res, code)
 	}
 }

@@ -207,6 +207,13 @@ func TestHandlerGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
+	// A batch is rejected: it would run its messages in parallel past the rate limit.
+	res, b = post("["+list+"]", map[string]string{"Authorization": "Bearer " + getTok})
+	problem(res, b, 400, "invalid_input")
+	if !strings.Contains(string(b), "Batches are not supported.") {
+		t.Fatalf("batch: %s", b)
+	}
 	greq, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
 	greq.Header.Set("Authorization", "Bearer "+getTok)
 	greq.Header.Set("Accept", "text/event-stream")

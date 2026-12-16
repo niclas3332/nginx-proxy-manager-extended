@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 
@@ -19,7 +23,8 @@ const argHint = "Fix the argument named in the detail; the tool's input schema l
 // Call runs t as an in-process request to apiHandler with the credentials of outer (the /mcp HTTP request:
 // Authorization, User-Agent, RemoteAddr) and returns the MCP result. It never returns a protocol error: every
 // failure is a tool error (IsError, one text content = problem JSON). code is the problem code, "" on success.
-func Call(ctx context.Context, apiHandler http.Handler, outer *http.Request, t Tool, args json.RawMessage) (res *mcp.CallToolResult, code string) {
+// A panic in apiHandler is recovered and logged to log (nil: slog.Default()) and becomes internal_error.
+func Call(ctx context.Context, apiHandler http.Handler, outer *http.Request, t Tool, args json.RawMessage, log *slog.Logger) (res *mcp.CallToolResult, code string) {
 	target, body, perr := buildRequest(t, args)
 	if perr != "" {
 		return toolError(api.Err(http.StatusUnprocessableEntity, "invalid_input", perr, argHint))
@@ -47,7 +52,10 @@ func Call(ctx context.Context, apiHandler http.Handler, outer *http.Request, t T
 	in.RemoteAddr = outer.RemoteAddr
 
 	w := &memWriter{header: http.Header{}, status: http.StatusOK}
-	apiHandler.ServeHTTP(w, in)
+	if !serveRecovered(apiHandler, w, in, t.Def.Name, log) {
+		return toolError(api.Err(http.StatusInternalServerError, "internal_error",
+			"The request failed inside npme.", "Try again; if it keeps failing, check the npme log."))
+	}
 
 	raw := bytes.TrimSpace(w.body.Bytes())
 	if w.status >= 200 && w.status < 300 {
@@ -79,6 +87,29 @@ func Call(ctx context.Context, apiHandler http.Handler, outer *http.Request, t T
 		_ = json.Unmarshal(c, &code)
 	}
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(out)}}}, code
+}
+
+// serveRecovered runs h and reports false when it panicked. The SDK runs tool handlers in goroutines without
+// recover, so a panic here would end the process. The log line has the stack, never arguments: a panic value
+// that is not a runtime error is logged by its type only.
+func serveRecovered(h http.Handler, w http.ResponseWriter, r *http.Request, tool string, log *slog.Logger) (ok bool) {
+	defer func() {
+		v := recover()
+		if v == nil {
+			return
+		}
+		ok = false
+		if log == nil {
+			log = slog.Default()
+		}
+		desc := fmt.Sprintf("%T", v)
+		if re, isRuntime := v.(runtime.Error); isRuntime {
+			desc = re.Error()
+		}
+		log.Error("mcp: tool call panicked", "tool", tool, "panic", desc, "stack", string(debug.Stack()))
+	}()
+	h.ServeHTTP(w, r)
+	return true
 }
 
 func success(out json.RawMessage) *mcp.CallToolResult {
