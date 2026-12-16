@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,6 +103,11 @@ func TestCloseDays(t *testing.T) {
 		w.Enqueue(row(0, "/a", 1))
 		w.Enqueue(row(0, "/a", 2))
 		w.Enqueue(row(0, "/b", 1))
+		bot := row(0, "/a", 3)
+		bot.Bot = true
+		w.Enqueue(bot)
+		long := "/" + strings.Repeat("x", 4<<10)
+		w.Enqueue(row(0, long, 1))
 		syncWriter(t, w)
 
 		var now time.Time
@@ -133,7 +139,7 @@ func TestCloseDays(t *testing.T) {
 			day.UnixMilli()).Scan(&visitors); err != nil || visitors != 2 {
 			t.Fatalf("visitors = %d, err %v", visitors, err)
 		}
-		for path, want := range map[string][2]int64{"/a": {2, 2}, "/b": {1, 1}} {
+		for path, want := range map[string][2]int64{"/a": {3, 2}, "/b": {1, 1}, long[:512]: {1, 1}} {
 			var req, vis int64
 			if err := d.R.QueryRowContext(ctx, d.Rebind("SELECT requests, visitors FROM an_top_day WHERE day = ? AND kind = 'path' AND key = ?"),
 				day.UnixMilli(), path).Scan(&req, &vis); err != nil || req != want[0] || vis != want[1] {

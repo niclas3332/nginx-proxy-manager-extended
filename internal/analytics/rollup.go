@@ -17,6 +17,7 @@ const (
 	rollupChunk      = 20000            // raw rows per rollup transaction
 	closeDayDelay    = 10 * time.Minute // a day is closed at D + 24h + 10 min
 	topLimit         = 100
+	topKeyMax        = 512 // characters; an_top_day.key is in the primary key (Postgres btree rows ~2.7 KB)
 	dayRowsPerInsert = 500 // 7 columns: 3500 parameters per statement
 )
 
@@ -177,13 +178,18 @@ func (j *Jobs) firstOpenDay(ctx context.Context) (time.Time, error) {
 	return time.UnixMilli(oldest.Int64 - oldest.Int64%dayMS).UTC(), nil
 }
 
+// closeDay replaces the visitors and top lists of day. Closed days are never
+// revised: rows that arrive after the close are in the rollups but not in the
+// visitors and top lists of their day. Visitors count only rows with bot = 0;
+// top lists count all requests, their visitors again only bot = 0. Top-list
+// keys are cut to 512 characters, so long keys with the same prefix merge.
 func (j *Jobs) closeDay(ctx context.Context, day time.Time) error {
 	from := day.UnixMilli()
 	to := from + dayMS
 
 	var visitors []visitorsRow
 	rs, err := j.db.R.QueryContext(ctx, j.db.Rebind(`SELECT host_id, domain_id, COUNT(DISTINCT visitor)
-FROM an_requests WHERE ts >= ? AND ts < ? GROUP BY host_id, domain_id`), from, to)
+FROM an_requests WHERE ts >= ? AND ts < ? AND bot = 0 GROUP BY host_id, domain_id`), from, to)
 	if err != nil {
 		return fmt.Errorf("visitors: %w", err)
 	}
@@ -201,12 +207,14 @@ FROM an_requests WHERE ts >= ? AND ts < ? GROUP BY host_id, domain_id`), from, t
 
 	var tops []topRow
 	for _, k := range topKinds {
+		key := "SUBSTR(" + k.key + ", 1, " + strconv.Itoa(topKeyMax) + ")"
 		q := `SELECT host_id, domain_id, k, n, v FROM (
-	SELECT r.host_id, r.domain_id, ` + k.key + ` AS k, COUNT(*) AS n, COUNT(DISTINCT r.visitor) AS v,
-		ROW_NUMBER() OVER (PARTITION BY r.host_id, r.domain_id ORDER BY COUNT(*) DESC, ` + k.key + `) AS rn
+	SELECT r.host_id, r.domain_id, ` + key + ` AS k, COUNT(*) AS n,
+		COUNT(DISTINCT CASE WHEN r.bot = 0 THEN r.visitor END) AS v,
+		ROW_NUMBER() OVER (PARTITION BY r.host_id, r.domain_id ORDER BY COUNT(*) DESC, ` + key + `) AS rn
 	FROM an_requests r ` + k.join + `
-	WHERE r.ts >= ? AND r.ts < ? AND ` + k.key + ` <> ''
-	GROUP BY r.host_id, r.domain_id, ` + k.key + `
+	WHERE r.ts >= ? AND r.ts < ? AND ` + key + ` <> ''
+	GROUP BY r.host_id, r.domain_id, ` + key + `
 ) t WHERE rn <= ` + strconv.Itoa(topLimit)
 		rs, err := j.db.R.QueryContext(ctx, j.db.Rebind(q), from, to)
 		if err != nil {
