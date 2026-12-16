@@ -148,6 +148,27 @@ func TestOpenAPIServed(t *testing.T) {
 	}
 }
 
+func TestUnknownAPIPathIsProblem(t *testing.T) {
+	f := newFixture(t)
+	for _, tc := range []struct {
+		method, path string
+		status       int
+		code         string
+	}{
+		{"GET", "/api/v1/nope", 404, "not_found"},
+		{"PATCH", "/api/v1/hosts", 405, "method_not_allowed"},
+	} {
+		rec := f.do(tc.method, tc.path, "", nil, "")
+		if rec.Code != tc.status || rec.Header().Get("Content-Type") != "application/problem+json" {
+			t.Errorf("%s %s: %d %q", tc.method, tc.path, rec.Code, rec.Header().Get("Content-Type"))
+			continue
+		}
+		if c := decode(t, rec)["code"]; c != tc.code {
+			t.Errorf("%s %s: code %v", tc.method, tc.path, c)
+		}
+	}
+}
+
 func TestUnauthenticated(t *testing.T) {
 	f := newFixture(t)
 	rec := f.do("GET", "/api/v1/test/audit", "", nil, "")

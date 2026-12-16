@@ -10,3 +10,6 @@ node_modules
 .claude
 AGENTS.md
 CLAUDE.md
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep
+web/node_modules

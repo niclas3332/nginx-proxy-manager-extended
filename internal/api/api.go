@@ -62,7 +62,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	}
 	cfg := huma.DefaultConfig("nginx-proxy-manager-extended API", version.Version)
 	cfg.OpenAPIPath = "/api/v1/openapi"
-	cfg.DocsPath = "/api/docs"
+	cfg.DocsPath = "" // own page: registerDocs
 	cfg.SchemasPath = "/api/v1/schemas"
 	cfg.Components.SecuritySchemes = map[string]*huma.SecurityScheme{
 		"bearer":  {Type: "http", Scheme: "bearer", Description: "API token (npme_...)"},
@@ -86,7 +86,50 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerCertificates(h, d)
 	registerNginx(h, d)
 	registerAnalytics(h, d)
-	return mux, h
+	registerDocs(mux)
+	return problemFallback(mux), h
+}
+
+// problemFallback answers requests that match no route with problem+json: 405 method_not_allowed (with the
+// Allow header of the mux) when another method of the path has a route, otherwise 404 not_found.
+func problemFallback(mux *http.ServeMux) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h, pattern := mux.Handler(r)
+		if pattern != "" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		// The mux's own fallback handler tells 404 from 405 by its status and sets Allow.
+		probe := &statusProbe{header: http.Header{}}
+		h.ServeHTTP(probe, r)
+		var p error
+		if probe.status == http.StatusMethodNotAllowed {
+			w.Header().Set("Allow", probe.header.Get("Allow"))
+			p = Err(http.StatusMethodNotAllowed, "method_not_allowed", "This path does not support the "+r.Method+" method.",
+				"Use one of the methods in the Allow header; the API docs at /api/docs list every operation.")
+		} else {
+			p = Err(http.StatusNotFound, "not_found", "There is no API endpoint at this path.",
+				"Check the path; the API docs at /api/docs list every operation.")
+		}
+		writeHTTPProblem(w, p)
+	})
+}
+
+// statusProbe records the status and headers of a handler and drops the body.
+type statusProbe struct {
+	header http.Header
+	status int
+}
+
+func (p *statusProbe) Header() http.Header { return p.header }
+func (p *statusProbe) WriteHeader(status int) {
+	if p.status == 0 {
+		p.status = status
+	}
+}
+func (p *statusProbe) Write(b []byte) (int, error) {
+	p.WriteHeader(http.StatusOK)
+	return len(b), nil
 }
 
 func authMiddleware(d Deps) func(huma.Context, func(huma.Context)) {

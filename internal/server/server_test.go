@@ -312,3 +312,30 @@ func TestAdminSocket(t *testing.T) {
 		t.Fatalf("/metrics through the admin socket: %d %.200s", code, body)
 	}
 }
+
+func TestAdminServesUI(t *testing.T) {
+	r := start(t, testConfig(t.TempDir(), testKey))
+	get := func(path string) *http.Response {
+		resp, err := r.client.Get("https://" + r.addr + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return resp
+	}
+	resp := get("/hosts/x")
+	if (resp.StatusCode != 200 && resp.StatusCode != 503) || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/") ||
+		resp.Header.Get("X-Frame-Options") != "DENY" {
+		t.Errorf("UI path: %d %q %q", resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("X-Frame-Options"))
+	}
+	resp = get("/api/v1/system/version")
+	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") ||
+		resp.Header.Get("Referrer-Policy") != "no-referrer" {
+		t.Errorf("version: %d %q %q", resp.StatusCode, resp.Header.Get("Content-Type"), resp.Header.Get("Referrer-Policy"))
+	}
+	resp = get("/api/v1/nope")
+	if resp.StatusCode != 404 || resp.Header.Get("Content-Type") != "application/problem+json" {
+		t.Errorf("unknown API path: %d %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+}

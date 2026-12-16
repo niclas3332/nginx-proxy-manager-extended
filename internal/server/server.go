@@ -37,6 +37,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/webui"
 )
 
 const (
@@ -300,28 +301,30 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		}
 		_, _ = w.Write([]byte("ok"))
 	}
+	ui := webui.Handler()
 	// newMux builds the routes of one listener. NPME_METRICS_PUBLIC opens /metrics only on the admin port, where
 	// the IP allowlist applies; through the admin socket (admin host) /metrics always needs metrics:read.
 	newMux := func(metricsPublic bool) *http.ServeMux {
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /healthz", healthz)
 		mux.Handle("GET /metrics", api.MetricsAuth(deps, metricsPublic, headWithoutBody(m.Handler())))
-		mux.Handle("/", bodyLimit(apiHandler))
+		mux.Handle("/api/", bodyLimit(apiHandler))
+		mux.Handle("/", ui)
 		return mux
 	}
 
-	handler := allow.Middleware(rejectProxied(newMux(cfg.MetricsPublic)), func(w http.ResponseWriter, r *http.Request) {
+	handler := securityHeaders(allow.Middleware(rejectProxied(newMux(cfg.MetricsPublic)), func(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, api.Err(http.StatusForbidden, "admin_network_denied",
 			"This address is not allowed to use the admin port.",
 			"Connect from your local network or add your network to NPME_ADMIN_ALLOW."))
-	})
+	}))
 
 	srv := newHTTPServer(handler)
 	srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
 	// The admin host in nginx proxies to this unix socket (plain HTTP). Only the same user (nginx) can connect, so
 	// the IP allowlist does not apply here; the admin host's network policy and access list do. The socket also
 	// listens with NPME_NGINX=off: nothing connects to it then.
-	sockSrv := newHTTPServer(rejectProxied(socketClientIP(newMux(false))))
+	sockSrv := newHTTPServer(securityHeaders(rejectProxied(socketClientIP(newMux(false)))))
 	ln, err := net.Listen("tcp", cfg.AdminListen)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.AdminListen, err)
@@ -741,6 +744,17 @@ func bodyLimit(next http.Handler) http.Handler {
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// securityHeaders sets the headers every admin response carries (API, UI, docs, metrics, errors).
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "DENY")
 		next.ServeHTTP(w, r)
 	})
 }
