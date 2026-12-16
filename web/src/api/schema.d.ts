@@ -541,6 +541,107 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/import/npm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the NPM import session
+         * @description Returns the folder source (NPME_IMPORT_PATH) and the current session (null when there is none). Every import operation needs settings:write, hosts:write, hosts:snippets and certs:write on all resources.
+         */
+        get: operations["get-npm-import"];
+        put?: never;
+        post?: never;
+        /** Discard the NPM import session */
+        delete: operations["delete-npm-import"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/import/npm/database": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open NPM's MySQL/MariaDB or PostgreSQL database
+         * @description Reads NPM's database (read-only). The certificate files of the current session (upload or folder) are kept. Replaces the current session. The password is used for this connection only.
+         */
+        post: operations["open-npm-import-database"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/import/npm/path": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open NPM data from the server folder
+         * @description Reads NPM's data from a folder below NPME_IMPORT_PATH (mounted read-only). Replaces the current session.
+         */
+        post: operations["open-npm-import-path"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/import/npm/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import the selected NPM items
+         * @description Imports the selection and the items it depends on in one atomic change (one nginx test, one reload). With dry_run=true nothing is saved. After an import the session ends. An error caused by one item starts its detail with the item key.
+         */
+        post: operations["run-npm-import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/import/npm/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload NPM data
+         * @description The body is a .tar.gz, .tgz, .tar or .zip archive (at most 256 MiB) of NPM's folders data/ and letsencrypt/, for example from `tar czf npm-export.tar.gz --exclude=data/logs data letsencrypt`. Replaces the current session. Nothing of the archive stays on disk; the preview checks the default selection with nginx (dry run).
+         */
+        post: operations["upload-npm-import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/networks": {
         parameters: {
             query?: never;
@@ -1493,6 +1594,17 @@ export interface components {
             readonly $schema?: string;
             host: components["schemas"]["HostBody"];
         };
+        GetNPMImportOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetNPMImportOutputBody.json
+             */
+            readonly $schema?: string;
+            path_source: components["schemas"]["ImportPathSourceBody"];
+            /** @description The current session; null when there is none */
+            session: components["schemas"]["ImportSessionBody"] | null;
+        };
         GetNetworkOutputBody: {
             /**
              * Format: uri
@@ -1602,6 +1714,129 @@ export interface components {
             stream?: components["schemas"]["StreamBody"];
             /** @description Not allowed for stream hosts */
             tls?: components["schemas"]["TlsBody"];
+        };
+        ImportCheckBody: {
+            /** @description nginx config diff of the dry run */
+            diff: string;
+            /** @description The dry run of default_selection passed */
+            ok: boolean;
+            /** @description Why the dry run failed; null when ok */
+            problem: components["schemas"]["Problem"] | null;
+        };
+        ImportCountsBody: {
+            /** Format: int64 */
+            access_lists: number;
+            /** Format: int64 */
+            certificates: number;
+            /** Format: int64 */
+            dns_credentials: number;
+            /** Format: int64 */
+            hosts: number;
+        };
+        ImportFoundBody: {
+            /** @description A custom_ssl folder was found */
+            custom_ssl: boolean;
+            /** @description sqlite, mysql, postgres, or empty when the source had no database */
+            database: string;
+            /** @description A letsencrypt folder was found */
+            letsencrypt: boolean;
+        };
+        ImportIssueBody: {
+            code: string;
+            message: string;
+            /** @description info, warning or blocking */
+            severity: string;
+        };
+        ImportItemBody: {
+            /** @description Keys of the items this item needs; a run includes them automatically */
+            depends_on: string[] | null;
+            enabled: boolean;
+            /** @description status exists: the npme object that is used instead */
+            existing_id?: string;
+            has_snippet: boolean;
+            issues: components["schemas"]["ImportIssueBody"][] | null;
+            /**
+             * @description <kind>:<NPM id>; DNS credentials dns_credential:<n>
+             * @example proxy_host:1
+             */
+            key: string;
+            /** @description proxy_host, redirection_host, dead_host, stream, access_list, certificate or dns_credential */
+            kind: string;
+            /** @description status merged: key of the certificate that is imported instead */
+            merged_into?: string;
+            name: string;
+            /** Format: int64 */
+            npm_id: number;
+            /** @description new (can be imported), exists (already in npme), merged (same certificate as another one) or blocked */
+            status: string;
+            summary: string;
+        };
+        ImportPathSourceBody: {
+            /** @description The path exists and is a folder */
+            available: boolean;
+            /** @description NPME_IMPORT_PATH */
+            path: string;
+        };
+        ImportRunItemBody: {
+            /** @description ID of the npme object */
+            id: string;
+            key: string;
+        };
+        ImportRunResultBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ImportRunResultBody.json
+             */
+            readonly $schema?: string;
+            /** @description Keys added because selected items need them */
+            auto_included: string[] | null;
+            counts: components["schemas"]["ImportCountsBody"];
+            diff: string;
+            dry_run: boolean;
+            /** @description Every imported object in dependency order */
+            items: components["schemas"]["ImportRunItemBody"][] | null;
+        };
+        ImportSessionBody: {
+            check: components["schemas"]["ImportCheckBody"];
+            /** Format: date-time */
+            created_at: string;
+            /** @description Every new item (DNS credentials only when a new item needs them) */
+            default_selection: string[] | null;
+            /** Format: date-time */
+            expires_at: string;
+            found: components["schemas"]["ImportFoundBody"];
+            id: string;
+            items: components["schemas"]["ImportItemBody"][] | null;
+            /** @description The source had no database.sqlite: open NPM's MySQL/MariaDB or PostgreSQL database next */
+            needs_database: boolean;
+            /** @description upload, path or database */
+            source: string;
+            summary: components["schemas"]["ImportSummaryBody"];
+        };
+        ImportSessionOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ImportSessionOutputBody.json
+             */
+            readonly $schema?: string;
+            session: components["schemas"]["ImportSessionBody"];
+        };
+        ImportSummaryBody: {
+            /** Format: int64 */
+            blocked: number;
+            /** Format: int64 */
+            exists: number;
+            /** Format: int64 */
+            merged: number;
+            /** Format: int64 */
+            new: number;
+            /**
+             * Format: int64
+             * @description Items with at least one warning
+             */
+            warnings: number;
         };
         IpRuleBody: {
             /**
@@ -1813,6 +2048,37 @@ export interface components {
             /** Format: date-time */
             started_at?: string;
         };
+        OpenNPMImportDatabaseInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/OpenNPMImportDatabaseInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description mysql (also MariaDB) or postgres
+             * @enum {string}
+             */
+            engine: "mysql" | "postgres";
+            host: string;
+            /** @description Database name */
+            name: string;
+            /** @description Used for this connection only; never stored or returned */
+            password: string;
+            /** Format: int64 */
+            port: number;
+            user: string;
+        };
+        OpenNPMImportPathInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/OpenNPMImportPathInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Folder relative to NPME_IMPORT_PATH; empty for NPME_IMPORT_PATH itself */
+            path: string;
+        };
         PresetBody: {
             description: string;
             grants: components["schemas"]["PresetGrantBody"][] | null;
@@ -1983,6 +2249,17 @@ export interface components {
              * @example auto
              */
             scheme: string;
+        };
+        RunNPMImportInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/RunNPMImportInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Keys of new items; the items they depend on are added */
+            selection: string[] | null;
+            session_id: string;
         };
         ScopeBody: {
             /** @description What the scope allows, in plain language */
@@ -3592,6 +3869,197 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostChangeBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-npm-import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetNPMImportOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-npm-import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "open-npm-import-database": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenNPMImportDatabaseInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportSessionOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "open-npm-import-path": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenNPMImportPathInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportSessionOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "run-npm-import": {
+        parameters: {
+            query?: {
+                /** @description Check the import with nginx without saving anything */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunNPMImportInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportRunResultBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "upload-npm-import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportSessionOutputBody"];
                 };
             };
             /** @description Error */

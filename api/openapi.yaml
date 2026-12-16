@@ -1174,6 +1174,27 @@ components:
       required:
         - host
       type: object
+    GetNPMImportOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetNPMImportOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        path_source:
+          $ref: "#/components/schemas/ImportPathSourceBody"
+        session:
+          description: The current session; null when there is none
+          oneOf:
+            - $ref: "#/components/schemas/ImportSessionBody"
+            - type: "null"
+      required:
+        - path_source
+        - session
+      type: object
     GetNetworkOutputBody:
       additionalProperties: false
       properties:
@@ -1384,6 +1405,285 @@ components:
         - name
         - kind
         - network
+      type: object
+    ImportCheckBody:
+      additionalProperties: false
+      properties:
+        diff:
+          description: nginx config diff of the dry run
+          type: string
+        ok:
+          description: The dry run of default_selection passed
+          type: boolean
+        problem:
+          description: Why the dry run failed; null when ok
+          oneOf:
+            - $ref: "#/components/schemas/Problem"
+            - type: "null"
+      required:
+        - ok
+        - diff
+        - problem
+      type: object
+    ImportCountsBody:
+      additionalProperties: false
+      properties:
+        access_lists:
+          format: int64
+          type: integer
+        certificates:
+          format: int64
+          type: integer
+        dns_credentials:
+          format: int64
+          type: integer
+        hosts:
+          format: int64
+          type: integer
+      required:
+        - hosts
+        - access_lists
+        - certificates
+        - dns_credentials
+      type: object
+    ImportFoundBody:
+      additionalProperties: false
+      properties:
+        custom_ssl:
+          description: A custom_ssl folder was found
+          type: boolean
+        database:
+          description: sqlite, mysql, postgres, or empty when the source had no database
+          type: string
+        letsencrypt:
+          description: A letsencrypt folder was found
+          type: boolean
+      required:
+        - database
+        - letsencrypt
+        - custom_ssl
+      type: object
+    ImportIssueBody:
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        severity:
+          description: info, warning or blocking
+          type: string
+      required:
+        - severity
+        - code
+        - message
+      type: object
+    ImportItemBody:
+      additionalProperties: false
+      properties:
+        depends_on:
+          description: Keys of the items this item needs; a run includes them automatically
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        enabled:
+          type: boolean
+        existing_id:
+          description: "status exists: the npme object that is used instead"
+          type: string
+        has_snippet:
+          type: boolean
+        issues:
+          items:
+            $ref: "#/components/schemas/ImportIssueBody"
+          type:
+            - array
+            - "null"
+        key:
+          description: <kind>:<NPM id>; DNS credentials dns_credential:<n>
+          examples:
+            - proxy_host:1
+          type: string
+        kind:
+          description: proxy_host, redirection_host, dead_host, stream, access_list, certificate or dns_credential
+          type: string
+        merged_into:
+          description: "status merged: key of the certificate that is imported instead"
+          type: string
+        name:
+          type: string
+        npm_id:
+          format: int64
+          type: integer
+        status:
+          description: new (can be imported), exists (already in npme), merged (same certificate as another one) or blocked
+          type: string
+        summary:
+          type: string
+      required:
+        - key
+        - kind
+        - npm_id
+        - name
+        - summary
+        - status
+        - enabled
+        - depends_on
+        - has_snippet
+        - issues
+      type: object
+    ImportPathSourceBody:
+      additionalProperties: false
+      properties:
+        available:
+          description: The path exists and is a folder
+          type: boolean
+        path:
+          description: NPME_IMPORT_PATH
+          type: string
+      required:
+        - path
+        - available
+      type: object
+    ImportRunItemBody:
+      additionalProperties: false
+      properties:
+        id:
+          description: ID of the npme object
+          type: string
+        key:
+          type: string
+      required:
+        - key
+        - id
+      type: object
+    ImportRunResultBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ImportRunResultBody.json
+          format: uri
+          readOnly: true
+          type: string
+        auto_included:
+          description: Keys added because selected items need them
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        counts:
+          $ref: "#/components/schemas/ImportCountsBody"
+        diff:
+          type: string
+        dry_run:
+          type: boolean
+        items:
+          description: Every imported object in dependency order
+          items:
+            $ref: "#/components/schemas/ImportRunItemBody"
+          type:
+            - array
+            - "null"
+      required:
+        - dry_run
+        - auto_included
+        - diff
+        - items
+        - counts
+      type: object
+    ImportSessionBody:
+      additionalProperties: false
+      properties:
+        check:
+          $ref: "#/components/schemas/ImportCheckBody"
+        created_at:
+          format: date-time
+          type: string
+        default_selection:
+          description: Every new item (DNS credentials only when a new item needs them)
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        expires_at:
+          format: date-time
+          type: string
+        found:
+          $ref: "#/components/schemas/ImportFoundBody"
+        id:
+          type: string
+        items:
+          items:
+            $ref: "#/components/schemas/ImportItemBody"
+          type:
+            - array
+            - "null"
+        needs_database:
+          description: "The source had no database.sqlite: open NPM's MySQL/MariaDB or PostgreSQL database next"
+          type: boolean
+        source:
+          description: upload, path or database
+          type: string
+        summary:
+          $ref: "#/components/schemas/ImportSummaryBody"
+      required:
+        - id
+        - source
+        - created_at
+        - expires_at
+        - found
+        - needs_database
+        - summary
+        - items
+        - default_selection
+        - check
+      type: object
+    ImportSessionOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ImportSessionOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        session:
+          $ref: "#/components/schemas/ImportSessionBody"
+      required:
+        - session
+      type: object
+    ImportSummaryBody:
+      additionalProperties: false
+      properties:
+        blocked:
+          format: int64
+          type: integer
+        exists:
+          format: int64
+          type: integer
+        merged:
+          format: int64
+          type: integer
+        new:
+          format: int64
+          type: integer
+        warnings:
+          description: Items with at least one warning
+          format: int64
+          type: integer
+      required:
+        - new
+        - exists
+        - merged
+        - blocked
+        - warnings
       type: object
     IpRuleBody:
       additionalProperties: false
@@ -1782,6 +2082,65 @@ components:
         - restarts
         - generation
       type: object
+    OpenNPMImportDatabaseInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/OpenNPMImportDatabaseInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        engine:
+          description: mysql (also MariaDB) or postgres
+          enum:
+            - mysql
+            - postgres
+          type: string
+        host:
+          maxLength: 253
+          minLength: 1
+          type: string
+        name:
+          description: Database name
+          type: string
+        password:
+          description: Used for this connection only; never stored or returned
+          type: string
+          writeOnly: true
+        port:
+          format: int64
+          maximum: 65535
+          minimum: 1
+          type: integer
+        user:
+          type: string
+      required:
+        - engine
+        - host
+        - port
+        - user
+        - password
+        - name
+      type: object
+    OpenNPMImportPathInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/OpenNPMImportPathInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        path:
+          description: Folder relative to NPME_IMPORT_PATH; empty for NPME_IMPORT_PATH itself
+          maxLength: 512
+          type: string
+      required:
+        - path
+      type: object
     PresetBody:
       additionalProperties: false
       properties:
@@ -2078,6 +2437,31 @@ components:
         - scheme
         - domain
         - code
+      type: object
+    RunNPMImportInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/RunNPMImportInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        selection:
+          description: Keys of new items; the items they depend on are added
+          items:
+            type: string
+          maxItems: 2000
+          minItems: 1
+          type:
+            - array
+            - "null"
+        session_id:
+          type: string
+      required:
+        - session_id
+        - selection
       type: object
     ScopeBody:
       additionalProperties: false
@@ -4450,6 +4834,172 @@ paths:
       summary: Enable a host
       tags:
         - hosts
+  /api/v1/import/npm:
+    delete:
+      operationId: delete-npm-import
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Discard the NPM import session
+      tags:
+        - import
+    get:
+      description: Returns the folder source (NPME_IMPORT_PATH) and the current session (null when there is none). Every import operation needs settings:write, hosts:write, hosts:snippets and certs:write on all resources.
+      operationId: get-npm-import
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetNPMImportOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the NPM import session
+      tags:
+        - import
+  /api/v1/import/npm/database:
+    post:
+      description: Reads NPM's database (read-only). The certificate files of the current session (upload or folder) are kept. Replaces the current session. The password is used for this connection only.
+      operationId: open-npm-import-database
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OpenNPMImportDatabaseInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportSessionOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Open NPM's MySQL/MariaDB or PostgreSQL database
+      tags:
+        - import
+  /api/v1/import/npm/path:
+    post:
+      description: Reads NPM's data from a folder below NPME_IMPORT_PATH (mounted read-only). Replaces the current session.
+      operationId: open-npm-import-path
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OpenNPMImportPathInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportSessionOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Open NPM data from the server folder
+      tags:
+        - import
+  /api/v1/import/npm/run:
+    post:
+      description: Imports the selection and the items it depends on in one atomic change (one nginx test, one reload). With dry_run=true nothing is saved. After an import the session ends. An error caused by one item starts its detail with the item key.
+      operationId: run-npm-import
+      parameters:
+        - description: Check the import with nginx without saving anything
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the import with nginx without saving anything
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunNPMImportInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportRunResultBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Import the selected NPM items
+      tags:
+        - import
+  /api/v1/import/npm/upload:
+    post:
+      description: The body is a .tar.gz, .tgz, .tar or .zip archive (at most 256 MiB) of NPM's folders data/ and letsencrypt/, for example from `tar czf npm-export.tar.gz --exclude=data/logs data letsencrypt`. Replaces the current session. Nothing of the archive stays on disk; the preview checks the default selection with nginx (dry run).
+      operationId: upload-npm-import
+      requestBody:
+        content:
+          application/octet-stream:
+            schema:
+              contentMediaType: application/octet-stream
+              format: binary
+              type: string
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportSessionOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Upload NPM data
+      tags:
+        - import
   /api/v1/networks:
     get:
       operationId: list-networks

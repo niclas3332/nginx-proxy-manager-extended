@@ -37,6 +37,13 @@ func TestLoadDefaults(t *testing.T) {
 	if !cfg.Analytics || !cfg.GeoIP || cfg.MetricsPublic {
 		t.Errorf("Analytics = %v, GeoIP = %v, MetricsPublic = %v", cfg.Analytics, cfg.GeoIP, cfg.MetricsPublic)
 	}
+	if cfg.ImportPath != "/import" {
+		t.Errorf("ImportPath = %q", cfg.ImportPath)
+	}
+	cfg, err = Load(env(map[string]string{"NPME_IMPORT_PATH": "/mnt/npm"}))
+	if err != nil || cfg.ImportPath != "/mnt/npm" {
+		t.Errorf("NPME_IMPORT_PATH set: ImportPath = %q, err = %v", cfg.ImportPath, err)
+	}
 }
 
 func TestLoadAnalyticsErrors(t *testing.T) {

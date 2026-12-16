@@ -22,6 +22,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
@@ -62,6 +63,7 @@ type Deps struct {
 	Nginx    *nginx.Controller // may be nil: /nginx/* answers 503
 	// Analytics may be nil: the analytics endpoints answer 503 analytics_unavailable.
 	Analytics *analytics.Service
+	Import    *npmimport.Service
 	Now       func() time.Time
 	Log       *slog.Logger // nil uses slog.Default()
 }
@@ -102,6 +104,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerAnalytics(h, d)
 	registerAnalyticsLive(h, d)
 	registerAnalyticsCSV(h, d)
+	registerNPMImport(h, d)
 	registerDocs(mux)
 	return problemFallback(mux), h
 }

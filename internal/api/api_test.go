@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +21,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -29,6 +32,7 @@ type fixture struct {
 	deps    Deps
 	userID  string
 	applier *fakeApplier
+	logs    *bytes.Buffer
 }
 
 type testOut struct {
@@ -69,6 +73,8 @@ func newFixtureWith(t *testing.T, withUser bool) *fixture {
 		t.Fatal(err)
 	}
 	ap := &fakeApplier{}
+	logs := &bytes.Buffer{}
+	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	d := Deps{
 		Store:    s,
 		Users:    users,
@@ -81,7 +87,12 @@ func newFixtureWith(t *testing.T, withUser bool) *fixture {
 		Proxy:    proxy.NewService(s, hosts.NewRepo(s, now), ap, audit.NewLogger(s, now), []int{8080, 8081}),
 		Certs:    certs.NewService(s, certs.NewRepo(s, box, now), nil, t.TempDir(), noReload{}, audit.NewLogger(s, now), now),
 		Now:      now,
+		Log:      log,
 	}
+	d.Proxy.SetLogger(log)
+	d.Certs.SetLogger(log)
+	d.Import = npmimport.New(npmimport.Deps{Proxy: d.Proxy, Certs: d.Certs, Audit: d.Audit,
+		WorkDir: filepath.Join(t.TempDir(), "import"), ImportPath: t.TempDir(), Now: now, Log: log})
 	h, a := New(d)
 	ok := func(context.Context, *struct{}) (*testOut, error) { return &testOut{}, nil }
 	Register(a, huma.Operation{OperationID: "test-read", Method: http.MethodGet, Path: "/api/v1/test/audit"},
@@ -90,7 +101,7 @@ func newFixtureWith(t *testing.T, withUser bool) *fixture {
 		OpMeta{Scope: authz.ScopeAuditRead}, ok)
 	Register(a, huma.Operation{OperationID: "test-body", Method: http.MethodPost, Path: "/api/v1/test/body"},
 		OpMeta{}, func(context.Context, *testIn) (*testOut, error) { return &testOut{}, nil })
-	return &fixture{handler: h, deps: d, userID: userID, applier: ap}
+	return &fixture{handler: h, deps: d, userID: userID, applier: ap, logs: logs}
 }
 
 type noReload struct{}

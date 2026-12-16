@@ -44,6 +44,8 @@ type Config struct {
 	MaxMindAccountID  string // with MaxMindLicenseKey: GeoLite2 instead of DB-IP Lite
 	MaxMindLicenseKey string // secret: never log it
 	MetricsPublic     bool   // NPME_METRICS_PUBLIC=1: /metrics without authentication
+
+	ImportPath string // NPME_IMPORT_PATH: folder with NPM's data for the NPM importer (mounted read-only)
 }
 
 const defaultStreamModule = "/usr/lib/nginx/modules/ngx_stream_module.so"
@@ -63,6 +65,7 @@ func Load(getenv func(string) string) (Config, error) {
 		StreamModule:   getenv("NPME_NGINX_STREAM_MODULE"),
 		Resolver:       getenv("NPME_RESOLVER"),
 		RunDir:         valueOr(getenv("NPME_RUN_DIR"), "/tmp/npme"),
+		ImportPath:     valueOr(getenv("NPME_IMPORT_PATH"), "/import"),
 	}
 	if cfg.StreamModule == "" {
 		if _, err := os.Stat(defaultStreamModule); err == nil {

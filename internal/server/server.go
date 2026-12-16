@@ -34,6 +34,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/mcpserver"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -266,6 +267,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 
 	registerMetrics(m, cfg, st, adb, certsSvc, ctl)
+	// The work dir holds temporary copies of NPM databases only; New removes leftovers of a crash.
+	importSvc := npmimport.New(npmimport.Deps{Proxy: svc, Certs: certsSvc, Audit: auditLog, WorkDir: filepath.Join(dataDir, "import"),
+		ImportPath: cfg.ImportPath, Now: now, Log: log})
 	deps := api.Deps{
 		Store:    st,
 		Users:    users,
@@ -278,6 +282,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Proxy:    svc,
 		Certs:    certsSvc,
 		Nginx:    ctl,
+		Import:   importSvc,
 		Now:      now,
 		Log:      log,
 	}
@@ -746,11 +751,15 @@ type noTest struct{}
 func (noTest) Test(context.Context, string) error { return nil }
 
 // bodyLimit rejects request bodies over 1 MiB on /api/ routes with 413 and
-// marks all /api/ responses as not cacheable.
+// marks all /api/ responses as not cacheable. The NPM import upload has its own limit (256 MiB, set by its handler).
 func bodyLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
+			if r.Method == http.MethodPost && r.URL.Path == api.NPMImportUploadPath {
+				next.ServeHTTP(w, r)
+				return
+			}
 			if r.ContentLength > maxBodyBytes {
 				writeProblem(w, api.Err(http.StatusRequestEntityTooLarge, "body_too_large",
 					"The request body is larger than 1 MiB.", "Send a smaller request body."))
