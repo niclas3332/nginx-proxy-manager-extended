@@ -317,6 +317,24 @@ func TestSitesService(t *testing.T) {
 		}
 	})
 
+	t.Run("unreadable versions", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root reads every directory")
+		}
+		s := get("shop")
+		vdir := filepath.Join(dir, shop.ID, "versions")
+		if err := os.Chmod(vdir, 0); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(vdir, 0o755)
+		if err := New(opts).Load(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if current(shop.ID) != "versions/"+s.ActiveVersionID {
+			t.Fatalf("current after load: %s", current(shop.ID))
+		}
+	})
+
 	t.Run("delete", func(t *testing.T) {
 		sdir := filepath.Join(dir, shop.ID)
 		if _, err := svc.Delete(ctx, actor, "shop", false); !errors.Is(err, hosts.ErrInUse) {

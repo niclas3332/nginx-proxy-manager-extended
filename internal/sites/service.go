@@ -255,7 +255,12 @@ func (s *Service) syncSite(site Site, rows map[string]bool) {
 		}
 	}
 	present := map[string]bool{}
-	vents, _ := os.ReadDir(s.files.versions(site.ID))
+	vents, err := os.ReadDir(s.files.versions(site.ID))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// never take a site offline because its files cannot be read (for example wrong ownership after a restore)
+		s.log.Error("reading the versions of a site failed; the site is left as it is", "site", site.ID, "error", err)
+		return
+	}
 	for _, e := range vents {
 		if rows[e.Name()] && e.IsDir() {
 			present[e.Name()] = true
