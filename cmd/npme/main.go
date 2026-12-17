@@ -25,6 +25,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/privdrop"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/server"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -89,6 +90,8 @@ func main() {
 			fmt.Fprintln(os.Stderr, "reset-admin:", err)
 			os.Exit(1)
 		}
+	case "sandbox-exec":
+		os.Exit(sandbox.ExecMain(os.Args[2:]))
 	case "deploy":
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		err := deploy(ctx, os.Getenv, os.Args[2:], os.Stdout)

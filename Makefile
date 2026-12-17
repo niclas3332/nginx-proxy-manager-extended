@@ -45,8 +45,8 @@ test-nginx:
 
 # test-sandbox runs the real-kernel tests (privilege drop, sandbox launcher, app stop) in the image's base system as
 # root with exactly the apps-mode container flags. The test binaries are built for the Docker host's architecture
-# into bin/ and run from the read-only /t mount (the /tmp tmpfs is noexec). A package that does not exist yet is
-# skipped.
+# into bin/ and copied through stdin into the tmpfs /t, which allows exec (the /tmp tmpfs is noexec, and Landlock
+# rules do not work on Docker Desktop's bind mounts of macOS folders). A package that does not exist yet is skipped.
 SANDBOX_IMAGE := debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 SANDBOX_PKGS := privdrop sandbox apps
 SANDBOX_TESTS := TestDrop|TestSandbox|TestStopApp|TestSeccompProgram
@@ -56,9 +56,10 @@ test-sandbox:
 	for p in $(SANDBOX_PKGS); do \
 		[ -d internal/$$p ] || continue; \
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go test -c -o bin/$$p.test ./internal/$$p; \
-		docker run --rm --read-only --tmpfs /tmp --user 0:0 --cap-drop ALL --cap-add SETUID --cap-add SETGID \
-			--cap-add KILL --cap-add CHOWN --security-opt no-new-privileges -e NPME_TEST_SANDBOX=1 \
-			-v "$(CURDIR)/bin":/t:ro $(SANDBOX_IMAGE) /t/$$p.test -test.v -test.run '$(SANDBOX_TESTS)'; \
+		docker run --rm -i --read-only --tmpfs /tmp --tmpfs /t:exec,mode=0755 --user 0:0 --cap-drop ALL \
+			--cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --security-opt no-new-privileges \
+			-e NPME_TEST_SANDBOX=1 $(SANDBOX_IMAGE) /bin/sh -c "cat > /t/$$p.test && chmod 0755 /t/$$p.test && \
+			exec /t/$$p.test -test.v -test.run '$(SANDBOX_TESTS)'" < bin/$$p.test; \
 	done
 
 openapi:
