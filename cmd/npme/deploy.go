@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
@@ -28,7 +30,7 @@ const deployUsage = `usage: npme deploy --site <name|id> [options] <folder|archi
 
 The token comes from NPME_TOKEN or --token-file (never from an argument). The address of the admin UI comes
 from NPME_URL or --url; --deploy-url <https://domain/api/deploy> uses the public deploy endpoint of a site host
-instead (upload only).`
+instead (upload only). Addresses must be https; plain http is only accepted for localhost or with --allow-http.`
 
 // deploy runs "npme deploy": it uploads a folder (packed as tar.gz while streaming) or an archive file to a
 // site, or lists, activates and rolls back versions. getenv gives NPME_TOKEN and NPME_URL; out gets the result lines.
@@ -37,7 +39,7 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 	flags.SetOutput(io.Discard)
 	var (
 		site, baseURL, deployURL, tokenFile, label, fingerprint, activateVersion string
-		noActivate, dryRun, list, rollback, insecure                             bool
+		noActivate, dryRun, list, rollback, insecure, allowHTTP                  bool
 	)
 	flags.StringVar(&site, "site", "", "")
 	flags.StringVar(&baseURL, "url", "", "")
@@ -51,6 +53,7 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 	flags.BoolVar(&list, "list", false, "")
 	flags.BoolVar(&rollback, "rollback", false, "")
 	flags.BoolVar(&insecure, "insecure", false, "")
+	flags.BoolVar(&allowHTTP, "allow-http", false, "")
 	// Flags may come before and after the path.
 	var paths []string
 	rest := args
@@ -94,8 +97,11 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 	if token == "" {
 		return errors.New("set NPME_TOKEN or --token-file")
 	}
+	if deployURL != "" && !upload {
+		return errors.New("--deploy-url only works for an upload (use --url or NPME_URL for --list, --rollback and --activate-version)")
+	}
 	if upload && deployURL != "" {
-		if _, err := checkURL(deployURL); err != nil {
+		if _, err := checkURL(deployURL, allowHTTP); err != nil {
 			return fmt.Errorf("--deploy-url: %w", err)
 		}
 	} else {
@@ -105,7 +111,7 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 		if baseURL == "" {
 			return errors.New("set NPME_URL or --url (or --deploy-url for an upload)")
 		}
-		u, err := checkURL(baseURL)
+		u, err := checkURL(baseURL, allowHTTP)
 		if err != nil {
 			return fmt.Errorf("NPME_URL/--url: %w", err)
 		}
@@ -164,15 +170,40 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 	return c.upload(ctx, target, body)
 }
 
-func checkURL(s string) (*url.URL, error) {
+func checkURL(s string, allowHTTP bool) (*url.URL, error) {
 	u, err := url.Parse(s)
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return nil, errors.New("must be an http(s) address like https://npme.example.com:8081")
+		return nil, errors.New("must be an https address like https://npme.example.com:8081")
+	}
+	if u.Scheme == "http" && !allowHTTP && !isLoopbackHost(u.Hostname()) {
+		return nil, errors.New("http would send the token in clear text; use https, or add --allow-http if you accept that")
 	}
 	if u.RawQuery != "" || u.User != nil {
 		return nil, errors.New("must not contain a query or credentials")
 	}
 	return u, nil
+}
+
+func isLoopbackHost(h string) bool {
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// clean removes control characters from server text and caps its length.
+func clean(s string, max int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+	if r := []rune(s); len(r) > max {
+		s = string(r[:max]) + "…"
+	}
+	return s
 }
 
 func normalizeFingerprint(s string) string {
@@ -230,15 +261,15 @@ func problemError(resp *http.Response) error {
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	msg := fmt.Sprintf("HTTP %d", resp.StatusCode)
 	if json.Unmarshal(b, &p) == nil && p.Detail != "" {
-		msg = p.Detail
+		msg = clean(p.Detail, 300)
 		if p.Code != "" {
-			msg += " (" + p.Code + ")"
+			msg += " (" + clean(p.Code, 60) + ")"
 		}
 		if p.Hint != "" {
-			msg += " — " + p.Hint
+			msg += " — " + clean(p.Hint, 300)
 		}
 	}
-	if ra := resp.Header.Get("Retry-After"); ra != "" && len(ra) < 20 {
+	if ra := clean(resp.Header.Get("Retry-After"), 20); ra != "" {
 		msg += " [retry after " + ra + " s]"
 	}
 	return errors.New(msg)

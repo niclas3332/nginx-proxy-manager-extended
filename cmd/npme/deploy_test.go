@@ -27,6 +27,8 @@ func TestDeployCommand(t *testing.T) {
 	var mu sync.Mutex
 	var got []recorded
 	fail := ""
+	setFail := func(c string) { mu.Lock(); fail = c; mu.Unlock() }
+	count := func() int { mu.Lock(); defer mu.Unlock(); return len(got) }
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		mu.Lock()
@@ -34,11 +36,14 @@ func TestDeployCommand(t *testing.T) {
 			r.Header.Get("Content-Type"), r.Header.Get("User-Agent"), b})
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		f := fail
+		mu.Unlock()
 		switch {
-		case fail != "":
+		case f != "":
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(422)
-			_ = json.NewEncoder(w).Encode(map[string]string{"detail": "index.html is missing.", "code": fail, "hint": "Put index.html at the top."})
+			_ = json.NewEncoder(w).Encode(map[string]string{"detail": "index.html is missing.", "code": f, "hint": "Put index.html at the top."})
 		case r.Method == http.MethodGet:
 			_, _ = io.WriteString(w, `{"versions":[{"id":"v2id","number":2,"label":"b","files":3,"size_bytes":10,"active":true,"previous":false},`+
 				`{"id":"v1id","number":1,"label":"","files":2,"size_bytes":5,"active":false,"previous":true}]}`)
@@ -83,7 +88,7 @@ func TestDeployCommand(t *testing.T) {
 	if _, err := run(env, "--site", "shop", dir); err == nil || !strings.Contains(err.Error(), "certificate") {
 		t.Fatalf("without --insecure/--fingerprint: %v", err)
 	}
-	if len(got) != 0 {
+	if count() != 0 {
 		t.Fatal("a request reached the server without trust")
 	}
 
@@ -126,8 +131,8 @@ func TestDeployCommand(t *testing.T) {
 	if last().auth != "Bearer npme_file" {
 		t.Fatalf("token file: %q", last().auth)
 	}
-	n := len(got)
-	if _, err := run(env, "--site", "shop", "--fingerprint", strings.Repeat("00", 32), dir); err == nil || len(got) != n {
+	n := count()
+	if _, err := run(env, "--site", "shop", "--fingerprint", strings.Repeat("00", 32), dir); err == nil || count() != n {
 		t.Fatalf("wrong fingerprint: %v", err)
 	}
 	if _, err := run(map[string]string{"NPME_URL": srv.URL}, "--site", "shop", "--insecure", dir); err == nil ||
@@ -145,8 +150,8 @@ func TestDeployCommand(t *testing.T) {
 
 	// Symlink: error names it, nothing is sent.
 	must(os.Symlink("/etc/hosts", filepath.Join(dir, "link.txt")))
-	n = len(got)
-	if _, err := run(env, "--site", "shop", "--insecure", dir); err == nil || !strings.Contains(err.Error(), "link.txt") || len(got) != n {
+	n = count()
+	if _, err := run(env, "--site", "shop", "--insecure", dir); err == nil || !strings.Contains(err.Error(), "link.txt") || count() != n {
 		t.Fatalf("symlink: %v", err)
 	}
 	must(os.Remove(filepath.Join(dir, "link.txt")))
@@ -168,9 +173,41 @@ func TestDeployCommand(t *testing.T) {
 	}
 
 	// Problem output.
-	fail = "site_archive_invalid"
+	setFail("site_archive_invalid")
 	_, err = run(env, "--site", "shop", "--insecure", dir)
 	if err == nil || !strings.Contains(err.Error(), "(site_archive_invalid)") || !strings.Contains(err.Error(), "Put index.html at the top.") {
 		t.Fatalf("problem: %v", err)
+	}
+
+	// Plain http: refused for a remote host without --allow-http, fine for loopback; --deploy-url needs an upload.
+	n = count()
+	_, err = run(env, "--site", "shop", "--url", "http://example.test:8081", "--list")
+	if err == nil || !strings.Contains(err.Error(), "--allow-http") || count() != n {
+		t.Fatalf("http to a remote host: %v", err)
+	}
+	if _, err = run(env, "--site", "shop", "--url", "http://127.0.0.1:1", "--list"); err == nil || strings.Contains(err.Error(), "--allow-http") {
+		t.Fatalf("loopback http must pass the address check (and fail to connect): %v", err)
+	}
+	if _, err = run(env, "--site", "shop", "--insecure", "--deploy-url", srv.URL+"/api/deploy", "--list"); err == nil || !strings.Contains(err.Error(), "--deploy-url") {
+		t.Fatalf("--deploy-url with --list: %v", err)
+	}
+
+	// A pack error (unreadable file) aborts the upload: the server never sees a complete archive.
+	setFail("")
+	bad := t.TempDir()
+	must(os.WriteFile(filepath.Join(bad, "index.html"), []byte("x"), 0o644))
+	must(os.WriteFile(filepath.Join(bad, "secret.txt"), []byte("x"), 0o000))
+	n = count()
+	_, err = run(env, "--site", "shop", "--insecure", bad)
+	if err == nil {
+		t.Fatal("unreadable file: no error")
+	}
+	if count() > n {
+		r := last()
+		if gz, gerr := gzip.NewReader(bytes.NewReader(r.body)); gerr == nil {
+			if _, cerr := io.Copy(io.Discard, gz); cerr == nil {
+				t.Fatal("server received a complete archive")
+			}
+		}
 	}
 }
