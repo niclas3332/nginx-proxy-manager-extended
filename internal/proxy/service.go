@@ -20,6 +20,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -103,16 +104,34 @@ type Service struct {
 	mu        sync.Mutex
 	listening map[string]bool // stream listens ("tcp/53") of the last config that was activated; guarded by mu
 	onApplied func(hosts.State)
+	ev        events.Publisher
 }
 
 // NewService: reserved are ports a stream host may not listen on, nor forward to on this machine (HTTP, HTTPS
 // and admin port).
 func NewService(s *store.Store, repo *hosts.Repo, ap Applier, a *audit.Logger, reserved []int) *Service {
-	return &Service{s: s, repo: repo, ap: ap, audit: a, reserved: slices.Clone(reserved), log: slog.Default()}
+	return &Service{s: s, repo: repo, ap: ap, audit: a, reserved: slices.Clone(reserved), log: slog.Default(), ev: events.Nop{}}
 }
 
 // SetLogger sets the logger (default slog.Default()). Call it before the service is used.
 func (s *Service) SetLogger(l *slog.Logger) { s.log = l }
+
+// SetEvents sets the publisher of nginx.reload_failed events (default events.Nop). Call it before the service is used.
+func (s *Service) SetEvents(p events.Publisher) { s.ev = p }
+
+// reloadFailed raises nginx.reload_failed for a change (action) that nginx did not load. The text carries no
+// nginx output: an error line can quote snippet text and notifications leave the instance.
+func (s *Service) reloadFailed(action string, hostIDs []string) {
+	s.ev.Publish(events.Event{
+		Type:    events.NginxReloadFailed,
+		Key:     "nginx",
+		Title:   "nginx did not load the configuration",
+		Message: "nginx did not load the new configuration (" + action + "). Open Settings \u2192 nginx for the error.",
+		HostIDs: hostIDs,
+		Fields:  map[string]string{"action": action},
+		Path:    "/settings",
+	})
+}
 
 // SetAdminPort sets the admin port a stream host may not forward to on this machine. Call it before the service is used.
 func (s *Service) SetAdminPort(p int) { s.adminPort = p }
@@ -215,8 +234,16 @@ func (s *Service) runMany(ctx context.Context, a Actor, dryRun bool, fn func(tx 
 		s.log.Error("activating nginx config failed after commit", "action", action, "target", target, "changes", len(chs), "error", err)
 		p.Discard()
 		activateErr = fmt.Errorf("%w: %w", ErrActivateFailed, err)
+		var ids []string
+		for _, ch := range chs {
+			if ch.kind == "host" {
+				ids = append(ids, ch.id)
+			}
+		}
+		s.reloadFailed(action, ids)
 	} else {
 		s.listening = streamListens(st.Hosts)
+		s.ev.Resolve(events.NginxReloadFailed, "nginx")
 	}
 	s.applied(st)
 	for _, ch := range chs {
@@ -250,14 +277,18 @@ func (s *Service) Apply(ctx context.Context) error {
 	}
 	p, err := s.ap.Prepare(ctx, st)
 	if err != nil {
+		// Apply runs in the background (startup, certificate reloads): nginx keeps its old config and nobody sees the error.
+		s.reloadFailed("apply", nil)
 		return err
 	}
 	if err := p.Activate(); err != nil {
 		p.Discard()
 		s.applied(st)
+		s.reloadFailed("apply", nil)
 		return fmt.Errorf("%w: %w", ErrActivateFailed, err)
 	}
 	s.listening = streamListens(st.Hosts)
+	s.ev.Resolve(events.NginxReloadFailed, "nginx")
 	s.applied(st)
 	return nil
 }

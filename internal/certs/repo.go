@@ -139,6 +139,24 @@ func (r *Repo) ListCertificates(ctx context.Context, q hosts.DBTX) ([]Certificat
 	return out, rows.Err()
 }
 
+// HostIDsUsing returns the IDs of the hosts that use the certificate, ordered by ID.
+func (r *Repo) HostIDsUsing(ctx context.Context, q hosts.DBTX, certID string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT id FROM hosts WHERE certificate_id = ? ORDER BY id"), certID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 func (r *Repo) GetCertificate(ctx context.Context, q hosts.DBTX, id string) (Certificate, error) {
 	c, err := r.scanCert(q.QueryRowContext(ctx, r.s.Rebind("SELECT "+certCols+" FROM certificates WHERE id = ?"), id))
 	if errors.Is(err, sql.ErrNoRows) {

@@ -13,6 +13,7 @@ import (
 	"github.com/pquerna/otp/totp"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 )
 
 const loginHeader = "X-NPME-Request"
@@ -321,5 +322,57 @@ func TestChangePassword(t *testing.T) {
 	rec = f.do("POST", "/api/v1/auth/password", body(newPW, testPassword), map[string]string{"Authorization": "Bearer " + plain}, "")
 	if rec.Code != 403 || decode(t, rec)["code"] != "session_required" {
 		t.Fatalf("token: %d %s", rec.Code, rec.Body)
+	}
+}
+
+type recordingPublisher struct {
+	mu        sync.Mutex
+	published []events.Event
+	resolved  [][2]string
+}
+
+func (r *recordingPublisher) Publish(e events.Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.published = append(r.published, e)
+}
+
+func (r *recordingPublisher) Resolve(typ, key string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.resolved = append(r.resolved, [2]string{typ, key})
+}
+
+func (r *recordingPublisher) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.published)
+}
+
+func TestLoginNewIPEvent(t *testing.T) {
+	pub := &recordingPublisher{}
+	f := newFixtureEvents(t, true, pub)
+	login := func(addr string) {
+		t.Helper()
+		rec := f.doFrom(addr, "POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), reqHdr(), "")
+		if rec.Code != 200 {
+			t.Fatalf("login from %s: %d %s", addr, rec.Code, rec.Body)
+		}
+	}
+	login("192.0.2.10:1234")
+	if n := pub.count(); n != 0 {
+		t.Fatalf("first login published %d events", n)
+	}
+	login("198.51.100.7:1234")
+	if n := pub.count(); n != 1 {
+		t.Fatalf("login from a new address published %d events, want 1", n)
+	}
+	e := pub.published[0]
+	if e.Type != events.LoginNewIP || e.Fields["ip"] != "198.51.100.7" || e.Fields["method"] != "password" {
+		t.Fatalf("event = %+v", e)
+	}
+	login("198.51.100.7:4321")
+	if n := pub.count(); n != 1 {
+		t.Fatalf("repeated login published again: %d events", n)
 	}
 }

@@ -158,6 +158,7 @@ func registerAuth(h huma.API, d Deps) {
 		}
 		d.Limiter.Reset(key)
 		d.record(ctx, authz.SessionPrincipal(user.ID, user.Username), in.ip, "auth.login", "user", user.ID, nil)
+		d.loginSeen(ctx, user, in.ip, in.ua, "password")
 		return d.startSession(ctx, user, in.ip, in.ua)
 	})
 

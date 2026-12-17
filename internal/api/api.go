@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"strings"
 	"time"
 
@@ -22,6 +21,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
@@ -67,8 +67,12 @@ type Deps struct {
 	// Analytics may be nil: the analytics endpoints answer 503 analytics_unavailable.
 	Analytics *analytics.Service
 	Import    *npmimport.Service
-	Now       func() time.Time
-	Log       *slog.Logger // nil uses slog.Default()
+	// Events receives notification events; nil publishes nothing.
+	Events events.Publisher
+	// LoginIPs remembers the networks of successful logins; nil disables "login from a new address".
+	LoginIPs *auth.LoginIPs
+	Now      func() time.Time
+	Log      *slog.Logger // nil uses slog.Default()
 
 	// AdminGate may be nil (tests, OpenAPI export): a changed admin port access then applies at the next re-read.
 	AdminGate *adminnet.Gate
@@ -287,20 +291,8 @@ func hostOf(addr string) string {
 	return host
 }
 
-// limitKey returns the rate-limit key of a client address: IPv4 addresses
-// (also IPv4-mapped IPv6) as they are, IPv6 addresses as their /64 prefix, so
-// rotating addresses inside one network does not reset the limit.
-func limitKey(ip string) string {
-	addr, err := netip.ParseAddr(ip)
-	if err != nil {
-		return ip
-	}
-	addr = addr.Unmap().WithZone("")
-	if addr.Is4() {
-		return addr.String()
-	}
-	return netip.PrefixFrom(addr, 64).Masked().String()
-}
+// limitKey returns the rate-limit key of a client address (see auth.IPKey).
+func limitKey(ip string) string { return auth.IPKey(ip) }
 
 func writeProblem(ctx huma.Context, err error) {
 	p := err.(*Problem)

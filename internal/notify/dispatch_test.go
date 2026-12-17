@@ -5,12 +5,14 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
@@ -72,6 +74,10 @@ func (c *testClock) set(t time.Time) {
 type fakeHostLister []hosts.Host
 
 func (f fakeHostLister) ListHosts(context.Context) ([]hosts.Host, error) { return f, nil }
+
+type fakeCertLister []certs.Certificate
+
+func (f fakeCertLister) ListCertificates(context.Context) ([]certs.Certificate, error) { return f, nil }
 
 type sendRecorder struct {
 	mu    sync.Mutex
@@ -277,6 +283,23 @@ func TestDispatch(t *testing.T) {
 		deliver()
 		if d := delivery(old.ID); d.Status != "failed" || d.Reason != "expired" || rec.count() != before {
 			t.Fatalf("expired: %+v, %d sends", d, rec.count()-before)
+		}
+
+		// Expiry watcher: only the certificate that expires within 14 days is published, critical at 2 days left.
+		soon := clk.now().Add(2*24*time.Hour + time.Hour)
+		svc.certs = fakeCertLister{
+			{ID: "c-soon", Name: "Soon", Source: certs.SourceCustom, Domains: []string{"a.example.com"}, CertPEM: "pem", NotAfter: soon},
+			{ID: "c-later", Name: "Later", Source: certs.SourceCustom, CertPEM: "pem", NotAfter: clk.now().Add(40 * 24 * time.Hour)},
+		}
+		if err := svc.checkExpiry(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if len(svc.queue) != 1 {
+			t.Fatalf("expiry published %d events, want 1", len(svc.queue))
+		}
+		if e := (<-svc.queue).event; e.Type != events.CertExpiring || e.Severity != events.Critical ||
+			e.Key != "c-soon:"+strconv.FormatInt(soon.Unix(), 10) || e.Fields["days_left"] != "2" {
+			t.Fatalf("expiry event: %+v", e)
 		}
 
 		// Shutdown: Run with a cancelled context stores the queued events and sends nothing.

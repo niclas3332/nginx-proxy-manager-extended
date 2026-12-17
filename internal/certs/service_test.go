@@ -18,6 +18,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -154,6 +155,68 @@ func TestWorkerFailureBackoffAndScrub(t *testing.T) {
 		raw, _ := json.Marshal(entries)
 		if strings.Contains(string(raw), "secret-value-123") || !strings.Contains(string(raw), "certificate.failed") {
 			t.Errorf("audit leaks the value or misses certificate.failed: %s", raw)
+		}
+	})
+}
+
+type recordingEvents struct {
+	published []events.Event
+	resolved  [][2]string
+}
+
+func (r *recordingEvents) Publish(e events.Event) { r.published = append(r.published, e) }
+func (r *recordingEvents) Resolve(typ, key string) {
+	r.resolved = append(r.resolved, [2]string{typ, key})
+}
+
+func TestOrderEvents(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx, ts := context.Background(), newTestService(t, s)
+		rec := &recordingEvents{}
+		ts.svc.SetEvents(rec)
+		cred, err := ts.svc.CreateDNSCredential(ctx, testActor, DNSCredential{
+			Name: "cf", Provider: "cloudflare", Values: map[string]string{"CF_DNS_API_TOKEN": "secret-value-123"},
+		}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := acmeCert("wild", "*.example.com")
+		in.Challenge, in.DNSCredentialID = ChallengeDNS, cred.ID
+		c, err := ts.svc.CreateCertificate(ctx, testActor, in, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := hosts.Host{
+			Name: "web", Kind: hosts.KindProxy, Enabled: true, Domains: []string{"a.example.com"},
+			Proxy:         &hosts.ProxyConfig{Scheme: "http", Host: "app", Port: 8080},
+			Network:       hosts.NetworkPolicy{Mode: "everyone"},
+			CertificateID: c.ID,
+		}
+		if err := hosts.NewRepo(s, ts.svc.now).CreateHost(ctx, s.DB, &h); err != nil {
+			t.Fatal(err)
+		}
+
+		ts.iss.err = errors.New("token secret-value-123 rejected")
+		ts.svc.runOnce(ctx)
+		if len(rec.published) != 1 {
+			t.Fatalf("published %d events, want 1", len(rec.published))
+		}
+		e := rec.published[0]
+		if e.Type != events.CertOrderFailed || e.Key != c.ID || len(e.HostIDs) != 1 || e.HostIDs[0] != h.ID {
+			t.Fatalf("event = %+v", e)
+		}
+		if !strings.Contains(e.Fields["error"], "***") || strings.Contains(e.Message+e.Fields["error"], "secret-value-123") {
+			t.Fatalf("error not scrubbed: %q / %q", e.Message, e.Fields["error"])
+		}
+		if len(rec.resolved) != 0 {
+			t.Fatalf("resolved after a failure: %v", rec.resolved)
+		}
+
+		ts.iss.err = nil
+		ts.clock = ts.clock.Add(time.Hour)
+		ts.svc.runOnce(ctx)
+		if len(rec.resolved) != 1 || rec.resolved[0] != [2]string{events.CertOrderFailed, c.ID} {
+			t.Fatalf("resolved = %v", rec.resolved)
 		}
 	})
 }

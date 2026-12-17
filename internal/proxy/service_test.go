@@ -13,6 +13,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -24,6 +25,8 @@ type fakeApplier struct {
 	prepared  int
 	activated int
 	discarded int
+	// activateErr is returned by Pending.Activate.
+	activateErr error
 }
 
 type fakePending struct{ a *fakeApplier }
@@ -41,7 +44,7 @@ func (f *fakeApplier) Prepare(ctx context.Context, st hosts.State) (Pending, err
 }
 
 func (p fakePending) Diff() string    { return "fake diff" }
-func (p fakePending) Activate() error { p.a.activated++; return nil }
+func (p fakePending) Activate() error { p.a.activated++; return p.a.activateErr }
 func (p fakePending) Discard()        { p.a.discarded++ }
 
 func setup(t *testing.T, s *store.Store) (*Service, *fakeApplier, *audit.Logger) {
@@ -83,6 +86,55 @@ func TestFailedConfigTestRollsBack(t *testing.T) {
 		}
 		if ap.activated != 0 {
 			t.Fatal("activated despite failed test")
+		}
+	})
+}
+
+type recordingEvents struct {
+	published []events.Event
+	resolved  [][2]string
+}
+
+func (r *recordingEvents) Publish(e events.Event) { r.published = append(r.published, e) }
+func (r *recordingEvents) Resolve(typ, key string) {
+	r.resolved = append(r.resolved, [2]string{typ, key})
+}
+
+func TestReloadEvents(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		svc, ap, _ := setup(t, s)
+		rec := &recordingEvents{}
+		svc.SetEvents(rec)
+
+		ap.activateErr = errors.New("reload failed")
+		h, err := svc.CreateHost(ctx, actor, proxyHost("web", "a.example.com"), false)
+		if !errors.Is(err, ErrActivateFailed) {
+			t.Fatalf("create: %v, want ErrActivateFailed", err)
+		}
+		if len(rec.published) != 1 || len(rec.resolved) != 0 {
+			t.Fatalf("published %d, resolved %d; want 1, 0", len(rec.published), len(rec.resolved))
+		}
+		e := rec.published[0]
+		if e.Type != events.NginxReloadFailed || e.Key != "nginx" || len(e.HostIDs) != 1 || e.HostIDs[0] != h.Item.ID {
+			t.Fatalf("event = %+v", e)
+		}
+
+		ap.activateErr = nil
+		if _, err := svc.CreateHost(ctx, actor, proxyHost("web2", "b.example.com"), false); err != nil {
+			t.Fatal(err)
+		}
+		if len(rec.resolved) != 1 || rec.resolved[0] != [2]string{events.NginxReloadFailed, "nginx"} {
+			t.Fatalf("resolved = %v", rec.resolved)
+		}
+
+		// Apply runs in the background: a rejected config test is published too.
+		ap.err = &nginx.TestError{Output: "bad snippet"}
+		if err := svc.Apply(ctx); err == nil {
+			t.Fatal("Apply with a failing test succeeded")
+		}
+		if len(rec.published) != 2 || rec.published[1].Fields["action"] != "apply" {
+			t.Fatalf("published = %+v", rec.published)
 		}
 	})
 }

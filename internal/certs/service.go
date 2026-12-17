@@ -21,6 +21,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -70,6 +71,7 @@ type Service struct {
 	audit *audit.Logger
 	now   func() time.Time
 	log   *slog.Logger
+	ev    events.Publisher
 	// checkDNS constructs the lego DNS provider from values (CheckDNSProvider); tests replace it.
 	checkDNS func(ctx context.Context, provider string, values map[string]string) error
 	// mu serialises all writes. It is never held during an ACME order or a DNS provider check.
@@ -80,12 +82,15 @@ type Service struct {
 func NewService(s *store.Store, repo *Repo, iss Issuer, certsDir string, rl Reloader, a *audit.Logger, now func() time.Time) *Service {
 	return &Service{
 		s: s, repo: repo, iss: iss, dir: certsDir, rl: rl, audit: a, now: now,
-		log: slog.Default(), checkDNS: CheckDNSProvider, kick: make(chan struct{}, 1),
+		log: slog.Default(), ev: events.Nop{}, checkDNS: CheckDNSProvider, kick: make(chan struct{}, 1),
 	}
 }
 
 // SetLogger sets the logger (default slog.Default()). Call it before the service is used.
 func (s *Service) SetLogger(l *slog.Logger) { s.log = l }
+
+// SetEvents sets the publisher of failed-order events (default events.Nop). Call it before the service is used.
+func (s *Service) SetEvents(p events.Publisher) { s.ev = p }
 
 func (s *Service) stamp() time.Time { return time.UnixMilli(s.now().UnixMilli()).UTC() }
 
@@ -593,6 +598,7 @@ func (s *Service) order(ctx context.Context, c Certificate) {
 			if !cur.Ready() {
 				action = "certificate.issued"
 			}
+			s.ev.Resolve(events.CertOrderFailed, c.ID)
 			s.log.Info("certificate ordered", "action", action, "certificate", c.ID, "not_after", next.NotAfter)
 			if rerr := s.rl.Apply(ctx); rerr != nil {
 				s.log.Error("reloading nginx after issuance failed", "certificate", c.ID, "error", rerr)
@@ -614,8 +620,32 @@ func (s *Service) order(ctx context.Context, c Certificate) {
 		s.log.Error("saving the failed order failed", "certificate", c.ID, "error", uerr)
 	}
 	s.log.Warn("certificate order failed", "certificate", c.ID, "failures", cur.Failures, "next_attempt_at", cur.NextAttemptAt, "error", msg)
+	if uerr == nil {
+		s.publishOrderFailed(ctx, cur, msg)
+	}
 	s.record(ctx, systemActor, "certificate.failed", "certificate", c.ID, map[string]any{
 		"name": cur.Name, "error": msg, "failures": cur.Failures,
+	})
+}
+
+// publishOrderFailed raises cert.order_failed for a certificate whose failed order is saved.
+func (s *Service) publishOrderFailed(ctx context.Context, c Certificate, msg string) {
+	hostIDs, err := s.repo.HostIDsUsing(ctx, s.s.DB, c.ID)
+	if err != nil {
+		s.log.Error("loading hosts of the certificate failed", "certificate", c.ID, "error", err)
+	}
+	next := c.NextAttemptAt.UTC().Format(time.RFC3339)
+	s.ev.Publish(events.Event{
+		Type:    events.CertOrderFailed,
+		Key:     c.ID,
+		Title:   "Certificate order failed: " + c.Name,
+		Message: msg + " Next attempt: " + next,
+		HostIDs: hostIDs,
+		Fields: map[string]string{
+			"certificate_id": c.ID, "certificate_name": c.Name, "domains": strings.Join(c.Domains, ","),
+			"error": msg, "failures": strconv.Itoa(c.Failures), "next_attempt_at": next,
+		},
+		Path: "/certificates/" + c.ID,
 	})
 }
 

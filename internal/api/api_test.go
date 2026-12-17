@@ -20,6 +20,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
@@ -50,7 +51,10 @@ type testIn struct {
 func newFixture(t *testing.T) *fixture { return newFixtureWith(t, true) }
 
 // newFixtureWith builds the API on a fresh SQLite store; withUser creates the admin user.
-func newFixtureWith(t *testing.T, withUser bool) *fixture {
+func newFixtureWith(t *testing.T, withUser bool) *fixture { return newFixtureEvents(t, withUser, nil) }
+
+// newFixtureEvents is newFixtureWith with a publisher for Deps.Events (nil: none).
+func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixture {
 	t.Helper()
 	ctx := context.Background()
 	s, err := store.Open(ctx, config.DriverSQLite, filepath.Join(t.TempDir(), "npme.db"))
@@ -89,6 +93,8 @@ func newFixtureWith(t *testing.T, withUser bool) *fixture {
 		Certs:    certs.NewService(s, certs.NewRepo(s, box, now), nil, t.TempDir(), noReload{}, audit.NewLogger(s, now), now),
 		Now:      now,
 		Log:      log,
+		LoginIPs: auth.NewLoginIPs(s, now),
+		Events:   pub,
 	}
 	d.Proxy.SetLogger(log)
 	d.Certs.SetLogger(log)
@@ -110,9 +116,17 @@ type noReload struct{}
 func (noReload) Apply(context.Context) error { return nil }
 
 func (f *fixture) do(method, path, body string, hdr map[string]string, cookie string) *httptest.ResponseRecorder {
+	return f.doFrom("", method, path, body, hdr, cookie)
+}
+
+// doFrom is do with a chosen client address ("ip:port"); "" keeps httptest's default.
+func (f *fixture) doFrom(remoteAddr, method, path, body string, hdr map[string]string, cookie string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if remoteAddr != "" {
+		req.RemoteAddr = remoteAddr
 	}
 	for k, v := range hdr {
 		req.Header.Set(k, v)

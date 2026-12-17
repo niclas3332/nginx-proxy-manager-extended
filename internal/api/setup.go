@@ -13,6 +13,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 )
 
 const sessionMaxAge = 7 * 24 * time.Hour
@@ -148,7 +149,36 @@ func registerSetup(h huma.API, d Deps) {
 		d.Limiter.Reset(key)
 		actor := authz.SessionPrincipal(user.ID, user.Username)
 		d.record(ctx, actor, in.ip, "setup.claimed", "user", user.ID, nil)
+		d.loginSeen(ctx, user, in.ip, in.ua, "claim")
 		return d.startSession(ctx, user, in.ip, in.ua)
+	})
+}
+
+// loginSeen remembers the network of a successful login and publishes "login from a new address" when the user
+// logged in from other networks before. A failure is only logged.
+func (d Deps) loginSeen(ctx context.Context, user auth.User, ip, ua, method string) {
+	if d.LoginIPs == nil {
+		return
+	}
+	isNew, first, err := d.LoginIPs.Seen(ctx, user.ID, ip)
+	if err != nil {
+		d.Log.Error("record login address", "error", err)
+		return
+	}
+	if !isNew || first || d.Events == nil {
+		return
+	}
+	if len(ua) > 200 {
+		ua = strings.ToValidUTF8(ua[:200], "")
+	}
+	d.Events.Publish(events.Event{
+		Type:     events.LoginNewIP,
+		Severity: events.Critical, // Ruling 2
+		Key:      user.ID + ":" + auth.IPKey(ip),
+		Title:    "Login from a new address: " + ip,
+		Message:  user.Username + " logged in with " + method + " from " + ip + ".",
+		Fields:   map[string]string{"username": user.Username, "ip": ip, "method": method, "user_agent": ua},
+		Path:     "/audit",
 	})
 }
 

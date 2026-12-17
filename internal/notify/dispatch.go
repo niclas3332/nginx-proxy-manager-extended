@@ -96,12 +96,13 @@ func (s *Service) kick() {
 	}
 }
 
-// Run stores queued events, sends due deliveries and prunes the history until ctx is cancelled. Then it stores
+// Run stores queued events, sends due deliveries, prunes the history and watches certificate expiry until ctx is cancelled. Then it stores
 // what is still queued (at most 5 s), sends nothing more and returns.
 func (s *Service) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	wg.Go(func() { s.worker(ctx) })
 	wg.Go(func() { s.pruneLoop(ctx) })
+	wg.Go(func() { s.expiryLoop(ctx) })
 	s.dispatch(ctx)
 	wg.Wait()
 }

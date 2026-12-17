@@ -372,6 +372,7 @@ func registerPasskeys(h huma.API, d Deps) {
 				d.Limiter.Reset(key)
 				d.record(ctx, authz.SessionPrincipal(user.ID, user.Username), in.ip, "auth.login", "user", user.ID,
 					map[string]any{"method": "passkey"})
+				d.loginSeen(ctx, user, in.ip, in.ua, "passkey")
 				return d.startSession(ctx, user, in.ip, in.ua)
 			}
 			if !errors.Is(err, auth.ErrPasskeyInvalid) {
