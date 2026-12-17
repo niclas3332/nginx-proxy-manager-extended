@@ -59,6 +59,12 @@ func TestScannerEndpoints(t *testing.T) {
 	if m := do("PUT", "/api/v1/settings/scanner", body, 422); !strings.Contains(m["detail"].(string), "custom_patterns[0]") {
 		t.Fatalf("bad pattern %v", m)
 	}
+	body = strings.Replace(body, `"threshold":5`, `"threshold":7`, 1)
+	body = strings.Replace(body, `"custom_patterns":["abc"]`, `"custom_patterns":["/Backup.zip"]`, 1)
+	if m := do("PUT", "/api/v1/settings/scanner?dry_run=true", body, 200); m["dry_run"] != true || m["threshold"] != 7.0 ||
+		m["custom_patterns"].([]any)[0] != "/backup.zip" {
+		t.Fatalf("dry run answer %v", m)
+	}
 	if m := do("GET", "/api/v1/scanner/status", "", 200); m["enabled"] != true {
 		t.Fatalf("status %v", m)
 	}

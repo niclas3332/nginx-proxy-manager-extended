@@ -4999,11 +4999,55 @@ components:
           format: uri
           readOnly: true
           type: string
+        causes:
+          description: Every error cause
+          items:
+            $ref: "#/components/schemas/ErrorCauseBody"
+          type:
+            - array
+            - "null"
         dry_run:
           description: true when the settings were only validated and not saved
           type: boolean
+        factor:
+          description: The error rate of the window must be at least factor times the host's usual rate of the last 24 h (1.5..100)
+          examples:
+            - 3
+          format: double
+          type: number
+        min_errors:
+          description: Minimum 5xx responses in the window (1..100000)
+          examples:
+            - 10
+          format: int64
+          type: integer
+        min_rate_percent:
+          description: Minimum error rate of the window in percent (1..100)
+          examples:
+            - 5
+          format: int64
+          type: integer
+        spike_detection:
+          description: Open an incident and send errors.spike when the error rate of a host jumps
+          type: boolean
+        stored_invalid:
+          description: "true when the stored settings could not be read: the defaults are used until valid settings are saved"
+          type: boolean
+        window_minutes:
+          description: Length of the window in minutes (1..60)
+          examples:
+            - 5
+          format: int64
+          type: integer
       required:
         - dry_run
+        - stored_invalid
+        - causes
+        - spike_detection
+        - min_errors
+        - min_rate_percent
+        - factor
+        - window_minutes
       type: object
     UpdateNotificationSettingsOutputBody:
       additionalProperties: false
@@ -5031,11 +5075,87 @@ components:
           format: uri
           readOnly: true
           type: string
+        allow_cidrs:
+          description: Addresses and CIDRs that are never blocked (at most 100). Loopback and the addresses of enabled proxy profiles are never blocked anyway.
+          examples:
+            - - 198.51.100.0/24
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        block_minutes:
+          description: Duration of an automatic block in minutes (1..43200)
+          examples:
+            - 1440
+          format: int64
+          type: integer
+        builtin:
+          description: The built-in patterns
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        builtin_patterns:
+          description: Use the built-in patterns (builtin)
+          type: boolean
+        custom_patterns:
+          description: "Own patterns (at most 100): lowercase, start with / or *, * only as the first and/or last character, 2..200 characters. /a exact, /a* prefix, *a suffix, *a* contains."
+          examples:
+            - - /backup.zip
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         dry_run:
           description: true when the settings were only validated and not saved
           type: boolean
+        enabled:
+          description: Block scanners automatically
+          type: boolean
+        escalate:
+          description: Double the duration for every automatic block of the same address in the last 30 days, at most 30 days
+          type: boolean
+        never_block_private:
+          description: Never block private, link-local and CGNAT (100.64.0.0/10) addresses
+          type: boolean
+        not_found_threshold:
+          description: "404 responses of any path in the window that also block an address: 0 (off) or 20..10000"
+          examples:
+            - 0
+          format: int64
+          type: integer
+        stored_invalid:
+          description: "true when the stored settings could not be read: the blocker is off until valid settings are saved"
+          type: boolean
+        threshold:
+          description: Pattern hits in the window that block an address (1..1000)
+          examples:
+            - 5
+          format: int64
+          type: integer
+        window_minutes:
+          description: Scoring window in minutes (1..60)
+          examples:
+            - 10
+          format: int64
+          type: integer
       required:
         - dry_run
+        - stored_invalid
+        - builtin
+        - enabled
+        - threshold
+        - window_minutes
+        - block_minutes
+        - escalate
+        - not_found_threshold
+        - never_block_private
+        - allow_cidrs
+        - builtin_patterns
+        - custom_patterns
       type: object
     UpdateStatusOutputBody:
       additionalProperties: false

@@ -109,13 +109,14 @@ type ScannerSettingsBody struct {
 	CustomPatterns    []string `json:"custom_patterns" example:"[\"/backup.zip\"]" doc:"Own patterns (at most 100): lowercase, start with / or *, * only as the first and/or last character, 2..200 characters. /a exact, /a* prefix, *a suffix, *a* contains."`
 }
 
-type scannerSettingsOutputBody struct {
+// ScannerSettingsOutputBody are the scanner blocker settings with the read state and the built-in patterns.
+type ScannerSettingsOutputBody struct {
 	ScannerSettingsBody
 	StoredInvalid bool     `json:"stored_invalid" doc:"true when the stored settings could not be read: the blocker is off until valid settings are saved"`
 	Builtin       []string `json:"builtin" doc:"The built-in patterns"`
 }
 
-type scannerSettingsOutput struct{ Body scannerSettingsOutputBody }
+type scannerSettingsOutput struct{ Body ScannerSettingsOutputBody }
 
 type updateScannerSettingsInput struct {
 	clientInfo
@@ -125,7 +126,7 @@ type updateScannerSettingsInput struct {
 
 type updateScannerSettingsOutput struct {
 	Body struct {
-		scannerSettingsOutputBody
+		ScannerSettingsOutputBody
 		DryRun bool `json:"dry_run" doc:"true when the settings were only validated and not saved"`
 	}
 }
@@ -158,8 +159,8 @@ func blockResponse(b scanner.Block, now time.Time) scannerBlockBody {
 	}
 }
 
-func scannerSettingsResponse(s scanner.Settings, invalid bool) scannerSettingsOutputBody {
-	return scannerSettingsOutputBody{ScannerSettingsBody: ScannerSettingsBody(s), StoredInvalid: invalid, Builtin: append([]string{}, scanner.Builtin...)}
+func scannerSettingsResponse(s scanner.Settings, invalid bool) ScannerSettingsOutputBody {
+	return ScannerSettingsOutputBody{ScannerSettingsBody: ScannerSettingsBody(s), StoredInvalid: invalid, Builtin: append([]string{}, scanner.Builtin...)}
 }
 
 func registerScanner(h huma.API, d Deps) {
@@ -295,7 +296,7 @@ func registerScanner(h huma.API, d Deps) {
 			return nil, errorSettingsError(ctx, d, "update scanner settings", err)
 		}
 		out := &updateScannerSettingsOutput{}
-		out.Body.scannerSettingsOutputBody, out.Body.DryRun = scannerSettingsResponse(saved, false), in.DryRun
+		out.Body.ScannerSettingsOutputBody, out.Body.DryRun = scannerSettingsResponse(saved, false), in.DryRun
 		return out, nil
 	})
 }

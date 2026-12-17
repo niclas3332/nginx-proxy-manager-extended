@@ -154,13 +154,14 @@ type errorCauseBody struct {
 	Source      string `json:"source" doc:"error_log (from the nginx error log), access (from the status of the request) or system"`
 }
 
-type errorSettingsOutputBody struct {
+// ErrorSettingsOutputBody are the error settings with the read state and the cause table.
+type ErrorSettingsOutputBody struct {
 	ErrorSettingsBody
 	StoredInvalid bool             `json:"stored_invalid" doc:"true when the stored settings could not be read: the defaults are used until valid settings are saved"`
 	Causes        []errorCauseBody `json:"causes" doc:"Every error cause"`
 }
 
-type errorSettingsOutput struct{ Body errorSettingsOutputBody }
+type errorSettingsOutput struct{ Body ErrorSettingsOutputBody }
 
 type updateErrorSettingsInput struct {
 	clientInfo
@@ -170,7 +171,7 @@ type updateErrorSettingsInput struct {
 
 type updateErrorSettingsOutput struct {
 	Body struct {
-		errorSettingsOutputBody
+		ErrorSettingsOutputBody
 		DryRun bool `json:"dry_run" doc:"true when the settings were only validated and not saved"`
 	}
 }
@@ -288,8 +289,8 @@ func errorSettingsError(ctx context.Context, d Deps, what string, err error) err
 	return internalError()
 }
 
-func errorSettingsResponse(s errorlog.Settings, invalid bool) errorSettingsOutputBody {
-	b := errorSettingsOutputBody{ErrorSettingsBody: ErrorSettingsBody(s), StoredInvalid: invalid}
+func errorSettingsResponse(s errorlog.Settings, invalid bool) ErrorSettingsOutputBody {
+	b := ErrorSettingsOutputBody{ErrorSettingsBody: ErrorSettingsBody(s), StoredInvalid: invalid}
 	for _, c := range errorlog.Causes() {
 		b.Causes = append(b.Causes, errorCauseBody(c))
 	}
@@ -468,7 +469,7 @@ func registerErrors(h huma.API, d Deps) {
 			return nil, errorSettingsError(ctx, d, "update error settings", err)
 		}
 		out := &updateErrorSettingsOutput{}
-		out.Body.errorSettingsOutputBody, out.Body.DryRun = errorSettingsResponse(saved, false), in.DryRun
+		out.Body.ErrorSettingsOutputBody, out.Body.DryRun = errorSettingsResponse(saved, false), in.DryRun
 		return out, nil
 	})
 }

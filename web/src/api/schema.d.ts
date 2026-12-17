@@ -4549,8 +4549,38 @@ export interface components {
              * @example https://example.com/api/v1/schemas/UpdateErrorSettingsOutputBody.json
              */
             readonly $schema?: string;
+            /** @description Every error cause */
+            causes: components["schemas"]["ErrorCauseBody"][] | null;
             /** @description true when the settings were only validated and not saved */
             dry_run: boolean;
+            /**
+             * Format: double
+             * @description The error rate of the window must be at least factor times the host's usual rate of the last 24 h (1.5..100)
+             * @example 3
+             */
+            factor: number;
+            /**
+             * Format: int64
+             * @description Minimum 5xx responses in the window (1..100000)
+             * @example 10
+             */
+            min_errors: number;
+            /**
+             * Format: int64
+             * @description Minimum error rate of the window in percent (1..100)
+             * @example 5
+             */
+            min_rate_percent: number;
+            /** @description Open an incident and send errors.spike when the error rate of a host jumps */
+            spike_detection: boolean;
+            /** @description true when the stored settings could not be read: the defaults are used until valid settings are saved */
+            stored_invalid: boolean;
+            /**
+             * Format: int64
+             * @description Length of the window in minutes (1..60)
+             * @example 5
+             */
+            window_minutes: number;
         };
         UpdateNotificationSettingsOutputBody: {
             /**
@@ -4569,8 +4599,58 @@ export interface components {
              * @example https://example.com/api/v1/schemas/UpdateScannerSettingsOutputBody.json
              */
             readonly $schema?: string;
+            /**
+             * @description Addresses and CIDRs that are never blocked (at most 100). Loopback and the addresses of enabled proxy profiles are never blocked anyway.
+             * @example [
+             *       "198.51.100.0/24"
+             *     ]
+             */
+            allow_cidrs: string[] | null;
+            /**
+             * Format: int64
+             * @description Duration of an automatic block in minutes (1..43200)
+             * @example 1440
+             */
+            block_minutes: number;
+            /** @description The built-in patterns */
+            builtin: string[] | null;
+            /** @description Use the built-in patterns (builtin) */
+            builtin_patterns: boolean;
+            /**
+             * @description Own patterns (at most 100): lowercase, start with / or *, * only as the first and/or last character, 2..200 characters. /a exact, /a* prefix, *a suffix, *a* contains.
+             * @example [
+             *       "/backup.zip"
+             *     ]
+             */
+            custom_patterns: string[] | null;
             /** @description true when the settings were only validated and not saved */
             dry_run: boolean;
+            /** @description Block scanners automatically */
+            enabled: boolean;
+            /** @description Double the duration for every automatic block of the same address in the last 30 days, at most 30 days */
+            escalate: boolean;
+            /** @description Never block private, link-local and CGNAT (100.64.0.0/10) addresses */
+            never_block_private: boolean;
+            /**
+             * Format: int64
+             * @description 404 responses of any path in the window that also block an address: 0 (off) or 20..10000
+             * @example 0
+             */
+            not_found_threshold: number;
+            /** @description true when the stored settings could not be read: the blocker is off until valid settings are saved */
+            stored_invalid: boolean;
+            /**
+             * Format: int64
+             * @description Pattern hits in the window that block an address (1..1000)
+             * @example 5
+             */
+            threshold: number;
+            /**
+             * Format: int64
+             * @description Scoring window in minutes (1..60)
+             * @example 10
+             */
+            window_minutes: number;
         };
         UpdateStatusOutputBody: {
             /**

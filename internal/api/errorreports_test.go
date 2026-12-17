@@ -88,8 +88,10 @@ func TestErrorEndpoints(t *testing.T) {
 		t.Fatalf("PUT with logs:read: %d %s", rec.Code, rec.Body)
 	}
 	cookie, csrf := f.sessionCookie(t), map[string]string{"X-NPME-Request": "1"}
-	if rec := f.do("PUT", "/api/v1/settings/errors?dry_run=true", body, csrf, cookie); rec.Code != 200 || decode(t, rec)["dry_run"] != true {
+	if rec := f.do("PUT", "/api/v1/settings/errors?dry_run=true", body, csrf, cookie); rec.Code != 200 {
 		t.Fatalf("dry run: %d %s", rec.Code, rec.Body)
+	} else if m := decode(t, rec); m["dry_run"] != true || m["min_errors"] != 20.0 {
+		t.Fatalf("dry run answer %v", m)
 	}
 	s := get("/api/v1/settings/errors", all, 200)
 	if s["min_errors"] != 10.0 || len(s["causes"].([]any)) != 16 {
