@@ -243,6 +243,32 @@ func TestSpike(t *testing.T) {
 		}
 	})
 
+	t.Run("open incidents not loaded at start", func(t *testing.T) {
+		// Load failed (here: never ran), so the open row of h1 is not in memory. The evaluation adopts it before it
+		// opens anything: the burst continues that incident instead of opening a second one.
+		lst := openStore(t)
+		old := Incident{HostID: "h1", StartedAt: t0, PeakBP: 2000}
+		if err := NewRepo(lst, time.Now).Insert(context.Background(), lst.DB, &old); err != nil {
+			t.Fatal(err)
+		}
+		clk, pub := &fakeClock{t: t0}, &recPub{}
+		l := &spikeEnv{t: t, s: New(Options{Store: lst, Events: pub, Now: clk.now}), clk: clk, pub: pub, st: lst}
+		l.s.SetHosts(hosts.State{Hosts: []hosts.Host{{ID: "h1", Name: "shop.example.test", Kind: hosts.KindProxy, Enabled: true}}})
+		for m := m0; m < m0+120; m++ {
+			l.traffic(m, "h1", 100, 1, false)
+		}
+		for m := m0 + 120; m < m0+125; m++ {
+			l.traffic(m, "h1", 100, 30, true)
+		}
+		l.eval(m0 + 125)
+		if inc := l.open(); len(inc) != 1 || inc[0].ID != old.ID || l.s.OpenSpikes() != 1 {
+			t.Fatalf("open incidents = %+v, open spikes %d", inc, l.s.OpenSpikes())
+		}
+		if calls, _ := l.pub.take(); len(calls) != 0 {
+			t.Fatalf("calls %v", calls)
+		}
+	})
+
 	t.Run("spike detection off", func(t *testing.T) {
 		d := newSpikeEnv(t, openStore(t), t0)
 		set := DefaultSettings()

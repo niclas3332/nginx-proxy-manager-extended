@@ -59,6 +59,9 @@ type Service struct {
 	settings   atomic.Pointer[settingsState]
 	settingsMu sync.Mutex // serializes UpdateSettings
 	lastLog    atomic.Int64
+	// openLoaded is set once the open incidents are in the host series; until then no incident opens (a failed
+	// Load would give a host a second open row) and every evaluation tries to load them again.
+	openLoaded atomic.Bool
 
 	kick chan struct{} // the buffer reached storeBatch rows
 
@@ -113,7 +116,7 @@ func New(o Options) *Service {
 
 // Load reads the settings (stored settings that do not parse or validate → defaults, Settings reports them
 // invalid) and puts the open incidents into the host series: they close by the usual rule without the warm-up and
-// without an event at Load.
+// without an event at Load. When it fails, the evaluations load the open incidents before they open new ones.
 func (s *Service) Load(ctx context.Context) error {
 	if s.o.Store == nil {
 		return errors.New("errorlog: no config store")
@@ -126,10 +129,16 @@ func (s *Service) Load(ctx context.Context) error {
 		s.log.Error("errorlog: stored error settings are invalid; the defaults are used until the error settings are saved again")
 	}
 	s.settings.Store(&settingsState{s: set, invalid: invalid})
+	return s.loadOpen(ctx)
+}
+
+// loadOpen puts the open incidents into the host series and sets openLoaded.
+func (s *Service) loadOpen(ctx context.Context) error {
 	open, err := s.repo.Open(ctx, s.o.Store.DB)
 	if err != nil {
 		return fmt.Errorf("load open error incidents: %w", err)
 	}
+	defer s.openLoaded.Store(true)
 	cur := s.now().UnixMilli() / minuteMS
 	s.mu.Lock()
 	defer s.mu.Unlock()
