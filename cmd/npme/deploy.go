@@ -27,10 +27,11 @@ import (
 
 const deployUsage = `usage: npme deploy --site <name|id> [options] <folder|archive>
        npme deploy --site <name|id> --list | --rollback | --activate-version <version>
+       npme deploy --app <name|id> [--label <text>] [--no-activate] [--dry-run] [--no-wait] [--timeout 15m] <folder|archive>
 
 The token comes from NPME_TOKEN or --token-file (never from an argument). The address of the admin UI comes
 from NPME_URL or --url; --deploy-url <https://domain/api/deploy> uses the public deploy endpoint of a site host
-instead (upload only). Addresses must be https; plain http is only accepted for localhost or with --allow-http.`
+instead (upload only; for an app it waits on the server until the build is done). Addresses must be https; plain http is only accepted for localhost or with --allow-http.`
 
 // deploy runs "npme deploy": it uploads a folder (packed as tar.gz while streaming) or an archive file to a
 // site, or lists, activates and rolls back versions. getenv gives NPME_TOKEN and NPME_URL; out gets the result lines.
@@ -38,10 +39,14 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 	flags := flag.NewFlagSet("deploy", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var (
-		site, baseURL, deployURL, tokenFile, label, fingerprint, activateVersion string
-		noActivate, dryRun, list, rollback, insecure, allowHTTP                  bool
+		site, app, baseURL, deployURL, tokenFile, label, fingerprint, activateVersion string
+		noActivate, dryRun, list, rollback, insecure, allowHTTP, noWait               bool
+		timeout                                                                       time.Duration
 	)
 	flags.StringVar(&site, "site", "", "")
+	flags.StringVar(&app, "app", "", "")
+	flags.BoolVar(&noWait, "no-wait", false, "")
+	flags.DurationVar(&timeout, "timeout", 15*time.Minute, "")
 	flags.StringVar(&baseURL, "url", "", "")
 	flags.StringVar(&deployURL, "deploy-url", "", "")
 	flags.StringVar(&tokenFile, "token-file", "", "")
@@ -67,8 +72,17 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 		paths = append(paths, flags.Arg(0))
 		rest = flags.Args()[1:]
 	}
-	if site == "" {
-		return fmt.Errorf("--site is required\n%s", deployUsage)
+	if site != "" && app != "" {
+		return fmt.Errorf("use --site or --app, not both\n%s", deployUsage)
+	}
+	if site == "" && app == "" {
+		return fmt.Errorf("--site or --app is required\n%s", deployUsage)
+	}
+	if app != "" && (list || rollback || activateVersion != "") {
+		return fmt.Errorf("--app only supports an upload (--list, --rollback and --activate-version are for --site)\n%s", deployUsage)
+	}
+	if timeout <= 0 {
+		return errors.New("--timeout must be positive")
 	}
 	modes := 0
 	for _, on := range []bool{list, rollback, activateVersion != ""} {
@@ -136,9 +150,20 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 			return nil
 		}
 	}
-	client.Transport = &http.Transport{TLSClientConfig: tc, ResponseHeaderTimeout: 30 * time.Second, Proxy: http.ProxyFromEnvironment}
+	// An app upload is answered after the extraction (with --deploy-url after the build: up to 540 s).
+	headerTimeout := 30 * time.Second
+	if app != "" {
+		headerTimeout = 10 * time.Minute
+	}
+	client.Transport = &http.Transport{TLSClientConfig: tc, ResponseHeaderTimeout: headerTimeout, Proxy: http.ProxyFromEnvironment}
 
 	c := &deployClient{client: client, token: token, out: out}
+	if app != "" {
+		return deployApp(ctx, c, appDeployArgs{
+			app: app, baseURL: baseURL, deployURL: deployURL, label: label, path: paths[0],
+			activate: !noActivate, dryRun: dryRun, wait: !noWait, timeout: timeout,
+		})
+	}
 	sitePath := baseURL + "/api/v1/sites/" + url.PathEscape(site)
 	q := url.Values{}
 	if dryRun {

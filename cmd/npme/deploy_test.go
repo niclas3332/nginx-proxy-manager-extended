@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
 )
@@ -209,5 +210,102 @@ func TestDeployCommand(t *testing.T) {
 				t.Fatal("server received a complete archive")
 			}
 		}
+	}
+
+	// --site and --app together, and --app with a site-only mode.
+	if _, err := run(env, "--site", "x", "--app", "y", "--insecure", dir); err == nil || !strings.Contains(err.Error(), "use --site or --app") {
+		t.Fatalf("--site with --app: %v", err)
+	}
+	if _, err := run(env, "--app", "shop", "--insecure", "--list"); err == nil || !strings.Contains(err.Error(), "--app only supports an upload") {
+		t.Fatalf("--app --list: %v", err)
+	}
+}
+
+func TestDeployApp(t *testing.T) {
+	appPollInterval = 5 * time.Millisecond
+	var mu sync.Mutex
+	var reqs []recorded
+	stage, versionStatus := "done", "ready"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		reqs = append(reqs, recorded{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, body: b})
+		st, vs := stage, versionStatus
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		started, finished := "2026-12-17T10:00:00Z", "2026-12-17T10:00:42Z"
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/deploy":
+			w.WriteHeader(201)
+			_, _ = io.WriteString(w, `{"version":{"id":"v4id","number":4,"label":"rel"},"deploy":{"version_id":"v4id","stage":"`+st+`","started_at":"`+started+`","finished_at":"`+finished+`"},"dry_run":false}`)
+		case r.Method == http.MethodPost:
+			w.WriteHeader(201)
+			_, _ = io.WriteString(w, `{"version":{"id":"v4id","number":4,"label":"rel","status":"building"},"dry_run":false}`)
+		case strings.HasSuffix(r.URL.Path, "/build-log"):
+			_, _ = io.WriteString(w, `{"log":"step 1\nnpm ERR! boom\n","truncated":false}`)
+		case strings.HasSuffix(r.URL.Path, "/versions"):
+			_, _ = io.WriteString(w, `{"versions":[{"id":"v4id","number":4,"label":"rel","status":"`+vs+`"}]}`)
+		default:
+			fin := `,"finished_at":"` + finished + `"`
+			_, _ = io.WriteString(w, `{"port":20003,"deploy":{"version_id":"v4id","stage":"`+st+`","error":"build failed","started_at":"`+started+`"`+fin+`}}`)
+		}
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"NPME_TOKEN": "npme_x", "NPME_URL": srv.URL}
+	run := func(args ...string) (string, error) {
+		mu.Lock()
+		reqs = nil
+		mu.Unlock()
+		var out bytes.Buffer
+		err := deploy(context.Background(), func(k string) string { return env[k] }, append([]string{"--insecure"}, args...), &out)
+		return out.String(), err
+	}
+	gets := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, r := range reqs {
+			if r.method == http.MethodGet {
+				n++
+			}
+		}
+		return n
+	}
+
+	out, err := run("--app", "shop", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reqs[0].method != "POST" || reqs[0].path != "/api/v1/apps/shop/versions" || !strings.Contains(reqs[0].query, "activate=true") {
+		t.Fatalf("upload request: %+v", reqs[0])
+	}
+	if want := `Deployed version 4 ("rel") of app shop: built in 42s, live on port 20003.`; strings.TrimSpace(out) != want {
+		t.Fatalf("output %q", out)
+	}
+
+	mu.Lock()
+	stage, versionStatus = "failed", "failed"
+	mu.Unlock()
+	if _, err = run("--app", "shop", dir); err == nil || !strings.Contains(err.Error(), "npm ERR! boom") {
+		t.Fatalf("failed build: %v", err)
+	}
+
+	if out, err = run("--app", "shop", "--no-wait", dir); err != nil || gets() != 0 || !strings.Contains(out, "Uploaded version 4") {
+		t.Fatalf("--no-wait: %v %d %q", err, gets(), out)
+	}
+
+	mu.Lock()
+	stage, versionStatus = "done", "ready"
+	mu.Unlock()
+	out, err = run("--app", "shop", "--deploy-url", srv.URL+"/api/deploy", dir)
+	if err != nil || gets() != 0 || len(reqs) != 1 || !strings.Contains(reqs[0].query, "wait=true") || !strings.Contains(reqs[0].query, "app=shop") {
+		t.Fatalf("--deploy-url: %v %+v", err, reqs)
+	}
+	if !strings.Contains(out, "Deployed version 4") {
+		t.Fatalf("output %q", out)
 	}
 }

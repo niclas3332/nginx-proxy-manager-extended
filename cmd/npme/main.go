@@ -103,7 +103,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: npme <serve|genkey|openapi|healthcheck|reset-admin [--admin-port-only]|deploy --site <site> <folder|archive>|version>")
+	fmt.Fprintln(os.Stderr, "usage: npme <serve|genkey|openapi|healthcheck|reset-admin [--admin-port-only]|deploy --site <site>|--app <app> <folder|archive>|version>")
 }
 
 // randomString returns n random characters from keyAlphabet ([A-Za-z0-9]).
