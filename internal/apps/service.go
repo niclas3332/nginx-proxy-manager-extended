@@ -331,6 +331,7 @@ func (s *Service) Load(ctx context.Context) error {
 			s.log.Error("creating the folders of an app failed", "app", a.Name, "error", err)
 			continue
 		}
+		s.logs.LoadTail(a.ID)
 		vs, err := s.repo.Versions(ctx, s.st.DB, a.ID)
 		if err != nil {
 			return err

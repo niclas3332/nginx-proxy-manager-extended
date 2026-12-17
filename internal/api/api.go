@@ -17,6 +17,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/adminnet"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/apps"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
@@ -27,6 +28,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/runtimes"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -84,6 +86,10 @@ type Deps struct {
 	Scanner *scanner.Service
 	// Sites serves the static sites, their versions, upload URLs, release sources and workflows.
 	Sites *sites.Service
+	// Apps serves the apps, their versions, logs and settings; outside apps mode it answers apps_disabled.
+	Apps *apps.Service
+	// Runtimes lists, installs and deletes the Node.js and PHP runtimes; nil without NPME_APPS=on.
+	Runtimes *runtimes.Manager
 	// LoginIPs remembers the networks of successful logins; nil disables "login from a new address".
 	LoginIPs *auth.LoginIPs
 	Now      func() time.Time

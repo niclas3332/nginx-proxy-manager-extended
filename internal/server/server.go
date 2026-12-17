@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/adminnet"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/api"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/apps"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
@@ -39,7 +41,10 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/privdrop"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/runtimes"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
@@ -64,6 +69,8 @@ const (
 	errorLogReadBuffer    = 1 << 20 // SO_RCVBUF of the error log socket
 
 	adminAccessRefresh = 30 * time.Second // how often the admin port access setting is re-read
+
+	appsShutdownTimeout = 65 * time.Second // the longest app stop timeout (60 s) plus a margin
 )
 
 var cloudflareClient = &http.Client{Timeout: 30 * time.Second}
@@ -174,6 +181,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	nginxDir := filepath.Join(dataDir, "nginx")
 	certsDir, acmeDir := filepath.Join(dataDir, "certs"), filepath.Join(dataDir, "acme")
 	sitesDir := filepath.Join(dataDir, "sites") // 0755 with .tmp 0700, created by sitesSvc.Load
+	// apps 0711 with .tmp 0700 and <RunDir>/apps 0700 are created by appsSvc.Load, runtimes by appsMode: apps mode only
+	appsDir, appMarkerDir := filepath.Join(dataDir, "apps"), filepath.Join(runDir, "apps")
+	runtimesDir := filepath.Join(dataDir, "runtimes")
 	// certs holds private keys (only npme and nginx, same user); nginx serves the challenge files from acme.
 	for dir, mode := range map[string]os.FileMode{certsDir: 0o700, acmeDir: 0o755} {
 		if err := os.MkdirAll(dir, mode); err != nil {
@@ -188,6 +198,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		RunDir: runDir, HTTPPort: cfg.HTTPPort, HTTPSPort: cfg.HTTPSPort, IPv6: ipv6, Resolver: cfg.Resolver, StreamModule: cfg.StreamModule,
 		CertsDir: certsDir, ACMEWebroot: acmeDir, AdminSocket: adminSocket, StatusSocket: statusSocket,
 		SitesDir: sitesDir, DeploySocket: deploySocket, // also with NPME_NGINX=off: renders of site hosts need them
+		// also outside apps mode: an app host left from apps mode must still render
+		AppsDir: appsDir, AppMarkerDir: appMarkerDir,
 	}
 	if cfg.Nginx {
 		opts.AccessLogSocket = accessLogSocket // streams are not tracked; the ingest runs only with nginx
@@ -291,6 +303,25 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if err := sitesSvc.Load(ctx); err != nil {
 		log.Error("static sites: files could not be synchronised", "dir", sitesDir, "error", err)
 	}
+	// Apps: the checks run once every start-time file of the data folder exists (the permission fix covers them).
+	// Load prepares the folders and removes stale health markers before nginx starts; Run (after nginx) starts the
+	// apps. Outside apps mode the service answers apps_disabled and creates no folder. App events go to notify
+	// directly, like site events. The runtime manager exists only with NPME_APPS=on.
+	appsOK, appsReason, appsProt, self := appsMode(cfg, dataDir, runtimesDir, log)
+	var rt *runtimes.Manager
+	if cfg.Apps {
+		rt = runtimes.New(runtimes.Options{Dir: runtimesDir, Store: st, Arch: runtime.GOARCH, Version: version.Version, Now: now, Log: log})
+	}
+	appsSvc := apps.New(apps.Options{
+		Store: st, Box: box, Audit: auditLog, Events: notifySvc, Metrics: m, Hosts: svc, Runtimes: rt,
+		Layout:    apps.Layout{AppsDir: appsDir, RunDir: runDir, RuntimesDir: runtimesDir, GID: os.Getgid()},
+		Self:      self,
+		AdminPort: adminPort, ReservedPorts: []int{cfg.HTTPPort, cfg.HTTPSPort, adminPort},
+		Available: appsOK, Reason: appsReason, Protections: appsProt, Now: now, Log: log,
+	})
+	if err := appsSvc.Load(ctx); err != nil {
+		log.Error("apps: files could not be prepared", "dir", appsDir, "error", err)
+	}
 	// The error service turns reload and certificate events into system error rows; notify sends them.
 	pub := events.Tee(notifySvc, errs)
 	svc.SetEvents(pub)
@@ -313,6 +344,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	scanSet, _ := scan.Settings()
 	log.Info("scanner ready", "enabled", scanSet.Enabled, "active_blocks", scan.ActiveCount())
 	logSitesReady(ctx, sitesSvc, log)
+	logAppsReady(ctx, appsSvc, log)
 	log.Info("notifications ready", "time_zone", time.Now().Format("MST -07:00"), "tz", os.Getenv("TZ"))
 	if !cfg.UpdateCheck {
 		log.Info("update check is off (NPME_UPDATE_CHECK=off)")
@@ -322,14 +354,16 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		return fmt.Errorf("write certificate files to %s: %w", certsDir, err)
 	}
 
-	// nginx, the Cloudflare refresh, the certificate worker and the session sweeper stop after the admin server and
-	// the admin, status and deploy sockets have shut down (deferred, before st.Close). Then the uptime service stops
-	// its checks and its writer stores the queued records and publishes their events, then the other event producers
-	// stop (spike evaluation, scanner block worker, which publishes an open aggregate, and the sites release poller
-	// and upload URL sweeper, which cancel a running release download), then the notification service stores its
-	// queued events (the producers have stopped), then the access log and error log readers stop (nginx sends no
-	// more lines), then the error service stores its held and buffered rows, then the analytics service, whose
-	// writer stores the queued rows before the analytics database closes.
+	// After the admin server and the admin, status and deploy sockets have shut down, the apps stop first (deferred,
+	// before st.Close): builds, extractions and deploys are cancelled, every app stops with its stop timeout, the app
+	// uids are swept, then a running runtime install is cancelled. Then nginx, the Cloudflare refresh, the certificate
+	// worker and the session sweeper stop. Then the uptime service stops its checks and its writer stores the queued
+	// records and publishes their events, then the other event producers stop (spike evaluation, scanner block worker,
+	// which publishes an open aggregate, the sites release poller and upload URL sweeper, which cancel a running
+	// release download, and the apps supervisors, build queue and memory monitor), then the notification service
+	// stores its queued events (the producers have stopped), then the access log and error log readers stop (nginx
+	// sends no more lines), then the error service stores its held and buffered rows, then the analytics service,
+	// whose writer stores the queued rows before the analytics database closes.
 	bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
 	upCtx, upCancel := context.WithCancel(context.WithoutCancel(ctx))
 	prodCtx, prodCancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -339,6 +373,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	anCtx, anCancel := context.WithCancel(context.WithoutCancel(ctx))
 	var bg, upWG, prodWG, notifyWG, serveWG, storeWG, anWG sync.WaitGroup
 	defer func() {
+		stopApps(context.WithoutCancel(ctx), appsSvc, rt) // first (Ruling 30): the four servers are shut down already
 		bgCancel()
 		bg.Wait()
 		upCancel()
@@ -404,6 +439,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	if ctx.Err() == nil { // also with NPME_NGINX=off: the checks do not need nginx
 		upWG.Go(func() { up.Run(upCtx) })
+		// after startNginx (Ruling 14): nginx first, then the apps; also with NPME_NGINX=off
+		prodWG.Go(func() { appsSvc.Run(prodCtx) })
 	}
 
 	registerMetrics(m, cfg, st, adb, certsSvc, ctl)
@@ -432,6 +469,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Errors:   errs,
 		Scanner:  scan,
 		Sites:    sitesSvc,
+		Apps:     appsSvc,
+		Runtimes: rt,
 		LoginIPs: loginIPs,
 		Now:      now,
 		Log:      log,
@@ -522,6 +561,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		srv.RegisterOnShutdown(l.Close)
 		sockSrv.RegisterOnShutdown(l.Close)
 	}
+	srv.RegisterOnShutdown(appsSvc.Logs().Close)
+	sockSrv.RegisterOnShutdown(appsSvc.Logs().Close)
 	ln, err := net.Listen("tcp", cfg.AdminListen)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.AdminListen, err)
@@ -684,6 +725,173 @@ func logSitesReady(ctx context.Context, sitesSvc *sites.Service, log *slog.Logge
 		versions += v.VersionsCount
 	}
 	log.Info("static sites ready", "sites", len(list), "versions", versions, "storage_bytes", sitesSvc.StorageBytes())
+}
+
+// appsMode runs the apps-mode checks at start; without NPME_APPS=on it does nothing. npme serve has dropped from
+// root to the data owner before config.Load (Ruling 1): a non-root process holds capabilities only after that
+// drop, so the drop is derived from the uid and the effective capabilities. The sandbox protections are probed and
+// logged once. When apps can run, it limits the data permissions (Ruling 3), creates <data>/runtimes (0755) with
+// .tmp (0700) and resolves the npme binary for npme sandbox-exec.
+func appsMode(cfg config.Config, dataDir, runtimesDir string, log *slog.Logger) (ok bool, reason string, prot sandbox.Protections, self string) {
+	if !cfg.Apps {
+		return false, "", prot, ""
+	}
+	eff, _ := privdrop.EffectiveCaps() // 0 outside Linux
+	var drop *privdrop.Result
+	if os.Getuid() != 0 && eff != 0 {
+		drop = &privdrop.Result{UID: os.Getuid(), GID: os.Getgid()}
+		for _, c := range privdrop.AppCaps {
+			if privdrop.HasCaps(eff, c) {
+				drop.Caps = append(drop.Caps, c)
+			}
+		}
+	}
+	prot = sandbox.Probe()
+	log.Info("apps sandbox", "landlock_abi", prot.LandlockABI, "fs", prot.FS, "net", prot.Net, "scope", prot.Scope,
+		"seccomp", prot.Seccomp, "protected_hardlinks", prot.ProtectedHardlinks, "apparmor", prot.AppArmor,
+		"memory_limit", prot.MemoryLimit)
+	if ok, reason = appsAvailability(cfg, drop, eff, secretFiles(cfg), prot); !ok {
+		return false, reason, prot, ""
+	}
+	if err := fixDataPerms(dataDir); err != nil {
+		return false, fmt.Sprintf("the permissions in the data folder cannot be limited (%v): chown its content to %d:%d",
+			err, drop.UID, drop.GID), prot, ""
+	}
+	for _, d := range []struct {
+		path string
+		mode os.FileMode
+	}{{runtimesDir, 0o755}, {filepath.Join(runtimesDir, ".tmp"), 0o700}} {
+		if err := os.MkdirAll(d.path, d.mode); err != nil {
+			return false, "the runtimes folder cannot be created: " + err.Error(), prot, ""
+		}
+		if err := os.Chmod(d.path, d.mode); err != nil { // MkdirAll keeps the mode of an existing directory
+			return false, "the runtimes folder cannot be created: " + err.Error(), prot, ""
+		}
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return false, "the npme binary cannot be found: " + err.Error(), prot, ""
+	}
+	return true, "", prot, self
+}
+
+// stopApps stops the apps (at most their 60 s stop timeout plus a margin) and then cancels a running runtime install.
+func stopApps(ctx context.Context, appsSvc *apps.Service, rt *runtimes.Manager) {
+	ctx, cancel := context.WithTimeout(ctx, appsShutdownTimeout)
+	defer cancel()
+	appsSvc.Shutdown(ctx)
+	if rt != nil {
+		rt.Shutdown(ctx)
+	}
+}
+
+// logAppsReady logs the stored apps, how many of them start (desired state running with an active version) and
+// whether apps are available; an unavailable apps mode is a warning with the reason.
+func logAppsReady(ctx context.Context, appsSvc *apps.Service, log *slog.Logger) {
+	available, reason, _ := appsSvc.Status()
+	list, err := appsSvc.List(ctx)
+	if err != nil {
+		log.Error("apps: load apps", "error", err)
+		return
+	}
+	running := 0
+	for _, a := range list {
+		if available && a.DesiredState == apps.DesiredRunning && a.ActiveVersionID != "" && a.StopReason == "" {
+			running++
+		}
+	}
+	level := slog.LevelInfo
+	if reason != "" {
+		level = slog.LevelWarn
+	}
+	log.Log(ctx, level, "apps ready", "apps", len(list), "running", running, "available", available, "reason", reason)
+}
+
+// appsFlags is the container setup apps mode needs (Ruling 1).
+const appsFlags = "--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN"
+
+// appsAvailability says whether apps can run (Rulings 2 and 3, T9-4) and, if not, why: NPME_APPS is off (no reason),
+// npme was not started as root and dropped (drop nil), the effective capabilities eff lack one of privdrop.AppCaps,
+// a secret file is readable by others, or neither Landlock filesystem rules nor fs.protected_hardlinks stop an app
+// uid from hard-linking npme's files into its document root.
+func appsAvailability(cfg config.Config, drop *privdrop.Result, eff uint64, secretFiles []string, prot sandbox.Protections) (bool, string) {
+	if !cfg.Apps {
+		return false, ""
+	}
+	if drop == nil {
+		return false, "npme was not started as root: apps need the container flags " + appsFlags + " (see README → Apps)"
+	}
+	var missing, flags []string
+	for _, c := range []struct {
+		cap  privdrop.Cap
+		name string
+	}{{privdrop.CapSetUID, "SETUID"}, {privdrop.CapSetGID, "SETGID"}, {privdrop.CapKill, "KILL"}, {privdrop.CapChown, "CHOWN"}} {
+		if !privdrop.HasCaps(eff, c.cap) {
+			missing = append(missing, c.name)
+			flags = append(flags, "--cap-add "+c.name)
+		}
+	}
+	if len(missing) > 0 {
+		return false, "the container lacks the capabilities " + strings.Join(missing, ", ") + ": add " + strings.Join(flags, " ") +
+			" (see README → Apps)"
+	}
+	for _, f := range secretFiles {
+		if fi, err := os.Stat(f); err == nil && fi.Mode().Perm()&0o004 != 0 {
+			return false, fmt.Sprintf("the secret file %s is readable by every user, also by apps: chmod 400 %s and chown it to %d:%d",
+				f, f, drop.UID, drop.GID)
+		}
+	}
+	if !prot.FS && !prot.ProtectedHardlinks {
+		return false, "the kernel enforces neither Landlock filesystem rules nor fs.protected_hardlinks, so an app could " +
+			"hard-link npme's files into its folder: set the host sysctl fs.protected_hardlinks=1"
+	}
+	return true, ""
+}
+
+// fixDataPerms limits the data folder in apps mode (Ruling 3): <data> becomes 0711 (traverse only), sites and
+// runtimes 0755 (public content and runtime binaries), apps 0711, and every other direct child loses its "other"
+// bits (not recursive). Symlinks are left alone.
+func fixDataPerms(dataDir string) error {
+	if err := os.Chmod(dataDir, 0o711); err != nil {
+		return err
+	}
+	ents, err := os.ReadDir(dataDir)
+	if err != nil {
+		return err
+	}
+	fixed := map[string]fs.FileMode{"sites": 0o755, "runtimes": 0o755, "apps": 0o711}
+	var errs []error
+	for _, e := range ents {
+		p := filepath.Join(dataDir, e.Name())
+		fi, err := os.Lstat(p)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			continue
+		}
+		mode := fi.Mode() & (fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky)
+		want := mode &^ 0o007
+		if m, ok := fixed[e.Name()]; ok && fi.IsDir() {
+			want = m
+		}
+		if want != mode {
+			errs = append(errs, os.Chmod(p, want))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// secretFiles returns the secret files npme was given (master key, database DSN, MaxMind license key).
+func secretFiles(cfg config.Config) []string {
+	var out []string
+	for _, f := range []string{cfg.MasterKeyFile, os.Getenv("NPME_DB_DSN_FILE"), os.Getenv("NPME_MAXMIND_LICENSE_KEY_FILE")} {
+		if f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // headWithoutBody answers HEAD with 200 and no body. promhttp would encode every metric family and log one

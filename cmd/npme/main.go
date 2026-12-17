@@ -74,11 +74,7 @@ func main() {
 		// In apps mode `docker exec` runs as root: drop to the data owner before any file is read (config.Load
 		// reads _FILE secrets), so the database files never get a root owner.
 		if os.Geteuid() == 0 {
-			dataDir := os.Getenv("NPME_DATA_DIR")
-			if dataDir == "" {
-				dataDir = "/data"
-			}
-			if _, err := privdrop.ToDataOwner(dataDir, nil); err != nil {
+			if _, err := privdrop.ToDataOwner(dataDirEnv(), nil); err != nil {
 				fmt.Fprintln(os.Stderr, "reset-admin:", err)
 				os.Exit(1)
 			}
@@ -242,7 +238,23 @@ func resetAdmin(ctx context.Context, getenv func(string) string, args []string, 
 	return nil
 }
 
+// dataDirEnv is NPME_DATA_DIR (default /data), read before config.Load for the privilege drop.
+func dataDirEnv() string {
+	if d := os.Getenv("NPME_DATA_DIR"); d != "" {
+		return d
+	}
+	return "/data"
+}
+
 func serve() error {
+	// Apps mode starts as root only to drop at once (Ruling 1): switch to the data owner before any file is read
+	// (config.Load reads the _FILE secrets, Run the master key), keeping the capabilities apps need. Every drop error
+	// ends npme: it never keeps running as root, and a partly switched process must not go on.
+	if os.Getenv("NPME_APPS") == "on" && os.Geteuid() == 0 {
+		if _, err := privdrop.ToDataOwner(dataDirEnv(), privdrop.AppCaps); err != nil {
+			return err
+		}
+	}
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		return err

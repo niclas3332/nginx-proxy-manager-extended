@@ -110,6 +110,8 @@ type Manager struct {
 	now      func() time.Time
 	log      *slog.Logger
 	wg       sync.WaitGroup
+	stopCtx  context.Context // cancelled by Shutdown: a running install ends as failed
+	stop     context.CancelFunc
 
 	mu          sync.Mutex
 	rows        map[key]row // nil until loaded from the database
@@ -149,6 +151,7 @@ func New(o Options) *Manager {
 		dir: o.Dir, arch: o.Arch, ua: "npme/" + o.Version, nodeBase: strings.TrimRight(o.NodeBaseURL, "/"),
 		repo: repo{s: o.Store}, hc: &c, now: o.Now, log: o.Log,
 	}
+	m.stopCtx, m.stop = context.WithCancel(context.Background())
 	cat, err := parseCatalog(o.Catalog)
 	if err != nil {
 		m.log.Error("the PHP runtime catalog is invalid; no PHP version can be installed", "error", err)
@@ -310,10 +313,14 @@ func (m *Manager) Install(ctx context.Context, kind Kind, version string) error 
 		defer m.wg.Done()
 		defer m.setIdle()
 		bg := context.WithoutCancel(ctx)
-		w, err := m.runJob(bg, job)
+		w, err := m.runJob(m.stopCtx, job)
 		if err != nil {
 			m.log.Error("runtime install failed", "kind", kind, "version", version, "error", err)
-			w = row{Kind: kind, Version: version, Arch: m.arch, Status: StatusFailed, Error: shortError(err)}
+			msg := shortError(err)
+			if m.stopCtx.Err() != nil {
+				msg = "the install was interrupted (npme stopped)"
+			}
+			w = row{Kind: kind, Version: version, Arch: m.arch, Status: StatusFailed, Error: msg}
 		} else {
 			m.log.Info("runtime installed", "kind", kind, "version", version, "bytes", w.SizeBytes)
 		}
@@ -430,6 +437,22 @@ func (m *Manager) Delete(ctx context.Context, kind Kind, version string, inUse f
 
 // Wait blocks until a running install has finished (tests).
 func (m *Manager) Wait() { m.wg.Wait() }
+
+// Shutdown cancels a running install (its row becomes failed "interrupted") and waits until it has stored that
+// row, at most until ctx ends.
+func (m *Manager) Shutdown(ctx context.Context) {
+	m.stop()
+	done := make(chan struct{})
+	go func() {
+		m.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		m.log.Warn("the runtime install did not end before the shutdown deadline")
+	}
+}
 
 // place moves the finished stage directory to <Dir>/<kind>/<version>; a directory already there (left by a
 // deleted or failed runtime, or of another architecture) is moved into .tmp first.

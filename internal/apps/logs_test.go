@@ -108,4 +108,50 @@ func TestLogStore(t *testing.T) {
 			t.Errorf("last line %+v", last)
 		}
 	})
+
+	t.Run("live stream limits, close, tail after restart", func(t *testing.T) {
+		s, dir := newStore(t)
+		var cancels []func()
+		for i := range 8 {
+			_, cancel, err := s.Subscribe("a1", fmt.Sprintf("user%d", i/3))
+			if err != nil {
+				t.Fatalf("stream %d: %v", i, err)
+			}
+			cancels = append(cancels, cancel)
+		}
+		if _, _, err := s.Subscribe("a1", "other"); err != ErrTooManyStreams {
+			t.Fatalf("9th stream: %v", err)
+		}
+		cancels[0]()
+		if _, _, err := s.Subscribe("a1", "user0"); err != nil {
+			t.Fatalf("after cancel: %v", err)
+		}
+		if _, _, err := s.Subscribe("a1", "user0"); err != ErrTooManyStreams {
+			t.Fatalf("4th stream of user0: %v", err)
+		}
+		ch, _, err := s.Subscribe("a2", "other")
+		if err == nil {
+			t.Fatal("limit of 8 not counted across apps")
+		}
+		cancels[1]()
+		if ch, _, err = s.Subscribe("a2", "other"); err != nil {
+			t.Fatal(err)
+		}
+		s.Close()
+		if _, ok := <-ch; ok {
+			t.Error("Close left a stream open")
+		}
+		if _, _, err := s.Subscribe("a1", "late"); err != ErrLogsClosed {
+			t.Errorf("after Close: %v", err)
+		}
+
+		w := s.Writer("a1", "i1", "stdout")
+		write(t, w, "before restart\n")
+		w.Close()
+		s2 := NewLogStore(func(string) string { return dir }, func() time.Time { return now })
+		s2.LoadTail("a1")
+		if got := s2.Tail("a1", 10, "", time.Time{}); len(got) != 1 || got[0].Text != "before restart" || got[0].Instance != "i1" || !got[0].Time.Equal(now) {
+			t.Errorf("tail after restart: %+v", got)
+		}
+	})
 }

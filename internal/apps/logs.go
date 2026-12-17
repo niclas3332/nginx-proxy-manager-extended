@@ -2,6 +2,7 @@ package apps
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,12 +17,22 @@ import (
 
 // Log limits of Ruling 21.
 const (
-	logRingLines   = 2000     // lines kept in memory per app
-	maxLogLine     = 16 << 10 // longer lines are cut
-	logRotateBytes = 10 << 20 // app.log is rotated at this size
-	logFiles       = 3        // app.log, app.log.1, app.log.2
-	logRateLimit   = 2000     // lines per second per app; more are dropped and counted
-	logSubBuffer   = 256      // lines a subscriber may lag behind before lines are dropped for it
+	logRingLines        = 2000     // lines kept in memory per app
+	maxLogLine          = 16 << 10 // longer lines are cut
+	logRotateBytes      = 10 << 20 // app.log is rotated at this size
+	logFiles            = 3        // app.log, app.log.1, app.log.2
+	logRateLimit        = 2000     // lines per second per app; more are dropped and counted
+	logSubBuffer        = 256      // lines a subscriber may lag behind before lines are dropped for it
+	maxLogStreams       = 8        // live log streams in the instance (as the analytics live stream)
+	maxLogStreamsPerKey = 3        // live log streams per principal
+	logTailBytes        = 1 << 20  // Load reads at most this much of the end of app.log into the ring
+)
+
+var (
+	// ErrTooManyStreams: Subscribe found the maximum number of live log streams, in total or for the key (429).
+	ErrTooManyStreams = errors.New("too many live log streams")
+	// ErrLogsClosed: Subscribe after Close (the server is stopping).
+	ErrLogsClosed = errors.New("live log streams closed")
 )
 
 // Line is one line of app output. Stream is "stdout" or "stderr"; Instance is the instance that wrote it.
@@ -44,6 +55,12 @@ type LogStore struct {
 
 	mu   sync.Mutex
 	apps map[string]*appLog
+
+	// streamsMu guards the live stream counters (Ruling 21). Order: streamsMu → appLog.mu; s.mu is never held with it.
+	streamsMu sync.Mutex
+	streams   int
+	perKey    map[string]int
+	closed    bool
 }
 
 type appLog struct {
@@ -59,13 +76,14 @@ type appLog struct {
 	count   int   // lines stored in that second
 	dropped int   // lines dropped since the last note
 
-	subs    map[chan Line]struct{}
-	removed bool // Remove was called: writers still running store nothing
+	subs    map[chan Line]string // channel → key of the live stream
+	removed bool                 // Remove was called: writers still running store nothing
 }
 
 // NewLogStore returns a store that writes the log files of an app into dirOf(appID) (the folder must exist).
 func NewLogStore(dirOf func(appID string) string, now func() time.Time) *LogStore {
-	return &LogStore{dirOf: dirOf, now: now, rotateBytes: logRotateBytes, rateLimit: logRateLimit, apps: map[string]*appLog{}}
+	return &LogStore{dirOf: dirOf, now: now, rotateBytes: logRotateBytes, rateLimit: logRateLimit, apps: map[string]*appLog{},
+		perKey: map[string]int{}}
 }
 
 func (s *LogStore) app(appID string, create bool) *appLog {
@@ -73,7 +91,7 @@ func (s *LogStore) app(appID string, create bool) *appLog {
 	defer s.mu.Unlock()
 	al := s.apps[appID]
 	if al == nil && create {
-		al = &appLog{subs: map[chan Line]struct{}{}}
+		al = &appLog{subs: map[chan Line]string{}}
 		s.apps[appID] = al
 	}
 	return al
@@ -110,24 +128,85 @@ func (s *LogStore) Tail(appID string, n int, stream string, since time.Time) []L
 	return out
 }
 
-// Subscribe returns a channel with every new line of the app until cancel is called (cancel closes it). A
-// subscriber more than 256 lines behind misses lines.
-func (s *LogStore) Subscribe(appID string) (<-chan Line, func()) {
+// Subscribe returns a channel with every new line of the app until cancel is called (cancel closes it); key is the
+// caller (user or token). At most 8 live streams exist in total and 3 per key (ErrTooManyStreams); after Close it
+// returns ErrLogsClosed. A subscriber more than 256 lines behind misses lines.
+func (s *LogStore) Subscribe(appID, key string) (<-chan Line, func(), error) {
 	al := s.app(appID, true)
+	s.streamsMu.Lock()
+	defer s.streamsMu.Unlock()
+	if s.closed {
+		return nil, nil, ErrLogsClosed
+	}
+	if s.streams >= maxLogStreams || s.perKey[key] >= maxLogStreamsPerKey {
+		return nil, nil, ErrTooManyStreams
+	}
 	ch := make(chan Line, logSubBuffer)
 	al.mu.Lock()
-	al.subs[ch] = struct{}{}
-	al.mu.Unlock()
+	defer al.mu.Unlock()
+	if al.removed { // the app was deleted meanwhile: the stream ends at once
+		close(ch)
+		return ch, func() {}, nil
+	}
+	s.streams++
+	s.perKey[key]++
+	al.subs[ch] = key
 	var once sync.Once
 	return ch, func() {
 		once.Do(func() {
 			al.mu.Lock()
-			defer al.mu.Unlock()
-			if _, ok := al.subs[ch]; ok { // else Remove closed it already
+			key, ok := al.subs[ch]
+			if ok { // else Remove or Close closed it already
 				delete(al.subs, ch)
 				close(ch)
 			}
+			al.mu.Unlock()
+			if ok {
+				s.release([]string{key})
+			}
 		})
+	}, nil
+}
+
+// release gives back the live stream slots of keys (streams that were closed).
+func (s *LogStore) release(keys []string) {
+	s.streamsMu.Lock()
+	defer s.streamsMu.Unlock()
+	for _, k := range keys {
+		s.streams--
+		if s.perKey[k]--; s.perKey[k] <= 0 {
+			delete(s.perKey, k)
+		}
+	}
+}
+
+// closeSubs closes every live stream of al and returns their keys.
+func (al *appLog) closeSubs() []string {
+	al.mu.Lock()
+	defer al.mu.Unlock()
+	keys := make([]string, 0, len(al.subs))
+	for ch, k := range al.subs {
+		delete(al.subs, ch)
+		close(ch)
+		keys = append(keys, k)
+	}
+	return keys
+}
+
+// Close ends every live stream (the server is stopping: Shutdown does not cancel running requests); later Subscribe
+// calls return ErrLogsClosed. It is idempotent.
+func (s *LogStore) Close() {
+	s.streamsMu.Lock()
+	s.closed = true
+	s.streamsMu.Unlock()
+	s.mu.Lock()
+	all := make([]*appLog, 0, len(s.apps))
+	for _, al := range s.apps {
+		all = append(all, al)
+	}
+	s.mu.Unlock()
+	for _, al := range all {
+		s.release(al.closeSubs())
 	}
 }
 
@@ -141,6 +220,7 @@ func (s *LogStore) Remove(appID string) {
 	if al == nil {
 		return
 	}
+	s.release(al.closeSubs())
 	al.mu.Lock()
 	defer al.mu.Unlock()
 	al.removed, al.ring = true, nil
@@ -148,9 +228,47 @@ func (s *LogStore) Remove(appID string) {
 		al.file.Close()
 		al.file = nil
 	}
-	for ch := range al.subs {
-		delete(al.subs, ch)
-		close(ch)
+}
+
+// LoadTail fills the empty ring of an app with the newest lines of its app.log (at most the last 1 MiB), so the log
+// is not empty after a restart of npme. Lines it cannot parse are skipped; a missing file is no error.
+func (s *LogStore) LoadTail(appID string) {
+	f, err := os.Open(logPath(s.dirOf(appID), 0))
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return
+	}
+	off := max(fi.Size()-logTailBytes, 0)
+	b, err := io.ReadAll(io.NewSectionReader(f, off, fi.Size()-off))
+	if err != nil {
+		return
+	}
+	if off > 0 { // the first line is cut
+		if i := bytes.IndexByte(b, '\n'); i >= 0 {
+			b = b[i+1:]
+		}
+	}
+	var lines []Line
+	for raw := range bytes.SplitSeq(b, []byte("\n")) {
+		ts, rest, ok1 := strings.Cut(string(raw), " ")
+		stream, rest, ok2 := strings.Cut(rest, " ")
+		inst, text, ok3 := strings.Cut(rest, " ")
+		t, err := time.Parse(time.RFC3339Nano, ts)
+		if !ok1 || !ok2 || !ok3 || err != nil || (stream != "stdout" && stream != "stderr") {
+			continue
+		}
+		lines = append(lines, Line{Time: t, Stream: stream, Instance: inst, Text: text})
+	}
+	lines = lines[max(len(lines)-logRingLines, 0):]
+	al := s.app(appID, true)
+	al.mu.Lock()
+	defer al.mu.Unlock()
+	if len(al.ring) == 0 && !al.removed {
+		al.ring, al.next = lines, 0 // oldest first: with a full ring, index 0 is the oldest entry
 	}
 }
 

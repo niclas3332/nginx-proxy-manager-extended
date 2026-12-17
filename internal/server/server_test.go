@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/privdrop"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
 )
@@ -366,4 +368,77 @@ func TestAdminServesUI(t *testing.T) {
 	if resp.StatusCode != 404 || resp.Header.Get("Content-Type") != "application/problem+json" {
 		t.Errorf("unknown API path: %d %q", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
+}
+
+func TestAppsModeChecks(t *testing.T) {
+	dir := t.TempDir()
+	secret := func(name string, mode os.FileMode) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("fake-master-key"), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, mode); err != nil { // the umask may have removed bits
+			t.Fatal(err)
+		}
+		return p
+	}
+	closed, open := secret("key", 0o400), secret("key-open", 0o644)
+	on := config.Config{Apps: true}
+	drop := &privdrop.Result{UID: 10001, GID: 10001}
+	all := uint64(1<<privdrop.CapChown | 1<<privdrop.CapKill | 1<<privdrop.CapSetGID | 1<<privdrop.CapSetUID)
+	full := sandbox.Protections{FS: true, ProtectedHardlinks: true}
+	for _, c := range []struct {
+		name    string
+		cfg     config.Config
+		drop    *privdrop.Result
+		eff     uint64
+		secrets []string
+		prot    sandbox.Protections
+		ok      bool
+		reason  string
+	}{
+		{"not enabled", config.Config{}, nil, 0, nil, full, false, ""},
+		{"not dropped", on, nil, 0, nil, full, false, "--user 0:0"},
+		{"capabilities missing", on, drop, 0xc0, nil, full, false, "--cap-add KILL"},
+		{"secret readable by others", on, drop, all, []string{closed, open}, full, false, "chmod 400 " + open},
+		{"no landlock, no protected hardlinks", on, drop, all, nil, sandbox.Protections{}, false, "fs.protected_hardlinks"},
+		{"all fine", on, drop, all, []string{closed}, full, true, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ok, reason := appsAvailability(c.cfg, c.drop, c.eff, c.secrets, c.prot)
+			if ok != c.ok || (c.reason == "" && reason != "") || !strings.Contains(reason, c.reason) {
+				t.Errorf("got %v %q, want %v with %q", ok, reason, c.ok, c.reason)
+			}
+		})
+	}
+
+	t.Run("fixDataPerms", func(t *testing.T) {
+		data := t.TempDir()
+		for name, mode := range map[string]os.FileMode{"certs": 0o755, "sites": 0o755, "apps": 0o755} {
+			if err := os.Mkdir(filepath.Join(data, name), mode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(filepath.Join(data, name), mode); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(data, "config.db"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(data, "config.db"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := fixDataPerms(data); err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]os.FileMode{".": 0o711, "config.db": 0o640, "certs": 0o750, "sites": 0o755, "apps": 0o711} {
+			fi, err := os.Stat(filepath.Join(data, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := fi.Mode().Perm(); got != want {
+				t.Errorf("%s: mode %o, want %o", name, got, want)
+			}
+		}
+	})
 }
