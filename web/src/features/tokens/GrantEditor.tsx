@@ -10,7 +10,8 @@ import { cn } from "../../lib/cn";
 import { can, type Grant } from "../../lib/grants";
 import { toProblem } from "../../lib/problem";
 import type { Host } from "../hosts/api";
-import { hostScopes, isPlanned, plainDescription, type ScopeInfo } from "./api";
+import type { Site } from "../sites/api";
+import { hostScopes, isPlanned, plainDescription, siteScopes, type ScopeInfo } from "./api";
 
 /** What sensitive scopes are; shown in Custom mode above them and in Preset mode when the preset has any. */
 export function SensitiveNote() {
@@ -25,42 +26,60 @@ export function SensitiveNote() {
   );
 }
 
-/** What the user picked for one scope: everything, or only some hosts (host IDs). */
-export type ScopeChoice = { mode: "all" | "hosts"; hosts: string[] };
+/**
+ * What the user picked for one scope: everything, only some hosts (host IDs) or only some static sites (site IDs).
+ * One kind per choice.
+ */
+export type ScopeChoice = { mode: "all" | "hosts" | "sites"; hosts: string[]; sites: string[] };
 /** Picked scopes; a scope that is not a key is not granted. */
 export type GrantChoices = Record<string, ScopeChoice>;
 
-/** The grants a set of choices stands for: kind "*" for "all", one host grant per picked host otherwise. */
+/** Label of the "all" choice of a scope: "All hosts", "All sites", or "All" for a scope that has both. */
+function allLabel(scope: string): string {
+  if (hostScopes.has(scope) && siteScopes.has(scope)) return "All";
+  return siteScopes.has(scope) ? "All sites" : "All hosts";
+}
+
+/** The grants a set of choices stands for: kind "*" for "all", one host or site grant per picked resource otherwise. */
 export function choicesToGrants(choices: GrantChoices): Grant[] {
-  return Object.entries(choices).flatMap(([scope, c]) =>
-    c.mode === "all" ? [{ scope, kind: "*", id: "*" }] : c.hosts.map((id) => ({ scope, kind: "host", id })),
-  );
+  return Object.entries(choices).flatMap(([scope, c]) => {
+    if (c.mode === "all") return [{ scope, kind: "*", id: "*" }];
+    if (c.mode === "sites") return c.sites.map((id) => ({ scope, kind: "site", id }));
+    return c.hosts.map((id) => ({ scope, kind: "host", id }));
+  });
 }
 
 /** First reason the choices cannot be sent, or null. */
 export function choicesProblem(choices: GrantChoices): string | null {
   const entries = Object.entries(choices);
   if (entries.length === 0) return "Pick at least one scope.";
-  const empty = entries.find(([, c]) => c.mode === "hosts" && c.hosts.length === 0);
-  return empty ? `Pick at least one host for ${empty[0]}, or choose "All hosts".` : null;
+  for (const [scope, c] of entries) {
+    if (c.mode === "hosts" && c.hosts.length === 0) return `Pick at least one host for ${scope}, or choose "${allLabel(scope)}".`;
+    if (c.mode === "sites" && c.sites.length === 0) return `Pick at least one site for ${scope}, or choose "${allLabel(scope)}".`;
+  }
+  return null;
 }
 
-function HostPicker({
+/** Hosts or static sites to limit a scope to. */
+function ResourcePicker({
   scope,
-  hosts: query,
+  kind,
+  query,
   picked,
   own,
   onChange,
 }: {
   scope: string;
-  hosts: UseQueryResult<Host[]>;
+  kind: "host" | "site";
+  query: UseQueryResult<{ id: string; name: string; domains?: string[] | null }[]>;
   picked: string[];
   own: Grant[];
   onChange: (ids: string[]) => void;
 }) {
+  const what = kind === "host" ? "hosts" : "sites";
   if (query.isPending) {
     return (
-      <div className="space-y-1.5" role="status" aria-label="Loading hosts">
+      <div className="space-y-1.5" role="status" aria-label={`Loading ${what}`}>
         <Skeleton className="h-7" />
         <Skeleton className="h-7" />
       </div>
@@ -69,7 +88,9 @@ function HostPicker({
   if (query.isError) {
     return (
       <div className="space-y-2 text-[13px]">
-        <p className="text-danger">Could not load the hosts: {toProblem(query.error).detail}</p>
+        <p className="text-danger">
+          Could not load the {what}: {toProblem(query.error).detail}
+        </p>
         <Button variant="secondary" size="sm" onClick={() => query.refetch()} pending={query.isFetching}>
           <RotateCw aria-hidden />
           Try again
@@ -77,17 +98,24 @@ function HostPicker({
       </div>
     );
   }
-  const hosts = query.data;
-  if (hosts.length === 0) {
-    return <p className="text-[13px] text-muted">There are no hosts to pick (or you may not see them). Choose “All hosts” instead.</p>;
+  const items = query.data;
+  if (items.length === 0) {
+    return (
+      <p className="text-[13px] text-muted">
+        There are no {what} to pick (or you may not see them). Choose “{allLabel(scope)}” instead.
+      </p>
+    );
   }
   return (
-    <ul className="max-h-48 divide-y divide-line overflow-y-auto rounded-md border border-line bg-canvas" aria-label={`Hosts for ${scope}`}>
-      {[...hosts]
+    <ul
+      className="max-h-48 divide-y divide-line overflow-y-auto rounded-md border border-line bg-canvas"
+      aria-label={`${kind === "host" ? "Hosts" : "Sites"} for ${scope}`}
+    >
+      {[...items]
         .sort((a, b) => a.name.localeCompare(b.name))
         .map((h) => {
-          const id = `${scope}-host-${h.id}`;
-          const allowed = can(own, scope, "host", h.id);
+          const id = `${scope}-${kind}-${h.id}`;
+          const allowed = can(own, scope, kind, h.id);
           return (
             <li key={h.id} className="flex items-center gap-2.5 px-2.5 py-1.5">
               <Checkbox
@@ -116,20 +144,25 @@ function ScopeRow({
   choice,
   own,
   hosts,
+  sites,
   onChange,
 }: {
   info: ScopeInfo;
   choice: ScopeChoice | undefined;
   own: Grant[];
   hosts: UseQueryResult<Host[]>;
+  sites: UseQueryResult<Site[]>;
   onChange: (c: ScopeChoice | undefined) => void;
 }) {
   const id = useId();
   const perHost = hostScopes.has(info.scope);
+  const perSite = siteScopes.has(info.scope);
   // A session has every scope; a token can only pass on what it has itself.
   // "All" sends kind "*", which only an own kind "*" grant covers.
   const canAll = can(own, info.scope, "*");
-  const canSome = canAll || (perHost && own.some((g) => g.scope === info.scope && g.kind === "host"));
+  const ownHosts = perHost && own.some((g) => g.scope === info.scope && g.kind === "host");
+  const ownSites = perSite && own.some((g) => g.scope === info.scope && g.kind === "site");
+  const canSome = canAll || ownHosts || ownSites;
   return (
     <li className={cn("px-3 py-2.5", choice && "bg-accent-soft/40")}>
       <div className="flex items-start gap-3">
@@ -138,7 +171,9 @@ function ScopeRow({
           className="mt-0.5"
           checked={choice !== undefined}
           disabled={!canSome}
-          onCheckedChange={(c) => onChange(c === true ? { mode: canAll ? "all" : "hosts", hosts: [] } : undefined)}
+          onCheckedChange={(c) =>
+            onChange(c === true ? { mode: canAll ? "all" : ownHosts ? "hosts" : "sites", hosts: [], sites: [] } : undefined)
+          }
         />
         <label htmlFor={id} className={cn("min-w-0 flex-1", !canSome && "opacity-50")}>
           <span className="flex flex-wrap items-center gap-2">
@@ -154,24 +189,48 @@ function ScopeRow({
           {!canSome && <span className="mt-0.5 block text-xs text-muted">Your own login does not have this scope.</span>}
         </label>
       </div>
-      {choice && perHost && (
+      {choice && (perHost || perSite) && (
         <div className="mt-2.5 ml-7 space-y-2">
           <RadioGroup.Root
             value={choice.mode}
             onValueChange={(m) => onChange({ ...choice, mode: m as ScopeChoice["mode"] })}
-            aria-label={`Hosts for ${info.scope}`}
-            className="inline-flex rounded-lg bg-raised p-0.5"
+            aria-label={`${perHost && perSite ? "Hosts or sites" : perSite ? "Sites" : "Hosts"} for ${info.scope}`}
+            className="inline-flex flex-wrap rounded-lg bg-raised p-0.5"
           >
             <RadioGroup.Item value="all" disabled={!canAll} className={modeItem}>
-              All hosts
+              {allLabel(info.scope)}
             </RadioGroup.Item>
-            <RadioGroup.Item value="hosts" className={modeItem}>
-              Only these hosts
-            </RadioGroup.Item>
+            {perHost && (
+              <RadioGroup.Item value="hosts" className={modeItem}>
+                Only these hosts
+              </RadioGroup.Item>
+            )}
+            {perSite && (
+              <RadioGroup.Item value="sites" className={modeItem}>
+                Only these sites
+              </RadioGroup.Item>
+            )}
           </RadioGroup.Root>
+          {choice.mode === "sites" && (
+            <ResourcePicker
+              scope={info.scope}
+              kind="site"
+              query={sites}
+              picked={choice.sites}
+              own={own}
+              onChange={(ids) => onChange({ ...choice, sites: ids })}
+            />
+          )}
           {choice.mode === "hosts" && (
             <>
-              <HostPicker scope={info.scope} hosts={hosts} picked={choice.hosts} own={own} onChange={(ids) => onChange({ ...choice, hosts: ids })} />
+              <ResourcePicker
+                scope={info.scope}
+                kind="host"
+                query={hosts}
+                picked={choice.hosts}
+                own={own}
+                onChange={(ids) => onChange({ ...choice, hosts: ids })}
+              />
               {info.scope === "hosts:write" && (
                 <p className="text-xs text-muted">Creating hosts and changing access lists or networks needs “All hosts”.</p>
               )}
@@ -193,6 +252,7 @@ function ScopeList({ list, ...rest }: { list: ScopeInfo[] } & Omit<Parameters<ty
           choice={rest.value[s.scope]}
           own={rest.own}
           hosts={rest.hosts}
+          sites={rest.sites}
           onChange={(c) => {
             const next = { ...rest.value };
             if (c) next[s.scope] = c;
@@ -206,9 +266,9 @@ function ScopeList({ list, ...rest }: { list: ScopeInfo[] } & Omit<Parameters<ty
 }
 
 /**
- * Pick scopes one by one. Each scope that the API checks per host can be limited to some hosts.
+ * Pick scopes one by one. Each scope that the API checks per host or per site can be limited to some hosts or sites.
  * Groups: everyday scopes, sensitive scopes (with a warning) and planned scopes (collapsed, nothing uses them yet).
- * <GrantEditor scopes={scopes} value={choices} onChange={setChoices} own={me.grants} hosts={useHosts()} />
+ * <GrantEditor scopes={scopes} value={choices} onChange={setChoices} own={me.grants} hosts={useHosts()} sites={useSites()} />
  */
 export function GrantEditor(props: {
   scopes: ScopeInfo[];
@@ -216,6 +276,7 @@ export function GrantEditor(props: {
   onChange: (v: GrantChoices) => void;
   own: Grant[];
   hosts: UseQueryResult<Host[]>;
+  sites: UseQueryResult<Site[]>;
 }) {
   const { scopes, ...rest } = props;
   const active = scopes.filter((s) => !isPlanned(s));

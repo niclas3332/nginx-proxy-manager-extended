@@ -1,5 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
-import http from "node:http";
+import { mkdirSync, writeFileSync } from "node:fs";
+import http, { type IncomingHttpHeaders } from "node:http";
+import path from "node:path";
+import { gzipSync } from "node:zlib";
+import { tarBytes } from "../src/features/sites/tar";
 
 // Smoke tests of the container image: claim, a proxy host with its nginx diff, and tracked requests in analytics.
 // They share one fresh instance (`make e2e`) and run in order.
@@ -16,15 +20,18 @@ async function login(page: Page) {
   await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 }
 
+type Answer = { status: number; body: string; headers: IncomingHttpHeaders };
+
 /**
  * One request to nginx's HTTP port, by default for the e2e host (its upstream is closed, so nginx answers 502).
  * A blocked address gets no answer (444): the promise rejects (socket hang up).
  */
-function request(path: string, host = DOMAIN): Promise<number> {
+function request(path: string, host = DOMAIN): Promise<Answer> {
   return new Promise((resolve, reject) => {
     const req = http.request({ host: "127.0.0.1", port: 18080, path, headers: { Host: host } }, (res) => {
-      res.resume();
-      res.on("end", () => resolve(res.statusCode ?? 0));
+      const chunks: Buffer[] = [];
+      res.on("data", (c: Buffer) => chunks.push(c));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8"), headers: res.headers }));
     });
     req.on("error", reject);
     req.end();
@@ -250,6 +257,75 @@ test.describe.serial("smoke", () => {
     await expect(card.getByRole("link", { name: /E2E tcp/ })).toBeVisible();
   });
 
+  test("static site", async ({ page }) => {
+    test.setTimeout(60_000);
+    await login(page);
+    const api = page.request;
+    const headers = { "X-NPME-Request": "1" };
+    const SITE_HOST = "site.e2e.test";
+    const body = async (p: string) => (await request(p, SITE_HOST)).body;
+
+    const created = await api.post("/api/v1/sites", { headers, data: { name: "e2e-site" } });
+    expect(created.status()).toBe(201);
+    const siteId: string = (await created.json()).site.id;
+    let hostId = "";
+    try {
+      // Version 1 through the API: a tar.gz built like the browser builds it.
+      const text = new TextEncoder();
+      const archive = gzipSync(
+        tarBytes(
+          [
+            { path: "index.html", data: text.encode("<h1>one</h1>") },
+            { path: "assets/app-BXk2a9Zq.js", data: text.encode("console.log(1);") },
+          ],
+          Math.floor(Date.now() / 1000),
+        ),
+      );
+      const uploaded = await api.post("/api/v1/sites/e2e-site/versions", {
+        headers: { ...headers, "Content-Type": "application/octet-stream" },
+        data: archive,
+      });
+      expect(uploaded.status()).toBe(201);
+
+      const host = await api.post("/api/v1/hosts", {
+        headers,
+        data: { kind: "site", name: "E2E site", domains: [SITE_HOST], network: { mode: "everyone" }, site: { site_id: siteId, spa: true } },
+      });
+      expect(host.status()).toBe(201);
+      hostId = (await host.json()).host.id;
+
+      // SPA: an unknown path shows index.html; hashed assets are cached for a year.
+      const deep = await request("/deep/link", SITE_HOST);
+      expect(deep.status).toBe(200);
+      expect(deep.body).toContain("one");
+      const asset = await request("/assets/app-BXk2a9Zq.js", SITE_HOST);
+      expect(asset.status).toBe(200);
+      expect(asset.headers["cache-control"]).toContain("immutable");
+
+      await page.goto("/sites");
+      const row = page.getByRole("row").filter({ has: page.getByRole("link", { name: "e2e-site", exact: true }) });
+      await expect(row).toContainText("#1");
+      await row.getByRole("link", { name: "e2e-site", exact: true }).click();
+      await expect(page.getByRole("heading", { level: 1, name: "e2e-site" })).toBeVisible();
+
+      // Version 2 as a build folder: the browser packs it (tar.ts + CompressionStream) and uploads it.
+      const dist = test.info().outputPath("dist");
+      mkdirSync(path.join(dist, "assets"), { recursive: true });
+      writeFileSync(path.join(dist, "index.html"), "<h1>two</h1>");
+      writeFileSync(path.join(dist, "assets", "app-BXk2a9Zq.js"), "console.log(2);");
+      await expect(page.getByRole("checkbox", { name: "Make live after upload" })).toBeChecked();
+      await page.getByLabel("Build folder").setInputFiles(dist);
+      await expect.poll(() => body("/"), { timeout: 10_000, intervals: [250] }).toContain("two");
+
+      await page.getByRole("button", { name: "Roll back" }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Roll back" }).click();
+      await expect.poll(() => body("/"), { timeout: 10_000, intervals: [250] }).toContain("one");
+    } finally {
+      if (hostId) expect((await api.delete(`/api/v1/hosts/${hostId}`, { headers })).ok()).toBe(true);
+      expect((await api.delete(`/api/v1/sites/${siteId}`, { headers })).ok()).toBe(true);
+    }
+  });
+
   // Last test of the suite: it blocks the runner's address on port 18080 for a while, so a failure in the middle cannot
   // affect the requests or analytics counts of the tests above.
   test("errors and blocks", async ({ page }) => {
@@ -271,7 +347,7 @@ test.describe.serial("smoke", () => {
     });
     expect(created.status()).toBe(201);
     const hostId: string = (await created.json()).host.id;
-    for (let i = 0; i < 3; i++) expect(await request("/", "broken.e2e.test")).toBe(502);
+    for (let i = 0; i < 3; i++) expect((await request("/", "broken.e2e.test")).status).toBe(502);
 
     // The error row needs the error log socket, the (pid, connection) join with the access line and the storage.
     await page.goto(`/errors?host=${hostId}`);
@@ -307,10 +383,10 @@ test.describe.serial("smoke", () => {
 
       // Threshold 5: five hits of /.env* (404 from the default server), then the address is blocked and nginx closes
       // the connection without an answer. The block is stored by a worker, so the next requests poll until it applies.
-      for (let i = 0; i < 5; i++) expect(await request("/.env", "nothing.e2e.test")).toBe(404);
+      for (let i = 0; i < 5; i++) expect((await request("/.env", "nothing.e2e.test")).status).toBe(404);
       const answer = () =>
         request("/.env", "nothing.e2e.test").then(
-          (status) => status,
+          (r) => r.status,
           () => "closed",
         );
       await expect.poll(answer, { timeout: 10_000, intervals: [250] }).toBe("closed");

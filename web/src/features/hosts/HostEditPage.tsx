@@ -89,18 +89,20 @@ const newTitle: Record<Kind, string> = {
   redirect: "New redirect host",
   stream: "New stream host",
   dead: "New 404 host",
+  site: "New static site host",
   admin: "New admin host",
   status: "New status page host",
 };
 
-function NewHost({ kind }: { kind: Kind }) {
+/** siteId (?site=) preselects the site of a new site host (the "Add host" link of a site page). */
+function NewHost({ kind, siteId }: { kind: Kind; siteId?: string }) {
   const can = useCan();
   const meta = kindMeta[kind];
   return (
     <>
       <BackLink />
       <PageHeader title={newTitle[kind]} description={meta.description} />
-      {kind === "admin" && !can("settings:write", "host", "*") ? <NeedsSettingsWrite /> : <HostForm key={kind} kind={kind} />}
+      {kind === "admin" && !can("settings:write", "host", "*") ? <NeedsSettingsWrite /> : <HostForm key={kind} kind={kind} siteId={siteId} />}
     </>
   );
 }
@@ -166,11 +168,11 @@ function EditHost({ id }: { id: string }) {
   );
 }
 
-/** /hosts/new (kind picker, then the form of ?kind=) and /hosts/:id. */
+/** /hosts/new (kind picker, then the form of ?kind=, with ?site= for a site host) and /hosts/:id. */
 export function HostEditPage() {
   const { id } = useParams();
   const [params] = useSearchParams();
   if (id) return <EditHost id={id} />;
   const kind = params.get("kind");
-  return isKind(kind) ? <NewHost kind={kind} /> : <KindPicker />;
+  return isKind(kind) ? <NewHost kind={kind} siteId={params.get("site") ?? undefined} /> : <KindPicker />;
 }

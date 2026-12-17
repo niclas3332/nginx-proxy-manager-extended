@@ -42,6 +42,7 @@ export function TLSSection({ form, certificates, certsError }: { form: HostFormA
     form.setValue("tls.force_https", false);
     form.setValue("tls.hsts", false);
     form.setValue("tls.hsts_subdomains", false);
+    form.setValue("deploy_endpoint", false);
   };
   return (
     <Section

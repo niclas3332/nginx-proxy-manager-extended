@@ -112,7 +112,7 @@ function Details({ site }: { site: Site }) {
           <span className="min-w-0 flex-1 text-muted">No host serves this site yet. Add a host of kind Static site to make it reachable under a domain.</span>
           {can("hosts:write") && (
             <Button asChild variant="secondary" size="sm">
-              <Link to="/hosts/new?kind=site">
+              <Link to={`/hosts/new?kind=site&site=${encodeURIComponent(site.id)}`}>
                 <Plus aria-hidden />
                 Add host
               </Link>

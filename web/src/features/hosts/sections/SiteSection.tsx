@@ -1,0 +1,90 @@
+import { Controller } from "react-hook-form";
+import { Link } from "react-router";
+import { FormField } from "../../../components/FormField";
+import { Select, type SelectOption } from "../../../components/ui/select";
+import type { Site } from "../../sites/api";
+import { errorOf, invalidBlock, Section, SwitchField, type HostFormApi } from "./fields";
+
+function siteOptions(sites: Site[]): SelectOption[] {
+  return [...sites]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((s) => ({
+      value: s.id,
+      label: s.name,
+      description: s.active_version ? `Version #${s.active_version.number} live` : "Nothing live yet",
+    }));
+}
+
+/**
+ * The static site a host of kind site serves, and how it is served. sites is undefined while the list loads;
+ * sitesError means the user may not list sites (the current choice is kept).
+ */
+export function SiteSection({ form, sites, sitesError }: { form: HostFormApi; sites: Site[] | undefined; sitesError: boolean }) {
+  const siteId = form.watch("site.site_id");
+  const error = errorOf(form, "site.site_id");
+  const options = siteOptions(sites ?? []);
+  // Shown once the list is known (or cannot be read), so it does not flash while the list loads.
+  const known = sites !== undefined || sitesError;
+  if (siteId && known && !options.some((o) => o.value === siteId)) options.push({ value: siteId, label: "Site not visible to you", description: siteId });
+  const empty = !sitesError && sites !== undefined && options.length === 0;
+  return (
+    <Section title="Static site" description="This host serves the live version of the site. When another version goes live, the host serves it at once.">
+      <Controller
+        control={form.control}
+        name="site.site_id"
+        rules={{ validate: (v) => v !== "" || "Choose a site." }}
+        render={({ field }) =>
+          empty ? (
+            <div {...invalidBlock(error)} className="rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px]">
+              <p className="text-muted">
+                There are no sites yet.{" "}
+                <Link to="/sites" className="font-medium text-accent hover:underline">
+                  Create a site first
+                </Link>
+                , then come back to add the host.
+              </p>
+              {error && <p className="mt-1 text-danger">{error}</p>}
+            </div>
+          ) : (
+            <FormField
+              label="Site"
+              required
+              error={error}
+              help={
+                sitesError ? (
+                  "You may not list sites. The current choice is kept."
+                ) : (
+                  <>
+                    Upload versions and set up deploys on the{" "}
+                    <Link to="/sites" className="text-accent underline-offset-2 hover:underline">
+                      Sites
+                    </Link>{" "}
+                    page.
+                  </>
+                )
+              }
+            >
+              <Select
+                value={field.value || undefined}
+                onValueChange={field.onChange}
+                options={options}
+                placeholder={sites === undefined && !sitesError ? "Loading sites…" : "Choose a site"}
+                disabled={sitesError}
+                className="sm:max-w-96"
+              />
+            </FormField>
+          )
+        }
+      />
+      <div className="space-y-4 border-t border-line pt-4">
+        <SwitchField form={form} name="site.spa" label="Single-page app" help="Unknown paths show index.html, so the app's own router handles them." />
+        <SwitchField
+          form={form}
+          name="site.cache_assets"
+          label="Cache hashed assets for a year"
+          help="Browsers keep files with a hash in the name (for example /assets/index-BXk2a9Zq.js) for a year. Everything else is checked again on each visit."
+        />
+      </div>
+    </Section>
+  );
+}

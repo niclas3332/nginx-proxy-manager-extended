@@ -16,6 +16,7 @@ import { can, type Grant, type ResourceKind } from "../../lib/grants";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { useMe } from "../auth/useMe";
 import { useHosts } from "../hosts/api";
+import { useSites } from "../sites/api";
 import { createToken, useTokenPresets, useTokenScopes, type CreatedToken, type Preset, type TokenInput } from "./api";
 import { choicesProblem, choicesToGrants, GrantEditor, SensitiveNote, type GrantChoices } from "./GrantEditor";
 
@@ -83,6 +84,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
   const presets = useTokenPresets();
   const scopes = useTokenScopes();
   const hosts = useHosts();
+  const sites = useSites();
 
   const [now] = useState(() => Date.now());
   const [name, setName] = useState("");
@@ -106,7 +108,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
     if (!name.trim()) errs.name = "Enter a name.";
     if (until === undefined) errs.expiry = "Pick a date.";
     if (mode === "preset" && !picked) errs.grants = "Pick a preset.";
-    if (mode === "preset" && needsSite && !siteId.trim()) errs.site = "Enter the site ID.";
+    if (mode === "preset" && needsSite && !siteId) errs.site = "Choose a site.";
     if (mode === "custom") errs.grants = choicesProblem(choices) ?? undefined;
     setErrors(errs);
     setProblem(null);
@@ -115,7 +117,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
     const body: TokenInput = { name: name.trim(), ...(until ? { expires_at: until.toISOString() } : {}) };
     if (mode === "preset") {
       body.preset = preset;
-      if (needsSite) body.preset_resource_id = siteId.trim();
+      if (needsSite) body.preset_resource_id = siteId;
     } else {
       body.grants = choicesToGrants(choices);
     }
@@ -214,12 +216,30 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
                   {picked && <PresetScopes preset={picked} />}
                   {picked && needsSite && (
                     <FormField
-                      label="Site ID"
+                      label="Site"
                       required
                       error={errors.site}
-                      help="The static site this token may deploy. Static sites are a planned feature: nothing accepts this token yet."
+                      help={
+                        sites.isError
+                          ? `Could not load the sites: ${toProblem(sites.error).detail}`
+                          : sites.data?.length === 0
+                            ? "There are no sites you may see. Create a site on the Sites page first."
+                            : "The static site this token may deploy. Add the token to GitHub as repository secret NPME_DEPLOY_TOKEN or use it with npme deploy."
+                      }
                     >
-                      <Input mono value={siteId} onChange={(e) => setSiteId(e.target.value)} placeholder="shop" />
+                      <Select
+                        value={siteId || undefined}
+                        onValueChange={setSiteId}
+                        placeholder={sites.isPending ? "Loading sites…" : "Choose a site"}
+                        disabled={!sites.data?.length}
+                        options={[...(sites.data ?? [])]
+                          .sort((a, b) => a.name.localeCompare(b.name))
+                          .map((s) => ({
+                            value: s.id,
+                            label: s.name,
+                            disabled: !(picked.grants ?? []).every((g) => can(own, g.scope, g.kind as ResourceKind | "*", g.id || s.id)),
+                          }))}
+                      />
                     </FormField>
                   )}
                 </>
@@ -228,7 +248,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
           </TabsContent>
           <TabsContent value="custom" className="mt-3">
             <QueryState query={scopes}>
-              {(list) => <GrantEditor scopes={list} value={choices} onChange={setChoices} own={own} hosts={hosts} />}
+              {(list) => <GrantEditor scopes={list} value={choices} onChange={setChoices} own={own} hosts={hosts} sites={sites} />}
             </QueryState>
           </TabsContent>
         </Tabs>

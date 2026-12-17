@@ -2,6 +2,8 @@ import { Controller } from "react-hook-form";
 import { FormField } from "../../../components/FormField";
 import { ListInput } from "../../../components/ListInput";
 import { Input } from "../../../components/ui/input";
+import { hasDeployEndpoint } from "../model";
+import { DeployEndpointField } from "./DeployEndpointField";
 import { errorOf, Section, type HostFormApi } from "./fields";
 
 export function GeneralSection({ form }: { form: HostFormApi }) {
@@ -35,6 +37,7 @@ export function GeneralSection({ form }: { form: HostFormApi }) {
           )}
         />
       )}
+      {hasDeployEndpoint(kind) && <DeployEndpointField form={form} />}
     </Section>
   );
 }

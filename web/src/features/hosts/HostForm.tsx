@@ -10,7 +10,8 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors } from "../../lib/problem";
 import { savedButNotLoaded, useDryRunSave } from "../../lib/useDryRunSave";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
-import { useCan } from "../auth/useMe";
+import { useCan, useMe } from "../auth/useMe";
+import { useSites } from "../sites/api";
 import {
   saveHost,
   useAccessLists,
@@ -30,6 +31,7 @@ import { PrivacySection } from "./sections/PrivacySection";
 import { ProfilesSection } from "./sections/ProfilesSection";
 import { ProxySection } from "./sections/ProxySection";
 import { RedirectSection } from "./sections/RedirectSection";
+import { SiteSection } from "./sections/SiteSection";
 import { SnippetSection } from "./sections/SnippetSection";
 import { StreamSection } from "./sections/StreamSection";
 import { TLSSection } from "./sections/TLSSection";
@@ -69,10 +71,10 @@ function mapProblem(p: Problem, v: HostFormValues, canSnippets: boolean): Mapped
 const focusable = 'input:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** Live summary at the top of the form: where requests come in and where npme sends them. */
-function RouteSummary({ control }: { control: Control<HostFormValues> }) {
+function RouteSummary({ control, siteNames }: { control: Control<HostFormValues>; siteNames: Map<string, string> }) {
   const v = useWatch({ control }) as HostFormValues;
   const from = sourceOf(v);
-  const to = targetOf(v);
+  const to = targetOf(v, siteNames);
   const first = from[0];
   return (
     <div className="flex items-center gap-3 overflow-hidden rounded-xl border border-line bg-surface px-4 py-3 font-mono text-[13px]">
@@ -99,26 +101,30 @@ function RouteSummary({ control }: { control: Control<HostFormValues> }) {
 }
 
 /**
- * Create or edit form of a host. kind is fixed for the life of the form. Save flow: Preview changes (dry run) →
- * nginx diff → Save.
+ * Create or edit form of a host. kind is fixed for the life of the form; siteId preselects the site of a new site
+ * host. Save flow: Preview changes (dry run) → nginx diff → Save.
  */
-export function HostForm({ host, kind }: { host?: Host; kind: Kind }) {
+export function HostForm({ host, kind, siteId }: { host?: Host; kind: Kind; siteId?: string }) {
   const navigate = useNavigate();
   const can = useCan();
   const id = host?.id;
   const canSnippets = can("hosts:snippets", "host", id ?? "*");
   const canWrite = can("hosts:write", "host", id ?? "*");
-  const form = useForm<HostFormValues>({ defaultValues: toForm(host, kind), shouldFocusError: false });
+  const form = useForm<HostFormValues>({ defaultValues: toForm(host, kind, siteId), shouldFocusError: false });
 
   const certs = useCertificates();
   const accessLists = useAccessLists();
   const networks = useNetworks();
   const profiles = useProxyProfiles();
   const analytics = useAnalyticsSettings();
+  // list-sites answers 403 without any sites:read grant; the select then keeps the current choice.
+  const readSites = useMe().data?.grants?.some((g) => g.scope === "sites:read") ?? false;
+  const sites = useSites(kind === "site" && readSites);
+  const siteNames = useMemo(() => new Map((sites.data ?? []).map((s) => [s.id, s.name])), [sites.data]);
 
   const send = useCallback((body: HostInput, dryRun: boolean) => saveHost(body, id, dryRun), [id]);
   const save = useDryRunSave(send);
-  const guard = useStaleGuard(form, host?.updated_at, () => toForm(host, kind), save.pending);
+  const guard = useStaleGuard(form, host?.updated_at, () => toForm(host, kind, siteId), save.pending);
   const alertRef = useRef<HTMLDivElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   // Focuses the first marked field in page order (also list inputs, selects and groups, which take no ref). A block
@@ -183,7 +189,7 @@ export function HostForm({ host, kind }: { host?: Host; kind: Kind }) {
       className="space-y-5"
     >
       {guard.stale && <StaleNote what="host" onReload={guard.reload} />}
-      <RouteSummary control={form.control} />
+      <RouteSummary control={form.control} siteNames={siteNames} />
       {!canWrite && (
         <p className="flex items-center gap-2 rounded-lg border border-line bg-raised/60 px-3.5 py-2.5 text-sm text-muted">
           <Lock className="size-4 shrink-0" aria-hidden />
@@ -206,6 +212,7 @@ export function HostForm({ host, kind }: { host?: Host; kind: Kind }) {
         {k === "proxy" && <LocationsSection form={form} canSnippets={canSnippets} />}
         {k === "redirect" && <RedirectSection form={form} />}
         {k === "stream" && <StreamSection form={form} />}
+        {k === "site" && <SiteSection form={form} sites={sites.data} sitesError={!readSites || sites.isError} />}
         {http && <TLSSection form={form} certificates={certs.data ?? []} certsError={certs.isError} />}
         {http && <AccessSection form={form} accessLists={accessLists.data ?? []} />}
         <NetworkSection form={form} networks={networks.data ?? []} />

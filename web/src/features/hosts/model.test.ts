@@ -30,6 +30,7 @@ const hosts: Record<string, Host> = {
     network: { mode: "custom", network_ids: ["n1"], cidrs: ["192.0.2.0/24"], deny: "404" },
     proxy_profile_ids: ["p1", "p2"],
     privacy: "anonymous",
+    deploy_endpoint: true,
   },
   redirect: {
     ...meta,
@@ -67,6 +68,7 @@ const hosts: Record<string, Host> = {
     network: { mode: "vpn", deny: "close" },
     proxy_profile_ids: null,
     privacy: "off",
+    deploy_endpoint: false,
   },
   admin: {
     ...meta,
@@ -80,6 +82,21 @@ const hosts: Record<string, Host> = {
     network: { mode: "local", deny: "403" },
     proxy_profile_ids: null,
     privacy: "",
+  },
+  site: {
+    ...meta,
+    name: "Docs",
+    kind: "site",
+    domains: ["docs.example.com"],
+    site: { site_id: "s1", spa: true, cache_assets: false },
+    snippet: "",
+    access_list_id: "",
+    certificate_id: "c4",
+    tls,
+    network: { mode: "everyone", deny: "403" },
+    proxy_profile_ids: null,
+    privacy: "",
+    deploy_endpoint: true,
   },
 };
 
@@ -97,6 +114,7 @@ describe("toBody", () => {
     expect(b.proxy).toBeDefined();
     expect(b).not.toHaveProperty("redirect");
     expect(b).not.toHaveProperty("stream");
+    expect(b).not.toHaveProperty("site");
   });
 
   it("omits domains, tls and certificate_id for a stream host", () => {

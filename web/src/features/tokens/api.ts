@@ -27,6 +27,12 @@ export function plainDescription(s: ScopeInfo): string {
 /** Scopes the API also checks per host; only these can be limited to single hosts. */
 export const hostScopes = new Set(["hosts:read", "hosts:write", "hosts:snippets", "hosts:delete", "analytics:read", "logs:read"]);
 
+/**
+ * Scopes the API also checks per static site; only these can be limited to single sites. analytics:read on a site
+ * covers the analytics of the hosts that serve it.
+ */
+export const siteScopes = new Set(["sites:read", "sites:deploy", "sites:write", "sites:delete", "analytics:read"]);
+
 export function useTokens() {
   return useQuery({
     queryKey: qk.tokens,
