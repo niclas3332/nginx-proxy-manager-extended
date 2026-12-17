@@ -32,6 +32,7 @@ type Prober struct {
 	Version  string        // User-Agent npme-uptime/<version>
 	Resolver *net.Resolver // nil = net.DefaultResolver
 	Now      func() time.Time
+	Passive  *Tracker // nil = passive checks are unknown
 
 	once       sync.Once
 	transports [2]*http.Transport // [0] verifies TLS, [1] does not
@@ -61,6 +62,8 @@ func (p *Prober) Check(ctx context.Context, m Monitor) Outcome {
 		return ping(ctx, p.Resolver, m.Ping.Host)
 	case m.Type == TypeCert && m.Cert != nil:
 		return p.checkCert(ctx, m.Cert)
+	case m.Type == TypePassive && m.Passive != nil && p.Passive != nil:
+		return passiveOutcome(*m.Passive, p.Passive.Window(m.HostID, m.Passive.WindowMinutes))
 	}
 	return Outcome{Unknown: true, MS: -1}
 }

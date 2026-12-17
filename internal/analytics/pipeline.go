@@ -212,6 +212,12 @@ func (s *Salts) Rotate(ctx context.Context) error {
 	return nil
 }
 
+// UpstreamObserver gets every request that reached (or tried to reach) an upstream. It runs on the
+// pipeline worker and must not block.
+type UpstreamObserver interface {
+	ObserveUpstream(hostID string, ts int64, upstreamError bool, upstreamMS int64)
+}
+
 // Pipeline turns access log datagrams into metrics and stored rows.
 type Pipeline struct {
 	w     *Writer
@@ -224,6 +230,7 @@ type Pipeline struct {
 	hosts    atomic.Pointer[Snapshot]
 	settings atomic.Pointer[Settings]
 	live     atomic.Pointer[Live]
+	upstream atomic.Pointer[UpstreamObserver]
 	lastLog  atomic.Int64 // unix ms of the last logged error
 }
 
@@ -256,6 +263,15 @@ func (p *Pipeline) SetSettings(s Settings) { p.settings.Store(&s) }
 // SetLive sets the live stream hub that Handle publishes every stored row to.
 func (p *Pipeline) SetLive(l *Live) { p.live.Store(l) }
 
+// SetUpstreamObserver sets the observer that Handle reports upstream requests to; nil = none.
+func (p *Pipeline) SetUpstreamObserver(o UpstreamObserver) {
+	if o == nil {
+		p.upstream.Store(nil)
+		return
+	}
+	p.upstream.Store(&o)
+}
+
 // Handle processes one datagram.
 func (p *Pipeline) Handle(b []byte) {
 	p.m.IngestLine()
@@ -275,6 +291,11 @@ func (p *Pipeline) Handle(b []byte) {
 		label = metrics.DefaultHost
 	}
 	p.m.ObserveRequest(label, r.Status, float64(r.RequestMS)/1000, r.BytesOut, r.BytesIn, r.UpstreamError)
+	if r.HostID != "" && (r.UpstreamStatus != 0 || r.UpstreamError) {
+		if o := p.upstream.Load(); o != nil {
+			(*o).ObserveUpstream(r.HostID, r.TS, r.UpstreamError, r.UpstreamMS)
+		}
+	}
 
 	if p.w == nil {
 		return

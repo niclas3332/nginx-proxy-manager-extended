@@ -149,6 +149,42 @@ func TestVisitorSaltPerDay(t *testing.T) {
 	}
 }
 
+type upstreamCall struct {
+	hostID string
+	ts     int64
+	err    bool
+	ms     int64
+}
+
+type recordObserver struct{ calls []upstreamCall }
+
+func (o *recordObserver) ObserveUpstream(hostID string, ts int64, upstreamError bool, upstreamMS int64) {
+	o.calls = append(o.calls, upstreamCall{hostID, ts, upstreamError, upstreamMS})
+}
+
+func TestHandleUpstreamObserver(t *testing.T) {
+	line := func(hostID, status, upstreamStatus, upstreamTime string) []byte {
+		b, err := json.Marshal(Line{
+			Msec: "1765886400.123", HostID: hostID, Host: "a.example", Method: "GET", URI: "/", Status: status,
+			BytesSent: "1", RequestLength: "1", RequestTime: "0.050", UpstreamTime: upstreamTime,
+			UpstreamAddr: "192.0.2.1:80", UpstreamStatus: upstreamStatus, RemoteAddr: "203.0.113.7",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return append([]byte("<190>Dec 16 12:00:00 npme: "), b...)
+	}
+	p := NewPipeline(nil, nil, metrics.New(), nil, nil, nil)
+	o := &recordObserver{}
+	p.SetUpstreamObserver(o)
+	p.Handle(line("h1", "502", "502", "0.040"))
+	p.Handle(line("h1", "404", "-", "-"))
+	p.Handle(line("", "502", "502", "0.040"))
+	if len(o.calls) != 1 || o.calls[0] != (upstreamCall{"h1", 1765886400123, true, 40}) {
+		t.Fatalf("calls %+v", o.calls)
+	}
+}
+
 func TestServeReadsDatagrams(t *testing.T) {
 	dir, err := os.MkdirTemp("", "npme")
 	if err != nil {

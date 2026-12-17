@@ -1,0 +1,19 @@
+package events
+
+const (
+	MonitorDown = "uptime.monitor_down"
+	MonitorUp   = "uptime.monitor_up"
+)
+
+func init() {
+	Register(Type{
+		ID: MonitorDown, Name: "Monitor down", Severity: Warning, HostScoped: true,
+		Description: "An uptime monitor is down.",
+		Fields:      []string{"monitor_id", "monitor_name", "monitor_type", "cause", "started_at"},
+	})
+	Register(Type{
+		ID: MonitorUp, Name: "Monitor up again", Severity: Info, HostScoped: true,
+		Description: "An uptime monitor is up again after an outage.",
+		Fields:      []string{"monitor_id", "monitor_name", "monitor_type", "started_at", "ended_at", "duration"},
+	})
+}
