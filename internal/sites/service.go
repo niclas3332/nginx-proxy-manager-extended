@@ -126,11 +126,13 @@ type Service struct {
 	now     func() time.Time
 	log     *slog.Logger
 
-	githubBase string
-	hc         *http.Client
-	version    string
+	gh *githubClient
 
 	slots chan struct{}
+
+	relMu    sync.Mutex      // release source writes (PUT, DELETE, the state after a check)
+	checking map[string]bool // site ID → a release check runs
+	checks   []time.Time     // manual release checks of the last minute
 
 	mu    sync.Mutex
 	busy  map[string]bool        // site ID → a deploy or delete runs
@@ -152,14 +154,25 @@ func New(o Options) *Service {
 	return &Service{
 		st: o.Store, repo: NewRepo(o.Store, o.Now), box: o.Box, audit: o.Audit, events: o.Events, metrics: o.Metrics,
 		hosts: o.Hosts, files: layout{dir: o.Dir}, limits: DefaultLimits, now: o.Now, log: o.Log,
-		githubBase: o.GitHubBaseURL, hc: o.HTTPClient, version: o.Version,
+		gh:    newGitHubClient(o.GitHubBaseURL, o.HTTPClient, o.Version, o.Now),
 		slots: make(chan struct{}, maxDeploys), busy: map[string]bool{}, locks: map[string]*sync.Mutex{},
+		checking: map[string]bool{},
 	}
 }
 
-// Run runs the background work of the sites until ctx ends.
+// Run runs the background work of the sites until ctx ends: the GitHub release poller (every 30 s). A release
+// download in flight is cancelled with ctx and its temporary files are removed.
 func (s *Service) Run(ctx context.Context) {
-	<-ctx.Done()
+	t := time.NewTicker(pollInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.pollDue(ctx)
+		}
+	}
 }
 
 // StorageBytes is the extracted size of all stored versions.
@@ -555,14 +568,30 @@ func (s *Service) Deploy(ctx context.Context, a Actor, ref string, body io.Reade
 		f.Close()
 		os.Remove(f.Name())
 	}()
+	res, _, err = s.storeVersion(ctx, a, site, f, size, sum, o)
+	return res, err
+}
+
+// Deploy stages for site.deploy_failed.
+const (
+	stageDownload = "download"
+	stageExtract  = "extract"
+	stageActivate = "activate"
+)
+
+// storeVersion extracts the spooled archive f, stores it as a new version and activates it when asked. The caller
+// holds the site's claim and a slot and removes f. stage says where an error happened (extract or activate). After
+// a failed `current` switch the version is stored: res is set and err is the switch error.
+func (s *Service) storeVersion(ctx context.Context, a Actor, site Site, f *os.File, size int64, sum string, o DeployOptions) (res DeployResult, stage string, err error) {
+	stage = stageExtract
 	vid, err := newID()
 	if err != nil {
-		return DeployResult{}, err
+		return DeployResult{}, stage, err
 	}
 	work := filepath.Join(s.files.tmp(), vid)
 	stats, err := Extract(ctx, f, size, work, s.limits, s.now())
 	if err != nil {
-		return DeployResult{}, err
+		return DeployResult{}, stage, err
 	}
 	v := Version{
 		ID: vid, SiteID: site.ID, Source: o.Source, SourceRef: o.SourceRef, Label: o.Label,
@@ -571,17 +600,18 @@ func (s *Service) Deploy(ctx context.Context, a Actor, ref string, body io.Reade
 	if o.DryRun {
 		os.RemoveAll(work)
 		v.ID = ""
-		return DeployResult{Version: v, Activated: o.Activate, DryRun: true}, nil
+		return DeployResult{Version: v, Activated: o.Activate, DryRun: true}, stage, nil
 	}
 	if err := os.MkdirAll(s.files.versions(site.ID), 0o755); err != nil {
 		os.RemoveAll(work)
-		return DeployResult{}, storageErr(fmt.Errorf("sites: create %s: %w", s.files.versions(site.ID), err))
+		return DeployResult{}, stage, storageErr(fmt.Errorf("sites: create %s: %w", s.files.versions(site.ID), err))
 	}
 	final := s.files.version(site.ID, vid)
 	if err := os.Rename(work, final); err != nil {
 		os.RemoveAll(work)
-		return DeployResult{}, fmt.Errorf("sites: move version: %w", err)
+		return DeployResult{}, stage, fmt.Errorf("sites: move version: %w", err)
 	}
+	stage = stageActivate
 
 	lk := s.siteLock(site.ID)
 	lk.Lock()
@@ -603,7 +633,7 @@ func (s *Service) Deploy(ctx context.Context, a Actor, ref string, body io.Reade
 	if err != nil {
 		lk.Unlock()
 		os.RemoveAll(final)
-		return DeployResult{}, err
+		return DeployResult{}, stage, err
 	}
 	s.storage.Add(v.SizeBytes)
 	var swapErr error
@@ -621,9 +651,9 @@ func (s *Service) Deploy(ctx context.Context, a Actor, ref string, body io.Reade
 	res = DeployResult{Version: v, Activated: o.Activate}
 	if swapErr != nil {
 		s.log.Error("switching a site to its new version failed (fixed at the next start)", "site", site.ID, "version", v.ID, "error", swapErr)
-		return res, swapErr
+		return res, stage, swapErr
 	}
-	return res, nil
+	return res, stage, nil
 }
 
 func (s *Service) publishDeployed(ctx context.Context, site Site, v Version, activated bool) {
