@@ -346,6 +346,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Import:   importSvc,
 		Events:   notifySvc,
 		Notify:   notifySvc,
+		Uptime:   up,
 		LoginIPs: loginIPs,
 		Now:      now,
 		Log:      log,

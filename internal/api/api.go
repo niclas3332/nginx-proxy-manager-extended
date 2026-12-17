@@ -27,6 +27,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/wizard"
 )
@@ -72,6 +73,8 @@ type Deps struct {
 	Events events.Publisher
 	// Notify serves the notification endpoints (channels, rules, history, settings, update status).
 	Notify *notify.Service
+	// Uptime serves the uptime monitors, incidents, status pages and uptime settings.
+	Uptime *uptime.Service
 	// LoginIPs remembers the networks of successful logins; nil disables "login from a new address".
 	LoginIPs *auth.LoginIPs
 	Now      func() time.Time
@@ -126,6 +129,8 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerAnalyticsLive(h, d)
 	registerAnalyticsCSV(h, d)
 	registerNotifications(h, d)
+	registerUptime(h, d)
+	registerStatusPages(h, d)
 	registerNPMImport(h, d)
 	registerAdminPort(h, d)
 	registerWizard(h, d)

@@ -67,7 +67,7 @@ type tlsBody struct {
 // HostFields are the fields of a host that a client can write.
 type HostFields struct {
 	Name         string        `json:"name" minLength:"1" example:"Shop"`
-	Kind         string        `json:"kind" example:"proxy" doc:"proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."`
+	Kind         string        `json:"kind" example:"proxy" doc:"proxy, redirect, stream, dead, admin or status. A status host serves a public status page (choose its monitors with create-status-page). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."`
 	Domains      []string      `json:"domains,omitempty" doc:"Not allowed for stream hosts"`
 	Proxy        *proxyBody    `json:"proxy,omitempty" doc:"Set if and only if kind is proxy"`
 	Redirect     *redirectBody `json:"redirect,omitempty" doc:"Set if and only if kind is redirect"`

@@ -20,6 +20,7 @@ const (
 	ScopeAnalyticsRead      Scope = "analytics:read"
 	ScopeLogsRead           Scope = "logs:read"
 	ScopeUptimeRead         Scope = "uptime:read"
+	ScopeUptimeWrite        Scope = "uptime:write"
 	ScopeNotificationsWrite Scope = "notifications:write"
 	ScopeNotificationsRead  Scope = "notifications:read"
 	ScopeConfigExport       Scope = "config:export"
@@ -34,6 +35,7 @@ const (
 	ScopeSitesDelete         Scope = "sites:delete"
 	ScopeAppsDelete          Scope = "apps:delete"
 	ScopeNotificationsDelete Scope = "notifications:delete"
+	ScopeUptimeDelete        Scope = "uptime:delete"
 	ScopeSecretsRead         Scope = "secrets:read"
 	ScopeConfigExportSecrets Scope = "config:export-secrets"
 	ScopeTokensWrite         Scope = "tokens:write"
@@ -45,13 +47,13 @@ var ErrUnknownScope = errors.New("unknown scope")
 var normalScopes = []Scope{
 	ScopeHostsRead, ScopeHostsWrite, ScopeCertsRead, ScopeCertsWrite,
 	ScopeSitesRead, ScopeSitesDeploy, ScopeAppsRead, ScopeAppsWrite,
-	ScopeAnalyticsRead, ScopeLogsRead, ScopeUptimeRead, ScopeNotificationsWrite,
+	ScopeAnalyticsRead, ScopeLogsRead, ScopeUptimeRead, ScopeUptimeWrite, ScopeNotificationsWrite,
 	ScopeNotificationsRead, ScopeConfigExport, ScopeAuditRead, ScopeTokensRead, ScopeMetricsRead,
 }
 
 var sensitiveScopes = []Scope{
 	ScopeHostsSnippets, ScopeHostsDelete, ScopeCertsDelete, ScopeSitesDelete,
-	ScopeAppsDelete, ScopeNotificationsDelete, ScopeSecretsRead, ScopeConfigExportSecrets,
+	ScopeAppsDelete, ScopeNotificationsDelete, ScopeUptimeDelete, ScopeSecretsRead, ScopeConfigExportSecrets,
 	ScopeTokensWrite, ScopeSettingsWrite,
 }
 

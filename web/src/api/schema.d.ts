@@ -1174,6 +1174,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/uptime": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the uptime settings */
+        get: operations["get-uptime-settings"];
+        /**
+         * Change the uptime settings
+         * @description Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. Turning default checks on creates the missing ones; turning them off creates no new ones and keeps the existing ones. Recorded in the audit log as settings.uptime_updated.
+         */
+        put: operations["update-uptime-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/setup/claim": {
         parameters: {
             query?: never;
@@ -1270,6 +1291,58 @@ export interface paths {
          */
         post: operations["check-setup-https"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/status-pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List status pages
+         * @description Public status pages. Each is served by a host of kind status; a page without host is a draft.
+         */
+        get: operations["list-status-pages"];
+        put?: never;
+        /**
+         * Create a status page
+         * @description Answers 201, or 200 with dry_run=true (nothing is saved). host_id must be a host of kind status without a page (else 422 invalid_input or 409 conflict); create that host first with create-host.
+         */
+        post: operations["create-status-page"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/status-pages/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a status page
+         * @description The page and public, what its visitors see now (also for a draft).
+         */
+        get: operations["get-status-page"];
+        /**
+         * Update a status page
+         * @description Replaces the page. Visitors see the change within a minute.
+         */
+        put: operations["update-status-page"];
+        post?: never;
+        /**
+         * Delete a status page
+         * @description The status host stays and answers 404 until it gets another page.
+         */
+        delete: operations["delete-status-page"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1382,6 +1455,195 @@ export interface paths {
         post?: never;
         /** Revoke an API token */
         delete: operations["revoke-token"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/uptime/incidents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List uptime incidents, newest first
+         * @description An incident starts when a monitor goes down and ends when it is up again or paused. API tokens only see incidents of the monitors they can read.
+         */
+        get: operations["list-uptime-incidents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/uptime/monitors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List uptime monitors
+         * @description Monitors with their current state, uptime and the last 24 hours. API tokens only see the monitors of hosts they have an uptime:read grant for; monitors without host need the grant on all resources.
+         */
+        get: operations["list-uptime-monitors"];
+        put?: never;
+        /**
+         * Create an uptime monitor
+         * @description Answers 201, or 200 with dry_run=true (nothing is saved). The monitor starts pending and runs its first check within a minute. A monitor with host_id needs uptime:write on that host and the host must exist (else 422 invalid_input); without host_id it needs uptime:write on all resources. Default checks of hosts are created by npme, not here. At most 1000 monitors.
+         */
+        post: operations["create-uptime-monitor"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/uptime/monitors/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get an uptime monitor */
+        get: operations["get-uptime-monitor"];
+        /**
+         * Update an uptime monitor
+         * @description Replaces the definition; the state stays. The fields name, type, host_id, http.url, http.host_header, http.verify_tls, http.follow_redirects and tcp of a default check (managed not empty) follow the host and cannot be changed. Sending other values for them answers 422 invalid_input. Moving a monitor to another host needs uptime:write on both hosts.
+         */
+        put: operations["update-uptime-monitor"];
+        post?: never;
+        /**
+         * Delete an uptime monitor
+         * @description Deletes the monitor with its results and incidents and removes it from status pages. A default check of a host answers 409 managed_monitor: pause it instead.
+         */
+        delete: operations["delete-uptime-monitor"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/uptime/monitors/{id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run a check now
+         * @description Runs the check now (up to the monitor's timeout) and returns its result; it is stored and counted like a scheduled check. A paused monitor is checked too, but nothing is stored and the result has state paused. At most 10 manual checks per minute (429 rate_limited). With dry_run=true only the monitor is checked to exist: no probe, and it does not count against the limit.
+         */
+        post: operations["check-uptime-monitor"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/uptime/monitors/{id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the uptime history of a monitor
+         * @description Checks, failures, uptime and response times per hour (24h, 7d, 30d) or per day (90d, 365d) from the hourly summaries, which are kept 400 days.
+         */
+        get: operations["get-uptime-history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/uptime/monitors/{id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause an uptime monitor
+         * @description Stops the checks; an open incident ends now. This is how to opt out of a default check. With dry_run=true it returns the monitor as it would be.
+         */
+        post: operations["pause-uptime-monitor"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/uptime/monitors/{id}/results": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the stored checks of a monitor
+         * @description Raw results, newest first. They are kept results_days days (GET /api/v1/settings/uptime): a range that starts earlier answers 422 range_outside_raw_retention; use get-uptime-history for longer ranges.
+         */
+        get: operations["list-uptime-results"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/uptime/monitors/{id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume an uptime monitor
+         * @description Starts the checks again; the monitor is pending until the next check (paused while its host is disabled). With dry_run=true it returns the monitor as it would be.
+         */
+        post: operations["resume-uptime-monitor"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/uptime/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the uptime overview
+         * @description Monitors per state, open incidents and the monitors that are down. API tokens only count the monitors they can read.
+         */
+        get: operations["get-uptime-overview"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1890,6 +2152,17 @@ export interface components {
             /** @description The new password, at least 12 characters */
             new_password: string;
         };
+        CheckUptimeMonitorOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CheckUptimeMonitorOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            /** @description Absent for a dry run */
+            result?: components["schemas"]["UptimeResultBody"];
+        };
         ClaimInputBody: {
             /**
              * Format: uri
@@ -2186,6 +2459,59 @@ export interface components {
             readonly $schema?: string;
             proxy_profile: components["schemas"]["ProxyProfileBody"];
         };
+        GetStatusPageOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetStatusPageOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description What visitors of the page see now */
+            public: components["schemas"]["PublicPageBody"];
+            status_page: components["schemas"]["StatusPageBody"];
+        };
+        GetUptimeHistoryOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetUptimeHistoryOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @enum {string} */
+            bucket: "hour" | "day";
+            /** @description Oldest first; buckets without checks are left out */
+            points: components["schemas"]["UptimeHistoryPointBody"][] | null;
+        };
+        GetUptimeMonitorOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetUptimeMonitorOutputBody.json
+             */
+            readonly $schema?: string;
+            monitor: components["schemas"]["UptimeMonitorBody"];
+        };
+        GetUptimeOverviewOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetUptimeOverviewOutputBody.json
+             */
+            readonly $schema?: string;
+            /** Format: int64 */
+            down: number;
+            down_monitors: components["schemas"]["UptimeDownMonitorBody"][] | null;
+            /** Format: int64 */
+            open_incidents: number;
+            /** Format: int64 */
+            paused: number;
+            /** Format: int64 */
+            pending: number;
+            /** Format: int64 */
+            unknown: number;
+            /** Format: int64 */
+            up: number;
+        };
         GrantBody: {
             /** @example * */
             id: string;
@@ -2205,7 +2531,7 @@ export interface components {
             enabled: boolean;
             id: string;
             /**
-             * @description proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required.
+             * @description proxy, redirect, stream, dead, admin or status. A status host serves a public status page (choose its monitors with create-status-page). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required.
              * @example proxy
              */
             kind: string;
@@ -2256,7 +2582,7 @@ export interface components {
             /** @description Create: default true. Update: default is the stored value. */
             enabled?: boolean;
             /**
-             * @description proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required.
+             * @description proxy, redirect, stream, dead, admin or status. A status host serves a public status page (choose its monitors with create-status-page). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required.
              * @example proxy
              */
             kind: string;
@@ -2537,6 +2863,46 @@ export interface components {
              */
             readonly $schema?: string;
             proxy_profiles: components["schemas"]["ProxyProfileBody"][] | null;
+        };
+        ListStatusPagesOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListStatusPagesOutputBody.json
+             */
+            readonly $schema?: string;
+            status_pages: components["schemas"]["StatusPageBody"][] | null;
+        };
+        ListUptimeIncidentsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListUptimeIncidentsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Newest first */
+            incidents: components["schemas"]["UptimeIncidentBody"][] | null;
+            /** @description Pass as cursor to get the next page; empty when this page has fewer incidents than limit */
+            next_cursor: string;
+        };
+        ListUptimeMonitorsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListUptimeMonitorsOutputBody.json
+             */
+            readonly $schema?: string;
+            monitors: components["schemas"]["UptimeMonitorBody"][] | null;
+        };
+        ListUptimeResultsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListUptimeResultsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Newest first */
+            results: components["schemas"]["UptimeResultBody"][] | null;
         };
         LocationBody: {
             forward_host?: string;
@@ -3181,6 +3547,50 @@ export interface components {
             /** @example Cloudflare */
             name: string;
         };
+        PublicDayBody: {
+            /** @example 2026-12-17 */
+            date: string;
+            /**
+             * Format: double
+             * @description null without checks
+             */
+            uptime: number | null;
+        };
+        PublicIncidentBody: {
+            /**
+             * Format: date-time
+             * @description null while ongoing
+             */
+            ended_at: string | null;
+            label: string;
+            /** Format: date-time */
+            started_at: string;
+        };
+        PublicMonitorBody: {
+            /** @description One per day of the instance time zone, oldest first */
+            days: components["schemas"]["PublicDayBody"][] | null;
+            label: string;
+            /** @enum {string} */
+            state: "up" | "down" | "unknown" | "paused";
+            /**
+             * Format: double
+             * @description Percent over history_days; null without checks
+             */
+            uptime: number | null;
+        };
+        PublicPageBody: {
+            description: string;
+            /** Format: int64 */
+            history_days: number;
+            /** @description Last 14 days, newest first */
+            incidents: components["schemas"]["PublicIncidentBody"][] | null;
+            monitors: components["schemas"]["PublicMonitorBody"][] | null;
+            /** @enum {string} */
+            overall: "operational" | "degraded" | "down";
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
         PushSubscriptionKeys: {
             /** @description base64url, from PushSubscription.toJSON() */
             auth: string;
@@ -3266,6 +3676,72 @@ export interface components {
             claimed: boolean;
             /** @description True when this request came through the admin host, where passkeys work */
             passkeys_available: boolean;
+        };
+        StatusPageBody: {
+            /** Format: date-time */
+            created_at: string;
+            description: string;
+            /**
+             * Format: int64
+             * @enum {integer}
+             */
+            history_days: 30 | 60 | 90;
+            /** @description Status host that serves the page; empty for a draft */
+            host_id: string;
+            id: string;
+            /** @description In display order */
+            monitors: components["schemas"]["StatusPageMonitorBody"][] | null;
+            name: string;
+            title: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        StatusPageChangeOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/StatusPageChangeOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            status_page: components["schemas"]["StatusPageBody"];
+        };
+        StatusPageInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/StatusPageInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Plain text under the title */
+            description?: string;
+            /**
+             * Format: int64
+             * @description Days of history on the page. Default 90.
+             * @enum {integer}
+             */
+            history_days?: 30 | 60 | 90;
+            /** @description A host of kind status that serves the page (one page per host). Empty: a draft that is not served. */
+            host_id?: string;
+            /** @description Monitors shown, in display order. Visitors only see the label, the state and the uptime, never targets or errors. */
+            monitors: components["schemas"]["StatusPageMonitorInputBody"][] | null;
+            /** @example Public status */
+            name: string;
+            /**
+             * @description Heading of the public page
+             * @example Example status
+             */
+            title: string;
+        };
+        StatusPageMonitorBody: {
+            /** @description Name shown to visitors */
+            label: string;
+            monitor_id: string;
+        };
+        StatusPageMonitorInputBody: {
+            /** @description Name shown to visitors. Default: the monitor name at save time. */
+            label?: string;
+            monitor_id: string;
         };
         StreamBody: {
             forward_host: string;
@@ -3418,6 +3894,34 @@ export interface components {
             /** @description Release page of the latest release */
             url: string;
         };
+        UpdateUptimeSettingsInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateUptimeSettingsInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Give every proxy host an http check and every TCP stream host a tcp check */
+            default_checks: boolean;
+            /** @description Give every proxy host a traffic check */
+            default_passive: boolean;
+            /**
+             * Format: int64
+             * @description Days raw check results are kept
+             * @example 7
+             */
+            results_days: number;
+        };
+        UpdateUptimeSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateUptimeSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description true when the settings were only validated and not saved */
+            dry_run: boolean;
+        };
         UpdateWizardInputBody: {
             /**
              * Format: uri
@@ -3437,6 +3941,384 @@ export interface components {
              * @enum {string}
              */
             status: "in_progress" | "completed" | "skipped";
+        };
+        UptimeCertBody: {
+            /** Format: int64 */
+            days: number;
+            host: string;
+            /** Format: int64 */
+            port: number;
+            server_name: string;
+            verify: boolean;
+        };
+        UptimeCertInputBody: {
+            /**
+             * Format: int64
+             * @description Fail when the certificate expires in fewer days, 1..365. Default 14.
+             */
+            days?: number;
+            /**
+             * @description IP address or host name to connect to
+             * @example shop.example.test
+             */
+            host: string;
+            /**
+             * Format: int64
+             * @description Default 443
+             */
+            port?: number;
+            /** @description TLS server name (SNI). Default: host. */
+            server_name?: string;
+            /** @description Verify the chain and the name. Default true. */
+            verify?: boolean;
+        };
+        UptimeDownMonitorBody: {
+            /** @description Error of the last check */
+            cause: string;
+            host_id: string;
+            id: string;
+            name: string;
+            /** Format: date-time */
+            since: string;
+        };
+        UptimeHTTPBody: {
+            /** @example 200-399 */
+            expected_status: string;
+            follow_redirects: boolean;
+            host_header: string;
+            keyword: string;
+            /** @description present or absent; empty without keyword */
+            keyword_mode: string;
+            /**
+             * Format: int64
+             * @description 0: off
+             */
+            max_response_ms: number;
+            /** @description GET or HEAD */
+            method: string;
+            url: string;
+            verify_tls: boolean;
+        };
+        UptimeHTTPInputBody: {
+            /**
+             * @description Status codes and ranges, comma separated, at most 10 parts. Default 200-399.
+             * @example 200-399
+             */
+            expected_status?: string;
+            /** @description Follow up to 5 redirects. Default true. */
+            follow_redirects?: boolean;
+            /** @description Host header to send instead of the URL's host */
+            host_header?: string;
+            /** @description Text (at most 200 bytes, case-sensitive) searched in the first 1 MiB of the body. Not with HEAD. */
+            keyword?: string;
+            /** @description present (default) or absent: whether the keyword must be in the body */
+            keyword_mode?: string;
+            /**
+             * Format: int64
+             * @description A slower answer fails the check. 0 (default): off.
+             */
+            max_response_ms?: number;
+            /**
+             * @description Default GET
+             * @enum {string}
+             */
+            method?: "GET" | "HEAD";
+            /**
+             * @description http or https URL without credentials
+             * @example https://shop.example.test/health
+             */
+            url: string;
+            /** @description Verify the certificate of an https URL. Default true. */
+            verify_tls?: boolean;
+        };
+        UptimeHistoryPointBody: {
+            /**
+             * Format: int64
+             * @description Average response time; null without one
+             */
+            avg_ms: number | null;
+            /** Format: int64 */
+            checks: number;
+            /**
+             * Format: int64
+             * @description Checks in state down
+             */
+            down: number;
+            /**
+             * Format: int64
+             * @description Failed checks
+             */
+            failed: number;
+            /**
+             * Format: int64
+             * @description Slowest response time; null without one
+             */
+            max_ms: number | null;
+            /** Format: date-time */
+            start: string;
+            /**
+             * Format: double
+             * @description Percent of the checks that were not down; null without checks
+             */
+            uptime: number | null;
+        };
+        UptimeHourBody: {
+            /** Format: int64 */
+            checks: number;
+            /**
+             * Format: int64
+             * @description Checks in state down
+             */
+            down: number;
+            /** Format: date-time */
+            start: string;
+        };
+        UptimeIncidentBody: {
+            /** @description Error of the check that opened the incident */
+            cause: string;
+            /**
+             * Format: int64
+             * @description Until ended_at, or until now while open
+             */
+            duration_seconds: number;
+            /**
+             * Format: date-time
+             * @description Absent while the incident is open
+             */
+            ended_at?: string;
+            id: string;
+            monitor_id: string;
+            monitor_name: string;
+            /** Format: date-time */
+            started_at: string;
+        };
+        UptimeMonitorBody: {
+            cert?: components["schemas"]["UptimeCertBody"];
+            /**
+             * Format: date-time
+             * @description Expiry of the certificate seen by the last https or cert check
+             */
+            cert_not_after?: string;
+            /** Format: date-time */
+            created_at: string;
+            enabled: boolean;
+            /** Format: int64 */
+            failure_threshold: number;
+            /**
+             * Format: int64
+             * @description Failed checks in a row
+             */
+            failures: number;
+            host_id: string;
+            http?: components["schemas"]["UptimeHTTPBody"];
+            id: string;
+            /** Format: int64 */
+            interval_seconds: number;
+            /** @description 24 hourly buckets, oldest first; the last one is the current hour */
+            last_24h: components["schemas"]["UptimeHourBody"][] | null;
+            /**
+             * Format: date-time
+             * @description Absent before the first check
+             */
+            last_check_at?: string;
+            /** @description Error of the last check, one of fixed texts such as timeout or HTTP 503 */
+            last_error: string;
+            /**
+             * Format: int64
+             * @description Response time of the last check in ms; -1 without one
+             */
+            last_ms: number;
+            /** @description Empty for your own monitors; http, tcp or passive for the default checks of a host, which cannot be deleted (pause them to opt out). Their name, type, host_id, http.url, http.host_header, http.verify_tls, http.follow_redirects and tcp follow the host and cannot be changed. */
+            managed: string;
+            name: string;
+            /** @description Empty without an open incident */
+            open_incident_id: string;
+            passive?: components["schemas"]["UptimePassiveBody"];
+            /** @description Traffic in the current window (passive monitors only) */
+            passive_window?: components["schemas"]["UptimePassiveWindowBody"];
+            /** @description Empty, paused (paused by a user) or host_disabled */
+            paused_reason: string;
+            ping?: components["schemas"]["UptimePingBody"];
+            /** @enum {string} */
+            severity: "warning" | "critical";
+            /** @enum {string} */
+            state: "pending" | "up" | "down" | "unknown" | "paused";
+            /** Format: date-time */
+            state_since: string;
+            tcp?: components["schemas"]["UptimeTCPBody"];
+            /** Format: int64 */
+            timeout_seconds: number;
+            /** @enum {string} */
+            type: "http" | "tcp" | "ping" | "cert" | "passive";
+            /** Format: date-time */
+            updated_at: string;
+            uptime: components["schemas"]["UptimePercentBody"];
+        };
+        UptimeMonitorChangeOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UptimeMonitorChangeOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            monitor: components["schemas"]["UptimeMonitorBody"];
+        };
+        UptimeMonitorInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UptimeMonitorInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Type cert only */
+            cert?: components["schemas"]["UptimeCertInputBody"];
+            /** @description Default true; false keeps the monitor paused */
+            enabled?: boolean;
+            /**
+             * Format: int64
+             * @description Failed checks in a row before the monitor is down, 1..10. 0 or omitted: 3 (passive: 2).
+             */
+            failure_threshold?: number;
+            /** @description Host the monitor belongs to: it follows the grants of the host and pauses while the host is disabled. Empty: no host (needs the scope on all resources). */
+            host_id?: string;
+            /** @description Type http only */
+            http?: components["schemas"]["UptimeHTTPInputBody"];
+            /**
+             * Format: int64
+             * @description 20..86400. 0 or omitted: 60 (cert: 21600). passive: always 60.
+             */
+            interval_seconds?: number;
+            /** @example Shop health */
+            name: string;
+            /** @description Type passive only; omitted: the defaults */
+            passive?: components["schemas"]["UptimePassiveInputBody"];
+            /** @description Type ping only */
+            ping?: components["schemas"]["UptimePingBody"];
+            /**
+             * @description Severity of the down notification. Default warning; critical is sent during quiet hours too.
+             * @enum {string}
+             */
+            severity?: "warning" | "critical";
+            /** @description Type tcp only */
+            tcp?: components["schemas"]["UptimeTCPBody"];
+            /**
+             * Format: int64
+             * @description 1..60 and shorter than the interval. 0 or omitted: 10 (cert: 15).
+             */
+            timeout_seconds?: number;
+            /**
+             * @description Set exactly the block of this type. passive (traffic check of a proxy host) needs host_id.
+             * @enum {string}
+             */
+            type: "http" | "tcp" | "ping" | "cert" | "passive";
+        };
+        UptimePassiveBody: {
+            /** Format: int64 */
+            error_rate_percent: number;
+            /** Format: int64 */
+            min_requests: number;
+            /** Format: int64 */
+            window_minutes: number;
+        };
+        UptimePassiveInputBody: {
+            /**
+             * Format: int64
+             * @description Fail when at least this share of the upstream requests fails, 5..100. Default 50.
+             */
+            error_rate_percent?: number;
+            /**
+             * Format: int64
+             * @description Only judge a window with at least this many requests. Default 10.
+             */
+            min_requests?: number;
+            /**
+             * Format: int64
+             * @description Window length in minutes, 1..60. Default 5.
+             */
+            window_minutes?: number;
+        };
+        UptimePassiveWindowBody: {
+            /**
+             * Format: int64
+             * @description Failed upstream requests (5xx or no answer)
+             */
+            errors: number;
+            /**
+             * Format: int64
+             * @description Upstream requests in the window
+             */
+            requests: number;
+        };
+        UptimePercentBody: {
+            /** Format: double */
+            d30: number | null;
+            /** Format: double */
+            d7: number | null;
+            /**
+             * Format: double
+             * @description Percent of the checks in the last 24 hours that were not down; null without checks
+             */
+            h24: number | null;
+        };
+        UptimePingBody: {
+            /**
+             * @description IP address or host name
+             * @example 192.0.2.10
+             */
+            host: string;
+        };
+        UptimeResultBody: {
+            error: string;
+            /**
+             * Format: int64
+             * @description Response time in ms; -1 without one
+             */
+            ms: number;
+            /** @description Whether the check passed */
+            ok: boolean;
+            /** @description up or down: the state of the monitor after the check (paused for a manual check of a paused monitor) */
+            state: string;
+            /**
+             * Format: int64
+             * @description HTTP status, 0 for other types
+             */
+            status_code: number;
+            /** Format: date-time */
+            time: string;
+        };
+        UptimeSettingsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UptimeSettingsBody.json
+             */
+            readonly $schema?: string;
+            /** @description Every proxy host gets an http check of its upstream and every TCP stream host a tcp check */
+            default_checks: boolean;
+            /** @description Every proxy host gets a traffic check (error rate of its upstream) */
+            default_passive: boolean;
+            /** @description Whether ping monitors can run in this container */
+            icmp_available: boolean;
+            /** @description How to enable ping when icmp_available is false; else empty */
+            icmp_hint: string;
+            /**
+             * Format: int64
+             * @description Days raw check results are kept; hourly summaries are kept 400 days
+             */
+            results_days: number;
+        };
+        UptimeTCPBody: {
+            /**
+             * @description IP address or host name
+             * @example 192.0.2.10
+             */
+            host: string;
+            /**
+             * Format: int64
+             * @example 5432
+             */
+            port: number;
         };
         VersionOutputBody: {
             /**
@@ -6587,6 +7469,71 @@ export interface operations {
             };
         };
     };
+    "get-uptime-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UptimeSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-uptime-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate the settings without saving them */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUptimeSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateUptimeSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "claim-instance": {
         parameters: {
             query?: never;
@@ -6765,6 +7712,174 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HttpsCheckOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-status-pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListStatusPagesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-status-page": {
+        parameters: {
+            query?: {
+                /** @description Validate the page without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StatusPageInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusPageChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-status-page": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetStatusPageOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-status-page": {
+        parameters: {
+            query?: {
+                /** @description Validate the page without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StatusPageInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusPageChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-status-page": {
+        parameters: {
+            query?: {
+                /** @description Validate the change without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusPageChangeOutputBody"];
                 };
             };
             /** @description Error */
@@ -6974,6 +8089,422 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-uptime-incidents": {
+        parameters: {
+            query?: {
+                /** @description Only incidents of this monitor */
+                monitor_id?: string;
+                /** @description Only open incidents */
+                open?: boolean;
+                /** @description Maximum number of incidents */
+                limit?: number;
+                /** @description next_cursor of the previous page */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListUptimeIncidentsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-uptime-monitors": {
+        parameters: {
+            query?: {
+                /** @description Only monitors of this host */
+                host_id?: string;
+                /** @description Only monitors of this type */
+                type?: "http" | "tcp" | "ping" | "cert" | "passive";
+                /** @description Only monitors in this state */
+                state?: "pending" | "up" | "down" | "unknown" | "paused";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListUptimeMonitorsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-uptime-monitor": {
+        parameters: {
+            query?: {
+                /** @description Validate the monitor without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UptimeMonitorInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UptimeMonitorChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-uptime-monitor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetUptimeMonitorOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-uptime-monitor": {
+        parameters: {
+            query?: {
+                /** @description Validate the monitor without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UptimeMonitorInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UptimeMonitorChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-uptime-monitor": {
+        parameters: {
+            query?: {
+                /** @description Validate the change without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UptimeMonitorChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "check-uptime-monitor": {
+        parameters: {
+            query?: {
+                /** @description Only check that the monitor exists: no probe, and it does not count against the limit */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckUptimeMonitorOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-uptime-history": {
+        parameters: {
+            query?: {
+                /** @description 24h, 7d and 30d give hourly points, 90d and 365d daily points (days of the instance time zone) */
+                range?: "24h" | "7d" | "30d" | "90d" | "365d";
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetUptimeHistoryOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "pause-uptime-monitor": {
+        parameters: {
+            query?: {
+                /** @description Validate the change without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UptimeMonitorChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-uptime-results": {
+        parameters: {
+            query?: {
+                /** @description Start (inclusive), RFC 3339 or unix ms. Default: to minus 24 h. Must be inside the raw retention (results_days). */
+                from?: string;
+                /** @description End (exclusive), RFC 3339 or unix ms. Default: now. */
+                to?: string;
+                /** @description Maximum number of results */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListUptimeResultsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "resume-uptime-monitor": {
+        parameters: {
+            query?: {
+                /** @description Validate the change without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UptimeMonitorChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-uptime-overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetUptimeOverviewOutputBody"];
+                };
             };
             /** @description Error */
             default: {

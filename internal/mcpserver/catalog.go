@@ -117,6 +117,26 @@ var catalog = []catalogEntry{
 	{op: "update-notification-settings"},
 	{op: "get-update-status"},
 
+	{op: "list-uptime-monitors"},
+	{op: "get-uptime-monitor"},
+	{op: "create-uptime-monitor"},
+	{op: "update-uptime-monitor", notes: []string{noteReplace}},
+	{op: "delete-uptime-monitor", notes: []string{noteDelete}},
+	{op: "pause-uptime-monitor"},
+	{op: "resume-uptime-monitor"},
+	{op: "check-uptime-monitor"},
+	{op: "list-uptime-results", notes: []string{noteRows}},
+	{op: "get-uptime-history"},
+	{op: "list-uptime-incidents"},
+	{op: "get-uptime-overview"},
+	{op: "get-uptime-settings"},
+	{op: "update-uptime-settings"},
+	{op: "list-status-pages"},
+	{op: "get-status-page"},
+	{op: "create-status-page"},
+	{op: "update-status-page", notes: []string{noteReplace}},
+	{op: "delete-status-page", notes: []string{noteDelete}},
+
 	{op: "list-audit"},
 	{op: "nginx-status"},
 	{op: "nginx-config"},
@@ -124,7 +144,8 @@ var catalog = []catalogEntry{
 	{op: "list-token-scopes"},
 }
 
-// openWorld are the operations that talk to an outside system (ACME CA, DNS provider or notification channel).
+// openWorld are the operations that talk to an outside system (ACME CA, DNS provider, notification channel or
+// the target of an uptime monitor).
 var openWorld = map[string]bool{
 	"create-certificate":        true,
 	"update-certificate":        true,
@@ -132,6 +153,7 @@ var openWorld = map[string]bool{
 	"create-dns-credential":     true,
 	"update-dns-credential":     true,
 	"test-notification-channel": true,
+	"check-uptime-monitor":      true,
 }
 
 type goOp struct {
@@ -370,7 +392,7 @@ func description(summary string, jop map[string]any, scope authz.Scope, dryRun b
 
 // annotations follow Ruling 14: GET is read-only; PUT and DELETE are destructive (PUT also idempotent);
 // POST is not destructive except disable-host; enable-host and disable-host are idempotent; only operations
-// that talk to the ACME CA, a DNS provider or a notification channel are open-world.
+// that talk to the ACME CA, a DNS provider, a notification channel or a monitored target are open-world.
 func annotations(op, method string) *mcp.ToolAnnotations {
 	a := &mcp.ToolAnnotations{OpenWorldHint: new(openWorld[op])}
 	switch method {

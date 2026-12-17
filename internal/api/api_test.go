@@ -27,6 +27,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 )
 
 type fixture struct {
@@ -103,6 +104,9 @@ func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixtur
 	if pub == nil {
 		d.Events = d.Notify
 	}
+	hostRepo := hosts.NewRepo(s, now)
+	d.Uptime = uptime.New(uptime.Options{Store: s, Audit: d.Audit, Events: d.Events, Now: now, Log: log,
+		Hosts: func(ctx context.Context) (hosts.State, error) { return hostRepo.LoadState(ctx, s.DB) }})
 	d.Import = npmimport.New(npmimport.Deps{Proxy: d.Proxy, Certs: d.Certs, Audit: d.Audit,
 		WorkDir: filepath.Join(t.TempDir(), "import"), ImportPath: t.TempDir(), Now: now, Log: log})
 	h, a := New(d)

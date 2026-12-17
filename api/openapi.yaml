@@ -874,6 +874,24 @@ components:
         - current_password
         - new_password
       type: object
+    CheckUptimeMonitorOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CheckUptimeMonitorOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        result:
+          $ref: "#/components/schemas/UptimeResultBody"
+          description: Absent for a dry run
+      required:
+        - dry_run
+      type: object
     ClaimInputBody:
       additionalProperties: false
       properties:
@@ -1396,6 +1414,109 @@ components:
       required:
         - proxy_profile
       type: object
+    GetStatusPageOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetStatusPageOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        public:
+          $ref: "#/components/schemas/PublicPageBody"
+          description: What visitors of the page see now
+        status_page:
+          $ref: "#/components/schemas/StatusPageBody"
+      required:
+        - status_page
+        - public
+      type: object
+    GetUptimeHistoryOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetUptimeHistoryOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        bucket:
+          enum:
+            - hour
+            - day
+          type: string
+        points:
+          description: Oldest first; buckets without checks are left out
+          items:
+            $ref: "#/components/schemas/UptimeHistoryPointBody"
+          type:
+            - array
+            - "null"
+      required:
+        - bucket
+        - points
+      type: object
+    GetUptimeMonitorOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetUptimeMonitorOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        monitor:
+          $ref: "#/components/schemas/UptimeMonitorBody"
+      required:
+        - monitor
+      type: object
+    GetUptimeOverviewOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetUptimeOverviewOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        down:
+          format: int64
+          type: integer
+        down_monitors:
+          items:
+            $ref: "#/components/schemas/UptimeDownMonitorBody"
+          type:
+            - array
+            - "null"
+        open_incidents:
+          format: int64
+          type: integer
+        paused:
+          format: int64
+          type: integer
+        pending:
+          format: int64
+          type: integer
+        unknown:
+          format: int64
+          type: integer
+        up:
+          format: int64
+          type: integer
+      required:
+        - up
+        - down
+        - pending
+        - unknown
+        - paused
+        - open_incidents
+        - down_monitors
+      type: object
     GrantBody:
       additionalProperties: false
       properties:
@@ -1439,7 +1560,7 @@ components:
         id:
           type: string
         kind:
-          description: "proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."
+          description: "proxy, redirect, stream, dead, admin or status. A status host serves a public status page (choose its monitors with create-status-page). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."
           examples:
             - proxy
           type: string
@@ -1536,7 +1657,7 @@ components:
           description: "Create: default true. Update: default is the stored value."
           type: boolean
         kind:
-          description: "proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."
+          description: "proxy, redirect, stream, dead, admin or status. A status host serves a public status page (choose its monitors with create-status-page). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."
           examples:
             - proxy
           type: string
@@ -2131,6 +2252,88 @@ components:
             - "null"
       required:
         - proxy_profiles
+      type: object
+    ListStatusPagesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListStatusPagesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        status_pages:
+          items:
+            $ref: "#/components/schemas/StatusPageBody"
+          type:
+            - array
+            - "null"
+      required:
+        - status_pages
+      type: object
+    ListUptimeIncidentsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListUptimeIncidentsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        incidents:
+          description: Newest first
+          items:
+            $ref: "#/components/schemas/UptimeIncidentBody"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as cursor to get the next page; empty when this page has fewer incidents than limit
+          type: string
+      required:
+        - incidents
+        - next_cursor
+      type: object
+    ListUptimeMonitorsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListUptimeMonitorsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        monitors:
+          items:
+            $ref: "#/components/schemas/UptimeMonitorBody"
+          type:
+            - array
+            - "null"
+      required:
+        - monitors
+      type: object
+    ListUptimeResultsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListUptimeResultsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        results:
+          description: Newest first
+          items:
+            $ref: "#/components/schemas/UptimeResultBody"
+          type:
+            - array
+            - "null"
+      required:
+        - results
       type: object
     LocationBody:
       additionalProperties: false
@@ -3370,6 +3573,114 @@ components:
         - header
         - cidrs
       type: object
+    PublicDayBody:
+      additionalProperties: false
+      properties:
+        date:
+          examples:
+            - "2026-12-17"
+          type: string
+        uptime:
+          description: null without checks
+          format: double
+          type:
+            - number
+            - "null"
+      required:
+        - date
+        - uptime
+      type: object
+    PublicIncidentBody:
+      additionalProperties: false
+      properties:
+        ended_at:
+          description: null while ongoing
+          format: date-time
+          type:
+            - string
+            - "null"
+        label:
+          type: string
+        started_at:
+          format: date-time
+          type: string
+      required:
+        - label
+        - started_at
+        - ended_at
+      type: object
+    PublicMonitorBody:
+      additionalProperties: false
+      properties:
+        days:
+          description: One per day of the instance time zone, oldest first
+          items:
+            $ref: "#/components/schemas/PublicDayBody"
+          type:
+            - array
+            - "null"
+        label:
+          type: string
+        state:
+          enum:
+            - up
+            - down
+            - unknown
+            - paused
+          type: string
+        uptime:
+          description: Percent over history_days; null without checks
+          format: double
+          type:
+            - number
+            - "null"
+      required:
+        - label
+        - state
+        - uptime
+        - days
+      type: object
+    PublicPageBody:
+      additionalProperties: false
+      properties:
+        description:
+          type: string
+        history_days:
+          format: int64
+          type: integer
+        incidents:
+          description: Last 14 days, newest first
+          items:
+            $ref: "#/components/schemas/PublicIncidentBody"
+          type:
+            - array
+            - "null"
+        monitors:
+          items:
+            $ref: "#/components/schemas/PublicMonitorBody"
+          type:
+            - array
+            - "null"
+        overall:
+          enum:
+            - operational
+            - degraded
+            - down
+          type: string
+        title:
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - title
+        - description
+        - overall
+        - updated_at
+        - history_days
+        - monitors
+        - incidents
+      type: object
     PushSubscriptionKeys:
       additionalProperties: false
       properties:
@@ -3529,6 +3840,147 @@ components:
       required:
         - claimed
         - passkeys_available
+      type: object
+    StatusPageBody:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        description:
+          type: string
+        history_days:
+          enum:
+            - 30
+            - 60
+            - 90
+          format: int64
+          type: integer
+        host_id:
+          description: Status host that serves the page; empty for a draft
+          type: string
+        id:
+          type: string
+        monitors:
+          description: In display order
+          items:
+            $ref: "#/components/schemas/StatusPageMonitorBody"
+          type:
+            - array
+            - "null"
+        name:
+          type: string
+        title:
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - name
+        - host_id
+        - title
+        - description
+        - history_days
+        - monitors
+        - created_at
+        - updated_at
+      type: object
+    StatusPageChangeOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/StatusPageChangeOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        status_page:
+          $ref: "#/components/schemas/StatusPageBody"
+      required:
+        - status_page
+        - dry_run
+      type: object
+    StatusPageInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/StatusPageInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        description:
+          description: Plain text under the title
+          maxLength: 1000
+          type: string
+        history_days:
+          description: Days of history on the page. Default 90.
+          enum:
+            - 30
+            - 60
+            - 90
+          format: int64
+          type: integer
+        host_id:
+          description: "A host of kind status that serves the page (one page per host). Empty: a draft that is not served."
+          maxLength: 64
+          type: string
+        monitors:
+          description: Monitors shown, in display order. Visitors only see the label, the state and the uptime, never targets or errors.
+          items:
+            $ref: "#/components/schemas/StatusPageMonitorInputBody"
+          maxItems: 50
+          minItems: 1
+          type:
+            - array
+            - "null"
+        name:
+          examples:
+            - Public status
+          maxLength: 100
+          minLength: 1
+          type: string
+        title:
+          description: Heading of the public page
+          examples:
+            - Example status
+          maxLength: 100
+          minLength: 1
+          type: string
+      required:
+        - name
+        - title
+        - monitors
+      type: object
+    StatusPageMonitorBody:
+      additionalProperties: false
+      properties:
+        label:
+          description: Name shown to visitors
+          type: string
+        monitor_id:
+          type: string
+      required:
+        - monitor_id
+        - label
+      type: object
+    StatusPageMonitorInputBody:
+      additionalProperties: false
+      properties:
+        label:
+          description: "Name shown to visitors. Default: the monitor name at save time."
+          maxLength: 100
+          type: string
+        monitor_id:
+          maxLength: 64
+          type: string
+      required:
+        - monitor_id
       type: object
     StreamBody:
       additionalProperties: false
@@ -3776,6 +4228,51 @@ components:
         - available
         - error
       type: object
+    UpdateUptimeSettingsInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateUptimeSettingsInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        default_checks:
+          description: Give every proxy host an http check and every TCP stream host a tcp check
+          type: boolean
+        default_passive:
+          description: Give every proxy host a traffic check
+          type: boolean
+        results_days:
+          description: Days raw check results are kept
+          examples:
+            - 7
+          format: int64
+          maximum: 90
+          minimum: 1
+          type: integer
+      required:
+        - default_checks
+        - default_passive
+        - results_days
+      type: object
+    UpdateUptimeSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateUptimeSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          description: true when the settings were only validated and not saved
+          type: boolean
+      required:
+        - dry_run
+      type: object
     UpdateWizardInputBody:
       additionalProperties: false
       properties:
@@ -3805,6 +4302,647 @@ components:
           type: string
       required:
         - status
+      type: object
+    UptimeCertBody:
+      additionalProperties: false
+      properties:
+        days:
+          format: int64
+          type: integer
+        host:
+          type: string
+        port:
+          format: int64
+          type: integer
+        server_name:
+          type: string
+        verify:
+          type: boolean
+      required:
+        - host
+        - port
+        - server_name
+        - days
+        - verify
+      type: object
+    UptimeCertInputBody:
+      additionalProperties: false
+      properties:
+        days:
+          description: Fail when the certificate expires in fewer days, 1..365. Default 14.
+          format: int64
+          maximum: 365
+          minimum: 0
+          type: integer
+        host:
+          description: IP address or host name to connect to
+          examples:
+            - shop.example.test
+          maxLength: 253
+          type: string
+        port:
+          description: Default 443
+          format: int64
+          maximum: 65535
+          minimum: 0
+          type: integer
+        server_name:
+          description: "TLS server name (SNI). Default: host."
+          maxLength: 253
+          type: string
+        verify:
+          description: Verify the chain and the name. Default true.
+          type: boolean
+      required:
+        - host
+      type: object
+    UptimeDownMonitorBody:
+      additionalProperties: false
+      properties:
+        cause:
+          description: Error of the last check
+          type: string
+        host_id:
+          type: string
+        id:
+          type: string
+        name:
+          type: string
+        since:
+          format: date-time
+          type: string
+      required:
+        - id
+        - name
+        - host_id
+        - since
+        - cause
+      type: object
+    UptimeHTTPBody:
+      additionalProperties: false
+      properties:
+        expected_status:
+          examples:
+            - 200-399
+          type: string
+        follow_redirects:
+          type: boolean
+        host_header:
+          type: string
+        keyword:
+          type: string
+        keyword_mode:
+          description: present or absent; empty without keyword
+          type: string
+        max_response_ms:
+          description: "0: off"
+          format: int64
+          type: integer
+        method:
+          description: GET or HEAD
+          type: string
+        url:
+          type: string
+        verify_tls:
+          type: boolean
+      required:
+        - url
+        - method
+        - expected_status
+        - keyword
+        - keyword_mode
+        - max_response_ms
+        - follow_redirects
+        - verify_tls
+        - host_header
+      type: object
+    UptimeHTTPInputBody:
+      additionalProperties: false
+      properties:
+        expected_status:
+          description: Status codes and ranges, comma separated, at most 10 parts. Default 200-399.
+          examples:
+            - 200-399
+          maxLength: 100
+          type: string
+        follow_redirects:
+          description: Follow up to 5 redirects. Default true.
+          type: boolean
+        host_header:
+          description: Host header to send instead of the URL's host
+          maxLength: 260
+          type: string
+        keyword:
+          description: Text (at most 200 bytes, case-sensitive) searched in the first 1 MiB of the body. Not with HEAD.
+          type: string
+        keyword_mode:
+          description: "present (default) or absent: whether the keyword must be in the body"
+          type: string
+        max_response_ms:
+          description: "A slower answer fails the check. 0 (default): off."
+          format: int64
+          maximum: 60000
+          minimum: 0
+          type: integer
+        method:
+          description: Default GET
+          enum:
+            - GET
+            - HEAD
+          type: string
+        url:
+          description: http or https URL without credentials
+          examples:
+            - https://shop.example.test/health
+          maxLength: 2048
+          type: string
+        verify_tls:
+          description: Verify the certificate of an https URL. Default true.
+          type: boolean
+      required:
+        - url
+      type: object
+    UptimeHistoryPointBody:
+      additionalProperties: false
+      properties:
+        avg_ms:
+          description: Average response time; null without one
+          format: int64
+          type:
+            - integer
+            - "null"
+        checks:
+          format: int64
+          type: integer
+        down:
+          description: Checks in state down
+          format: int64
+          type: integer
+        failed:
+          description: Failed checks
+          format: int64
+          type: integer
+        max_ms:
+          description: Slowest response time; null without one
+          format: int64
+          type:
+            - integer
+            - "null"
+        start:
+          format: date-time
+          type: string
+        uptime:
+          description: Percent of the checks that were not down; null without checks
+          format: double
+          type:
+            - number
+            - "null"
+      required:
+        - start
+        - checks
+        - failed
+        - down
+        - uptime
+        - avg_ms
+        - max_ms
+      type: object
+    UptimeHourBody:
+      additionalProperties: false
+      properties:
+        checks:
+          format: int64
+          type: integer
+        down:
+          description: Checks in state down
+          format: int64
+          type: integer
+        start:
+          format: date-time
+          type: string
+      required:
+        - start
+        - checks
+        - down
+      type: object
+    UptimeIncidentBody:
+      additionalProperties: false
+      properties:
+        cause:
+          description: Error of the check that opened the incident
+          type: string
+        duration_seconds:
+          description: Until ended_at, or until now while open
+          format: int64
+          type: integer
+        ended_at:
+          description: Absent while the incident is open
+          format: date-time
+          type: string
+        id:
+          type: string
+        monitor_id:
+          type: string
+        monitor_name:
+          type: string
+        started_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - monitor_id
+        - monitor_name
+        - started_at
+        - cause
+        - duration_seconds
+      type: object
+    UptimeMonitorBody:
+      additionalProperties: false
+      properties:
+        cert:
+          $ref: "#/components/schemas/UptimeCertBody"
+        cert_not_after:
+          description: Expiry of the certificate seen by the last https or cert check
+          format: date-time
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        enabled:
+          type: boolean
+        failure_threshold:
+          format: int64
+          type: integer
+        failures:
+          description: Failed checks in a row
+          format: int64
+          type: integer
+        host_id:
+          type: string
+        http:
+          $ref: "#/components/schemas/UptimeHTTPBody"
+        id:
+          type: string
+        interval_seconds:
+          format: int64
+          type: integer
+        last_24h:
+          description: 24 hourly buckets, oldest first; the last one is the current hour
+          items:
+            $ref: "#/components/schemas/UptimeHourBody"
+          type:
+            - array
+            - "null"
+        last_check_at:
+          description: Absent before the first check
+          format: date-time
+          type: string
+        last_error:
+          description: Error of the last check, one of fixed texts such as timeout or HTTP 503
+          type: string
+        last_ms:
+          description: Response time of the last check in ms; -1 without one
+          format: int64
+          type: integer
+        managed:
+          description: Empty for your own monitors; http, tcp or passive for the default checks of a host, which cannot be deleted (pause them to opt out). Their name, type, host_id, http.url, http.host_header, http.verify_tls, http.follow_redirects and tcp follow the host and cannot be changed.
+          type: string
+        name:
+          type: string
+        open_incident_id:
+          description: Empty without an open incident
+          type: string
+        passive:
+          $ref: "#/components/schemas/UptimePassiveBody"
+        passive_window:
+          $ref: "#/components/schemas/UptimePassiveWindowBody"
+          description: Traffic in the current window (passive monitors only)
+        paused_reason:
+          description: Empty, paused (paused by a user) or host_disabled
+          type: string
+        ping:
+          $ref: "#/components/schemas/UptimePingBody"
+        severity:
+          enum:
+            - warning
+            - critical
+          type: string
+        state:
+          enum:
+            - pending
+            - up
+            - down
+            - unknown
+            - paused
+          type: string
+        state_since:
+          format: date-time
+          type: string
+        tcp:
+          $ref: "#/components/schemas/UptimeTCPBody"
+        timeout_seconds:
+          format: int64
+          type: integer
+        type:
+          enum:
+            - http
+            - tcp
+            - ping
+            - cert
+            - passive
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+        uptime:
+          $ref: "#/components/schemas/UptimePercentBody"
+      required:
+        - id
+        - name
+        - type
+        - enabled
+        - host_id
+        - managed
+        - interval_seconds
+        - timeout_seconds
+        - failure_threshold
+        - severity
+        - state
+        - paused_reason
+        - state_since
+        - failures
+        - last_ms
+        - last_error
+        - open_incident_id
+        - uptime
+        - last_24h
+        - created_at
+        - updated_at
+      type: object
+    UptimeMonitorChangeOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UptimeMonitorChangeOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        monitor:
+          $ref: "#/components/schemas/UptimeMonitorBody"
+      required:
+        - monitor
+        - dry_run
+      type: object
+    UptimeMonitorInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UptimeMonitorInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        cert:
+          $ref: "#/components/schemas/UptimeCertInputBody"
+          description: Type cert only
+        enabled:
+          description: Default true; false keeps the monitor paused
+          type: boolean
+        failure_threshold:
+          description: "Failed checks in a row before the monitor is down, 1..10. 0 or omitted: 3 (passive: 2)."
+          format: int64
+          maximum: 10
+          minimum: 0
+          type: integer
+        host_id:
+          description: "Host the monitor belongs to: it follows the grants of the host and pauses while the host is disabled. Empty: no host (needs the scope on all resources)."
+          maxLength: 64
+          type: string
+        http:
+          $ref: "#/components/schemas/UptimeHTTPInputBody"
+          description: Type http only
+        interval_seconds:
+          description: "20..86400. 0 or omitted: 60 (cert: 21600). passive: always 60."
+          format: int64
+          maximum: 86400
+          minimum: 0
+          type: integer
+        name:
+          examples:
+            - Shop health
+          maxLength: 100
+          minLength: 1
+          type: string
+        passive:
+          $ref: "#/components/schemas/UptimePassiveInputBody"
+          description: "Type passive only; omitted: the defaults"
+        ping:
+          $ref: "#/components/schemas/UptimePingBody"
+          description: Type ping only
+        severity:
+          description: Severity of the down notification. Default warning; critical is sent during quiet hours too.
+          enum:
+            - warning
+            - critical
+          type: string
+        tcp:
+          $ref: "#/components/schemas/UptimeTCPBody"
+          description: Type tcp only
+        timeout_seconds:
+          description: "1..60 and shorter than the interval. 0 or omitted: 10 (cert: 15)."
+          format: int64
+          maximum: 60
+          minimum: 0
+          type: integer
+        type:
+          description: Set exactly the block of this type. passive (traffic check of a proxy host) needs host_id.
+          enum:
+            - http
+            - tcp
+            - ping
+            - cert
+            - passive
+          type: string
+      required:
+        - name
+        - type
+      type: object
+    UptimePassiveBody:
+      additionalProperties: false
+      properties:
+        error_rate_percent:
+          format: int64
+          type: integer
+        min_requests:
+          format: int64
+          type: integer
+        window_minutes:
+          format: int64
+          type: integer
+      required:
+        - error_rate_percent
+        - min_requests
+        - window_minutes
+      type: object
+    UptimePassiveInputBody:
+      additionalProperties: false
+      properties:
+        error_rate_percent:
+          description: Fail when at least this share of the upstream requests fails, 5..100. Default 50.
+          format: int64
+          maximum: 100
+          minimum: 0
+          type: integer
+        min_requests:
+          description: Only judge a window with at least this many requests. Default 10.
+          format: int64
+          maximum: 100000
+          minimum: 0
+          type: integer
+        window_minutes:
+          description: Window length in minutes, 1..60. Default 5.
+          format: int64
+          maximum: 60
+          minimum: 0
+          type: integer
+      type: object
+    UptimePassiveWindowBody:
+      additionalProperties: false
+      properties:
+        errors:
+          description: Failed upstream requests (5xx or no answer)
+          format: int64
+          type: integer
+        requests:
+          description: Upstream requests in the window
+          format: int64
+          type: integer
+      required:
+        - requests
+        - errors
+      type: object
+    UptimePercentBody:
+      additionalProperties: false
+      properties:
+        d30:
+          format: double
+          type:
+            - number
+            - "null"
+        d7:
+          format: double
+          type:
+            - number
+            - "null"
+        h24:
+          description: Percent of the checks in the last 24 hours that were not down; null without checks
+          format: double
+          type:
+            - number
+            - "null"
+      required:
+        - h24
+        - d7
+        - d30
+      type: object
+    UptimePingBody:
+      additionalProperties: false
+      properties:
+        host:
+          description: IP address or host name
+          examples:
+            - 192.0.2.10
+          maxLength: 253
+          type: string
+      required:
+        - host
+      type: object
+    UptimeResultBody:
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+        ms:
+          description: Response time in ms; -1 without one
+          format: int64
+          type: integer
+        ok:
+          description: Whether the check passed
+          type: boolean
+        state:
+          description: "up or down: the state of the monitor after the check (paused for a manual check of a paused monitor)"
+          type: string
+        status_code:
+          description: HTTP status, 0 for other types
+          format: int64
+          type: integer
+        time:
+          format: date-time
+          type: string
+      required:
+        - time
+        - ok
+        - state
+        - ms
+        - status_code
+        - error
+      type: object
+    UptimeSettingsBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UptimeSettingsBody.json
+          format: uri
+          readOnly: true
+          type: string
+        default_checks:
+          description: Every proxy host gets an http check of its upstream and every TCP stream host a tcp check
+          type: boolean
+        default_passive:
+          description: Every proxy host gets a traffic check (error rate of its upstream)
+          type: boolean
+        icmp_available:
+          description: Whether ping monitors can run in this container
+          type: boolean
+        icmp_hint:
+          description: How to enable ping when icmp_available is false; else empty
+          type: string
+        results_days:
+          description: Days raw check results are kept; hourly summaries are kept 400 days
+          format: int64
+          type: integer
+      required:
+        - default_checks
+        - default_passive
+        - results_days
+        - icmp_available
+        - icmp_hint
+      type: object
+    UptimeTCPBody:
+      additionalProperties: false
+      properties:
+        host:
+          description: IP address or host name
+          examples:
+            - 192.0.2.10
+          maxLength: 253
+          type: string
+        port:
+          examples:
+            - 5432
+          format: int64
+          maximum: 65535
+          minimum: 1
+          type: integer
+      required:
+        - host
+        - port
       type: object
     VersionOutputBody:
       additionalProperties: false
@@ -7568,6 +8706,64 @@ paths:
       summary: Change the notification settings
       tags:
         - notifications
+  /api/v1/settings/uptime:
+    get:
+      operationId: get-uptime-settings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UptimeSettingsBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the uptime settings
+      tags:
+        - uptime
+    put:
+      description: Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. Turning default checks on creates the missing ones; turning them off creates no new ones and keeps the existing ones. Recorded in the audit log as settings.uptime_updated.
+      operationId: update-uptime-settings
+      parameters:
+        - description: Validate the settings without saving them
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the settings without saving them
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateUptimeSettingsInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateUptimeSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Change the uptime settings
+      tags:
+        - uptime
   /api/v1/setup/claim:
     post:
       description: "Creates the admin account and logs it in. Only works once. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing)."
@@ -7724,6 +8920,170 @@ paths:
       summary: Check that nginx serves a trusted certificate for a domain
       tags:
         - setup
+  /api/v1/status-pages:
+    get:
+      description: Public status pages. Each is served by a host of kind status; a page without host is a draft.
+      operationId: list-status-pages
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListStatusPagesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List status pages
+      tags:
+        - uptime
+    post:
+      description: Answers 201, or 200 with dry_run=true (nothing is saved). host_id must be a host of kind status without a page (else 422 invalid_input or 409 conflict); create that host first with create-host.
+      operationId: create-status-page
+      parameters:
+        - description: Validate the page without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the page without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StatusPageInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusPageChangeOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Create a status page
+      tags:
+        - uptime
+  /api/v1/status-pages/{id}:
+    delete:
+      description: The status host stays and answers 404 until it gets another page.
+      operationId: delete-status-page
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusPageChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete a status page
+      tags:
+        - uptime
+    get:
+      description: The page and public, what its visitors see now (also for a draft).
+      operationId: get-status-page
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetStatusPageOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get a status page
+      tags:
+        - uptime
+    put:
+      description: Replaces the page. Visitors see the change within a minute.
+      operationId: update-status-page
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate the page without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the page without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StatusPageInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusPageChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Update a status page
+      tags:
+        - uptime
   /api/v1/system/update:
     get:
       description: The result of the last daily check for a new npme release on GitHub.
@@ -7888,3 +9248,491 @@ paths:
       summary: Revoke an API token
       tags:
         - tokens
+  /api/v1/uptime/incidents:
+    get:
+      description: An incident starts when a monitor goes down and ends when it is up again or paused. API tokens only see incidents of the monitors they can read.
+      operationId: list-uptime-incidents
+      parameters:
+        - description: Only incidents of this monitor
+          explode: false
+          in: query
+          name: monitor_id
+          schema:
+            description: Only incidents of this monitor
+            maxLength: 64
+            type: string
+        - description: Only open incidents
+          explode: false
+          in: query
+          name: open
+          schema:
+            description: Only open incidents
+            type: boolean
+        - description: Maximum number of incidents
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of incidents
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+        - description: next_cursor of the previous page
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: next_cursor of the previous page
+            maxLength: 100
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListUptimeIncidentsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List uptime incidents, newest first
+      tags:
+        - uptime
+  /api/v1/uptime/monitors:
+    get:
+      description: Monitors with their current state, uptime and the last 24 hours. API tokens only see the monitors of hosts they have an uptime:read grant for; monitors without host need the grant on all resources.
+      operationId: list-uptime-monitors
+      parameters:
+        - description: Only monitors of this host
+          explode: false
+          in: query
+          name: host_id
+          schema:
+            description: Only monitors of this host
+            maxLength: 64
+            type: string
+        - description: Only monitors of this type
+          explode: false
+          in: query
+          name: type
+          schema:
+            description: Only monitors of this type
+            enum:
+              - http
+              - tcp
+              - ping
+              - cert
+              - passive
+            type: string
+        - description: Only monitors in this state
+          explode: false
+          in: query
+          name: state
+          schema:
+            description: Only monitors in this state
+            enum:
+              - pending
+              - up
+              - down
+              - unknown
+              - paused
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListUptimeMonitorsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List uptime monitors
+      tags:
+        - uptime
+    post:
+      description: Answers 201, or 200 with dry_run=true (nothing is saved). The monitor starts pending and runs its first check within a minute. A monitor with host_id needs uptime:write on that host and the host must exist (else 422 invalid_input); without host_id it needs uptime:write on all resources. Default checks of hosts are created by npme, not here. At most 1000 monitors.
+      operationId: create-uptime-monitor
+      parameters:
+        - description: Validate the monitor without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the monitor without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UptimeMonitorInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UptimeMonitorChangeOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Create an uptime monitor
+      tags:
+        - uptime
+  /api/v1/uptime/monitors/{id}:
+    delete:
+      description: "Deletes the monitor with its results and incidents and removes it from status pages. A default check of a host answers 409 managed_monitor: pause it instead."
+      operationId: delete-uptime-monitor
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UptimeMonitorChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete an uptime monitor
+      tags:
+        - uptime
+    get:
+      operationId: get-uptime-monitor
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetUptimeMonitorOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get an uptime monitor
+      tags:
+        - uptime
+    put:
+      description: Replaces the definition; the state stays. The fields name, type, host_id, http.url, http.host_header, http.verify_tls, http.follow_redirects and tcp of a default check (managed not empty) follow the host and cannot be changed. Sending other values for them answers 422 invalid_input. Moving a monitor to another host needs uptime:write on both hosts.
+      operationId: update-uptime-monitor
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate the monitor without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the monitor without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UptimeMonitorInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UptimeMonitorChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Update an uptime monitor
+      tags:
+        - uptime
+  /api/v1/uptime/monitors/{id}/check:
+    post:
+      description: "Runs the check now (up to the monitor's timeout) and returns its result; it is stored and counted like a scheduled check. A paused monitor is checked too, but nothing is stored and the result has state paused. At most 10 manual checks per minute (429 rate_limited). With dry_run=true only the monitor is checked to exist: no probe, and it does not count against the limit."
+      operationId: check-uptime-monitor
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: "Only check that the monitor exists: no probe, and it does not count against the limit"
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: "Only check that the monitor exists: no probe, and it does not count against the limit"
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckUptimeMonitorOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Run a check now
+      tags:
+        - uptime
+  /api/v1/uptime/monitors/{id}/history:
+    get:
+      description: Checks, failures, uptime and response times per hour (24h, 7d, 30d) or per day (90d, 365d) from the hourly summaries, which are kept 400 days.
+      operationId: get-uptime-history
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: 24h, 7d and 30d give hourly points, 90d and 365d daily points (days of the instance time zone)
+          explode: false
+          in: query
+          name: range
+          schema:
+            default: 24h
+            description: 24h, 7d and 30d give hourly points, 90d and 365d daily points (days of the instance time zone)
+            enum:
+              - 24h
+              - 7d
+              - 30d
+              - 90d
+              - 365d
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetUptimeHistoryOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the uptime history of a monitor
+      tags:
+        - uptime
+  /api/v1/uptime/monitors/{id}/pause:
+    post:
+      description: Stops the checks; an open incident ends now. This is how to opt out of a default check. With dry_run=true it returns the monitor as it would be.
+      operationId: pause-uptime-monitor
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UptimeMonitorChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Pause an uptime monitor
+      tags:
+        - uptime
+  /api/v1/uptime/monitors/{id}/results:
+    get:
+      description: "Raw results, newest first. They are kept results_days days (GET /api/v1/settings/uptime): a range that starts earlier answers 422 range_outside_raw_retention; use get-uptime-history for longer ranges."
+      operationId: list-uptime-results
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: "Start (inclusive), RFC 3339 or unix ms. Default: to minus 24 h. Must be inside the raw retention (results_days)."
+          explode: false
+          in: query
+          name: from
+          schema:
+            description: "Start (inclusive), RFC 3339 or unix ms. Default: to minus 24 h. Must be inside the raw retention (results_days)."
+            examples:
+              - "2026-12-16T00:00:00Z"
+            type: string
+        - description: "End (exclusive), RFC 3339 or unix ms. Default: now."
+          explode: false
+          in: query
+          name: to
+          schema:
+            description: "End (exclusive), RFC 3339 or unix ms. Default: now."
+            examples:
+              - "2026-12-17T00:00:00Z"
+            type: string
+        - description: Maximum number of results
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 500
+            description: Maximum number of results
+            format: int64
+            maximum: 5000
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListUptimeResultsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List the stored checks of a monitor
+      tags:
+        - uptime
+  /api/v1/uptime/monitors/{id}/resume:
+    post:
+      description: Starts the checks again; the monitor is pending until the next check (paused while its host is disabled). With dry_run=true it returns the monitor as it would be.
+      operationId: resume-uptime-monitor
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UptimeMonitorChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Resume an uptime monitor
+      tags:
+        - uptime
+  /api/v1/uptime/overview:
+    get:
+      description: Monitors per state, open incidents and the monitors that are down. API tokens only count the monitors they can read.
+      operationId: get-uptime-overview
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetUptimeOverviewOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the uptime overview
+      tags:
+        - uptime
