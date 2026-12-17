@@ -16,8 +16,8 @@ func TestCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildCatalog: %v", err)
 	}
-	if len(tools) != 82 {
-		t.Fatalf("len(tools) = %d, want 82", len(tools))
+	if len(tools) != 94 {
+		t.Fatalf("len(tools) = %d, want 94", len(tools))
 	}
 	byName := map[string]Tool{}
 	for _, tl := range tools {
@@ -88,6 +88,7 @@ func TestCatalog(t *testing.T) {
 		"nginx_config": "hosts:snippets", "delete_host": "hosts:delete", "get_me": "",
 		"test_notification_channel": "notifications:write", "delete_notification_rule": "notifications:delete",
 		"check_uptime_monitor": "uptime:write", "delete_uptime_monitor": "uptime:delete",
+		"block_ip": "scanner:write", "update_scanner_settings": "settings:write", "list_error_groups": "logs:read",
 	} {
 		if got := byName[name].Scope; got != want {
 			t.Errorf("%s scope = %q, want %q", name, got, want)

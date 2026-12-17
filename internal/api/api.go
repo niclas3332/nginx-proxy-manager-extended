@@ -21,11 +21,13 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
@@ -75,6 +77,10 @@ type Deps struct {
 	Notify *notify.Service
 	// Uptime serves the uptime monitors, incidents, status pages and uptime settings.
 	Uptime *uptime.Service
+	// Errors serves the error incidents and error settings; the error rows come from Analytics.
+	Errors *errorlog.Service
+	// Scanner serves the scanner blocker: status, blocks and settings.
+	Scanner *scanner.Service
 	// LoginIPs remembers the networks of successful logins; nil disables "login from a new address".
 	LoginIPs *auth.LoginIPs
 	Now      func() time.Time
@@ -131,6 +137,8 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerNotifications(h, d)
 	registerUptime(h, d)
 	registerStatusPages(h, d)
+	registerErrors(h, d)
+	registerScanner(h, d)
 	registerNPMImport(h, d)
 	registerAdminPort(h, d)
 	registerWizard(h, d)

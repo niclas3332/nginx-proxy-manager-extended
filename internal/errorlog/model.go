@@ -83,6 +83,9 @@ type Incident struct {
 	TopCause           string
 }
 
+// Cursor returns the list position just after i (started_at DESC, id DESC).
+func (i Incident) Cursor() audit.Cursor { return audit.Cursor{TS: i.StartedAt.UnixMilli(), ID: i.ID} }
+
 type IncidentFilter struct {
 	HostIDs  []string // nil = all
 	HostID   string   // "" = any

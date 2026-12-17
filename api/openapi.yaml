@@ -708,6 +708,58 @@ components:
         - entries
         - next_cursor
       type: object
+    BlockIPInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/BlockIPInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        duration_minutes:
+          description: "0 (default): until unblocked"
+          format: int64
+          maximum: 525600
+          minimum: 0
+          type: integer
+        ip:
+          description: IPv4 or IPv6 address (no CIDR)
+          examples:
+            - 203.0.113.9
+          maxLength: 64
+          type: string
+        note:
+          description: Why the address is blocked
+          maxLength: 200
+          type: string
+      required:
+        - ip
+      type: object
+    BlockIPOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/BlockIPOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        block:
+          $ref: "#/components/schemas/ScannerBlockBody"
+        dry_run:
+          description: true when the block was only validated and not stored
+          type: boolean
+        replaced:
+          description: "true when the address was already blocked: that block got the new duration and note"
+          type: boolean
+      required:
+        - block
+        - replaced
+        - dry_run
+      type: object
     CertificateBody:
       additionalProperties: false
       properties:
@@ -1196,6 +1248,28 @@ components:
         - secret
         - otpauth_url
       type: object
+    ErrorCauseBody:
+      additionalProperties: false
+      properties:
+        code:
+          examples:
+            - upstream_refused
+          type: string
+        description:
+          type: string
+        name:
+          examples:
+            - Connection refused
+          type: string
+        source:
+          description: error_log (from the nginx error log), access (from the status of the request) or system
+          type: string
+      required:
+        - code
+        - name
+        - description
+        - source
+      type: object
     ErrorDetail:
       additionalProperties: false
       properties:
@@ -1207,6 +1281,300 @@ components:
           type: string
         value:
           description: The value at the given location
+      type: object
+    ErrorGroupBody:
+      additionalProperties: false
+      properties:
+        cause:
+          description: Empty when cause is not in group_by
+          type: string
+        cause_name:
+          description: Display name of the cause
+          type: string
+        count:
+          format: int64
+          type: integer
+        domain:
+          description: Empty when domain is not in group_by
+          type: string
+        first_seen:
+          format: date-time
+          type: string
+        host_id:
+          description: _ = default server or no host; empty when host is not in group_by
+          type: string
+        last_seen:
+          format: date-time
+          type: string
+        message:
+          description: One sample message of the group
+          type: string
+        path:
+          description: Empty when path is not in group_by
+          type: string
+        status:
+          description: 0 when status is not in group_by
+          format: int64
+          type: integer
+      required:
+        - host_id
+        - domain
+        - path
+        - status
+        - cause
+        - cause_name
+        - count
+        - first_seen
+        - last_seen
+        - message
+      type: object
+    ErrorIncidentBody:
+      additionalProperties: false
+      properties:
+        baseline_rate_percent:
+          description: The host's usual error rate when the incident opened
+          format: double
+          type: number
+        duration_seconds:
+          description: Until ended_at, or until now while open
+          format: int64
+          type: integer
+        ended_at:
+          description: Absent while the incident is open
+          format: date-time
+          type: string
+        errors:
+          description: 5xx responses during the incident
+          format: int64
+          type: integer
+        host_id:
+          type: string
+        host_name:
+          description: Empty for a deleted host
+          type: string
+        id:
+          type: string
+        peak_rate_percent:
+          description: Highest error rate of a window during the incident
+          format: double
+          type: number
+        requests:
+          description: Requests during the incident
+          format: int64
+          type: integer
+        started_at:
+          format: date-time
+          type: string
+        top_cause:
+          description: Most common cause; empty when none is known
+          type: string
+        top_cause_name:
+          type: string
+      required:
+        - id
+        - host_id
+        - host_name
+        - started_at
+        - duration_seconds
+        - peak_rate_percent
+        - baseline_rate_percent
+        - errors
+        - requests
+        - top_cause
+        - top_cause_name
+      type: object
+    ErrorPointBody:
+      additionalProperties: false
+      properties:
+        count:
+          format: int64
+          type: integer
+        t:
+          description: Bucket start (unix ms)
+          format: int64
+          type: integer
+      required:
+        - t
+        - count
+      type: object
+    ErrorRowBody:
+      additionalProperties: false
+      properties:
+        cause:
+          type: string
+        cause_name:
+          type: string
+        domain:
+          type: string
+        host_id:
+          description: _ = default server or no host
+          type: string
+        id:
+          format: int64
+          type: integer
+        message:
+          description: The nginx error message or the system error, at most 300 bytes
+          type: string
+        method:
+          type: string
+        path:
+          description: Without query string
+          type: string
+        request_id:
+          type: string
+        request_ms:
+          format: int64
+          type: integer
+        source:
+          description: request, stream or system
+          type: string
+        status:
+          format: int64
+          type: integer
+        time:
+          format: date-time
+          type: string
+        upstream_addr:
+          type: string
+        upstream_status:
+          description: 0 = none
+          format: int64
+          type: integer
+      required:
+        - id
+        - time
+        - host_id
+        - source
+        - domain
+        - method
+        - path
+        - status
+        - upstream_status
+        - upstream_addr
+        - cause
+        - cause_name
+        - message
+        - request_id
+        - request_ms
+      type: object
+    ErrorSeriesBody:
+      additionalProperties: false
+      properties:
+        cause:
+          type: string
+        cause_name:
+          type: string
+        points:
+          description: Oldest first; buckets without errors are left out
+          items:
+            $ref: "#/components/schemas/ErrorPointBody"
+          type:
+            - array
+            - "null"
+      required:
+        - cause
+        - cause_name
+        - points
+      type: object
+    ErrorSettingsBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ErrorSettingsBody.json
+          format: uri
+          readOnly: true
+          type: string
+        factor:
+          description: The error rate of the window must be at least factor times the host's usual rate of the last 24 h (1.5..100)
+          examples:
+            - 3
+          format: double
+          type: number
+        min_errors:
+          description: Minimum 5xx responses in the window (1..100000)
+          examples:
+            - 10
+          format: int64
+          type: integer
+        min_rate_percent:
+          description: Minimum error rate of the window in percent (1..100)
+          examples:
+            - 5
+          format: int64
+          type: integer
+        spike_detection:
+          description: Open an incident and send errors.spike when the error rate of a host jumps
+          type: boolean
+        window_minutes:
+          description: Length of the window in minutes (1..60)
+          examples:
+            - 5
+          format: int64
+          type: integer
+      required:
+        - spike_detection
+        - min_errors
+        - min_rate_percent
+        - factor
+        - window_minutes
+      type: object
+    ErrorSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ErrorSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        causes:
+          description: Every error cause
+          items:
+            $ref: "#/components/schemas/ErrorCauseBody"
+          type:
+            - array
+            - "null"
+        factor:
+          description: The error rate of the window must be at least factor times the host's usual rate of the last 24 h (1.5..100)
+          examples:
+            - 3
+          format: double
+          type: number
+        min_errors:
+          description: Minimum 5xx responses in the window (1..100000)
+          examples:
+            - 10
+          format: int64
+          type: integer
+        min_rate_percent:
+          description: Minimum error rate of the window in percent (1..100)
+          examples:
+            - 5
+          format: int64
+          type: integer
+        spike_detection:
+          description: Open an incident and send errors.spike when the error rate of a host jumps
+          type: boolean
+        stored_invalid:
+          description: "true when the stored settings could not be read: the defaults are used until valid settings are saved"
+          type: boolean
+        window_minutes:
+          description: Length of the window in minutes (1..60)
+          examples:
+            - 5
+          format: int64
+          type: integer
+      required:
+        - stored_invalid
+        - causes
+        - spike_detection
+        - min_errors
+        - min_rate_percent
+        - factor
+        - window_minutes
       type: object
     FinishPasskeyLoginInputBody:
       additionalProperties: false
@@ -1318,6 +1686,30 @@ components:
       required:
         - provider
       type: object
+    GetErrorTimeseriesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetErrorTimeseriesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        series:
+          description: One series per cause, the most errors first
+          items:
+            $ref: "#/components/schemas/ErrorSeriesBody"
+          type:
+            - array
+            - "null"
+        step:
+          description: minute (range up to 6 h), hour (up to 14 days) or day
+          type: string
+      required:
+        - step
+        - series
+      type: object
     GetHostOutputBody:
       additionalProperties: false
       properties:
@@ -1413,6 +1805,44 @@ components:
           $ref: "#/components/schemas/ProxyProfileBody"
       required:
         - proxy_profile
+      type: object
+    GetScannerStatusOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetScannerStatusOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        active_blocks:
+          format: int64
+          type: integer
+        blocks_24h:
+          description: Blocks created in the last 24 hours
+          format: int64
+          type: integer
+        enabled:
+          description: Whether the blocker blocks automatically (false while the stored settings are invalid)
+          type: boolean
+        suspects:
+          description: Up to 20 scored addresses below the threshold, the most hits first
+          items:
+            $ref: "#/components/schemas/ScannerSuspectBody"
+          type:
+            - array
+            - "null"
+        tracked_ips:
+          description: Addresses scored in memory
+          format: int64
+          type: integer
+      required:
+        - enabled
+        - active_blocks
+        - blocks_24h
+        - tracked_ips
+        - suspects
       type: object
     GetStatusPageOutputBody:
       additionalProperties: false
@@ -2096,6 +2526,89 @@ components:
       required:
         - providers
       type: object
+    ListErrorGroupsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListErrorGroupsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        from:
+          description: Start of the range (unix ms)
+          format: int64
+          type: integer
+        groups:
+          description: Largest first, then the most recent
+          items:
+            $ref: "#/components/schemas/ErrorGroupBody"
+          type:
+            - array
+            - "null"
+        to:
+          description: End of the range (unix ms, exclusive)
+          format: int64
+          type: integer
+        total:
+          description: Number of errors in the range with the filters
+          format: int64
+          type: integer
+      required:
+        - from
+        - to
+        - total
+        - groups
+      type: object
+    ListErrorIncidentsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListErrorIncidentsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        incidents:
+          description: Newest first
+          items:
+            $ref: "#/components/schemas/ErrorIncidentBody"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as cursor to get the next page; empty when this page has fewer incidents than limit
+          type: string
+      required:
+        - incidents
+        - next_cursor
+      type: object
+    ListErrorsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListErrorsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        errors:
+          description: Newest first
+          items:
+            $ref: "#/components/schemas/ErrorRowBody"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as cursor to get the next page; empty on the last page
+          type: string
+      required:
+        - errors
+        - next_cursor
+      type: object
     ListHostsOutputBody:
       additionalProperties: false
       properties:
@@ -2252,6 +2765,30 @@ components:
             - "null"
       required:
         - proxy_profiles
+      type: object
+    ListScannerBlocksOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListScannerBlocksOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        blocks:
+          description: Newest first
+          items:
+            $ref: "#/components/schemas/ScannerBlockBody"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as cursor to get the next page; empty when this page has fewer blocks than limit
+          type: string
+      required:
+        - blocks
+        - next_cursor
       type: object
     ListStatusPagesOutputBody:
       additionalProperties: false
@@ -3765,6 +4302,275 @@ components:
         - session_id
         - selection
       type: object
+    ScannerBlockBody:
+      additionalProperties: false
+      properties:
+        active:
+          description: Not released and not expired
+          type: boolean
+        created_at:
+          format: date-time
+          type: string
+        created_by:
+          description: auto, or the user or token that blocked the address
+          type: string
+        expires_at:
+          description: "Absent: blocked until unblocked"
+          format: date-time
+          type: string
+        hits:
+          description: Pattern hits or 404 responses in the window that led to the block
+          format: int64
+          type: integer
+        host_ids:
+          description: Hosts the address hit (automatic blocks)
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        id:
+          description: Empty in a dry run of a new block
+          type: string
+        ip:
+          examples:
+            - 203.0.113.9
+          type: string
+        note:
+          type: string
+        patterns:
+          description: Patterns the address hit, the most hits first (automatic blocks)
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        reason:
+          description: auto (the scanner blocker) or manual
+          type: string
+        released_at:
+          description: Absent while the block is not released
+          format: date-time
+          type: string
+        released_by:
+          description: expired, or the user or token that unblocked the address; empty while not released
+          type: string
+      required:
+        - id
+        - ip
+        - reason
+        - note
+        - patterns
+        - host_ids
+        - hits
+        - created_at
+        - created_by
+        - released_by
+        - active
+      type: object
+    ScannerSettingsBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ScannerSettingsBody.json
+          format: uri
+          readOnly: true
+          type: string
+        allow_cidrs:
+          description: Addresses and CIDRs that are never blocked (at most 100). Loopback and the addresses of enabled proxy profiles are never blocked anyway.
+          examples:
+            - - 198.51.100.0/24
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        block_minutes:
+          description: Duration of an automatic block in minutes (1..43200)
+          examples:
+            - 1440
+          format: int64
+          type: integer
+        builtin_patterns:
+          description: Use the built-in patterns (builtin)
+          type: boolean
+        custom_patterns:
+          description: "Own patterns (at most 100): lowercase, start with / or *, * only as the first and/or last character, 2..200 characters. /a exact, /a* prefix, *a suffix, *a* contains."
+          examples:
+            - - /backup.zip
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        enabled:
+          description: Block scanners automatically
+          type: boolean
+        escalate:
+          description: Double the duration for every automatic block of the same address in the last 30 days, at most 30 days
+          type: boolean
+        never_block_private:
+          description: Never block private, link-local and CGNAT (100.64.0.0/10) addresses
+          type: boolean
+        not_found_threshold:
+          description: "404 responses of any path in the window that also block an address: 0 (off) or 20..10000"
+          examples:
+            - 0
+          format: int64
+          type: integer
+        threshold:
+          description: Pattern hits in the window that block an address (1..1000)
+          examples:
+            - 5
+          format: int64
+          type: integer
+        window_minutes:
+          description: Scoring window in minutes (1..60)
+          examples:
+            - 10
+          format: int64
+          type: integer
+      required:
+        - enabled
+        - threshold
+        - window_minutes
+        - block_minutes
+        - escalate
+        - not_found_threshold
+        - never_block_private
+        - allow_cidrs
+        - builtin_patterns
+        - custom_patterns
+      type: object
+    ScannerSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ScannerSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        allow_cidrs:
+          description: Addresses and CIDRs that are never blocked (at most 100). Loopback and the addresses of enabled proxy profiles are never blocked anyway.
+          examples:
+            - - 198.51.100.0/24
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        block_minutes:
+          description: Duration of an automatic block in minutes (1..43200)
+          examples:
+            - 1440
+          format: int64
+          type: integer
+        builtin:
+          description: The built-in patterns
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        builtin_patterns:
+          description: Use the built-in patterns (builtin)
+          type: boolean
+        custom_patterns:
+          description: "Own patterns (at most 100): lowercase, start with / or *, * only as the first and/or last character, 2..200 characters. /a exact, /a* prefix, *a suffix, *a* contains."
+          examples:
+            - - /backup.zip
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        enabled:
+          description: Block scanners automatically
+          type: boolean
+        escalate:
+          description: Double the duration for every automatic block of the same address in the last 30 days, at most 30 days
+          type: boolean
+        never_block_private:
+          description: Never block private, link-local and CGNAT (100.64.0.0/10) addresses
+          type: boolean
+        not_found_threshold:
+          description: "404 responses of any path in the window that also block an address: 0 (off) or 20..10000"
+          examples:
+            - 0
+          format: int64
+          type: integer
+        stored_invalid:
+          description: "true when the stored settings could not be read: the blocker is off until valid settings are saved"
+          type: boolean
+        threshold:
+          description: Pattern hits in the window that block an address (1..1000)
+          examples:
+            - 5
+          format: int64
+          type: integer
+        window_minutes:
+          description: Scoring window in minutes (1..60)
+          examples:
+            - 10
+          format: int64
+          type: integer
+      required:
+        - stored_invalid
+        - builtin
+        - enabled
+        - threshold
+        - window_minutes
+        - block_minutes
+        - escalate
+        - not_found_threshold
+        - never_block_private
+        - allow_cidrs
+        - builtin_patterns
+        - custom_patterns
+      type: object
+    ScannerSuspectBody:
+      additionalProperties: false
+      properties:
+        hits:
+          description: Pattern hits in the window
+          format: int64
+          type: integer
+        host_ids:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        ip:
+          examples:
+            - 203.0.113.9
+          type: string
+        last_hit:
+          format: date-time
+          type: string
+        not_found:
+          description: 404 responses in the window (counted only while not_found_threshold is on)
+          format: int64
+          type: integer
+        patterns:
+          description: Patterns hit, the most hits first (at most 5)
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+      required:
+        - ip
+        - hits
+        - not_found
+        - patterns
+        - host_ids
+        - last_hit
+      type: object
     ScopeBody:
       additionalProperties: false
       properties:
@@ -4097,6 +4903,25 @@ components:
       required:
         - tokens
       type: object
+    UnblockIPOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UnblockIPOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        block:
+          $ref: "#/components/schemas/ScannerBlockBody"
+        dry_run:
+          description: true when the block was only checked and not released
+          type: boolean
+      required:
+        - block
+        - dry_run
+      type: object
     UpdateAdminPortSettingsInputBody:
       additionalProperties: false
       properties:
@@ -4164,6 +4989,22 @@ components:
         - raw_retention_days
         - bots
       type: object
+    UpdateErrorSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateErrorSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          description: true when the settings were only validated and not saved
+          type: boolean
+      required:
+        - dry_run
+      type: object
     UpdateNotificationSettingsOutputBody:
       additionalProperties: false
       properties:
@@ -4171,6 +5012,22 @@ components:
           description: A URL to the JSON Schema for this object.
           examples:
             - https://example.com/api/v1/schemas/UpdateNotificationSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          description: true when the settings were only validated and not saved
+          type: boolean
+      required:
+        - dry_run
+      type: object
+    UpdateScannerSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateScannerSettingsOutputBody.json
           format: uri
           readOnly: true
           type: string
@@ -7218,6 +8075,398 @@ paths:
       summary: Get a DNS provider
       tags:
         - dns-credentials
+  /api/v1/errors:
+    get:
+      description: Single error rows, newest first, paged with cursor. Rows never contain a client IP or a query string. Without analytics storage this answers 503 analytics_unavailable. Tokens see only the hosts they have logs:read for.
+      operationId: list-errors
+      parameters:
+        - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h. The range must start within the raw retention (raw_retention_days of the analytics settings)."
+          explode: false
+          in: query
+          name: from
+          schema:
+            description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h. The range must start within the raw retention (raw_retention_days of the analytics settings)."
+            examples:
+              - "2026-12-15T00:00:00Z"
+            type: string
+        - description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+          explode: false
+          in: query
+          name: to
+          schema:
+            description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+            examples:
+              - "1765929600000"
+            type: string
+        - description: Only this host ID; _ is the default server and system errors without a host. Tokens need logs:read on the host.
+          explode: false
+          in: query
+          name: host
+          schema:
+            description: Only this host ID; _ is the default server and system errors without a host. Tokens need logs:read on the host.
+            maxLength: 512
+            type: string
+        - description: Only this domain
+          explode: false
+          in: query
+          name: domain
+          schema:
+            description: Only this domain
+            examples:
+              - example.com
+            maxLength: 512
+            type: string
+        - description: Only this path (exact match, without query string)
+          explode: false
+          in: query
+          name: path
+          schema:
+            description: Only this path (exact match, without query string)
+            examples:
+              - /api
+            maxLength: 2048
+            type: string
+        - description: Only this status code (100..599)
+          explode: false
+          in: query
+          name: status
+          schema:
+            description: Only this status code (100..599)
+            examples:
+              - "502"
+            type: string
+        - description: "Only this cause: a code from causes of GET /api/v1/settings/errors"
+          explode: false
+          in: query
+          name: cause
+          schema:
+            description: "Only this cause: a code from causes of GET /api/v1/settings/errors"
+            examples:
+              - upstream_refused
+            maxLength: 512
+            type: string
+        - description: "Only this source: request (5xx responses), stream (stream errors) or system (config test, reload and certificate failures)"
+          explode: false
+          in: query
+          name: source
+          schema:
+            description: "Only this source: request (5xx responses), stream (stream errors) or system (config test, reload and certificate failures)"
+            examples:
+              - request
+            type: string
+        - description: next_cursor of the previous page
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: next_cursor of the previous page
+            maxLength: 100
+            type: string
+        - description: Maximum number of errors
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 100
+            description: Maximum number of errors
+            format: int64
+            maximum: 500
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListErrorsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List errors
+      tags:
+        - errors
+  /api/v1/errors/groups:
+    get:
+      description: Errors (5xx responses, stream errors and system failures) of a range grouped by host, domain, path, status and cause (or the keys of group_by), with count, first and last time and one sample message. Error rows are kept raw_retention_days (422 range_outside_raw_retention for an older from); without analytics storage this answers 503 analytics_unavailable. Tokens see only the hosts they have logs:read for.
+      operationId: list-error-groups
+      parameters:
+        - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h. The range must start within the raw retention (raw_retention_days of the analytics settings)."
+          explode: false
+          in: query
+          name: from
+          schema:
+            description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h. The range must start within the raw retention (raw_retention_days of the analytics settings)."
+            examples:
+              - "2026-12-15T00:00:00Z"
+            type: string
+        - description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+          explode: false
+          in: query
+          name: to
+          schema:
+            description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+            examples:
+              - "1765929600000"
+            type: string
+        - description: Only this host ID; _ is the default server and system errors without a host. Tokens need logs:read on the host.
+          explode: false
+          in: query
+          name: host
+          schema:
+            description: Only this host ID; _ is the default server and system errors without a host. Tokens need logs:read on the host.
+            maxLength: 512
+            type: string
+        - description: Only this domain
+          explode: false
+          in: query
+          name: domain
+          schema:
+            description: Only this domain
+            examples:
+              - example.com
+            maxLength: 512
+            type: string
+        - description: Only this path (exact match, without query string)
+          explode: false
+          in: query
+          name: path
+          schema:
+            description: Only this path (exact match, without query string)
+            examples:
+              - /api
+            maxLength: 2048
+            type: string
+        - description: Only this status code (100..599)
+          explode: false
+          in: query
+          name: status
+          schema:
+            description: Only this status code (100..599)
+            examples:
+              - "502"
+            type: string
+        - description: "Only this cause: a code from causes of GET /api/v1/settings/errors"
+          explode: false
+          in: query
+          name: cause
+          schema:
+            description: "Only this cause: a code from causes of GET /api/v1/settings/errors"
+            examples:
+              - upstream_refused
+            maxLength: 512
+            type: string
+        - description: "Only this source: request (5xx responses), stream (stream errors) or system (config test, reload and certificate failures)"
+          explode: false
+          in: query
+          name: source
+          schema:
+            description: "Only this source: request (5xx responses), stream (stream errors) or system (config test, reload and certificate failures)"
+            examples:
+              - request
+            type: string
+        - description: "Comma-separated group keys: host, domain, path, status, cause. Default: all of them."
+          explode: false
+          in: query
+          name: group_by
+          schema:
+            description: "Comma-separated group keys: host, domain, path, status, cause. Default: all of them."
+            examples:
+              - host,cause
+            maxLength: 100
+            type: string
+        - description: Maximum number of groups
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of groups
+            format: int64
+            maximum: 500
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListErrorGroupsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List grouped errors
+      tags:
+        - errors
+  /api/v1/errors/incidents:
+    get:
+      description: An incident opens when the error rate of a host jumps (see the error settings) and closes after 10 minutes without a spike. Incidents work without analytics storage. Tokens see only incidents of the hosts they have logs:read for.
+      operationId: list-error-incidents
+      parameters:
+        - description: Only incidents of this host ID. Tokens need logs:read on the host.
+          explode: false
+          in: query
+          name: host
+          schema:
+            description: Only incidents of this host ID. Tokens need logs:read on the host.
+            maxLength: 512
+            type: string
+        - description: Only open incidents
+          explode: false
+          in: query
+          name: open
+          schema:
+            description: Only open incidents
+            type: boolean
+        - description: Maximum number of incidents
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of incidents
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+        - description: next_cursor of the previous page
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: next_cursor of the previous page
+            maxLength: 100
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListErrorIncidentsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List error spike incidents, newest first
+      tags:
+        - errors
+  /api/v1/errors/timeseries:
+    get:
+      description: Errors per cause and bucket. Without analytics storage this answers 503 analytics_unavailable. Tokens see only the hosts they have logs:read for.
+      operationId: get-error-timeseries
+      parameters:
+        - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h. The range must start within the raw retention (raw_retention_days of the analytics settings)."
+          explode: false
+          in: query
+          name: from
+          schema:
+            description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h. The range must start within the raw retention (raw_retention_days of the analytics settings)."
+            examples:
+              - "2026-12-15T00:00:00Z"
+            type: string
+        - description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+          explode: false
+          in: query
+          name: to
+          schema:
+            description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+            examples:
+              - "1765929600000"
+            type: string
+        - description: Only this host ID; _ is the default server and system errors without a host. Tokens need logs:read on the host.
+          explode: false
+          in: query
+          name: host
+          schema:
+            description: Only this host ID; _ is the default server and system errors without a host. Tokens need logs:read on the host.
+            maxLength: 512
+            type: string
+        - description: Only this domain
+          explode: false
+          in: query
+          name: domain
+          schema:
+            description: Only this domain
+            examples:
+              - example.com
+            maxLength: 512
+            type: string
+        - description: Only this path (exact match, without query string)
+          explode: false
+          in: query
+          name: path
+          schema:
+            description: Only this path (exact match, without query string)
+            examples:
+              - /api
+            maxLength: 2048
+            type: string
+        - description: Only this status code (100..599)
+          explode: false
+          in: query
+          name: status
+          schema:
+            description: Only this status code (100..599)
+            examples:
+              - "502"
+            type: string
+        - description: "Only this cause: a code from causes of GET /api/v1/settings/errors"
+          explode: false
+          in: query
+          name: cause
+          schema:
+            description: "Only this cause: a code from causes of GET /api/v1/settings/errors"
+            examples:
+              - upstream_refused
+            maxLength: 512
+            type: string
+        - description: "Only this source: request (5xx responses), stream (stream errors) or system (config test, reload and certificate failures)"
+          explode: false
+          in: query
+          name: source
+          schema:
+            description: "Only this source: request (5xx responses), stream (stream errors) or system (config test, reload and certificate failures)"
+            examples:
+              - request
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetErrorTimeseriesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get errors over time
+      tags:
+        - errors
   /api/v1/hosts:
     get:
       description: API tokens only see hosts they have a hosts:read grant for.
@@ -8540,6 +9789,163 @@ paths:
       summary: Replace a proxy profile
       tags:
         - proxy-profiles
+  /api/v1/scanner/blocks:
+    get:
+      description: Active blocks, or released blocks (kept 90 days). Needs logs:read on all resources.
+      operationId: list-scanner-blocks
+      parameters:
+        - description: active (default), released or all
+          explode: false
+          in: query
+          name: state
+          schema:
+            default: active
+            description: active (default), released or all
+            type: string
+        - description: Only blocks of this address
+          explode: false
+          in: query
+          name: ip
+          schema:
+            description: Only blocks of this address
+            examples:
+              - 203.0.113.9
+            maxLength: 64
+            type: string
+        - description: Maximum number of blocks
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 100
+            description: Maximum number of blocks
+            format: int64
+            maximum: 500
+            minimum: 1
+            type: integer
+        - description: next_cursor of the previous page
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: next_cursor of the previous page
+            maxLength: 100
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListScannerBlocksOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List blocked IP addresses, newest first
+      tags:
+        - scanner
+    post:
+      description: "nginx closes every connection of the address (status 444) on all hosts except the admin host, from the next request on; nginx is not reloaded. Blocking an address that is already blocked gives that block the new duration and note (replaced). Loopback, trusted proxy addresses, the allow list and (while never_block_private is on) private addresses are never blocked: 422 ip_not_blockable. Recorded in the audit log as scanner.ip_blocked. Needs scanner:write on all resources."
+      operationId: block-ip
+      parameters:
+        - description: Validate the block without storing it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the block without storing it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BlockIPInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockIPOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Block an IP address
+      tags:
+        - scanner
+  /api/v1/scanner/blocks/{id}:
+    delete:
+      description: Releases an active block at once and clears the address's score. 404 not_found for an unknown or already released block. Recorded in the audit log as scanner.ip_unblocked. Needs scanner:write on all resources.
+      operationId: unblock-ip
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            maxLength: 64
+            type: string
+        - description: Check the block without releasing it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the block without releasing it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UnblockIPOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Unblock an IP address
+      tags:
+        - scanner
+  /api/v1/scanner/status:
+    get:
+      description: Whether the blocker runs, active blocks, blocks of the last 24 hours and the scored addresses below the threshold. Needs logs:read on all resources.
+      operationId: get-scanner-status
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetScannerStatusOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the scanner blocker status
+      tags:
+        - scanner
   /api/v1/settings/admin-port:
     get:
       description: "Returns who may use the admin port (8081): network (NPME_ADMIN_ALLOW) or loopback (only this machine)."
@@ -8648,6 +10054,65 @@ paths:
       summary: Change the analytics settings
       tags:
         - analytics
+  /api/v1/settings/errors:
+    get:
+      description: The spike detection settings and the table of error causes. Needs logs:read on all resources.
+      operationId: get-error-settings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the error settings
+      tags:
+        - errors
+    put:
+      description: Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. Recorded in the audit log as settings.errors_updated.
+      operationId: update-error-settings
+      parameters:
+        - description: Validate the settings without saving them
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the settings without saving them
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ErrorSettingsBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateErrorSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Change the error settings
+      tags:
+        - errors
   /api/v1/settings/notifications:
     get:
       operationId: get-notification-settings
@@ -8706,6 +10171,65 @@ paths:
       summary: Change the notification settings
       tags:
         - notifications
+  /api/v1/settings/scanner:
+    get:
+      description: The settings and the built-in patterns. Needs logs:read on all resources.
+      operationId: get-scanner-settings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScannerSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the scanner blocker settings
+      tags:
+        - scanner
+    put:
+      description: Replaces all settings and returns the saved settings (patterns lowercased, allow_cidrs canonical); with dry_run=true it only validates them and saves nothing. Takes effect at once. Recorded in the audit log as settings.scanner_updated.
+      operationId: update-scanner-settings
+      parameters:
+        - description: Validate the settings without saving them
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the settings without saving them
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScannerSettingsBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateScannerSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Change the scanner blocker settings
+      tags:
+        - scanner
   /api/v1/settings/uptime:
     get:
       operationId: get-uptime-settings

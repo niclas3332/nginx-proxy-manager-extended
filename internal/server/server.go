@@ -410,6 +410,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Events:   notifySvc,
 		Notify:   notifySvc,
 		Uptime:   up,
+		Errors:   errs,
+		Scanner:  scan,
 		LoginIPs: loginIPs,
 		Now:      now,
 		Log:      log,

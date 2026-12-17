@@ -43,6 +43,9 @@ func (b Block) Active(now time.Time) bool {
 	return b.ReleasedAt.IsZero() && (b.ExpiresAt.IsZero() || now.Before(b.ExpiresAt))
 }
 
+// Cursor returns the list position just after b (created_at DESC, id DESC).
+func (b Block) Cursor() audit.Cursor { return audit.Cursor{TS: b.CreatedAt.UnixMilli(), ID: b.ID} }
+
 // BlockFilter filters List. State is active, released or all ("" = all); IP is an exact address ("" = any).
 type BlockFilter struct {
 	State  string

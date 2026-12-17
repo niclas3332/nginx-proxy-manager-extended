@@ -569,6 +569,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/errors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List errors
+         * @description Single error rows, newest first, paged with cursor. Rows never contain a client IP or a query string. Without analytics storage this answers 503 analytics_unavailable. Tokens see only the hosts they have logs:read for.
+         */
+        get: operations["list-errors"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/errors/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List grouped errors
+         * @description Errors (5xx responses, stream errors and system failures) of a range grouped by host, domain, path, status and cause (or the keys of group_by), with count, first and last time and one sample message. Error rows are kept raw_retention_days (422 range_outside_raw_retention for an older from); without analytics storage this answers 503 analytics_unavailable. Tokens see only the hosts they have logs:read for.
+         */
+        get: operations["list-error-groups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/errors/incidents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List error spike incidents, newest first
+         * @description An incident opens when the error rate of a host jumps (see the error settings) and closes after 10 minutes without a spike. Incidents work without analytics storage. Tokens see only incidents of the hosts they have logs:read for.
+         */
+        get: operations["list-error-incidents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/errors/timeseries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get errors over time
+         * @description Errors per cause and bucket. Without analytics storage this answers 503 analytics_unavailable. Tokens see only the hosts they have logs:read for.
+         */
+        get: operations["get-error-timeseries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/hosts": {
         parameters: {
             query?: never;
@@ -1108,6 +1188,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scanner/blocks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List blocked IP addresses, newest first
+         * @description Active blocks, or released blocks (kept 90 days). Needs logs:read on all resources.
+         */
+        get: operations["list-scanner-blocks"];
+        put?: never;
+        /**
+         * Block an IP address
+         * @description nginx closes every connection of the address (status 444) on all hosts except the admin host, from the next request on; nginx is not reloaded. Blocking an address that is already blocked gives that block the new duration and note (replaced). Loopback, trusted proxy addresses, the allow list and (while never_block_private is on) private addresses are never blocked: 422 ip_not_blockable. Recorded in the audit log as scanner.ip_blocked. Needs scanner:write on all resources.
+         */
+        post: operations["block-ip"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scanner/blocks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Unblock an IP address
+         * @description Releases an active block at once and clears the address's score. 404 not_found for an unknown or already released block. Recorded in the audit log as scanner.ip_unblocked. Needs scanner:write on all resources.
+         */
+        delete: operations["unblock-ip"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scanner/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the scanner blocker status
+         * @description Whether the blocker runs, active blocks, blocks of the last 24 hours and the scored addresses below the threshold. Needs logs:read on all resources.
+         */
+        get: operations["get-scanner-status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/admin-port": {
         parameters: {
             query?: never;
@@ -1153,6 +1297,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/errors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the error settings
+         * @description The spike detection settings and the table of error causes. Needs logs:read on all resources.
+         */
+        get: operations["get-error-settings"];
+        /**
+         * Change the error settings
+         * @description Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. Recorded in the audit log as settings.errors_updated.
+         */
+        put: operations["update-error-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/notifications": {
         parameters: {
             query?: never;
@@ -1167,6 +1335,30 @@ export interface paths {
          * @description Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. Recorded in the audit log as settings.notifications_updated.
          */
         put: operations["update-notification-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/scanner": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the scanner blocker settings
+         * @description The settings and the built-in patterns. Needs logs:read on all resources.
+         */
+        get: operations["get-scanner-settings"];
+        /**
+         * Change the scanner blocker settings
+         * @description Replaces all settings and returns the saved settings (patterns lowercased, allow_cidrs canonical); with dry_run=true it only validates them and saves nothing. Takes effect at once. Recorded in the audit log as settings.scanner_updated.
+         */
+        put: operations["update-scanner-settings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -2055,6 +2247,39 @@ export interface components {
             /** @description Pass as cursor to get the next page; empty when this page has fewer entries than limit */
             next_cursor: string;
         };
+        BlockIPInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/BlockIPInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description 0 (default): until unblocked
+             */
+            duration_minutes?: number;
+            /**
+             * @description IPv4 or IPv6 address (no CIDR)
+             * @example 203.0.113.9
+             */
+            ip: string;
+            /** @description Why the address is blocked */
+            note?: string;
+        };
+        BlockIPOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/BlockIPOutputBody.json
+             */
+            readonly $schema?: string;
+            block: components["schemas"]["ScannerBlockBody"];
+            /** @description true when the block was only validated and not stored */
+            dry_run: boolean;
+            /** @description true when the address was already blocked: that block got the new duration and note */
+            replaced: boolean;
+        };
         CertificateBody: {
             challenge?: string;
             /** Format: date-time */
@@ -2328,6 +2553,15 @@ export interface components {
             /** @description Base32 TOTP secret */
             secret: string;
         };
+        ErrorCauseBody: {
+            /** @example upstream_refused */
+            code: string;
+            description: string;
+            /** @example Connection refused */
+            name: string;
+            /** @description error_log (from the nginx error log), access (from the status of the request) or system */
+            source: string;
+        };
         ErrorDetail: {
             /** @description Where the error occurred, e.g. 'body.items[3].tags' or 'path.thing-id' */
             location?: string;
@@ -2335,6 +2569,188 @@ export interface components {
             message?: string;
             /** @description The value at the given location */
             value?: unknown;
+        };
+        ErrorGroupBody: {
+            /** @description Empty when cause is not in group_by */
+            cause: string;
+            /** @description Display name of the cause */
+            cause_name: string;
+            /** Format: int64 */
+            count: number;
+            /** @description Empty when domain is not in group_by */
+            domain: string;
+            /** Format: date-time */
+            first_seen: string;
+            /** @description _ = default server or no host; empty when host is not in group_by */
+            host_id: string;
+            /** Format: date-time */
+            last_seen: string;
+            /** @description One sample message of the group */
+            message: string;
+            /** @description Empty when path is not in group_by */
+            path: string;
+            /**
+             * Format: int64
+             * @description 0 when status is not in group_by
+             */
+            status: number;
+        };
+        ErrorIncidentBody: {
+            /**
+             * Format: double
+             * @description The host's usual error rate when the incident opened
+             */
+            baseline_rate_percent: number;
+            /**
+             * Format: int64
+             * @description Until ended_at, or until now while open
+             */
+            duration_seconds: number;
+            /**
+             * Format: date-time
+             * @description Absent while the incident is open
+             */
+            ended_at?: string;
+            /**
+             * Format: int64
+             * @description 5xx responses during the incident
+             */
+            errors: number;
+            host_id: string;
+            /** @description Empty for a deleted host */
+            host_name: string;
+            id: string;
+            /**
+             * Format: double
+             * @description Highest error rate of a window during the incident
+             */
+            peak_rate_percent: number;
+            /**
+             * Format: int64
+             * @description Requests during the incident
+             */
+            requests: number;
+            /** Format: date-time */
+            started_at: string;
+            /** @description Most common cause; empty when none is known */
+            top_cause: string;
+            top_cause_name: string;
+        };
+        ErrorPointBody: {
+            /** Format: int64 */
+            count: number;
+            /**
+             * Format: int64
+             * @description Bucket start (unix ms)
+             */
+            t: number;
+        };
+        ErrorRowBody: {
+            cause: string;
+            cause_name: string;
+            domain: string;
+            /** @description _ = default server or no host */
+            host_id: string;
+            /** Format: int64 */
+            id: number;
+            /** @description The nginx error message or the system error, at most 300 bytes */
+            message: string;
+            method: string;
+            /** @description Without query string */
+            path: string;
+            request_id: string;
+            /** Format: int64 */
+            request_ms: number;
+            /** @description request, stream or system */
+            source: string;
+            /** Format: int64 */
+            status: number;
+            /** Format: date-time */
+            time: string;
+            upstream_addr: string;
+            /**
+             * Format: int64
+             * @description 0 = none
+             */
+            upstream_status: number;
+        };
+        ErrorSeriesBody: {
+            cause: string;
+            cause_name: string;
+            /** @description Oldest first; buckets without errors are left out */
+            points: components["schemas"]["ErrorPointBody"][] | null;
+        };
+        ErrorSettingsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ErrorSettingsBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: double
+             * @description The error rate of the window must be at least factor times the host's usual rate of the last 24 h (1.5..100)
+             * @example 3
+             */
+            factor: number;
+            /**
+             * Format: int64
+             * @description Minimum 5xx responses in the window (1..100000)
+             * @example 10
+             */
+            min_errors: number;
+            /**
+             * Format: int64
+             * @description Minimum error rate of the window in percent (1..100)
+             * @example 5
+             */
+            min_rate_percent: number;
+            /** @description Open an incident and send errors.spike when the error rate of a host jumps */
+            spike_detection: boolean;
+            /**
+             * Format: int64
+             * @description Length of the window in minutes (1..60)
+             * @example 5
+             */
+            window_minutes: number;
+        };
+        ErrorSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ErrorSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Every error cause */
+            causes: components["schemas"]["ErrorCauseBody"][] | null;
+            /**
+             * Format: double
+             * @description The error rate of the window must be at least factor times the host's usual rate of the last 24 h (1.5..100)
+             * @example 3
+             */
+            factor: number;
+            /**
+             * Format: int64
+             * @description Minimum 5xx responses in the window (1..100000)
+             * @example 10
+             */
+            min_errors: number;
+            /**
+             * Format: int64
+             * @description Minimum error rate of the window in percent (1..100)
+             * @example 5
+             */
+            min_rate_percent: number;
+            /** @description Open an incident and send errors.spike when the error rate of a host jumps */
+            spike_detection: boolean;
+            /** @description true when the stored settings could not be read: the defaults are used until valid settings are saved */
+            stored_invalid: boolean;
+            /**
+             * Format: int64
+             * @description Length of the window in minutes (1..60)
+             * @example 5
+             */
+            window_minutes: number;
         };
         FinishPasskeyLoginInputBody: {
             /**
@@ -2403,6 +2819,18 @@ export interface components {
             readonly $schema?: string;
             provider: components["schemas"]["DnsProviderBody"];
         };
+        GetErrorTimeseriesOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetErrorTimeseriesOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description One series per cause, the most errors first */
+            series: components["schemas"]["ErrorSeriesBody"][] | null;
+            /** @description minute (range up to 6 h), hour (up to 14 days) or day */
+            step: string;
+        };
         GetHostOutputBody: {
             /**
              * Format: uri
@@ -2458,6 +2886,30 @@ export interface components {
              */
             readonly $schema?: string;
             proxy_profile: components["schemas"]["ProxyProfileBody"];
+        };
+        GetScannerStatusOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetScannerStatusOutputBody.json
+             */
+            readonly $schema?: string;
+            /** Format: int64 */
+            active_blocks: number;
+            /**
+             * Format: int64
+             * @description Blocks created in the last 24 hours
+             */
+            blocks_24h: number;
+            /** @description Whether the blocker blocks automatically (false while the stored settings are invalid) */
+            enabled: boolean;
+            /** @description Up to 20 scored addresses below the threshold, the most hits first */
+            suspects: components["schemas"]["ScannerSuspectBody"][] | null;
+            /**
+             * Format: int64
+             * @description Addresses scored in memory
+             */
+            tracked_ips: number;
         };
         GetStatusPageOutputBody: {
             /**
@@ -2789,6 +3241,55 @@ export interface components {
             readonly $schema?: string;
             providers: components["schemas"]["DnsProviderBody"][] | null;
         };
+        ListErrorGroupsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListErrorGroupsOutputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Start of the range (unix ms)
+             */
+            from: number;
+            /** @description Largest first, then the most recent */
+            groups: components["schemas"]["ErrorGroupBody"][] | null;
+            /**
+             * Format: int64
+             * @description End of the range (unix ms, exclusive)
+             */
+            to: number;
+            /**
+             * Format: int64
+             * @description Number of errors in the range with the filters
+             */
+            total: number;
+        };
+        ListErrorIncidentsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListErrorIncidentsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Newest first */
+            incidents: components["schemas"]["ErrorIncidentBody"][] | null;
+            /** @description Pass as cursor to get the next page; empty when this page has fewer incidents than limit */
+            next_cursor: string;
+        };
+        ListErrorsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListErrorsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Newest first */
+            errors: components["schemas"]["ErrorRowBody"][] | null;
+            /** @description Pass as cursor to get the next page; empty on the last page */
+            next_cursor: string;
+        };
         ListHostsOutputBody: {
             /**
              * Format: uri
@@ -2863,6 +3364,18 @@ export interface components {
              */
             readonly $schema?: string;
             proxy_profiles: components["schemas"]["ProxyProfileBody"][] | null;
+        };
+        ListScannerBlocksOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListScannerBlocksOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Newest first */
+            blocks: components["schemas"]["ScannerBlockBody"][] | null;
+            /** @description Pass as cursor to get the next page; empty when this page has fewer blocks than limit */
+            next_cursor: string;
         };
         ListStatusPagesOutputBody: {
             /**
@@ -3634,6 +4147,173 @@ export interface components {
             selection: string[] | null;
             session_id: string;
         };
+        ScannerBlockBody: {
+            /** @description Not released and not expired */
+            active: boolean;
+            /** Format: date-time */
+            created_at: string;
+            /** @description auto, or the user or token that blocked the address */
+            created_by: string;
+            /**
+             * Format: date-time
+             * @description Absent: blocked until unblocked
+             */
+            expires_at?: string;
+            /**
+             * Format: int64
+             * @description Pattern hits or 404 responses in the window that led to the block
+             */
+            hits: number;
+            /** @description Hosts the address hit (automatic blocks) */
+            host_ids: string[] | null;
+            /** @description Empty in a dry run of a new block */
+            id: string;
+            /** @example 203.0.113.9 */
+            ip: string;
+            note: string;
+            /** @description Patterns the address hit, the most hits first (automatic blocks) */
+            patterns: string[] | null;
+            /** @description auto (the scanner blocker) or manual */
+            reason: string;
+            /**
+             * Format: date-time
+             * @description Absent while the block is not released
+             */
+            released_at?: string;
+            /** @description expired, or the user or token that unblocked the address; empty while not released */
+            released_by: string;
+        };
+        ScannerSettingsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ScannerSettingsBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description Addresses and CIDRs that are never blocked (at most 100). Loopback and the addresses of enabled proxy profiles are never blocked anyway.
+             * @example [
+             *       "198.51.100.0/24"
+             *     ]
+             */
+            allow_cidrs: string[] | null;
+            /**
+             * Format: int64
+             * @description Duration of an automatic block in minutes (1..43200)
+             * @example 1440
+             */
+            block_minutes: number;
+            /** @description Use the built-in patterns (builtin) */
+            builtin_patterns: boolean;
+            /**
+             * @description Own patterns (at most 100): lowercase, start with / or *, * only as the first and/or last character, 2..200 characters. /a exact, /a* prefix, *a suffix, *a* contains.
+             * @example [
+             *       "/backup.zip"
+             *     ]
+             */
+            custom_patterns: string[] | null;
+            /** @description Block scanners automatically */
+            enabled: boolean;
+            /** @description Double the duration for every automatic block of the same address in the last 30 days, at most 30 days */
+            escalate: boolean;
+            /** @description Never block private, link-local and CGNAT (100.64.0.0/10) addresses */
+            never_block_private: boolean;
+            /**
+             * Format: int64
+             * @description 404 responses of any path in the window that also block an address: 0 (off) or 20..10000
+             * @example 0
+             */
+            not_found_threshold: number;
+            /**
+             * Format: int64
+             * @description Pattern hits in the window that block an address (1..1000)
+             * @example 5
+             */
+            threshold: number;
+            /**
+             * Format: int64
+             * @description Scoring window in minutes (1..60)
+             * @example 10
+             */
+            window_minutes: number;
+        };
+        ScannerSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ScannerSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description Addresses and CIDRs that are never blocked (at most 100). Loopback and the addresses of enabled proxy profiles are never blocked anyway.
+             * @example [
+             *       "198.51.100.0/24"
+             *     ]
+             */
+            allow_cidrs: string[] | null;
+            /**
+             * Format: int64
+             * @description Duration of an automatic block in minutes (1..43200)
+             * @example 1440
+             */
+            block_minutes: number;
+            /** @description The built-in patterns */
+            builtin: string[] | null;
+            /** @description Use the built-in patterns (builtin) */
+            builtin_patterns: boolean;
+            /**
+             * @description Own patterns (at most 100): lowercase, start with / or *, * only as the first and/or last character, 2..200 characters. /a exact, /a* prefix, *a suffix, *a* contains.
+             * @example [
+             *       "/backup.zip"
+             *     ]
+             */
+            custom_patterns: string[] | null;
+            /** @description Block scanners automatically */
+            enabled: boolean;
+            /** @description Double the duration for every automatic block of the same address in the last 30 days, at most 30 days */
+            escalate: boolean;
+            /** @description Never block private, link-local and CGNAT (100.64.0.0/10) addresses */
+            never_block_private: boolean;
+            /**
+             * Format: int64
+             * @description 404 responses of any path in the window that also block an address: 0 (off) or 20..10000
+             * @example 0
+             */
+            not_found_threshold: number;
+            /** @description true when the stored settings could not be read: the blocker is off until valid settings are saved */
+            stored_invalid: boolean;
+            /**
+             * Format: int64
+             * @description Pattern hits in the window that block an address (1..1000)
+             * @example 5
+             */
+            threshold: number;
+            /**
+             * Format: int64
+             * @description Scoring window in minutes (1..60)
+             * @example 10
+             */
+            window_minutes: number;
+        };
+        ScannerSuspectBody: {
+            /**
+             * Format: int64
+             * @description Pattern hits in the window
+             */
+            hits: number;
+            host_ids: string[] | null;
+            /** @example 203.0.113.9 */
+            ip: string;
+            /** Format: date-time */
+            last_hit: string;
+            /**
+             * Format: int64
+             * @description 404 responses in the window (counted only while not_found_threshold is on)
+             */
+            not_found: number;
+            /** @description Patterns hit, the most hits first (at most 5) */
+            patterns: string[] | null;
+        };
         ScopeBody: {
             /** @description What the scope allows, in plain language */
             description: string;
@@ -3803,6 +4483,17 @@ export interface components {
             readonly $schema?: string;
             tokens: components["schemas"]["TokenBody"][] | null;
         };
+        UnblockIPOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UnblockIPOutputBody.json
+             */
+            readonly $schema?: string;
+            block: components["schemas"]["ScannerBlockBody"];
+            /** @description true when the block was only checked and not released */
+            dry_run: boolean;
+        };
         UpdateAdminPortSettingsInputBody: {
             /**
              * Format: uri
@@ -3851,11 +4542,31 @@ export interface components {
             /** @description always false: a saved or validated settings object is valid */
             stored_invalid: boolean;
         };
+        UpdateErrorSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateErrorSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description true when the settings were only validated and not saved */
+            dry_run: boolean;
+        };
         UpdateNotificationSettingsOutputBody: {
             /**
              * Format: uri
              * @description A URL to the JSON Schema for this object.
              * @example https://example.com/api/v1/schemas/UpdateNotificationSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description true when the settings were only validated and not saved */
+            dry_run: boolean;
+        };
+        UpdateScannerSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateScannerSettingsOutputBody.json
              */
             readonly $schema?: string;
             /** @description true when the settings were only validated and not saved */
@@ -5893,6 +6604,190 @@ export interface operations {
             };
         };
     };
+    "list-errors": {
+        parameters: {
+            query?: {
+                /** @description Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h. The range must start within the raw retention (raw_retention_days of the analytics settings). */
+                from?: string;
+                /** @description End of the range (exclusive): unix ms or RFC 3339. Default: now. */
+                to?: string;
+                /** @description Only this host ID; _ is the default server and system errors without a host. Tokens need logs:read on the host. */
+                host?: string;
+                /** @description Only this domain */
+                domain?: string;
+                /** @description Only this path (exact match, without query string) */
+                path?: string;
+                /** @description Only this status code (100..599) */
+                status?: string;
+                /** @description Only this cause: a code from causes of GET /api/v1/settings/errors */
+                cause?: string;
+                /** @description Only this source: request (5xx responses), stream (stream errors) or system (config test, reload and certificate failures) */
+                source?: string;
+                /** @description next_cursor of the previous page */
+                cursor?: string;
+                /** @description Maximum number of errors */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListErrorsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-error-groups": {
+        parameters: {
+            query?: {
+                /** @description Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h. The range must start within the raw retention (raw_retention_days of the analytics settings). */
+                from?: string;
+                /** @description End of the range (exclusive): unix ms or RFC 3339. Default: now. */
+                to?: string;
+                /** @description Only this host ID; _ is the default server and system errors without a host. Tokens need logs:read on the host. */
+                host?: string;
+                /** @description Only this domain */
+                domain?: string;
+                /** @description Only this path (exact match, without query string) */
+                path?: string;
+                /** @description Only this status code (100..599) */
+                status?: string;
+                /** @description Only this cause: a code from causes of GET /api/v1/settings/errors */
+                cause?: string;
+                /** @description Only this source: request (5xx responses), stream (stream errors) or system (config test, reload and certificate failures) */
+                source?: string;
+                /** @description Comma-separated group keys: host, domain, path, status, cause. Default: all of them. */
+                group_by?: string;
+                /** @description Maximum number of groups */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListErrorGroupsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-error-incidents": {
+        parameters: {
+            query?: {
+                /** @description Only incidents of this host ID. Tokens need logs:read on the host. */
+                host?: string;
+                /** @description Only open incidents */
+                open?: boolean;
+                /** @description Maximum number of incidents */
+                limit?: number;
+                /** @description next_cursor of the previous page */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListErrorIncidentsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-error-timeseries": {
+        parameters: {
+            query?: {
+                /** @description Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h. The range must start within the raw retention (raw_retention_days of the analytics settings). */
+                from?: string;
+                /** @description End of the range (exclusive): unix ms or RFC 3339. Default: now. */
+                to?: string;
+                /** @description Only this host ID; _ is the default server and system errors without a host. Tokens need logs:read on the host. */
+                host?: string;
+                /** @description Only this domain */
+                domain?: string;
+                /** @description Only this path (exact match, without query string) */
+                path?: string;
+                /** @description Only this status code (100..599) */
+                status?: string;
+                /** @description Only this cause: a code from causes of GET /api/v1/settings/errors */
+                cause?: string;
+                /** @description Only this source: request (5xx responses), stream (stream errors) or system (config test, reload and certificate failures) */
+                source?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetErrorTimeseriesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-hosts": {
         parameters: {
             query?: never;
@@ -7277,6 +8172,143 @@ export interface operations {
             };
         };
     };
+    "list-scanner-blocks": {
+        parameters: {
+            query?: {
+                /** @description active (default), released or all */
+                state?: string;
+                /** @description Only blocks of this address */
+                ip?: string;
+                /** @description Maximum number of blocks */
+                limit?: number;
+                /** @description next_cursor of the previous page */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListScannerBlocksOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "block-ip": {
+        parameters: {
+            query?: {
+                /** @description Validate the block without storing it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BlockIPInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlockIPOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "unblock-ip": {
+        parameters: {
+            query?: {
+                /** @description Check the block without releasing it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnblockIPOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-scanner-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetScannerStatusOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "get-admin-port-settings": {
         parameters: {
             query?: never;
@@ -7404,6 +8436,71 @@ export interface operations {
             };
         };
     };
+    "get-error-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-error-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate the settings without saving them */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ErrorSettingsBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateErrorSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "get-notification-settings": {
         parameters: {
             query?: never;
@@ -7456,6 +8553,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateNotificationSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-scanner-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScannerSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-scanner-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate the settings without saving them */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScannerSettingsBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateScannerSettingsOutputBody"];
                 };
             };
             /** @description Error */

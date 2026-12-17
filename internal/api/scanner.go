@@ -1,0 +1,301 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/netip"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
+)
+
+type scannerBlockBody struct {
+	ID         string    `json:"id" doc:"Empty in a dry run of a new block"`
+	IP         string    `json:"ip" example:"203.0.113.9"`
+	Reason     string    `json:"reason" doc:"auto (the scanner blocker) or manual"`
+	Note       string    `json:"note"`
+	Patterns   []string  `json:"patterns" doc:"Patterns the address hit, the most hits first (automatic blocks)"`
+	HostIDs    []string  `json:"host_ids" doc:"Hosts the address hit (automatic blocks)"`
+	Hits       int       `json:"hits" doc:"Pattern hits or 404 responses in the window that led to the block"`
+	CreatedAt  time.Time `json:"created_at"`
+	CreatedBy  string    `json:"created_by" doc:"auto, or the user or token that blocked the address"`
+	ExpiresAt  time.Time `json:"expires_at,omitzero" doc:"Absent: blocked until unblocked"`
+	ReleasedAt time.Time `json:"released_at,omitzero" doc:"Absent while the block is not released"`
+	ReleasedBy string    `json:"released_by" doc:"expired, or the user or token that unblocked the address; empty while not released"`
+	Active     bool      `json:"active" doc:"Not released and not expired"`
+}
+
+type scannerSuspectBody struct {
+	IP       string    `json:"ip" example:"203.0.113.9"`
+	Hits     int       `json:"hits" doc:"Pattern hits in the window"`
+	NotFound int       `json:"not_found" doc:"404 responses in the window (counted only while not_found_threshold is on)"`
+	Patterns []string  `json:"patterns" doc:"Patterns hit, the most hits first (at most 5)"`
+	HostIDs  []string  `json:"host_ids"`
+	LastHit  time.Time `json:"last_hit"`
+}
+
+type getScannerStatusOutput struct {
+	Body struct {
+		Enabled      bool                 `json:"enabled" doc:"Whether the blocker blocks automatically (false while the stored settings are invalid)"`
+		ActiveBlocks int                  `json:"active_blocks"`
+		Blocks24h    int                  `json:"blocks_24h" doc:"Blocks created in the last 24 hours"`
+		TrackedIPs   int                  `json:"tracked_ips" doc:"Addresses scored in memory"`
+		Suspects     []scannerSuspectBody `json:"suspects" doc:"Up to 20 scored addresses below the threshold, the most hits first"`
+	}
+}
+
+type listScannerBlocksInput struct {
+	State  string `query:"state" default:"active" doc:"active (default), released or all"`
+	IP     string `query:"ip" maxLength:"64" example:"203.0.113.9" doc:"Only blocks of this address"`
+	Limit  int    `query:"limit" default:"100" minimum:"1" maximum:"500" doc:"Maximum number of blocks"`
+	Cursor string `query:"cursor" maxLength:"100" doc:"next_cursor of the previous page"`
+}
+
+type listScannerBlocksOutput struct {
+	Body struct {
+		Blocks     []scannerBlockBody `json:"blocks" doc:"Newest first"`
+		NextCursor string             `json:"next_cursor" doc:"Pass as cursor to get the next page; empty when this page has fewer blocks than limit"`
+	}
+}
+
+type blockIPInput struct {
+	clientInfo
+	DryRun bool `query:"dry_run" doc:"Validate the block without storing it"`
+	Body   struct {
+		IP              string `json:"ip" maxLength:"64" example:"203.0.113.9" doc:"IPv4 or IPv6 address (no CIDR)"`
+		DurationMinutes int    `json:"duration_minutes,omitempty" minimum:"0" maximum:"525600" doc:"0 (default): until unblocked"`
+		Note            string `json:"note,omitempty" maxLength:"200" doc:"Why the address is blocked"`
+	}
+}
+
+type blockIPOutput struct {
+	Body struct {
+		Block    scannerBlockBody `json:"block"`
+		Replaced bool             `json:"replaced" doc:"true when the address was already blocked: that block got the new duration and note"`
+		DryRun   bool             `json:"dry_run" doc:"true when the block was only validated and not stored"`
+	}
+}
+
+type unblockIPInput struct {
+	clientInfo
+	ID     string `path:"id" maxLength:"64"`
+	DryRun bool   `query:"dry_run" doc:"Check the block without releasing it"`
+}
+
+type unblockIPOutput struct {
+	Body struct {
+		Block  scannerBlockBody `json:"block"`
+		DryRun bool             `json:"dry_run" doc:"true when the block was only checked and not released"`
+	}
+}
+
+// ScannerSettingsBody are the scanner blocker settings.
+type ScannerSettingsBody struct {
+	Enabled           bool     `json:"enabled" doc:"Block scanners automatically"`
+	Threshold         int      `json:"threshold" example:"5" doc:"Pattern hits in the window that block an address (1..1000)"`
+	WindowMinutes     int      `json:"window_minutes" example:"10" doc:"Scoring window in minutes (1..60)"`
+	BlockMinutes      int      `json:"block_minutes" example:"1440" doc:"Duration of an automatic block in minutes (1..43200)"`
+	Escalate          bool     `json:"escalate" doc:"Double the duration for every automatic block of the same address in the last 30 days, at most 30 days"`
+	NotFoundThreshold int      `json:"not_found_threshold" example:"0" doc:"404 responses of any path in the window that also block an address: 0 (off) or 20..10000"`
+	NeverBlockPrivate bool     `json:"never_block_private" doc:"Never block private, link-local and CGNAT (100.64.0.0/10) addresses"`
+	AllowCIDRs        []string `json:"allow_cidrs" example:"[\"198.51.100.0/24\"]" doc:"Addresses and CIDRs that are never blocked (at most 100). Loopback and the addresses of enabled proxy profiles are never blocked anyway."`
+	BuiltinPatterns   bool     `json:"builtin_patterns" doc:"Use the built-in patterns (builtin)"`
+	CustomPatterns    []string `json:"custom_patterns" example:"[\"/backup.zip\"]" doc:"Own patterns (at most 100): lowercase, start with / or *, * only as the first and/or last character, 2..200 characters. /a exact, /a* prefix, *a suffix, *a* contains."`
+}
+
+type scannerSettingsOutputBody struct {
+	ScannerSettingsBody
+	StoredInvalid bool     `json:"stored_invalid" doc:"true when the stored settings could not be read: the blocker is off until valid settings are saved"`
+	Builtin       []string `json:"builtin" doc:"The built-in patterns"`
+}
+
+type scannerSettingsOutput struct{ Body scannerSettingsOutputBody }
+
+type updateScannerSettingsInput struct {
+	clientInfo
+	DryRun bool `query:"dry_run" doc:"Validate the settings without saving them"`
+	Body   ScannerSettingsBody
+}
+
+type updateScannerSettingsOutput struct {
+	Body struct {
+		scannerSettingsOutputBody
+		DryRun bool `json:"dry_run" doc:"true when the settings were only validated and not saved"`
+	}
+}
+
+// scannerError maps an error of the scanner service to an API problem. Unknown errors are logged and become a 500.
+func scannerError(ctx context.Context, d Deps, err error) error {
+	var verr *hosts.ValidationError
+	switch {
+	case errors.Is(err, scanner.ErrNotBlockable):
+		return Err(http.StatusUnprocessableEntity, "ip_not_blockable",
+			"This address is never blocked: loopback, trusted proxy, allow list or private network.",
+			"Remove it from the allow list or turn off Never block private addresses in Settings → Scanner blocker; trusted proxy addresses can never be blocked.")
+	case errors.As(err, &verr):
+		return invalidAnalyticsInput(verr.Field, verr.Reason)
+	case errors.Is(err, hosts.ErrNotFound):
+		return Err(http.StatusNotFound, "not_found", "The block does not exist or is already released.",
+			"List the active blocks with GET /api/v1/scanner/blocks to find the ID.")
+	}
+	if ctx.Err() == nil {
+		d.Log.Error("scanner service", "error", err)
+	}
+	return internalError()
+}
+
+func blockResponse(b scanner.Block, now time.Time) scannerBlockBody {
+	return scannerBlockBody{
+		ID: b.ID, IP: b.IP.String(), Reason: b.Reason, Note: b.Note, Patterns: orEmpty(b.Patterns), HostIDs: orEmpty(b.HostIDs),
+		Hits: b.Hits, CreatedAt: b.CreatedAt, CreatedBy: b.CreatedBy, ExpiresAt: b.ExpiresAt, ReleasedAt: b.ReleasedAt,
+		ReleasedBy: b.ReleasedBy, Active: b.Active(now),
+	}
+}
+
+func scannerSettingsResponse(s scanner.Settings, invalid bool) scannerSettingsOutputBody {
+	return scannerSettingsOutputBody{ScannerSettingsBody: ScannerSettingsBody(s), StoredInvalid: invalid, Builtin: append([]string{}, scanner.Builtin...)}
+}
+
+func registerScanner(h huma.API, d Deps) {
+	const tag = "scanner"
+	read, write := authz.ScopeLogsRead, authz.ScopeScannerWrite
+
+	Register(h, huma.Operation{
+		OperationID: "get-scanner-status", Method: http.MethodGet, Path: "/api/v1/scanner/status",
+		Summary: "Get the scanner blocker status", Tags: []string{tag},
+		Description: "Whether the blocker runs, active blocks, blocks of the last 24 hours and the scored addresses below the threshold. " +
+			"Needs logs:read on all resources.",
+	}, OpMeta{Scope: read}, func(ctx context.Context, _ *struct{}) (*getScannerStatusOutput, error) {
+		if err := requireGlobal(ctx, read); err != nil {
+			return nil, err
+		}
+		st, err := d.Scanner.Status(ctx)
+		if err != nil {
+			return nil, scannerError(ctx, d, err)
+		}
+		out := &getScannerStatusOutput{}
+		b := &out.Body
+		b.Enabled, b.ActiveBlocks, b.Blocks24h, b.TrackedIPs = st.Enabled, st.ActiveBlocks, st.Blocks24h, st.TrackedIPs
+		b.Suspects = make([]scannerSuspectBody, len(st.Suspects))
+		for i, s := range st.Suspects {
+			b.Suspects[i] = scannerSuspectBody{IP: s.IP.String(), Hits: s.Hits, NotFound: s.NotFound, Patterns: orEmpty(s.Patterns),
+				HostIDs: orEmpty(s.HostIDs), LastHit: s.LastHit.UTC()}
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "list-scanner-blocks", Method: http.MethodGet, Path: "/api/v1/scanner/blocks",
+		Summary: "List blocked IP addresses, newest first", Tags: []string{tag},
+		Description: "Active blocks, or released blocks (kept 90 days). Needs logs:read on all resources.",
+	}, OpMeta{Scope: read}, func(ctx context.Context, in *listScannerBlocksInput) (*listScannerBlocksOutput, error) {
+		if err := requireGlobal(ctx, read); err != nil {
+			return nil, err
+		}
+		f := scanner.BlockFilter{State: in.State, Limit: in.Limit}
+		if in.IP != "" {
+			if _, err := netip.ParseAddr(in.IP); err != nil {
+				return nil, invalidAnalyticsInput("ip", "must be an IP address")
+			}
+			f.IP = in.IP
+		}
+		if in.Cursor != "" {
+			c, err := audit.ParseCursor(in.Cursor)
+			if err != nil {
+				return nil, invalidAnalyticsInput("cursor", "must be next_cursor of the previous page")
+			}
+			f.Cursor = &c
+		}
+		list, err := d.Scanner.ListBlocks(ctx, f)
+		if err != nil {
+			return nil, scannerError(ctx, d, err)
+		}
+		now := d.Now()
+		out := &listScannerBlocksOutput{}
+		out.Body.Blocks = make([]scannerBlockBody, len(list))
+		for i, b := range list {
+			out.Body.Blocks[i] = blockResponse(b, now)
+		}
+		if len(list) > 0 && len(list) >= in.Limit {
+			out.Body.NextCursor = list[len(list)-1].Cursor().String()
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "block-ip", Method: http.MethodPost, Path: "/api/v1/scanner/blocks", DefaultStatus: http.StatusCreated,
+		Summary: "Block an IP address", Tags: []string{tag},
+		Description: "nginx closes every connection of the address (status 444) on all hosts except the admin host, from the next request on; " +
+			"nginx is not reloaded. Blocking an address that is already blocked gives that block the new duration and note (replaced). " +
+			"Loopback, trusted proxy addresses, the allow list and (while never_block_private is on) private addresses are never blocked: 422 ip_not_blockable. " +
+			"Recorded in the audit log as scanner.ip_blocked. Needs scanner:write on all resources.",
+	}, OpMeta{Scope: write}, func(ctx context.Context, in *blockIPInput) (*blockIPOutput, error) {
+		if err := requireGlobal(ctx, write); err != nil {
+			return nil, err
+		}
+		p, _ := authz.FromContext(ctx)
+		b, replaced, err := d.Scanner.Block(ctx, p, in.ip, scanner.BlockInput{IP: in.Body.IP, DurationMinutes: in.Body.DurationMinutes, Note: in.Body.Note}, in.DryRun)
+		if err != nil {
+			return nil, scannerError(ctx, d, err)
+		}
+		out := &blockIPOutput{}
+		out.Body.Block, out.Body.Replaced, out.Body.DryRun = blockResponse(b, d.Now()), replaced, in.DryRun
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "unblock-ip", Method: http.MethodDelete, Path: "/api/v1/scanner/blocks/{id}",
+		Summary: "Unblock an IP address", Tags: []string{tag},
+		Description: "Releases an active block at once and clears the address's score. 404 not_found for an unknown or already released block. " +
+			"Recorded in the audit log as scanner.ip_unblocked. Needs scanner:write on all resources.",
+	}, OpMeta{Scope: write}, func(ctx context.Context, in *unblockIPInput) (*unblockIPOutput, error) {
+		if err := requireGlobal(ctx, write); err != nil {
+			return nil, err
+		}
+		p, _ := authz.FromContext(ctx)
+		b, err := d.Scanner.Unblock(ctx, p, in.ip, in.ID, in.DryRun)
+		if err != nil {
+			return nil, scannerError(ctx, d, err)
+		}
+		out := &unblockIPOutput{}
+		out.Body.Block, out.Body.DryRun = blockResponse(b, d.Now()), in.DryRun
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "get-scanner-settings", Method: http.MethodGet, Path: "/api/v1/settings/scanner",
+		Summary: "Get the scanner blocker settings", Tags: []string{tag},
+		Description: "The settings and the built-in patterns. Needs logs:read on all resources.",
+	}, OpMeta{Scope: read}, func(ctx context.Context, _ *struct{}) (*scannerSettingsOutput, error) {
+		if err := requireGlobal(ctx, read); err != nil {
+			return nil, err
+		}
+		s, invalid := d.Scanner.Settings()
+		return &scannerSettingsOutput{Body: scannerSettingsResponse(s, invalid)}, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "update-scanner-settings", Method: http.MethodPut, Path: "/api/v1/settings/scanner",
+		Summary: "Change the scanner blocker settings", Tags: []string{tag},
+		Description: "Replaces all settings and returns the saved settings (patterns lowercased, allow_cidrs canonical); with dry_run=true it only " +
+			"validates them and saves nothing. Takes effect at once. Recorded in the audit log as settings.scanner_updated.",
+	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateScannerSettingsInput) (*updateScannerSettingsOutput, error) {
+		if err := requireGlobal(ctx, authz.ScopeSettingsWrite); err != nil {
+			return nil, err
+		}
+		p, _ := authz.FromContext(ctx)
+		saved, err := d.Scanner.UpdateSettings(ctx, p, in.ip, scanner.Settings(in.Body), in.DryRun)
+		if err != nil {
+			return nil, errorSettingsError(ctx, d, "update scanner settings", err)
+		}
+		out := &updateScannerSettingsOutput{}
+		out.Body.scannerSettingsOutputBody, out.Body.DryRun = scannerSettingsResponse(saved, false), in.DryRun
+		return out, nil
+	})
+}
