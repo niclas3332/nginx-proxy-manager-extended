@@ -22,11 +22,24 @@ type ExportStats struct {
 	Skipped []string
 }
 
+// ExportLimits bound an export: MaxFiles entries that are not folders, MaxBytes file content in total
+// (a single blob above it is refused by its stored size before it is read), MaxDepth folder levels.
+type ExportLimits struct {
+	MaxFiles int
+	MaxBytes int64
+	MaxDepth int
+}
+
+// DefaultExportLimits match sites.AppLimits (200 000 files, 2 GiB); 64 folder levels.
+var DefaultExportLimits = ExportLimits{MaxFiles: 200000, MaxBytes: 2 << 30, MaxDepth: 64}
+
 // Export writes the tree below subdir ("" = root) as a tar stream (Ruling 5); entry names are relative
 // to subdir. Directories 0755, files 0644 or 0755 (any x bit), symlinks as tar symlinks with the stored
-// target, gitlinks skipped; mtime = commit time. It validates nothing: sites.Extract checks the stream.
+// target, gitlinks skipped; mtime = commit time. It checks only s.Limits (→ an error wrapping
+// ErrTooLarge, before the entry is written); sites.Extract checks the entries.
 func (s *Snapshot) Export(w io.Writer, subdir string) (ExportStats, error) {
 	var stats ExportStats
+	lim := s.Limits
 	root := "."
 	if subdir != "" {
 		root = path.Clean(subdir)
@@ -53,6 +66,23 @@ func (s *Snapshot) Export(w io.Writer, subdir string) (ExportStats, error) {
 		rel := p
 		if root != "." {
 			rel = p[len(root)+1:]
+		}
+		if lim.MaxDepth > 0 && strings.Count(rel, "/") >= lim.MaxDepth {
+			return fmt.Errorf("%w: more than %d folder levels", ErrTooLarge, lim.MaxDepth)
+		}
+		if !d.IsDir() && d.Type()&fs.ModeIrregular == 0 {
+			if lim.MaxFiles > 0 && stats.Files >= lim.MaxFiles {
+				return fmt.Errorf("%w: more than %d files", ErrTooLarge, lim.MaxFiles)
+			}
+			if lim.MaxBytes > 0 && d.Type().IsRegular() {
+				fi, err := d.Info()
+				if err != nil {
+					return err
+				}
+				if fi.Size() > lim.MaxBytes-stats.Bytes {
+					return fmt.Errorf("%w: files larger than %d bytes in total", ErrTooLarge, lim.MaxBytes)
+				}
+			}
 		}
 		switch t := d.Type(); {
 		case t.IsDir():
@@ -124,9 +154,11 @@ func readLink(fsys fs.FS, p string) (string, error) {
 
 // treeFS is a read-only fs.FS over a commit tree. Symlinks are not followed: Open returns the link
 // itself (content = target, mode fs.ModeSymlink); gitlinks have mode fs.ModeIrregular and no content.
+// Open refuses a blob larger than lim.MaxBytes by its stored size, before reading it.
 type treeFS struct {
 	root  *object.Tree
 	mtime time.Time
+	lim   *ExportLimits
 }
 
 func (t *treeFS) entry(name string) (*object.TreeEntry, error) {
@@ -160,6 +192,9 @@ func (t *treeFS) Open(name string) (fs.File, error) {
 		f, err := t.root.TreeEntryFile(e)
 		if err != nil {
 			return nil, &fs.PathError{Op: "open", Path: name, Err: err}
+		}
+		if t.lim != nil && t.lim.MaxBytes > 0 && f.Size > t.lim.MaxBytes {
+			return nil, &fs.PathError{Op: "open", Path: name, Err: fmt.Errorf("%w: file of %d bytes", ErrTooLarge, f.Size)}
 		}
 		r, err := f.Reader()
 		if err != nil {

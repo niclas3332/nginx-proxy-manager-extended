@@ -2,13 +2,16 @@ package gitsrc
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +31,7 @@ import (
 	"github.com/go-git/go-git/v5/storage/filesystem"
 	"github.com/go-git/go-git/v5/storage/memory"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/net/proxy"
 )
 
 // Errors of ListHeads and Snapshot. A *HostKeyError is returned as is; ErrUnreachable wraps its cause.
@@ -61,17 +65,97 @@ type Client struct {
 	Now    func() time.Time
 }
 
-const sshTimeout = 10 * time.Second
+const (
+	sshDialTimeout = 10 * time.Second
+	// largeObject: blobs above this size are streamed from the pack instead of being read into memory.
+	largeObject = 1 << 20
+	dialScheme  = "npme-ssh"
+)
 
-var sshOnce sync.Once
+// sshHandshakeTimeout bounds dial + SSH handshake + session start (a variable for the test).
+var sshHandshakeTimeout = 30 * time.Second
 
-// installSSH replaces go-git's ssh transport once: ~/.ssh/config is ignored and scp-like paths stay
-// home-relative (see sshTransport).
+var (
+	sshOnce  sync.Once
+	sshDials sync.Map // dial id → *sshDial
+)
+
+// installSSH replaces go-git's ssh transport once: ~/.ssh/config is ignored, scp-like paths stay
+// home-relative and every connection goes through sshDial (see sshTransport).
 func installSSH() {
 	sshOnce.Do(func() {
 		gitssh.DefaultSSHConfig = nil
 		client.InstallProtocol("ssh", sshTransport{gitssh.NewClient(nil)})
+		proxy.RegisterDialerType(dialScheme, func(u *url.URL, _ proxy.Dialer) (proxy.Dialer, error) {
+			if d, ok := sshDials.Load(u.Host); ok {
+				return d.(*sshDial), nil
+			}
+			return nil, errors.New("git: ssh dial state missing")
+		})
 	})
+}
+
+// sshDial is the per-call SSH dialer. go-git's own dial has no context and bounds only the TCP connect
+// (the SSH handshake could hang forever) and reads ALL_PROXY. sshDial dials directly with the call's
+// context, gives the connection a deadline for the handshake (cleared once the session is open) and
+// closes it when the context ends.
+type sshDial struct {
+	ctx   context.Context
+	id    string
+	mu    sync.Mutex
+	conns []net.Conn
+	stops []func() bool
+}
+
+func newSSHDial(ctx context.Context) *sshDial {
+	d := &sshDial{ctx: ctx, id: hex.EncodeToString(randBytes(16))}
+	sshDials.Store(d.id, d)
+	return d
+}
+
+func randBytes(n int) []byte {
+	b := make([]byte, n)
+	rand.Read(b)
+	return b
+}
+
+func (d *sshDial) Dial(network, addr string) (net.Conn, error) {
+	return d.DialContext(context.Background(), network, addr)
+}
+
+// DialContext ignores go-git's context (Background + dial timeout) and uses the call's context.
+func (d *sshDial) DialContext(_ context.Context, network, addr string) (net.Conn, error) {
+	c, err := (&net.Dialer{Timeout: sshDialTimeout}).DialContext(d.ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
+	c.SetDeadline(time.Now().Add(sshHandshakeTimeout))
+	stop := context.AfterFunc(d.ctx, func() { c.Close() })
+	d.mu.Lock()
+	d.conns = append(d.conns, c)
+	d.stops = append(d.stops, stop)
+	d.mu.Unlock()
+	return c, nil
+}
+
+// opened clears the handshake deadline: the session is open, the call's context bounds the rest.
+func (d *sshDial) opened() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, c := range d.conns {
+		c.SetDeadline(time.Time{})
+	}
+}
+
+// done ends the call: no more context watching, connections closed (go-git has closed them already).
+func (d *sshDial) done() {
+	sshDials.Delete(d.id)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i, c := range d.conns {
+		d.stops[i]()
+		c.Close()
+	}
 }
 
 // NewHTTPClient returns the HTTP client for git remotes: dial 10 s, TLS 10 s, response headers 30 s,
@@ -116,29 +200,30 @@ type sshTransport struct{ inner transport.Transport }
 func (t sshTransport) NewUploadPackSession(ep *transport.Endpoint, auth transport.AuthMethod) (transport.UploadPackSession, error) {
 	e := *ep
 	e.Host = strings.TrimSuffix(strings.TrimPrefix(e.Host, "["), "]")
-	if a, ok := auth.(*sshAuth); ok && a.relative {
+	a, ok := auth.(*sshAuth)
+	if !ok {
+		return nil, transport.ErrInvalidAuthMethod
+	}
+	if a.relative {
 		e.Path = strings.TrimPrefix(e.Path, "/")
 	}
-	return t.inner.NewUploadPackSession(&e, auth)
+	e.Proxy = transport.ProxyOptions{URL: dialScheme + "://" + a.dial.id}
+	s, err := t.inner.NewUploadPackSession(&e, auth)
+	if err == nil {
+		a.dial.opened()
+	}
+	return s, err
 }
 
 func (t sshTransport) NewReceivePackSession(*transport.Endpoint, transport.AuthMethod) (transport.ReceivePackSession, error) {
 	return nil, errors.New("git: push is not supported")
 }
 
-// sshAuth adds the dial timeout and the home-relative flag to go-git's public key auth.
+// sshAuth is go-git's public key auth plus the home-relative flag and the per-call dialer.
 type sshAuth struct {
 	*gitssh.PublicKeys
 	relative bool
-}
-
-func (a *sshAuth) ClientConfig() (*ssh.ClientConfig, error) {
-	cfg, err := a.PublicKeys.ClientConfig()
-	if err != nil {
-		return nil, err
-	}
-	cfg.Timeout = sshTimeout
-	return cfg, nil
+	dial     *sshDial
 }
 
 // hostKeyAlgorithms limits the negotiation to the key types npme can verify for host: the pinned keys,
@@ -164,29 +249,37 @@ func hostKeyAlgorithms(host, trusted string) []string {
 	return out
 }
 
-// endpoint returns the URL string and the go-git auth for r.
-func endpoint(r Remote) (string, transport.AuthMethod, error) {
+// endpoint returns the URL string and the go-git auth for r; done must be called after the git call.
+func endpoint(ctx context.Context, r Remote) (raw string, auth transport.AuthMethod, done func(), err error) {
+	raw, auth, d, err := endpointAuth(ctx, r)
+	if d == nil {
+		return raw, auth, func() {}, err
+	}
+	return raw, auth, d.done, err
+}
+
+func endpointAuth(ctx context.Context, r Remote) (string, transport.AuthMethod, *sshDial, error) {
 	u := r.URL
 	switch u.Scheme {
 	case "file":
-		return u.String(), nil, nil
+		return u.String(), nil, nil, nil
 	case "https", "http":
 		switch r.Auth.Kind {
 		case "", "none":
-			return u.String(), nil, nil
+			return u.String(), nil, nil, nil
 		case "token":
 			if u.Scheme != "https" {
-				return "", nil, fmt.Errorf("%w: a token is only sent over https", ErrAuth)
+				return "", nil, nil, fmt.Errorf("%w: a token is only sent over https", ErrAuth)
 			}
-			return u.String(), &githttp.BasicAuth{Username: r.Auth.TokenUser, Password: r.Auth.Token}, nil
+			return u.String(), &githttp.BasicAuth{Username: r.Auth.TokenUser, Password: r.Auth.Token}, nil, nil
 		}
 	case "ssh":
 		if r.Auth.Kind != "ssh_key" {
-			return "", nil, fmt.Errorf("%w: an SSH URL needs a deploy key", ErrAuth)
+			return "", nil, nil, fmt.Errorf("%w: an SSH URL needs a deploy key", ErrAuth)
 		}
 		signer, err := Signer(r.Auth.Seed)
 		if err != nil {
-			return "", nil, fmt.Errorf("%w: %v", ErrAuth, err)
+			return "", nil, nil, fmt.Errorf("%w: %v", ErrAuth, err)
 		}
 		a := &sshAuth{
 			PublicKeys: &gitssh.PublicKeys{User: u.User, Signer: signer, HostKeyCallbackHelper: gitssh.HostKeyCallbackHelper{
@@ -194,15 +287,16 @@ func endpoint(r Remote) (string, transport.AuthMethod, error) {
 				HostKeyAlgorithms: hostKeyAlgorithms(u.Host, r.Auth.HostKey),
 			}},
 			relative: u.Relative,
+			dial:     newSSHDial(ctx),
 		}
 		// Always the ssh:// form: sshTransport strips the slash of home-relative paths.
 		su := u
 		su.Relative = false
-		return su.String(), a, nil
+		return su.String(), a, a.dial, nil
 	default:
-		return "", nil, fmt.Errorf("git: unsupported URL scheme %q", u.Scheme)
+		return "", nil, nil, fmt.Errorf("git: unsupported URL scheme %q", u.Scheme)
 	}
-	return "", nil, fmt.Errorf("%w: unsupported auth kind %q", ErrAuth, r.Auth.Kind)
+	return "", nil, nil, fmt.Errorf("%w: unsupported auth kind %q", ErrAuth, r.Auth.Kind)
 }
 
 // mapErr maps go-git errors to the package errors. Auth and not-found errors drop the remote's text.
@@ -247,10 +341,11 @@ func mapErr(ctx context.Context, err error) error {
 // An empty repository has no branches.
 func (c *Client) ListHeads(ctx context.Context, r Remote) (map[string]string, error) {
 	installSSH()
-	raw, auth, err := endpoint(r)
+	raw, auth, done, err := endpoint(ctx, r)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	rem := git.NewRemote(memory.NewStorage(), &config.RemoteConfig{Name: "origin", URLs: []string{raw}})
 	refs, err := rem.ListContext(ctx, &git.ListOptions{Auth: auth})
 	if errors.Is(err, transport.ErrEmptyRemoteRepository) {
@@ -276,9 +371,11 @@ type CommitInfo struct {
 }
 
 // Snapshot is the head commit of a branch with its tree. FS is read-only; Close removes the clone.
+// Limits bound Export and the files FS opens (DefaultExportLimits; the caller may lower them).
 type Snapshot struct {
 	Commit CommitInfo
 	FS     fs.FS
+	Limits ExportLimits
 	dir    string
 	close  func() error
 }
@@ -298,18 +395,23 @@ func (s *Snapshot) Close() error {
 }
 
 // Snapshot clones branch with depth 1 into a new bare repo under TmpDir and returns its head commit.
-// maxBytes > 0 caps the clone directory (watchdog every second, checked again at the end) → ErrTooLarge.
+// maxBytes > 0 caps the clone directory (watchdog every second, checked again at the end) → ErrTooLarge;
+// one object above min(maxBytes, MaxObjectBytes) inflated → ErrTooLarge while the pack streams in.
 func (c *Client) Snapshot(ctx context.Context, r Remote, branch string, maxBytes int64) (_ *Snapshot, err error) {
 	installSSH()
-	raw, auth, err := endpoint(r)
+	cctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	raw, auth, done, err := endpoint(cctx, r)
 	if err != nil {
 		return nil, err
 	}
+	defer done()
 	dir, err := os.MkdirTemp(c.TmpDir, "clone-*.git")
 	if err != nil {
 		return nil, fmt.Errorf("git: create clone directory: %w", err)
 	}
-	st := filesystem.NewStorage(osfs.New(dir, osfs.WithBoundOS()), cache.NewObjectLRUDefault())
+	st := filesystem.NewStorageWithOptions(osfs.New(dir, osfs.WithBoundOS()), cache.NewObjectLRUDefault(),
+		filesystem.Options{LargeObjectThreshold: largeObject})
 	defer func() {
 		if err != nil {
 			st.Close()
@@ -317,12 +419,15 @@ func (c *Client) Snapshot(ctx context.Context, r Remote, branch string, maxBytes
 		}
 	}()
 
-	cctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
 	if maxBytes > 0 {
 		go watchSize(cctx, cancel, dir, maxBytes)
 	}
-	repo, err := git.CloneContext(cctx, st, nil, &git.CloneOptions{
+	maxObj := int64(MaxObjectBytes)
+	if maxBytes > 0 {
+		maxObj = min(maxObj, maxBytes)
+	}
+	ls := &limitStorage{Storage: st, max: maxObj, tooBig: func() { cancel(ErrTooLarge) }}
+	repo, err := git.CloneContext(cctx, ls, nil, &git.CloneOptions{
 		URL:           raw,
 		Auth:          auth,
 		ReferenceName: plumbing.NewBranchReferenceName(branch),
@@ -349,12 +454,14 @@ func (c *Client) Snapshot(ctx context.Context, r Remote, branch string, maxBytes
 		return nil, fmt.Errorf("git: read tree: %w", err)
 	}
 	when := commit.Committer.When
-	return &Snapshot{
+	snap := &Snapshot{
 		Commit: CommitInfo{SHA: commit.Hash.String(), Subject: subject(commit.Message), Author: commit.Author.Name, Time: when},
-		FS:     &treeFS{root: tree, mtime: when},
+		Limits: DefaultExportLimits,
 		dir:    dir,
 		close:  st.Close,
-	}, nil
+	}
+	snap.FS = &treeFS{root: tree, mtime: when, lim: &snap.Limits}
+	return snap, nil
 }
 
 func subject(msg string) string {

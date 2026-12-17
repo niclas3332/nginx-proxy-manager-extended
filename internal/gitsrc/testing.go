@@ -6,5 +6,5 @@ import "io/fs"
 // fsys: mode 0o111 → 0755, fs.ModeSymlink entries → symlinks (fs.ReadLink, else the file content as
 // target), fs.ModeIrregular entries → skipped like gitlinks. Close does nothing.
 func NewTestSnapshot(c CommitInfo, fsys fs.FS) *Snapshot {
-	return &Snapshot{Commit: c, FS: fsys}
+	return &Snapshot{Commit: c, FS: fsys, Limits: DefaultExportLimits}
 }

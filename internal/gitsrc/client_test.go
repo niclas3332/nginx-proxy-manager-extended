@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -155,6 +156,37 @@ func TestClient(t *testing.T) {
 		if _, err := c.ListHeads(ctx, r); !errors.Is(err, ErrAuth) {
 			t.Errorf("other deploy key: %v", err)
 		}
+
+		// A server that accepts TCP and never sends its banner: handshake timeout, and ctx frees the call.
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ln.Close()
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer c.Close()
+			}
+		}()
+		r.URL.Port = ln.Addr().(*net.TCPAddr).Port
+		old := sshHandshakeTimeout
+		sshHandshakeTimeout = 300 * time.Millisecond
+		start := time.Now()
+		_, err = c.ListHeads(ctx, r)
+		sshHandshakeTimeout = old
+		if !errors.Is(err, ErrUnreachable) || time.Since(start) > 5*time.Second {
+			t.Errorf("silent server: %v after %v", err, time.Since(start))
+		}
+		cctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+		defer cancel()
+		start = time.Now()
+		if _, err := c.ListHeads(cctx, r); err == nil || time.Since(start) > 5*time.Second {
+			t.Errorf("silent server with ctx deadline: %v after %v", err, time.Since(start))
+		}
 	})
 
 	t.Run("https", func(t *testing.T) {
@@ -178,6 +210,34 @@ func TestClient(t *testing.T) {
 		_, err = c.Snapshot(ctx, r, "main", 0)
 		if !errors.Is(err, ErrAuth) || strings.Contains(err.Error(), token) || strings.Contains(err.Error(), "wrong-token-456") {
 			t.Errorf("wrong token: %v", err)
+		}
+
+		// Blob bomb: a 32 MiB zero blob compresses to a few KiB. One object above the cap fails while
+		// the pack streams in (go-git would read it whole into memory); Export and FS refuse blobs above
+		// Limits.MaxBytes by their stored size.
+		big := filepath.Join(filepath.Dir(dir), "big")
+		os.Mkdir(big, 0o755)
+		gitRun(t, big, "init", "-q", "-b", "main")
+		putFile(t, filepath.Join(big, "zero.bin"), strings.Repeat("\x00", 32<<20), 0o644)
+		gitRun(t, big, "add", "-A")
+		gitRun(t, big, "commit", "-q", "-m", "Big")
+		r.Auth.Token = token
+		r.URL, _ = ParseURL(srv.URL+"/big", false)
+		if _, err := c.Snapshot(ctx, r, "main", 16<<20); !errors.Is(err, ErrTooLarge) {
+			t.Errorf("object above the clone cap: %v", err)
+		}
+		s, err = c.Snapshot(ctx, r, "main", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		s.Limits.MaxBytes = 8 << 20
+		var out bytes.Buffer
+		if _, err := s.Export(&out, ""); !errors.Is(err, ErrTooLarge) || out.Len() > 1024 {
+			t.Errorf("Export of a blob above the limit: %v, %d bytes written", err, out.Len())
+		}
+		if _, err := fs.ReadFile(s.FS, "zero.bin"); !errors.Is(err, ErrTooLarge) {
+			t.Errorf("ReadFile of a blob above the limit: %v", err)
 		}
 	})
 }
