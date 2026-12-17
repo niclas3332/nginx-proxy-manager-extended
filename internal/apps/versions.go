@@ -226,7 +226,8 @@ func (s *Service) Upload(ctx context.Context, actor Actor, ref string, body io.R
 }
 
 // extract creates the version folder and extracts the spooled archive f into <vid>/app as the app uid. A Node
-// archive needs package.json at its top (or in its only top folder).
+// archive needs package.json at its top (or in its only top folder); a PHP archive keeps an only top folder that is
+// its document root (public/).
 func (s *Service) extract(ctx context.Context, a App, vid string, f *os.File) (sandbox.Usage, error) {
 	if err := s.layout.NewVersionDir(a, vid); err != nil {
 		return sandbox.Usage{}, err
@@ -234,6 +235,8 @@ func (s *Service) extract(ctx context.Context, a App, vid string, f *os.File) (s
 	lim := sites.AppLimits
 	if a.Runtime == RuntimeNode {
 		lim.RootFile = "package.json"
+	} else {
+		lim.KeepTop, _, _ = strings.Cut(a.Config.PHP.DocumentRoot, "/")
 	}
 	var out bytes.Buffer
 	spec := sandbox.Spec{Mode: sandbox.ModeExtract, ExtractDst: filepath.Join(s.layout.VersionDir(a.ID, vid), "app"), ExtractLimits: lim}

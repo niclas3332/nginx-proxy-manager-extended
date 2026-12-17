@@ -353,6 +353,15 @@ func TestExtractApps(t *testing.T) {
 			t.Fatalf("link out of the stripped folder: %v", err)
 		}
 	})
+	t.Run("document root folder kept", func(t *testing.T) {
+		dst, err := extract(t, tarOf(t, true, tfile("public/index.php", "x")), Limits{MaxFiles: 100, MaxBytes: 1 << 20, KeepTop: "public"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(dst, "public/index.php")); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("two top entries not stripped", func(t *testing.T) {
 		dst, err := extract(t, tarOf(t, true, tfile("a/x", "1"), tfile("b/x", "2")), Limits{MaxFiles: 100, MaxBytes: 1 << 20})
 		if err != nil {

@@ -41,6 +41,9 @@ type Limits struct {
 	Symlinks bool
 	// KeepExec gives regular files with any x bit in the tar header / zip attributes mode 0755, others 0644.
 	KeepExec bool
+	// KeepTop is a folder name that is never stripped as the only top-level folder (RootFile ""): the first part of
+	// a PHP app's document root, so an archive with only public/ keeps it.
+	KeepTop string
 }
 
 // DefaultLimits are the limits of every site deploy.
@@ -586,7 +589,7 @@ func (x *extractor) siteRoot() (string, error) {
 		top = first
 	}
 	if rf == "" {
-		if top != "" && x.entries[top] != kindFile && x.entries[top] != kindSymlink {
+		if top != "" && top != x.lim.KeepTop && x.entries[top] != kindFile && x.entries[top] != kindSymlink {
 			return top, nil
 		}
 		return "", nil
