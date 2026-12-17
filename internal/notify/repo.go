@@ -532,6 +532,34 @@ func (r *Repo) InsertEvent(ctx context.Context, q hosts.DBTX, e *EventRecord) er
 	return err
 }
 
+func scanEvent(sc scanner) (EventRecord, error) {
+	var (
+		e                 EventRecord
+		ts                int64
+		sev, hostJS, flds string
+	)
+	if err := sc.Scan(&e.ID, &ts, &e.Type, &sev, &e.Key, &e.Title, &e.Message, &hostJS, &flds, &e.Path); err != nil {
+		return EventRecord{}, err
+	}
+	if err := json.Unmarshal([]byte(hostJS), &e.HostIDs); err != nil {
+		return EventRecord{}, fmt.Errorf("event %s: decode host ids: %w", e.ID, err)
+	}
+	if err := json.Unmarshal([]byte(flds), &e.Fields); err != nil {
+		return EventRecord{}, fmt.Errorf("event %s: decode fields: %w", e.ID, err)
+	}
+	e.Time, e.Severity = fromMillis(ts), events.Severity(sev)
+	return e, nil
+}
+
+// GetEvent returns one event without its deliveries.
+func (r *Repo) GetEvent(ctx context.Context, q hosts.DBTX, id string) (EventRecord, error) {
+	e, err := scanEvent(q.QueryRowContext(ctx, r.s.Rebind("SELECT "+eventCols+" FROM notify_events WHERE id = ?"), id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return EventRecord{}, hosts.ErrNotFound
+	}
+	return e, err
+}
+
 const deliveryCols = "id, event_id, rule_id, rule_name, channel_id, channel_name, channel_type, status, reason, attempts, next_attempt_at, last_error, created_at, updated_at"
 
 func scanDelivery(sc scanner) (Delivery, error) {
@@ -624,24 +652,11 @@ func (r *Repo) ListEvents(ctx context.Context, q hosts.DBTX, limit int, cursor *
 	}
 	var out []EventRecord
 	for rows.Next() {
-		var (
-			e                 EventRecord
-			ts                int64
-			sev, hostJS, flds string
-		)
-		if err := rows.Scan(&e.ID, &ts, &e.Type, &sev, &e.Key, &e.Title, &e.Message, &hostJS, &flds, &e.Path); err != nil {
+		e, err := scanEvent(rows)
+		if err != nil {
 			rows.Close()
 			return nil, err
 		}
-		if err := json.Unmarshal([]byte(hostJS), &e.HostIDs); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("event %s: decode host ids: %w", e.ID, err)
-		}
-		if err := json.Unmarshal([]byte(flds), &e.Fields); err != nil {
-			rows.Close()
-			return nil, fmt.Errorf("event %s: decode fields: %w", e.ID, err)
-		}
-		e.Time, e.Severity = fromMillis(ts), events.Severity(sev)
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {

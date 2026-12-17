@@ -36,6 +36,10 @@ type Metrics struct {
 
 	mcpToolCalls *prometheus.CounterVec
 
+	notifyEvents     *prometheus.CounterVec
+	notifyDropped    prometheus.Counter
+	notifyDeliveries *prometheus.CounterVec
+
 	mu    sync.Mutex
 	seen  map[string]struct{} // host IDs that may have per-host series
 	names map[string]string   // host ID → name, as last set by SetHosts
@@ -86,17 +90,35 @@ func New() *Metrics {
 			Name: "npme_mcp_tool_calls_total",
 			Help: "MCP tool calls, by tool name and outcome (ok, error).",
 		}, []string{"tool", "outcome"}),
+		notifyEvents: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_notification_events_total",
+			Help: "Notification events stored, by event type.",
+		}, []string{"type"}),
+		notifyDropped: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "npme_notification_events_dropped_total",
+			Help: "Notification events and resolves dropped because the queue was full.",
+		}),
+		notifyDeliveries: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_notification_deliveries_total",
+			Help: "Notification deliveries by channel type and outcome (sent, failed, suppressed).",
+		}, []string{"channel_type", "outcome"}),
 		seen:  map[string]struct{}{},
 		names: map[string]string{},
 	}
 	for _, r := range []string{"queue_full", "parse", "write", "shutdown"} {
 		m.ingestDropped.WithLabelValues(r)
 	}
+	for _, t := range []string{"smtp", "pushover", "webpush", "webhook", "ntfy", "gotify", "telegram"} {
+		for _, o := range []string{"sent", "failed", "suppressed"} {
+			m.notifyDeliveries.WithLabelValues(t, o)
+		}
+	}
 	m.reg.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.requests, m.duration, m.respBytes, m.reqBytes, m.upstreamErrs, m.hostInfo,
 		m.ingestLines, m.ingestDropped, m.ingestLag, m.mcpToolCalls,
+		m.notifyEvents, m.notifyDropped, m.notifyDeliveries,
 	)
 	return m
 }
@@ -157,6 +179,19 @@ func (m *Metrics) SetIngestLag(seconds float64) { m.ingestLag.Set(seconds) }
 // MCPToolCall counts one MCP tool call: outcome is ok or error.
 func (m *Metrics) MCPToolCall(tool, outcome string) {
 	m.mcpToolCalls.WithLabelValues(tool, outcome).Inc()
+}
+
+// NotificationEvent counts one stored notification event of the given type.
+func (m *Metrics) NotificationEvent(eventType string) {
+	m.notifyEvents.WithLabelValues(eventType).Inc()
+}
+
+// NotificationEventDropped counts one event or resolve dropped because the queue was full.
+func (m *Metrics) NotificationEventDropped() { m.notifyDropped.Inc() }
+
+// NotificationDelivery counts one delivery outcome: sent, failed or suppressed.
+func (m *Metrics) NotificationDelivery(channelType, outcome string) {
+	m.notifyDeliveries.WithLabelValues(channelType, outcome).Inc()
 }
 
 // SetHosts sets npme_host_info to the given hosts (ID → name) and deletes all
