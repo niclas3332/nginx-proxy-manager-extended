@@ -195,7 +195,7 @@ If the test passes but the domain does not open in your browser, your router pro
 
 ## 10. Step 6: Admin port
 
-If you skipped two-factor login, the wizard offers it again first. On the domain, the wizard first offers **Add a passkey (optional)**: sign in with the fingerprint, face or PIN of your device instead of a password. See [Passkeys](#passkeys).
+If you skipped two-factor login, the wizard offers it again first. Then it offers **Add a passkey (optional)**: sign in with the fingerprint, face or PIN of your device instead of a password. See [Passkeys](#passkeys).
 
 Then choose who may still use port 8081:
 
