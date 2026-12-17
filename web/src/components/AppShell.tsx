@@ -3,6 +3,7 @@ import {
   Activity,
   BookOpen,
   Bell,
+  Boxes,
   ChevronsUpDown,
   FileKey2,
   FolderUp,
@@ -68,7 +69,10 @@ const nav: { group: string; items: NavItem[] }[] = [
   },
   {
     group: "Hosting",
-    items: [{ to: "/sites", label: "Sites", icon: FolderUp }],
+    items: [
+      { to: "/sites", label: "Sites", icon: FolderUp },
+      { to: "/apps", label: "Apps", icon: Boxes },
+    ],
   },
   {
     group: "HTTPS",

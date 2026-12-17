@@ -10,8 +10,8 @@ import { toast } from "../../components/ui/toast";
 import { formatBytes, formatDateTime, formatNumber, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import { useActivateVersion, useDeleteVersion, useSiteVersions, type Site, type SiteVersion } from "./api";
-import { UploadDropZone } from "./UploadDropZone";
+import { uploadSiteVersion, useActivateVersion, useDeleteVersion, useSiteVersions, type Site, type SiteVersion } from "./api";
+import { UploadDropZone, type UploadFn } from "./UploadDropZone";
 
 const sourceLabels: Record<string, string> = {
   upload: "Upload",
@@ -145,9 +145,13 @@ function VersionsTable({ site, versions }: { site: Site; versions: SiteVersion[]
 export function VersionsTab({ site }: { site: Site }) {
   const can = useCan();
   const versions = useSiteVersions(site.id);
+  const upload: UploadFn = async (archive, opts, onProgress, signal) => {
+    const res = await uploadSiteVersion(site.id, archive, opts, onProgress, signal);
+    return { number: res.version.number, activated: res.activated, files: res.version.files, sizeBytes: res.version.size_bytes, urls: res.urls ?? [] };
+  };
   return (
     <div className="space-y-6">
-      {can("sites:deploy", "site", site.id) && <UploadDropZone site={site} />}
+      {can("sites:deploy", "site", site.id) && <UploadDropZone name={site.name} upload={upload} />}
       <section className="space-y-3">
         <h2 className="text-[15px] font-semibold">Versions</h2>
         <p className="text-[13px] text-muted">

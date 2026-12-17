@@ -9,12 +9,61 @@ import { toast } from "../../components/ui/toast";
 import { cn } from "../../lib/cn";
 import { formatBytes, formatNumber } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
-import { maxUploadBytes, uploadSiteVersion, type Site, type UploadResult } from "./api";
+import { maxUploadBytes } from "./api";
 import { skippedEntry, tarHeader } from "./tar";
 
-/** Server limits of an archive (422 site_archive_invalid); checked before the browser reads the files. */
-const maxFiles = 20_000;
-const maxUnpacked = 1024 * 1024 * 1024;
+/** What an upload function answers: the new version's number and whether it goes live; the rest is shown when set. */
+export type UploadOutcome = {
+  number: number;
+  activated: boolean;
+  files?: number;
+  sizeBytes?: number;
+  /** Addresses that serve the version (sites). */
+  urls?: string[];
+  /** The version is being built (apps with a build command). */
+  building?: boolean;
+};
+
+/** Sends the archive; onProgress gets the sent bytes, an abort of signal rejects with an AbortError. */
+export type UploadFn = (
+  archive: Blob,
+  opts: { activate: boolean; label: string },
+  onProgress: (loaded: number, total: number) => void,
+  signal: AbortSignal,
+) => Promise<UploadOutcome>;
+
+/**
+ * Limits and texts per kind. The limits are those of the server (422 site_archive_invalid / app_archive_invalid);
+ * they are checked before the browser reads the files.
+ */
+const kinds = {
+  site: {
+    maxFiles: 20_000,
+    maxUnpacked: 1024 * 1024 * 1024,
+    maxUnpackedText: "1 GiB",
+    title: "Drop your build folder or an archive here",
+    help: "The folder (for example dist) is packed in your browser. Archives: .zip, .tar.gz, .tgz or .tar, at most 256 MiB, with index.html at the top or in its only folder.",
+    emptyHint: "Drop the build output folder, for example dist, that contains index.html.",
+    tooLargeHint: "Drop only the build output folder, not the whole project.",
+    archiveTooLargeHint: "Leave out source maps or large media, or serve them from elsewhere.",
+    folderLabel: "Build folder",
+    activateLabel: "Make live after upload",
+  },
+  app: {
+    maxFiles: 200_000,
+    maxUnpacked: 2 * 1024 * 1024 * 1024,
+    maxUnpackedText: "2 GiB",
+    title: "Drop your app folder or an archive here",
+    help: "The folder is packed in your browser; leave node_modules and build output out, the build command creates them. Archives: .zip, .tar.gz, .tgz or .tar, at most 256 MiB. A Node.js app needs package.json at the top or in its only folder.",
+    emptyHint: "Drop the app folder that contains package.json (Node.js) or your PHP files.",
+    tooLargeHint: "Leave node_modules, build output and large media out of the folder.",
+    archiveTooLargeHint: "Leave node_modules, build output and large media out of the archive; the build command installs and builds.",
+    folderLabel: "App folder",
+    activateLabel: "Make live when ready",
+  },
+};
+
+type Kind = keyof typeof kinds;
 
 const archiveRe = /\.(zip|tar\.gz|tgz|tar)$/i;
 
@@ -41,10 +90,10 @@ async function readDir(entry: FileSystemDirectoryEntry): Promise<FileSystemEntry
 }
 
 /** Walks dropped entries in name order; the folder name stays as the first path part (the server strips it). */
-async function collect(entries: FileSystemEntry[], prefix: string, out: Picked[]): Promise<void> {
+async function collect(entries: FileSystemEntry[], prefix: string, out: Picked[], maxFiles: number): Promise<void> {
   for (const e of [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     if (skippedEntry(e.name)) continue;
-    if (e.isDirectory) await collect(await readDir(e as FileSystemDirectoryEntry), `${prefix}${e.name}/`, out);
+    if (e.isDirectory) await collect(await readDir(e as FileSystemDirectoryEntry), `${prefix}${e.name}/`, out, maxFiles);
     else if (e.isFile) out.push({ path: prefix + e.name, file: await readFile(e as FileSystemFileEntry) });
     if (out.length > maxFiles) return;
   }
@@ -83,14 +132,22 @@ async function pack(files: Picked[], signal: AbortSignal): Promise<Blob> {
   return new Response(tar.stream().pipeThrough(new CompressionStream("gzip"), { signal })).blob();
 }
 
-function UploadDone({ result }: { result: UploadResult }) {
-  const v = result.version;
+/** What happens next with an uploaded version. */
+function nextStep(kind: Kind, r: UploadOutcome): string {
+  if (kind === "site") return r.activated ? "It is live." : "It is not live yet: activate it in the list below.";
+  if (r.activated) return r.building ? "It is being built and goes live once the build is done and the app is healthy." : "It goes live as soon as the new instance is healthy.";
+  return r.building ? "It is being built; activate it in the list below when it is ready." : "It is not live yet: activate it in the list below.";
+}
+
+function UploadDone({ kind, result }: { kind: Kind; result: UploadOutcome }) {
   const urls = result.urls ?? [];
+  const counted = result.files !== undefined && result.sizeBytes !== undefined;
   return (
     <div role="status" className="rounded-lg border border-ok/30 bg-ok-soft px-3.5 py-2.5 text-[13px]">
       <p className="font-medium">
-        Version #{v.number} uploaded: {formatNumber(v.files)} {v.files === 1 ? "file" : "files"}, {formatBytes(v.size_bytes)}.{" "}
-        {result.activated ? "It is live." : "It is not live yet: activate it in the list below."}
+        Version #{result.number} uploaded
+        {counted ? `: ${formatNumber(result.files ?? 0)} ${result.files === 1 ? "file" : "files"}, ${formatBytes(result.sizeBytes ?? 0)}.` : "."}{" "}
+        {nextStep(kind, result)}
       </p>
       {result.activated && urls.length > 0 && (
         <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
@@ -106,10 +163,12 @@ function UploadDone({ result }: { result: UploadResult }) {
 }
 
 /**
- * Upload of a new version: drop a build folder (packed as tar.gz in the browser) or an archive (.zip, .tar.gz,
- * .tgz, .tar, sent as is), or pick one with the buttons. Shows upload progress and can cancel.
+ * Upload of a new version: drop a folder (packed as tar.gz in the browser) or an archive (.zip, .tar.gz, .tgz, .tar,
+ * sent as is), or pick one with the buttons. Shows upload progress and can cancel. name is the site or app (toasts),
+ * upload sends the archive, kind picks the limits and texts.
  */
-export function UploadDropZone({ site }: { site: Site }) {
+export function UploadDropZone({ name, upload, kind = "site" }: { name: string; upload: UploadFn; kind?: Kind }) {
+  const k = kinds[kind];
   const id = useId();
   const archiveInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
@@ -119,7 +178,7 @@ export function UploadDropZone({ site }: { site: Site }) {
   const [activate, setActivate] = useState(true);
   const [label, setLabel] = useState("");
   const [problem, setProblem] = useState<Problem | null>(null);
-  const [done, setDone] = useState<UploadResult | null>(null);
+  const [done, setDone] = useState<UploadOutcome | null>(null);
   const busy = phase.kind !== "idle";
 
   // Leaving the page cancels a running packing or upload.
@@ -129,7 +188,7 @@ export function UploadDropZone({ site }: { site: Site }) {
     folderInput.current?.setAttribute("webkitdirectory", "");
   }, []);
 
-  const cancelled = () => toast({ title: "Upload cancelled", description: site.name });
+  const cancelled = () => toast({ title: "Upload cancelled", description: name });
 
   /** Ends a run: no abort target, the drop zone is idle again. */
   const finish = () => {
@@ -137,24 +196,24 @@ export function UploadDropZone({ site }: { site: Site }) {
     setPhase({ kind: "idle" });
   };
 
-  const send = async (archive: Blob, name: string, ctrl: AbortController) => {
+  const send = async (archive: Blob, what: string, ctrl: AbortController) => {
     if (archive.size > maxUploadBytes) {
-      setProblem(problemOf(`The archive is ${formatBytes(archive.size)}, more than 256 MiB.`, "Leave out source maps or large media, or serve them from elsewhere.", "body_too_large"));
+      setProblem(problemOf(`The archive is ${formatBytes(archive.size)}, more than 256 MiB.`, k.archiveTooLargeHint, "body_too_large"));
       finish();
       return;
     }
-    setPhase({ kind: "uploading", name, loaded: 0, total: archive.size });
+    setPhase({ kind: "uploading", name: what, loaded: 0, total: archive.size });
     try {
-      const res = await uploadSiteVersion(
-        site.id,
+      const res = await upload(
         archive,
         { activate, label: label.trim() },
-        (loaded, total) => setPhase({ kind: "uploading", name, loaded, total }),
+        (loaded, total) => setPhase({ kind: "uploading", name: what, loaded, total }),
         ctrl.signal,
       );
       setDone(res);
       setLabel("");
-      toast({ title: `Version #${res.version.number} uploaded`, description: res.activated ? `${site.name} is live with it.` : site.name });
+      const live = kind === "site" ? `${name} is live with it.` : `${name} switches to it once it is ready.`;
+      toast({ title: `Version #${res.number} uploaded`, description: res.activated ? live : name });
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") cancelled();
       else setProblem(toProblem(e));
@@ -176,18 +235,18 @@ export function UploadDropZone({ site }: { site: Site }) {
       const files = await load();
       ctrl.signal.throwIfAborted();
       if (files.length === 0) {
-        setProblem(problemOf("The folder has no files.", "Drop the build output folder, for example dist, that contains index.html."));
+        setProblem(problemOf("The folder has no files.", k.emptyHint));
         finish();
         return;
       }
-      if (files.length > maxFiles) {
-        setProblem(problemOf(`The folder has more than ${formatNumber(maxFiles)} files.`, "Drop only the build output folder, not the whole project."));
+      if (files.length > k.maxFiles) {
+        setProblem(problemOf(`The folder has more than ${formatNumber(k.maxFiles)} files.`, k.tooLargeHint));
         finish();
         return;
       }
       const size = files.reduce((n, f) => n + f.file.size, 0);
-      if (size > maxUnpacked) {
-        setProblem(problemOf(`The folder holds ${formatBytes(size)}, more than 1 GiB.`, "Drop only the build output folder, not the whole project."));
+      if (size > k.maxUnpacked) {
+        setProblem(problemOf(`The folder holds ${formatBytes(size)}, more than ${k.maxUnpackedText}.`, k.tooLargeHint));
         finish();
         return;
       }
@@ -232,7 +291,7 @@ export function UploadDropZone({ site }: { site: Site }) {
     if (entries.length === 0) return;
     void start(async () => {
       const out: Picked[] = [];
-      await collect(entries, "", out);
+      await collect(entries, "", out, k.maxFiles);
       return out;
     });
   };
@@ -264,11 +323,8 @@ export function UploadDropZone({ site }: { site: Site }) {
             <div className="mb-3 grid size-10 place-items-center rounded-full bg-raised text-muted">
               <FolderUp className="size-5" aria-hidden />
             </div>
-            <p className="text-sm font-medium">Drop your build folder or an archive here</p>
-            <p className="mt-1 max-w-md text-[13px] text-muted">
-              The folder (for example dist) is packed in your browser. Archives: .zip, .tar.gz, .tgz or .tar, at most 256 MiB, with index.html at the top or in
-              its only folder.
-            </p>
+            <p className="text-sm font-medium">{k.title}</p>
+            <p className="mt-1 max-w-md text-[13px] text-muted">{k.help}</p>
             <div className="mt-4 flex flex-wrap justify-center gap-2">
               <Button variant="secondary" size="sm" onClick={() => folderInput.current?.click()}>
                 <FolderOpen aria-hidden />
@@ -336,7 +392,7 @@ export function UploadDropZone({ site }: { site: Site }) {
           ref={folderInput}
           type="file"
           multiple
-          aria-label="Build folder"
+          aria-label={k.folderLabel}
           className="sr-only"
           tabIndex={-1}
           disabled={busy}
@@ -353,7 +409,7 @@ export function UploadDropZone({ site }: { site: Site }) {
         <div className="flex items-center gap-2 sm:pb-2">
           <Checkbox id={`${id}-activate`} checked={activate} onCheckedChange={(c) => setActivate(c === true)} disabled={busy} />
           <label htmlFor={`${id}-activate`} className="text-sm">
-            Make live after upload
+            {k.activateLabel}
           </label>
         </div>
         <div className="min-w-0 flex-1 sm:max-w-sm">
@@ -371,7 +427,7 @@ export function UploadDropZone({ site }: { site: Site }) {
         </div>
       </div>
       <ProblemAlert problem={problem} />
-      {done && <UploadDone result={done} />}
+      {done && <UploadDone kind={kind} result={done} />}
     </section>
   );
 }

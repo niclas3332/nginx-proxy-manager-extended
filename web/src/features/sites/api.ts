@@ -175,11 +175,14 @@ function uploadProblem(status: number, body: string, statusText: string): Proble
   return { status, code: `http_${status}`, detail: statusText || `HTTP ${status}` };
 }
 
-/**
- * Uploads an archive as a new version with XMLHttpRequest (fetch has no upload progress). onProgress gets the sent
- * bytes; abort through signal rejects with an AbortError. Errors are ApiErrors like those of api; a 401 clears the
- * query cache, so the login guard takes over (as the api client's 401 handler does).
- */
+/** Query of an upload: activate and, when set, label. */
+export function uploadQuery(opts: { activate: boolean; label: string }): URLSearchParams {
+  const q = new URLSearchParams({ activate: String(opts.activate) });
+  if (opts.label) q.set("label", opts.label);
+  return q;
+}
+
+/** Uploads an archive as a new version of a site (postArchive). */
 export function uploadSiteVersion(
   siteId: string,
   archive: Blob,
@@ -187,11 +190,25 @@ export function uploadSiteVersion(
   onProgress: (loaded: number, total: number) => void,
   signal: AbortSignal,
 ): Promise<UploadResult> {
+  return postArchive<UploadResult>(`/api/v1/sites/${encodeURIComponent(siteId)}/versions?${uploadQuery(opts)}`, archive, onProgress, signal, invalidateSites);
+}
+
+/**
+ * POSTs an archive to url with XMLHttpRequest (fetch has no upload progress) and resolves with the JSON answer.
+ * onProgress gets the sent bytes; abort through signal rejects with an AbortError. Errors are ApiErrors like those of
+ * api; a 401 clears the query cache, so the login guard takes over (as the api client's 401 handler does). refetch
+ * runs after every answer, error and abort (the server may have stored the version anyway).
+ */
+export function postArchive<T>(
+  url: string,
+  archive: Blob,
+  onProgress: (loaded: number, total: number) => void,
+  signal: AbortSignal,
+  refetch: () => unknown,
+): Promise<T> {
   return new Promise((resolve, reject) => {
-    const q = new URLSearchParams({ activate: String(opts.activate) });
-    if (opts.label) q.set("label", opts.label);
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", `/api/v1/sites/${encodeURIComponent(siteId)}/versions?${q}`);
+    xhr.open("POST", url);
     xhr.withCredentials = true;
     xhr.setRequestHeader("X-NPME-Request", "1");
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
@@ -202,10 +219,10 @@ export function uploadSiteVersion(
         reject(new ApiError(uploadProblem(xhr.status, xhr.responseText, xhr.statusText)));
         return;
       }
-      void invalidateSites();
+      void refetch();
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
-          resolve(JSON.parse(xhr.responseText) as UploadResult);
+          resolve(JSON.parse(xhr.responseText) as T);
         } catch {
           reject(new ApiError({ status: xhr.status, code: "invalid_response", detail: "npme sent an answer that is not JSON." }));
         }
@@ -215,11 +232,11 @@ export function uploadSiteVersion(
     };
     // The server may have stored (and activated) the version before the connection broke or the user cancelled.
     xhr.onerror = () => {
-      void invalidateSites();
+      void refetch();
       reject(new Error("The upload failed: npme could not be reached or closed the connection."));
     };
     xhr.onabort = () => {
-      void invalidateSites();
+      void refetch();
       reject(new DOMException("The upload was cancelled.", "AbortError"));
     };
     if (signal.aborted) {

@@ -68,4 +68,14 @@ export const qk = {
   siteVersions: (id: string) => ["sites", id, "versions"] as const,
   siteRelease: (id: string) => ["sites", id, "release"] as const,
   siteWorkflow: (id: string, params: Record<string, string>) => ["sites", id, "workflow", params] as const,
+  /** Prefix of every app query (list, app, versions, logs, resources). */
+  apps: ["apps"] as const,
+  app: (id: string) => ["apps", id] as const,
+  appVersions: (id: string) => ["apps", id, "versions"] as const,
+  appBuildLog: (id: string, versionId: string) => ["apps", id, "versions", versionId, "build-log"] as const,
+  appLogs: (id: string) => ["apps", id, "logs"] as const,
+  appResources: (id: string, range: string) => ["apps", id, "resources", range] as const,
+  appsSystem: ["system", "apps"] as const,
+  appsSettings: ["settings", "apps"] as const,
+  runtimes: ["runtimes"] as const,
 };
