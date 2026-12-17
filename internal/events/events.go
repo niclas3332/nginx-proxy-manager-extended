@@ -1,0 +1,100 @@
+// Package events is the registry of notification event types and the publisher interface.
+// It depends on the standard library only, so every package can publish events.
+package events
+
+import (
+	"fmt"
+	"regexp"
+	"sort"
+	"sync"
+	"time"
+)
+
+type Severity string
+
+const (
+	Info     Severity = "info"
+	Warning  Severity = "warning"
+	Critical Severity = "critical"
+)
+
+// Type describes one kind of event.
+type Type struct {
+	ID, Name, Description string
+	Severity              Severity // default severity
+	HostScoped            bool     // events name hosts; rules can filter by host
+	Fields                []string // keys of Event.Fields, documented for templates
+	Internal              bool     // not selectable in rules (notify.test)
+}
+
+const (
+	CertOrderFailed   = "cert.order_failed"
+	CertExpiring      = "cert.expiring"
+	LoginNewIP        = "auth.login_new_ip"
+	ReleaseAvailable  = "npme.release_available"
+	NginxReloadFailed = "nginx.reload_failed"
+	NotifyTest        = "notify.test"
+)
+
+// Event is one occurrence of a Type.
+type Event struct {
+	Type     string
+	Key      string   // dedup key; "" = Type
+	Severity Severity // "" = the type's severity
+	Title    string   // cut to 200 characters by the service
+	Message  string   // cut to 2000 characters
+	HostIDs  []string
+	Fields   map[string]string // values cut to 1000 characters; never secrets
+	Path     string            // admin UI path ("/certificates/<id>"), "" for none
+	Time     time.Time         // zero = now
+}
+
+// Publisher is what other packages use to raise and resolve events.
+type Publisher interface {
+	Publish(e Event)
+	Resolve(eventType, key string)
+}
+
+// Nop is a Publisher that does nothing.
+type Nop struct{}
+
+func (Nop) Publish(Event)          {}
+func (Nop) Resolve(string, string) {}
+
+var (
+	mu    sync.RWMutex
+	types = map[string]Type{}
+	idRe  = regexp.MustCompile(`^[a-z]+(\.[a-z_]+)+$`)
+)
+
+// Register adds t. It panics on an ID that does not match ^[a-z]+(\.[a-z_]+)+$ or on a duplicate.
+func Register(t Type) {
+	if !idRe.MatchString(t.ID) {
+		panic(fmt.Sprintf("events: invalid type ID %q", t.ID))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if _, ok := types[t.ID]; ok {
+		panic(fmt.Sprintf("events: duplicate type %q", t.ID))
+	}
+	types[t.ID] = t
+}
+
+func Lookup(id string) (Type, bool) {
+	mu.RLock()
+	defer mu.RUnlock()
+	t, ok := types[id]
+	return t, ok
+}
+
+// All returns every registered type sorted by ID, internal ones included.
+func All() []Type {
+	mu.RLock()
+	defer mu.RUnlock()
+	out := make([]Type, 0, len(types))
+	for _, t := range types {
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
