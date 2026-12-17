@@ -278,13 +278,17 @@ func (s *Service) Apply(ctx context.Context) error {
 	p, err := s.ap.Prepare(ctx, st)
 	if err != nil {
 		// Apply runs in the background (startup, certificate reloads): nginx keeps its old config and nobody sees the error.
-		s.reloadFailed("apply", nil)
+		if ctx.Err() == nil {
+			s.reloadFailed("apply", nil)
+		}
 		return err
 	}
 	if err := p.Activate(); err != nil {
 		p.Discard()
 		s.applied(st)
-		s.reloadFailed("apply", nil)
+		if ctx.Err() == nil {
+			s.reloadFailed("apply", nil)
+		}
 		return fmt.Errorf("%w: %w", ErrActivateFailed, err)
 	}
 	s.listening = streamListens(st.Hosts)

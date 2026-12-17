@@ -620,9 +620,7 @@ func (s *Service) order(ctx context.Context, c Certificate) {
 		s.log.Error("saving the failed order failed", "certificate", c.ID, "error", uerr)
 	}
 	s.log.Warn("certificate order failed", "certificate", c.ID, "failures", cur.Failures, "next_attempt_at", cur.NextAttemptAt, "error", msg)
-	if uerr == nil {
-		s.publishOrderFailed(ctx, cur, msg)
-	}
+	s.publishOrderFailed(ctx, cur, msg)
 	s.record(ctx, systemActor, "certificate.failed", "certificate", c.ID, map[string]any{
 		"name": cur.Name, "error": msg, "failures": cur.Failures,
 	})

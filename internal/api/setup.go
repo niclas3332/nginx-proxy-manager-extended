@@ -172,13 +172,12 @@ func (d Deps) loginSeen(ctx context.Context, user auth.User, ip, ua, method stri
 		ua = strings.ToValidUTF8(ua[:200], "")
 	}
 	d.Events.Publish(events.Event{
-		Type:     events.LoginNewIP,
-		Severity: events.Critical, // Ruling 2
-		Key:      user.ID + ":" + auth.IPKey(ip),
-		Title:    "Login from a new address: " + ip,
-		Message:  user.Username + " logged in with " + method + " from " + ip + ".",
-		Fields:   map[string]string{"username": user.Username, "ip": ip, "method": method, "user_agent": ua},
-		Path:     "/audit",
+		Type:    events.LoginNewIP,
+		Key:     user.ID + ":" + auth.IPKey(ip),
+		Title:   "Login from a new address: " + ip,
+		Message: user.Username + " logged in with " + method + " from " + ip + ".",
+		Fields:  map[string]string{"username": user.Username, "ip": ip, "method": method, "user_agent": ua},
+		Path:    "/audit",
 	})
 }
 

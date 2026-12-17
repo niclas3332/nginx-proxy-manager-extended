@@ -12,7 +12,7 @@ func init() {
 		Fields:      []string{"certificate_id", "certificate_name", "domains", "not_after", "days_left"},
 	})
 	Register(Type{
-		ID: LoginNewIP, Name: "Login from a new IP address", Severity: Info,
+		ID: LoginNewIP, Name: "Login from a new IP address", Severity: Critical,
 		Description: "A user signed in from an IP address not seen before.",
 		Fields:      []string{"username", "ip", "method", "user_agent"},
 	})

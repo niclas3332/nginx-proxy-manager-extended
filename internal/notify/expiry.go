@@ -50,7 +50,7 @@ func (s *Service) checkExpiry(ctx context.Context) error {
 	if s.hosts != nil {
 		hs, err := s.hosts.ListHosts(ctx)
 		if err != nil {
-			return err
+			s.log.Error("listing hosts for the expiry check failed, events carry no hosts", "error", err)
 		}
 		for _, h := range hs {
 			hostList = append(hostList, hostRef{id: h.ID, certID: h.CertificateID})
