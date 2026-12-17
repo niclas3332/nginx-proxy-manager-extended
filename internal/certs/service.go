@@ -148,8 +148,8 @@ func (s *Service) restoreFiles(old Certificate) {
 	}
 }
 
-// scrub replaces every credential value (at least minScrubLen bytes, also URL-escaped) in msg with ***.
-func scrub(msg string, values map[string]string) string {
+// Scrub replaces every credential value (at least minScrubLen bytes, also URL-escaped) in msg with ***.
+func Scrub(msg string, values map[string]string) string {
 	var vals []string
 	for _, v := range values {
 		if len(v) < minScrubLen {
@@ -604,7 +604,7 @@ func (s *Service) order(ctx context.Context, c Certificate) {
 		}
 	}
 
-	msg := truncate(scrub(err.Error(), req.Values)) // scrub first: a cut must not leave part of a value
+	msg := truncate(Scrub(err.Error(), req.Values)) // scrub first: a cut must not leave part of a value
 	cur.Status, cur.LastError = StatusFailed, msg
 	cur.Failures++
 	cur.NextAttemptAt = s.stamp().Add(backoff(cur.Failures))
@@ -650,7 +650,7 @@ func (s *Service) verifyCredential(ctx context.Context, d DNSCredential) error {
 	if cctx.Err() != nil {
 		return ErrIssuanceBusy
 	}
-	return fmt.Errorf("%w: %s", ErrCredentialsInvalid, scrub(err.Error(), d.Values))
+	return fmt.Errorf("%w: %s", ErrCredentialsInvalid, Scrub(err.Error(), d.Values))
 }
 
 // checkNewCredential drops empty values (on a copy of the map), validates d and runs the lego construct check.
