@@ -9,6 +9,11 @@
 {{- end}}
 
 {{define "guards"}}
+{{- if .BlockDir}}
+    if (-f {{.BlockDir}}/$remote_addr) {
+        return 444;
+    }
+{{- end}}
 {{- with .TLS}}
     ssl_certificate {{.Cert}};
     ssl_certificate_key {{.Key}};

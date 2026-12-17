@@ -43,6 +43,9 @@ http {
 {{- else}}
     access_log off;
 {{- end}}
+{{- if .ErrorLogSocket}}
+    error_log syslog:server=unix:{{.ErrorLogSocket}},nohostname,tag=npme_err error;
+{{- end}}
 
     client_body_temp_path {{.RunDir}}/nginx/client_body;
     proxy_temp_path {{.RunDir}}/nginx/proxy;
@@ -99,6 +102,11 @@ http {
 {{- end}}
         server_name _;
         set $npme_host "";
+{{- if .BlockDir}}
+        if (-f {{.BlockDir}}/$remote_addr) {
+            return 444;
+        }
+{{- end}}
 {{template "acme" .}}
 
         location / {
@@ -122,6 +130,9 @@ http {
 
 stream {
     variables_hash_bucket_size 128;
+{{- if .ErrorLogSocket}}
+    error_log syslog:server=unix:{{.ErrorLogSocket}},nohostname,tag=npme_serr error;
+{{- end}}
     include {{.GenDir}}/stream/*.conf;
 }
 {{- end}}

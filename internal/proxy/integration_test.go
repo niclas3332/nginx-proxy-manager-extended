@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
@@ -608,4 +610,104 @@ func droppedLines(t *testing.T, m *metrics.Metrics) string {
 		}
 	}
 	return strings.Join(out, "; ")
+}
+
+// readDatagrams binds a unix datagram socket at path and sends a copy of every datagram it receives to the returned
+// channel. The socket is closed when the test ends (after nginx stopped).
+func readDatagrams(t *testing.T, path string) <-chan []byte {
+	t.Helper()
+	conn, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.SetReadBuffer(1 << 20); err != nil {
+		t.Fatal(err)
+	}
+	ch := make(chan []byte, 4096)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		buf := make([]byte, 64<<10)
+		for {
+			k, err := conn.Read(buf)
+			if err != nil {
+				return
+			}
+			select {
+			case ch <- append([]byte(nil), buf[:k]...):
+			default:
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		_ = conn.Close()
+		<-done
+	})
+	return ch
+}
+
+func TestErrorLogAndBlocks(t *testing.T) {
+	var accessLines, errorLines <-chan []byte
+	n := startNginx(t, "", func(n *realNginx) {
+		// like the server: both sockets are bound before nginx starts
+		dir := filepath.Dir(n.opts.AdminSocket)
+		n.ctl.Options.AccessLogSocket = filepath.Join(dir, "access.sock")
+		n.ctl.Options.ErrorLogSocket = filepath.Join(dir, "error.sock")
+		n.ctl.Options.BlockDir = t.TempDir()
+		accessLines = readDatagrams(t, n.ctl.Options.AccessLogSocket)
+		errorLines = readDatagrams(t, n.ctl.Options.ErrorLogSocket)
+	})
+	h := n.proxyHost(t, "err.example.test", "")
+	h.Proxy.Port = freePort(t) // nothing listens there
+	n.createHost(t, h)
+	n.expect(t, "err.example.test", nil, http.StatusBadGateway)
+
+	var el errorlog.Line
+	select {
+	case b := <-errorLines:
+		t.Logf("error log datagram: %s", b)
+		var err error
+		if el, err = errorlog.ParseDatagram(b); err != nil {
+			t.Fatalf("ParseDatagram(%q): %v", b, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no error log datagram within 5 s")
+	}
+	if c := errorlog.Classify(el.Message); c != "upstream_refused" || el.Stream || el.Level != "error" || el.Conn == 0 {
+		t.Fatalf("error line %+v: cause %q, want upstream_refused of an http connection", el, c)
+	}
+
+	// the 502 access line of the same request carries the same worker PID and connection number
+	found := false
+	for deadline := time.After(5 * time.Second); !found; {
+		select {
+		case b := <-accessLines:
+			l, err := analytics.ParseDatagram(b)
+			if err != nil {
+				t.Fatalf("access datagram %q: %v", b, err)
+			}
+			r, err := analytics.Normalize(l, &analytics.Snapshot{})
+			if err != nil {
+				t.Fatalf("Normalize(%q): %v", b, err)
+			}
+			found = r.Status == http.StatusBadGateway && r.PID == el.PID && r.Conn == el.Conn
+		case <-deadline:
+			t.Fatalf("no 502 access line with pid %d and connection %d within 5 s", el.PID, el.Conn)
+		}
+	}
+
+	// a marker file for the client address closes the next connection without an answer; removing it unblocks
+	marker := filepath.Join(n.ctl.Options.BlockDir, nginx.AddrNames(netip.MustParseAddr("127.0.0.1"))[0])
+	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a := n.do(t, "http", "err.example.test", "/", nil); a.status != 0 {
+		t.Fatalf("blocked request: status %d, want no response", a.status)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if a := n.do(t, "http", "err.example.test", "/", nil); a.status != http.StatusBadGateway {
+		t.Fatalf("unblocked request: status %d, want 502", a.status)
+	}
 }

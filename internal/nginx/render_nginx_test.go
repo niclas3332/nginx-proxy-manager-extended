@@ -19,8 +19,9 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
-// TestRenderedTLSConfigPasses runs "nginx -t" on a rendered config with TLS hosts (and the admin and status hosts) and the access log
-// socket set to a path that does not exist yet. It skips when nginx is not on PATH, unless NPME_TEST_NGINX=1 (then it fails).
+// TestRenderedTLSConfigPasses runs "nginx -t" on a rendered config with TLS hosts (and the admin and status hosts), the access and
+// error log sockets set to paths that do not exist yet and the block check on. It skips when nginx is not on PATH, unless
+// NPME_TEST_NGINX=1 (then it fails).
 func TestRenderedTLSConfigPasses(t *testing.T) {
 	bin, err := exec.LookPath("nginx")
 	if err != nil {
@@ -61,6 +62,10 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 		GenDir: filepath.Join(dir, "gen"), RunDir: filepath.Join(dir, "run"), HTTPPort: 8080, HTTPSPort: 8443, IPv6: true,
 		CertsDir: filepath.Join(dir, "certs"), ACMEWebroot: filepath.Join(dir, "acme"), AdminSocket: filepath.Join(dir, "run", "admin.sock"),
 		StatusSocket: filepath.Join(dir, "run", "status", "status.sock"), AccessLogSocket: filepath.Join(dir, "run", "log", "access.sock"), // does not exist
+		ErrorLogSocket: filepath.Join(dir, "run", "log", "error.sock"), BlockDir: filepath.Join(dir, "run", "blocks"),
+	}
+	if _, err := os.Stat("/usr/lib/nginx/modules/ngx_stream_module.so"); err == nil { // checks the stream error_log line too
+		o.StreamModule = "/usr/lib/nginx/modules/ngx_stream_module.so"
 	}
 	proxy := proxyHost(idA, "10.0.0.5")
 	proxy.CertificateID = "cert-1"

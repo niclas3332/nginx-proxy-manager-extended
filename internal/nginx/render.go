@@ -41,6 +41,12 @@ type Options struct {
 	// AccessLogSocket is the absolute path of the unix datagram socket the JSON access log is sent to (syslog);
 	// "" = access_log off. nginx -t and nginx itself do not need the socket to exist.
 	AccessLogSocket string
+	// ErrorLogSocket is the absolute path of the unix datagram socket the http and stream error logs (level error)
+	// are sent to (syslog); "" = no error_log lines besides the main stderr log.
+	ErrorLogSocket string
+	// BlockDir is the absolute directory of the block marker files: a request from an address with a file
+	// <BlockDir>/<$remote_addr> is closed with 444 (every HTTP server block except the admin host). "" = no block check.
+	BlockDir string
 	// RedactSnippets renders every custom snippet as a "# snippet hidden" comment. For diffs shown to callers
 	// without hosts:snippets; never for a config that nginx loads.
 	RedactSnippets bool
@@ -65,7 +71,7 @@ var (
 
 // Validate checks the options as Render does. GenDir must be set (any absolute path of a generation).
 func (o Options) Validate() error {
-	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "AccessLogSocket": o.AccessLogSocket} {
+	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir} {
 		if p != "" && !pathOptRe.MatchString(p) {
 			return fmt.Errorf("nginx options: %s contains characters that are not allowed in a config path", name)
 		}
@@ -81,6 +87,12 @@ func (o Options) Validate() error {
 	}
 	if o.AccessLogSocket != "" && !filepath.IsAbs(o.AccessLogSocket) {
 		return errors.New("nginx options: AccessLogSocket must be an absolute path")
+	}
+	if o.ErrorLogSocket != "" && !filepath.IsAbs(o.ErrorLogSocket) {
+		return errors.New("nginx options: ErrorLogSocket must be an absolute path")
+	}
+	if o.BlockDir != "" && !filepath.IsAbs(o.BlockDir) {
+		return errors.New("nginx options: BlockDir must be an absolute path")
 	}
 	if o.HTTPPort < 1 || o.HTTPPort > 65535 {
 		return errors.New("nginx options: HTTPPort must be between 1 and 65535")
@@ -166,6 +178,7 @@ type serverView struct {
 	Snippet       string
 	ACMERoot      string
 	TLS           *tlsView
+	BlockDir      string // "" = no block check (admin host)
 }
 
 // adminView is the server block of the admin host. Socket is set only with a ready certificate.
@@ -333,6 +346,9 @@ func (r *renderer) renderHost(h hosts.Host) error {
 		Snippet:  r.snippet(h.Snippet),
 		Listens:  []string{strconv.Itoa(r.o.HTTPPort)},
 		ACMERoot: r.o.ACMEWebroot,
+	}
+	if h.Kind != hosts.KindAdmin { // a blocked owner must still reach the admin host to unblock
+		v.BlockDir = r.o.BlockDir
 	}
 	if r.o.IPv6 {
 		v.Listens = append(v.Listens, "[::]:"+strconv.Itoa(r.o.HTTPPort))

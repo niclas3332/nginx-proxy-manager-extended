@@ -322,3 +322,71 @@ func TestRenderAccessLog(t *testing.T) {
 
 	mustContain(t, "nginx.conf without socket", string(mustRender(t, st, opts())["nginx.conf"]), "access_log off;")
 }
+
+func TestRenderErrorLogAndBlocks(t *testing.T) {
+	const idC, idD, idE = "0190ab12-0000-7000-8000-00000000000c", "0190ab12-0000-7000-8000-00000000000d", "0190ab12-0000-7000-8000-00000000000e"
+	px := proxyHost(idA, "10.0.0.5")
+	px.Network = hosts.NetworkPolicy{Mode: "local", Deny: "403"}
+	px.Proxy.BlockExploits = true
+	rd := proxyHost(idB, "")
+	rd.Kind, rd.Proxy, rd.Domains = hosts.KindRedirect, nil, []string{"old.example.com"}
+	rd.Redirect = &hosts.RedirectConfig{Scheme: "auto", Domain: "example.org", Code: 301}
+	dead := proxyHost(idC, "")
+	dead.Kind, dead.Proxy, dead.Domains = hosts.KindDead, nil, []string{"dead.example.com"}
+	status := proxyHost(idD, "")
+	status.Kind, status.Proxy, status.Domains = hosts.KindStatus, nil, []string{"status.example.com"}
+	admin := proxyHost(idE, "")
+	admin.Kind, admin.Proxy, admin.Domains, admin.CertificateID = hosts.KindAdmin, nil, []string{"npme.example.com"}, "cert-1"
+	stream := hosts.Host{
+		ID: "0190ab12-0000-7000-8000-00000000000f", Name: "db", Kind: hosts.KindStream, Enabled: true,
+		Stream:  &hosts.StreamConfig{Port: 5432, Protocol: "tcp", Host: "10.0.0.6", ForwardPort: 5432},
+		Network: hosts.NetworkPolicy{Mode: "everyone"},
+	}
+	st := hosts.State{Hosts: []hosts.Host{px, rd, dead, status, admin, stream}}
+
+	o := opts()
+	o.ErrorLogSocket, o.BlockDir, o.StatusSocket = "/run/npme/log/error.sock", "/run/npme/blocks", "/run/npme/status/status.sock"
+	o.StreamModule = "/usr/lib/nginx/modules/ngx_stream_module.so"
+	f := mustRender(t, st, o)
+	conf := string(f["nginx.conf"])
+	if n := strings.Count(conf, "error_log stderr warn;"); n != 1 {
+		t.Errorf("nginx.conf has %d main error_log lines, want 1:\n%s", n, conf)
+	}
+	mustContain(t, "nginx.conf", conf,
+		"error_log syslog:server=unix:/run/npme/log/error.sock,nohostname,tag=npme_err error;",
+		"error_log syslog:server=unix:/run/npme/log/error.sock,nohostname,tag=npme_serr error;")
+
+	// blockFirst checks that the block check is the first "if" of text and is followed by return 444.
+	blockFirst := func(name, text string) {
+		t.Helper()
+		const check = "if (-f /run/npme/blocks/$remote_addr) {"
+		i := strings.Index(text, check)
+		if i < 0 || strings.Index(text, "if (") != i {
+			t.Errorf("%s: block check is not the first if:\n%s", name, text)
+			return
+		}
+		if rest := strings.TrimLeft(text[i+len(check):], " \n"); !strings.HasPrefix(rest, "return 444;") {
+			t.Errorf("%s: block check is not followed by return 444:\n%s", name, text)
+		}
+	}
+	blockFirst("nginx.conf (default server)", conf)
+	for _, id := range []string{idA, idB, idC, idD} {
+		blockFirst("host "+id, string(f["http/"+id+".conf"]))
+	}
+	if text := string(f["http/"+idE+".conf"]); strings.Contains(text, "-f") {
+		t.Errorf("admin host contains a block check:\n%s", text)
+	}
+
+	o.ErrorLogSocket, o.BlockDir = "", ""
+	text := all(mustRender(t, st, o))
+	for _, bad := range []string{"-f", "syslog:server=unix:/run/npme/log/error.sock"} {
+		if strings.Contains(text, bad) {
+			t.Errorf("without ErrorLogSocket and BlockDir the config contains %q", bad)
+		}
+	}
+
+	o.BlockDir = "/run/npme/my blocks"
+	if err := o.Validate(); err == nil {
+		t.Errorf("Validate accepted BlockDir with a space")
+	}
+}
