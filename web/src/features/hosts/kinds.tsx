@@ -1,4 +1,4 @@
-import { Ban, Cable, CornerUpRight, FileCodeCorner, Gauge, Globe, LayoutPanelLeft, type LucideIcon } from "lucide-react";
+import { Ban, Boxes, Cable, CornerUpRight, FileCodeCorner, Gauge, Globe, LayoutPanelLeft, type LucideIcon } from "lucide-react";
 import type { Kind } from "./model";
 
 /** Name, icon and one-line explanation of each host kind (list badges, kind picker, page titles). */
@@ -27,6 +27,11 @@ export const kindMeta: Record<Kind, { label: string; icon: LucideIcon; descripti
     label: "Static site",
     icon: FileCodeCorner,
     description: "Serves a static website (for example a React or Vite build) that you upload or deploy from GitHub.",
+  },
+  app: {
+    label: "App",
+    icon: Boxes,
+    description: "Runs one of your apps (Node.js or PHP) on this domain.",
   },
   admin: {
     label: "Admin UI",

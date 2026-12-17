@@ -90,19 +90,23 @@ const newTitle: Record<Kind, string> = {
   stream: "New stream host",
   dead: "New 404 host",
   site: "New static site host",
+  app: "New app host",
   admin: "New admin host",
   status: "New status page host",
 };
 
-/** siteId (?site=) preselects the site of a new site host (the "Add host" link of a site page). */
-function NewHost({ kind, siteId }: { kind: Kind; siteId?: string }) {
+/**
+ * siteId (?site=) preselects the site of a new site host (the "Add host" link of a site page), appId (?app=) the app
+ * of a new app host (the "Create host for this app" link of an app page).
+ */
+function NewHost({ kind, siteId, appId }: { kind: Kind; siteId?: string; appId?: string }) {
   const can = useCan();
   const meta = kindMeta[kind];
   return (
     <>
       <BackLink />
       <PageHeader title={newTitle[kind]} description={meta.description} />
-      {kind === "admin" && !can("settings:write", "host", "*") ? <NeedsSettingsWrite /> : <HostForm key={kind} kind={kind} siteId={siteId} />}
+      {kind === "admin" && !can("settings:write", "host", "*") ? <NeedsSettingsWrite /> : <HostForm key={kind} kind={kind} siteId={siteId} appId={appId} />}
     </>
   );
 }
@@ -168,11 +172,11 @@ function EditHost({ id }: { id: string }) {
   );
 }
 
-/** /hosts/new (kind picker, then the form of ?kind=, with ?site= for a site host) and /hosts/:id. */
+/** /hosts/new (kind picker, then the form of ?kind=, with ?site= for a site host or ?app= for an app host) and /hosts/:id. */
 export function HostEditPage() {
   const { id } = useParams();
   const [params] = useSearchParams();
   if (id) return <EditHost id={id} />;
   const kind = params.get("kind");
-  return isKind(kind) ? <NewHost kind={kind} siteId={params.get("site") ?? undefined} /> : <KindPicker />;
+  return isKind(kind) ? <NewHost kind={kind} siteId={params.get("site") ?? undefined} appId={params.get("app") ?? undefined} /> : <KindPicker />;
 }

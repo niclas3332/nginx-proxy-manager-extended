@@ -1,6 +1,6 @@
 import type { Host, HostInput } from "./api";
 
-export const kinds = ["proxy", "redirect", "stream", "dead", "site", "admin", "status"] as const;
+export const kinds = ["proxy", "redirect", "stream", "dead", "site", "app", "admin", "status"] as const;
 export type Kind = (typeof kinds)[number];
 
 export function isKind(v: unknown): v is Kind {
@@ -37,7 +37,8 @@ export type HostFormValues = {
   redirect: { scheme: string; domain: string; code: string; preserve_path: boolean };
   stream: { port: string; protocol: string; forward_host: string; forward_port: string };
   site: { site_id: string; spa: boolean; cache_assets: boolean };
-  /** POST /api/deploy of this host accepts deploys (kinds proxy, site and dead; needs a certificate). */
+  app: { app_id: string; websockets: boolean };
+  /** POST /api/deploy of this host accepts deploys (kinds proxy, site, app and dead; needs a certificate). */
   deploy_endpoint: boolean;
   snippet: string;
   access_list_id: string;
@@ -54,19 +55,20 @@ const portNumber = (s: string) => Number(s.trim()) || 0;
 
 /** Kinds that can have a deploy endpoint. */
 export function hasDeployEndpoint(kind: Kind): boolean {
-  return kind === "proxy" || kind === "site" || kind === "dead";
+  return kind === "proxy" || kind === "site" || kind === "app" || kind === "dead";
 }
 
 /**
  * Form values for a stored host, or the defaults of a new host of kind (default proxy). siteId preselects the site of
- * a new site host.
+ * a new site host, appId the app of a new app host.
  */
-export function toForm(h?: Host, kind?: Kind, siteId = ""): HostFormValues {
+export function toForm(h?: Host, kind?: Kind, siteId = "", appId = ""): HostFormValues {
   const k: Kind = h && isKind(h.kind) ? h.kind : (kind ?? "proxy");
   const p = h?.proxy;
   const r = h?.redirect;
   const s = h?.stream;
   const st = h?.site;
+  const ap = h?.app;
   const ids = h?.proxy_profile_ids;
   return {
     kind: k,
@@ -101,6 +103,7 @@ export function toForm(h?: Host, kind?: Kind, siteId = ""): HostFormValues {
       forward_port: portText(s?.forward_port),
     },
     site: { site_id: st?.site_id ?? siteId, spa: st?.spa ?? false, cache_assets: st?.cache_assets ?? true },
+    app: { app_id: ap?.app_id ?? appId, websockets: ap?.websockets ?? true },
     deploy_endpoint: h?.deploy_endpoint ?? false,
     snippet: h?.snippet ?? "",
     access_list_id: h?.access_list_id ?? "",
@@ -172,6 +175,8 @@ export function toBody(v: HostFormValues, canSnippets = true): HostInput {
     body.redirect = { scheme: r.scheme, domain: r.domain.trim(), code: Number(r.code), preserve_path: r.preserve_path };
   } else if (v.kind === "site") {
     body.site = { ...v.site };
+  } else if (v.kind === "app") {
+    body.app = { ...v.app };
   } else if (stream) {
     const s = v.stream;
     body.stream = {
@@ -186,7 +191,7 @@ export function toBody(v: HostFormValues, canSnippets = true): HostInput {
 
 /** Kinds whose form has the server snippet editor (for users with hosts:snippets). */
 export function hasSnippetSection(kind: Kind): boolean {
-  return kind === "proxy" || kind === "redirect" || kind === "dead" || kind === "status" || kind === "site";
+  return kind === "proxy" || kind === "redirect" || kind === "dead" || kind === "status" || kind === "site" || kind === "app";
 }
 
 /** Where requests come in: the domains, or ":2222/tcp" for a stream. */
@@ -197,9 +202,10 @@ export function sourceOf(v: HostFormValues): string[] {
 
 /**
  * Where requests go: "http://shop:8080", "https://new.example.com", "192.0.2.20:22"; "" while incomplete. A site
- * host shows "site <name>" when siteNames (site ID → name) knows the site, else "a static site".
+ * host shows "site <name>" when siteNames (site ID → name) knows the site, else "a static site"; an app host "app <name>"
+ * when appNames (app ID → name) knows the app, else "an app".
  */
-export function targetOf(v: HostFormValues, siteNames?: Map<string, string>): string {
+export function targetOf(v: HostFormValues, siteNames?: Map<string, string>, appNames?: Map<string, string>): string {
   switch (v.kind) {
     case "proxy": {
       const p = v.proxy;
@@ -216,6 +222,10 @@ export function targetOf(v: HostFormValues, siteNames?: Map<string, string>): st
     case "site": {
       const name = siteNames?.get(v.site.site_id);
       return name ? `site ${name}` : "a static site";
+    }
+    case "app": {
+      const name = appNames?.get(v.app.app_id);
+      return name ? `app ${name}` : "an app";
     }
     case "admin":
       return "this admin UI";
@@ -257,6 +267,7 @@ export function hasField(name: string, kind: Kind, canSnippets: boolean): boolea
   if (name === "deploy_endpoint") return hasDeployEndpoint(kind);
   if (name.startsWith("tls.")) return kind !== "admin";
   if (kind === "site") return name === "site.site_id";
+  if (kind === "app") return name === "app.app_id" || name === "app.websockets";
   if (kind === "redirect") return /^redirect\.(scheme|domain|code)$/.test(name);
   if (kind === "proxy") {
     if (name === "proxy_profile_ids") return true;

@@ -428,4 +428,16 @@ test.describe.serial("smoke", () => {
       expect(deleted.ok()).toBe(true);
     }
   });
+
+  test("apps disabled", async ({ page }) => {
+    await login(page);
+    // The hardened container runs without NPME_APPS: apps are off, and /apps says how to turn them on.
+    const system = await page.request.get("/api/v1/system/apps");
+    expect(system.status()).toBe(200);
+    expect((await system.json()).enabled).toBe(false);
+
+    await page.goto("/apps");
+    await expect(page.getByRole("heading", { name: "Apps are turned off" })).toBeVisible();
+    await expect(page.getByText("--cap-add SETUID").first()).toBeVisible();
+  });
 });

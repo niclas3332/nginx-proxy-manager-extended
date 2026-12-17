@@ -22,6 +22,7 @@ import { toast } from "../../components/ui/toast";
 import { certState, type Certificate } from "../../lib/certs";
 import { cn } from "../../lib/cn";
 import { toProblem } from "../../lib/problem";
+import { useApps } from "../apps/api";
 import { useCan, useMe } from "../auth/useMe";
 import { useSites } from "../sites/api";
 import { useMonitors } from "../uptime/api";
@@ -57,10 +58,10 @@ function httpsState(h: Host, certs: Map<string, Certificate> | null, now: number
   }
 }
 
-function matches(h: Host, q: string, siteNames: Map<string, string>): boolean {
+function matches(h: Host, q: string, siteNames: Map<string, string>, appNames: Map<string, string>): boolean {
   if (!q) return true;
   const v = toForm(h);
-  return [h.name, ...sourceOf(v), targetOf(v, siteNames)].some((s) => s.toLowerCase().includes(q));
+  return [h.name, ...sourceOf(v), targetOf(v, siteNames, appNames)].some((s) => s.toLowerCase().includes(q));
 }
 
 /** Disabling the admin host can cut off the admin UI the user is on, so the list asks first (onDisableAdmin). */
@@ -150,6 +151,7 @@ function HostsTable({
   certs,
   monitors,
   siteNames,
+  appNames,
 }: {
   hosts: Host[];
   certs: Map<string, Certificate> | null;
@@ -157,6 +159,8 @@ function HostsTable({
   monitors: Map<string, Monitor[]> | null;
   /** Site names by ID, for the target of site hosts. */
   siteNames: Map<string, string>;
+  /** App names by ID, for the target of app hosts. */
+  appNames: Map<string, string>;
 }) {
   const del = useDeleteHost();
   const [deleting, setDeleting] = useState<Host | null>(null);
@@ -218,7 +222,7 @@ function HostsTable({
                 </TD>
                 <TD className="hidden max-w-64 md:table-cell">
                   <span className={cn("block truncate text-[12.5px]", kind === "proxy" || kind === "redirect" || kind === "stream" ? "font-mono" : "text-muted")}>
-                    {targetOf(v, siteNames) || "–"}
+                    {targetOf(v, siteNames, appNames) || "–"}
                   </span>
                   {kind === "redirect" && h.redirect && <span className="text-xs text-muted">{h.redirect.code}</span>}
                 </TD>
@@ -303,6 +307,10 @@ export function HostsPage() {
   const readSites = useMe().data?.grants?.some((g) => g.scope === "sites:read") ?? false;
   const sites = useSites(readSites);
   const siteNames = useMemo(() => new Map((sites.data ?? []).map((s) => [s.id, s.name])), [sites.data]);
+  // App hosts show "an app" without any apps:read grant.
+  const readApps = useMe().data?.grants?.some((g) => g.scope === "apps:read") ?? false;
+  const apps = useApps(readApps);
+  const appNames = useMemo(() => new Map((apps.data ?? []).map((a) => [a.id, a.name])), [apps.data]);
   const canUptime = can("uptime:read");
   const monitors = useMonitors(canUptime);
   // The column shows while the monitors load, so the table does not shift when the dots arrive.
@@ -354,7 +362,7 @@ export function HostsPage() {
           for (const h of list) counts.set(kindOf(h), (counts.get(kindOf(h)) ?? 0) + 1);
           const needle = q.trim().toLowerCase();
           const shown = list
-            .filter((h) => (filter === "all" || kindOf(h) === filter) && matches(h, needle, siteNames))
+            .filter((h) => (filter === "all" || kindOf(h) === filter) && matches(h, needle, siteNames, appNames))
             .sort((a, b) => a.name.localeCompare(b.name));
           return (
             <div className="space-y-4">
@@ -382,7 +390,7 @@ export function HostsPage() {
                 </div>
               </div>
               {shown.length > 0 ? (
-                <HostsTable hosts={shown} certs={certMap} monitors={monitorMap} siteNames={siteNames} />
+                <HostsTable hosts={shown} certs={certMap} monitors={monitorMap} siteNames={siteNames} appNames={appNames} />
               ) : (
                 <EmptyState
                   icon={<Search />}

@@ -11,7 +11,9 @@ import { StateBadge } from "./AppsPage";
 import { EnvTab } from "./EnvTab";
 import { LogsTab } from "./LogsTab";
 import { runtimeLabel } from "./model";
+import { AppSettingsTab } from "./AppSettingsTab";
 import { OverviewTab } from "./OverviewTab";
+import { ResourcesTab } from "./ResourcesTab";
 import { VersionsTab } from "./VersionsTab";
 
 const tabs = [
@@ -84,6 +86,10 @@ function Details({ app }: { app: App }) {
         <VersionsTab app={app} />
       ) : current === "env" ? (
         <EnvTab key={app.id} app={app} />
+      ) : current === "resources" ? (
+        <ResourcesTab key={app.id} app={app} />
+      ) : current === "settings" ? (
+        <AppSettingsTab key={app.id} app={app} />
       ) : null}
     </>
   );

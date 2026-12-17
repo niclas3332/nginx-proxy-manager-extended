@@ -15,6 +15,10 @@ export type Runtime = components["schemas"]["RuntimeBody"];
 export type AppLogLineBody = components["schemas"]["AppLogLineBody"];
 export type AppInput = components["schemas"]["AppInputBody"];
 export type EnvVar = components["schemas"]["AppEnvVarBody"];
+export type AppResources = components["schemas"]["AppResourcesOutputBody"];
+export type AppsSettings = components["schemas"]["AppsSettingsBody"];
+export type AvailableRuntime = components["schemas"]["AvailableRuntimeBody"];
+export type ResourceRange = "1h" | "24h" | "7d";
 
 /** Lists and the app pages refetch every 10 s: app states change fast (Ruling 31). */
 const refetchInterval = 10_000;
@@ -63,13 +67,82 @@ export function useAppVersions(id: string) {
   });
 }
 
-/** Installed runtimes (status installed, installing, failed, wrong_arch). */
+/** Installed runtimes (status installed, installing, failed, wrong_arch) and the available ones; every 5 s while one installs. */
 export function useRuntimes(enabled = true) {
   return useQuery({
     queryKey: qk.runtimes,
     enabled,
     queryFn: async () => unwrap(await api.GET("/api/v1/runtimes")),
+    refetchInterval: (q) => (q.state.data?.installed?.some((r) => r.status === "installing") ? 5_000 : false),
   });
+}
+
+const invalidateRuntimes = () => queryClient.invalidateQueries({ queryKey: qk.runtimes });
+
+/** Starts an install in the background (202, status installing); 409 runtime_busy, 404 runtime_not_found. */
+export function useInstallRuntime() {
+  return useMutation({
+    mutationFn: async (body: { kind: "node" | "php"; version: string }) => unwrap(await api.POST("/api/v1/runtimes", { body })).runtime,
+    onSettled: invalidateRuntimes,
+  });
+}
+
+/** 409 in_use while an app uses the version (the detail names the apps), 409 runtime_busy. */
+export function useDeleteRuntime() {
+  return useMutation({
+    mutationFn: async ({ kind, version }: { kind: "node" | "php"; version: string }) =>
+      unwrap(await api.DELETE("/api/v1/runtimes/{kind}/{version}", { params: { path: { kind, version } } })),
+    onSettled: invalidateRuntimes,
+  });
+}
+
+/** Memory and CPU history of the range, the last samples and the container memory; refetched every 10 s. */
+export function useAppResources(id: string, range: ResourceRange) {
+  return useQuery({
+    queryKey: qk.appResources(id, range),
+    queryFn: async (): Promise<AppResources> =>
+      unwrap(await api.GET("/api/v1/apps/{id}/resources", { params: { path: { id }, query: { range } } })),
+    refetchInterval,
+  });
+}
+
+/** Replaces name, runtime and config; restart_required when a running instance still uses the old values. */
+export async function updateApp(id: string, body: AppInput) {
+  try {
+    return unwrap(await api.PUT("/api/v1/apps/{id}", { params: { path: { id } }, body }));
+  } finally {
+    await Promise.all([invalidateApps(), invalidateRuntimes()]);
+  }
+}
+
+/** Stops and deletes the app with all versions; 409 in_use while a host serves it, 409 app_busy during a deploy. */
+export function useDeleteApp() {
+  return useMutation({
+    mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/apps/{id}", { params: { path: { id } } })).app,
+    // Not awaited: the caller leaves the app page first, so the refetch of the deleted app shows no "not found".
+    onSettled: () => {
+      void invalidateApps();
+      void invalidateRuntimes();
+    },
+  });
+}
+
+/** Container memory guard and build timeout (needs apps:read on all apps). */
+export function useAppsSettings(enabled = true) {
+  return useQuery({
+    queryKey: qk.appsSettings,
+    enabled,
+    queryFn: async (): Promise<AppsSettings> => unwrap(await api.GET("/api/v1/settings/apps")),
+  });
+}
+
+/** Replaces the apps settings (settings:write); 409 apps_disabled while apps cannot run. */
+export async function saveAppsSettings(body: Omit<AppsSettings, "$schema">): Promise<void> {
+  try {
+    unwrap(await api.PUT("/api/v1/settings/apps", { body }));
+  } finally {
+    await queryClient.invalidateQueries({ queryKey: qk.appsSettings });
+  }
 }
 
 /** The newest lines (oldest first); since = only lines at or after this time. */

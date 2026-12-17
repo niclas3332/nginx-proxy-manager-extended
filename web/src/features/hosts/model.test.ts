@@ -98,6 +98,21 @@ const hosts: Record<string, Host> = {
     privacy: "",
     deploy_endpoint: true,
   },
+  app: {
+    ...meta,
+    name: "Shop app",
+    kind: "app",
+    domains: ["app.example.com"],
+    app: { app_id: "a1", websockets: false },
+    snippet: "",
+    access_list_id: "",
+    certificate_id: "c5",
+    tls,
+    network: { mode: "everyone", deny: "403" },
+    proxy_profile_ids: null,
+    privacy: "",
+    deploy_endpoint: false,
+  },
 };
 
 /** The writable fields of a stored host: what a PUT must send to keep it unchanged. */
@@ -115,6 +130,17 @@ describe("toBody", () => {
     expect(b).not.toHaveProperty("redirect");
     expect(b).not.toHaveProperty("stream");
     expect(b).not.toHaveProperty("site");
+  });
+
+  it("sends only the app block for an app host", () => {
+    const b = toBody(toForm(hosts.app));
+    expect(b.app).toEqual({ app_id: "a1", websockets: false });
+    expect(b).not.toHaveProperty("proxy");
+    expect(b).not.toHaveProperty("site");
+  });
+
+  it("preselects the app of a new app host", () => {
+    expect(toForm(undefined, "app", "", "a1").app.app_id).toBe("a1");
   });
 
   it("omits domains, tls and certificate_id for a stream host", () => {

@@ -12,6 +12,7 @@ import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Skeleton } from "../../components/ui/skeleton";
 import { formatDateTime } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
+import { AppsSettingsCard } from "../apps/AppsSettingsCard";
 import { useCan, useMe } from "../auth/useMe";
 import { ErrorSettingsCard } from "../errors/ErrorSettingsCard";
 import { useUpdateStatus } from "../notifications/api";
@@ -122,7 +123,7 @@ export function SettingsPage() {
     <>
       <PageHeader
         title="Settings"
-        description="Analytics privacy and retention, notification, uptime, error reporting and scanner blocker settings, the admin port, the state of nginx, the setup wizard, the version of this npme and the update status."
+        description="Analytics privacy and retention, notification, uptime, error reporting, scanner blocker and apps settings, the admin port, the state of nginx, the setup wizard, the version of this npme and the update status."
       />
       <div className="space-y-6">
         {can("analytics:read") && <AnalyticsSettingsForm />}
@@ -131,6 +132,7 @@ export function SettingsPage() {
         {can("uptime:read", "*") && <UptimeSettingsCard />}
         {can("logs:read", "*") && <ErrorSettingsCard />}
         {can("logs:read", "*") && <ScannerSettingsCard />}
+        {can("apps:read", "app", "*") && <AppsSettingsCard />}
         {can("hosts:read") && <NginxStatusCard />}
         {can("hosts:snippets") && <NginxConfigViewer />}
         {session && can("settings:write") && <SetupWizardCard />}

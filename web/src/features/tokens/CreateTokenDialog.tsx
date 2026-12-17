@@ -14,6 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/ta
 import { formatDateTime } from "../../lib/format";
 import { can, type Grant, type ResourceKind } from "../../lib/grants";
 import { fieldErrors, toProblem } from "../../lib/problem";
+import { useApps } from "../apps/api";
 import { useMe } from "../auth/useMe";
 import { useHosts } from "../hosts/api";
 import { useSites } from "../sites/api";
@@ -85,6 +86,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
   const scopes = useTokenScopes();
   const hosts = useHosts();
   const sites = useSites();
+  const apps = useApps();
 
   const [now] = useState(() => Date.now());
   const [name, setName] = useState("");
@@ -248,7 +250,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
           </TabsContent>
           <TabsContent value="custom" className="mt-3">
             <QueryState query={scopes}>
-              {(list) => <GrantEditor scopes={list} value={choices} onChange={setChoices} own={own} hosts={hosts} sites={sites} />}
+              {(list) => <GrantEditor scopes={list} value={choices} onChange={setChoices} own={own} hosts={hosts} sites={sites} apps={apps} />}
             </QueryState>
           </TabsContent>
         </Tabs>

@@ -10,6 +10,7 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors } from "../../lib/problem";
 import { savedButNotLoaded, useDryRunSave } from "../../lib/useDryRunSave";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
+import { useApps } from "../apps/api";
 import { useCan, useMe } from "../auth/useMe";
 import { useSites } from "../sites/api";
 import {
@@ -24,6 +25,7 @@ import {
 } from "./api";
 import { formFieldErrors, hasField, hasSnippetSection, sourceOf, targetOf, toBody, toForm, type HostFormValues, type Kind } from "./model";
 import { AccessSection } from "./sections/AccessSection";
+import { AppSection } from "./sections/AppSection";
 import { GeneralSection } from "./sections/GeneralSection";
 import { LocationsSection } from "./sections/LocationsSection";
 import { NetworkSection } from "./sections/NetworkSection";
@@ -71,10 +73,18 @@ function mapProblem(p: Problem, v: HostFormValues, canSnippets: boolean): Mapped
 const focusable = 'input:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** Live summary at the top of the form: where requests come in and where npme sends them. */
-function RouteSummary({ control, siteNames }: { control: Control<HostFormValues>; siteNames: Map<string, string> }) {
+function RouteSummary({
+  control,
+  siteNames,
+  appNames,
+}: {
+  control: Control<HostFormValues>;
+  siteNames: Map<string, string>;
+  appNames: Map<string, string>;
+}) {
   const v = useWatch({ control }) as HostFormValues;
   const from = sourceOf(v);
-  const to = targetOf(v, siteNames);
+  const to = targetOf(v, siteNames, appNames);
   const first = from[0];
   return (
     <div className="flex items-center gap-3 overflow-hidden rounded-xl border border-line bg-surface px-4 py-3 font-mono text-[13px]">
@@ -102,15 +112,15 @@ function RouteSummary({ control, siteNames }: { control: Control<HostFormValues>
 
 /**
  * Create or edit form of a host. kind is fixed for the life of the form; siteId preselects the site of a new site
- * host. Save flow: Preview changes (dry run) → nginx diff → Save.
+ * host, appId the app of a new app host. Save flow: Preview changes (dry run) → nginx diff → Save.
  */
-export function HostForm({ host, kind, siteId }: { host?: Host; kind: Kind; siteId?: string }) {
+export function HostForm({ host, kind, siteId, appId }: { host?: Host; kind: Kind; siteId?: string; appId?: string }) {
   const navigate = useNavigate();
   const can = useCan();
   const id = host?.id;
   const canSnippets = can("hosts:snippets", "host", id ?? "*");
   const canWrite = can("hosts:write", "host", id ?? "*");
-  const form = useForm<HostFormValues>({ defaultValues: toForm(host, kind, siteId), shouldFocusError: false });
+  const form = useForm<HostFormValues>({ defaultValues: toForm(host, kind, siteId, appId), shouldFocusError: false });
 
   const certs = useCertificates();
   const accessLists = useAccessLists();
@@ -121,10 +131,14 @@ export function HostForm({ host, kind, siteId }: { host?: Host; kind: Kind; site
   const readSites = useMe().data?.grants?.some((g) => g.scope === "sites:read") ?? false;
   const sites = useSites(kind === "site" && readSites);
   const siteNames = useMemo(() => new Map((sites.data ?? []).map((s) => [s.id, s.name])), [sites.data]);
+  // list-apps shows only the apps the caller has apps:read for; without any such grant the select keeps the choice.
+  const readApps = useMe().data?.grants?.some((g) => g.scope === "apps:read") ?? false;
+  const apps = useApps(kind === "app" && readApps);
+  const appNames = useMemo(() => new Map((apps.data ?? []).map((a) => [a.id, a.name])), [apps.data]);
 
   const send = useCallback((body: HostInput, dryRun: boolean) => saveHost(body, id, dryRun), [id]);
   const save = useDryRunSave(send);
-  const guard = useStaleGuard(form, host?.updated_at, () => toForm(host, kind, siteId), save.pending);
+  const guard = useStaleGuard(form, host?.updated_at, () => toForm(host, kind, siteId, appId), save.pending);
   const alertRef = useRef<HTMLDivElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   // Focuses the first marked field in page order (also list inputs, selects and groups, which take no ref). A block
@@ -189,7 +203,7 @@ export function HostForm({ host, kind, siteId }: { host?: Host; kind: Kind; site
       className="space-y-5"
     >
       {guard.stale && <StaleNote what="host" onReload={guard.reload} />}
-      <RouteSummary control={form.control} siteNames={siteNames} />
+      <RouteSummary control={form.control} siteNames={siteNames} appNames={appNames} />
       {!canWrite && (
         <p className="flex items-center gap-2 rounded-lg border border-line bg-raised/60 px-3.5 py-2.5 text-sm text-muted">
           <Lock className="size-4 shrink-0" aria-hidden />
@@ -213,6 +227,7 @@ export function HostForm({ host, kind, siteId }: { host?: Host; kind: Kind; site
         {k === "redirect" && <RedirectSection form={form} />}
         {k === "stream" && <StreamSection form={form} />}
         {k === "site" && <SiteSection form={form} sites={sites.data} sitesError={!readSites || sites.isError} />}
+        {k === "app" && <AppSection form={form} apps={apps.data} appsError={!readApps || apps.isError} />}
         {http && <TLSSection form={form} certificates={certs.data ?? []} certsError={certs.isError} />}
         {http && <AccessSection form={form} accessLists={accessLists.data ?? []} />}
         <NetworkSection form={form} networks={networks.data ?? []} />

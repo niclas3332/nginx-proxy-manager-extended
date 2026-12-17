@@ -32,6 +32,7 @@ import { cn } from "../../lib/cn";
 import { deltaPercent, formatBytes, formatDateTime, formatNumber, formatPercent, formatRelative } from "../../lib/format";
 import { analyticsRetry, problemCode, toProblem } from "../../lib/problem";
 import { domainLabel, fineMs } from "../analytics/labels";
+import { AppsCard } from "../apps/AppsCard";
 import { useCan } from "../auth/useMe";
 import { useCertificateList } from "../certificates/api";
 import { useOpenErrorIncidents } from "../errors/api";
@@ -699,7 +700,7 @@ function InlineError({ query }: { query: UseQueryResult<unknown> }) {
   );
 }
 
-/** Start page: traffic of the last 24 h, what needs attention, uptime, hosts, nginx and the busiest domains. */
+/** Start page: traffic of the last 24 h, what needs attention, uptime, apps, hosts, nginx and the busiest domains. */
 export function DashboardPage() {
   const can = useCan();
   const canAnalytics = can("analytics:read");
@@ -713,6 +714,7 @@ export function DashboardPage() {
           <div className="min-w-0 space-y-6">
             <AttentionCard canCerts={can("certs:read")} canHosts={canHosts} canLogs={can("logs:read", "*")} />
             {can("uptime:read", "*") && <UptimeCard />}
+            {can("apps:read", "app", "*") && <AppsCard />}
             {canAnalytics && <TopDomainsCard />}
           </div>
           {canHosts && (

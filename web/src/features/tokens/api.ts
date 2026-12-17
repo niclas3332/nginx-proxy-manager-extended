@@ -33,6 +33,12 @@ export const hostScopes = new Set(["hosts:read", "hosts:write", "hosts:snippets"
  */
 export const siteScopes = new Set(["sites:read", "sites:deploy", "sites:write", "sites:delete", "analytics:read"]);
 
+/**
+ * Scopes the API also checks per app; only these can be limited to single apps. analytics:read on an app covers the
+ * analytics of the hosts that serve it.
+ */
+export const appScopes = new Set(["apps:read", "apps:deploy", "apps:write", "apps:delete", "analytics:read"]);
+
 export function useTokens() {
   return useQuery({
     queryKey: qk.tokens,

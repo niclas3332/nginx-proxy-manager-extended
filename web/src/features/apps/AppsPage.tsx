@@ -14,6 +14,8 @@ import { useApps, useAppsSystem, type App } from "./api";
 import { AppsDisabled } from "./AppsDisabled";
 import { badgeTone, formatBytes, runtimeLabel, stateLabel, stateTone } from "./model";
 import { NewAppDialog } from "./NewAppDialog";
+import { ProtectionsTab } from "./ProtectionsTab";
+import { RuntimesTab } from "./RuntimesTab";
 
 const tabs = [
   { value: "apps", label: "Apps", to: "/apps" },
@@ -160,6 +162,9 @@ export function AppsPage() {
             {(list) => <AppsTable apps={list} />}
           </QueryState>
         )}
+        {/* list-runtimes answers 409 apps_disabled while apps cannot run: the steps above say why. */}
+        {current === "runtimes" && (system.data?.available || system.isError) && <RuntimesTab />}
+        {current === "protections" && <ProtectionsTab />}
       </div>
       <NewAppDialog open={creating} onOpenChange={setCreating} />
     </>

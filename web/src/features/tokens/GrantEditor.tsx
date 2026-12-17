@@ -9,9 +9,10 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { cn } from "../../lib/cn";
 import { can, type Grant } from "../../lib/grants";
 import { toProblem } from "../../lib/problem";
+import type { App } from "../apps/api";
 import type { Host } from "../hosts/api";
 import type { Site } from "../sites/api";
-import { hostScopes, isPlanned, plainDescription, siteScopes, type ScopeInfo } from "./api";
+import { appScopes, hostScopes, isPlanned, plainDescription, siteScopes, type ScopeInfo } from "./api";
 
 /** What sensitive scopes are; shown in Custom mode above them and in Preset mode when the preset has any. */
 export function SensitiveNote() {
@@ -27,24 +28,26 @@ export function SensitiveNote() {
 }
 
 /**
- * What the user picked for one scope: everything, only some hosts (host IDs) or only some static sites (site IDs).
- * One kind per choice.
+ * What the user picked for one scope: everything, only some hosts (host IDs), only some static sites (site IDs) or
+ * only some apps (app IDs). One kind per choice.
  */
-export type ScopeChoice = { mode: "all" | "hosts" | "sites"; hosts: string[]; sites: string[] };
+export type ScopeChoice = { mode: "all" | "hosts" | "sites" | "apps"; hosts: string[]; sites: string[]; apps: string[] };
 /** Picked scopes; a scope that is not a key is not granted. */
 export type GrantChoices = Record<string, ScopeChoice>;
 
-/** Label of the "all" choice of a scope: "All hosts", "All sites", or "All" for a scope that has both. */
+/** Label of the "all" choice of a scope: "All hosts", "All sites", "All apps", or "All" for a scope of several kinds. */
 function allLabel(scope: string): string {
-  if (hostScopes.has(scope) && siteScopes.has(scope)) return "All";
-  return siteScopes.has(scope) ? "All sites" : "All hosts";
+  const per = [hostScopes, siteScopes, appScopes].filter((s) => s.has(scope)).length;
+  if (per > 1) return "All";
+  return siteScopes.has(scope) ? "All sites" : appScopes.has(scope) ? "All apps" : "All hosts";
 }
 
-/** The grants a set of choices stands for: kind "*" for "all", one host or site grant per picked resource otherwise. */
+/** The grants a set of choices stands for: kind "*" for "all", one host, site or app grant per picked resource otherwise. */
 export function choicesToGrants(choices: GrantChoices): Grant[] {
   return Object.entries(choices).flatMap(([scope, c]) => {
     if (c.mode === "all") return [{ scope, kind: "*", id: "*" }];
     if (c.mode === "sites") return c.sites.map((id) => ({ scope, kind: "site", id }));
+    if (c.mode === "apps") return c.apps.map((id) => ({ scope, kind: "app", id }));
     return c.hosts.map((id) => ({ scope, kind: "host", id }));
   });
 }
@@ -56,11 +59,14 @@ export function choicesProblem(choices: GrantChoices): string | null {
   for (const [scope, c] of entries) {
     if (c.mode === "hosts" && c.hosts.length === 0) return `Pick at least one host for ${scope}, or choose "${allLabel(scope)}".`;
     if (c.mode === "sites" && c.sites.length === 0) return `Pick at least one site for ${scope}, or choose "${allLabel(scope)}".`;
+    if (c.mode === "apps" && c.apps.length === 0) return `Pick at least one app for ${scope}, or choose "${allLabel(scope)}".`;
   }
   return null;
 }
 
-/** Hosts or static sites to limit a scope to. */
+const pickerWords = { host: ["hosts", "Hosts"], site: ["sites", "Sites"], app: ["apps", "Apps"] } as const;
+
+/** Hosts, static sites or apps to limit a scope to. */
 function ResourcePicker({
   scope,
   kind,
@@ -70,13 +76,13 @@ function ResourcePicker({
   onChange,
 }: {
   scope: string;
-  kind: "host" | "site";
+  kind: "host" | "site" | "app";
   query: UseQueryResult<{ id: string; name: string; domains?: string[] | null }[]>;
   picked: string[];
   own: Grant[];
   onChange: (ids: string[]) => void;
 }) {
-  const what = kind === "host" ? "hosts" : "sites";
+  const [what, What] = pickerWords[kind];
   if (query.isPending) {
     return (
       <div className="space-y-1.5" role="status" aria-label={`Loading ${what}`}>
@@ -109,7 +115,7 @@ function ResourcePicker({
   return (
     <ul
       className="max-h-48 divide-y divide-line overflow-y-auto rounded-md border border-line bg-canvas"
-      aria-label={`${kind === "host" ? "Hosts" : "Sites"} for ${scope}`}
+      aria-label={`${What} for ${scope}`}
     >
       {[...items]
         .sort((a, b) => a.name.localeCompare(b.name))
@@ -145,6 +151,7 @@ function ScopeRow({
   own,
   hosts,
   sites,
+  apps,
   onChange,
 }: {
   info: ScopeInfo;
@@ -152,17 +159,21 @@ function ScopeRow({
   own: Grant[];
   hosts: UseQueryResult<Host[]>;
   sites: UseQueryResult<Site[]>;
+  apps: UseQueryResult<App[]>;
   onChange: (c: ScopeChoice | undefined) => void;
 }) {
   const id = useId();
   const perHost = hostScopes.has(info.scope);
   const perSite = siteScopes.has(info.scope);
+  const perApp = appScopes.has(info.scope);
   // A session has every scope; a token can only pass on what it has itself.
   // "All" sends kind "*", which only an own kind "*" grant covers.
   const canAll = can(own, info.scope, "*");
   const ownHosts = perHost && own.some((g) => g.scope === info.scope && g.kind === "host");
   const ownSites = perSite && own.some((g) => g.scope === info.scope && g.kind === "site");
-  const canSome = canAll || ownHosts || ownSites;
+  const ownApps = perApp && own.some((g) => g.scope === info.scope && g.kind === "app");
+  const canSome = canAll || ownHosts || ownSites || ownApps;
+  const kindsLabel = [perHost && "Hosts", perSite && "sites", perApp && "apps"].filter(Boolean).join(" or ");
   return (
     <li className={cn("px-3 py-2.5", choice && "bg-accent-soft/40")}>
       <div className="flex items-start gap-3">
@@ -172,7 +183,9 @@ function ScopeRow({
           checked={choice !== undefined}
           disabled={!canSome}
           onCheckedChange={(c) =>
-            onChange(c === true ? { mode: canAll ? "all" : ownHosts ? "hosts" : "sites", hosts: [], sites: [] } : undefined)
+            onChange(
+              c === true ? { mode: canAll ? "all" : ownHosts ? "hosts" : ownSites ? "sites" : "apps", hosts: [], sites: [], apps: [] } : undefined,
+            )
           }
         />
         <label htmlFor={id} className={cn("min-w-0 flex-1", !canSome && "opacity-50")}>
@@ -189,12 +202,12 @@ function ScopeRow({
           {!canSome && <span className="mt-0.5 block text-xs text-muted">Your own login does not have this scope.</span>}
         </label>
       </div>
-      {choice && (perHost || perSite) && (
+      {choice && (perHost || perSite || perApp) && (
         <div className="mt-2.5 ml-7 space-y-2">
           <RadioGroup.Root
             value={choice.mode}
             onValueChange={(m) => onChange({ ...choice, mode: m as ScopeChoice["mode"] })}
-            aria-label={`${perHost && perSite ? "Hosts or sites" : perSite ? "Sites" : "Hosts"} for ${info.scope}`}
+            aria-label={`${kindsLabel.charAt(0).toUpperCase()}${kindsLabel.slice(1)} for ${info.scope}`}
             className="inline-flex flex-wrap rounded-lg bg-raised p-0.5"
           >
             <RadioGroup.Item value="all" disabled={!canAll} className={modeItem}>
@@ -210,6 +223,11 @@ function ScopeRow({
                 Only these sites
               </RadioGroup.Item>
             )}
+            {perApp && (
+              <RadioGroup.Item value="apps" className={modeItem}>
+                Only these apps
+              </RadioGroup.Item>
+            )}
           </RadioGroup.Root>
           {choice.mode === "sites" && (
             <ResourcePicker
@@ -219,6 +237,16 @@ function ScopeRow({
               picked={choice.sites}
               own={own}
               onChange={(ids) => onChange({ ...choice, sites: ids })}
+            />
+          )}
+          {choice.mode === "apps" && (
+            <ResourcePicker
+              scope={info.scope}
+              kind="app"
+              query={apps}
+              picked={choice.apps}
+              own={own}
+              onChange={(ids) => onChange({ ...choice, apps: ids })}
             />
           )}
           {choice.mode === "hosts" && (
@@ -253,6 +281,7 @@ function ScopeList({ list, ...rest }: { list: ScopeInfo[] } & Omit<Parameters<ty
           own={rest.own}
           hosts={rest.hosts}
           sites={rest.sites}
+          apps={rest.apps}
           onChange={(c) => {
             const next = { ...rest.value };
             if (c) next[s.scope] = c;
@@ -266,9 +295,9 @@ function ScopeList({ list, ...rest }: { list: ScopeInfo[] } & Omit<Parameters<ty
 }
 
 /**
- * Pick scopes one by one. Each scope that the API checks per host or per site can be limited to some hosts or sites.
+ * Pick scopes one by one. Each scope that the API checks per host, site or app can be limited to some of them.
  * Groups: everyday scopes, sensitive scopes (with a warning) and planned scopes (collapsed, nothing uses them yet).
- * <GrantEditor scopes={scopes} value={choices} onChange={setChoices} own={me.grants} hosts={useHosts()} sites={useSites()} />
+ * <GrantEditor scopes={scopes} value={choices} onChange={setChoices} own={me.grants} hosts={useHosts()} sites={useSites()} apps={useApps()} />
  */
 export function GrantEditor(props: {
   scopes: ScopeInfo[];
@@ -277,6 +306,7 @@ export function GrantEditor(props: {
   own: Grant[];
   hosts: UseQueryResult<Host[]>;
   sites: UseQueryResult<Site[]>;
+  apps: UseQueryResult<App[]>;
 }) {
   const { scopes, ...rest } = props;
   const active = scopes.filter((s) => !isPlanned(s));
