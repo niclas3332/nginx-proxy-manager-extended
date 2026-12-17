@@ -2904,7 +2904,7 @@ export interface components {
             desired_state: string;
             /** Format: int64 */
             disk_bytes: number;
-            /** @description Names of the environment variables (values: put-app-env answers the non-secret ones) */
+            /** @description The environment variables; secret values are never returned */
             env: components["schemas"]["AppEnvNameBody"][] | null;
             /** @description Hosts of kind app that serve the app (only those the caller can read) */
             hosts: components["schemas"]["AppHostRefBody"][] | null;
@@ -3054,6 +3054,8 @@ export interface components {
             name: string;
             /** @description The value is write-only */
             secret: boolean;
+            /** @description Empty for secrets */
+            value: string;
         };
         AppEnvVarBody: {
             name: string;

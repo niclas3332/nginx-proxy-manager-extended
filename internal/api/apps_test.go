@@ -139,7 +139,7 @@ func TestAppEndpoints(t *testing.T) {
 		t.Fatalf("put env: %d %s", rec.Code, rec.Body)
 	}
 	if body := f.do("GET", "/api/v1/apps/shop", "", nil, cookie).Body.String(); strings.Contains(body, "fake-api-key") ||
-		!strings.Contains(body, `"API_KEY"`) || !strings.Contains(body, `"MODE"`) {
+		!strings.Contains(body, `"API_KEY"`) || !strings.Contains(body, `{"name":"MODE","value":"x","secret":false}`) {
 		t.Fatalf("get app with env: %s", body)
 	}
 	wantProblem(t, "reserved env name", f.do("PUT", "/api/v1/apps/shop/env", `{"vars":[{"name":"PORT","value":"1"}]}`, csrf, cookie), 422, "invalid_input")

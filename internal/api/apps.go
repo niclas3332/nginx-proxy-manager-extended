@@ -290,6 +290,7 @@ func (c appConfigInput) config(kind apps.RuntimeKind) (apps.Config, error) {
 
 type appEnvNameBody struct {
 	Name   string `json:"name"`
+	Value  string `json:"value" doc:"Empty for secrets"`
 	Secret bool   `json:"secret" doc:"The value is write-only"`
 }
 
@@ -345,7 +346,7 @@ type appBody struct {
 	UID               int                      `json:"uid" doc:"User ID the app runs as (200001 and up)"`
 	Runtime           appRuntimeBody           `json:"runtime"`
 	Config            appConfigBody            `json:"config"`
-	Env               []appEnvNameBody         `json:"env" doc:"Names of the environment variables (values: put-app-env answers the non-secret ones)"`
+	Env               []appEnvNameBody         `json:"env" doc:"The environment variables; secret values are never returned"`
 	State             string                   `json:"state" doc:"stopped, starting, running, unhealthy, backoff, crashed or stopping"`
 	StateSince        time.Time                `json:"state_since,omitzero"`
 	DesiredState      string                   `json:"desired_state" doc:"running or stopped"`
@@ -393,7 +394,11 @@ func appResponse(p authz.Principal, v apps.AppView, hl []hosts.Host) appBody {
 		b.State = string(apps.StateStopped)
 	}
 	for _, e := range v.Env {
-		b.Env = append(b.Env, appEnvNameBody{Name: e.Name, Secret: e.Secret})
+		env := appEnvNameBody{Name: e.Name, Secret: e.Secret}
+		if !e.Secret {
+			env.Value = e.Value // secret values are write-only (the service scrubs them too)
+		}
+		b.Env = append(b.Env, env)
 	}
 	if x := v.State.LastExit; x != nil {
 		b.LastExit = orNull[appExitBody]{&appExitBody{Code: x.Code, Signal: x.Signal, At: x.At}}

@@ -21,15 +21,9 @@ export function envBody(rows: EnvRow[]): { vars: { name: string; value?: string;
   return { vars };
 }
 
-/**
- * Rows of the stored environment. get-app lists names and the secret flag; a non-secret value is taken when the
- * response carries it. A non-secret row without a known value has stored = true and must be entered again before a
- * save (sending "" would replace the stored value).
- */
-export function envRows(env: { name: string; secret: boolean; value?: string }[]): EnvRow[] {
-  return env.map((e) =>
-    e.secret ? { name: e.name, value: "", secret: true, stored: true } : { name: e.name, value: e.value ?? "", secret: false, stored: e.value === undefined },
-  );
+/** Rows of the stored environment: plain values as get-app returns them, secrets stored (empty value = keep). */
+export function envRows(env: { name: string; secret: boolean; value: string }[]): EnvRow[] {
+  return env.map((e) => (e.secret ? { name: e.name, value: "", secret: true, stored: true } : { name: e.name, value: e.value, secret: false, stored: false }));
 }
 
 export type StateTone = "ok" | "warn" | "bad" | "muted";

@@ -670,7 +670,7 @@ components:
           format: int64
           type: integer
         env:
-          description: "Names of the environment variables (values: put-app-env answers the non-secret ones)"
+          description: The environment variables; secret values are never returned
           items:
             $ref: "#/components/schemas/AppEnvNameBody"
           type:
@@ -929,8 +929,12 @@ components:
         secret:
           description: The value is write-only
           type: boolean
+        value:
+          description: Empty for secrets
+          type: string
       required:
         - name
+        - value
         - secret
       type: object
     AppEnvVarBody:

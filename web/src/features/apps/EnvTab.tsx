@@ -32,9 +32,8 @@ function EnvRowFields({ form, index, onRemove, disabled }: { form: UseFormReturn
   const id = useId();
   const row = useWatch({ control: form.control, name: `rows.${index}` });
   const errors = form.formState.errors.rows?.[index];
-  // A stored secret keeps its value when the field stays empty; a stored plain value is not shown and must be entered.
+  // A stored secret keeps its value when the field stays empty.
   const keeps = row.stored && row.secret;
-  const mustEnter = row.stored && !row.secret;
   // A changed name or secret flag cannot keep the stored value (the server keeps values by name, secrets only).
   const unstore = () => form.setValue(`rows.${index}.stored`, false, { shouldDirty: true });
   return (
@@ -67,13 +66,9 @@ function EnvRowFields({ form, index, onRemove, disabled }: { form: UseFormReturn
           type={row.secret ? "password" : "text"}
           autoComplete={row.secret ? "new-password" : "off"}
           spellCheck={false}
-          placeholder={keeps ? "Stored — leave empty to keep" : mustEnter ? "Enter the value again" : "value"}
-          aria-invalid={errors?.value ? true : undefined}
-          {...form.register(`rows.${index}.value`, {
-            validate: (v, all) => !(all.rows[index]?.stored && !all.rows[index]?.secret && v === "") || "npme does not show stored values: enter it again.",
-          })}
+          placeholder={keeps ? "Stored — leave empty to keep" : "value"}
+          {...form.register(`rows.${index}.value`)}
         />
-        {errors?.value && <p className="mt-1 text-[13px] text-danger">{errors.value.message}</p>}
       </div>
       <div className="flex h-9 items-center gap-2">
         <Controller
@@ -110,11 +105,7 @@ export function EnvTab({ app }: { app: App }) {
   const can = useCan();
   const write = can("apps:write", "app", app.id);
   const life = useLifecycle();
-  // Plain values the last save answered (get-app lists names only); kept in memory for this page only.
-  const [known, setKnown] = useState<Map<string, string>>(() => new Map());
-  const latest = (): Values => ({
-    rows: envRows((app.env ?? []).map((e) => (e.secret || !known.has(e.name) ? e : { ...e, value: known.get(e.name) }))),
-  });
+  const latest = (): Values => ({ rows: envRows(app.env ?? []) });
   const form = useForm<Values>({ defaultValues: latest() });
   const rows = useFieldArray({ control: form.control, name: "rows" });
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -127,10 +118,7 @@ export function EnvTab({ app }: { app: App }) {
     setPending(true);
     try {
       const res = await putAppEnv(app.id, v.rows);
-      const vars = res.vars ?? [];
-      const next = new Map(vars.filter((x) => !x.secret).map((x) => [x.name, x.value]));
-      setKnown(next);
-      form.reset({ rows: envRows(vars.map((x) => (x.secret ? { name: x.name, secret: true } : x))) });
+      form.reset({ rows: envRows(res.vars ?? []) });
       setRestart(res.restart_required);
       toast({ title: "Environment saved", description: res.restart_required ? `${app.name} gets it with the next restart.` : app.name });
     } catch (e) {
