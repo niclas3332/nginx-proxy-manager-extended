@@ -315,7 +315,7 @@ func (s *Service) checkSource(ctx context.Context, a Actor, siteID string, manua
 	if out.Result == ResultFailed {
 		s.log.Warn("GitHub release check failed", "site", site.ID, "repo", rs.Repo, "stage", out.stage, "error", out.Error)
 		if !out.transient {
-			s.publishFailed(ctx, site, out)
+			s.publishFailed(context.WithoutCancel(ctx), site, out)
 		}
 	}
 	if s.metrics != nil {

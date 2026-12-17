@@ -642,6 +642,8 @@ func (s *Service) storeVersion(ctx context.Context, a Actor, site Site, f *os.Fi
 		os.RemoveAll(final)
 		return DeployResult{}, stage, err
 	}
+	// The version is stored: prune and the event's host list must not stop when the request ends now.
+	ctx = context.WithoutCancel(ctx)
 	s.storage.Add(v.SizeBytes)
 	var swapErr error
 	if o.Activate {
