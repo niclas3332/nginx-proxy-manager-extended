@@ -110,22 +110,7 @@ function SettingsForm({
             label="Keep history for"
             required
             error={errorOf("history_days")}
-            help="Days (1 to 3650). Older events are deleted."
-          >
-            <Input
-              type="number"
-              inputMode="numeric"
-              min={1}
-              max={3650}
-              className="sm:max-w-40"
-              {...form.register("history_days", dayRules("a number", 3650))}
-            />
-          </FormField>
-          <FormField
-            label="Warn before certificates expire"
-            required
-            error={errorOf("cert_expiry_days")}
-            help="Days (1 to 365)."
+            help="Days (1 to 365). Older events are deleted."
           >
             <Input
               type="number"
@@ -133,7 +118,22 @@ function SettingsForm({
               min={1}
               max={365}
               className="sm:max-w-40"
-              {...form.register("cert_expiry_days", dayRules("a number", 365))}
+              {...form.register("history_days", dayRules("a number", 365))}
+            />
+          </FormField>
+          <FormField
+            label="Warn before certificates expire"
+            required
+            error={errorOf("cert_expiry_days")}
+            help="Days (1 to 60)."
+          >
+            <Input
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={60}
+              className="sm:max-w-40"
+              {...form.register("cert_expiry_days", dayRules("a number", 60))}
             />
           </FormField>
         </div>

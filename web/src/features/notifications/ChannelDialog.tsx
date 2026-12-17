@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Controller, useForm } from "react-hook-form";
+import { Controller, useForm, useWatch } from "react-hook-form";
 import type { Problem } from "../../api/client";
 import { FormField } from "../../components/FormField";
 import { ProblemAlert } from "../../components/ProblemAlert";
@@ -95,12 +95,14 @@ function FieldInput({
   form,
   error,
   templateNote,
+  requiredExtra,
 }: {
   field: FieldSpec;
   editing: boolean;
   form: ReturnType<typeof useForm<ChannelFormValues>>;
   error?: string;
   templateNote?: string;
+  requiredExtra?: boolean;
 }) {
   const name = `values.${field.name}` as const;
   const stored = editing && field.secret;
@@ -116,9 +118,7 @@ function FieldInput({
   );
   // Required fields are checked here; a stored secret may stay empty on edit (secretsError checks the rest).
   const required =
-    field.required &&
-    !(editing && field.secret) &&
-    !(field.name === "template");
+    (field.required && !(editing && field.secret)) || Boolean(requiredExtra);
   const rules = {
     validate: (v: string | undefined) =>
       !required ||
@@ -217,6 +217,21 @@ function ChannelForm({
     setProblem(null);
   };
 
+  // The webhook template and content type only apply to the custom format (the channel type says so in the help text).
+  const format = useWatch({ control: form.control, name: "values.format" });
+  const visible = useMemo(
+    () =>
+      fields.filter(
+        (f) =>
+          !(
+            type?.id === "webhook" &&
+            (f.name === "template" || f.name === "content_type") &&
+            format !== "custom"
+          ),
+      ),
+    [fields, type, format],
+  );
+
   const templateFields = useMemo(() => {
     const keys = new Set<string>();
     for (const e of events.data ?? [])
@@ -234,7 +249,7 @@ function ChannelForm({
       });
       return;
     }
-    const secretProblem = secretsError(fields, v, editing);
+    const secretProblem = secretsError(visible, v, editing);
     if (secretProblem) {
       setProblem({ status: 0, code: "invalid_input", detail: secretProblem });
       return;
@@ -242,7 +257,7 @@ function ChannelForm({
     setPending(true);
     try {
       const saved = await saveChannel(
-        channelInput(type.id, fields, v) as NotifyChannelInput,
+        channelInput(type.id, visible, v) as NotifyChannelInput,
         channel?.id,
       );
       toast({
@@ -293,13 +308,16 @@ function ChannelForm({
               })}
             />
           </FormField>
-          {fields.map((f) => (
+          {visible.map((f) => (
             <FieldInput
               key={`${type.id}-${f.name}`}
               field={f}
               editing={editing}
               form={form}
               error={err(`config.${f.name}`) ?? err(`secrets.${f.name}`)}
+              requiredExtra={
+                type.id === "webhook" && f.name === "template"
+              }
               templateNote={
                 type.id === "webhook" && f.name === "template"
                   ? `Template fields: ${templateFields.join(", ")}.`
