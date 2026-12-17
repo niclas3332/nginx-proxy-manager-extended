@@ -1,0 +1,127 @@
+// Package sandbox starts foreign code (apps, builds, archive extraction) as an app uid inside Landlock, a seccomp
+// filter and resource limits ("npme sandbox-exec"), and reports which of these protections the kernel offers.
+package sandbox
+
+import (
+	"fmt"
+	"path/filepath"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
+)
+
+// Mode is what the launcher does after restricting itself.
+type Mode string
+
+const (
+	ModeRun     Mode = "run"     // exec an app or php-fpm
+	ModeBuild   Mode = "build"   // exec a build command
+	ModeExtract Mode = "extract" // extract the archive on stdin into ExtractDst
+	ModeClean   Mode = "clean"   // empty Target
+	ModeDU      Mode = "du"      // print bytes and files of Target as JSON
+)
+
+// Limits are the rlimits of the sandboxed process.
+type Limits struct{ NProc, NoFile, FSizeBytes uint64 }
+
+// File is written by the launcher before it restricts itself (php-fpm config).
+type File struct {
+	Path, Content string
+	Mode          uint32
+}
+
+// Spec is what npme sends to the launcher on fd 3.
+type Spec struct {
+	Mode                             Mode
+	UID, GID                         int
+	Dir                              string   // working directory
+	Argv, Env                        []string // run/build
+	RODirs, RWDirs, ROFiles, RWFiles []string
+	BindPort                         int // run only; 0 = none
+	ConnectPorts                     []int
+	Limits                           Limits
+	OOMScoreAdj                      int
+	Nice                             int
+	Files                            []File
+	ExtractDst                       string       // extract
+	ExtractLimits                    sites.Limits // extract
+	Target                           string       // clean, du
+}
+
+// Protections are the sandbox parts this kernel and container offer (Probe).
+type Protections struct {
+	LandlockABI        int    `json:"landlock_abi"` // 0 = no Landlock
+	FS                 bool   `json:"fs"`           // ABI ≥ 1: filesystem rules
+	Net                bool   `json:"net"`          // ABI ≥ 4: TCP bind/connect ports
+	IoctlDev           bool   `json:"ioctl_dev"`    // ABI ≥ 5: device ioctl
+	Scope              bool   `json:"scope"`        // ABI ≥ 6: signal and abstract unix socket scoping
+	UDP                bool   `json:"udp"`          // ABI ≥ 10: UDP ports
+	Seccomp            bool   `json:"seccomp"`      // the kernel supports seccomp filters
+	NoNewPrivs         bool   `json:"no_new_privs"` // npme runs with no_new_privs (container flag)
+	ProtectedHardlinks bool   `json:"protected_hardlinks"`
+	AppArmor           string `json:"apparmor"`     // profile name or "none"
+	CgroupV2           bool   `json:"cgroup_v2"`    // /sys/fs/cgroup/memory.max is readable
+	MemoryLimit        bool   `json:"memory_limit"` // memory.max is a number, not "max"
+}
+
+// App uids and gids are 200000 + slot, slot 1–9999.
+const (
+	minAppID = 200001
+	maxAppID = 209999
+)
+
+// Validate checks the spec before the launcher acts on it.
+func (s Spec) Validate() error {
+	switch s.Mode {
+	case ModeRun, ModeBuild:
+		if len(s.Argv) == 0 {
+			return fmt.Errorf("mode %s needs a command", s.Mode)
+		}
+	case ModeExtract:
+		if s.ExtractDst == "" {
+			return fmt.Errorf("mode extract needs a destination")
+		}
+		if s.ExtractLimits.MaxFiles <= 0 || s.ExtractLimits.MaxBytes <= 0 {
+			return fmt.Errorf("mode extract needs file and size limits")
+		}
+	case ModeClean, ModeDU:
+		if s.Target == "" {
+			return fmt.Errorf("mode %s needs a target", s.Mode)
+		}
+	default:
+		return fmt.Errorf("unknown mode %q", s.Mode)
+	}
+	if s.UID < minAppID || s.UID > maxAppID || s.GID < minAppID || s.GID > maxAppID {
+		return fmt.Errorf("uid and gid must be in %d–%d", minAppID, maxAppID)
+	}
+	if s.BindPort != 0 && !validPort(s.BindPort) {
+		return fmt.Errorf("bind port %d is out of range", s.BindPort)
+	}
+	for _, p := range s.ConnectPorts {
+		if !validPort(p) {
+			return fmt.Errorf("connect port %d is out of range", p)
+		}
+	}
+	paths := []string{s.Dir, s.ExtractDst, s.Target}
+	for _, l := range [][]string{s.RODirs, s.RWDirs, s.ROFiles, s.RWFiles} {
+		for _, p := range l {
+			if p == "" {
+				return fmt.Errorf("empty path in the spec")
+			}
+			paths = append(paths, p)
+		}
+	}
+	for _, f := range s.Files {
+		if f.Path == "" {
+			return fmt.Errorf("empty file path in the spec")
+		}
+		paths = append(paths, f.Path)
+	}
+	for _, p := range paths {
+		if p != "" && (!filepath.IsAbs(p) || filepath.Clean(p) != p) {
+			return fmt.Errorf("path %q must be absolute and clean", p)
+		}
+	}
+	return nil
+}
+
+func validPort(p int) bool { return p >= 1 && p <= 65535 }
