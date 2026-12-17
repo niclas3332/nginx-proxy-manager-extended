@@ -47,6 +47,10 @@ type Metrics struct {
 	errorCauses   *prometheus.CounterVec
 	errorsDropped *prometheus.CounterVec
 
+	scannerHits    prometheus.Counter
+	scannerBlocks  *prometheus.CounterVec
+	scannerBlocked prometheus.Counter
+
 	mu    sync.Mutex
 	seen  map[string]struct{} // host IDs that may have per-host series
 	names map[string]string   // host ID → name, as last set by SetHosts
@@ -129,6 +133,18 @@ func New() *Metrics {
 			Name: "npme_errors_dropped_total",
 			Help: "Error log lines or error rows lost or finalized early, by reason (queue_full, shutdown, held_full, buffer_full, store_failed).",
 		}, []string{"reason"}),
+		scannerHits: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "npme_scanner_hits_total",
+			Help: "Requests with status 401, 403 or 404 whose path matched a scanner pattern.",
+		}),
+		scannerBlocks: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_scanner_blocks_total",
+			Help: "Addresses blocked by the scanner blocker, by reason (auto, manual).",
+		}, []string{"reason"}),
+		scannerBlocked: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "npme_scanner_blocked_requests_total",
+			Help: "Requests from blocked addresses that nginx closed with status 444.",
+		}),
 		seen:  map[string]struct{}{},
 		names: map[string]string{},
 	}
@@ -137,6 +153,9 @@ func New() *Metrics {
 	}
 	for _, r := range []string{"queue_full", "shutdown", "held_full", "buffer_full", "store_failed"} {
 		m.errorsDropped.WithLabelValues(r)
+	}
+	for _, r := range []string{"auto", "manual"} {
+		m.scannerBlocks.WithLabelValues(r)
 	}
 	for _, r := range []string{"queue_full", "parse", "write", "shutdown"} {
 		m.ingestDropped.WithLabelValues(r)
@@ -158,6 +177,7 @@ func New() *Metrics {
 		m.ingestLines, m.ingestDropped, m.ingestLag, m.mcpToolCalls,
 		m.notifyEvents, m.notifyDropped, m.notifyDeliveries, m.uptimeChecks, m.uptimeDropped,
 		m.errorLogLines, m.errorCauses, m.errorsDropped,
+		m.scannerHits, m.scannerBlocks, m.scannerBlocked,
 	)
 	return m
 }
@@ -275,6 +295,35 @@ func (m *Metrics) RegisterErrorSpikes(open func() int) {
 			}
 		}()
 		return float64(open())
+	}))
+}
+
+// ScannerHit counts one request that matched a scanner pattern.
+func (m *Metrics) ScannerHit() { m.scannerHits.Inc() }
+
+// ScannerBlock counts one new block: reason is auto or manual.
+func (m *Metrics) ScannerBlock(reason string) { m.scannerBlocks.WithLabelValues(reason).Inc() }
+
+// ScannerBlockedRequest counts one request from a blocked address (status 444).
+func (m *Metrics) ScannerBlockedRequest() { m.scannerBlocked.Inc() }
+
+// RegisterScannerBlocked adds npme_scanner_blocked_ips (the number of actively blocked addresses). A nil count
+// registers nothing. Call it at most once.
+func (m *Metrics) RegisterScannerBlocked(count func() int) {
+	if count == nil {
+		return
+	}
+	m.reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "npme_scanner_blocked_ips",
+		Help: "Actively blocked addresses.",
+	}, func() (v float64) {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("metrics: blocked address count panicked", "panic", r)
+				v = 0
+			}
+		}()
+		return float64(count())
 	}))
 }
 

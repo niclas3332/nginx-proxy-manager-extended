@@ -1,0 +1,740 @@
+package scanner
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+	"unicode/utf8"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+)
+
+const (
+	queueSize        = 1024
+	maxActive        = 50000
+	maxBlockMinutes  = 43200  // 30 days: cap of an automatic block
+	maxManualMinutes = 525600 // 365 days
+	maxNoteChars     = 200
+	escalateWindow   = 30 * 24 * time.Hour
+	keepReleased     = 90 * 24 * time.Hour
+	aggregatePeriod  = time.Hour
+	maxEventHosts    = 20
+	maxEventPatterns = 3
+	maxSuspects      = 20
+	expiryEvery      = 30 * time.Second
+	syncEvery        = time.Minute
+	pruneEvery       = 24 * time.Hour
+	blockedPath      = "/blocked-ips"
+)
+
+// ErrNotBlockable is returned by Block for an address that is never blocked (Ruling 15).
+var ErrNotBlockable = errors.New("this address is never blocked")
+
+type Options struct {
+	Store    *store.Store
+	Audit    *audit.Logger    // nil: manual blocks and settings updates are not audited
+	Events   events.Publisher // nil = events.Nop{}
+	Metrics  *metrics.Metrics // nil in tests
+	BlockDir string           // absolute
+	Now      func() time.Time
+	Log      *slog.Logger
+}
+
+// config is the immutable part of the state Observe reads: the settings and what is built from them.
+type config struct {
+	set     Settings
+	invalid bool
+	match   *matcher
+	allow   *allowSet
+}
+
+// activeBlock is the in-memory entry of one active block.
+type activeBlock struct {
+	id      string
+	expires time.Time // zero = until unblocked
+}
+
+// aggregate is the open period of the scanner.blocked event (Ruling 20).
+type aggregate struct {
+	start    time.Time // zero = no open period
+	count    int
+	hosts    []string // ≤ maxEventHosts
+	patterns map[string]int
+}
+
+// Service scores the request stream, blocks scanners through marker files and releases expired blocks.
+type Service struct {
+	o    Options
+	repo *Repo
+	m    *metrics.Metrics
+	now  func() time.Time
+	log  *slog.Logger
+
+	cfg   atomic.Pointer[config]
+	cfgMu sync.Mutex // serializes SetHosts and UpdateSettings
+	state hosts.State
+
+	// opMu serializes every change of a block (database row, in-memory entry and marker files) and the file sync.
+	opMu sync.Mutex
+
+	queue chan Suspect
+
+	mu      sync.Mutex // the hot state below; held only for short in-memory work
+	tr      tracker
+	active  map[netip.Addr]activeBlock
+	queued  map[netip.Addr]struct{}
+	agg     aggregate
+	refused uint64 // tracker.refused at the last tracker sweep
+
+	lastQueueWarn atomic.Int64
+	lastCapWarn   atomic.Int64
+	lastErrLog    atomic.Int64
+}
+
+// New creates the service. The blocker is off until Load reads the settings.
+func New(o Options) *Service {
+	if o.Events == nil {
+		o.Events = events.Nop{}
+	}
+	if o.Metrics == nil {
+		o.Metrics = metrics.New()
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	s := &Service{o: o, m: o.Metrics, now: o.Now, log: o.Log, queue: make(chan Suspect, queueSize),
+		active: map[netip.Addr]activeBlock{}, queued: map[netip.Addr]struct{}{}}
+	if o.Store != nil {
+		s.repo = NewRepo(o.Store, o.Now)
+	}
+	s.cfg.Store(buildConfig(disabledDefaults(), false, hosts.State{}))
+	return s
+}
+
+func buildConfig(set Settings, invalid bool, st hosts.State) *config {
+	var patterns []string
+	if set.BuiltinPatterns {
+		patterns = append(patterns, Builtin...)
+	}
+	patterns = append(patterns, set.CustomPatterns...)
+	return &config{set: set, invalid: invalid, match: compile(patterns), allow: newAllowSet(st, set)}
+}
+
+// Load reads the settings and the active blocks, releases expired blocks and syncs the block directory (created
+// with mode 0700). Call it before nginx starts.
+func (s *Service) Load(ctx context.Context) error {
+	if s.repo == nil {
+		return errors.New("scanner: no config store")
+	}
+	if !filepath.IsAbs(s.o.BlockDir) {
+		return errors.New("scanner: the block directory must be an absolute path")
+	}
+	set, invalid, err := LoadSettings(ctx, s.o.Store)
+	if err != nil {
+		return err
+	}
+	if invalid {
+		s.log.Error("scanner: stored scanner settings are invalid; the blocker is off until the scanner settings are saved again")
+	}
+	s.cfgMu.Lock()
+	s.cfg.Store(buildConfig(set, invalid, s.state))
+	s.cfgMu.Unlock()
+
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	blocks, err := s.repo.Active(ctx, s.o.Store.DB)
+	if err != nil {
+		return fmt.Errorf("load scanner blocks: %w", err)
+	}
+	now := s.now()
+	active := make(map[netip.Addr]activeBlock, len(blocks))
+	for _, b := range blocks {
+		if !b.Active(now) {
+			if err := s.repo.Release(ctx, s.o.Store.DB, b.ID, now, "expired"); err != nil && !errors.Is(err, hosts.ErrNotFound) {
+				return fmt.Errorf("release expired scanner block: %w", err)
+			}
+			continue
+		}
+		active[b.IP] = activeBlock{id: b.ID, expires: b.ExpiresAt}
+	}
+	s.mu.Lock()
+	s.active = active
+	addrs := s.activeAddrs()
+	s.mu.Unlock()
+	if err := syncFiles(s.o.BlockDir, addrs); err != nil {
+		return fmt.Errorf("sync block files: %w", err)
+	}
+	return nil
+}
+
+// activeAddrs returns the actively blocked addresses. The caller holds s.mu.
+func (s *Service) activeAddrs() []netip.Addr {
+	out := make([]netip.Addr, 0, len(s.active))
+	for ip := range s.active {
+		out = append(out, ip)
+	}
+	return out
+}
+
+// SetHosts rebuilds the never-block set from the enabled proxy profiles. It does not block: it is part of the
+// proxy's onApplied hook.
+func (s *Service) SetHosts(st hosts.State) {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	s.state = st
+	c := s.cfg.Load()
+	s.cfg.Store(&config{set: c.set, invalid: c.invalid, match: c.match, allow: newAllowSet(st, c.set)})
+}
+
+// Observe scores one request (Rulings 13–15). It runs on the analytics pipeline worker: it takes the short
+// mutex, never touches the database or the file system and never blocks; block decisions go to the worker queue.
+func (s *Service) Observe(r *analytics.Request) {
+	c := s.cfg.Load()
+	if !c.set.Enabled {
+		return
+	}
+	ip := r.IP.WithZone("").Unmap()
+	if !ip.IsValid() {
+		return
+	}
+	if r.Status == 444 {
+		s.mu.Lock()
+		_, blocked := s.active[ip]
+		s.mu.Unlock()
+		if blocked {
+			s.m.ScannerBlockedRequest()
+		}
+		return
+	}
+	if (r.Status != 401 && r.Status != 403 && r.Status != 404) || c.allow.contains(ip) {
+		return
+	}
+	pattern, _ := c.match.match(strings.ToLower(r.Path))
+	if pattern != "" {
+		s.m.ScannerHit()
+	} else if r.Status != 404 || c.set.NotFoundThreshold <= 0 {
+		return // cannot score
+	}
+	at := s.now()
+	if r.TS > 0 {
+		at = time.UnixMilli(r.TS)
+	}
+	full := false
+	s.mu.Lock()
+	_, blocked := s.active[ip]
+	_, queued := s.queued[ip]
+	if !blocked && !queued {
+		if sus, reached := s.tr.observe(ip, at, pattern, r.HostID, r.Status == 404, c.set); reached {
+			select {
+			case s.queue <- sus:
+				s.queued[ip] = struct{}{}
+			default:
+				full = true // the score stays: the next hit tries again
+			}
+		}
+	}
+	s.mu.Unlock()
+	if full && s.once(&s.lastQueueWarn, time.Minute) {
+		s.log.Warn("scanner: the block queue is full; blocks are delayed")
+	}
+}
+
+// once reports whether at least every has passed since the last true answer for last.
+func (s *Service) once(last *atomic.Int64, every time.Duration) bool {
+	now := s.now().UnixMilli()
+	prev := last.Load()
+	return (prev == 0 || now-prev >= every.Milliseconds()) && last.CompareAndSwap(prev, now)
+}
+
+// logError logs at most once per minute.
+func (s *Service) logError(msg string, err error) {
+	if s.once(&s.lastErrLog, time.Minute) {
+		s.log.Error(msg, "error", err)
+	}
+}
+
+// Run is the block worker: it blocks queued suspects, releases expired blocks every 30 s, syncs the files and
+// sweeps the tracker every 60 s, publishes the aggregated event at the end of a period and prunes released blocks
+// older than 90 days once a day. When ctx ends it publishes an open period before it returns.
+func (s *Service) Run(ctx context.Context) {
+	defer s.publishAggregate(true)
+	if s.repo == nil {
+		<-ctx.Done()
+		return
+	}
+	expiry := time.NewTicker(expiryEvery)
+	defer expiry.Stop()
+	resync := time.NewTicker(syncEvery)
+	defer resync.Stop()
+	var lastPrune time.Time
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if now := s.now(); now.Sub(lastPrune) >= pruneEvery {
+			lastPrune = now
+			if _, err := s.repo.Prune(ctx, now.Add(-keepReleased)); err != nil && ctx.Err() == nil {
+				s.log.Error("scanner: pruning released blocks failed", "error", err)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case sus := <-s.queue:
+			s.autoBlock(ctx, sus)
+		case <-expiry.C:
+			s.sweep(ctx)
+			s.flushAggregate(ctx)
+		case <-resync.C:
+			s.syncNow()
+			s.sweepTracker()
+		}
+	}
+}
+
+// processQueue blocks every queued suspect without waiting.
+func (s *Service) processQueue(ctx context.Context) {
+	for {
+		select {
+		case sus := <-s.queue:
+			s.autoBlock(ctx, sus)
+		default:
+			return
+		}
+	}
+}
+
+// autoBlock re-checks a suspect and blocks it (Ruling 18): block_minutes, doubled for every automatic block of
+// the address in the last 30 days while escalate is on, at most 30 days.
+func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	ip := sus.IP
+	done := func(forget bool) {
+		s.mu.Lock()
+		delete(s.queued, ip)
+		if forget {
+			s.tr.forget(ip)
+		}
+		s.mu.Unlock()
+	}
+	c := s.cfg.Load()
+	s.mu.Lock()
+	_, blocked := s.active[ip]
+	n := len(s.active)
+	s.mu.Unlock()
+	if !c.set.Enabled || blocked || c.allow.contains(ip) {
+		done(true)
+		return
+	}
+	if n >= maxActive {
+		if s.once(&s.lastCapWarn, time.Hour) {
+			s.log.Warn("scanner: 50000 addresses are blocked; more automatic blocks are skipped")
+		}
+		done(false)
+		return
+	}
+	now := s.now()
+	db := s.o.Store.DB
+	recent, err := s.repo.RecentAuto(ctx, db, ip, now.Add(-escalateWindow))
+	if err != nil {
+		s.logError("scanner: reading earlier blocks failed", err)
+		done(false)
+		return
+	}
+	b := Block{
+		IP: ip, Reason: "auto", Patterns: sus.Patterns, HostIDs: sus.HostIDs, Hits: max(sus.Hits, sus.NotFound),
+		CreatedAt: now, CreatedBy: "auto", ExpiresAt: now.Add(time.Duration(blockMinutes(c.set, recent)) * time.Minute),
+	}
+	if err := s.repo.Insert(ctx, db, &b); err != nil {
+		s.logError("scanner: storing a block failed", err)
+		done(false)
+		return
+	}
+	s.mu.Lock()
+	s.active[ip] = activeBlock{id: b.ID, expires: b.ExpiresAt}
+	delete(s.queued, ip)
+	s.tr.forget(ip)
+	s.addAggregate(b, now)
+	s.mu.Unlock()
+	if err := addFiles(s.o.BlockDir, ip); err != nil {
+		s.logError("scanner: creating block files failed", err)
+	}
+	s.m.ScannerBlock("auto")
+}
+
+// blockMinutes returns the duration of an automatic block after recent earlier automatic blocks.
+func blockMinutes(set Settings, recent int) int {
+	m := set.BlockMinutes
+	if set.Escalate {
+		for range recent {
+			if m >= maxBlockMinutes {
+				break
+			}
+			m *= 2
+		}
+	}
+	return min(m, maxBlockMinutes)
+}
+
+// addAggregate counts an automatic block into the open period (a new period starts at now). The caller holds s.mu.
+func (s *Service) addAggregate(b Block, now time.Time) {
+	a := &s.agg
+	if a.start.IsZero() {
+		*a = aggregate{start: now, patterns: map[string]int{}}
+	}
+	a.count++
+	for _, h := range b.HostIDs {
+		if len(a.hosts) < maxEventHosts && !slices.Contains(a.hosts, h) {
+			a.hosts = append(a.hosts, h)
+		}
+	}
+	for _, p := range b.Patterns {
+		a.patterns[p]++
+	}
+}
+
+// flushAggregate publishes the open period when it is 60 minutes old.
+func (s *Service) flushAggregate(context.Context) { s.publishAggregate(false) }
+
+// publishAggregate publishes scanner.blocked for the open period: when it is due, or at once with force
+// (shutdown). The event never contains an address.
+func (s *Service) publishAggregate(force bool) {
+	now := s.now()
+	s.mu.Lock()
+	a := s.agg
+	if a.start.IsZero() || (!force && now.Before(a.start.Add(aggregatePeriod))) {
+		s.mu.Unlock()
+		return
+	}
+	s.agg = aggregate{}
+	activeN := len(s.active)
+	s.mu.Unlock()
+
+	end := a.start.Add(aggregatePeriod)
+	if now.Before(end) {
+		end = now
+	}
+	patterns := make([]string, 0, len(a.patterns))
+	for p := range a.patterns {
+		patterns = append(patterns, p)
+	}
+	slices.SortFunc(patterns, func(x, y string) int { return cmp.Or(cmp.Compare(a.patterns[y], a.patterns[x]), cmp.Compare(x, y)) })
+	if len(patterns) > maxEventPatterns {
+		patterns = patterns[:maxEventPatterns]
+	}
+	top := strings.Join(patterns, ", ")
+	most := cmp.Or(top, "404 responses")
+	s.o.Events.Publish(events.Event{
+		Type:  events.ScannerBlocked,
+		Key:   "scanner:" + strconv.FormatInt(a.start.Unix(), 10),
+		Title: fmt.Sprintf("Scanner blocker: %d addresses blocked", a.count),
+		Message: fmt.Sprintf("%d IP addresses were blocked for scanning in the last hour (most hits: %s). Active blocks: %d.",
+			a.count, most, activeN),
+		HostIDs: a.hosts,
+		Fields: map[string]string{
+			"count": strconv.Itoa(a.count), "active_blocks": strconv.Itoa(activeN), "top_patterns": top,
+			"period_start": a.start.UTC().Format(time.RFC3339), "period_end": end.UTC().Format(time.RFC3339),
+		},
+		Path: blockedPath,
+		Time: now,
+	})
+}
+
+// sweep releases expired blocks (released_by "expired") and removes their files.
+func (s *Service) sweep(ctx context.Context) {
+	if s.repo == nil {
+		return
+	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	now := s.now()
+	type exp struct {
+		ip netip.Addr
+		id string
+	}
+	var due []exp
+	s.mu.Lock()
+	for ip, a := range s.active {
+		if !a.expires.IsZero() && !now.Before(a.expires) {
+			due = append(due, exp{ip, a.id})
+		}
+	}
+	s.mu.Unlock()
+	for _, d := range due {
+		if err := s.repo.Release(ctx, s.o.Store.DB, d.id, now, "expired"); err != nil && !errors.Is(err, hosts.ErrNotFound) {
+			s.logError("scanner: releasing an expired block failed", err)
+			continue
+		}
+		s.mu.Lock()
+		delete(s.active, d.ip)
+		s.mu.Unlock()
+		if err := removeFiles(s.o.BlockDir, d.ip); err != nil {
+			s.logError("scanner: removing block files failed", err)
+		}
+	}
+}
+
+// syncNow makes the block directory match the active blocks.
+func (s *Service) syncNow() {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	s.mu.Lock()
+	addrs := s.activeAddrs()
+	s.mu.Unlock()
+	if err := syncFiles(s.o.BlockDir, addrs); err != nil {
+		s.logError("scanner: syncing block files failed", err)
+	}
+}
+
+// sweepTracker drops scores without a hit in the window and warns when addresses were not scored because the
+// tracker was full.
+func (s *Service) sweepTracker() {
+	c := s.cfg.Load()
+	s.mu.Lock()
+	s.tr.sweep(s.now(), time.Duration(clampWindow(c.set.WindowMinutes))*time.Minute)
+	refused := s.tr.refused - s.refused
+	s.refused = s.tr.refused
+	s.mu.Unlock()
+	if refused > 0 {
+		s.log.Warn("scanner: addresses were not scored because 50000 addresses are tracked", "refused", refused)
+	}
+}
+
+// Settings returns the current settings and whether the stored settings were invalid at Load (until a save).
+func (s *Service) Settings() (Settings, bool) {
+	c := s.cfg.Load()
+	return c.set, c.invalid
+}
+
+// UpdateSettings validates and stores in, records the audit entry settings.scanner_updated and applies the
+// settings at once (patterns and never-block set). Validation errors are *hosts.ValidationError. With dryRun it
+// only validates and returns the normalized settings.
+func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip string, in Settings, dryRun bool) (Settings, error) {
+	if err := in.Normalize(); err != nil {
+		return Settings{}, err
+	}
+	if dryRun {
+		return in, nil
+	}
+	if s.o.Store == nil {
+		return Settings{}, errors.New("scanner: no config store")
+	}
+	s.cfgMu.Lock()
+	before, _ := s.Settings()
+	if err := SaveSettings(ctx, s.o.Store, in); err != nil {
+		s.cfgMu.Unlock()
+		return Settings{}, err
+	}
+	s.cfg.Store(buildConfig(in, false, s.state))
+	s.cfgMu.Unlock()
+	if s.o.Audit != nil {
+		if err := s.o.Audit.Record(context.WithoutCancel(ctx), actor, ip, "settings.scanner_updated", "scanner_settings", "",
+			map[string]any{"before": before, "after": in}); err != nil {
+			s.log.Error("writing audit entry failed", "action", "settings.scanner_updated", "error", err)
+		}
+	}
+	return in, nil
+}
+
+// Status is the state of the blocker for the status endpoint.
+type Status struct {
+	Enabled                             bool
+	ActiveBlocks, Blocks24h, TrackedIPs int
+	Suspects                            []Suspect // ≤ 20, below the threshold
+}
+
+// Status returns the blocker state with up to 20 scored addresses below the threshold.
+func (s *Service) Status(ctx context.Context) (Status, error) {
+	if s.repo == nil {
+		return Status{}, errors.New("scanner: no config store")
+	}
+	now := s.now()
+	n24, err := s.repo.Count(ctx, s.o.Store.DB, now.Add(-24*time.Hour))
+	if err != nil {
+		return Status{}, err
+	}
+	c := s.cfg.Load()
+	window := time.Duration(clampWindow(c.set.WindowMinutes)) * time.Minute
+	s.mu.Lock()
+	st := Status{Enabled: c.set.Enabled, ActiveBlocks: len(s.active), Blocks24h: n24, TrackedIPs: s.tr.len()}
+	all := s.tr.top(s.tr.len(), now, window)
+	s.mu.Unlock()
+	for _, sus := range all {
+		if len(st.Suspects) == maxSuspects {
+			break
+		}
+		if sus.Hits < c.set.Threshold && (c.set.NotFoundThreshold <= 0 || sus.NotFound < c.set.NotFoundThreshold) {
+			st.Suspects = append(st.Suspects, sus)
+		}
+	}
+	return st, nil
+}
+
+// ListBlocks lists blocks (created_at DESC, id DESC). An IP filter is compared in its canonical form.
+func (s *Service) ListBlocks(ctx context.Context, f BlockFilter) ([]Block, error) {
+	if s.repo == nil {
+		return nil, errors.New("scanner: no config store")
+	}
+	if a, err := netip.ParseAddr(f.IP); err == nil {
+		f.IP = a.WithZone("").Unmap().String()
+	}
+	return s.repo.List(ctx, s.o.Store.DB, f)
+}
+
+// BlockInput is a manual block: DurationMinutes 0 = until unblocked, else 1–525 600; Note ≤ 200 characters.
+type BlockInput struct {
+	IP              string
+	DurationMinutes int
+	Note            string
+}
+
+func (in BlockInput) validate() (netip.Addr, error) {
+	a, err := netip.ParseAddr(strings.TrimSpace(in.IP))
+	if err != nil {
+		return netip.Addr{}, &hosts.ValidationError{Field: "ip", Reason: "must be an IP address"}
+	}
+	if in.DurationMinutes < 0 || in.DurationMinutes > maxManualMinutes {
+		return netip.Addr{}, &hosts.ValidationError{Field: "duration_minutes", Reason: "must be 0 (until unblocked) or between 1 and 525600"}
+	}
+	if !utf8.ValidString(in.Note) || strings.ContainsRune(in.Note, 0) {
+		return netip.Addr{}, &hosts.ValidationError{Field: "note", Reason: "must be valid text"}
+	}
+	if utf8.RuneCountInString(in.Note) > maxNoteChars {
+		return netip.Addr{}, &hosts.ValidationError{Field: "note", Reason: "at most 200 characters"}
+	}
+	return a.WithZone("").Unmap(), nil
+}
+
+// Block blocks an address manually. A manual block of an actively blocked address updates that block (same ID,
+// reason manual, new expiry and note) and reports replaced. Addresses that are never blocked give ErrNotBlockable.
+// With dryRun it validates and returns the block it would store. ip is the address of the requester (audit).
+func (s *Service) Block(ctx context.Context, actor authz.Principal, ip string, in BlockInput, dryRun bool) (b Block, replaced bool, err error) {
+	addr, err := in.validate()
+	if err != nil {
+		return Block{}, false, err
+	}
+	if s.cfg.Load().allow.contains(addr) {
+		return Block{}, false, ErrNotBlockable
+	}
+	if s.repo == nil {
+		return Block{}, false, errors.New("scanner: no config store")
+	}
+	by := cmp.Or(actor.Label, string(actor.Kind))
+	s.opMu.Lock()
+	now := s.now()
+	var expires time.Time
+	if in.DurationMinutes > 0 {
+		expires = now.Add(time.Duration(in.DurationMinutes) * time.Minute)
+	}
+	db := s.o.Store.DB
+	s.mu.Lock()
+	cur, replaced := s.active[addr]
+	s.mu.Unlock()
+	if replaced {
+		if b, err = s.repo.Get(ctx, db, cur.id); err != nil {
+			s.opMu.Unlock()
+			return Block{}, false, err
+		}
+		b.Reason, b.Note, b.ExpiresAt, b.CreatedBy = "manual", in.Note, expires, by
+		if !dryRun {
+			err = s.repo.Update(ctx, db, b)
+		}
+	} else {
+		b = Block{IP: addr, Reason: "manual", Note: in.Note, Patterns: []string{}, HostIDs: []string{}, CreatedAt: now, CreatedBy: by, ExpiresAt: expires}
+		if !dryRun {
+			err = s.repo.Insert(ctx, db, &b)
+		}
+	}
+	if err != nil || dryRun {
+		s.opMu.Unlock()
+		return b, replaced, err
+	}
+	s.mu.Lock()
+	s.active[addr] = activeBlock{id: b.ID, expires: b.ExpiresAt}
+	s.tr.forget(addr)
+	s.mu.Unlock()
+	if err := addFiles(s.o.BlockDir, addr); err != nil {
+		s.logError("scanner: creating block files failed", err)
+	}
+	if !replaced {
+		s.m.ScannerBlock("manual")
+	}
+	s.opMu.Unlock()
+	s.audit(ctx, actor, ip, "scanner.ip_blocked", b.ID, map[string]any{
+		"ip": addr.String(), "duration_minutes": in.DurationMinutes, "note": in.Note, "replaced": replaced,
+	})
+	return b, replaced, nil
+}
+
+// Unblock releases an active block; hosts.ErrNotFound for an unknown or released block. With dryRun it only
+// returns the block. ip is the address of the requester (audit).
+func (s *Service) Unblock(ctx context.Context, actor authz.Principal, ip, id string, dryRun bool) (Block, error) {
+	if s.repo == nil {
+		return Block{}, errors.New("scanner: no config store")
+	}
+	s.opMu.Lock()
+	db := s.o.Store.DB
+	b, err := s.repo.Get(ctx, db, id)
+	if err == nil && !b.ReleasedAt.IsZero() {
+		err = hosts.ErrNotFound
+	}
+	if err != nil || dryRun {
+		s.opMu.Unlock()
+		return b, err
+	}
+	now := s.now()
+	by := cmp.Or(actor.Label, string(actor.Kind))
+	if err := s.repo.Release(ctx, db, b.ID, now, by); err != nil {
+		s.opMu.Unlock()
+		return Block{}, err
+	}
+	b.ReleasedAt, b.ReleasedBy = fromMillis(now.UnixMilli()), by
+	s.mu.Lock()
+	if s.active[b.IP].id == b.ID {
+		delete(s.active, b.IP)
+	}
+	s.tr.forget(b.IP)
+	s.mu.Unlock()
+	if err := removeFiles(s.o.BlockDir, b.IP); err != nil {
+		s.logError("scanner: removing block files failed", err)
+	}
+	s.opMu.Unlock()
+	s.audit(ctx, actor, ip, "scanner.ip_unblocked", b.ID, map[string]any{"ip": b.IP.String(), "reason": b.Reason})
+	return b, nil
+}
+
+func (s *Service) audit(ctx context.Context, actor authz.Principal, ip, action, id string, details map[string]any) {
+	if s.o.Audit == nil {
+		return
+	}
+	if err := s.o.Audit.Record(context.WithoutCancel(ctx), actor, ip, action, "scanner_block", id, details); err != nil {
+		s.log.Error("writing audit entry failed", "action", action, "error", err)
+	}
+}
+
+// ActiveCount returns the number of actively blocked addresses.
+func (s *Service) ActiveCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.active)
+}
