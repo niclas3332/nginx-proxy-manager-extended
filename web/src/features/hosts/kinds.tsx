@@ -1,4 +1,4 @@
-import { Ban, Cable, CornerUpRight, Globe, LayoutPanelLeft, type LucideIcon } from "lucide-react";
+import { Ban, Cable, CornerUpRight, Gauge, Globe, LayoutPanelLeft, type LucideIcon } from "lucide-react";
 import type { Kind } from "./model";
 
 /** Name, icon and one-line explanation of each host kind (list badges, kind picker, page titles). */
@@ -27,5 +27,10 @@ export const kindMeta: Record<Kind, { label: string; icon: LucideIcon; descripti
     label: "Admin UI",
     icon: LayoutPanelLeft,
     description: "Serves this admin UI through nginx under your own domain, always with HTTPS.",
+  },
+  status: {
+    label: "Status page",
+    icon: Gauge,
+    description: "Shows a public status page of your uptime monitors under your own domain.",
   },
 };

@@ -387,7 +387,11 @@ function Details({ m }: { m: Monitor }) {
             description: r.state === "paused" ? "The monitor is paused: this result is not stored." : m.name,
           });
         } else {
-          toast({ tone: "danger", title: r.error || "The check failed", description: `${m.name} · ${stateLabel(r.state)}` });
+          toast({
+            tone: "danger",
+            title: r.error || "The check failed",
+            description: r.state === "paused" ? "The monitor is paused: this result is not stored." : `${m.name} · ${stateLabel(r.state)}`,
+          });
         }
       },
       onError: (e) => {
@@ -459,7 +463,8 @@ function Details({ m }: { m: Monitor }) {
                   onConfirm={async () => {
                     await del.mutateAsync(m.id);
                     toast({ title: "Monitor deleted", description: m.name });
-                    navigate("/uptime");
+                    // replace: Back must not open the deleted monitor.
+                    navigate("/uptime", { replace: true });
                   }}
                 />
               )}

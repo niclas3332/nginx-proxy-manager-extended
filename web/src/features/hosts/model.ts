@@ -1,6 +1,6 @@
 import type { Host, HostInput } from "./api";
 
-export const kinds = ["proxy", "redirect", "stream", "dead", "admin"] as const;
+export const kinds = ["proxy", "redirect", "stream", "dead", "admin", "status"] as const;
 export type Kind = (typeof kinds)[number];
 
 export function isKind(v: unknown): v is Kind {
@@ -169,7 +169,7 @@ export function toBody(v: HostFormValues, canSnippets = true): HostInput {
 
 /** Kinds whose form has the server snippet editor (for users with hosts:snippets). */
 export function hasSnippetSection(kind: Kind): boolean {
-  return kind === "proxy" || kind === "redirect" || kind === "dead";
+  return kind === "proxy" || kind === "redirect" || kind === "dead" || kind === "status";
 }
 
 /** Where requests come in: the domains, or ":2222/tcp" for a stream. */
@@ -195,6 +195,8 @@ export function targetOf(v: HostFormValues): string {
       return "404 Not Found";
     case "admin":
       return "this admin UI";
+    case "status":
+      return "this status page";
   }
 }
 

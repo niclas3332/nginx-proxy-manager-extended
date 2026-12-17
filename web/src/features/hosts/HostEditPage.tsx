@@ -8,6 +8,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/cn";
 import { useCan } from "../auth/useMe";
+import { HostUptimeSection } from "../uptime/HostUptimeSection";
 import { useHost, useHosts } from "./api";
 import { HostForm } from "./HostForm";
 import { kindMeta } from "./kinds";
@@ -89,6 +90,7 @@ const newTitle: Record<Kind, string> = {
   stream: "New stream host",
   dead: "New 404 host",
   admin: "New admin host",
+  status: "New status page host",
 };
 
 function NewHost({ kind }: { kind: Kind }) {
@@ -150,6 +152,11 @@ function EditHost({ id }: { id: string }) {
                 <NeedsSettingsWrite />
               ) : (
                 <HostForm key={h.id} host={h} kind={kind} />
+              )}
+              {(kind === "proxy" || kind === "stream") && can("uptime:read", "host", h.id) && (
+                <div className="mt-6">
+                  <HostUptimeSection hostId={h.id} />
+                </div>
               )}
             </>
           );

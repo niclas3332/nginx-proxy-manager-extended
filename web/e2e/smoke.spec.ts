@@ -150,4 +150,100 @@ test.describe.serial("smoke", () => {
     expect(sw.status()).toBe(200);
     expect(sw.headers()["content-type"]).toContain("javascript");
   });
+
+  test("uptime", async ({ page }) => {
+    test.setTimeout(90_000);
+    await login(page);
+
+    /** Fills the monitor form (type already chosen), creates it, runs "Check now" and waits for the state. */
+    async function createAndCheck(name: string, fill: () => Promise<void>, state: "Up" | "Down") {
+      await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+      await fill();
+      await page.getByRole("button", { name: "Create monitor" }).click();
+      const header = page.locator("header").filter({ has: page.getByRole("heading", { level: 1, name }) });
+      await expect(header).toBeVisible();
+      await page.getByRole("button", { name: "Check now" }).click();
+      await expect(header.getByText(state, { exact: true })).toBeVisible({ timeout: 15_000 });
+    }
+
+    await page.goto("/uptime");
+    await page.getByRole("link", { name: "Add monitor" }).first().click();
+    await createAndCheck(
+      "E2E http",
+      async () => {
+        await page.getByRole("textbox", { name: "URL", exact: true }).fill("https://127.0.0.1:8081/healthz");
+        await page.getByRole("switch", { name: "Verify the certificate" }).click();
+        await page.getByRole("textbox", { name: "Keyword", exact: true }).fill("ok");
+        await page.getByRole("spinbutton", { name: /^Failed checks before down/ }).fill("1");
+      },
+      "Up",
+    );
+
+    // Unprivileged ICMP works in the hardened container (no NET_RAW).
+    await page.goto("/uptime/monitors/new");
+    await page.getByRole("radio", { name: /^Ping/ }).click();
+    await createAndCheck("E2E ping", () => page.getByRole("textbox", { name: "Host", exact: true }).fill("127.0.0.1"), "Up");
+
+    await page.goto("/uptime/monitors/new");
+    await page.getByRole("radio", { name: /^TCP port/ }).click();
+    await createAndCheck(
+      "E2E tcp",
+      async () => {
+        await page.getByRole("textbox", { name: "Host", exact: true }).fill("127.0.0.1");
+        await page.getByRole("spinbutton", { name: /^Port/ }).fill("1");
+        await page.getByRole("spinbutton", { name: /^Failed checks before down/ }).fill("1");
+      },
+      "Down",
+    );
+    // The incident is stored by the uptime writer within a few seconds.
+    await page.goto("/uptime/incidents");
+    const incident = page.getByRole("table").getByRole("link", { name: "E2E tcp", exact: true });
+    await expect
+      .poll(
+        async () => {
+          await page.reload();
+          return incident.waitFor({ timeout: 2_000 }).then(
+            () => true,
+            () => false,
+          );
+        },
+        { timeout: 20_000, intervals: [1_000] },
+      )
+      .toBe(true);
+
+    // A status host and a status page that lists the http monitor as "Admin".
+    await page.goto("/hosts/new?kind=status");
+    await page.getByRole("textbox", { name: "Name", exact: true }).fill("E2E status");
+    const domains = page.getByRole("textbox", { name: "Domains", exact: true });
+    await domains.fill("status.e2e.test");
+    await domains.press("Enter");
+    await page.getByRole("button", { name: "Preview changes" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Create host" }).click();
+    await expect(page).toHaveURL(/\/hosts$/);
+
+    await page.goto("/uptime/status-pages");
+    await page.getByRole("button", { name: "Add status page" }).first().click();
+    let dialog = page.getByRole("dialog");
+    await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("E2E page");
+    await dialog.getByRole("combobox", { name: "Host" }).click();
+    await page.getByRole("option", { name: /^E2E status/ }).click();
+    await dialog.getByRole("textbox", { name: "Title", exact: true }).fill("E2E status");
+    await dialog.getByRole("combobox", { name: "Add a monitor" }).click();
+    await page.getByRole("option", { name: "E2E http", exact: true }).click();
+    await dialog.getByRole("textbox", { name: "Label of E2E http" }).fill("Admin");
+    await dialog.getByRole("button", { name: "Create status page" }).click();
+    await expect(dialog).toBeHidden();
+
+    await page.getByRole("table").getByRole("button", { name: "E2E page", exact: true }).click();
+    dialog = page.getByRole("dialog");
+    const preview = dialog.getByRole("region", { name: "Preview" });
+    await expect(preview).toContainText("Admin");
+    await expect(preview).toContainText(/operational|degraded/i);
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+
+    // Other monitors may be down too (the default check of the proxy host above, upstream 127.0.0.1:9).
+    await page.goto("/");
+    const card = page.locator("section").filter({ has: page.getByRole("heading", { name: "Uptime", exact: true }) });
+    await expect(card.getByRole("link", { name: /E2E tcp/ })).toBeVisible();
+  });
 });

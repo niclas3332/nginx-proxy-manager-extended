@@ -41,6 +41,7 @@ export const qk = {
   uptime: ["uptime"] as const,
   uptimeMonitors: ["uptime", "monitors"] as const,
   uptimeMonitor: (id: string) => ["uptime", "monitors", id] as const,
+  uptimeHostMonitors: (hostId: string) => ["uptime", "monitors", { host_id: hostId }] as const,
   uptimeResults: (id: string, params: Record<string, string>) => ["uptime", "monitors", id, "results", params] as const,
   uptimeHistory: (id: string, range: string) => ["uptime", "monitors", id, "history", range] as const,
   uptimeIncidents: (params: Record<string, string>) => ["uptime", "incidents", params] as const,

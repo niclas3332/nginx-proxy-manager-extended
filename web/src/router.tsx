@@ -61,6 +61,7 @@ export const router = createBrowserRouter(
         { path: "analytics/live", lazy: page(() => import("./features/analytics/LivePage"), (m) => m.LivePage) },
         { path: "uptime", lazy: page(() => import("./features/uptime/UptimePage"), (m) => m.UptimePage) },
         { path: "uptime/incidents", lazy: page(() => import("./features/uptime/UptimePage"), (m) => m.UptimePage) },
+        { path: "uptime/status-pages", lazy: page(() => import("./features/uptime/UptimePage"), (m) => m.UptimePage) },
         { path: "uptime/monitors/new", lazy: page(() => import("./features/uptime/MonitorEditPage"), (m) => m.MonitorEditPage) },
         { path: "uptime/monitors/:id", lazy: page(() => import("./features/uptime/MonitorDetailPage"), (m) => m.MonitorDetailPage) },
         { path: "uptime/monitors/:id/edit", lazy: page(() => import("./features/uptime/MonitorEditPage"), (m) => m.MonitorEditPage) },

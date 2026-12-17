@@ -190,6 +190,15 @@ export function HostForm({ host, kind }: { host?: Host; kind: Kind }) {
           Read only: changing hosts needs the hosts:write permission.
         </p>
       )}
+      {k === "status" && (
+        <p className="rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px] text-muted">
+          Choose the monitors under{" "}
+          <Link to="/uptime/status-pages" className="font-medium text-accent hover:underline">
+            Uptime → Status pages
+          </Link>
+          .
+        </p>
+      )}
       {/* A disabled fieldset disables every input, switch, select and button inside it. */}
       <fieldset disabled={!canWrite} className="min-w-0 space-y-5">
         <GeneralSection form={form} />

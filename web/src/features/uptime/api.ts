@@ -11,6 +11,11 @@ export type UptimeResult = components["schemas"]["UptimeResultBody"];
 export type UptimeIncident = components["schemas"]["UptimeIncidentBody"];
 export type HistoryPoint = components["schemas"]["UptimeHistoryPointBody"];
 export type UptimeSettings = components["schemas"]["UptimeSettingsBody"];
+export type UptimeSettingsInput = components["schemas"]["UpdateUptimeSettingsInputBody"];
+export type UptimeOverview = components["schemas"]["GetUptimeOverviewOutputBody"];
+export type StatusPage = components["schemas"]["StatusPageBody"];
+export type StatusPageInput = components["schemas"]["StatusPageInputBody"];
+export type PublicPage = components["schemas"]["PublicPageBody"];
 export type HistoryRange = "24h" | "7d" | "30d" | "90d" | "365d";
 
 /** Lists and the monitor page refetch every 30 s (Ruling 22). */
@@ -28,10 +33,22 @@ const invalidateAfterWriter = async () => {
   await invalidateUptime();
 };
 
-export function useMonitors() {
+/** All monitors the caller can read; enabled false skips the request (no uptime:read). */
+export function useMonitors(enabled = true) {
   return useQuery({
     queryKey: qk.uptimeMonitors,
+    enabled,
     queryFn: async (): Promise<Monitor[]> => unwrap(await api.GET("/api/v1/uptime/monitors")).monitors ?? [],
+    refetchInterval,
+  });
+}
+
+/** Monitors of one host (also the user monitors bound to it). */
+export function useHostMonitors(hostId: string) {
+  return useQuery({
+    queryKey: qk.uptimeHostMonitors(hostId),
+    queryFn: async (): Promise<Monitor[]> =>
+      unwrap(await api.GET("/api/v1/uptime/monitors", { params: { query: { host_id: hostId } } })).monitors ?? [],
     refetchInterval,
   });
 }
@@ -56,11 +73,25 @@ export async function saveMonitor(body: MonitorInput, id: string | undefined): P
   }
 }
 
-/** DELETE; answers 409 managed_monitor for the default check of a host. */
+/** Reports whether a query belongs to one monitor: the monitor, its results and history, or its incident list. */
+function ofMonitor(key: readonly unknown[], id: string): boolean {
+  if (key[1] === "monitors") return key[2] === id;
+  return key[1] === "incidents" && (key[2] as { monitor_id?: string } | undefined)?.monitor_id === id;
+}
+
+/**
+ * DELETE; answers 409 managed_monitor for the default check of a host. The queries of the deleted monitor are not
+ * refetched (they would answer 404 while its page is still open); the caller navigates away. Status pages that
+ * listed it change too.
+ */
 export function useDeleteMonitor() {
   return useMutation({
     mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/uptime/monitors/{id}", { params: { path: { id } } })),
-    onSettled: invalidateUptime,
+    onSettled: (_data, error, id) =>
+      Promise.all([
+        queryClient.invalidateQueries({ queryKey: qk.uptime, predicate: (q) => error !== null || !ofMonitor(q.queryKey, id) }),
+        queryClient.invalidateQueries({ queryKey: qk.statusPages }),
+      ]),
   });
 }
 
@@ -135,6 +166,67 @@ export function useUptimeSettings(enabled = true) {
     enabled,
     queryFn: async (): Promise<UptimeSettings> => unwrap(await api.GET("/api/v1/settings/uptime")),
     staleTime: 5 * 60_000,
+  });
+}
+
+/** Replaces the settings. Turning default checks on creates the missing monitors, so all uptime data is refetched. */
+export async function saveUptimeSettings(body: UptimeSettingsInput): Promise<void> {
+  try {
+    unwrap(await api.PUT("/api/v1/settings/uptime", { body }));
+  } finally {
+    await Promise.all([queryClient.invalidateQueries({ queryKey: qk.uptimeSettings }), invalidateUptime()]);
+  }
+}
+
+/** Monitors per state, open incidents and the down monitors (API tokens: only the monitors they can read). */
+export function useUptimeOverview(enabled = true) {
+  return useQuery({
+    queryKey: qk.uptimeOverview,
+    enabled,
+    queryFn: async (): Promise<UptimeOverview> => unwrap(await api.GET("/api/v1/uptime/overview")),
+    refetchInterval,
+  });
+}
+
+/** Status pages need uptime:read on all resources. */
+export function useStatusPages(enabled = true) {
+  return useQuery({
+    queryKey: qk.statusPages,
+    enabled,
+    queryFn: async (): Promise<StatusPage[]> => unwrap(await api.GET("/api/v1/status-pages")).status_pages ?? [],
+    refetchInterval,
+  });
+}
+
+/** The page and public, what its visitors see now (the public page itself may show it up to 60 s later). */
+export function useStatusPage(id: string) {
+  return useQuery({
+    queryKey: qk.statusPage(id),
+    queryFn: async () => unwrap(await api.GET("/api/v1/status-pages/{id}", { params: { path: { id } } })),
+    refetchInterval,
+  });
+}
+
+const invalidateStatusPages = () => queryClient.invalidateQueries({ queryKey: qk.statusPages });
+
+/** Creates (id undefined) or replaces a status page. */
+export async function saveStatusPage(body: StatusPageInput, id: string | undefined): Promise<StatusPage> {
+  try {
+    const res = id
+      ? unwrap(await api.PUT("/api/v1/status-pages/{id}", { params: { path: { id } }, body }))
+      : unwrap(await api.POST("/api/v1/status-pages", { body }));
+    return res.status_page;
+  } finally {
+    await invalidateStatusPages();
+  }
+}
+
+/** DELETE; the status host stays and answers 404 until it gets another page. */
+export function useDeleteStatusPage() {
+  return useMutation({
+    mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/status-pages/{id}", { params: { path: { id } } })),
+    onSettled: (_data, error, id) =>
+      queryClient.invalidateQueries({ queryKey: qk.statusPages, predicate: (q) => error !== null || q.queryKey[1] !== id }),
   });
 }
 

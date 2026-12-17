@@ -24,9 +24,9 @@ export function useMe(): UseQueryResult<Me> {
 
 /**
  * Permission check for hiding actions the user may not use (the API checks again).
- * const allowed = useCan(); allowed("hosts:snippets", "host", id)
+ * const allowed = useCan(); allowed("hosts:snippets", "host", id); allowed("uptime:read", "*") = on all resources
  */
-export function useCan(): (scope: string, kind?: ResourceKind, id?: string) => boolean {
+export function useCan(): (scope: string, kind?: ResourceKind | "*", id?: string) => boolean {
   const grants = useMe().data?.grants;
   return useCallback((scope, kind, id) => can(grants ?? [], scope, kind, id), [grants]);
 }

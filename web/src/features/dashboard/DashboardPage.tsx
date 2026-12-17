@@ -39,6 +39,7 @@ import { kindMeta } from "../hosts/kinds";
 import { kinds } from "../hosts/model";
 import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
 import { isNginxNotManaged, NginxNotManaged, useNginxStatus, type NginxStatus } from "../settings/NginxStatusCard";
+import { UptimeCard } from "../uptime/UptimeCard";
 
 type Summary = components["schemas"]["AnalyticsSummaryBody"];
 type Totals = components["schemas"]["AnalyticsTotalsBody"];
@@ -677,7 +678,7 @@ function InlineError({ query }: { query: UseQueryResult<unknown> }) {
   );
 }
 
-/** Start page: traffic of the last 24 h, what needs attention, hosts, nginx and the busiest domains. */
+/** Start page: traffic of the last 24 h, what needs attention, uptime, hosts, nginx and the busiest domains. */
 export function DashboardPage() {
   const can = useCan();
   const canAnalytics = can("analytics:read");
@@ -690,6 +691,7 @@ export function DashboardPage() {
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
           <div className="min-w-0 space-y-6">
             <AttentionCard canCerts={can("certs:read")} canHosts={canHosts} />
+            {can("uptime:read", "*") && <UptimeCard />}
             {canAnalytics && <TopDomainsCard />}
           </div>
           {canHosts && (

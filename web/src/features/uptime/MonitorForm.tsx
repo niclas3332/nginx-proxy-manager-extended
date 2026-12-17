@@ -203,6 +203,11 @@ export function MonitorForm({
     if (form.getValues("interval") === prev.interval) form.setValue("interval", d.interval, { shouldDirty: true });
     if (form.getValues("timeout") === prev.timeout) form.setValue("timeout", d.timeout, { shouldDirty: true });
     if (form.getValues("threshold") === prev.threshold) form.setValue("threshold", d.threshold, { shouldDirty: true });
+    // A traffic check needs a proxy host: a chosen host of another kind is not in its host list.
+    const hostId = form.getValues("hostId");
+    if (next === "passive" && hostId && !hosts?.some((h) => h.id === hostId && h.kind === "proxy")) {
+      form.setValue("hostId", "", { shouldDirty: true });
+    }
   };
 
   const save = async (v: V) => {
@@ -286,7 +291,8 @@ export function MonitorForm({
               }
             >
               <Select
-                value={field.value || (type === "passive" ? undefined : noHost)}
+                // "" (not undefined) keeps the select controlled while it shows the placeholder.
+                value={field.value || (type === "passive" ? "" : noHost)}
                 onValueChange={(v) => field.onChange(v === noHost ? "" : v)}
                 options={hostOptions}
                 placeholder="Choose a host"

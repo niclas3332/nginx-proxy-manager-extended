@@ -23,6 +23,9 @@ import { certState, type Certificate } from "../../lib/certs";
 import { cn } from "../../lib/cn";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { useMonitors } from "../uptime/api";
+import { worstState, type Monitor } from "../uptime/model";
+import { StateDot } from "../uptime/StateBadge";
 import { useCertificates, useDeleteHost, useHosts, useSetHostEnabled, type Host } from "./api";
 import { kindMeta } from "./kinds";
 import { isKind, kinds, sourceOf, targetOf, toForm, type Kind } from "./model";
@@ -133,7 +136,24 @@ function toggleFeedback(name: string, enabled: boolean) {
   };
 }
 
-function HostsTable({ hosts, certs }: { hosts: Host[]; certs: Map<string, Certificate> | null }) {
+/** Status column: the worst state of the host's default checks; nothing for hosts without one. */
+function UptimeDot({ monitors }: { monitors: Monitor[] | undefined }) {
+  const worst = worstState((monitors ?? []).map((m) => m.state));
+  if (!monitors || worst === null) return null;
+  const m = monitors.find((x) => x.state === worst && x.last_error) ?? monitors.find((x) => x.state === worst);
+  return <StateDot state={worst} lastError={m?.last_error} />;
+}
+
+function HostsTable({
+  hosts,
+  certs,
+  monitors,
+}: {
+  hosts: Host[];
+  certs: Map<string, Certificate> | null;
+  /** Default checks by host ID; null without uptime:read (no status column). */
+  monitors: Map<string, Monitor[]> | null;
+}) {
   const del = useDeleteHost();
   const [deleting, setDeleting] = useState<Host | null>(null);
   const disable = useSetHostEnabled();
@@ -145,6 +165,11 @@ function HostsTable({ hosts, certs }: { hosts: Host[]; certs: Map<string, Certif
       <Table>
         <THead>
           <tr>
+            {monitors && (
+              <TH className="w-8 pr-0">
+                <span className="sr-only">Uptime</span>
+              </TH>
+            )}
             <TH>Name</TH>
             <TH>Domains</TH>
             <TH className="hidden md:table-cell">Target</TH>
@@ -164,6 +189,11 @@ function HostsTable({ hosts, certs }: { hosts: Host[]; certs: Map<string, Certif
             const https = httpsState(h, certs, now);
             return (
               <TR key={h.id} className={cn("relative", !h.enabled && "text-muted")}>
+                {monitors && (
+                  <TD className="w-8 pr-0">
+                    <UptimeDot monitors={monitors.get(h.id)} />
+                  </TD>
+                )}
                 <TD className="max-w-28 sm:max-w-56">
                   {/* The link covers the whole row (after:inset-0), so a click anywhere opens the host. */}
                   <Link
@@ -265,6 +295,18 @@ export function HostsPage() {
   const k = params.get("kind");
   const filter: Filter = isKind(k) ? k : "all";
   const certMap = useMemo(() => (certs.data ? new Map(certs.data.map((c) => [c.id, c])) : null), [certs.data]);
+  const canUptime = can("uptime:read");
+  const monitors = useMonitors(canUptime);
+  // The column shows while the monitors load, so the table does not shift when the dots arrive.
+  const monitorMap = useMemo(() => {
+    if (!canUptime) return null;
+    const m = new Map<string, Monitor[]>();
+    for (const x of monitors.data ?? []) {
+      if (!x.host_id || !x.managed) continue;
+      m.set(x.host_id, [...(m.get(x.host_id) ?? []), x]);
+    }
+    return m;
+  }, [canUptime, monitors.data]);
 
   const setParam = (key: string, value: string) =>
     setParams(
@@ -313,7 +355,7 @@ export function HostsPage() {
                   <TabsList aria-label="Filter by kind">
                     {(["all", ...kinds] as Filter[]).map((f) => (
                       <TabsTrigger key={f} value={f}>
-                        {f === "all" ? "All" : kindMeta[f].label === "Admin UI" ? "Admin" : kindMeta[f].label}
+                        {f === "all" ? "All" : f === "admin" ? "Admin" : f === "status" ? "Status" : kindMeta[f].label}
                         <span className="text-xs text-muted tabular-nums">{counts.get(f) ?? 0}</span>
                       </TabsTrigger>
                     ))}
@@ -332,7 +374,7 @@ export function HostsPage() {
                 </div>
               </div>
               {shown.length > 0 ? (
-                <HostsTable hosts={shown} certs={certMap} />
+                <HostsTable hosts={shown} certs={certMap} monitors={monitorMap} />
               ) : (
                 <EmptyState
                   icon={<Search />}

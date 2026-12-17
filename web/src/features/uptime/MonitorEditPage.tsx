@@ -1,4 +1,4 @@
-import { ArrowLeft, SearchX } from "lucide-react";
+import { ArrowLeft, Lock, SearchX } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router";
 import { ApiError } from "../../api/client";
 import { EmptyState } from "../../components/EmptyState";
@@ -23,6 +23,22 @@ function BackLink({ to, label }: { to: string; label: string }) {
 
 const description = "A monitor runs a check on a schedule. After the set number of failed checks in a row it is down and an incident opens.";
 
+/** Shown instead of the form without uptime:write (the server would answer 403 missing_scope). */
+function NeedsWrite({ back }: { back: string }) {
+  return (
+    <EmptyState
+      icon={<Lock />}
+      title="Read only"
+      description="Adding and changing monitors needs the uptime:write permission."
+      action={
+        <Button asChild variant="secondary">
+          <Link to={back}>Back</Link>
+        </Button>
+      }
+    />
+  );
+}
+
 /** Hosts for the host select and the ICMP state for the ping note. */
 function useFormData() {
   const can = useCan();
@@ -33,6 +49,7 @@ function useFormData() {
 
 function EditMonitor({ id }: { id: string }) {
   const navigate = useNavigate();
+  const can = useCan();
   const monitor = useMonitor(id);
   const { hosts, icmpAvailable } = useFormData();
   const back = `/uptime/monitors/${id}`;
@@ -57,48 +74,61 @@ function EditMonitor({ id }: { id: string }) {
     <>
       <BackLink to={back} label="Monitor" />
       <QueryState query={monitor}>
-        {(m: Monitor) => (
-          <>
-            <PageHeader title={`Edit ${m.name}`} description={description} />
-            <MonitorForm
-              key={m.id}
-              monitor={m}
-              hosts={hosts}
-              hostName={m.host_id ? (hosts?.find((h) => h.id === m.host_id)?.name ?? null) : null}
-              icmpAvailable={icmpAvailable}
-              cancelTo={back}
-              onSaved={(saved) => {
-                toast({ title: "Monitor saved", description: saved.name });
-                navigate(`/uptime/monitors/${saved.id}`);
-              }}
-            />
-          </>
-        )}
+        {(m: Monitor) =>
+          // A monitor of a host follows the grants of the host; one without host needs the scope on all hosts.
+          !(m.host_id ? can("uptime:write", "host", m.host_id) : can("uptime:write")) ? (
+            <NeedsWrite back={back} />
+          ) : (
+            <>
+              <PageHeader title={`Edit ${m.name}`} description={description} />
+              <MonitorForm
+                key={m.id}
+                monitor={m}
+                hosts={hosts}
+                hostName={m.host_id ? (hosts?.find((h) => h.id === m.host_id)?.name ?? null) : null}
+                icmpAvailable={icmpAvailable}
+                cancelTo={back}
+                onSaved={(saved) => {
+                  toast({ title: "Monitor saved", description: saved.name });
+                  navigate(`/uptime/monitors/${saved.id}`);
+                }}
+              />
+            </>
+          )
+        }
       </QueryState>
     </>
   );
 }
 
-/** /uptime/monitors/new and /uptime/monitors/:id/edit. */
-export function MonitorEditPage() {
-  const { id } = useParams();
+function NewMonitor() {
   const navigate = useNavigate();
+  const can = useCan();
   const { hosts, icmpAvailable } = useFormData();
-  if (id) return <EditMonitor id={id} />;
   return (
     <>
       <BackLink to="/uptime" label="Uptime" />
       <PageHeader title="New monitor" description={description} />
-      <MonitorForm
-        hosts={hosts}
-        hostName={null}
-        icmpAvailable={icmpAvailable}
-        cancelTo="/uptime"
-        onSaved={(saved) => {
-          toast({ title: "Monitor created", description: saved.name });
-          navigate(`/uptime/monitors/${saved.id}`);
-        }}
-      />
+      {can("uptime:write") ? (
+        <MonitorForm
+          hosts={hosts}
+          hostName={null}
+          icmpAvailable={icmpAvailable}
+          cancelTo="/uptime"
+          onSaved={(saved) => {
+            toast({ title: "Monitor created", description: saved.name });
+            navigate(`/uptime/monitors/${saved.id}`);
+          }}
+        />
+      ) : (
+        <NeedsWrite back="/uptime" />
+      )}
     </>
   );
+}
+
+/** /uptime/monitors/new and /uptime/monitors/:id/edit; read-only users see a note instead of the form. */
+export function MonitorEditPage() {
+  const { id } = useParams();
+  return id ? <EditMonitor id={id} /> : <NewMonitor />;
 }
