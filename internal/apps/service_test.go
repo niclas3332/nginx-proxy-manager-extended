@@ -26,6 +26,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/apps/appstest"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/buildq"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
@@ -276,11 +277,12 @@ func TestAppsService(t *testing.T) {
 		}
 		return nil
 	}
+	slot := buildq.New() // shared with git builds in production
 	opts := func(available bool) apps.Options {
 		chk := &checker{j: j, seen: map[int]bool{}}
 		return apps.Options{
 			Store: st, Box: box, Audit: audit.NewLogger(st, time.Now), Events: pub, Hosts: hs, Runtimes: rts, Layout: layout,
-			AdminPort: 8081, ReservedPorts: []int{8080, 8443}, Available: available,
+			AdminPort: 8081, ReservedPorts: []int{8080, 8443}, Available: available, BuildSlot: slot,
 			Exec:    &recExec{Exec: &appstest.Exec{Handler: handler}, j: j},
 			Checker: func(apps.App) apps.Checker { return chk },
 			Log:     log,
@@ -498,10 +500,20 @@ func TestAppsService(t *testing.T) {
 	if _, err := svc.Update(ctx, actor, "shop", apps.AppInput{Config: cfg}, false); err != nil {
 		t.Fatal(err)
 	}
+	// The build slot is shared with git builds: while another build holds it, the upload build waits in the queue.
+	releaseSlot, err := slot.Acquire(ctx, "site blog #1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	v4, err := upload("shop", "v4", false)
 	if err != nil || v4.Status != apps.VersionBuilding {
 		t.Fatalf("upload with build: %+v %v", v4, err)
 	}
+	time.Sleep(100 * time.Millisecond)
+	if d := get("shop").Deploy; d == nil || d.Stage != apps.DeployQueued {
+		t.Fatalf("build ran while the slot was held: %+v", d)
+	}
+	releaseSlot()
 	if _, err := upload("shop", "v5", false); !errors.Is(err, apps.ErrBusy) {
 		t.Fatalf("upload while building: %v", err)
 	}

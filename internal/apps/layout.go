@@ -10,10 +10,11 @@ import (
 )
 
 // Layout is the file layout of apps mode (Ruling 12). AppsDir = <data>/apps, RunDir = npme's run folder (health
-// markers in <RunDir>/apps), RuntimesDir = <data>/runtimes, GID = npme's gid (G).
+// markers in <RunDir>/apps), RuntimesDir = <data>/runtimes, BuildsDir = <data>/builds (P14 git build workspaces; the
+// sandbox may read and write below it), GID = npme's gid (G).
 type Layout struct {
-	AppsDir, RunDir, RuntimesDir string
-	GID                          int
+	AppsDir, RunDir, RuntimesDir, BuildsDir string
+	GID                                     int
 	// Chown gives a folder npme just created to an app uid; nil = os.Chown. The in-process test executor
 	// (appstest) sets a no-op: outside apps mode npme may not chown.
 	Chown func(path string, uid, gid int) error

@@ -1,6 +1,6 @@
 // Package appstest runs apps inside the test process, for tests outside a real kernel (macOS, non-root CI): an
-// instance is an HTTP server on the app's port, extract/clean/du run through sandbox.RunGoMode without restrictions
-// and builds run as plain "/bin/sh -c" children. The real launcher is covered by the real-kernel tests.
+// instance is an HTTP server on the app's port, extract/clean/du/pack run through sandbox.RunGoMode without
+// restrictions and builds run as plain "/bin/sh -c" children. The real launcher is covered by the real-kernel tests.
 package appstest
 
 import (
@@ -86,12 +86,13 @@ func (e *Exec) Start(_ context.Context, a apps.App, v apps.Version, _ string, po
 	return apps.NewInstance(fmt.Sprintf("test%d", port), port, os.Getpid(), stop, done), nil
 }
 
-// RunMode runs extract, clean and du through sandbox.RunGoMode (a failure is an *apps.LaunchError with the launcher's
-// exit code, sandbox.ModeExitCode) and builds as plain children with the spec's argv, folder and env.
+// RunMode runs extract, clean, du and pack through sandbox.RunGoMode (a failure is an *apps.LaunchError with the
+// launcher's exit code, sandbox.ModeExitCode; the notes of pack go to apps.PackNotes(out)) and builds as plain
+// children with the spec's argv, folder and env.
 func (e *Exec) RunMode(ctx context.Context, _ apps.App, s sandbox.Spec, stdin *os.File, out io.Writer) (apps.Exit, error) {
 	switch s.Mode {
-	case sandbox.ModeExtract, sandbox.ModeClean, sandbox.ModeDU:
-		if err := sandbox.RunGoMode(ctx, s, stdin, out); err != nil {
+	case sandbox.ModeExtract, sandbox.ModeClean, sandbox.ModeDU, sandbox.ModePack:
+		if err := sandbox.RunGoMode(ctx, s, stdin, out, apps.PackNotes(out)); err != nil {
 			code := sandbox.ModeExitCode(err)
 			return apps.Exit{Code: code, At: time.Now()}, &apps.LaunchError{Code: code, Text: err.Error()}
 		}
@@ -114,4 +115,9 @@ func (e *Exec) RunMode(ctx context.Context, _ apps.App, s sandbox.Spec, stdin *o
 	default:
 		return apps.Exit{}, fmt.Errorf("appstest: RunMode does not run mode %q", s.Mode)
 	}
+}
+
+// RunUID is RunMode for a site build uid (in process: the uid is not used).
+func (e *Exec) RunUID(ctx context.Context, _ int, s sandbox.Spec, stdin *os.File, out io.Writer) (apps.Exit, error) {
+	return e.RunMode(ctx, apps.App{}, s, stdin, out)
 }

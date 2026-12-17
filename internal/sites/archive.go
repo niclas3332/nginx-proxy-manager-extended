@@ -44,6 +44,8 @@ type Limits struct {
 	// KeepTop is a folder name that is never stripped as the only top-level folder (RootFile ""): the first part of
 	// a PHP app's document root, so an archive with only public/ keeps it.
 	KeepTop string
+	// NoStrip never strips a single top-level folder (git trees keep their layout); a RootFile must be at the top.
+	NoStrip bool
 }
 
 // DefaultLimits are the limits of every site deploy.
@@ -573,11 +575,15 @@ func (x *extractor) tar(r io.Reader) error {
 }
 
 // siteRoot applies Ruling 6: "" when the root file is at the top, else the single top-level
-// folder that holds it. Without a RootFile it is the only top-level entry, when that is a folder.
+// folder that holds it. Without a RootFile it is the only top-level entry, when that is a folder. With NoStrip
+// it is always "".
 func (x *extractor) siteRoot() (string, error) {
 	rf := x.lim.RootFile
-	if rf != "" && x.entries[rf] == kindFile {
+	if rf != "" && x.entries[rf] == kindFile || rf == "" && x.lim.NoStrip {
 		return "", nil
+	}
+	if x.lim.NoStrip {
+		return "", archiveErr("%s is missing at the top level", rf)
 	}
 	var top string
 	for p := range x.entries {

@@ -10,8 +10,9 @@ import (
 )
 
 // StatusPrefix starts every line the launcher writes to stderr itself. The first line is the status line
-// "npme-sandbox: landlock=<abi> fs=on|off net=on|off scope=on|off seccomp=on" (written after all restrictions are in
-// force, so it never names a protection that is not); a failure writes "npme-sandbox: error: <text>".
+// "npme-sandbox: landlock=<abi> fs=on|off net=on|off scope=on|off seccomp=on[ ioprio=on|off]" (written after all
+// restrictions are in force, so it never names a protection that is not; ioprio only with Spec.IOPrio); a failure
+// writes "npme-sandbox: error: <text>".
 const StatusPrefix = "npme-sandbox: "
 
 // Exit codes of npme sandbox-exec. The launcher returns them only on failure; after exec the code is the program's.

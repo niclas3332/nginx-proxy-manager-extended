@@ -403,12 +403,18 @@ func (s *Service) runBuild(j buildJob) {
 	if err != nil {
 		st = DefaultSettings()
 	}
+	// One build at a time in the instance, git builds included (the deploy stays queued until then).
+	releaseSlot, err := s.slot.Acquire(s.opCtx, fmt.Sprintf("app %s v%d", a.Name, v.Number))
+	if err != nil {
+		return // shutdown: Load marks the version failed at the next start
+	}
 	s.updateDeploy(a.ID, v.ID, func(d *Deploy) { d.Stage = DeployBuilding })
 	v.BuildStartedAt = s.stamp()
 	if err := s.repo.UpdateVersion(ctx, s.st.DB, v); err != nil {
 		s.log.Error("app build: storing the start failed", "app", a.Name, "version", v.ID, "error", err)
 	}
 	exitErr := s.build(a, v, time.Duration(st.BuildTimeoutMinutes)*time.Minute)
+	releaseSlot()
 	if s.opCtx.Err() != nil {
 		return // shutdown: Load marks the version failed at the next start
 	}

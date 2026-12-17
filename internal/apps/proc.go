@@ -101,6 +101,31 @@ func (i *Instance) Stop(timeout time.Duration) Exit {
 type Executor interface {
 	Start(ctx context.Context, a App, v Version, runtimeDir string, port int, env []string) (*Instance, error)
 	RunMode(ctx context.Context, a App, s sandbox.Spec, stdin *os.File, out io.Writer) (Exit, error)
+	// RunUID runs a sandboxed mode as a site build uid (210001–219999) with read-write grants only below
+	// Layout.BuildsDir (P14 site builds, Ruling 6).
+	RunUID(ctx context.Context, uid int, s sandbox.Spec, stdin *os.File, out io.Writer) (Exit, error)
+}
+
+// Site build uids and gids are BuildUIDFirst–BuildUIDLast (210000 + slot, P14 Ruling 6).
+const (
+	BuildUIDFirst = 210001
+	BuildUIDLast  = 219999
+)
+
+// PackOutput is an out of mode pack that also takes the pack notes (one line per skipped entry): stdout of mode pack
+// is the tar, so the notes cannot go into out itself. A plain io.Writer drops them. Mode pack returns only after the
+// whole tar was written to out: out must be read to its end or fail its writes.
+type PackOutput interface {
+	io.Writer
+	Notes() io.Writer
+}
+
+// PackNotes returns where the notes of mode pack go for out (PackOutput), else io.Discard.
+func PackNotes(out io.Writer) io.Writer {
+	if p, ok := out.(PackOutput); ok {
+		return p.Notes()
+	}
+	return io.Discard
 }
 
 var _ Executor = (*Runner)(nil)
@@ -228,20 +253,39 @@ type nopWriteCloser struct{ io.Writer }
 
 func (nopWriteCloser) Close() error { return nil }
 
-// RunMode runs one sandboxed extract, clean, du or build of app a and waits for it. It sets the spec's uid and gid
-// to the app's, the config's limits when s.Limits is zero, oom_score_adj 1000 when zero, nice 10 for builds when
+// RunMode runs one sandboxed extract, clean, du, build or pack of app a and waits for it. It sets the spec's uid and
+// gid to the app's, the config's limits when s.Limits is zero, oom_score_adj 1000 when zero, nice 10 for builds when
 // zero, and adds ExtraRODirs. stdin is the spool file of mode extract (reopened read-only, so the app uid never gets
 // a writable descriptor of npme's file) or nil. Program output (stdout and stderr) goes to out; the launcher's own
-// lines do not: its error line becomes a *LaunchError next to the Exit. ctx cancels the run (SIGKILL to the group).
+// lines do not: its error line becomes a *LaunchError next to the Exit. In mode pack stdout (the tar) goes to out and
+// the notes to PackNotes(out). ctx cancels the run (SIGKILL to the group).
 func (r *Runner) RunMode(ctx context.Context, a App, s sandbox.Spec, stdin *os.File, out io.Writer) (Exit, error) {
-	switch s.Mode {
-	case sandbox.ModeExtract, sandbox.ModeClean, sandbox.ModeDU, sandbox.ModeBuild:
-	default:
-		return Exit{}, fmt.Errorf("apps: RunMode does not run mode %q", s.Mode)
-	}
 	s.UID, s.GID = a.UID, a.UID
 	if s.Limits == (sandbox.Limits{}) {
 		s.Limits = limitsOf(a.Config)
+	}
+	return r.run(ctx, s, stdin, out, func(s sandbox.Spec) error { return r.checkGrants(a, s) })
+}
+
+// RunUID is RunMode for a site build uid (P14): uid must be BuildUIDFirst–BuildUIDLast, every write grant must be
+// below Layout.BuildsDir, read grants below it, the runtimes or ExtraRODirs; zero limits are the P13 defaults.
+func (r *Runner) RunUID(ctx context.Context, uid int, s sandbox.Spec, stdin *os.File, out io.Writer) (Exit, error) {
+	if uid < BuildUIDFirst || uid > BuildUIDLast {
+		return Exit{}, fmt.Errorf("apps: uid %d is not a site build uid", uid)
+	}
+	s.UID, s.GID = uid, uid
+	if s.Limits == (sandbox.Limits{}) {
+		s.Limits = limitsOf(DefaultConfig(RuntimeNode))
+	}
+	return r.run(ctx, s, stdin, out, r.checkBuildGrants)
+}
+
+// run is RunMode after the uid and the limits are set; check refuses grants the caller may not give.
+func (r *Runner) run(ctx context.Context, s sandbox.Spec, stdin *os.File, out io.Writer, check func(sandbox.Spec) error) (Exit, error) {
+	switch s.Mode {
+	case sandbox.ModeExtract, sandbox.ModeClean, sandbox.ModeDU, sandbox.ModeBuild, sandbox.ModePack:
+	default:
+		return Exit{}, fmt.Errorf("apps: RunMode does not run mode %q", s.Mode)
 	}
 	if s.OOMScoreAdj == 0 {
 		s.OOMScoreAdj = 1000
@@ -250,7 +294,7 @@ func (r *Runner) RunMode(ctx context.Context, a App, s sandbox.Spec, stdin *os.F
 		s.Nice = 10
 	}
 	s.RODirs = append(slices.Clone(s.RODirs), r.ExtraRODirs...)
-	if err := r.checkGrants(a, s); err != nil {
+	if err := check(s); err != nil {
 		return Exit{}, err
 	}
 	if stdin != nil {
@@ -264,7 +308,12 @@ func (r *Runner) RunMode(ctx context.Context, a App, s sandbox.Spec, stdin *os.F
 
 	sw := &syncWriter{w: out}
 	filter := &launcherLines{out: sw, goMode: s.Mode != sandbox.ModeBuild}
-	c, err := r.launch(s, stdin, sw, filter, 5*time.Second)
+	waitDelay := 5 * time.Second
+	if s.Mode == sandbox.ModePack {
+		// The tar must reach out completely: no deadline for the copy (pack has no child that could hold stdout open).
+		filter.out, waitDelay = PackNotes(out), 0
+	}
+	c, err := r.launch(s, stdin, sw, filter, waitDelay)
 	if err != nil {
 		return Exit{}, fmt.Errorf("apps: start sandbox-exec: %w", err)
 	}
@@ -289,13 +338,28 @@ func (r *Runner) RunMode(ctx context.Context, a App, s sandbox.Spec, stdin *os.F
 	return c.exit, nil
 }
 
-// checkGrants refuses a spec that grants anything outside the app's own folder (read-write) or outside the app's
-// folder, the runtimes and ExtraRODirs (read-only): never /tmp, <RunDir>, <data> or another app.
+// checkGrants refuses a spec that grants anything outside the app's own folder and the git build folders (read-write)
+// or outside those, the runtimes and ExtraRODirs (read-only): never /tmp, <RunDir>, <data> or another app.
 func (r *Runner) checkGrants(a App, s sandbox.Spec) error {
-	own := r.Layout.AppDir(a.ID)
 	if r.Layout.AppsDir == "" || a.ID == "" {
 		return errors.New("apps: no app folder")
 	}
+	return r.grantsWithin(s, r.Layout.AppDir(a.ID))
+}
+
+// checkBuildGrants is checkGrants of a site build uid: everything it writes is below Layout.BuildsDir.
+func (r *Runner) checkBuildGrants(s sandbox.Spec) error {
+	if r.Layout.BuildsDir == "" {
+		return errors.New("apps: no build folder")
+	}
+	return r.grantsWithin(s, "")
+}
+
+// grantsWithin refuses write grants (also the mode's own paths) that are neither in own ("" = none) nor below
+// Layout.BuildsDir (never the folder itself: it holds every build workspace), and read grants outside those, the
+// runtimes and ExtraRODirs.
+func (r *Runner) grantsWithin(s sandbox.Spec, own string) error {
+	builds := r.Layout.BuildsDir
 	rw := slices.Concat(s.RWDirs, s.RWFiles)
 	for _, p := range []string{s.ExtractDst, s.Target, s.KeepStorage} {
 		if p != "" {
@@ -303,11 +367,11 @@ func (r *Runner) checkGrants(a App, s sandbox.Spec) error {
 		}
 	}
 	for _, p := range rw {
-		if !within(p, own) {
+		if !within(p, own) && (!within(p, builds) || filepath.Clean(p) == filepath.Clean(builds)) {
 			return fmt.Errorf("apps: the sandbox may not write %s", p)
 		}
 	}
-	roots := append([]string{own, r.Layout.RuntimesDir}, r.ExtraRODirs...)
+	roots := append([]string{own, builds, r.Layout.RuntimesDir}, r.ExtraRODirs...)
 	for _, p := range slices.Concat(s.RODirs, s.ROFiles) {
 		if !slices.ContainsFunc(roots, func(root string) bool { return within(p, root) }) {
 			return fmt.Errorf("apps: the sandbox may not read %s", p)
@@ -596,11 +660,12 @@ func (r *Runner) pinTree(leader, uid int) []pinned {
 	return held
 }
 
-// SweepUID kills every process whose real uid is uid (Ruling 18: also daemonized ones), in up to 10 rounds of
-// scanning /proc, and returns how many processes it killed. Zombies are skipped (tini reaps them).
+// SweepUID kills every process whose real uid is uid (an app or a site build uid; Ruling 18: also daemonized ones),
+// in up to 10 rounds of scanning /proc, and returns how many processes it killed. Zombies are skipped (tini reaps
+// them).
 func (r *Runner) SweepUID(uid int) (int, error) {
-	if uid <= UIDBase || uid > UIDBase+maxSlot {
-		return 0, fmt.Errorf("apps: uid %d is not an app uid", uid)
+	if (uid <= UIDBase || uid > UIDBase+maxSlot) && (uid < BuildUIDFirst || uid > BuildUIDLast) {
+		return 0, fmt.Errorf("apps: uid %d is not an app or build uid", uid)
 	}
 	killed := map[int]bool{}
 	for round := range 10 {

@@ -63,6 +63,10 @@ func (e *monExec) RunMode(ctx context.Context, _ App, s sandbox.Spec, _ *os.File
 	return Exit{At: time.Now()}, nil
 }
 
+func (e *monExec) RunUID(ctx context.Context, _ int, s sandbox.Spec, stdin *os.File, out io.Writer) (Exit, error) {
+	return e.RunMode(ctx, App{}, s, stdin, out)
+}
+
 type monHosts struct{ st *store.Store }
 
 func (h monHosts) ListHosts(context.Context) ([]hosts.Host, error) { return nil, nil }
@@ -433,5 +437,20 @@ func TestMonitor(t *testing.T) {
 	}
 	if strings.Contains(out, "npme_container_memory_limit_bytes ") {
 		t.Error("container limit reported without a limit")
+	}
+
+	// Near the limit again: a site build cancelled by the build guard is the only action of the round; when the
+	// build guard has nothing to cancel, the biggest app (blog) stops as before.
+	cgroup(950*MiB, strconv.FormatInt(1000*MiB, 10), 0)
+	calls := 0
+	svc.SetBuildGuard(func() bool { calls++; return true })
+	tick(40)
+	if r := stopReason(blog); calls != 1 || r != "" || state(blog) != StateRunning {
+		t.Fatalf("build guard cancelled a site build, but: calls %d, blog %q %s", calls, r, state(blog))
+	}
+	svc.SetBuildGuard(func() bool { calls++; return false })
+	tick(46)
+	if r := stopReason(blog); calls != 2 || r != StopMemoryGuard {
+		t.Fatalf("build guard without a site build: calls %d, blog %q", calls, r)
 	}
 }

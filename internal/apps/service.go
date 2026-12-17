@@ -23,6 +23,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/buildq"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
@@ -102,8 +103,10 @@ type Options struct {
 	Exec Executor
 	// Checker returns the health check of an app; nil = HTTP (Node) or the FastCGI ping (PHP). Tests pass a fake.
 	Checker func(App) Checker
-	Now     func() time.Time
-	Log     *slog.Logger
+	// BuildSlot is the instance-wide build slot shared with git builds (Ruling 12); nil = a slot of its own (tests).
+	BuildSlot *buildq.Slot
+	Now       func() time.Time
+	Log       *slog.Logger
 }
 
 // AppInput creates or changes an app. On update an empty Name, Runtime or RuntimeVersion keeps the stored value and a
@@ -215,6 +218,7 @@ type Service struct {
 	log       *slog.Logger
 	logs      *LogStore
 	mon       *Monitor
+	slot      *buildq.Slot
 
 	// Timings (Ruling 19); export_test.go shortens them.
 	poll         time.Duration // health poll of a new instance
@@ -245,6 +249,7 @@ type Service struct {
 	heavySeq        int
 	appLocks        map[string]*sync.Mutex // see appLock
 	lingering       map[string]*Instance   // old instances kept after a switch whose nginx reload failed
+	buildGuard      func() bool            // SetBuildGuard
 }
 
 func New(o Options) *Service {
@@ -264,11 +269,14 @@ func New(o Options) *Service {
 	if o.Exec == nil {
 		o.Exec = &Runner{Self: o.Self, Layout: o.Layout, Logs: logs, Log: o.Log}
 	}
+	if o.BuildSlot == nil {
+		o.BuildSlot = buildq.New()
+	}
 	s := &Service{
 		st: o.Store, repo: NewRepo(o.Store, o.Box, o.Now), audit: o.Audit, events: o.Events, metrics: o.Metrics,
 		hosts: o.Hosts, runtimes: o.Runtimes, layout: o.Layout, adminPort: o.AdminPort, reserved: slices.Clone(o.ReservedPorts),
 		available: o.Available, reason: o.Reason, prot: o.Protections, exec: o.Exec, checker: o.Checker,
-		now: o.Now, log: o.Log, logs: logs,
+		now: o.Now, log: o.Log, logs: logs, slot: o.BuildSlot,
 		poll: time.Second, drain: 10 * time.Second,
 		startSlots: make(chan struct{}, maxStarting), buildWake: make(chan struct{}, 1),
 		runs: map[string]*appRun{}, busy: map[string]string{}, live: map[int]*liveInst{},
@@ -781,6 +789,56 @@ func (s *Service) runMode(ctx context.Context, a App, spec sandbox.Spec, stdin *
 		err = ErrMemoryGuard
 	}
 	return exit, err
+}
+
+// RunBuild runs one sandboxed mode of a git build (P14 Ruling 6). With appID it runs as that app's uid through
+// runMode, so it counts as the app's build: the memory guard cancels it (ErrMemoryGuard), uid sweeps skip the app
+// while it runs; uid is not used then. Without appID it runs as the site build uid through Executor.RunUID. Shutdown
+// cancels the run and waits for it before its final uid sweep. ErrDisabled outside apps mode, ErrShuttingDown after
+// Shutdown began.
+func (s *Service) RunBuild(ctx context.Context, appID string, uid int, spec sandbox.Spec, stdin *os.File, out io.Writer) (Exit, error) {
+	if !s.available {
+		return Exit{}, ErrDisabled
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return Exit{}, ErrShuttingDown
+	}
+	s.wg.Add(1)
+	s.mu.Unlock()
+	defer s.wg.Done()
+	ctx, cancel := s.opContext(ctx)
+	defer cancel()
+	if appID == "" {
+		return s.exec.RunUID(ctx, uid, spec, stdin, out)
+	}
+	a, err := s.repo.Get(ctx, s.st.DB, appID)
+	if err != nil {
+		return Exit{}, err
+	}
+	return s.runMode(ctx, a, spec, stdin, out)
+}
+
+// SweepUID kills every process of a site build uid (BuildUIDFirst–BuildUIDLast; other uids are an error) and returns
+// how many it killed. The caller runs it after a site build ended. The in-process test executor sweeps nothing.
+func (s *Service) SweepUID(uid int) (int, error) {
+	if uid < BuildUIDFirst || uid > BuildUIDLast {
+		return 0, fmt.Errorf("apps: uid %d is not a site build uid", uid)
+	}
+	sw, ok := s.exec.(uidSweeper)
+	if !ok {
+		return 0, nil
+	}
+	return sw.SweepUID(uid)
+}
+
+// SetBuildGuard sets the function the memory guard calls before it picks an app: true means it cancelled a running
+// site build, and the guard does nothing else this round. Git builds of apps count as the app's builds already.
+func (s *Service) SetBuildGuard(f func() bool) {
+	s.mu.Lock()
+	s.buildGuard = f
+	s.mu.Unlock()
 }
 
 // heavyRuns returns the number of running builds and extractions of the app.

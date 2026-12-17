@@ -290,12 +290,25 @@ func (m *Monitor) aggregate(ctx context.Context, now time.Time, list []App, samp
 }
 
 // guard stops the app with the highest RSS when the container's working set reaches guard_percent of its memory
-// limit (only with cgroup v2 and a limit; at most once per 30 s). It returns the ID of the stopped app.
+// limit (only with cgroup v2 and a limit; at most once per 30 s). A running site build (SetBuildGuard) and then a
+// build or extraction of that app are cancelled instead when there is one. It returns the ID of the stopped app.
 func (m *Monitor) guard(ctx context.Context, now time.Time, list []App, samples map[string]Sample, cg CgroupSample, st Settings) string {
 	if !st.GuardEnabled || !cg.V2 || !cg.HasLimit || cg.WorkingSet*100 < cg.Limit*int64(st.GuardPercent) {
 		return ""
 	}
 	if !m.lastGuard.IsZero() && now.Sub(m.lastGuard) < guardPause {
+		return ""
+	}
+	// A running site build (P14, its own uid, not an app) is the first expendable consumer.
+	m.s.mu.Lock()
+	buildGuard := m.s.buildGuard
+	m.s.mu.Unlock()
+	if buildGuard != nil && buildGuard() {
+		m.lastGuard = now
+		m.log.Warn("memory guard cancelled a site build", "working_set_bytes", cg.WorkingSet, "limit_bytes", cg.Limit)
+		if m.s.metrics != nil {
+			m.s.metrics.GuardStop()
+		}
 		return ""
 	}
 	var top *App

@@ -21,7 +21,7 @@ import (
 )
 
 // ExecMain is "npme sandbox-exec": reads the Spec from fd 3, applies Ruling 6 in order and execs (run/build) or
-// runs the Go mode (extract/clean/du). It returns an exit code only on failure: 70 = spec/credential check,
+// runs the Go mode (extract/clean/du/pack). It returns an exit code only on failure: 70 = spec/credential check,
 // 71 = rlimit/oom/nice, 72 = landlock, 73 = seccomp, 74 = exec, 75 = mode error, 76 = mode out of disk space.
 func ExecMain(args []string) int {
 	// Never unlocked: nice is set per thread and the exec runs on this thread.
@@ -44,6 +44,13 @@ func ExecMain(args []string) int {
 	if err := applyLimits(s); err != nil {
 		return fail(ExitLimits, err)
 	}
+	ioprio := ""
+	if s.IOPrio {
+		ioprio = " ioprio=on"
+		if err := setIOPrio(); err != nil {
+			ioprio = " ioprio=off"
+		}
+	}
 	if s.Dir != "" {
 		if err := os.Chdir(s.Dir); err != nil {
 			return fail(ExitSpec, err)
@@ -62,14 +69,14 @@ func ExecMain(args []string) int {
 	}
 	// Everything above is in force; a failed step has ended the launcher already.
 	onOff := map[bool]string{true: "on", false: "off"}
-	fmt.Fprintf(os.Stderr, "%slandlock=%d fs=%s net=%s scope=%s seccomp=on\n", StatusPrefix, abi,
-		onOff[enforced], onOff[enforced && abi >= 4], onOff[enforced && abi >= 6])
+	fmt.Fprintf(os.Stderr, "%slandlock=%d fs=%s net=%s scope=%s seccomp=on%s\n", StatusPrefix, abi,
+		onOff[enforced], onOff[enforced && abi >= 4], onOff[enforced && abi >= 6], ioprio)
 
 	if s.Mode == ModeRun || s.Mode == ModeBuild {
 		err := syscall.Exec(s.Argv[0], s.Argv, s.Env)
 		return fail(ExitExec, fmt.Errorf("exec %s: %w", s.Argv[0], err))
 	}
-	if err := RunGoMode(context.Background(), s, os.Stdin, os.Stdout); err != nil {
+	if err := RunGoMode(context.Background(), s, os.Stdin, os.Stdout, os.Stderr); err != nil {
 		return fail(ModeExitCode(err), err)
 	}
 	return 0
@@ -189,6 +196,17 @@ func applyLimits(s Spec) error {
 		if err != nil {
 			return fmt.Errorf("oom_score_adj: %w", err)
 		}
+	}
+	return nil
+}
+
+// setIOPrio sets the I/O priority of this thread (the exec runs on it; children inherit it) to best effort level 7,
+// the lowest of the default class: builds yield the disk to the proxy and the apps.
+func setIOPrio() error {
+	const whoProcess, classBE, level = 1, 2, 7 // IOPRIO_WHO_PROCESS, IOPRIO_CLASS_BE
+	_, _, e := unix.Syscall(unix.SYS_IOPRIO_SET, whoProcess, 0, classBE<<13|level)
+	if e != 0 {
+		return e
 	}
 	return nil
 }

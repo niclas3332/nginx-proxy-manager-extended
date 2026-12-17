@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"archive/tar"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -31,12 +35,14 @@ func ModeExitCode(err error) int {
 	return ExitMode
 }
 
-// RunGoMode runs extract, clean or du in the current process without any restriction; ExecMain calls it after
+// RunGoMode runs extract, clean, du or pack in the current process without any restriction; ExecMain calls it after
 // restricting, the in-process test executor calls it directly (macOS, non-root CI). In mode extract stdin is the
-// spool file of the archive.
-func RunGoMode(ctx context.Context, s Spec, stdin *os.File, stdout io.Writer) error {
+// spool file of the archive. stderr gets the notes of mode pack (one line per skipped entry).
+func RunGoMode(ctx context.Context, s Spec, stdin *os.File, stdout, stderr io.Writer) error {
 	var u Usage
 	switch s.Mode {
+	case ModePack:
+		return pack(ctx, s.Target, stdout, stderr)
 	case ModeExtract:
 		if stdin == nil {
 			return errors.New("mode extract needs the archive on stdin")
@@ -150,4 +156,118 @@ func du(dir string) (Usage, error) {
 		return nil
 	})
 	return u, err
+}
+
+// pack writes a tar of dir to w (mode pack, Ruling 10); notes gets one line per skipped entry. dir must be a folder,
+// not a symlink. Every access goes through an os.Root on dir, so a tree that changes during the walk cannot make
+// pack read outside dir.
+func pack(ctx context.Context, dir string, w, notes io.Writer) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a folder", dir)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	if rfi, err := root.Stat("."); err != nil || !os.SameFile(fi, rfi) {
+		return fmt.Errorf("%s changed while it was opened", dir)
+	}
+	skip := func(p, why string) { fmt.Fprintf(notes, "pack: skipped %q (%s)\n", p, why) }
+	tw := tar.NewWriter(w)
+	err = fs.WalkDir(root.FS(), ".", func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if p == "." {
+			return nil
+		}
+		info, err := root.Lstat(p)
+		if err != nil {
+			return err
+		}
+		h := &tar.Header{Name: p, ModTime: info.ModTime()}
+		switch {
+		case info.IsDir():
+			h.Typeflag, h.Name, h.Mode = tar.TypeDir, p+"/", 0o755
+			return tw.WriteHeader(h)
+		case info.Mode()&fs.ModeSymlink != 0:
+			target, err := root.Readlink(p)
+			if err != nil {
+				return err
+			}
+			link, why := packLink(dir, p, target)
+			if why != "" {
+				skip(p, "symlink to "+strconv.Quote(target)+" "+why)
+				return nil
+			}
+			h.Typeflag, h.Linkname, h.Mode = tar.TypeSymlink, link, 0o777
+			return tw.WriteHeader(h)
+		case info.Mode().IsRegular():
+			return packFile(tw, root, p, h)
+		default:
+			skip(p, "not a file, folder or symlink")
+			return nil
+		}
+	})
+	if err != nil {
+		return err
+	}
+	return tw.Close()
+}
+
+// packLink returns the target of the symlink p (relative to the packed folder dir) for the tar, or why it is skipped:
+// an absolute target inside dir becomes the equivalent relative target (php artisan storage:link writes absolute
+// links into the build folder), other absolute targets and relative targets that leave dir are skipped.
+func packLink(dir, p, target string) (link, why string) {
+	if filepath.IsAbs(target) {
+		t := filepath.Clean(target)
+		if t != dir && !strings.HasPrefix(t, dir+string(filepath.Separator)) {
+			return "", "outside the packed folder"
+		}
+		rel, err := filepath.Rel(filepath.Join(dir, filepath.Dir(p)), t)
+		if err != nil {
+			return "", "outside the packed folder"
+		}
+		return filepath.ToSlash(rel), ""
+	}
+	if r := path.Join(path.Dir(p), target); r == ".." || strings.HasPrefix(r, "../") {
+		return "", "leaves the packed folder"
+	}
+	return target, ""
+}
+
+// packFile writes the regular file p: the header size and mode come from the opened file, and exactly that many bytes
+// are written (a file that shrinks meanwhile fails the pack).
+func packFile(tw *tar.Writer, root *os.Root, p string, h *tar.Header) error {
+	f, err := root.Open(p)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s changed while it was packed", p)
+	}
+	h.Typeflag, h.Size, h.Mode = tar.TypeReg, fi.Size(), 0o644
+	if fi.Mode()&0o111 != 0 {
+		h.Mode = 0o755
+	}
+	if err := tw.WriteHeader(h); err != nil {
+		return err
+	}
+	if _, err := io.CopyN(tw, f, fi.Size()); err != nil {
+		return fmt.Errorf("pack %s: %w", p, err)
+	}
+	return nil
 }

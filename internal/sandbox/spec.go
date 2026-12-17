@@ -18,6 +18,10 @@ const (
 	ModeExtract Mode = "extract" // extract the archive on stdin into ExtractDst
 	ModeClean   Mode = "clean"   // empty Target
 	ModeDU      Mode = "du"      // print bytes and files of Target as JSON
+	// ModePack writes a tar of Target to stdout: regular files (0755 when any x bit is set, else 0644), folders,
+	// symlinks (an absolute target inside Target becomes the equivalent relative one; other absolute or escaping
+	// links are skipped and named on stderr), hard links as regular copies; other file types are skipped and named.
+	ModePack Mode = "pack"
 )
 
 // Limits are the rlimits of the sandboxed process.
@@ -44,10 +48,13 @@ type Spec struct {
 	Files                            []File
 	ExtractDst                       string       // extract
 	ExtractLimits                    sites.Limits // extract
-	Target                           string       // clean, du
+	Target                           string       // clean, du, pack
 	// KeepStorage (extract, PHP apps): when the archive has a top-level artisan file and storage folder (Laravel), the
 	// storage folder moves to this path if nothing is there yet (else it is dropped), and a symlink to it replaces it.
 	KeepStorage string
+	// IOPrio sets the I/O priority best effort level 7 (lowest) before the exec; a failure is only named in the
+	// status line (ioprio=off).
+	IOPrio bool
 }
 
 // Protections are the sandbox parts this kernel and container offer (Probe).
@@ -66,10 +73,10 @@ type Protections struct {
 	MemoryLimit     bool   `json:"memory_limit"`     // memory.max is a number, not "max"
 }
 
-// App uids and gids are 200000 + slot, slot 1–9999.
+// App uids and gids are 200000 + slot, site build uids and gids 210000 + slot (P14), slot 1–9999.
 const (
 	minAppID = 200001
-	maxAppID = 209999
+	maxAppID = 219999
 )
 
 // Validate checks the spec before the launcher acts on it.
@@ -86,7 +93,7 @@ func (s Spec) Validate() error {
 		if s.ExtractLimits.MaxFiles <= 0 || s.ExtractLimits.MaxBytes <= 0 {
 			return fmt.Errorf("mode extract needs file and size limits")
 		}
-	case ModeClean, ModeDU:
+	case ModeClean, ModeDU, ModePack:
 		if s.Target == "" {
 			return fmt.Errorf("mode %s needs a target", s.Mode)
 		}
