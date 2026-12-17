@@ -127,6 +127,26 @@ e2e:
 	$(MAKE) e2e-image
 	$(MAKE) e2e-up e2e-test; rc=$$?; $(MAKE) e2e-down; exit $$rc
 
+# e2e-apps-up starts the existing npme:e2e image with apps turned on: the Compose override flags on top of the
+# hardened ones and the 75 s stop grace period. /data is the image's anonymous volume, never a bind mount (Landlock
+# denies everything on Docker Desktop's bind mounts).
+e2e-apps-up:
+	docker run -d --rm --name npme-e2e-apps --read-only --tmpfs /tmp --user 0:0 --cap-drop ALL \
+		--cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --security-opt no-new-privileges:true \
+		--sysctl net.unix.max_dgram_qlen=512 --stop-timeout 75 -p 127.0.0.1:18180:8080 -p 127.0.0.1:18181:8081 \
+		-e NPME_APPS=on -e NPME_MASTER_KEY=e2e-0123456789abcdef0123456789abcdef -e NPME_GEOIP=off npme:e2e
+	@for i in $$(seq 60); do curl -sfk -o /dev/null https://127.0.0.1:18181/healthz && exit 0; sleep 1; done; \
+		echo "npme-e2e-apps is not healthy after 60 s"; docker logs npme-e2e-apps; exit 1
+
+e2e-apps-down:
+	docker rm -f npme-e2e-apps
+
+# e2e-apps runs the apps end-to-end test (e2e/apps.spec.ts) against a fresh apps-enabled container of the existing
+# npme:e2e image and always removes it. The runtimes are downloaded from nodejs.org and static-php.dev.
+e2e-apps:
+	$(MAKE) e2e-apps-up && (cd web && npx playwright install chromium && NPME_E2E_APPS=1 NPME_E2E_CONTAINER=npme-e2e-apps \
+		NPME_E2E_URL=https://127.0.0.1:18181 npx playwright test e2e/apps.spec.ts); rc=$$?; $(MAKE) e2e-apps-down; exit $$rc
+
 # screenshots renews docs/images/setup-*.png (docs/setup.md) from a fresh e2e container and always removes it.
 # Never together with the smoke tests: both claim the instance.
 screenshots:
@@ -134,4 +154,4 @@ screenshots:
 	$(MAKE) e2e-up && (cd web && npx playwright install chromium && NPME_SCREENSHOTS=1 npx playwright test e2e/screenshots.spec.ts); \
 		rc=$$?; $(MAKE) e2e-down; exit $$rc
 
-.PHONY: web dev-api e2e-image e2e-up e2e-down e2e-test e2e screenshots pebble-up pebble-down test-acme openapi dnsproviders phpcatalog test test-nginx test-sandbox pg-up pg-down test-pg vuln check
+.PHONY: web dev-api e2e-image e2e-up e2e-down e2e-test e2e e2e-apps-up e2e-apps-down e2e-apps screenshots pebble-up pebble-down test-acme openapi dnsproviders phpcatalog test test-nginx test-sandbox pg-up pg-down test-pg vuln check
