@@ -42,6 +42,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
@@ -157,6 +158,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	statusSocket := filepath.Join(runDir, "status", "status.sock")
 	accessLogSocket := filepath.Join(runDir, "log", "access.sock")
 	errorLogSocket := filepath.Join(runDir, "log", "error.sock")
+	deploySocket := filepath.Join(runDir, "deploy", "deploy.sock")
 	blockDir := filepath.Join(runDir, "blocks")
 
 	repo := hosts.NewRepo(st, now)
@@ -171,6 +173,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	nginxDir := filepath.Join(dataDir, "nginx")
 	certsDir, acmeDir := filepath.Join(dataDir, "certs"), filepath.Join(dataDir, "acme")
+	sitesDir := filepath.Join(dataDir, "sites") // 0755 with .tmp 0700, created by sitesSvc.Load
 	// certs holds private keys (only npme and nginx, same user); nginx serves the challenge files from acme.
 	for dir, mode := range map[string]os.FileMode{certsDir: 0o700, acmeDir: 0o755} {
 		if err := os.MkdirAll(dir, mode); err != nil {
@@ -184,6 +187,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	opts := nginx.Options{
 		RunDir: runDir, HTTPPort: cfg.HTTPPort, HTTPSPort: cfg.HTTPSPort, IPv6: ipv6, Resolver: cfg.Resolver, StreamModule: cfg.StreamModule,
 		CertsDir: certsDir, ACMEWebroot: acmeDir, AdminSocket: adminSocket, StatusSocket: statusSocket,
+		SitesDir: sitesDir, DeploySocket: deploySocket, // also with NPME_NGINX=off: renders of site hosts need them
 	}
 	if cfg.Nginx {
 		opts.AccessLogSocket = accessLogSocket // streams are not tracked; the ingest runs only with nginx
@@ -276,6 +280,17 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if err := scan.Load(ctx); err != nil {
 		log.Error("scanner: blocks are not applied (check NPME_RUN_DIR)", "dir", blockDir, "error", err)
 	}
+	// Static sites: Load points every site's current link at its live version before nginx starts. Site events go
+	// to notify directly (the Tee below is for proxy and certificate events). The sites service reads hosts through
+	// svc.ListHosts, never under the proxy mutex, so SetOnApplied does not call it (Ruling 27). HTTPClient stays
+	// nil: the service's own client ignores proxy environment variables.
+	sitesSvc := sites.New(sites.Options{
+		Store: st, Box: box, Audit: auditLog, Events: notifySvc, Metrics: m, Hosts: svc, Dir: sitesDir,
+		GitHubBaseURL: "https://api.github.com", Version: version.Version, Now: now, Log: log,
+	})
+	if err := sitesSvc.Load(ctx); err != nil {
+		log.Error("static sites: files could not be synchronised", "dir", sitesDir, "error", err)
+	}
 	// The error service turns reload and certificate events into system error rows; notify sends them.
 	pub := events.Tee(notifySvc, errs)
 	svc.SetEvents(pub)
@@ -291,11 +306,13 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	m.RegisterErrorSpikes(errs.OpenSpikes)
 	m.RegisterScannerBlocked(scan.ActiveCount)
 	m.RegisterUptime(up.MetricsStates)
+	m.RegisterSiteStorage(sitesSvc.StorageBytes)
 	logUptimeReady(ctx, up, log)
 	errSet, _ := errs.Settings()
 	log.Info("error reporting ready", "storage", sink != nil, "spike_detection", errSet.SpikeDetection)
 	scanSet, _ := scan.Settings()
 	log.Info("scanner ready", "enabled", scanSet.Enabled, "active_blocks", scan.ActiveCount())
+	logSitesReady(ctx, sitesSvc, log)
 	log.Info("notifications ready", "time_zone", time.Now().Format("MST -07:00"), "tz", os.Getenv("TZ"))
 	if !cfg.UpdateCheck {
 		log.Info("update check is off (NPME_UPDATE_CHECK=off)")
@@ -305,13 +322,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		return fmt.Errorf("write certificate files to %s: %w", certsDir, err)
 	}
 
-	// nginx, the Cloudflare refresh, the certificate worker and the session sweeper stop after the admin server
-	// has shut down (deferred, before st.Close). Then the uptime service stops its checks and its writer stores the
-	// queued records and publishes their events, then the other event producers stop (spike evaluation, scanner
-	// block worker, which publishes an open aggregate), then the notification service stores its queued events (the
-	// producers have stopped), then the access log and error log readers stop (nginx sends no more lines), then the
-	// error service stores its held and buffered rows, then the analytics service, whose writer stores the queued
-	// rows before the analytics database closes.
+	// nginx, the Cloudflare refresh, the certificate worker and the session sweeper stop after the admin server and
+	// the admin, status and deploy sockets have shut down (deferred, before st.Close). Then the uptime service stops
+	// its checks and its writer stores the queued records and publishes their events, then the other event producers
+	// stop (spike evaluation, scanner block worker, which publishes an open aggregate, and the sites release poller
+	// and upload URL sweeper, which cancel a running release download), then the notification service stores its
+	// queued events (the producers have stopped), then the access log and error log readers stop (nginx sends no
+	// more lines), then the error service stores its held and buffered rows, then the analytics service, whose
+	// writer stores the queued rows before the analytics database closes.
 	bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
 	upCtx, upCancel := context.WithCancel(context.WithoutCancel(ctx))
 	prodCtx, prodCancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -345,6 +363,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	storeWG.Go(func() { errs.RunStore(storeCtx) })
 	prodWG.Go(func() { errs.Run(prodCtx) })
 	prodWG.Go(func() { scan.Run(prodCtx) })
+	prodWG.Go(func() { sitesSvc.Run(prodCtx) })
 	if cfg.Nginx {
 		// Run prepares today's visitor salt first, so the socket reader does not create it.
 		select {
@@ -412,6 +431,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Uptime:   up,
 		Errors:   errs,
 		Scanner:  scan,
+		Sites:    sitesSvc,
 		LoginIPs: loginIPs,
 		Now:      now,
 		Log:      log,
@@ -474,7 +494,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 
 	// The gate (NPME_ADMIN_ALLOW, or only loopback by setting) applies to the admin port only, never to the socket.
-	handler := securityHeaders(gate.Middleware(rejectProxied(newMux(cfg.MetricsPublic)), func(w http.ResponseWriter, r *http.Request, a adminnet.Access) {
+	handler := securityHeaders(gate.Middleware(rejectProxied(withBaseURL(newMux(cfg.MetricsPublic))), func(w http.ResponseWriter, r *http.Request, a adminnet.Access) {
 		if a == adminnet.AccessLoopback {
 			writeProblem(w, api.Err(http.StatusForbidden, "admin_network_denied",
 				"The admin port is limited to this machine.",
@@ -494,6 +514,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	sockSrv := newHTTPServer(securityHeaders(rejectProxied(socketClientIP(adminRequest(newMux(false))))))
 	// Status hosts in nginx proxy to this socket: it serves only the public status pages.
 	statusSrv := newHTTPServer(securityHeaders(up.StatusHandler()))
+	// Hosts with a deploy endpoint proxy https://<domain>/api/deploy to this socket. Only a Bearer token counts there;
+	// its failed attempts have their own limiter, so a broken CI never locks the admin login.
+	deploySrv := newHTTPServer(securityHeaders(socketClientIP(api.DeployHandler(deps, auth.NewLoginLimiter(now)))))
 	// Shutdown does not cancel running requests: end the live streams, so the shutdown is not stuck on them.
 	if l := an.Live(); l != nil {
 		srv.RegisterOnShutdown(l.Close)
@@ -510,7 +533,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	log.Info("admin server listening", "addr", ln.Addr().String(), "socket", adminSocket)
 
-	errCh := make(chan error, 3)
+	errCh := make(chan error, 4) // one slot per server goroutine
 	go func() { errCh <- srv.ServeTLS(ln, "", "") }()
 	go func() { errCh <- sockSrv.Serve(sockLn) }()
 	// Without the status socket npme runs on; status hosts then answer 502.
@@ -518,6 +541,12 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		log.Error("status socket: status pages are unavailable (check NPME_RUN_DIR)", "socket", statusSocket, "error", err)
 	} else {
 		go func() { errCh <- statusSrv.Serve(statusLn) }()
+	}
+	// Without the deploy socket npme runs on; deploys through /api/deploy then answer 502.
+	if deployLn, err := listenUnixSocket(deploySocket); err != nil {
+		log.Error("deploy endpoint unavailable (check NPME_RUN_DIR)", "socket", deploySocket, "error", err)
+	} else {
+		go func() { errCh <- deploySrv.Serve(deployLn) }()
 	}
 	if ready != nil {
 		select {
@@ -534,7 +563,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	var shutdownErrs []error
-	for _, s := range []*http.Server{srv, sockSrv, statusSrv} {
+	for _, s := range []*http.Server{srv, sockSrv, statusSrv, deploySrv} {
 		if err := s.Shutdown(sctx); err != nil {
 			_ = s.Close()
 			shutdownErrs = append(shutdownErrs, fmt.Errorf("shutdown: %w", err))
@@ -641,6 +670,20 @@ func logUptimeReady(ctx context.Context, up *uptime.Service, log *slog.Logger) {
 	if !icmp && slices.ContainsFunc(list, func(v uptime.MonitorView) bool { return v.Type == uptime.TypePing }) {
 		log.Warn(`ping monitors cannot run: start the container with --sysctl net.ipv4.ping_group_range="0 2147483647" (see README)`)
 	}
+}
+
+// logSitesReady logs the stored sites, versions and their extracted size.
+func logSitesReady(ctx context.Context, sitesSvc *sites.Service, log *slog.Logger) {
+	list, err := sitesSvc.List(ctx)
+	if err != nil {
+		log.Error("static sites: load sites", "error", err)
+		return
+	}
+	versions := 0
+	for _, v := range list {
+		versions += v.VersionsCount
+	}
+	log.Info("static sites ready", "sites", len(list), "versions", versions, "storage_bytes", sitesSvc.StorageBytes())
 }
 
 // headWithoutBody answers HEAD with 200 and no body. promhttp would encode every metric family and log one
@@ -906,6 +949,28 @@ func adminRequest(next http.Handler) http.Handler {
 	})
 }
 
+// withBaseURL sets api.WithBaseURL to "https://" + the request host on the admin port, so one-time upload URLs
+// point at the address the client used. An invalid host sets nothing (the URL then is a path only).
+func withBaseURL(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if validHostPort(r.Host) {
+			r = r.WithContext(api.WithBaseURL(r.Context(), "https://"+r.Host))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// validHostPort reports whether hp is a plain "host[:port]": a host name or IP address, no user, path, query or
+// fragment, and a port from 1 to 65535 if any.
+func validHostPort(hp string) bool {
+	if hp == "" || !validPort(hp) {
+		return false
+	}
+	u, err := url.Parse("https://" + hp)
+	return err == nil && u.Host == hp && u.User == nil && u.Path == "" && u.RawQuery == "" && u.Fragment == "" &&
+		u.Hostname() != ""
+}
+
 // hostnameOf returns the lowercased host of "host[:port]" without port and IPv6 brackets.
 func hostnameOf(hostport string) string {
 	h := hostport
@@ -1008,12 +1073,13 @@ type noTest struct{}
 func (noTest) Test(context.Context, string) error { return nil }
 
 // bodyLimit rejects request bodies over 1 MiB on /api/ routes with 413 and
-// marks all /api/ responses as not cacheable. The NPM import upload has its own limit (256 MiB, set by its handler).
+// marks all /api/ responses as not cacheable. The archive uploads (NPM import, site versions, upload URLs) have their
+// own limit (256 MiB, set by their handlers).
 func bodyLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
-			if r.Method == http.MethodPost && r.URL.Path == api.NPMImportUploadPath {
+			if api.IsUploadPath(r.Method, r.URL.Path) {
 				next.ServeHTTP(w, r)
 				return
 			}

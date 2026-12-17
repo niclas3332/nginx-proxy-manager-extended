@@ -1,0 +1,108 @@
+package api
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+)
+
+// siteTarGz is a tar.gz with index.html at the top, as the push workflow packs it (tar -czf … -C dist .).
+func siteTarGz(t *testing.T, html string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Name: "./", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: "./index.html", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(html))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(html)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestDeployEndpoint(t *testing.T) {
+	f := newFixture(t)
+	cookie := f.sessionCookie(t)
+	csrf := map[string]string{"X-NPME-Request": "1"}
+	h := DeployHandler(f.deps, auth.NewLoginLimiter(f.deps.Now))
+	send := func(remoteAddr, method, path string, body []byte, hdr map[string]string, cookie string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, bytes.NewReader(body))
+		req.RemoteAddr = remoteAddr // as socketClientIP sets it
+		req.Header.Set("Content-Type", "application/octet-stream")
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		if cookie != "" {
+			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: cookie})
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	const ip = "192.0.2.5:0"
+
+	for _, name := range []string{"shop", "blog"} {
+		if rec := f.do("POST", "/api/v1/sites", `{"name":"`+name+`"}`, csrf, cookie); rec.Code != 201 {
+			t.Fatalf("create %s: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	shop := decode(t, f.do("GET", "/api/v1/sites/shop", "", nil, cookie))["site"].(map[string]any)["id"].(string)
+	blog := decode(t, f.do("GET", "/api/v1/sites/blog", "", nil, cookie))["site"].(map[string]any)["id"].(string)
+	bearer, _ := presetToken(t, f, cookie, shop)
+	other, _ := presetToken(t, f, cookie, blog)
+	archive := siteTarGz(t, "<h1>shop</h1>")
+
+	rec := send(ip, "GET", "/api/deploy?site=shop", nil, bearer, "")
+	wantProblem(t, "GET", rec, 405, "method_not_allowed")
+	if rec.Header().Get("Allow") != "POST" {
+		t.Fatalf("Allow %q", rec.Header().Get("Allow"))
+	}
+	wantProblem(t, "other path", send(ip, "POST", "/api/v1/sites", nil, bearer, ""), 404, "not_found")
+	wantProblem(t, "no auth", send(ip, "POST", "/api/deploy?site=shop", archive, nil, ""), 401, "unauthenticated")
+	wantProblem(t, "cookie only", send(ip, "POST", "/api/deploy?site=shop", archive, csrf, cookie), 401, "unauthenticated")
+
+	rec = send(ip, "POST", "/api/deploy?site=shop&label=0123abcd", archive, bearer, "")
+	if rec.Code != 201 {
+		t.Fatalf("deploy: %d %s", rec.Code, rec.Body)
+	}
+	m := decode(t, rec)
+	if v := m["version"].(map[string]any); v["source"] != "push" || v["label"] != "0123abcd" || m["activated"] != true {
+		t.Fatalf("deploy: %s", rec.Body)
+	}
+	// Ruling 2: a site the token has no grant on is not found (no existence leak); without sites:deploy at all
+	// the scope is missing, as for upload-site-version.
+	wantProblem(t, "token of another site", send(ip, "POST", "/api/deploy?site=shop", archive, other, ""), 404, "site_not_found")
+	noDeploy := map[string]string{"Authorization": "Bearer " + f.token(t, authz.ScopeHostsRead)}
+	wantProblem(t, "token without sites:deploy", send(ip, "POST", "/api/deploy?site=shop", archive, noDeploy, ""), 403, "missing_scope")
+	wantProblem(t, "unknown site", send(ip, "POST", "/api/deploy?site=nope", archive, bearer, ""), 404, "site_not_found")
+
+	wrong := map[string]string{"Authorization": "Bearer npme_00000000000000000000000000000000_wrong"}
+	for range 5 { // the limiter allows 5 failures per address in 15 minutes
+		wantProblem(t, "wrong token", send("192.0.2.7:1000", "POST", "/api/deploy?site=shop", archive, wrong, ""), 401, "unauthenticated")
+	}
+	rec = send("192.0.2.7:1000", "POST", "/api/deploy?site=shop", archive, bearer, "")
+	wantProblem(t, "after the limit", rec, 429, "too_many_attempts")
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatal("429 without Retry-After")
+	}
+	rec = send("192.0.2.8:1000", "POST", "/api/deploy?site=shop", siteZip(t, "<h1>v2</h1>"), bearer, "")
+	if rec.Code != 201 {
+		t.Fatalf("deploy from another address: %d %s", rec.Code, rec.Body)
+	}
+}
