@@ -235,7 +235,10 @@ type Service struct {
 	deployCh        map[string]chan struct{} // closed and replaced at every change of deploys[app]
 	restartRequired map[string]bool
 	builds          []buildJob
-	buildCount      int // waiting and running builds
+	buildCount      int                    // waiting and running builds
+	modes           map[string]int         // running sandboxed mode runs (extract, build, clean) per app
+	appLocks        map[string]*sync.Mutex // see appLock
+	lingering       map[string]*Instance   // old instances kept after a switch whose nginx reload failed
 }
 
 func New(o Options) *Service {
@@ -264,6 +267,7 @@ func New(o Options) *Service {
 		startSlots: make(chan struct{}, maxStarting), buildWake: make(chan struct{}, 1),
 		runs: map[string]*appRun{}, busy: map[string]string{}, live: map[int]*liveInst{},
 		deploys: map[string]*Deploy{}, deployCh: map[string]chan struct{}{}, restartRequired: map[string]bool{},
+		modes: map[string]int{}, appLocks: map[string]*sync.Mutex{}, lingering: map[string]*Instance{},
 	}
 	s.opCtx, s.opCancel = context.WithCancel(context.Background())
 	return s
@@ -417,6 +421,8 @@ func (s *Service) Shutdown(ctx context.Context) {
 	for _, r := range s.runs {
 		runs = append(runs, r)
 	}
+	lingering := s.lingering
+	s.lingering = map[string]*Instance{}
 	s.mu.Unlock()
 	s.opCancel()
 
@@ -428,6 +434,9 @@ func (s *Service) Shutdown(ctx context.Context) {
 			case <-ctx.Done():
 			}
 		})
+	}
+	for _, inst := range lingering {
+		wg.Go(func() { inst.Stop(10 * time.Second) })
 	}
 	wg.Wait()
 	ops := make(chan struct{})
@@ -567,19 +576,36 @@ func (s *Service) launch(ctx context.Context, a App, v Version, rt string, prefe
 	}
 	if store && port != a.Port {
 		err := s.hosts.ChangeApps(ctx, "app "+a.Name+" port", func(ctx context.Context, tx *sql.Tx, _ hosts.State) error {
-			cur, err := s.repo.Get(ctx, tx, a.ID)
-			if err != nil {
-				return err
-			}
-			return s.repo.SetRuntimeState(ctx, tx, a.ID, port, cur.DesiredState, cur.StopReason)
+			return s.repo.SetPort(ctx, tx, a.ID, port, false)
 		})
 		if err != nil && !s.portStored(a.ID, port) {
 			s.releasePort(port, nil)
 			return nil, fmt.Errorf("store the port: %w", err)
 		}
+		if err == nil {
+			s.endLinger(a.ID)
+		}
+	}
+	// The app lock orders this start against other starts and the begin of builds and extractions of the app: <app>/tmp
+	// is emptied only when nothing else of the app uses it (Ruling T10-2).
+	l := s.appLock(a.ID)
+	l.Lock()
+	if s.alone(a.ID, port) {
+		s.modeDelta(a.ID, 1)
+		exit, err := s.exec.RunMode(ctx, a, sandbox.Spec{Mode: sandbox.ModeClean, Target: filepath.Join(s.layout.AppDir(a.ID), "tmp")}, nil, io.Discard)
+		s.modeDelta(a.ID, -1)
+		if err == nil && exit.Code != 0 {
+			err = fmt.Errorf("exit code %d", exit.Code)
+		}
+		if err != nil {
+			l.Unlock()
+			s.releasePort(port, nil)
+			return nil, fmt.Errorf("apps: empty the tmp folder: %w", err)
+		}
 	}
 	inst, err := s.exec.Start(ctx, a, v, rt, port, envList(a.Env))
 	if err != nil {
+		l.Unlock()
 		s.releasePort(port, nil)
 		return nil, err
 	}
@@ -587,6 +613,7 @@ func (s *Service) launch(ctx context.Context, a App, v Version, rt string, prefe
 	s.live[port] = &liveInst{appID: a.ID, inst: inst}
 	delete(s.restartRequired, a.ID)
 	s.mu.Unlock()
+	l.Unlock()
 	go func() {
 		<-inst.Done()
 		s.releasePort(port, inst)
@@ -594,28 +621,28 @@ func (s *Service) launch(ctx context.Context, a App, v Version, rt string, prefe
 	return inst, nil
 }
 
-// sweepIfAlone sweeps the app uid when no instance of the app runs or starts (Ruling 18, carry T7-2 a). Two sweeps
-// may run at once (the supervisor's shutdown and a watch): killing a process twice is harmless.
+// sweepIfAlone sweeps the app uid when no instance of the app runs or starts and no build, extraction or clean of
+// the app runs (they run as the app uid; Ruling 18, carry T7-2 a). A skipped sweep is caught by the next one. Two
+// sweeps may run at once (the supervisor's shutdown and a watch): killing a process twice is harmless.
 func (s *Service) sweepIfAlone(appID string, uid int) {
 	sw, ok := s.exec.(uidSweeper)
 	if !ok {
 		return
 	}
 	s.mu.Lock()
-	for _, l := range s.live {
-		if l.appID == appID && (l.inst == nil || !l.inst.Exited()) {
-			s.mu.Unlock()
-			return
-		}
-	}
+	alone := s.aloneLocked(appID, 0)
 	s.mu.Unlock()
+	if !alone {
+		return
+	}
 	if n, err := sw.SweepUID(uid); err != nil || n > 0 {
 		s.log.Info("app uid swept", "app_id", appID, "killed", n, "error", err)
 	}
 }
 
 // sweepOthers ends the processes of the app uid outside the trees of its running instances, after a zero-downtime
-// switch stopped the old instance (carry T7-2 b). Nothing happens while an instance of the app is starting.
+// switch stopped the old instance (carry T7-2 b). Nothing happens while an instance of the app is starting or a
+// build, extraction or clean of the app runs.
 func (s *Service) sweepOthers(appID string, uid int) {
 	sw, ok := s.exec.(uidSweeper)
 	if !ok {
@@ -623,6 +650,10 @@ func (s *Service) sweepOthers(appID string, uid int) {
 	}
 	var keep []int
 	s.mu.Lock()
+	if s.modes[appID] > 0 {
+		s.mu.Unlock()
+		return
+	}
 	for _, l := range s.live {
 		if l.appID != appID {
 			continue
@@ -645,13 +676,99 @@ func (s *Service) sweepOthers(appID string, uid int) {
 	}
 }
 
+// appLock returns the mutex of one app that orders instance starts (tmp clean + start) and the begin of its mode runs.
+// It is held only for the clean and the process start, never while waiting for an instance or a supervisor.
+func (s *Service) appLock(appID string) *sync.Mutex {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l := s.appLocks[appID]
+	if l == nil {
+		l = &sync.Mutex{}
+		s.appLocks[appID] = l
+	}
+	return l
+}
+
+func (s *Service) modeDelta(appID string, d int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.modes[appID] += d; s.modes[appID] <= 0 {
+		delete(s.modes, appID)
+	}
+}
+
+// alone reports whether nothing of the app runs except the start on port (0: none): no other live or starting
+// instance and no mode run.
+func (s *Service) alone(appID string, port int) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.aloneLocked(appID, port)
+}
+
+func (s *Service) aloneLocked(appID string, port int) bool {
+	if s.modes[appID] > 0 {
+		return false
+	}
+	for p, l := range s.live {
+		if p != port && l.appID == appID && (l.inst == nil || !l.inst.Exited()) {
+			return false
+		}
+	}
+	return true
+}
+
+// runMode runs a sandboxed extract, build or clean of app a. While it runs, the app uid is not swept and <app>/tmp
+// is not emptied by an instance start.
+func (s *Service) runMode(ctx context.Context, a App, spec sandbox.Spec, stdin *os.File, out io.Writer) (Exit, error) {
+	l := s.appLock(a.ID)
+	l.Lock()
+	s.modeDelta(a.ID, 1)
+	l.Unlock()
+	defer s.modeDelta(a.ID, -1)
+	return s.exec.RunMode(ctx, a, spec, stdin, out)
+}
+
+// linger keeps old running after a switch whose nginx reload failed: nginx still routes to it until the next
+// successful nginx change of the app (endLinger). During shutdown old is stopped at once.
+func (s *Service) linger(a App, old *Instance) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		old.Stop(stopTimeoutOf(a))
+		return
+	}
+	prev := s.lingering[a.ID]
+	s.lingering[a.ID] = old
+	s.mu.Unlock()
+	if prev != nil && prev != old {
+		go prev.Stop(stopTimeoutOf(a))
+	}
+}
+
+// endLinger stops the old instance kept by linger (nginx now routes to the current one).
+func (s *Service) endLinger(appID string) {
+	s.mu.Lock()
+	inst := s.lingering[appID]
+	delete(s.lingering, appID)
+	s.mu.Unlock()
+	if inst == nil {
+		return
+	}
+	timeout := 10 * time.Second
+	if a, err := s.repo.Get(context.Background(), s.st.DB, appID); err == nil {
+		timeout = stopTimeoutOf(a)
+	}
+	go func() {
+		inst.Stop(timeout)
+		if a, err := s.repo.Get(context.Background(), s.st.DB, appID); err == nil {
+			s.sweepOthers(appID, a.UID)
+		}
+	}()
+}
+
 // exitedHook stores desired state stopped after the app ended by itself under restart policy on-failure.
 func (s *Service) exitedHook(appID string) {
-	ctx := context.Background()
-	a, err := s.repo.Get(ctx, s.st.DB, appID)
-	if err == nil {
-		err = s.repo.SetRuntimeState(ctx, s.st.DB, a.ID, a.Port, DesiredStopped, "")
-	}
+	err := s.repo.SetDesired(context.Background(), s.st.DB, appID, DesiredStopped, "")
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		s.log.Error("storing the stopped state of an app failed", "app_id", appID, "error", err)
 	}
@@ -767,8 +884,16 @@ func (s *Service) portStored(appID string, port int) bool {
 
 // ---- apps ----
 
-// Resolve finds an app by its ID or its name. Any other ref gives ErrNotFound without a query.
+// Resolve finds an app by its ID or its name. Any other ref gives ErrNotFound without a query. Secret env values
+// are empty (Ruling 20: write-only).
 func (s *Service) Resolve(ctx context.Context, ref string) (App, error) {
+	a, err := s.resolve(ctx, ref)
+	a.Env = publicEnv(a.Env)
+	return a, err
+}
+
+// resolve is Resolve with the secret env values (for the service itself only).
+func (s *Service) resolve(ctx context.Context, ref string) (App, error) {
 	if _, err := uuid.Parse(ref); err == nil {
 		return s.repo.Get(ctx, s.st.DB, ref)
 	}
@@ -796,7 +921,7 @@ func (s *Service) List(ctx context.Context) ([]AppView, error) {
 }
 
 func (s *Service) Get(ctx context.Context, ref string) (AppView, error) {
-	a, err := s.Resolve(ctx, ref)
+	a, err := s.resolve(ctx, ref)
 	if err != nil {
 		return AppView{}, err
 	}
@@ -890,6 +1015,7 @@ func (s *Service) Create(ctx context.Context, actor Actor, in AppInput, dryRun b
 	if err != nil {
 		return App{}, err
 	}
+	a.Env = publicEnv(a.Env) // empty on create; scrubbed like every App the service returns
 	if dryRun {
 		return a, nil
 	}
@@ -913,8 +1039,12 @@ func (s *Service) Update(ctx context.Context, actor Actor, ref string, in AppInp
 		err = s.write(ctx, dryRun, func(tx *sql.Tx) error { return s.repo.Update(ctx, tx, a) })
 	}
 	s.mu.Unlock()
-	if err != nil || dryRun {
-		return a, err
+	if err != nil {
+		return App{}, err
+	}
+	if dryRun {
+		a.Env = publicEnv(a.Env)
+		return a, nil
 	}
 	s.auditLog(ctx, actor, "app.updated", a.ID, map[string]any{"before": appDetails(old), "after": appDetails(a)})
 	if r := s.runOf(a.ID); r != nil {
@@ -925,11 +1055,13 @@ func (s *Service) Update(ctx context.Context, actor Actor, ref string, in AppInp
 			s.mu.Unlock()
 		}
 	}
-	return s.repo.Get(ctx, s.st.DB, a.ID)
+	a, err = s.repo.Get(ctx, s.st.DB, a.ID)
+	a.Env = publicEnv(a.Env)
+	return a, err
 }
 
 func (s *Service) updated(ctx context.Context, ref string, in AppInput) (old, a App, err error) {
-	if old, err = s.Resolve(ctx, ref); err != nil {
+	if old, err = s.resolve(ctx, ref); err != nil {
 		return App{}, App{}, err
 	}
 	a = old
@@ -978,7 +1110,7 @@ func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bo
 	if err := s.mutable(); err != nil {
 		return App{}, err
 	}
-	a, err := s.Resolve(ctx, ref)
+	a, err := s.resolve(ctx, ref)
 	if err != nil {
 		return App{}, err
 	}
@@ -1005,6 +1137,7 @@ func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bo
 		if err := s.hosts.ChangeApps(ctx, "app "+a.Name+" delete (dry run)", guard); !errors.Is(err, errDryRun) {
 			return App{}, err
 		}
+		a.Env = publicEnv(a.Env)
 		return a, nil
 	}
 	// Refuse before anything stops; the guard below decides.
@@ -1030,9 +1163,17 @@ func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bo
 	delete(s.runs, a.ID)
 	delete(s.deploys, a.ID)
 	delete(s.restartRequired, a.ID)
+	old := s.lingering[a.ID]
+	delete(s.lingering, a.ID)
 	s.mu.Unlock()
+	if old != nil {
+		old.Stop(stopTimeoutOf(a))
+	}
 	s.sweepIfAlone(a.ID, a.UID)
 	s.removeAppFiles(ctx, a)
+	s.mu.Lock()
+	delete(s.appLocks, a.ID)
+	s.mu.Unlock()
 	s.logs.Remove(a.ID)
 	_ = os.Remove(s.layout.MarkerPath(a.ID))
 	s.auditLog(ctx, actor, "app.deleted", a.ID, map[string]any{"before": appDetails(a)})
@@ -1047,7 +1188,7 @@ func (s *Service) PutEnv(ctx context.Context, actor Actor, ref string, vars []En
 		return nil, err
 	}
 	s.mu.Lock()
-	a, err := s.Resolve(ctx, ref)
+	a, err := s.resolve(ctx, ref)
 	var env []EnvVar
 	if err == nil {
 		env, err = mergeEnv(a.Env, vars)
@@ -1129,7 +1270,7 @@ func (s *Service) Start(ctx context.Context, actor Actor, ref string, dryRun boo
 	if err != nil || dryRun {
 		return s.viewOrErr(ctx, a, err)
 	}
-	if err := s.repo.SetRuntimeState(ctx, s.st.DB, a.ID, a.Port, DesiredRunning, ""); err != nil {
+	if err := s.repo.SetDesired(ctx, s.st.DB, a.ID, DesiredRunning, ""); err != nil {
 		return AppView{}, err
 	}
 	if r := s.ensureRun(a); r != nil && a.ActiveVersionID != "" {
@@ -1145,12 +1286,13 @@ func (s *Service) Stop(ctx context.Context, actor Actor, ref string, dryRun bool
 	if err != nil || dryRun {
 		return s.viewOrErr(ctx, a, err)
 	}
-	if err := s.repo.SetRuntimeState(ctx, s.st.DB, a.ID, a.Port, DesiredStopped, ""); err != nil {
+	if err := s.repo.SetDesired(ctx, s.st.DB, a.ID, DesiredStopped, ""); err != nil {
 		return AppView{}, err
 	}
 	if r := s.runOf(a.ID); r != nil {
 		r.sup.Stop(0)
 	}
+	s.endLinger(a.ID)
 	s.auditLog(ctx, actor, "app.stopped", a.ID, nil)
 	return s.Get(ctx, a.ID)
 }
@@ -1173,12 +1315,15 @@ func (s *Service) Restart(ctx context.Context, actor Actor, ref string, dryRun b
 	if err != nil {
 		return AppView{}, err
 	}
-	if err := s.repo.SetRuntimeState(ctx, s.st.DB, a.ID, a.Port, DesiredRunning, ""); err != nil {
+	if err := s.repo.SetDesired(ctx, s.st.DB, a.ID, DesiredRunning, ""); err != nil {
 		release()
 		return AppView{}, err
 	}
 	s.ensureRun(a)
-	s.goSwitch(a.ID, a.ActiveVersionID, switchRestart, actor, release)
+	if !s.goSwitch(a.ID, a.ActiveVersionID, switchRestart, actor, release) {
+		release()
+		return AppView{}, errShuttingDown
+	}
 	s.auditLog(ctx, actor, "app.restarted", a.ID, nil)
 	return s.Get(ctx, a.ID)
 }
@@ -1188,7 +1333,7 @@ func (s *Service) lifecycle(ctx context.Context, ref string) (App, error) {
 	if err := s.mutable(); err != nil {
 		return App{}, err
 	}
-	a, err := s.Resolve(ctx, ref)
+	a, err := s.resolve(ctx, ref)
 	if err != nil {
 		return App{}, err
 	}

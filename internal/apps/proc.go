@@ -139,7 +139,8 @@ func (r *Runner) log() *slog.Logger {
 	return r.Log
 }
 
-// Start empties <app>/tmp (mode clean) and starts version v of app a on port: Node runs "/bin/sh -c
+// Start starts version v of app a on port (the service empties <app>/tmp before a start when no other instance,
+// build or extraction of the app is alive, Ruling T10-2): Node runs "/bin/sh -c
 // <start_command>" in <vid>/app, PHP runs php-fpm in the foreground with the config of phpFPMConfig (written by the
 // launcher into <app>/tmp; the shell creates <app>/data/sessions first). The sandbox grants read access to runtimeDir
 // and <vid>/app, write access to <app>/{data,home,tmp}, binding port and connecting to the config's connect_ports,
@@ -155,13 +156,6 @@ func (r *Runner) Start(ctx context.Context, a App, v Version, runtimeDir string,
 	}
 	dir := r.Layout.AppDir(a.ID)
 	tmp := filepath.Join(dir, "tmp")
-	exit, err := r.RunMode(ctx, a, sandbox.Spec{Mode: sandbox.ModeClean, Target: tmp}, nil, io.Discard)
-	if err == nil && exit.Code != 0 {
-		err = fmt.Errorf("exit code %d", exit.Code)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("apps: empty the tmp folder: %w", err)
-	}
 
 	id := strings.ToLower(rand.Text()[:8])
 	appDir := filepath.Join(r.Layout.VersionDir(a.ID, v.ID), "app")

@@ -29,6 +29,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/runtimes"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -76,6 +77,25 @@ func (e *recExec) Start(ctx context.Context, a apps.App, v apps.Version, rt stri
 	}, inst.Done()), nil
 }
 
+// RunMode writes "clean tmp <app>" for every emptying of <app>/tmp into the journal.
+func (e *recExec) RunMode(ctx context.Context, a apps.App, s sandbox.Spec, stdin *os.File, out io.Writer) (apps.Exit, error) {
+	if s.Mode == sandbox.ModeClean && filepath.Base(s.Target) == "tmp" {
+		e.j.add("clean tmp " + a.Name)
+	}
+	return e.Exec.RunMode(ctx, a, s, stdin, out)
+}
+
+// SweepUID and SweepUIDExcept only write "sweep <uid>" into the journal.
+func (e *recExec) SweepUID(uid int) (int, error) {
+	e.j.add(fmt.Sprintf("sweep %d", uid))
+	return 0, nil
+}
+
+func (e *recExec) SweepUIDExcept(uid int, _ []int) (int, error) {
+	e.j.add(fmt.Sprintf("sweep %d", uid))
+	return 0, nil
+}
+
 // checker passes when the instance answers 200 and writes "healthy <port>" once per port into the journal.
 type checker struct {
 	j    *journal
@@ -109,6 +129,7 @@ type fakeHosts struct {
 	j            *journal
 	mu           sync.Mutex
 	listed, inTx []hosts.Host
+	reloadFails  bool // the next ChangeApps commits and then fails like a failed nginx reload
 }
 
 func (h *fakeHosts) set(listed, inTx []hosts.Host) {
@@ -141,6 +162,12 @@ func (h *fakeHosts) ChangeApps(ctx context.Context, _ string, fn func(ctx contex
 	var port int
 	if err := h.st.DB.QueryRowContext(ctx, h.st.Rebind("SELECT port FROM apps WHERE name = ?"), "shop").Scan(&port); err == nil {
 		h.j.add(fmt.Sprintf("change %d", port))
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.reloadFails {
+		h.reloadFails = false
+		return errors.New("nginx reload failed")
 	}
 	return nil
 }
@@ -317,6 +344,9 @@ func TestAppsService(t *testing.T) {
 	if j.index("change "+strconv.Itoa(p1), 0) < 0 {
 		t.Fatalf("ChangeApps did not store %d: %v", p1, j.all())
 	}
+	if c := j.index("clean tmp shop", 0); c < 0 || c > j.index("start "+strconv.Itoa(p1), 0) {
+		t.Fatalf("tmp not emptied before the lone start: %v", j.all())
+	}
 	eventually(t, "health marker", func() bool { _, err := os.Stat(layout.MarkerPath(shop.ID)); return err == nil })
 	if pub.find(events.AppDeployed, "version_id", v1.ID) == nil {
 		t.Fatal("no app.deployed for v1")
@@ -343,8 +373,14 @@ func TestAppsService(t *testing.T) {
 	if sB < 0 || hB < 0 || cB < 0 || sA < 0 {
 		t.Fatalf("deploy order: %v", j.all()[mark:])
 	}
+	if j.index("clean tmp shop", mark) >= 0 {
+		t.Fatalf("tmp emptied while the old instance served: %v", j.all()[mark:])
+	}
 
-	// Rollback to v1 on a third port.
+	// Rollback to v1 on a third port; nginx does not reload, so the v2 instance keeps running (nginx still routes to it).
+	hs.mu.Lock()
+	hs.reloadFails = true
+	hs.mu.Unlock()
 	if _, err := svc.Rollback(ctx, actor, "shop", false); err != nil {
 		t.Fatal(err)
 	}
@@ -354,8 +390,13 @@ func TestAppsService(t *testing.T) {
 	if p3 == p2 || view.Active.ID != v1.ID || view.PreviousVersionID != v2.ID || view.State.State != apps.StateRunning {
 		t.Fatalf("after rollback: port %d %+v", p3, view.App)
 	}
+	time.Sleep(50 * time.Millisecond) // longer than the drain
+	if j.index("stop "+strconv.Itoa(p2), 0) >= 0 {
+		t.Fatalf("old instance stopped although nginx still routes to it: %v", j.all())
+	}
 
-	// A version whose instance never gets healthy leaves the live version alone.
+	// A version whose instance never gets healthy leaves the live version alone; its instance is stopped.
+	mark = len(j.all())
 	v3, err := upload("shop", "broken", true)
 	if err != nil {
 		t.Fatal(err)
@@ -367,6 +408,15 @@ func TestAppsService(t *testing.T) {
 	if view.Port != p3 || view.Active.ID != v1.ID || view.State.State != apps.StateRunning {
 		t.Fatalf("after broken deploy: %+v", view)
 	}
+	pB := 0
+	for _, l := range j.all()[mark:] {
+		if p, ok := strings.CutPrefix(l, "start "); ok && p != strconv.Itoa(p3) {
+			pB, _ = strconv.Atoi(p)
+		}
+	}
+	if pB == 0 || j.index("stop "+strconv.Itoa(pB), mark) < 0 {
+		t.Fatalf("broken instance not stopped: %v", j.all()[mark:])
+	}
 	if e := pub.find(events.AppDeployFailed, "version_id", v3.ID); e == nil || e.Fields["stage"] != apps.StageHealth || e.Fields["app_name"] != "shop" {
 		t.Fatalf("deploy_failed: %+v", e)
 	}
@@ -376,7 +426,7 @@ func TestAppsService(t *testing.T) {
 
 	// Builds: a failing build, ErrBusy while it runs.
 	cfg := view.Config
-	cfg.BuildCommand = "sleep 0.5; false"
+	cfg.BuildCommand = "sleep 1; false"
 	if _, err := svc.Update(ctx, actor, "shop", apps.AppInput{Config: cfg}, false); err != nil {
 		t.Fatal(err)
 	}
@@ -387,6 +437,23 @@ func TestAppsService(t *testing.T) {
 	if _, err := upload("shop", "v5", false); !errors.Is(err, apps.ErrBusy) {
 		t.Fatalf("upload while building: %v", err)
 	}
+	// Stopping the app while its build runs must not sweep the app uid (the build runs as that uid).
+	eventually(t, "build running", func() bool { d := get("shop").Deploy; return d != nil && d.Stage == apps.DeployBuilding })
+	time.Sleep(50 * time.Millisecond)
+	mark = len(j.all())
+	if _, err := svc.Stop(ctx, actor, "shop", false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "shop stopped", func() bool { return get("shop").State.State == apps.StateStopped })
+	eventually(t, "kept instance stopped", func() bool { return j.index("stop "+strconv.Itoa(p2), 0) >= 0 })
+	time.Sleep(100 * time.Millisecond)
+	if j.index(fmt.Sprintf("sweep %d", shop.UID), mark) >= 0 {
+		t.Fatalf("app uid swept during a build: %v", j.all()[mark:])
+	}
+	if _, err := svc.Start(ctx, actor, "shop", false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "shop running", func() bool { return get("shop").State.State == apps.StateRunning })
 	if d := wait(shop.ID, v4.ID); d.Stage != apps.DeployFailed {
 		t.Fatalf("failed build: %+v", d)
 	}
@@ -406,8 +473,17 @@ func TestAppsService(t *testing.T) {
 	if err != nil || env[0].Value != "" {
 		t.Fatalf("PutEnv keep: %+v %v", env, err)
 	}
-	if a, _ := svc.Resolve(ctx, "shop"); a.Env[0].Value != secret {
-		t.Fatalf("secret not kept: %+v", a.Env)
+	if stored, err := svc.StoredEnv(ctx, "shop"); err != nil || stored[0].Value != secret {
+		t.Fatalf("secret not kept: %+v %v", stored, err)
+	}
+	if a, _ := svc.Resolve(ctx, "shop"); a.Env[0].Value != "" {
+		t.Fatalf("Resolve returns a secret value: %+v", a.Env)
+	}
+	if a, err := svc.Update(ctx, actor, "shop", apps.AppInput{Config: cfg}, false); err != nil || a.Env[0].Value != "" {
+		t.Fatalf("Update returns a secret value: %+v %v", a.Env, err)
+	}
+	if a, err := svc.Update(ctx, actor, "shop", apps.AppInput{Config: cfg}, true); err != nil || a.Env[0].Value != "" {
+		t.Fatalf("Update (dry run) returns a secret value: %+v %v", a.Env, err)
 	}
 	rows, err := st.DB.QueryContext(ctx, st.Rebind("SELECT details_json FROM audit_log WHERE action = ?"), "app.env_updated")
 	if err != nil {

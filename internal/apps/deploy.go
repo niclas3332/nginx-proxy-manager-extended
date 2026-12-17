@@ -180,11 +180,16 @@ func (s *Service) currentDeploy(appID string) *Deploy {
 	return nil
 }
 
-// stageError is a deploy failure at a stage (start, health, switch).
+// stageError is a deploy failure at a stage (start, health, switch); note says what serves traffic now.
 type stageError struct {
-	stage string
-	err   error
+	stage, note string
+	err         error
 }
+
+const (
+	noteLiveUnchanged   = "The live version did not change."
+	noteActiveUnchanged = "The active version did not change."
+)
 
 func (e *stageError) Error() string { return e.err.Error() }
 func (e *stageError) Unwrap() error { return e.err }
@@ -204,7 +209,7 @@ func (s *Service) doSwitch(appID, vid string, kind switchKind, actor Actor) (err
 	defer func() {
 		var se *stageError
 		if err != nil && errors.As(err, &se) && s.opCtx.Err() == nil {
-			s.deployFailed(a, v, se.stage, se.err)
+			s.deployFailed(a, v, se.stage, se.err, se.note)
 		}
 	}()
 	if v.Status != VersionReady {
@@ -229,7 +234,8 @@ func (s *Service) doSwitch(appID, vid string, kind switchKind, actor Actor) (err
 	return nil
 }
 
-// store writes the switch to vid (not for a restart) and the instance port in one ChangeApps (nginx follows).
+// store writes the switch to vid (not for a restart), the instance port (0: unchanged) and an empty stop reason in one
+// ChangeApps (nginx follows). It never writes the desired state, so a Start or Stop stored meanwhile stays.
 func (s *Service) store(ctx context.Context, a App, vid string, kind switchKind, port int) error {
 	return s.hosts.ChangeApps(ctx, "app "+a.Name+" deploy", func(ctx context.Context, tx *sql.Tx, _ hosts.State) error {
 		cur, err := s.repo.Get(ctx, tx, a.ID)
@@ -241,10 +247,7 @@ func (s *Service) store(ctx context.Context, a App, vid string, kind switchKind,
 				return err
 			}
 		}
-		if port == 0 {
-			port = cur.Port
-		}
-		return s.repo.SetRuntimeState(ctx, tx, a.ID, port, cur.DesiredState, "")
+		return s.repo.SetPort(ctx, tx, a.ID, port, true)
 	})
 }
 
@@ -253,7 +256,7 @@ func (s *Service) store(ctx context.Context, a App, vid string, kind switchKind,
 func (s *Service) switchLive(ctx context.Context, a App, v Version, kind switchKind, r *appRun) error {
 	rt, err := s.runtimeDir(a)
 	if err != nil {
-		return &stageError{StageStart, err}
+		return &stageError{StageStart, noteLiveUnchanged, err}
 	}
 	select {
 	case s.startSlots <- struct{}{}:
@@ -264,7 +267,7 @@ func (s *Service) switchLive(ctx context.Context, a App, v Version, kind switchK
 	<-s.startSlots
 	if err != nil {
 		s.npmeLine(a.ID, "start failed: "+err.Error())
-		return &stageError{StageStart, err}
+		return &stageError{StageStart, noteLiveUnchanged, err}
 	}
 	stopB := func() {
 		b.Stop(stopTimeoutOf(a))
@@ -273,16 +276,22 @@ func (s *Service) switchLive(ctx context.Context, a App, v Version, kind switchK
 	s.updateDeploy(a.ID, v.ID, func(d *Deploy) { d.Stage = DeployHealth })
 	if err := s.awaitHealthy(ctx, a, b); err != nil {
 		stopB()
-		return &stageError{StageHealth, err}
+		return &stageError{StageHealth, noteLiveUnchanged, err}
 	}
 	s.updateDeploy(a.ID, v.ID, func(d *Deploy) { d.Stage = DeploySwitching })
+	reloadFailed := false
 	if err := s.store(ctx, a, v.ID, kind, b.Port); err != nil {
 		if !s.portStored(a.ID, b.Port) {
 			stopB()
-			return &stageError{StageSwitch, err}
+			return &stageError{StageSwitch, noteLiveUnchanged, err}
 		}
-		// Stored, but nginx did not reload: the next reload routes to B.
-		s.log.Error("app deploy stored but nginx was not reloaded", "app", a.Name, "error", err)
+		// Stored, but nginx did not reload (nginx.reload_failed is raised by the proxy service): nginx still routes
+		// to A, so A keeps running next to B until the next successful nginx change of the app (endLinger).
+		reloadFailed = true
+		s.log.Error("app deploy stored but nginx was not reloaded; the old instance keeps running", "app", a.Name, "error", err)
+		s.npmeLine(a.ID, "nginx was not reloaded after the switch; the old instance keeps serving until the next successful change")
+	} else {
+		s.endLinger(a.ID)
 	}
 	old, ok := r.sup.Adopt(b)
 	if !ok {
@@ -292,6 +301,10 @@ func (s *Service) switchLive(ctx context.Context, a App, v Version, kind switchK
 		if cur, err := s.repo.Get(context.WithoutCancel(ctx), s.st.DB, a.ID); err == nil && cur.DesiredState == DesiredRunning && !s.isClosed() {
 			r.sup.Start()
 		}
+		return nil
+	}
+	if reloadFailed {
+		s.linger(a, old)
 		return nil
 	}
 	select {
@@ -347,8 +360,10 @@ func (s *Service) switchCold(ctx context.Context, a App, v Version, kind switchK
 			se = nil
 		}
 		if se != nil {
-			return &stageError{StageSwitch, se}
+			return &stageError{StageSwitch, noteActiveUnchanged, se}
 		}
+	} else {
+		s.endLinger(a.ID)
 	}
 	if r == nil || a.DesiredState != DesiredRunning || s.isClosed() {
 		return nil
@@ -379,17 +394,22 @@ func (s *Service) switchCold(ctx context.Context, a App, v Version, kind switchK
 				if snap.LastExit != nil {
 					msg += " (" + exitText(*snap.LastExit) + ")"
 				}
-				return &stageError{StageHealth, errors.New(msg)}
+				return &stageError{StageHealth, coldNote(v), errors.New(msg)}
 			}
 		}
 		select {
 		case <-tick.C:
 		case <-limit:
-			return &stageError{StageHealth, errors.New("the new instance did not become healthy in time")}
+			return &stageError{StageHealth, coldNote(v), errors.New("the new instance did not become healthy in time")}
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
+}
+
+// coldNote: a deploy of an app without a serving instance stored the new version before starting it.
+func coldNote(v Version) string {
+	return fmt.Sprintf("Version %d is the active version, but its instance did not start.", v.Number)
 }
 
 // publishDeployed raises app.deployed for a version that went live.

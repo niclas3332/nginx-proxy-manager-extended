@@ -190,8 +190,8 @@ func (r *Repo) Insert(ctx context.Context, q hosts.DBTX, a *App) error {
 	return nil
 }
 
-// Update writes name, runtime, config, env and disk_bytes. Port, desired state and stop reason go through
-// SetRuntimeState, the version IDs through SetActive, next_number through InsertVersion.
+// Update writes name, runtime, config, env and disk_bytes. The port goes through SetPort, desired state and stop
+// reason through SetDesired, the version IDs through SetActive, next_number through InsertVersion.
 func (r *Repo) Update(ctx context.Context, q hosts.DBTX, a App) error {
 	cfg, err := json.Marshal(a.Config)
 	if err != nil {
@@ -268,10 +268,28 @@ func (r *Repo) Delete(ctx context.Context, q hosts.DBTX, id string) error {
 	return nil
 }
 
-// SetRuntimeState stores the port, desired state and stop reason. It does not change updated_at
-// (that stamps changes of the app definition, not of its processes).
-func (r *Repo) SetRuntimeState(ctx context.Context, q hosts.DBTX, id string, port int, desired, stopReason string) error {
-	n, err := r.exec(ctx, q, "UPDATE apps SET port = ?, desired_state = ?, stop_reason = ? WHERE id = ?", port, desired, stopReason, id)
+// SetPort stores the instance port (0 keeps the stored one); with clearStopReason also an empty stop reason (a
+// deploy ends a guard stop). It writes no other column, so it never overwrites a desired state stored meanwhile.
+// Like SetDesired it does not change updated_at (that stamps changes of the app definition, not of its processes).
+func (r *Repo) SetPort(ctx context.Context, q hosts.DBTX, id string, port int, clearStopReason bool) error {
+	switch {
+	case port != 0 && clearStopReason:
+		return r.runtimeUpdate(ctx, q, "UPDATE apps SET port = ?, stop_reason = '' WHERE id = ?", port, id)
+	case port != 0:
+		return r.runtimeUpdate(ctx, q, "UPDATE apps SET port = ? WHERE id = ?", port, id)
+	case clearStopReason:
+		return r.runtimeUpdate(ctx, q, "UPDATE apps SET stop_reason = '' WHERE id = ?", id)
+	}
+	return nil
+}
+
+// SetDesired stores the desired state and stop reason (never the port).
+func (r *Repo) SetDesired(ctx context.Context, q hosts.DBTX, id, desired, stopReason string) error {
+	return r.runtimeUpdate(ctx, q, "UPDATE apps SET desired_state = ?, stop_reason = ? WHERE id = ?", desired, stopReason, id)
+}
+
+func (r *Repo) runtimeUpdate(ctx context.Context, q hosts.DBTX, query string, args ...any) error {
+	n, err := r.exec(ctx, q, query, args...)
 	if err != nil {
 		return err
 	}

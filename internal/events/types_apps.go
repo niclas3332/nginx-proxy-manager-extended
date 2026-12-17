@@ -31,7 +31,7 @@ func init() {
 	})
 	Register(Type{
 		ID: AppDeployFailed, Name: "App deploy failed", Severity: Warning, HostScoped: true,
-		Description: "Extracting, building, starting or switching to a new version of an app failed; the old version stays live.",
+		Description: "Extracting, building, starting or switching to a new version of an app failed. The message says which version serves traffic now.",
 		Fields:      []string{"app_id", "app_name", "version_id", "version_number", "stage", "error"},
 	})
 }

@@ -194,7 +194,7 @@ func (s *Service) Upload(ctx context.Context, actor Actor, ref string, body io.R
 		if err := s.repo.UpdateVersion(ctx, s.st.DB, v); err != nil {
 			s.log.Error("storing a failed app version failed", "app", a.Name, "version", v.ID, "error", err)
 		}
-		s.deployFailed(a, v, StageExtract, xerr)
+		s.deployFailed(a, v, StageExtract, xerr, "The live version did not change.")
 		return Version{}, xerr
 	}
 	v.Files, v.SizeBytes, v.Status = int(u.Files), u.Bytes, VersionReady
@@ -237,7 +237,7 @@ func (s *Service) extract(ctx context.Context, a App, vid string, f *os.File) (s
 	}
 	var out bytes.Buffer
 	spec := sandbox.Spec{Mode: sandbox.ModeExtract, ExtractDst: filepath.Join(s.layout.VersionDir(a.ID, vid), "app"), ExtractLimits: lim}
-	exit, err := s.exec.RunMode(ctx, a, spec, f, &out)
+	exit, err := s.runMode(ctx, a, spec, f, &out)
 	var le *LaunchError
 	switch {
 	case errors.As(err, &le) && le.Code == sandbox.ExitNoSpace:
@@ -422,7 +422,7 @@ func (s *Service) runBuild(j buildJob) {
 	}
 	if exitErr != nil {
 		s.finishDeploy(a.ID, v.ID, exitErr)
-		s.deployFailed(a, v, StageBuild, exitErr)
+		s.deployFailed(a, v, StageBuild, exitErr, "The live version did not change.")
 		return
 	}
 	s.prune(ctx, a.ID)
@@ -455,7 +455,7 @@ func (s *Service) build(a App, v Version, timeout time.Duration) error {
 	}
 	ctx, cancel := context.WithTimeout(s.opCtx, timeout)
 	defer cancel()
-	exit, err := s.exec.RunMode(ctx, a, spec, nil, &capWriter{w: f, left: maxBuildLog})
+	exit, err := s.runMode(ctx, a, spec, nil, &capWriter{w: f, left: maxBuildLog})
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		return fmt.Errorf("the build did not finish within %d minutes", int(timeout/time.Minute))
@@ -665,7 +665,7 @@ func (s *Service) removeOwned(ctx context.Context, a App, dir string, remove boo
 		return
 	}
 	if a.UID > UIDBase && a.UID <= UIDBase+maxSlot {
-		exit, err := s.exec.RunMode(ctx, a, sandbox.Spec{Mode: sandbox.ModeClean, Target: dir}, nil, io.Discard)
+		exit, err := s.runMode(ctx, a, sandbox.Spec{Mode: sandbox.ModeClean, Target: dir}, nil, io.Discard)
 		if err == nil && exit.Code != 0 {
 			err = fmt.Errorf("exit code %d", exit.Code)
 		}
@@ -680,14 +680,15 @@ func (s *Service) removeOwned(ctx context.Context, a App, dir string, remove boo
 	}
 }
 
-// deployFailed publishes app.deploy_failed (key = app ID) and writes the reason into the app's log.
-func (s *Service) deployFailed(a App, v Version, stage string, err error) {
+// deployFailed publishes app.deploy_failed (key = app ID) and writes the reason into the app's log. note says what
+// serves traffic now (it differs between a live switch and a start of a stopped app).
+func (s *Service) deployFailed(a App, v Version, stage string, err error, note string) {
 	msg := shortErr(err)
 	s.npmeLine(a.ID, fmt.Sprintf("version %d: %s failed: %s", v.Number, stage, msg))
 	s.events.Publish(events.Event{
 		Type: events.AppDeployFailed, Key: a.ID, HostIDs: s.hostIDs(context.Background(), a.ID),
 		Title:   fmt.Sprintf("App deploy failed: %s #%d", a.Name, v.Number),
-		Message: fmt.Sprintf("Version %d of %s failed at stage %s: %s", v.Number, a.Name, stage, msg),
+		Message: fmt.Sprintf("Version %d of %s failed at stage %s: %s %s", v.Number, a.Name, stage, msg, note),
 		Fields: map[string]string{
 			"app_id": a.ID, "app_name": a.Name, "version_id": v.ID, "version_number": fmt.Sprint(v.Number), "stage": stage, "error": msg,
 		},
