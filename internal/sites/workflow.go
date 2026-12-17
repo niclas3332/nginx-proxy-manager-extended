@@ -3,6 +3,7 @@ package sites
 import (
 	"bytes"
 	"fmt"
+	"path"
 	"regexp"
 	"strings"
 	"text/template"
@@ -39,11 +40,16 @@ var (
 	branchRe     = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,100}$`)
 	nodeVersion  = regexp.MustCompile(`^(?:[0-9]{2}|lts/\*)$`)
 	outputDirRe  = regexp.MustCompile(`^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$`)
-	assetNameRe  = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}\.zip$`)
+	assetNameRe  = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._-]{0,99}\.zip$`) // no leading - (gh would read a flag)
 	deployURLRe  = regexp.MustCompile(`^https://[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?::[0-9]{1,5})?/api/deploy$`)
 	siteIDRe     = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 	yamlReserved = regexp.MustCompile(`(?i)^(?:true|false|null|yes|no|on|off|y|n|~|[-+]?[0-9.][0-9._]*(?:e[-+]?[0-9]+)?)$`)
 )
+
+// isControlOrLineSep matches control characters and U+2028/U+2029, which a YAML parser may read as a line break.
+func isControlOrLineSep(r rune) bool {
+	return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp)
+}
 
 func wfInvalid(field, reason string) error {
 	return &hosts.ValidationError{Field: field, Reason: reason}
@@ -105,6 +111,9 @@ func GenerateWorkflow(in WorkflowInput) (Workflow, error) {
 			return Workflow{}, wfInvalid("output_dir", "must not contain .. or a part that starts with -")
 		}
 	}
+	if path.Clean(in.OutputDir) == "." { // the archive would be written into the folder that is packed
+		return Workflow{}, wfInvalid("output_dir", "must be a folder inside the repository, not the repository itself")
+	}
 	in.BuildCommand = strings.TrimSpace(in.BuildCommand)
 	if in.BuildCommand == "" {
 		switch in.PackageManager {
@@ -115,8 +124,8 @@ func GenerateWorkflow(in WorkflowInput) (Workflow, error) {
 		}
 	}
 	if !utf8.ValidString(in.BuildCommand) || utf8.RuneCountInString(in.BuildCommand) > 200 ||
-		strings.ContainsFunc(in.BuildCommand, unicode.IsControl) || strings.Contains(in.BuildCommand, "${{") {
-		return Workflow{}, wfInvalid("build_command", "must be one line of at most 200 characters without control characters or ${{")
+		strings.ContainsFunc(in.BuildCommand, isControlOrLineSep) || strings.Contains(in.BuildCommand, "${{") {
+		return Workflow{}, wfInvalid("build_command", "must be one line of at most 200 characters without control characters, line separators or ${{")
 	}
 	if err := ValidateName(in.SiteName); err != nil {
 		return Workflow{}, err
@@ -131,7 +140,7 @@ func GenerateWorkflow(in WorkflowInput) (Workflow, error) {
 		in.AssetName = "site.zip"
 	}
 	if in.Variant == "pull" && !assetNameRe.MatchString(in.AssetName) {
-		return Workflow{}, wfInvalid("asset_name", "must be a file name of letters, digits, . _ - ending in .zip")
+		return Workflow{}, wfInvalid("asset_name", "must be a file name of letters, digits, . _ - ending in .zip, not starting with -")
 	}
 
 	v := wfView{In: in, Branch: yamlScalar(in.Branch), Pnpm: in.PackageManager == "pnpm", Node: in.PackageManager != "none",

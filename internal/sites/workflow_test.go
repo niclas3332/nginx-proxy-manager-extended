@@ -81,17 +81,23 @@ func TestWorkflow(t *testing.T) {
 	})
 	t.Run("rejects", func(t *testing.T) {
 		cases := map[string]func(*WorkflowInput){
-			"branch":            func(in *WorkflowInput) { in.Branch = "a..b" },
-			"branch ":           func(in *WorkflowInput) { in.Branch = "a b" },
-			"output_dir":        func(in *WorkflowInput) { in.OutputDir = "../x" },
-			"output_dir/":       func(in *WorkflowInput) { in.OutputDir = "/abs" },
-			"build_command":     func(in *WorkflowInput) { in.BuildCommand = "a\nb" },
-			"node_version":      func(in *WorkflowInput) { in.NodeVersion = "latest" },
-			"variant":           func(in *WorkflowInput) { in.Variant = "ftp" },
-			"host_id":           func(in *WorkflowInput) { in.DeployURL = "" },
-			"host_id url":       func(in *WorkflowInput) { in.DeployURL = `https://x.example.test/api/deploy" ; id #` },
-			"asset_name":        func(in *WorkflowInput) { in.Variant = "pull"; in.AssetName = "a b.zip" },
-			"build_command ${{": func(in *WorkflowInput) { in.BuildCommand = "echo ${{ secrets.X }}" },
+			"branch":             func(in *WorkflowInput) { in.Branch = "a..b" },
+			"branch ":            func(in *WorkflowInput) { in.Branch = "a b" },
+			"output_dir":         func(in *WorkflowInput) { in.OutputDir = "../x" },
+			"output_dir/":        func(in *WorkflowInput) { in.OutputDir = "/abs" },
+			"build_command":      func(in *WorkflowInput) { in.BuildCommand = "a\nb" },
+			"node_version":       func(in *WorkflowInput) { in.NodeVersion = "latest" },
+			"variant":            func(in *WorkflowInput) { in.Variant = "ftp" },
+			"host_id":            func(in *WorkflowInput) { in.DeployURL = "" },
+			"host_id url":        func(in *WorkflowInput) { in.DeployURL = `https://x.example.test/api/deploy" ; id #` },
+			"asset_name":         func(in *WorkflowInput) { in.Variant = "pull"; in.AssetName = "a b.zip" },
+			"build_command ${{":  func(in *WorkflowInput) { in.BuildCommand = "echo ${{ secrets.X }}" },
+			"asset_name -":       func(in *WorkflowInput) { in.Variant = "pull"; in.AssetName = "-x.zip" },
+			"build_command 2028": func(in *WorkflowInput) { in.BuildCommand = "a\u2028b" },
+			"build_command 2029": func(in *WorkflowInput) { in.BuildCommand = "a\u2029b" },
+			"output_dir .":       func(in *WorkflowInput) { in.OutputDir = "." },
+			"output_dir ./":      func(in *WorkflowInput) { in.OutputDir = "./" },
+			"output_dir ./.":     func(in *WorkflowInput) { in.OutputDir = "./." },
 		}
 		for name, mod := range cases {
 			_, err := gen(mod)
