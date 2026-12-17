@@ -43,7 +43,7 @@ function NeedsWrite({ back }: { back: string }) {
 function useFormData() {
   const can = useCan();
   const hosts = useHosts(can("hosts:read"));
-  const settings = useUptimeSettings(can("uptime:read"));
+  const settings = useUptimeSettings(can("uptime:read", "*"));
   return { hosts: hosts.data ?? null, icmpAvailable: settings.data?.icmp_available };
 }
 
@@ -76,7 +76,7 @@ function EditMonitor({ id }: { id: string }) {
       <QueryState query={monitor}>
         {(m: Monitor) =>
           // A monitor of a host follows the grants of the host; one without host needs the scope on all hosts.
-          !(m.host_id ? can("uptime:write", "host", m.host_id) : can("uptime:write")) ? (
+          !(m.host_id ? can("uptime:write", "host", m.host_id) : can("uptime:write", "*")) ? (
             <NeedsWrite back={back} />
           ) : (
             <>
@@ -109,7 +109,7 @@ function NewMonitor() {
     <>
       <BackLink to="/uptime" label="Uptime" />
       <PageHeader title="New monitor" description={description} />
-      {can("uptime:write") ? (
+      {can("uptime:write", "*") ? (
         <MonitorForm
           hosts={hosts}
           hostName={null}

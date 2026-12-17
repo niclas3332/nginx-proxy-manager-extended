@@ -76,7 +76,7 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Uptime**: monitors, incidents and status pages (see [Uptime monitoring](#uptime-monitoring)). The hosts list shows a status dot per host and the dashboard an uptime card.
 - **Tokens**: API tokens with scopes and resource grants.
 - **Audit log**: who changed what and when.
-- **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
+- **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), uptime settings (default checks, result retention, ping state), the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
 - **Account**: change the password, turn two-factor login (TOTP) on or off, passkeys (on the admin domain).
 - **API docs**: the OpenAPI reference, where you can also send requests.
 
@@ -426,16 +426,16 @@ npme checks whether your services answer and tells you when they do not. Open **
 | `http` | An HTTP or HTTPS URL (no user name or password in the URL) | method `GET` or `HEAD` (`GET`); expected status as codes and ranges, up to 10 parts, for example `200-399` (`200-399`); optional keyword, mode `present` or `absent`, searched case-sensitively in the first 1 MiB of the decoded body; maximum response time in ms (`0` = off); follow redirects, at most 5 (on); verify the TLS certificate (on); optional `Host` header. No custom headers, no credentials. |
 | `tcp` | A TCP connection to host and port | host, port |
 | `ping` | ICMP echo to a host: 3 requests 500 ms apart, up when one reply arrives | host |
-| `cert` | The TLS certificate of host and port | port (`443`), server name for SNI (the host), warn when fewer than `days` days are left (14, 1 to 365), verify chain and name (on) |
+| `cert` | The TLS certificate of host and port | port (`443`), server name for SNI (the host), fail when fewer than `days` days are left (14, 1 to 365), verify chain and name (on) |
 | `passive` | The real traffic of a host (see below) | error rate in percent (50, 5 to 100), minimum requests (10, 1 to 100000), window in minutes (5, 1 to 60) |
 
-Common settings: interval 20 to 86400 seconds (default 60; `cert` 6 hours; `passive` always 60 seconds), timeout 1 to 60 seconds and shorter than the interval (default 10; `cert` 15), failure threshold 1 to 10 (default 3; `passive` 2), severity `warning` or `critical` (default `warning`). An `http` check on an HTTPS URL also remembers the expiry date of the certificate. At most 1000 monitors.
+Common settings: interval 20 to 86400 seconds (default 60; `cert` 6 hours; `passive` always 60 seconds), timeout 1 to 60 seconds and shorter than the interval (default 10; `cert` 15), failure threshold 1 to 10 (default 3; `passive` 2), severity `warning` or `critical` (default `warning`). An `http` check on an HTTPS URL also remembers the expiry date of the certificate. At most 1000 monitors of your own (default checks do not count).
 
 ### Default checks
 
 Every proxy host gets two monitors by itself, and every stream host with protocol `tcp` or `both` gets one TCP monitor. Redirect, 404, admin and status page hosts and UDP-only streams get none.
 
-- **HTTP check** (named like the host): npme asks the **upstream directly**, the way nginx does: scheme, forward host and port of the host, with the first domain as `Host` header, TLS certificate not verified, no redirects followed. Any answer below 500 counts as up (`100-499`). It does not go through nginx on purpose: the host's network restriction, access list or HTTPS redirect would answer 403, 401 or 301 instead of your service, and every probe would show up in your analytics. nginx itself is covered by `/healthz` and the metric `npme_nginx_up`. A broken nginx server block of one host (for example a faulty snippet) is therefore not found by this check: add an `http` monitor with the public URL for that.
+- **HTTP check** (named like the host): npme asks the **upstream directly**, the way nginx does: scheme, forward host and port of the host, with the first domain without a wildcard as `Host` header (or, if all domains are wildcards, the first one without `*.`), TLS certificate not verified, no redirects followed. Any answer below 500 counts as up (`100-499`). It does not go through nginx on purpose: the host's network restriction, access list or HTTPS redirect would answer 403, 401 or 301 instead of your service, and every probe would show up in your analytics. nginx itself is covered by `/healthz` and the metric `npme_nginx_up`. A broken nginx server block of one host (for example a faulty snippet) is therefore not found by this check: add an `http` monitor with the public URL for that.
 - **Traffic check** (named `<host> (traffic)`): see the next section.
 - **TCP check** for stream hosts.
 

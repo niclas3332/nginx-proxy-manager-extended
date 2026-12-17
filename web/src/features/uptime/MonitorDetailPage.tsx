@@ -50,7 +50,7 @@ function BackLink() {
 /** Scope check for one monitor: through its host, or on all resources for a monitor without host. */
 function useCanMonitor() {
   const can = useCan();
-  return (scope: string, m: Monitor) => (m.host_id ? can(scope, "host", m.host_id) : can(scope));
+  return (scope: string, m: Monitor) => (m.host_id ? can(scope, "host", m.host_id) : can(scope, "*"));
 }
 
 function Tile({ label, children }: { label: string; children: ReactNode }) {
@@ -368,7 +368,7 @@ function Details({ m }: { m: Monitor }) {
   const canMonitor = useCanMonitor();
   const can = useCan();
   const hostNames = useHostNames();
-  const settings = useUptimeSettings(can("uptime:read"));
+  const settings = useUptimeSettings(can("uptime:read", "*"));
   const check = useCheckMonitor();
   const toggle = useSetMonitorEnabled();
   const del = useDeleteMonitor();

@@ -60,6 +60,9 @@ function MonitorRow({ m, canWrite }: { m: Monitor; canWrite: boolean }) {
         <label htmlFor={id} className="text-[13px] whitespace-nowrap" aria-hidden>
           Check this host
         </label>
+        {m.paused_reason === "host_disabled" && (
+          <span className="text-[13px] whitespace-nowrap text-muted">Paused while the host is disabled</span>
+        )}
       </div>
       <Link
         to={`/uptime/monitors/${m.id}`}

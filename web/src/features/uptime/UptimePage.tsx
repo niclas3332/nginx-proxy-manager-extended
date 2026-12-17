@@ -30,7 +30,7 @@ export function UptimePage() {
         description="npme checks your hosts and other addresses on a schedule and opens an incident when a check keeps failing. Notification rules can tell you when a monitor goes down or comes back."
         actions={
           current === "monitors"
-            ? can("uptime:write") && (
+            ? can("uptime:write", "*") && (
                 <Button asChild>
                   <Link to="/uptime/monitors/new">
                     <Plus aria-hidden />

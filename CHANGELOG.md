@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The image honours `TZ` without a system time zone database.
 - New scopes `uptime:write` and `uptime:delete` (sensitive). The `ai-agent` token preset includes `uptime:write`.
 - After the upgrade, every proxy host and every TCP stream host gets default checks. They only read from the upstream and from your traffic; turn this off in Settings → Uptime (existing checks stay, pause the ones you do not want).
+- Notification rules with the event type `*` (all events) also match the new uptime events: within about 2 minutes after the upgrade, such a rule gets `uptime.monitor_down` for every host whose upstream does not answer.
 - The Compose files set `net.ipv4.ping_group_range`, which ping monitors need.
 
 ## [0.1.0] - 2026-12-17

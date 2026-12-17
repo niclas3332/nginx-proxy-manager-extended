@@ -108,7 +108,7 @@ export function UptimeCard() {
               title="No monitors yet"
               description="A monitor checks a host, address, port or certificate on a schedule."
               action={
-                can("uptime:write") && (
+                can("uptime:write", "*") && (
                   <Button asChild size="sm">
                     <Link to="/uptime/monitors/new">
                       <Plus aria-hidden />

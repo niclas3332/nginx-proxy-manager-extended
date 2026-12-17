@@ -205,7 +205,7 @@ export function MonitorForm({
     if (form.getValues("threshold") === prev.threshold) form.setValue("threshold", d.threshold, { shouldDirty: true });
     // A traffic check needs a proxy host: a chosen host of another kind is not in its host list.
     const hostId = form.getValues("hostId");
-    if (next === "passive" && hostId && !hosts?.some((h) => h.id === hostId && h.kind === "proxy")) {
+    if (next === "passive" && hostId && hosts && !hosts.some((h) => h.id === hostId && h.kind === "proxy")) {
       form.setValue("hostId", "", { shouldDirty: true });
     }
   };
@@ -483,7 +483,7 @@ export function MonitorForm({
             <FormField label="Server name" help="Name sent in the TLS handshake (SNI). Empty: the host." error={err("cert.serverName")}>
               <Input mono placeholder="shop.example.com" {...form.register("cert.serverName")} />
             </FormField>
-            <FormField label="Warn days" help="Fails when fewer days are left." error={err("cert.days")}>
+            <FormField label="Minimum days left" help="Fails when fewer days are left." error={err("cert.days")}>
               <Input
                 type="number"
                 inputMode="numeric"

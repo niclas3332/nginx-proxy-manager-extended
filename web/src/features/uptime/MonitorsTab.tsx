@@ -114,7 +114,7 @@ function MonitorsTable({ monitors, hostNames }: { monitors: Monitor[]; hostNames
 export function MonitorsTab() {
   const can = useCan();
   const monitors = useMonitors();
-  const settings = useUptimeSettings(can("uptime:read"));
+  const settings = useUptimeSettings(can("uptime:read", "*"));
   const hostNames = useHostNames();
   const [params, setParams] = useSearchParams();
   const q = params.get("q") ?? "";
@@ -142,7 +142,7 @@ export function MonitorsTab() {
           title="No monitors yet"
           description="npme gives every proxy host and TCP stream a default check. Add a monitor to watch any other address, port or certificate."
           action={
-            can("uptime:write") && (
+            can("uptime:write", "*") && (
               <Button asChild>
                 <Link to="/uptime/monitors/new">Add monitor</Link>
               </Button>
