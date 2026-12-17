@@ -59,7 +59,8 @@ type appLog struct {
 	count   int   // lines stored in that second
 	dropped int   // lines dropped since the last note
 
-	subs map[chan Line]struct{}
+	subs    map[chan Line]struct{}
+	removed bool // Remove was called: writers still running store nothing
 }
 
 // NewLogStore returns a store that writes the log files of an app into dirOf(appID) (the folder must exist).
@@ -121,10 +122,35 @@ func (s *LogStore) Subscribe(appID string) (<-chan Line, func()) {
 	return ch, func() {
 		once.Do(func() {
 			al.mu.Lock()
-			delete(al.subs, ch)
-			al.mu.Unlock()
-			close(ch)
+			defer al.mu.Unlock()
+			if _, ok := al.subs[ch]; ok { // else Remove closed it already
+				delete(al.subs, ch)
+				close(ch)
+			}
 		})
+	}
+}
+
+// Remove forgets a deleted app: its lines, its open app.log and its subscribers (their channels are closed). Writers
+// still running store nothing more.
+func (s *LogStore) Remove(appID string) {
+	s.mu.Lock()
+	al := s.apps[appID]
+	delete(s.apps, appID)
+	s.mu.Unlock()
+	if al == nil {
+		return
+	}
+	al.mu.Lock()
+	defer al.mu.Unlock()
+	al.removed, al.ring = true, nil
+	if al.file != nil {
+		al.file.Close()
+		al.file = nil
+	}
+	for ch := range al.subs {
+		delete(al.subs, ch)
+		close(ch)
 	}
 }
 
@@ -157,6 +183,9 @@ func (s *LogStore) flushDrops(al *appLog, appID, instance string, now time.Time)
 
 // store puts l into the ring, the file and the subscribers. Called with al.mu held.
 func (s *LogStore) store(al *appLog, appID string, l Line) {
+	if al.removed {
+		return
+	}
 	if len(al.ring) < logRingLines {
 		al.ring = append(al.ring, l)
 	} else {

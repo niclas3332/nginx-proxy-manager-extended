@@ -85,6 +85,15 @@ func testAction(action string) int {
 		signal.Ignore(syscall.SIGTERM)
 		fmt.Println("ignoring")
 		time.Sleep(5 * time.Minute)
+	case "setsid-child":
+		d := child("sleep")
+		d.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := d.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, "sleep:", err)
+			return 1
+		}
+		fmt.Println("ready")
+		time.Sleep(5 * time.Minute)
 	case "sleep":
 		time.Sleep(5 * time.Minute)
 	default:
@@ -149,14 +158,7 @@ func TestStopApp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if lines := r.Logs.Tail(a.ID, 10, "stdout", time.Time{}); len(lines) > 0 && lines[len(lines)-1].Text == "ready" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the app did not get ready; logs %+v", r.Logs.Tail(a.ID, 20, "", time.Time{}))
-		}
-	}
+	waitReady(t, r, a.ID, 1)
 
 	began := time.Now()
 	exit = inst.Stop(time.Second)
@@ -192,6 +194,41 @@ func TestStopApp(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Error("Done did not report the exit")
+	}
+
+	// A child in its own session (setsid) while the instance runs: a zero-downtime deploy stops only the old
+	// instance (no uid sweep), so Stop itself must end it, also when everything ends on SIGTERM.
+	inst, err = r.Start(ctx, a, Version{ID: "v1", AppID: a.ID}, runtimeDir, 20001, []string{"NPME_TEST_ACTION=setsid-child"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitReady(t, r, a.ID, 2)
+	began = time.Now()
+	inst.Stop(5 * time.Second)
+	if d := time.Since(began); d >= 5*time.Second {
+		t.Errorf("Stop took %v: SIGTERM should have ended everything", d)
+	}
+	if pids := uidProcs(t, appUID, false); len(pids) != 0 {
+		t.Errorf("after Stop uid %d has processes %v, want none (the setsid child belongs to the instance)", appUID, pids)
+	}
+}
+
+// waitReady waits until the app's stdout has logged "ready" n times.
+func waitReady(t *testing.T, r *Runner, appID string, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		count := 0
+		for _, l := range r.Logs.Tail(appID, 100, "stdout", time.Time{}) {
+			if l.Text == "ready" {
+				count++
+			}
+		}
+		if count >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the app did not get ready; logs %+v", r.Logs.Tail(appID, 20, "", time.Time{}))
+		}
 	}
 }
 

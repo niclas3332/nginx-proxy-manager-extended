@@ -271,6 +271,9 @@ func (r *Runner) RunMode(ctx context.Context, a App, s sandbox.Spec, stdin *os.F
 	if cancelled != nil {
 		return c.exit, cancelled
 	}
+	if filter.errText == "" && c.exit.Code == sandbox.ExitExec {
+		filter.errText = filter.execErr // build mode: the exec of the build command failed
+	}
 	if filter.errText != "" {
 		return c.exit, &LaunchError{Code: c.exit.Code, Text: filter.errText}
 	}
@@ -329,31 +332,32 @@ func reopenReadOnly(f *os.File) (*os.File, error) {
 
 // processEnv builds the environment of Ruling 20 from scratch, followed by the app's own variables.
 func processEnv(a App, runtimeDir, appDir string, port int, appEnv []string) []string {
-	env := []string{
-		"PATH=" + runtimeDir + "/bin:/usr/bin:/bin",
-		"HOME=" + filepath.Join(appDir, "home"),
-		"TMPDIR=" + filepath.Join(appDir, "tmp"),
-		"LANG=C.UTF-8",
-		"PORT=" + strconv.Itoa(port),
-		"HOST=127.0.0.1",
-		"HOSTNAME=127.0.0.1", // Next.js standalone binds to HOSTNAME
-	}
-	if tz := os.Getenv("TZ"); tz != "" {
-		env = append(env, "TZ="+tz)
-	}
 	given := map[string]string{}
 	for _, e := range appEnv {
 		name, value, _ := strings.Cut(e, "=")
 		given[name] = value
 	}
-	nodeOptions := ""
+	env := []string{
+		"PATH=" + runtimeDir + "/bin:/usr/bin:/bin",
+		"HOME=" + filepath.Join(appDir, "home"),
+		"TMPDIR=" + filepath.Join(appDir, "tmp"),
+		"PORT=" + strconv.Itoa(port),
+		"HOST=127.0.0.1",
+		"HOSTNAME=127.0.0.1", // Next.js standalone binds to HOSTNAME
+	}
+	// Defaults the app may set itself: each name appears once (a direct exec reads the first one through getenv).
+	defaults := [][2]string{{"LANG", "C.UTF-8"}, {"TZ", os.Getenv("TZ")}}
 	if a.Runtime == RuntimeNode {
-		if _, ok := given["NODE_ENV"]; !ok {
-			env = append(env, "NODE_ENV=production")
+		defaults = append(defaults, [2]string{"NODE_ENV", "production"})
+	}
+	for _, d := range defaults {
+		if _, ok := given[d[0]]; !ok && d[1] != "" {
+			env = append(env, d[0]+"="+d[1])
 		}
-		if opts := given["NODE_OPTIONS"]; a.Config.MemoryLimitMB > 0 && !strings.Contains(opts, "--max-old-space-size") {
-			nodeOptions = strings.TrimSpace(opts + " --max-old-space-size=" + strconv.Itoa(a.Config.MemoryLimitMB*3/4))
-		}
+	}
+	nodeOptions := ""
+	if opts := given["NODE_OPTIONS"]; a.Runtime == RuntimeNode && a.Config.MemoryLimitMB > 0 && !strings.Contains(opts, "--max-old-space-size") {
+		nodeOptions = strings.TrimSpace(opts + " --max-old-space-size=" + strconv.Itoa(a.Config.MemoryLimitMB*3/4))
 	}
 	for _, e := range appEnv {
 		if nodeOptions != "" && strings.HasPrefix(e, "NODE_OPTIONS=") {
@@ -414,6 +418,8 @@ func (r *Runner) launch(s sandbox.Spec, stdin *os.File, stdout, stderr io.Writer
 
 // wait reaps the leader. When the leader ends on its own, the rest of its process group is killed with it (a build's
 // background jobs, the app behind a dead shell); during Stop the waiter leaves the group to Stop until release.
+// Descendants in their own session or group are out of reach here: the kernel reparents them when the leader exits,
+// before waitid returns. Only SweepUID ends them (the caller runs it when no other instance of the app runs).
 func (c *child) wait() {
 	if waitExited(c.pid) == nil {
 		c.mu.Lock()
@@ -463,8 +469,17 @@ func exitOf(ps *os.ProcessState) Exit {
 	return e
 }
 
-// stop is Instance.Stop of a Runner instance (uid = the app uid).
+// stop is Instance.Stop of a Runner instance (uid = the app uid). It first pins the instance's processes (its
+// group and every descendant by ppid, also those in their own session): after SIGTERM the parents die and the
+// kernel moves their children to PID 1, out of reach of a ppid walk. A zero-downtime deploy stops the old instance
+// this way while the new one runs under the same uid, so a uid sweep is not possible there.
 func (r *Runner) stop(c *child, uid int, timeout time.Duration) Exit {
+	held := r.pinTree(c.pid, uid)
+	defer func() {
+		for _, p := range held {
+			p.close()
+		}
+	}()
 	c.mu.Lock()
 	if c.leaderExited && !c.stopping { // ended on its own; wait cleaned up the group
 		c.mu.Unlock()
@@ -476,13 +491,13 @@ func (r *Runner) stop(c *child, uid int, timeout time.Duration) Exit {
 		_ = syscall.Kill(-c.pid, syscall.SIGTERM)
 	}
 	c.mu.Unlock()
+	r.signalAll(held, syscall.SIGTERM)
 
-	if !r.waitGroup(c, uid, timeout) {
+	if !r.waitGone(c, uid, held, timeout) {
 		c.signalGroup(syscall.SIGKILL)
-		for _, pid := range r.tree(c.pid, uid) {
-			_, _ = killProc(r.procRoot(), pid, uid, syscall.SIGKILL)
-		}
-		if !r.waitGroup(c, uid, 5*time.Second) {
+		held = append(held, r.pinTree(c.pid, uid)...) // forked during the grace period
+		r.signalAll(held, syscall.SIGKILL)
+		if !r.waitGone(c, uid, held, 5*time.Second) {
 			r.log().Warn("app processes did not end after SIGKILL", "pid", c.pid, "uid", uid)
 		}
 	}
@@ -496,11 +511,18 @@ func (r *Runner) stop(c *child, uid int, timeout time.Duration) Exit {
 	}
 }
 
-// waitGroup waits up to timeout until the leader has exited and no live process of uid is left in its group.
-func (r *Runner) waitGroup(c *child, uid int, timeout time.Duration) bool {
+func (r *Runner) signalAll(held []pinned, sig syscall.Signal) {
+	for _, p := range held {
+		_, _ = p.signal(r.procRoot(), sig)
+	}
+}
+
+// waitGone waits up to timeout until the leader has exited, no live process of uid is left in its group and every
+// held process has exited.
+func (r *Runner) waitGone(c *child, uid int, held []pinned, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for {
-		if !r.groupAlive(c, uid) {
+		if !r.groupAlive(c, uid) && !slices.ContainsFunc(held, func(p pinned) bool { return p.alive(r.procRoot()) }) {
 			return true
 		}
 		if !time.Now().Before(deadline) {
@@ -524,20 +546,20 @@ func (r *Runner) groupAlive(c *child, uid int) bool {
 	return slices.ContainsFunc(procs, func(p procInfo) bool { return p.pgid == c.pid && p.uid == uid && !p.zombie })
 }
 
-// tree returns the live processes of uid in the group of leader or below it by ppid (descendants that moved to
-// their own group or session while the leader lived).
-func (r *Runner) tree(leader, uid int) []int {
+// pinTree pins the live processes of uid in the group of leader or below it by ppid (descendants that moved to
+// their own group or session), the leader itself excluded (its group is signalled through kill(-pid)).
+func (r *Runner) pinTree(leader, uid int) []pinned {
 	procs, err := listProcs(r.procRoot())
 	if err != nil {
 		return nil
 	}
 	children := map[int][]procInfo{}
-	var out []int
-	seen := map[int]bool{}
+	var pids []int
+	seen := map[int]bool{leader: true}
 	for _, p := range procs {
 		children[p.ppid] = append(children[p.ppid], p)
-		if p.pgid == leader && p.uid == uid && !p.zombie {
-			out = append(out, p.pid)
+		if p.pgid == leader && p.uid == uid && !p.zombie && !seen[p.pid] {
+			pids = append(pids, p.pid)
 			seen[p.pid] = true
 		}
 	}
@@ -552,11 +574,17 @@ func (r *Runner) tree(leader, uid int) []int {
 			seen[ch.pid] = true
 			queue = append(queue, ch.pid)
 			if !ch.zombie {
-				out = append(out, ch.pid)
+				pids = append(pids, ch.pid)
 			}
 		}
 	}
-	return out
+	var held []pinned
+	for _, pid := range pids {
+		if p, ok := pin(r.procRoot(), pid, uid); ok {
+			held = append(held, p)
+		}
+	}
+	return held
 }
 
 // SweepUID kills every process whose real uid is uid (Ruling 18: also daemonized ones), in up to 10 rounds of
@@ -594,6 +622,7 @@ func (r *Runner) SweepUID(uid int) (int, error) {
 // procInfo is one process of /proc.
 type procInfo struct {
 	pid, ppid, pgid, uid int
+	start                uint64 // start time in clock ticks after boot (stat field 22)
 	zombie               bool
 }
 
@@ -611,13 +640,16 @@ func (s *syncWriter) Write(p []byte) (int, error) {
 
 // launcherLines is the stderr of a RunMode run: it drops the launcher's own lines (sandbox.StatusPrefix) and keeps
 // its error text. In the Go modes every such line is the launcher's; in mode build only those before the status
-// line (after it the build command writes to the same stream).
+// line (after it the build command writes to the same stream). A failed exec of the build command writes its error
+// line right after the status line: that first line is kept as output and also remembered in execErr.
 type launcherLines struct {
 	out        io.Writer
 	goMode     bool
 	buf        []byte
 	statusSeen bool
+	afterFirst bool // a line after the status line was seen
 	errText    string
+	execErr    string
 }
 
 func (l *launcherLines) Write(p []byte) (int, error) {
@@ -648,6 +680,13 @@ func (l *launcherLines) line() {
 			l.statusSeen = true
 		}
 	} else {
+		if l.statusSeen && !l.afterFirst {
+			l.afterFirst = true
+			l.execErr, _ = strings.CutPrefix(text, sandbox.StatusPrefix+"error: ")
+			if l.execErr == text {
+				l.execErr = ""
+			}
+		}
 		_, _ = l.out.Write(l.buf)
 	}
 	l.buf = l.buf[:0]
