@@ -285,21 +285,45 @@ func TestDispatch(t *testing.T) {
 			t.Fatalf("expired: %+v, %d sends", d, rec.count()-before)
 		}
 
-		// Expiry watcher: only the certificate that expires within 14 days is published, critical at 2 days left.
-		soon := clk.now().Add(2*24*time.Hour + time.Hour)
+		// Expiry watcher: only the certificate that expires within 14 days is published, a warning at 5 days left.
+		// Rule r3 ("*", repeat 0) matches it.
+		notAfter := clk.now().Add(5*24*time.Hour + time.Hour)
 		svc.certs = fakeCertLister{
-			{ID: "c-soon", Name: "Soon", Source: certs.SourceCustom, Domains: []string{"a.example.com"}, CertPEM: "pem", NotAfter: soon},
+			{ID: "c-soon", Name: "Soon", Source: certs.SourceCustom, Domains: []string{"a.example.com"}, CertPEM: "pem", NotAfter: notAfter},
 			{ID: "c-later", Name: "Later", Source: certs.SourceCustom, CertPEM: "pem", NotAfter: clk.now().Add(40 * 24 * time.Hour)},
 		}
-		if err := svc.checkExpiry(ctx); err != nil {
-			t.Fatal(err)
+		expiry := func(sev events.Severity, stage, days string) Delivery {
+			t.Helper()
+			if err := svc.checkExpiry(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if len(svc.queue) != 1 {
+				t.Fatalf("expiry published %d events, want 1", len(svc.queue))
+			}
+			op := <-svc.queue
+			if e := op.event; e.Type != events.CertExpiring || e.Severity != sev ||
+				e.Key != "c-soon:"+strconv.FormatInt(notAfter.Unix(), 10)+":"+stage || e.Fields["days_left"] != days {
+				t.Fatalf("expiry event: %+v", e)
+			}
+			if err := svc.handle(ctx, op); err != nil {
+				t.Fatal(err)
+			}
+			list, err := svc.ListEvents(ctx, 1, nil, "")
+			if err != nil || len(list) != 1 {
+				t.Fatalf("events: %v %v", list, err)
+			}
+			return delivery(list[0].ID)
 		}
-		if len(svc.queue) != 1 {
-			t.Fatalf("expiry published %d events, want 1", len(svc.queue))
+		if d := expiry(events.Warning, "warning", "5"); d.Status != "pending" {
+			t.Fatalf("expiry warning: %+v", d)
 		}
-		if e := (<-svc.queue).event; e.Type != events.CertExpiring || e.Severity != events.Critical ||
-			e.Key != "c-soon:"+strconv.FormatInt(soon.Unix(), 10) || e.Fields["days_left"] != "2" {
-			t.Fatalf("expiry event: %+v", e)
+		if d := expiry(events.Warning, "warning", "5"); d.Status != "suppressed" {
+			t.Fatalf("expiry warning again: %+v", d)
+		}
+		// 2 days left: the stage changes to critical, a new key, so the rule notifies again.
+		clk.set(notAfter.Add(-2*24*time.Hour - time.Hour))
+		if d := expiry(events.Critical, "critical", "2"); d.Status != "pending" {
+			t.Fatalf("expiry critical: %+v", d)
 		}
 
 		// Shutdown: Run with a cancelled context stores the queued events and sends nothing.

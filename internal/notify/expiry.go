@@ -32,8 +32,9 @@ func (s *Service) expiryLoop(ctx context.Context) {
 }
 
 // checkExpiry publishes cert.expiring for every certificate with a PEM that expires within the
-// cert_expiry_days setting or is already expired (Ruling 19). The key contains not_after, so a renewed
-// certificate is a new key. Critical at 3 days or less, and when expired.
+// cert_expiry_days setting or is already expired (Ruling 19). The key is <id>:<not_after unix>:<stage>: a
+// renewed certificate is a new key, and each stage (warning, critical at 3 days or less, expired) notifies
+// once even when the rule never repeats.
 func (s *Service) checkExpiry(ctx context.Context) error {
 	if s.certs == nil {
 		return nil
@@ -72,9 +73,16 @@ func (s *Service) checkExpiry(ctx context.Context) error {
 			}
 		}
 		days := max(int(left/(24*time.Hour)), 0)
+		stage := "warning"
+		switch {
+		case left <= 0:
+			stage = "expired"
+		case left <= expiryCritical:
+			stage = "critical"
+		}
 		e := events.Event{
 			Type: events.CertExpiring,
-			Key:  c.ID + ":" + strconv.FormatInt(c.NotAfter.Unix(), 10),
+			Key:  c.ID + ":" + strconv.FormatInt(c.NotAfter.Unix(), 10) + ":" + stage,
 			Fields: map[string]string{
 				"certificate_id": c.ID, "certificate_name": c.Name, "domains": strings.Join(c.Domains, ","),
 				"not_after": c.NotAfter.UTC().Format(time.RFC3339), "days_left": strconv.Itoa(days),
@@ -82,13 +90,13 @@ func (s *Service) checkExpiry(ctx context.Context) error {
 			HostIDs: hostIDs,
 			Path:    "/certificates/" + c.ID,
 		}
-		if left <= 0 {
+		if stage == "expired" {
 			e.Severity = events.Critical
 			e.Title = "Certificate expired: " + c.Name
 			e.Message = "The certificate " + c.Name + " expired on " + e.Fields["not_after"] + "."
 		} else {
 			e.Severity = events.Warning
-			if left <= expiryCritical {
+			if stage == "critical" {
 				e.Severity = events.Critical
 			}
 			e.Title = "Certificate expires in " + strconv.Itoa(days) + " days: " + c.Name
