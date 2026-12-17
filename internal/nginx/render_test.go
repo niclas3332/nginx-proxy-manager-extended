@@ -519,9 +519,15 @@ func TestRenderAppHost(t *testing.T) {
 	mustContain(t, "node app", text, "proxy_pass http://127.0.0.1:20001;", "if (!-f /run/npme/apps/"+appID+".up) { return 503; }",
 		"proxy_set_header Upgrade $http_upgrade;", "proxy_set_header X-NPME-Proxied 1;", "proxy_set_header X-Forwarded-Proto $npme_proto;")
 
+	noWS := h
+	noWS.App = &hosts.AppConfig{AppID: appID}
+	if text := string(mustRender(t, hosts.State{Hosts: []hosts.Host{noWS}, Apps: node.Apps}, o)["http/"+idA+".conf"]); strings.Contains(text, "Upgrade") {
+		t.Errorf("node app without websockets forwards Upgrade:\n%s", text)
+	}
+
 	php := hosts.State{Hosts: []hosts.Host{h}, Apps: map[string]hosts.AppTarget{appID: {Port: 20001, Runtime: "php", VersionID: vid, DocumentRoot: "public", UploadMaxMB: 32}}}
 	text = string(mustRender(t, php, o)["http/"+idA+".conf"])
-	mustContain(t, "php app", text, "root /data/apps/"+appID+"/versions/"+vid+"/app/public;", "disable_symlinks if_not_owner from=$document_root;",
+	mustContain(t, "php app", text, "root /data/apps/"+appID+"/versions/"+vid+"/app/public;", "disable_symlinks if_not_owner from=/data/apps;",
 		"fastcgi_pass 127.0.0.1:20001;", "fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;", "client_max_body_size 32m;",
 		"if (!-f /run/npme/apps/"+appID+".up) { return 503; }", "try_files $uri =404;", `location ~ /\.(?!well-known/) {`)
 	if strings.Contains(text, "proxy_pass") {

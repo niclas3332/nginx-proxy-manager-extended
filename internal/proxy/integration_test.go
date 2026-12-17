@@ -924,23 +924,69 @@ func TestAppServing(t *testing.T) {
 		t.Errorf("/index.php without marker: %d %q, want 503", a.status, a.body)
 	}
 
-	t.Run("symlink of another owner", func(t *testing.T) {
-		if os.Geteuid() != 0 {
-			t.Skip("needs root to give the link another owner than its target")
+	// with the marker only .php files that exist under the document root reach php-fpm (nothing listens on 20999)
+	if err := os.WriteFile(filepath.Join(n.ctl.Options.AppMarkerDir, php.ID+".up"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a := n.do(t, "http", "php.example.test", "/style.css/a.php", nil); a.status != http.StatusNotFound {
+		t.Errorf("/style.css/a.php: %d %q, want 404", a.status, a.body)
+	}
+
+	// Symlinks whose owner differs from their target's are never followed below the apps folder: a link inside the
+	// document root, the document root itself and the version's app folder. In production the app uid owns the link and
+	// npme owns the target; here the test uid owns the link and root owns the target (/etc/passwd), which the same
+	// owner check refuses. As root both owners are root, so the cases skip.
+	// leak also compares with a file that does not exist behind the link: the answer must not tell them apart
+	leak := func(domain, path string) {
+		t.Helper()
+		a, missing := n.do(t, "http", domain, path, nil), n.do(t, "http", domain, "/npme-missing-file", nil)
+		if strings.Contains(a.body, "root:") || (a.status != http.StatusForbidden && a.status != http.StatusNotFound) || a.status != missing.status {
+			t.Errorf("%s%s: %d %q (missing file: %d), want the same 403 or 404", domain, path, a.status, a.body, missing.status)
 		}
-		secret := filepath.Join(t.TempDir(), "secret.txt")
-		if err := os.WriteFile(secret, []byte("secret"), 0o644); err != nil {
+		t.Logf("%s%s: %d, missing file: %d", domain, path, a.status, missing.status)
+	}
+	link := func(target, name string) {
+		t.Helper()
+		if err := os.RemoveAll(name); err != nil {
 			t.Fatal(err)
 		}
-		link := filepath.Join(public, "leak")
-		if err := os.Symlink(secret, link); err != nil {
+		if err := os.Symlink(target, name); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Lchown(link, 65534, 65534); err != nil {
+	}
+	// symlinkApp creates a PHP app with a host and a live marker and waits until the host serves <doc root>/ok.txt
+	// (the default server would answer 404 too). It returns the version's app folder.
+	symlinkApp := func(name, docRoot string) string {
+		t.Helper()
+		const vid = "0190ab12-0000-7000-8000-0000000000f3"
+		cfg := apps.DefaultConfig(apps.RuntimePHP)
+		cfg.PHP.DocumentRoot = docRoot
+		a := apps.App{Name: name, Runtime: apps.RuntimePHP, RuntimeVersion: "1.0.0", Config: cfg, Port: 20998, ActiveVersionID: vid}
+		if err := repo.Insert(ctx, n.store.DB, &a); err != nil {
 			t.Fatal(err)
 		}
-		if a := n.do(t, "http", "php.example.test", "/leak", nil); a.body == "secret" || (a.status != http.StatusForbidden && a.status != http.StatusNotFound) {
-			t.Errorf("/leak: %d %q, want 403 or 404", a.status, a.body)
+		if err := os.WriteFile(filepath.Join(n.ctl.Options.AppMarkerDir, a.ID+".up"), nil, 0o600); err != nil {
+			t.Fatal(err)
 		}
-	})
+		dir := filepath.Join(n.ctl.Options.AppsDir, a.ID, "versions", vid, "app")
+		if err := os.MkdirAll(filepath.Join(dir, docRoot), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, docRoot, "ok.txt"), []byte("ok"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		appHost(name+".example.test", a.ID)
+		n.expectAnswer(t, "http", name+".example.test", "/ok.txt", nil, answer{status: http.StatusOK, body: "ok"})
+		return dir
+	}
+	if os.Geteuid() == 0 {
+		t.Log("symlink cases skipped: as root the link and /etc/passwd have the same owner")
+		return
+	}
+	link("/etc/passwd", filepath.Join(public, "leak"))
+	leak("php.example.test", "/leak")
+	link("/etc", filepath.Join(symlinkApp("docroot", "public"), "public")) // the document root itself
+	leak("docroot.example.test", "/passwd")
+	link("/etc", symlinkApp("appdir", "")) // the version's app folder (document root "" = the app folder)
+	leak("appdir.example.test", "/passwd")
 }

@@ -17,9 +17,10 @@ server {
 {{- else if .PHP}}
 
     root {{.Root}};
-    # a symlink is followed only when it and its target have the same owner: an app cannot make nginx serve
-    # npme's files
-    disable_symlinks if_not_owner from=$document_root;
+    # below the apps folder (npme's) a symlink is followed only when it and its target have the same owner, also when
+    # the document root or the version's app folder itself is a link: an app cannot make nginx serve npme's files.
+    # Server level: every file lookup of this server (try_files, index, static files) is checked.
+    disable_symlinks if_not_owner from={{.AppsDir}};
     index index.php index.html;
     client_max_body_size {{.UploadMaxMB}}m;
     absolute_redirect off;

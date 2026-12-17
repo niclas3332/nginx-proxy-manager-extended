@@ -224,6 +224,7 @@ type appView struct {
 	Port                int
 	PHP                 bool
 	Root, Marker        string
+	AppsDir             string // PHP: symlinks below it are checked (disable_symlinks from=)
 	Websockets          bool
 	UploadMaxMB         int
 	ClearAuth, CFHeader bool // as in locationView
@@ -536,6 +537,7 @@ func (r *renderer) appHostView(h hosts.Host, v serverView) (appView, error) {
 		if av.UploadMaxMB < 1 || av.UploadMaxMB > 1024 {
 			return appView{}, &hosts.ValidationError{Field: "app.php.upload_max_mb", Reason: "must be between 1 and 1024"}
 		}
+		av.AppsDir = r.o.AppsDir
 		av.Root = r.o.AppsDir + "/" + id + "/versions/" + t.VersionID + "/app"
 		if d := t.DocumentRoot; d != "" {
 			if len(d) > 255 || !docRootRe.MatchString(d) || slices.ContainsFunc(strings.Split(d, "/"), func(s string) bool { return s == "." || s == ".." }) {
