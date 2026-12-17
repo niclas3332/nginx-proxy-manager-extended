@@ -31,6 +31,8 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/mcpserver"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
@@ -38,6 +40,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
@@ -57,6 +60,7 @@ const (
 	analyticsReadyTimeout = 15 * time.Second
 	sessionSweepInterval  = time.Hour
 	accessLogReadBuffer   = 4 << 20 // SO_RCVBUF of the access log socket
+	errorLogReadBuffer    = 1 << 20 // SO_RCVBUF of the error log socket
 
 	adminAccessRefresh = 30 * time.Second // how often the admin port access setting is re-read
 )
@@ -152,6 +156,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	adminSocket := filepath.Join(runDir, "admin", "admin.sock")
 	statusSocket := filepath.Join(runDir, "status", "status.sock")
 	accessLogSocket := filepath.Join(runDir, "log", "access.sock")
+	errorLogSocket := filepath.Join(runDir, "log", "error.sock")
+	blockDir := filepath.Join(runDir, "blocks")
 
 	repo := hosts.NewRepo(st, now)
 	if err := seedDefaults(ctx, st, repo); err != nil {
@@ -181,6 +187,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	if cfg.Nginx {
 		opts.AccessLogSocket = accessLogSocket // streams are not tracked; the ingest runs only with nginx
+		opts.ErrorLogSocket = errorLogSocket
+		opts.BlockDir = blockDir
 	}
 	if cfg.Nginx {
 		check := opts
@@ -217,10 +225,13 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 			}
 		}()
 	}
-	if state, err := repo.LoadState(ctx, st.DB); err != nil {
-		log.Error("analytics: load hosts", "error", err)
+	// The start-up host state also feeds the error and scanner services below (not uptime: its reconciler starts
+	// from the first Apply).
+	startState, startStateErr := repo.LoadState(ctx, st.DB)
+	if startStateErr != nil {
+		log.Error("analytics: load hosts", "error", startStateErr)
 	} else {
-		an.SetHosts(state)
+		an.SetHosts(startState)
 	}
 
 	certRepo := certs.NewRepo(st, box, now)
@@ -238,22 +249,53 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 			Current: version.Version, ForcedOff: !cfg.UpdateCheck},
 		Version: version.Version, Now: now, Log: log,
 	})
-	svc.SetEvents(notifySvc)
-	certsSvc.SetEvents(notifySvc)
 	// Uptime: the hook gets every applied host state (under the proxy mutex), so the service reads hosts through
-	// the repo on st.DB, never through the proxy service. SetOnApplied keeps one function: analytics and uptime.
+	// the repo on st.DB, never through the proxy service. SetOnApplied keeps one function: analytics, uptime,
+	// error reporting and scanner blocker.
 	up := uptime.New(uptime.Options{
 		Store: st, Audit: auditLog, Events: notifySvc, Metrics: m,
 		Hosts:   func(ctx context.Context) (hosts.State, error) { return repo.LoadState(ctx, st.DB) },
 		Version: version.Version, Now: now, Log: log,
 	})
+	// Error reporting: without analytics storage the sink stays a plain nil (a typed nil *analytics.Service would
+	// be called). Unreadable settings → the defaults.
+	var sink errorlog.Sink
+	if adb != nil {
+		sink = an
+	}
+	errs := errorlog.New(errorlog.Options{Store: st, Sink: sink, Audit: auditLog, Events: notifySvc, Metrics: m, Now: now, Log: log})
+	if err := errs.Load(ctx); err != nil {
+		log.Error("error reporting: load settings and open incidents", "error", err)
+	}
+	// Scanner blocker: Load creates the block directory and its marker files before nginx starts.
+	scan := scanner.New(scanner.Options{Store: st, Audit: auditLog, Events: notifySvc, Metrics: m, BlockDir: blockDir, Now: now, Log: log})
+	if startStateErr == nil {
+		errs.SetHosts(startState)
+		scan.SetHosts(startState) // the never-block set must be there before the first access log line
+	}
+	if err := scan.Load(ctx); err != nil {
+		log.Error("scanner: blocks are not applied (check NPME_RUN_DIR)", "dir", blockDir, "error", err)
+	}
+	// The error service turns reload and certificate events into system error rows; notify sends them.
+	pub := events.Tee(notifySvc, errs)
+	svc.SetEvents(pub)
+	certsSvc.SetEvents(pub)
 	svc.SetOnApplied(func(state hosts.State) {
 		an.SetHosts(state)
 		up.SetHosts(state)
+		errs.SetHosts(state)
+		scan.SetHosts(state)
 	})
 	an.Pipeline().SetUpstreamObserver(up.Tracker())
+	an.Pipeline().SetRequestObservers(errs, scan)
+	m.RegisterErrorSpikes(errs.OpenSpikes)
+	m.RegisterScannerBlocked(scan.ActiveCount)
 	m.RegisterUptime(up.MetricsStates)
 	logUptimeReady(ctx, up, log)
+	errSet, _ := errs.Settings()
+	log.Info("error reporting ready", "storage", sink != nil, "spike_detection", errSet.SpikeDetection)
+	scanSet, _ := scan.Settings()
+	log.Info("scanner ready", "enabled", scanSet.Enabled, "active_blocks", scan.ActiveCount())
 	log.Info("notifications ready", "time_zone", time.Now().Format("MST -07:00"), "tz", os.Getenv("TZ"))
 	if !cfg.UpdateCheck {
 		log.Info("update check is off (NPME_UPDATE_CHECK=off)")
@@ -265,24 +307,32 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 
 	// nginx, the Cloudflare refresh, the certificate worker and the session sweeper stop after the admin server
 	// has shut down (deferred, before st.Close). Then the uptime service stops its checks and its writer stores the
-	// queued records and publishes their events, then the notification service stores its queued events (the
-	// producers have stopped), then the access log reader stops (nginx sends no more lines), then the analytics
-	// service, whose writer stores the queued rows before the analytics database closes.
+	// queued records and publishes their events, then the other event producers stop (spike evaluation, scanner
+	// block worker, which publishes an open aggregate), then the notification service stores its queued events (the
+	// producers have stopped), then the access log and error log readers stop (nginx sends no more lines), then the
+	// error service stores its held and buffered rows, then the analytics service, whose writer stores the queued
+	// rows before the analytics database closes.
 	bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
 	upCtx, upCancel := context.WithCancel(context.WithoutCancel(ctx))
-	serveCtx, serveCancel := context.WithCancel(context.WithoutCancel(ctx))
+	prodCtx, prodCancel := context.WithCancel(context.WithoutCancel(ctx))
 	notifyCtx, notifyCancel := context.WithCancel(context.WithoutCancel(ctx))
+	serveCtx, serveCancel := context.WithCancel(context.WithoutCancel(ctx))
+	storeCtx, storeCancel := context.WithCancel(context.WithoutCancel(ctx))
 	anCtx, anCancel := context.WithCancel(context.WithoutCancel(ctx))
-	var bg, upWG, notifyWG, serveWG, anWG sync.WaitGroup
+	var bg, upWG, prodWG, notifyWG, serveWG, storeWG, anWG sync.WaitGroup
 	defer func() {
 		bgCancel()
 		bg.Wait()
 		upCancel()
 		upWG.Wait()
+		prodCancel()
+		prodWG.Wait()
 		notifyCancel()
 		notifyWG.Wait()
 		serveCancel()
 		serveWG.Wait()
+		storeCancel()
+		storeWG.Wait()
 		anCancel()
 		anWG.Wait()
 	}()
@@ -292,6 +342,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	bg.Go(func() { sweepSessions(bgCtx, sessions, loginIPs, now, log) })
 	bg.Go(func() { refreshAdminAccess(bgCtx, st, gate, log) })
 	anWG.Go(func() { an.Run(anCtx) })
+	storeWG.Go(func() { errs.RunStore(storeCtx) })
+	prodWG.Go(func() { errs.Run(prodCtx) })
+	prodWG.Go(func() { scan.Run(prodCtx) })
 	if cfg.Nginx {
 		// Run prepares today's visitor salt first, so the socket reader does not create it.
 		select {
@@ -305,13 +358,23 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		warnDgramQueue(log)
 		// nginx sends the access log to this socket: bind it before nginx starts. Without it nginx still runs,
 		// its log lines are dropped.
-		if conn, err := listenAccessLog(accessLogSocket); err != nil {
+		if conn, err := listenDatagram(accessLogSocket, accessLogReadBuffer); err != nil {
 			log.Error("access log socket: requests are not tracked and not counted (check NPME_RUN_DIR)",
 				"socket", accessLogSocket, "error", err)
 		} else {
 			serveWG.Go(func() {
 				an.Pipeline().Serve(serveCtx, conn)
 				_ = os.Remove(accessLogSocket)
+			})
+		}
+		// nginx sends its error log (level error) to this socket. Without it nginx still runs, the lines are dropped.
+		if conn, err := listenDatagram(errorLogSocket, errorLogReadBuffer); err != nil {
+			log.Error("error log socket: error causes are not detected (check NPME_RUN_DIR)",
+				"socket", errorLogSocket, "error", err)
+		} else {
+			serveWG.Go(func() {
+				errs.Serve(serveCtx, conn)
+				_ = os.Remove(errorLogSocket)
 			})
 		}
 		startNginx(ctx, bgCtx, &bg, svc, ctl, log)
@@ -468,17 +531,17 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	var errs []error
+	var shutdownErrs []error
 	for _, s := range []*http.Server{srv, sockSrv, statusSrv} {
 		if err := s.Shutdown(sctx); err != nil {
 			_ = s.Close()
-			errs = append(errs, fmt.Errorf("shutdown: %w", err))
+			shutdownErrs = append(shutdownErrs, fmt.Errorf("shutdown: %w", err))
 		}
 	}
 	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 		return serveErr
 	}
-	return errors.Join(errs...)
+	return errors.Join(shutdownErrs...)
 }
 
 // newHTTPServer returns a server with the admin timeouts and header limit.
@@ -513,9 +576,9 @@ func listenUnixSocket(path string) (net.Listener, error) {
 	return ln, nil
 }
 
-// listenAccessLog prepares the socket directory, removes a stale socket file and binds the unix datagram socket
-// that nginx sends the access log to (mode 0600, 4 MiB receive buffer). The caller removes the file after closing.
-func listenAccessLog(path string) (*net.UnixConn, error) {
+// listenDatagram prepares the socket directory, removes a stale socket file and binds a unix datagram socket that
+// nginx sends a log to (mode 0600, receive buffer rcvbuf bytes). The caller removes the file after closing.
+func listenDatagram(path string, rcvbuf int) (*net.UnixConn, error) {
 	if err := ensureSocketDir(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
@@ -534,7 +597,7 @@ func listenAccessLog(path string) (*net.UnixConn, error) {
 	if err := os.Chmod(path, 0o600); err != nil {
 		return fail(err)
 	}
-	if err := conn.SetReadBuffer(accessLogReadBuffer); err != nil {
+	if err := conn.SetReadBuffer(rcvbuf); err != nil {
 		return fail(err)
 	}
 	return conn, nil
