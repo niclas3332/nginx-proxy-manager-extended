@@ -17,10 +17,16 @@ const (
 	maxSuspectPatterns = 5
 )
 
-// minuteBucket counts one minute of one address; minute is unix minutes.
+// minuteBucket counts one minute of one address (8 bytes); minute is unixMinute, 0 = unused.
 type minuteBucket struct {
-	minute         int64
+	minute         uint32
 	hits, notFound uint16
+}
+
+// unixMinute returns the minutes since the Unix epoch (fits uint32 until the year 10 000); 0 for
+// times before 1970-01-01 00:01 UTC.
+func unixMinute(t time.Time) uint32 {
+	return uint32(min(max(t.Unix()/60, 0), math.MaxUint32))
 }
 
 // suspect is the score of one address: a ring of one-minute buckets (window_minutes is at most 60).
@@ -51,10 +57,13 @@ type tracker struct {
 }
 
 // observe records one hit (pattern != "") and/or one 404 and reports whether the address reached a
-// threshold. The Suspect is only filled when it did. A full table first drops addresses without a
-// hit inside the window, then refuses new addresses.
+// threshold. The Suspect is only filled when it did. 404s only count while not_found_threshold is
+// on; otherwise a plain 404 is ignored (it neither creates an entry nor keeps one alive). A full
+// table first drops addresses without a hit inside the window, then refuses new addresses.
 func (t *tracker) observe(ip netip.Addr, at time.Time, pattern, hostID string, notFound bool, set Settings) (Suspect, bool) {
-	if pattern == "" && !notFound {
+	notFound = notFound && set.NotFoundThreshold > 0
+	minute := unixMinute(at)
+	if (pattern == "" && !notFound) || minute == 0 {
 		return Suspect{}, false
 	}
 	ip = ip.WithZone("").Unmap()
@@ -77,8 +86,7 @@ func (t *tracker) observe(ip netip.Addr, at time.Time, pattern, hostID string, n
 		s = &suspect{}
 		t.m[ip] = s
 	}
-	minute := at.Unix() / 60
-	b := &s.buckets[minute%int64(len(s.buckets))]
+	b := &s.buckets[minute%uint32(len(s.buckets))]
 	if b.minute > minute {
 		return Suspect{}, false // older than the ring
 	}
@@ -113,7 +121,8 @@ func (t *tracker) forget(ip netip.Addr) {
 	delete(t.m, ip.WithZone("").Unmap())
 }
 
-// sweep drops addresses without a hit in the window before now.
+// sweep drops addresses without a scored request (a pattern hit, or a 404 while not_found_threshold
+// is on) in the window before now.
 func (t *tracker) sweep(now time.Time, window time.Duration) {
 	for ip, s := range t.m {
 		if now.Sub(s.last) >= window {
@@ -126,7 +135,7 @@ func (t *tracker) sweep(now time.Time, window time.Duration) {
 // latest hit.
 func (t *tracker) top(n int, now time.Time, window time.Duration) []Suspect {
 	minutes := clampWindow(int(window / time.Minute))
-	cur := now.Unix() / 60
+	cur := unixMinute(now)
 	var out []Suspect
 	for ip, s := range t.m {
 		if now.Sub(s.last) >= window {
@@ -148,9 +157,9 @@ func (t *tracker) top(n int, now time.Time, window time.Duration) []Suspect {
 func (t *tracker) len() int { return len(t.m) }
 
 // count sums the buckets of the window minutes up to and including cur.
-func (s *suspect) count(cur int64, window int) (hits, notFound int) {
+func (s *suspect) count(cur uint32, window int) (hits, notFound int) {
 	for _, b := range s.buckets {
-		if b.minute > cur-int64(window) && b.minute <= cur {
+		if b.minute != 0 && uint64(b.minute)+uint64(window) > uint64(cur) && b.minute <= cur {
 			hits += int(b.hits)
 			notFound += int(b.notFound)
 		}

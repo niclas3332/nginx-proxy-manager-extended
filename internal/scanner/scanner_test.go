@@ -71,6 +71,15 @@ func TestScoring(t *testing.T) {
 		}
 	}
 
+	// With not_found_threshold 0, plain 404s are not tracked.
+	var plain tracker
+	for i := range 100 {
+		plain.observe(netip.AddrFrom4([4]byte{198, 51, 100, byte(i)}), t0, "", "h1", true, set)
+	}
+	if n := plain.len(); n != 0 {
+		t.Fatalf("plain 404s with threshold 0: len = %d, want 0", n)
+	}
+
 	// Plain 404s block at not_found_threshold.
 	set.NotFoundThreshold = 20
 	nf := netip.MustParseAddr("2001:db8::9")
