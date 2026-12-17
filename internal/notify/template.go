@@ -92,14 +92,15 @@ func parseTemplate(src string) (*template.Template, error) {
 		return nil, invalidTemplate("define and block are not allowed")
 	}
 	if t.Tree != nil {
-		if err := walk(t.Tree.Root); err != nil {
+		if err := walk(t.Tree.Root, 0); err != nil {
 			return nil, err
 		}
 	}
 	return t, nil
 }
 
-func walk(n parse.Node) error {
+// walk checks the tree; depth is the number of enclosing range loops (at most 2, so CPU stays bounded).
+func walk(n parse.Node, depth int) error {
 	switch n := n.(type) {
 	case nil:
 		return nil
@@ -108,18 +109,18 @@ func walk(n parse.Node) error {
 			return nil
 		}
 		for _, c := range n.Nodes {
-			if err := walk(c); err != nil {
+			if err := walk(c, depth); err != nil {
 				return err
 			}
 		}
 	case *parse.ActionNode:
-		return walk(n.Pipe)
+		return walk(n.Pipe, depth)
 	case *parse.PipeNode:
 		if n == nil {
 			return nil
 		}
 		for _, c := range n.Cmds {
-			if err := walk(c); err != nil {
+			if err := walk(c, depth); err != nil {
 				return err
 			}
 		}
@@ -131,18 +132,21 @@ func walk(n parse.Node) error {
 					continue
 				}
 			}
-			if err := walk(a); err != nil {
+			if err := walk(a, depth); err != nil {
 				return err
 			}
 		}
 	case *parse.IfNode:
-		return walkBranch(&n.BranchNode)
+		return walkBranch(&n.BranchNode, depth, 0)
 	case *parse.RangeNode:
-		return walkBranch(&n.BranchNode)
+		if depth >= 2 {
+			return invalidTemplate("range loops can be nested at most 2 levels deep")
+		}
+		return walkBranch(&n.BranchNode, depth, 1)
 	case *parse.WithNode:
-		return walkBranch(&n.BranchNode)
+		return walkBranch(&n.BranchNode, depth, 0)
 	case *parse.ChainNode:
-		return walk(n.Node)
+		return walk(n.Node, depth)
 	case *parse.TemplateNode:
 		return invalidTemplate("template calls are not allowed")
 	case *parse.NumberNode:
@@ -155,14 +159,14 @@ func walk(n parse.Node) error {
 	return nil
 }
 
-func walkBranch(b *parse.BranchNode) error {
-	if err := walk(b.Pipe); err != nil {
+func walkBranch(b *parse.BranchNode, depth, inc int) error {
+	if err := walk(b.Pipe, depth); err != nil {
 		return err
 	}
-	if err := walk(b.List); err != nil {
+	if err := walk(b.List, depth+inc); err != nil {
 		return err
 	}
-	return walk(b.ElseList)
+	return walk(b.ElseList, depth)
 }
 
 type limitedWriter struct {

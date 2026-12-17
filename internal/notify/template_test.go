@@ -66,6 +66,7 @@ func TestTemplates(t *testing.T) {
 		"printf":    `{{printf "%s" .Title}}`,
 		"too long":  strings.Repeat("x", 9<<10),
 		"range int": `{{range 100000000}}{{end}}`,
+		"3 ranges":  `{{range .Hosts}}{{range .Domains}}{{range $.Hosts}}{{end}}{{end}}{{end}}`,
 	} {
 		if _, err := parseTemplate(src); !errors.Is(err, ErrInvalidTemplate) {
 			t.Errorf("%s: err = %v, want ErrInvalidTemplate", name, err)
@@ -74,7 +75,7 @@ func TestTemplates(t *testing.T) {
 	if _, err := parseTemplate(`{{range $i := .Hosts}}{{end}}`); err != nil {
 		t.Errorf("variables: %v", err)
 	}
-	for _, src := range []string{`{{truncate 10 .Title}}`, `{{.Title | truncate 10}}`} {
+	for _, src := range []string{`{{range .Hosts}}{{range .Domains}}{{.}}{{end}}{{end}}`, `{{truncate 10 .Title}}`, `{{.Title | truncate 10}}`} {
 		if _, err := parseTemplate(src); err != nil {
 			t.Errorf("%s: %v", src, err)
 		}
@@ -86,6 +87,10 @@ func TestTemplates(t *testing.T) {
 	good := webhook(map[string]string{"format": "custom", "template": `{"t": {{json .Title}}}`})
 	if err := validateChannel(&good); err != nil {
 		t.Errorf("valid custom webhook: %v", err)
+	}
+	nt := Channel{Type: "ntfy", Config: map[string]string{"server_url": "https://ntfy.example.test/?a=1"}, Secrets: map[string]string{"topic": "t"}}
+	if err := validateChannel(&nt); !errors.Is(err, hosts.ErrInvalid) {
+		t.Errorf("ntfy server_url: err = %v", err)
 	}
 	for _, u := range []string{"https://user:pw@gotify.example.test", "https://gotify.example.test/?a=1", "https://gotify.example.test/#x"} {
 		g := Channel{Type: "gotify", Config: map[string]string{"server_url": u}, Secrets: map[string]string{"app_token": "t"}}
