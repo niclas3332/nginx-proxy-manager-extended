@@ -157,7 +157,10 @@ func vapidAuthorization(endpoint string, k vapidKeys, subject string, now time.T
 	}
 	sub := vapidDefaultSub
 	if subject != "" {
-		sub = "mailto:" + subject
+		sub = subject
+		if !strings.HasPrefix(strings.ToLower(subject), "mailto:") {
+			sub = "mailto:" + subject
+		}
 	}
 	claims, err := json.Marshal(map[string]any{
 		"aud": u.Scheme + "://" + u.Host,
@@ -253,30 +256,39 @@ func sendWebPush(ctx context.Context, env *sendEnv, ch Channel, m Message) error
 	now := env.Now()
 	var accepted int
 	var last error
+	var lastTransient error // last failure that is worth retrying
+	fail := func(e error) {
+		last = e
+		var se *SendError
+		if !errors.As(e, &se) || !se.Permanent {
+			lastTransient = e
+		}
+	}
 	for _, sub := range subs {
 		status, err := pushOne(ctx, env.HTTP, keys, subject, now, sub, payload, m.Severity)
 		if err != nil {
-			last = err
+			fail(err)
 			continue
 		}
 		switch {
 		case status == http.StatusOK || status == http.StatusCreated || status == http.StatusAccepted:
 			accepted++
 			if err := pe.repo.TouchSubscription(ctx, pe.db, sub.ID, now); err != nil {
-				slog.Warn("web push: cannot update subscription", "subscription", sub.ID)
+				slog.Warn("web push: cannot update subscription", "subscription", sub.ID, "err", err)
 			}
 		case status == http.StatusNotFound || status == http.StatusGone:
 			if err := pe.repo.DeleteSubscription(ctx, pe.db, ch.ID, sub.ID); err != nil {
-				slog.Warn("web push: cannot delete subscription", "subscription", sub.ID)
+				slog.Warn("web push: cannot delete subscription", "subscription", sub.ID, "err", err)
 			} else {
 				slog.Info("web push: subscription expired and removed", "subscription", sub.ID)
 			}
-			last = &SendError{Text: "HTTP " + strconv.Itoa(status), Permanent: true}
+			fail(&SendError{Text: "HTTP " + strconv.Itoa(status), Permanent: true})
 		default:
-			last = statusError(status)
-			if last == nil {
-				last = &SendError{Text: "HTTP " + strconv.Itoa(status)}
+			e := statusError(status)
+			if e == nil {
+				e = &SendError{Text: "HTTP " + strconv.Itoa(status)}
 			}
+			fail(e)
 		}
 	}
 	if accepted > 0 {
@@ -284,6 +296,9 @@ func sendWebPush(ctx context.Context, env *sendEnv, ch Channel, m Message) error
 	}
 	if last == nil {
 		last = &SendError{Text: "push failed"}
+	}
+	if lastTransient != nil {
+		return lastTransient // a retry can still reach the subscriptions that failed temporarily
 	}
 	return last
 }

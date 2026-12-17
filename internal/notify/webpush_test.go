@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/big"
 	"net/http"
@@ -156,6 +157,10 @@ func TestWebPushSend(t *testing.T) {
 			body []byte
 		}
 		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/push/busy" {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			if r.URL.Path == "/push/gone" {
 				w.WriteHeader(http.StatusGone)
 				return
@@ -228,6 +233,19 @@ func TestWebPushSend(t *testing.T) {
 		}
 		if n, _ := repo.CountSubscriptions(ctx, s.DB, ch.ID); n != 0 {
 			t.Fatalf("expired subscription kept: %d", n)
+		}
+
+		// A temporary failure next to an expired subscription stays retryable (410 last in list order).
+		add("/push/busy")
+		gone2 := add("/push/gone")
+		err = sendWebPush(ctx, env, *ch, msg)
+		var se *SendError
+		if !errors.As(err, &se) || se.Permanent {
+			t.Fatalf("expected transient error, got %v", err)
+		}
+		subs, _ = repo.ListSubscriptions(ctx, s.DB, ch.ID)
+		if len(subs) != 1 || subs[0].ID == gone2.ID {
+			t.Fatalf("expired subscription kept: %+v", subs)
 		}
 	})
 }
