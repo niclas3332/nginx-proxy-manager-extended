@@ -63,7 +63,8 @@ type Supervisor struct {
 
 	mu     sync.Mutex
 	queue  []any
-	closed bool // Run has returned
+	closed bool          // Run is returning: no more messages
+	ended  chan struct{} // closed when Run has stopped everything
 	snap   Snapshot
 	wake   chan struct{}
 
@@ -78,7 +79,10 @@ type Supervisor struct {
 	launchWG                  sync.WaitGroup
 	pendingStart              bool // start once the ending instance is gone
 	stopAfterStart            bool // stop the instance Hooks.Start returns
-	checking                  bool // a health check of inst runs
+	stopAfterStartTimeout     time.Duration
+	reqStopTimeout            time.Duration // timeout of the Stop call being handled (0 = stopTimeout)
+	startFailed               bool          // lastExit stands for a failed Hooks.Start
+	checking                  bool          // a health check of inst runs
 	restartReason             string
 	restarts                  int
 	lastExit                  *Exit
@@ -138,8 +142,8 @@ func NewSupervisor(appID string, policy string, markerPath string, chk Checker, 
 	}
 	s := &Supervisor{
 		appID: appID, marker: markerPath, h: h, now: now, log: log.With("app_id", appID),
-		wake: make(chan struct{}, 1),
-		m:    newMachine(policy), chk: chk,
+		wake: make(chan struct{}, 1), ended: make(chan struct{}),
+		m: newMachine(policy), chk: chk,
 		startTimeout: 60 * time.Second, stopTimeout: 10 * time.Second,
 	}
 	s.snap = Snapshot{State: StateStopped, Since: now()}
@@ -149,11 +153,12 @@ func NewSupervisor(appID string, policy string, markerPath string, chk Checker, 
 // Start asks the app to run (start, restart after crashed). It does nothing while the app runs or starts.
 func (s *Supervisor) Start() { s.post(msgStart{}) }
 
-// Stop asks the app to stop: SIGTERM, SIGKILL after timeout. The channel is closed when no instance is left.
+// Stop asks the app to stop: SIGTERM, SIGKILL after timeout (≤ 0 = the configured stop timeout; for this stop
+// only). The channel is closed when no instance is left (after Run returned: when Run's shutdown has finished).
 func (s *Supervisor) Stop(timeout time.Duration) <-chan struct{} {
 	done := make(chan struct{})
 	if !s.post(msgStop{timeout: timeout, done: done}) {
-		close(done)
+		return s.ended
 	}
 	return done
 }
@@ -231,11 +236,10 @@ func (s *Supervisor) handle(msg any) {
 	case msgStart:
 		s.apply(s.m.step(Input{Kind: InStart, At: s.now()}))
 	case msgStop:
-		if m.timeout > 0 {
-			s.stopTimeout = m.timeout
-		}
 		s.waiters = append(s.waiters, m.done)
+		s.reqStopTimeout = m.timeout // this stop only; automatic stops keep the configured timeout
 		s.apply(s.m.step(Input{Kind: InStop, At: s.now()}))
+		s.reqStopTimeout = 0
 	case msgConfig:
 		if m.policy != "" {
 			s.m.Policy = m.policy
@@ -258,15 +262,15 @@ func (s *Supervisor) handle(msg any) {
 		wasStopping := s.instStopping
 		s.inst, s.instStopping, s.checking = nil, false, false
 		s.cancelTimer(timerHealth)
-		s.lastExit = &m.exit
+		s.lastExit, s.startFailed = &m.exit, false
 		// An instance the supervisor stopped on its own (start timeout, unhealthy, a start overtaking a stop) is
 		// already counted; only a requested stop waits for its exit.
 		if !wasStopping || s.m.State == StateStopping {
 			s.exited(m.exit)
 		}
 	case msgHealth:
-		if m.inst != s.inst || s.inst == nil {
-			return
+		if m.inst != s.inst || s.inst == nil || s.instStopping {
+			return // a result of an instance that ended or is being stopped says nothing about the next one
 		}
 		s.checking = false
 		kind := InHealthOK
@@ -295,13 +299,15 @@ func (s *Supervisor) handle(msg any) {
 		case timerDeadline:
 			s.apply(s.m.step(Input{Kind: InStartTimeout, At: s.now()}))
 		case timerHealth:
-			if s.inst == nil || s.instStopping || s.checking {
+			if s.inst == nil || s.instStopping {
 				return
 			}
 			if s.m.State == StateRunning || s.m.State == StateUnhealthy {
 				s.apply(s.m.step(Input{Kind: InTick, At: s.now()}))
 			}
-			if active(s.m.State) && s.inst != nil && !s.instStopping {
+			if s.checking {
+				s.armHealth() // a check still runs: keep the ticks (time rules) going, no second check
+			} else if active(s.m.State) && s.inst != nil && !s.instStopping {
 				s.check()
 			}
 		}
@@ -322,12 +328,12 @@ func (s *Supervisor) exited(e Exit) {
 // started takes the result of Hooks.Start.
 func (s *Supervisor) started(m msgStarted) {
 	s.launching = false
-	unwanted := s.stopAfterStart
-	s.stopAfterStart = false
+	unwanted, timeout := s.stopAfterStart, s.stopAfterStartTimeout
+	s.stopAfterStart, s.stopAfterStartTimeout = false, 0
 	if m.err != nil {
 		s.log.Warn("app start failed", "err", m.err)
 		e := Exit{Code: -1, At: s.now()}
-		s.lastExit = &e
+		s.lastExit, s.startFailed = &e, true
 		if !unwanted || s.m.State == StateStopping {
 			s.exited(e)
 		}
@@ -336,7 +342,7 @@ func (s *Supervisor) started(m msgStarted) {
 	s.inst = m.inst
 	go s.watch(m.inst)
 	if unwanted {
-		s.stopInstance()
+		s.stopInstance(timeout)
 		return
 	}
 	s.armHealth()
@@ -365,9 +371,9 @@ func (s *Supervisor) apply(acts []Action) {
 			s.pendingStart = false
 			s.cancelTimer(timerHealth)
 			if s.inst != nil {
-				s.stopInstance()
+				s.stopInstance(s.reqStopTimeout)
 			} else if s.launching {
-				s.stopAfterStart = true
+				s.stopAfterStart, s.stopAfterStartTimeout = true, s.reqStopTimeout
 			}
 		case ActScheduleRestart:
 			s.restartReason = a.Reason
@@ -438,10 +444,13 @@ func (s *Supervisor) launch() {
 	}()
 }
 
-func (s *Supervisor) stopInstance() {
+// stopInstance stops the current instance with timeout (≤ 0 = the configured stop timeout).
+func (s *Supervisor) stopInstance(timeout time.Duration) {
+	if timeout <= 0 {
+		timeout = s.stopTimeout
+	}
 	s.instStopping = true
-	inst, timeout := s.inst, s.stopTimeout
-	go inst.Stop(timeout) // the exit arrives through watch
+	go s.inst.Stop(timeout) // the exit arrives through watch
 }
 
 // armHealth schedules the next check of the current instance: startPoll while starting, healthEvery after.
@@ -507,7 +516,9 @@ func (s *Supervisor) publishCrashed(a Action) {
 		msg = fmt.Sprintf("The app was unhealthy for %s", s.m.unhealthyRestart)
 	default:
 		msg = "The app exited"
-		if e := s.lastExit; e != nil {
+		if s.startFailed {
+			msg = "The app could not be started"
+		} else if e := s.lastExit; e != nil {
 			f["exit_code"], f["signal"] = strconv.Itoa(e.Code), e.Signal
 			if e.Signal != "" {
 				msg = "The app was ended by " + e.Signal
@@ -564,11 +575,13 @@ func (s *Supervisor) shutdown() {
 	queue := s.queue
 	s.queue = nil
 	s.mu.Unlock()
+	stopped := false
 	for _, msg := range queue {
 		switch m := msg.(type) {
 		case msgStarted:
 			if m.inst != nil {
 				m.inst.Stop(s.stopTimeout)
+				stopped = true
 			}
 		case msgStop:
 			s.waiters = append(s.waiters, m.done)
@@ -577,10 +590,14 @@ func (s *Supervisor) shutdown() {
 	s.markDown()
 	if s.inst != nil {
 		s.inst.Stop(s.stopTimeout)
-		s.inst = nil
+		s.inst, stopped = nil, true
+	}
+	if stopped && s.h.Sweep != nil {
+		s.h.Sweep() // awaited here: the watch goroutines may sweep too, after Run has returned
 	}
 	s.launching, s.pendingStart = false, false
 	s.m.enter(StateStopped)
 	s.updateSnapshot()
 	s.settle()
+	close(s.ended)
 }

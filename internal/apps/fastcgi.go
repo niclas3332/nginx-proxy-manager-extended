@@ -23,11 +23,13 @@ const (
 	fcgiResponder    = 1
 
 	fcgiPingPath  = "/__npme_ping" // ping.path of the php-fpm pool (Ruling 22)
-	fcgiMaxOutput = 4 << 10
+	fcgiMaxOutput = 4 << 10        // STDOUT
+	fcgiMaxRead   = 64 << 10       // all records together (STDERR included)
 )
 
 // fcgiPing sends one FastCGI request GET /__npme_ping to addr (request id 1, no keep-alive) and checks that the
-// answer has no status other than 200 and the body "pong". It reads STDOUT until END_REQUEST, at most 4 KiB.
+// answer has no status other than 200 and the body "pong". It reads STDOUT until END_REQUEST, at most 4 KiB (all
+// records together at most 64 KiB).
 // SERVER_PROTOCOL and REQUEST_URI are needed by Go's net/http/fcgi (cgi.RequestFromMap); php-fpm ignores them.
 func fcgiPing(ctx context.Context, addr string) error {
 	var d net.Dialer
@@ -74,6 +76,7 @@ func fcgiExchange(conn net.Conn) error {
 
 	r := bufio.NewReader(conn)
 	var out []byte
+	read := 0
 	for {
 		var h [8]byte
 		if _, err := io.ReadFull(r, h[:]); err != nil {
@@ -84,6 +87,9 @@ func fcgiExchange(conn net.Conn) error {
 		}
 		typ, id := h[1], binary.BigEndian.Uint16(h[2:4])
 		n, pad := int(binary.BigEndian.Uint16(h[4:6])), int(h[6])
+		if read += 8 + n + pad; read > fcgiMaxRead {
+			return errors.New("answer larger than 64 KiB")
+		}
 		body := make([]byte, n+pad)
 		if _, err := io.ReadFull(r, body); err != nil {
 			return fmt.Errorf("read: %w", err)

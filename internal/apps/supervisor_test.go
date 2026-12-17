@@ -146,10 +146,23 @@ func TestStateMachine(t *testing.T) {
 	}
 }
 
-// fakeChecker answers like a healthy or an unhealthy instance.
-type fakeChecker struct{ healthy atomic.Bool }
+// fakeChecker answers like a healthy or an unhealthy instance. While gate is set, every check waits until the gate
+// is closed (inFlight counts the waiting ones).
+type fakeChecker struct {
+	healthy  atomic.Bool
+	gate     atomic.Pointer[chan struct{}]
+	inFlight atomic.Int32
+}
 
-func (c *fakeChecker) Check(context.Context, int) error {
+func (c *fakeChecker) Check(ctx context.Context, _ int) error {
+	if g := c.gate.Load(); g != nil {
+		c.inFlight.Add(1)
+		select {
+		case <-*g:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	if c.healthy.Load() {
 		return nil
 	}
@@ -158,8 +171,9 @@ func (c *fakeChecker) Check(context.Context, int) error {
 
 // fakeStarts starts fake instances: each one ends when it is stopped or, with crash set, at once with exit code 1.
 type fakeStarts struct {
-	crash atomic.Bool
-	n     atomic.Int32
+	crash    atomic.Bool
+	n        atomic.Int32
+	holdStop atomic.Pointer[chan struct{}] // while set, a stop waits until it is closed
 }
 
 func (f *fakeStarts) start(context.Context) (*Instance, error) {
@@ -171,6 +185,9 @@ func (f *fakeStarts) start(context.Context) (*Instance, error) {
 		return e
 	}
 	inst := NewInstance("fake", 20000+n, 1000+n, func(time.Duration) Exit {
+		if h := f.holdStop.Load(); h != nil {
+			<-*h
+		}
 		return end(Exit{Code: -1, Signal: "SIGTERM", At: time.Now()})
 	}, done)
 	if f.crash.Load() {
@@ -252,6 +269,51 @@ func TestSupervisor(t *testing.T) {
 		}
 		if starts.n.Load() != 1 {
 			t.Fatalf("%d starts, want 1", starts.n.Load())
+		}
+	})
+
+	t.Run("late check of a stopping instance", func(t *testing.T) {
+		// Running app, a check in flight; Stop and Start before the old instance has ended; the old check then
+		// answers OK. It must not mark the app running: the new instance starts once the old one is gone.
+		marker := filepath.Join(t.TempDir(), appID+".up")
+		chk := &fakeChecker{}
+		chk.healthy.Store(true)
+		starts := &fakeStarts{}
+		s := NewSupervisor(appID, RestartAlways, marker, chk, Hooks{Start: starts.start}, time.Now, nil)
+		s.m.timings = fastTimings()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go s.Run(ctx)
+
+		s.Start()
+		waitFor(t, s, "running", func(x Snapshot) bool { return x.State == StateRunning })
+		checkGate, stopGate := make(chan struct{}), make(chan struct{})
+		chk.gate.Store(&checkGate)
+		for deadline := time.Now().Add(5 * time.Second); chk.inFlight.Load() == 0; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("no check in flight")
+			}
+		}
+		starts.holdStop.Store(&stopGate)
+		s.Stop(time.Second)
+		s.Start()
+		waitFor(t, s, "starting while the old instance ends", func(x Snapshot) bool { return x.State == StateStarting })
+		chk.gate.Store(nil)
+		close(checkGate)
+		time.Sleep(30 * time.Millisecond)
+		if snap := s.Snapshot(); snap.State != StateStarting {
+			t.Fatalf("the old instance's check changed the state: %+v", snap)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatal("marker created by the old instance's check")
+		}
+		close(stopGate)
+		snap := waitFor(t, s, "the new instance running", func(x Snapshot) bool { return x.State == StateRunning })
+		if snap.PID != 1002 || starts.n.Load() != 2 {
+			t.Fatalf("snapshot %+v after %d starts, want the second instance", snap, starts.n.Load())
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatal("marker missing for the new instance")
 		}
 	})
 
