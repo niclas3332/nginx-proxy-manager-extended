@@ -1,0 +1,26 @@
+# Apps (Node.js and PHP) for npme: an override for compose.yaml or compose.postgres.yaml.
+# README → "Apps (Node.js and PHP)" explains every flag and the sandbox.
+#
+#   docker compose -f compose.yaml -f compose.apps.yaml up -d
+#   (PostgreSQL: docker compose -f compose.postgres.yaml -f compose.apps.yaml up -d)
+#
+# Before the first start with apps, make the secret files readable by npme only (apps must not read them):
+#
+#   sudo chown 10001:10001 secrets/master_key && sudo chmod 400 secrets/master_key
+#   (PostgreSQL: the same for secrets/db_dsn)
+#
+# Everything else of the base file stays: read_only, cap_drop ALL and no-new-privileges. The container starts as root
+# only so that npme can give every app its own user. npme switches at once to the owner of /data (10001:10001 with
+# the volume npme-data) and keeps only the four capabilities below; nginx and the apps get none. A /data owned by root
+# stops npme with an error. On Docker Desktop keep /data a named volume: Landlock denies every access on its bind
+# mounts of host folders (bind mounts on a Linux host work).
+
+services:
+  npme:
+    user: "0:0" # start as root; npme drops to the owner of /data before it reads any file
+    cap_add: [SETUID, SETGID, KILL, CHOWN] # SETUID/SETGID: run each app as its own user, KILL: stop app processes, CHOWN: give new app folders to the app user
+    environment:
+      NPME_APPS: "on" # apps are off without it
+    stop_grace_period: 75s # apps get up to 60 s to stop (stop_timeout_seconds), plus a margin
+    # Optional: a memory limit turns on the container memory guard (it stops the app with the most memory at 90 %).
+    # mem_limit: 4g

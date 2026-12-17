@@ -69,11 +69,12 @@ export function AppsDisabled({ system }: { system: AppsSystem }) {
             <CodeBlock text={composeUp} copy />
           </Step>
           <Step n={2} title="docker run: add these flags (and keep the others)">
+            <p className="text-[13px] text-muted">--stop-timeout 75 replaces --stop-timeout 30.</p>
             <CodeBlock text={dockerRunFlags} copy />
           </Step>
           <Step n={3} title="Unraid: edit the container in advanced view">
             <p className="text-[13px] text-muted">
-              In Extra Parameters replace --user 99:100 with the line below, then set the variable NPME_APPS to on and apply.
+              In Extra Parameters replace --user 99:100 --stop-timeout=30 with the line below, then set the variable NPME_APPS to on and apply.
             </p>
             <CodeBlock text={unraidFlags} copy />
           </Step>

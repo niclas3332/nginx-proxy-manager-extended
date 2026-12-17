@@ -67,10 +67,11 @@ By default only loopback, private and link-local addresses can reach the admin p
 The web UI is part of the admin server: open `https://<host>:8081/` (or your [admin host](#admin-host)). On the first visit it asks for the setup code from the log (`docker logs npme`), creates the admin account and starts the setup wizard; after that it shows the login. Pages:
 
 - **Setup wizard**: after the first login, six steps to your own admin domain with HTTPS: two-factor login, domain (with a DNS and port 80 check), Let's Encrypt certificate, admin host, switch to HTTPS, admin port. Each step says why it matters. Skip it at any time; Settings starts it again.
-- **Dashboard**: requests of the last 24 hours, things that need attention (certificates, nginx), hosts and top domains.
+- **Dashboard**: requests of the last 24 hours, things that need attention (certificates, nginx), hosts and top domains, and the state of the apps when apps are on.
 - **Analytics**: totals, time series, world map and top lists for any range, with filters in the URL. **Requests** lists single stored requests with all details and a CSV export, **Live** shows new requests as nginx answers them.
-- **Hosts**: proxy, redirect, stream, 404, static site, admin and status page hosts. Every change shows the nginx config diff before it is saved.
+- **Hosts**: proxy, redirect, stream, 404, static site, app, admin and status page hosts. Every change shows the nginx config diff before it is saved.
 - **Sites**: static websites with versions, drag and drop upload, rollback, deploy setup for `npme deploy` and GitHub Actions (see [Static sites](#static-sites)).
+- **Apps**: Node.js and PHP apps with their state, logs, versions, environment and memory, the runtimes and the sandbox protections (see [Apps](#apps-nodejs-and-php); off by default).
 - **Access lists**, **Networks**, **Proxy profiles**: logins and IP rules, named CIDR lists, and trusted proxies that send the real client IP.
 - **Certificates**, **DNS credentials**: Let's Encrypt (HTTP-01 or DNS-01) and uploaded certificates, and the DNS provider keys for DNS-01.
 - **Notifications**: channels, rules and the history of sent notifications (see [Notifications](#notifications)).
@@ -79,7 +80,7 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Blocked IPs**: blocked addresses, manual block and unblock (see [Scanner blocker](#scanner-blocker)).
 - **Tokens**: API tokens with scopes and resource grants.
 - **Audit log**: who changed what and when.
-- **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), uptime settings (default checks, result retention, ping state), error reporting (spike detection) and scanner blocker settings, the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
+- **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), uptime settings (default checks, result retention, ping state), error reporting (spike detection) and scanner blocker settings, apps (memory guard, build timeout), the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
 - **Account**: change the password, turn two-factor login (TOTP) on or off, passkeys (on the admin domain).
 - **API docs**: the OpenAPI reference, where you can also send requests.
 
@@ -279,10 +280,10 @@ AI agents do not send files through MCP. The tool `create_site_upload_url` retur
 
 ### GitHub Actions: push
 
-A host with the **deploy endpoint** switched on accepts deploys from a GitHub Actions workflow at `https://<domain>/api/deploy`. Use this when your admin UI is internal and GitHub cannot reach it. Switch **Deploy endpoint** on in the host form (`"deploy_endpoint": true`; possible on proxy, static site and 404 hosts). It needs a certificate: only HTTPS is accepted (plain HTTP answers 403), because the deploy token must not travel in clear text.
+A host with the **deploy endpoint** switched on accepts deploys from a GitHub Actions workflow at `https://<domain>/api/deploy`. Use this when your admin UI is internal and GitHub cannot reach it. Switch **Deploy endpoint** on in the host form (`"deploy_endpoint": true`; possible on proxy, static site, app and 404 hosts). It needs a certificate: only HTTPS is accepted (plain HTTP answers 403), because the deploy token must not travel in clear text.
 
 - Only `POST /api/deploy` is public. nginx forwards it to a separate unix socket that serves nothing else, so the admin UI and the API stay internal. The host's network policy and access list still apply (a host limited to `local` cannot receive GitHub deploys); its Basic auth does not, because the `Authorization` header carries the deploy token.
-- The token needs `sites:deploy` on the site. A valid token for another site answers 404 `site_not_found` (so the endpoint does not reveal which sites exist); a missing or invalid token answers 401. Cookies are ignored. Wrong tokens count as failed logins per client address (429 `too_many_attempts`), separately from the admin login.
+- The token needs `sites:deploy` on the site (for apps `apps:deploy` on the app, see [Deploy an app](#deploy-an-app)). A valid token for another site answers 404 `site_not_found` (so the endpoint does not reveal which sites exist); a missing or invalid token answers 401. Cookies are ignored. Wrong tokens count as failed logins per client address (429 `too_many_attempts`), separately from the admin login.
 - Send the archive as `application/octet-stream` (`.tar.gz` is what the generated workflow sends; the format is detected): `POST https://<domain>/api/deploy?site=<site ID or name>&label=<text>&activate=true`.
 - On the site's **Deploy** tab, **GitHub Actions** → **Push**, you choose the host, branch, package manager and build command and get the workflow file (`.github/workflows/npme-deploy-<site>.yml`). It builds, packs the output folder and uploads it. **Create deploy token** creates a token with the preset "Deploy one site" for this site and shows it once. Add it in the GitHub repository under Settings → Secrets and variables → Actions as **`NPME_DEPLOY_TOKEN`**. The workflow uses only `actions/checkout`, `actions/setup-node` and (for pnpm) `pnpm/action-setup`, never other third-party actions, and has `permissions: contents: read`.
 - **Warning:** do not point a workflow at a host that does not have the deploy endpoint switched on. Without the flag, `/api/deploy` on a proxy host goes to that host's upstream, together with your deploy token. The generated workflow only offers hosts that have the flag, and a proxy host that has its own location `/api/deploy` cannot switch the flag on.
@@ -304,6 +305,279 @@ npme polls the GitHub releases of a repository and deploys the newest one. No in
 On the **Tokens** page choose the preset **Deploy one site**, then the site. The token gets `sites:deploy`, `sites:read` and `analytics:read` on that site only (it can read the analytics of the hosts that serve it). Use it for GitHub, `npme deploy` and CI. Give it an expiry date. `sites:write` (create sites, change a site and its release source) is a normal scope and part of the **AI agent** preset; `sites:delete` is sensitive.
 
 Events: `site.deployed` and `site.deploy_failed` (see [Notifications](#rules)). Metrics: see [Metrics](#metrics).
+
+## Apps (Node.js and PHP)
+
+npme can run Node.js apps (for example Express, Next.js or Nuxt servers) and PHP apps (for example Laravel or WordPress) inside its own container. Every app runs as its own Linux user in a sandbox. A host of kind `app` puts an app on a domain. Open **Apps** in the web UI.
+
+### Off by default
+
+Apps are off by default. Without `NPME_APPS=on`, npme works exactly as without this feature: it runs as uid 10001 (Unraid: 99:100) without any Linux capability, starts no other programs and creates no `apps` or `runtimes` folder. Every apps operation answers 409 `apps_disabled`.
+
+Why: to start a program as another user, a process needs the capabilities `SETUID` and `SETGID`. With `--cap-drop ALL` and `no-new-privileges`, a non-root process can never get them. So apps mode starts the container as root with four capabilities, and npme gives up root at once (see [Security model](#security-model)). Turn apps on only if you want to run apps.
+
+### Turn apps on
+
+**Docker Compose**: add the apps override [`compose.apps.yaml`](compose.apps.yaml) and start again:
+
+```yaml
+# compose.apps.yaml
+services:
+  npme:
+    user: "0:0"
+    cap_add: [SETUID, SETGID, KILL, CHOWN]
+    environment:
+      NPME_APPS: "on"
+    stop_grace_period: 75s
+```
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/niclas3332/nginx-proxy-manager-extended/main/compose.apps.yaml
+sudo chown 10001:10001 secrets/master_key && sudo chmod 400 secrets/master_key
+docker compose -f compose.yaml -f compose.apps.yaml up -d
+```
+
+With PostgreSQL use `-f compose.postgres.yaml -f compose.apps.yaml` and run the same `chown` and `chmod` for `secrets/db_dsn`. Name both files in every later `docker compose` command, or put `COMPOSE_FILE=compose.yaml:compose.apps.yaml` into a `.env` file next to them.
+
+**docker run**: add these flags (and keep the others). `--stop-timeout 75` replaces `--stop-timeout 30`.
+
+```
+--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout 75 -e NPME_APPS=on
+```
+
+**Unraid**: edit the container in advanced view. In Extra Parameters replace `--user 99:100 --stop-timeout=30` with the line below, then set the variable `NPME_APPS` to `on` and apply. If your container has no `NPME_APPS` variable (installed from an older template), add it with **Add another Path, Port, Variable, Label or Device** (type Variable, key `NPME_APPS`, value `on`).
+
+```
+--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout=75
+```
+
+What the flags do:
+
+- `--user 0:0`: the container starts as root. Before it reads any file, `npme serve` switches to the owner of `/data` (10001:10001 with the volume of the image, 99:100 on Unraid) and keeps only the four capabilities below. npme then runs as that user, like without apps. nginx and every app process have no capabilities at all.
+- `SETUID` and `SETGID` start each app as its own user, `KILL` stops app processes, `CHOWN` gives new, empty app folders to the app's user (never recursive over app content).
+- `--read-only`, `--tmpfs /tmp`, `--cap-drop ALL` and `no-new-privileges` stay. Nothing in apps mode needs set-user-ID programs or file capabilities.
+- The stop timeout of 75 seconds gives every app up to 60 seconds (`stop_timeout_seconds`) to stop when the container stops.
+- Optional: a memory limit on the container (`docker run --memory 4g`, Compose `mem_limit: 4g`, Unraid `--memory=4g` in Extra Parameters) turns on the [memory guard](#memory).
+
+npme refuses to start when the container runs as root without `SETUID` and `SETGID` (it never keeps running as root), and when `/data` belongs to root (`chown` it to 10001:10001, on Unraid 99:100). Do not start the container as root with `NPME_APPS` off: npme then runs as root, logs a warning, and the admin host answers 502.
+
+npme checks more at start. If one check fails, npme runs without apps and shows the reason on the **Apps** page, in `GET /api/v1/system/apps` and in the log line `apps ready` (`available=false`):
+
+- npme was not started as root, or a capability is missing: the reason names the missing flags.
+- A secret file (`NPME_MASTER_KEY_FILE`, `NPME_DB_DSN_FILE`, `NPME_MAXMIND_LICENSE_KEY_FILE`) can be read by every user, so apps could read it too: `chmod 400` the file and `chown` it to the npme user.
+- The kernel enforces neither Landlock filesystem rules nor `fs.protected_hardlinks=1`: an app could hard-link npme's files (for example the database) into its folder, and nginx would serve them. Set the host sysctl `fs.protected_hardlinks=1` (the default of most Linux distributions).
+
+At every start in apps mode npme also limits the data folder: `/data` gets mode 0711 (others may only pass through), `sites` and `runtimes` 0755, `apps` 0711, and every other entry directly in `/data` loses the permissions for other users (not recursive).
+
+Docker Desktop (macOS, Windows): keep `/data` a named volume. Landlock denies every access to Docker Desktop's bind mounts of host folders, so apps fail with a bind-mounted `/data`. Bind mounts on a Linux host work.
+
+### Security model
+
+- **Own user per app**: each app gets uid = gid 200001 or higher (200000 plus a slot from 1 to 9999; at most 200 apps). The number stays the same while the app exists. Another app's user cannot read its files.
+- **Launcher**: npme starts every app process, build and archive extraction with `npme sandbox-exec` (the same binary) as the app's user. The launcher checks that it has no capabilities and that `no_new_privs` is set, then sets the resource limits, Landlock and the seccomp filter, and finally runs the program. npme never runs an uploaded file, a runtime binary or a build command as its own user. Environment values and the master key never appear in command lines.
+- **Landlock filesystem rules** (what an app process may touch; everything else is denied):
+  - read and run programs: the runtime folder of the app, the live version's app folder, `/usr`, `/lib`, `/lib64`, `/bin`, `/sbin`, `/proc`, `/sys/fs/cgroup`, `/etc/ssl`, `/etc/ca-certificates`;
+  - read: `/etc/resolv.conf`, `/etc/hosts`, `/etc/nsswitch.conf`, `/etc/passwd`, `/etc/group`, `/etc/localtime`, `/etc/host.conf`, `/etc/gai.conf`, `/etc/mime.types`;
+  - read and write: `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, and the app's own folders `data`, `home` and `tmp`;
+  - a build writes the version's app folder, `home` and `tmp` (not `data`); an extraction writes only the new version's folder.
+  - The container's `/tmp` is never allowed (it holds npme's sockets); `TMPDIR` points to the app's own `tmp`.
+- **Landlock network rules**: an app may listen only on its own TCP port and connect only to TCP port 53 (DNS) and the ports in `connect_ports` (default 80 and 443; the admin port is refused). UDP is limited to DNS (port 53) on kernels with Landlock ABI 10.
+- **Landlock scoping**: an app cannot send signals to processes outside its sandbox or connect to their abstract unix sockets.
+- **Seccomp filter** (on top of Docker's own filter): `ptrace`, `process_vm_readv`/`process_vm_writev`, `mount` and the new mount system calls, `umount2`, `pivot_root`, `chroot`, `swapon`/`swapoff`, `reboot`, `kexec_load`/`kexec_file_load`, loading kernel modules, `acct`, `quotactl`, `setns`, `unshare`, the kernel keyring (`keyctl`, `add_key`, `request_key`), `bpf`, `perf_event_open`, `userfaultfd`, `io_uring`, `open_by_handle_at`, `name_to_handle_at`, `syslog` and `vhangup` fail with `EPERM`. `clone` with namespace flags fails with `EPERM`, `clone3` with `ENOSYS` (programs then use `clone`), and MPTCP and SCTP sockets (Landlock does not cover them) with `EPERM`. A system call of another architecture (also x32 on amd64) ends the process.
+- **Resource limits** per app (config `limits`): processes 256 (counted per app user), open files 4096 per process, largest file 1024 MiB, no core dumps. Builds have the same limits and run with nice 10.
+- **Out of memory**: apps have `oom_score_adj` 800, builds and extractions 1000, npme and nginx 0, so the kernel ends apps first when the container runs out of memory.
+- **nginx routes only to healthy apps**: a marker file per app (`<NPME_RUN_DIR>/apps/<app id>.up`) exists while the app is healthy. Without it, nginx answers 503 (no reload needed). For PHP apps only `.php` requests are gated; static files are still served.
+- **No symlink tricks**: a PHP host serves files with `disable_symlinks if_not_owner from=/data/apps`. Below the apps folder, nginx (which runs as npme's user) follows a symbolic link only when the link and its target have the same owner. So an app cannot make nginx serve npme's database or keys through a link. Hard links are blocked by Landlock or by `fs.protected_hardlinks=1` (one of them is required, see above).
+- **PHP**: one php-fpm per app instance, running as the app's user, with `open_basedir` set to the version's app folder, `data` and `tmp`.
+- npme itself is not dumpable in apps mode (no core dumps, other users cannot read its `/proc` entries).
+
+### Protections and kernel versions
+
+**Apps → Protections** (and `GET /api/v1/system/apps`) shows which protections the kernel and the container offer, checked once at start. Missing Landlock parts are skipped; apps still run with the rest.
+
+| Kernel | Adds |
+|---|---|
+| Linux 5.13 (Landlock ABI 1) | Landlock filesystem rules. From 5.19 (ABI 2) they also cover the extraction of uploads; on 5.13 to 5.18 an extraction runs without them (the app user still separates it). |
+| Linux 6.7 (ABI 4) | TCP port rules: listen only on the own port, connect only to `connect_ports`. |
+| Linux 6.10 (ABI 5) | Device ioctl rules. |
+| Linux 6.12 (ABI 6) | Scoping: no signals to and no abstract unix sockets of processes outside the sandbox. |
+| Landlock ABI 10 | UDP port rules. |
+
+The panel also shows the seccomp filter, `no_new_privs`, `fs.protected_hardlinks`, the resource limits, the [memory guard](#memory) (needs cgroup v2 and a container memory limit) and the AppArmor profile of the container.
+
+### Known limits
+
+- There is no hard per-app memory or CPU limit: Docker does not delegate cgroups to the container. npme restarts an app above its memory limit and the container guard stops the biggest app.
+- Landlock restricts ports, not addresses: an app allowed to connect to port 443 reaches every host on 443, also in your LAN. An app can listen on all interfaces on its own port, which bypasses nginx on networks where the container has its own IP address (macvlan, Unraid `br0`).
+- The processes of all apps are visible in `/proc` (command lines, not their memory or environment).
+- On kernels below 6.7 an app can connect to any local port, also the admin port (a login is still needed).
+- UDP is not restricted before Landlock ABI 10 (an app may send UDP anywhere).
+- Builds have no `git` (the image has none); install dependencies from registries instead.
+- An app that writes its secrets to stdout or stderr puts them into its log, which every token with `apps:read` on the app can read.
+- Memory is the sum of `VmRSS` of the app's processes: memory that processes share (for example after a fork) is counted more than once. Exact numbers (PSS) would need ptrace.
+- The memory of an app includes its running builds and extractions. When the guard picks such an app, it cancels the build or extraction first.
+- A restart at the hard memory limit has no backoff: an app that is over its limit right after the start is restarted every `memory_limit_seconds`.
+- The memory guard needs cgroup v2 with a private cgroup namespace (the Docker default on cgroup v2 hosts) and a memory limit on the container.
+
+### Runtimes
+
+Runtimes are not part of the image. Open **Apps → Runtimes** and install the versions you need; they are downloaded into `/data/runtimes/<node|php>/<version>`, and several versions can stay side by side. An install runs in the background (one install or delete at a time, 409 `runtime_busy`); a file may be at most 256 MiB and the download may take 10 minutes. Only `https` redirects are followed (at most 3), `HTTPS_PROXY` is used, and a failed download leaves nothing behind. npme never runs a runtime binary itself.
+
+- **Node.js**: the versions come from `https://nodejs.org/dist/index.json` (releases 20 and newer that have a Linux build for the container's architecture; the list is cached for 24 hours). npme downloads the official `node-v<version>-linux-<x64|arm64>.tar.gz` and checks it against the line in `SHASUMS256.txt` of the same release, fetched over HTTPS from nodejs.org. The GPG signature of that file is not checked yet.
+- **PHP**: static builds of the [static-php-cli](https://github.com/crazywhalecc/static-php-cli) project from `dl.static-php.dev` (the cli and fpm archives, they need no system libraries). The site publishes no checksums, so npme pins the SHA-256 of every file in its own catalog (`internal/runtimes/php_catalog.json`, renewed with `make phpcatalog` and reviewed before a release). The catalog has PHP 8.3.32, 8.4.23 and 8.5.8, and Composer 2.11.4 from getcomposer.org (also pinned). A newer PHP version needs a newer npme. A PHP runtime has `php`, `php-fpm` and `composer` in `bin`. Extensions: bcmath, bz2, calendar, ctype, curl, dom, exif, fileinfo, filter, ftp, gd, gmp, iconv, xml, mbstring, mbregex, mysqlnd, openssl, pcntl, pdo, pdo_mysql, pdo_sqlite, pdo_pgsql, pgsql, phar, posix, redis, session, simplexml, soap, sockets, sqlite3, tokenizer, xmlwriter, xmlreader, zlib, zip.
+- A runtime that an app uses cannot be deleted (409 `in_use`, the answer names the apps). A data volume moved to a machine with another architecture shows its runtimes as `wrong_arch`: install them again.
+- REST: `GET /api/v1/runtimes` (installed and available versions, `?refresh=true` loads the Node.js list again), `POST /api/v1/runtimes` with `{"kind":"node","version":"24.11.0"}` (202), `DELETE /api/v1/runtimes/{kind}/{version}`.
+
+### Create an app
+
+Create an app on **Apps → New app** with a name (lowercase letters, digits and `-`, at most 63 characters; the CLI and deploys accept it instead of the ID) and an installed runtime, or with the API:
+
+```sh
+curl -sk -X POST https://<host>:8081/api/v1/apps -H 'Authorization: Bearer npme_...' -H 'Content-Type: application/json' \
+  -d '{"name":"shop","runtime":{"kind":"node","version":"24.11.0"},"config":{"start_command":"node server.js","build_command":"npm ci && npm run build","health_path":"/healthz"}}'
+```
+
+A Node.js app must listen on the port in the environment variable `PORT` (npme also sets `HOST` and `HOSTNAME` to `127.0.0.1`). The app starts with its first live version. Then create a host of kind `app` (in the UI: **Create host for this app** on the app page, or **Hosts → Add host → App**):
+
+```sh
+curl -sk -X POST https://<host>:8081/api/v1/hosts -H 'Authorization: Bearer npme_...' -H 'Content-Type: application/json' \
+  -d '{"name":"Shop","kind":"app","domains":["shop.example.com"],"app":{"app_id":"<app id>","websockets":true},"certificate_id":"<certificate id>","network":{"mode":"everyone"}}'
+```
+
+One app can be served by several hosts. An app that a host still uses cannot be deleted (409 `in_use`). An app host gets no default uptime check (the supervisor checks the app itself); add an HTTP monitor with the public URL if you want one. Network policy, access lists, HSTS, force-HTTPS, the scanner blocker, the deploy endpoint and a custom snippet work as for other hosts. Node.js hosts forward WebSockets when `websockets` is on (default).
+
+App settings (`config`; omitted fields get their defaults, `PUT /api/v1/apps/{app}` replaces all of them):
+
+| Field | Default | Meaning |
+|---|---|---|
+| `start_command` | `npm start` | Node.js: shell command that starts the app in its folder. PHP apps run php-fpm instead. |
+| `build_command` | none | Shell command that runs after every upload, for example `npm ci && npm run build` or `composer install --no-dev`. |
+| `health_path` | `/` | Node.js: path of the health check. Any status below 500 counts as healthy. |
+| `restart_policy` | `always` | `always`, or `on-failure`: an exit with code 0 stops the app (desired state `stopped`). |
+| `start_timeout_seconds` | 60 | Time to get healthy after a start, 5 to 600. |
+| `stop_timeout_seconds` | 10 | Time between `SIGTERM` and `SIGKILL`, 1 to 60. |
+| `connect_ports` | `[80, 443]` | TCP ports the app may connect to (DNS on 53 always works), at most 32; `[]` = none. Never the admin port. |
+| `limits.processes` | 256 | Processes and threads of the app user, 16 to 4096. |
+| `limits.open_files` | 4096 | Open files per process, 256 to 65536. |
+| `limits.file_size_mb` | 1024 | Largest file the app may write, 1 to 102400 MiB. |
+| `memory_warn_mb` | 0 (off) | Notify above this memory use, 1 to 65536 MiB. |
+| `memory_limit_mb` | 0 (off) | Restart the app when it stays above this memory use, 32 to 65536 MiB. Node.js gets `--max-old-space-size` of 75 % (unless `NODE_OPTIONS` already sets it). |
+| `memory_limit_seconds` | 30 | How long the app may stay above `memory_limit_mb`, 5 to 600. |
+| `keep_versions` | 5 | Versions kept, 1 to 20. |
+| `php.document_root` | `public` | Folder that nginx serves, relative to the app folder (`""` = the whole app folder). |
+| `php.max_children` | 5 | php-fpm workers, 1 to 50 (started on demand). |
+| `php.memory_limit_mb` | 256 | PHP `memory_limit`, 16 to 4096 MiB. |
+| `php.upload_max_mb` | 32 | Largest request body and upload, 1 to 1024 MiB (also nginx `client_max_body_size`). |
+| `php.max_execution_seconds` | 60 | PHP `max_execution_time`, 1 to 3600. |
+
+Health check, timeouts and restart policy apply at once. A changed start command, runtime, `connect_ports` or limit applies with the next restart; the answer then has `restart_required: true` (**Restart** applies it without downtime).
+
+### Environment and secrets
+
+**Environment** tab or `PUT /api/v1/apps/{app}/env` with `{"vars":[{"name":"DATABASE_URL","value":"...","secret":true}]}`. The request replaces all variables. At most 100 variables, a value up to 32 KiB, all together 256 KiB. Names: letters, digits and `_`, not starting with a digit. `PORT`, `HOST`, `HOSTNAME`, `HOME`, `TMPDIR`, `PATH` and names starting with `NPME_` are set by npme (422). For PHP apps a value must not contain `"`, a line break, `${`, `\\` or `\$`, and must not end with `\` (the values go into the php-fpm config).
+
+- The whole list is stored encrypted. The API returns names and the values of variables that are not secret; secret values are never returned. To keep a stored secret, send it without `value`.
+- The audit log lists only names.
+- npme builds the environment of the app from scratch: `PATH` (the runtime's `bin` first), `HOME`, `TMPDIR`, `PORT` (the port to listen on), `HOST=127.0.0.1`, `HOSTNAME=127.0.0.1` (Next.js standalone listens on `HOSTNAME`), `LANG=C.UTF-8`, `TZ` of the container and, for Node.js, `NODE_ENV=production` (you can set `LANG`, `TZ` and `NODE_ENV` yourself). Then come your variables.
+- The app gets a changed environment with its next restart (`restart_required`).
+- Builds get your variables too, with `CI=true`.
+
+### Versions and builds
+
+Every upload is a new **version** with a number, an optional label, the source (`upload`, `upload_url` or `push`) and a status: `extracting`, then `building` (only with a build command), then `ready` or `failed` (with the stage `extract` or `build` and the error). Only a `ready` version can go live.
+
+- An upload is a `.zip`, `.tar.gz` (`.tgz`) or `.tar` of the app folder, at most 256 MiB (413 `body_too_large`), 2 GiB unpacked and 200 000 files. Leave `node_modules` and build output out: the build command creates them. A Node.js app needs `package.json` at the top or in the only top-level folder. A PHP archive that has only one top-level folder is unpacked from inside that folder, unless the folder is the document root (an archive with only `public/` keeps it). Symbolic links must point inside the archive; executable bits are kept. Hard links, devices, absolute paths and `..` reject the archive (422 `app_archive_invalid`). `dry_run=true` checks an archive without storing it.
+- The archive is unpacked by the app's user inside the sandbox, into `/data/apps/<app id>/versions/<version id>/app`.
+- Builds run one at a time in the whole instance, in the order they come (at most 20 waiting or running, else 503 `build_busy` with `Retry-After: 60`). A build runs `/bin/sh -c <build_command>` in the version's app folder, in the sandbox, with nice 10 and the app's `connect_ports` (npm and Composer need 443). It fails after `build_timeout_minutes` (Settings → Apps, default 30, 1 to 240). Its output is the build log (at most 5 MiB), shown on the **Versions** tab and in `GET /api/v1/apps/{app}/versions/{version}/build-log`. **Build again** (`POST .../versions/{version}/build`) runs it again for a version that is not live.
+- One operation per app runs at a time: upload, build, activation, restart or delete (409 `app_busy`).
+- npme keeps `keep_versions` versions. The live version, the previous one and a version that is being extracted or built are never deleted. Deleting a version yourself needs `apps:delete` (not for the live version: 409 `version_active`).
+
+### Deploy an app
+
+All deploys end in the same version list, and every upload is in the audit log.
+
+- **Web UI**: the app's **Versions** tab. Drop the app folder (packed in your browser) or an archive. "Make live when ready" is on by default.
+- **REST**: `POST /api/v1/apps/{app}/versions` with the archive as body (`activate` default `true`, `label`, `dry_run`):
+
+  ```sh
+  tar -czf /tmp/app.tar.gz --exclude=node_modules --exclude=.git .
+  curl --fail-with-body -X POST "https://<host>:8081/api/v1/apps/shop/versions?label=v1.4.0" \
+    -H 'Authorization: Bearer npme_...' -H 'Content-Type: application/octet-stream' --data-binary @/tmp/app.tar.gz
+  ```
+
+  The answer comes after the upload (201, status `building` or `ready`); the build and the switch continue in the background. `deploy` in `GET /api/v1/apps/{app}` shows the progress: `stage` is `queued`, `building`, `starting`, `health`, `switching`, `done` or `failed`.
+- **`npme deploy --app`**: uploads a folder or archive, waits for the build and the switch and prints `Deployed version 7 ("v1.4.0") of app shop: built in 42s, live on port 20003.` A failed build prints the last lines of the build log and exits with an error.
+
+  ```
+  npme deploy --app <name|id> [--label <text>] [--no-activate] [--dry-run] [--no-wait] [--timeout 15m] <folder|archive>
+  ```
+
+  `--url`, `--deploy-url`, `--token-file`, `--fingerprint`, `--insecure` and `--allow-http` work as for sites (see [`npme deploy`](#npme-deploy)). With `--url` the CLI asks every 2 seconds for the state (the token needs `apps:read` on the app too); with `--deploy-url` the server waits for it. `--no-wait` returns after the upload, `--timeout` (default 15 minutes) ends the wait (the deploy goes on). `--list`, `--rollback` and `--activate-version` are for sites only: for apps use the UI, REST or MCP.
+- **MCP upload URL**: `create_app_upload_url` returns a one-time URL and a `curl` command, like [`create_site_upload_url`](#mcp-upload-url) (redeemed at `POST /api/v1/app-uploads?token=...`). A site URL does not work for an app and the other way round (410 `upload_url_invalid`).
+- **GitHub Actions**: switch on the [deploy endpoint](#github-actions-push) of a host (proxy, static site, app or 404 host, with a certificate) and send `POST https://<domain>/api/deploy?app=<app ID or name>&label=<text>&activate=true&wait=true` with a token that has `apps:deploy` on the app. A valid token for another app answers 404 `app_not_found`. With `wait=true` the answer comes when the deploy is done or failed (201), or after 540 seconds while it still runs (202). The answer has `deploy.stage`, so check it. There is no workflow generator for apps yet; a step looks like this (repository secret `NPME_DEPLOY_TOKEN`):
+
+  ```yaml
+  - name: Deploy to npme
+    env:
+      NPME_DEPLOY_TOKEN: ${{ secrets.NPME_DEPLOY_TOKEN }}
+    run: |
+      tar -czf "$RUNNER_TEMP/app.tar.gz" --exclude=node_modules --exclude=.git .
+      curl --fail-with-body -sS -o "$RUNNER_TEMP/deploy.json" -X POST \
+        "https://shop.example.com/api/deploy?app=shop&label=${GITHUB_SHA}&wait=true" \
+        -H "Authorization: Bearer ${NPME_DEPLOY_TOKEN}" \
+        -H 'Content-Type: application/octet-stream' \
+        --data-binary @"$RUNNER_TEMP/app.tar.gz"
+      cat "$RUNNER_TEMP/deploy.json"
+      jq -e '.deploy.stage == "done"' "$RUNNER_TEMP/deploy.json" > /dev/null
+  ```
+
+**Deploy tokens**: there is no preset for apps. On the **Tokens** page choose the scopes `apps:deploy` and `apps:read` and limit them with **Only some apps** to the app. Give the token an expiry date.
+
+### Zero-downtime deploys and rollback
+
+When a `ready` version is activated while the app runs, npme starts a second instance of the app on a new port, waits until it is healthy, switches nginx to it (one reload), waits 10 seconds for open requests and then stops the old instance. If the new instance does not start or get healthy, npme stops it, the old version stays live, the version stays `ready`, and the event `app.deploy_failed` is sent (stage `start` or `health`). An app that is stopped only gets the new active version; it does not start.
+
+**Roll back** (`POST /api/v1/apps/{app}/rollback`) makes the previous version live the same way (409 `no_previous_version` without one). **Activate** (`POST /api/v1/apps/{app}/versions/{version}/activate`) makes any `ready` version live (409 `version_not_ready` otherwise). **Restart** uses the same steps with the live version, so a changed environment or start command applies without downtime. All of them answer 202 at once; `deploy` in the app shows the progress.
+
+### Supervisor
+
+npme supervises every app:
+
+- **Start**: after npme starts and nginx runs, every app whose desired state is `running` and that has a live version starts again, on its stored port when that port is free. **Start** and **Stop** set the desired state.
+- **Health**: Node.js apps get `GET http://127.0.0.1:<port><health_path>` with `User-Agent: npme-health`; any status below 500 counts as healthy. PHP apps get a FastCGI ping that php-fpm answers with `pong`. During a start npme checks every second until the app is healthy or `start_timeout_seconds` passed; then every 10 seconds (5 seconds timeout). 3 failed checks in a row → `unhealthy` (nginx answers 503); 1 good check → `running`. An app that stays unhealthy for 5 minutes is restarted.
+- **Restarts**: with `always`, every exit is restarted; with `on-failure`, an exit with code 0 stops the app. A crash (an unexpected exit, a start timeout or a restart because of health) restarts the app after a delay that starts at 1 second and doubles up to 5 minutes; 10 minutes healthy reset it. 5 crashes within 10 minutes → state `crashed`, no more restarts until you start, restart or deploy the app, and the event `app.crash_loop`.
+- **Stop**: `SIGTERM` to the instance's process group, after `stop_timeout_seconds` `SIGKILL` to the group and every process that came from it. When a whole app stops, npme also ends every other process of the app's user (also programs that detached themselves).
+- States: `stopped`, `starting`, `running`, `unhealthy`, `backoff`, `crashed`, `stopping`.
+
+### Logs
+
+The **Logs** tab shows stdout and stderr of the app's instances and npme's own notes about the app, live. npme keeps the last 2000 lines in memory and writes everything to `/data/apps/<app id>/logs/app.log` (rotated at 10 MiB, 3 files). A line is cut at 16 KiB; more than 2000 lines per second of one app are dropped and counted. REST: `GET /api/v1/apps/{app}/logs` (`lines` up to 2000, `stream`, `since`) and the live stream `GET /api/v1/apps/{app}/logs/stream` (server-sent events; at most 8 streams, 3 per user or token).
+
+### Memory
+
+npme measures every app every 5 seconds from `/proc`: the memory (`VmRSS`), CPU and number of all processes of the app's user. The **Resources** tab shows the last hour, 24 hours or 7 days (one stored point per minute, kept 7 days), together with the memory of the container (cgroup v2 `memory.current` without reclaimable file cache, and `memory.max`).
+
+- `memory_warn_mb`: above it, npme sends `app.memory_limit` (level `warn`); the event stops when the app is 10 % below the value.
+- `memory_limit_mb`: when the app stays above it for `memory_limit_seconds`, npme stops it and starts it again (level `limit`, restart reason `memory`). Node.js gets `--max-old-space-size` of 75 % of the value.
+- **Container memory guard** (Settings → Apps; on by default at 90 %, 50 to 99): when the container's memory reaches this share of its memory limit, npme stops the app that uses the most memory (level `container`, stop reason `memory_guard`), at most once per 30 seconds. The app stays stopped until you start, restart or deploy it. If that app has a build or extraction running, the guard cancels that first. The guard needs a memory limit on the container (`--memory`, `mem_limit`) and cgroup v2; without them it does nothing, and the Protections tab says so.
+
+### Files, users and ports
+
+- `/data/apps/<app id>/versions/<version id>/app`: the unpacked versions. `/data/apps/<app id>/data`: the app's own data, kept across versions (PHP sessions in `data/sessions`). `home`: `HOME` with the npm and Composer cache. `tmp`: emptied when the app starts and no other instance or build of it runs. `logs`: the app log and the build logs. `/data/apps/.tmp`: unfinished uploads. `/data/runtimes`: the runtimes.
+- On the Docker host, files of apps belong to uid 200001 and higher, shown as numbers (no user has these names). Do not run a permission fixer (for example Unraid's **New Permissions** tool) or `chown -R` on the `apps` folder of the app data (`/mnt/user/appdata/nginx-proxy-manager-extended/apps` on Unraid): the apps would then fail.
+- App instances listen on `127.0.0.1`, ports 20000 to 20999. npme skips ports of stream hosts and ports in use.
+- Back up `/data` as a whole.
+
+### Scopes and events
+
+- `apps:read`: apps, versions, logs, build logs, resources, environment (names and values that are not secret), runtimes, protections and settings.
+- `apps:write`: create apps (needs all apps), change settings and the environment, start, stop and restart, install runtimes (all apps).
+- `apps:deploy`: upload, build, activate and roll back versions, create one-time upload URLs.
+- `apps:delete` (sensitive): delete apps, versions and runtimes (runtimes: all apps).
+- `analytics:read` on an app reads the analytics of the hosts that serve it. Changing the apps settings needs `settings:write`.
+- The scopes can be limited to single apps (**Only some apps**), except for creating apps, the runtimes, the protections and the apps settings, which need the scope on all apps. `apps:read`, `apps:write` and `apps:deploy` are normal scopes and part of the **AI agent** preset: such a token can run code inside the sandbox. That is what apps are for, and every change is in the audit log.
+
+Events: `app.crashed`, `app.crash_loop`, `app.memory_limit`, `app.deployed` and `app.deploy_failed` (see [Notifications](#rules)). Metrics: see [Metrics](#metrics).
 
 ## Import from Nginx Proxy Manager
 
@@ -453,7 +727,7 @@ IP geolocation by DB-IP, https://db-ip.com, licensed CC BY 4.0. `npme` downloads
 
 ## Metrics
 
-`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the site metrics (`npme_site_deploys_total{source,result}` with source `upload`, `upload_url`, `push` or `release` and result `ok` or `failed`, `npme_site_release_checks_total{result}` with result `not_modified`, `unchanged`, `deployed`, `failed`, `rate_limited` or `skipped`, `npme_site_storage_bytes` for the stored versions of all sites), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
+`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the site metrics (`npme_site_deploys_total{source,result}` with source `upload`, `upload_url`, `push` or `release` and result `ok` or `failed`, `npme_site_release_checks_total{result}` with result `not_modified`, `unchanged`, `deployed`, `failed`, `rate_limited` or `skipped`, `npme_site_storage_bytes` for the stored versions of all sites), the app metrics (`npme_app_up{app}` is 1 while the app runs and is healthy, `npme_app_memory_bytes{app}`, `npme_app_cpu_ratio{app}` in cores, `npme_app_processes{app}`, `npme_app_restarts_total{app,reason}` with reason `crash`, `start_timeout`, `unhealthy` or `memory`, `npme_app_builds_total{result}` with result `ok` or `failed`, `npme_app_guard_stops_total`; `app` is the app name), the container memory (`npme_container_memory_working_set_bytes`, and `npme_container_memory_limit_bytes` when the container has a memory limit; cgroup v2 only), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
 
 `/metrics` needs a session or a token with the `metrics:read` scope on all resources (included in the `analytics-readonly` preset). `NPME_METRICS_PUBLIC=1` serves it without authentication on the admin port only (`NPME_ADMIN_ALLOW` still applies); through an admin host, `/metrics` always needs `metrics:read`. When the admin port is limited to this machine (see [Security](#security)), scrape `https://<admin domain>/metrics` with a token instead.
 
@@ -505,11 +779,17 @@ A rule connects event types, an optional host filter and one or more channels. A
 | `scanner.blocked` | IP addresses blocked | info | yes | period start |
 | `site.deployed` | Site deployed | info | yes (hosts that serve the site) | site ID and version ID |
 | `site.deploy_failed` | Site deploy failed | warning | yes (hosts that serve the site) | site ID |
+| `app.crashed` | App crashed | warning | yes (hosts that serve the app) | app ID |
+| `app.crash_loop` | App crash loop | critical | yes (hosts that serve the app) | app ID |
+| `app.memory_limit` | App memory limit | warning (level `warn`), critical (levels `limit` and `container`) | yes (hosts that serve the app) | app ID and level |
+| `app.deployed` | App deployed | info | yes (hosts that serve the app) | app ID and version ID |
+| `app.deploy_failed` | App deploy failed | warning | yes (hosts that serve the app) | app ID |
 
 - **Certificate order failed** covers issuing and renewal. **Certificate expiring** is checked every 6 hours; the **Notifications** card on the **Settings** page sets how many days before expiry it starts (1 to 60, default 14). Let's Encrypt certificates renew about 30 days before expiry, so this event means renewal has failed for weeks. Uploaded certificates are never renewed, so for them it is the main warning.
 - **Login from a new IP address** is sent when a user signs in from an address that this user has not used before (IPv6: another /64). The first login of a user and the first login after the upgrade are recorded without a message. Addresses unused for 365 days are forgotten.
 - **nginx reload failed** carries no nginx output, because messages can leave your network. Open Settings → nginx for the error. Its field `stage` is `config_test` (`nginx -t` rejected the new configuration) or `reload` (nginx did not load it).
 - **Site deployed** is sent for every new version, whatever its source. **Site deploy failed** is sent when an unattended deploy fails (the GitHub release poller; failed uploads report the error to whoever uploaded). It stops when the next deploy of this site works. See [Deploying sites](#deploying-sites).
+- **App crashed** is sent when an app exits, does not get healthy in time or stays unhealthy, and is restarted after a delay; it stops after 10 minutes healthy. **App crash loop** is sent after 5 crashes within 10 minutes (no more restarts until you start the app again); it stops with the next healthy start. **App memory limit** has the field `level`: `warn` (above `memory_warn_mb`, stops 10 % below), `limit` (restarted at `memory_limit_mb`) or `container` (stopped by the memory guard, stops when the app runs again). **App deployed** is sent for every version that goes live (also when a stopped app only gets a new active version). **App deploy failed** (stage `extract`, `build`, `start`, `health` or `switch`) says which version serves traffic now; it stops when the next deploy or restart of this app works. See [Apps](#apps-nodejs-and-php).
 - **Error spike**, **Error spike ended** and **IP addresses blocked** are described under [Error reporting](#spike-detection-and-incidents) and [Scanner blocker](#event-and-privacy).
 - A host filter only applies to event types that belong to hosts. Other events never match a rule that has a host filter. A rule whose hosts were all deleted matches nothing.
 
@@ -801,14 +1081,15 @@ Tools by group (an agent only sees the tools its token allows):
 | Uptime | `list_uptime_monitors`, `get_uptime_monitor`, `create_uptime_monitor`, `update_uptime_monitor`, `delete_uptime_monitor`, `pause_uptime_monitor`, `resume_uptime_monitor`, `check_uptime_monitor`, `list_uptime_results`, `get_uptime_history`, `list_uptime_incidents`, `get_uptime_overview`, `get_uptime_settings`, `update_uptime_settings`, `list_status_pages`, `get_status_page`, `create_status_page`, `update_status_page`, `delete_status_page` |
 | Errors | `list_error_groups`, `list_errors`, `get_error_timeseries`, `list_error_incidents`, `get_error_settings`, `update_error_settings` |
 | Sites | `list_sites`, `get_site`, `create_site`, `update_site`, `delete_site`, `list_site_versions`, `activate_site_version`, `rollback_site`, `delete_site_version`, `create_site_upload_url`, `get_site_release_source`, `put_site_release_source`, `delete_site_release_source`, `check_site_release`, `get_site_workflow` |
+| Apps | `list_apps`, `get_app`, `create_app`, `update_app`, `delete_app`, `start_app`, `stop_app`, `restart_app`, `get_app_logs`, `put_app_env`, `list_app_versions`, `create_app_upload_url`, `build_app_version`, `get_app_build_log`, `activate_app_version`, `rollback_app`, `delete_app_version`, `get_app_resources`, `get_apps_system`, `get_apps_settings`, `update_apps_settings`, `list_runtimes`, `install_runtime`, `delete_runtime` |
 | Scanner | `get_scanner_status`, `list_scanner_blocks`, `block_ip`, `unblock_ip`, `get_scanner_settings`, `update_scanner_settings` |
 | System | `list_audit`, `nginx_status`, `nginx_config`, `get_me`, `list_token_scopes` |
 
-Not available through MCP: tokens, login and sessions, the live view, CSV export, the NPM importer and Web Push subscriptions (they need a browser). Archive uploads (use `create_site_upload_url` and let the agent upload with `curl`) are not tools. Apps and config export come with later phases.
+Not available through MCP: tokens, login and sessions, the live view, CSV export, the NPM importer and Web Push subscriptions (they need a browser). Archive uploads (use `create_site_upload_url` or `create_app_upload_url` and let the agent upload with `curl`) and the live app log are not tools. Config export comes with a later phase.
 
 ### Token
 
-Create a token on the Tokens page with the preset "AI agent". It has no sensitive scopes. It does include `scanner:write`, so the agent can block and unblock IP addresses, `logs:read`, so it can read errors, error incidents and the scanner state, and `sites:write`, so it can create and change sites and their GitHub release source (`sites:deploy` is included too: it can upload, activate and roll back versions; `sites:delete` is sensitive and not included). Grant sensitive scopes (for example `hosts:delete`, `certs:delete`, `hosts:snippets` or `settings:write`) only on purpose. `get_me` shows what the token may do.
+Create a token on the Tokens page with the preset "AI agent". It has no sensitive scopes. It does include `scanner:write`, so the agent can block and unblock IP addresses, `logs:read`, so it can read errors, error incidents and the scanner state, and `sites:write`, so it can create and change sites and their GitHub release source (`sites:deploy` is included too: it can upload, activate and roll back versions; `sites:delete` is sensitive and not included). It also has `apps:read`, `apps:write` and `apps:deploy`: with apps on, it can create, change, start and deploy apps and install runtimes, so it can run code inside the app sandbox (`apps:delete` is sensitive and not included). Grant sensitive scopes (for example `hosts:delete`, `certs:delete`, `hosts:snippets` or `settings:write`) only on purpose. `get_me` shows what the token may do.
 
 ### URL
 
@@ -887,11 +1168,14 @@ docker exec npme npme reset-admin --admin-port-only
 
 only opens the admin port to the network again (after it was limited to this machine and the admin domain stopped working). The running npme picks this up within 30 seconds, without a restart.
 
+With [apps](#apps-nodejs-and-php) on, `docker exec` runs as root: `npme reset-admin` then switches to the owner of `/data` before it opens the database, so no file gets a root owner.
+
 Before the instance is claimed, there is nothing to reset: restart the container and use the new setup code from the log. On Unraid the container is named `nginx-proxy-manager-extended`; use that name, or run `npme reset-admin` in the container's console. More in the [setup guide](docs/setup.md#12-troubleshooting), including what to do without the master key.
 
 ## Security
 
 - Notification secrets (SMTP password, Pushover keys, webhook URLs and header values, ntfy topic and token, Gotify and Telegram tokens, Web Push subscriptions) are stored encrypted like DNS credentials, never returned by the API and never written to the log or the audit log. See [Notifications](#notifications) for the outbound rules.
+- Apps mode (`NPME_APPS=on`, off by default) starts the container as root with the capabilities `SETUID`, `SETGID`, `KILL` and `CHOWN`; npme switches to the owner of `/data` at once and keeps only these four, nginx and the apps have none. See [Apps](#apps-nodejs-and-php) for the sandbox and its known limits.
 - Hardened container: npme writes only to `/data` and `/tmp`, so it runs with `--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges` (Docker 20.10 or newer; ports below 1024 in macvlan mode need no capability). The Compose files and the Unraid template use these flags, and the CI end-to-end tests run the image this way. The nginx proxy cache lives in `NPME_RUN_DIR` (`/tmp/npme`), which is RAM with `--tmpfs /tmp`; set `NPME_RUN_DIR=/data/run` for a cache on disk.
 - Admin port access: once an admin host with a valid certificate works, limit port 8081 to this machine (setup wizard step 6, Settings → Admin port 8081, or `PUT /api/v1/settings/admin-port` with `{"access":"loopback"}`; needs `settings:write` and a login session). Inside Docker, "this machine" means the inside of the container (Docker health check, `docker exec`): the Docker host is blocked too, because Docker changes the source address of published ports, and Prometheus can no longer scrape `/metrics` on port 8081 (scrape through the admin domain with a token). The switch to `loopback` works only from the admin domain or from the container itself, else 409 `admin_host_required`. npme re-reads the setting every 30 seconds; `npme reset-admin --admin-port-only` sets it back to `network` (see [Recovery](#recovery)). To close the port completely, also remove the port mapping.
 - Password login (`POST /api/v1/auth/login`), the claim (`POST /api/v1/setup/claim`) and the passkey sign-in (`/api/v1/auth/passkey-login/options`, `/api/v1/auth/passkey-login`) need the header `X-NPME-Request: 1` (else 403 `csrf_header_missing`), like every other request with the session cookie that changes something. The web UI sends it. Scripts should use API tokens (`Authorization: Bearer ...`) instead of a password login.
@@ -930,6 +1214,7 @@ Before the instance is claimed, there is nothing to reset: restart the container
 | `NPME_METRICS_PUBLIC` | `0` | `1` serves `/metrics` without authentication (the admin allowlist still applies). |
 | `NPME_UPDATE_CHECK` | `on` | `off` never contacts GitHub for new releases (see [Notifications](#update-check)). Wins over the setting in the UI. |
 | `NPME_IMPORT_PATH` | `/import` | Folder the NPM importer reads when you choose "Server folder". Mount NPM's folder there read-only. |
+| `NPME_APPS` | `off` | `on` runs Node.js and PHP apps. Needs the container flags of [Apps](#apps-nodejs-and-php) (`--user 0:0` and four `--cap-add`). |
 
 ## Development
 

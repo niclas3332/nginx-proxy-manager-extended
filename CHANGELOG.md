@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Deploy by upload: drag and drop of a folder or archive in the web UI, `POST /api/v1/sites/{id}/versions`, the command `npme deploy` (upload, `--list`, `--rollback`, `--activate-version`; https only, `--fingerprint` pins the self-signed certificate) and one-time upload URLs for AI agents. Archives (zip, tar, tar.gz) are checked strictly (no links, no path tricks, 256 MiB, 1 GiB unpacked, 20 000 files).
 - GitHub Actions: a host can switch on a deploy endpoint (`POST https://<domain>/api/deploy`, HTTPS only, served by a separate socket) for the push variant; npme can also poll the GitHub releases of a repository (pull variant, token for private repositories stored encrypted, rate limit aware). The site's Deploy tab generates the workflow file.
 - Events `site.deployed` and `site.deploy_failed`, metrics `npme_site_deploys_total`, `npme_site_release_checks_total` and `npme_site_storage_bytes`, and 15 MCP tools for sites.
+- Apps (off by default): npme runs Node.js and PHP apps in its own container, each app as its own Linux user in a sandbox (Landlock filesystem, port and scoping rules, a seccomp filter, resource limits, no capabilities). Turn them on with `NPME_APPS=on` and the container flags `--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN`; the new Compose override `compose.apps.yaml` sets them. npme switches to the owner of `/data` at start and keeps only these four capabilities.
+- Runtimes on demand: Node.js from nodejs.org (checked against `SHASUMS256.txt`) and PHP with php-fpm and Composer from static-php builds (checked against SHA-256 values pinned in npme), installed into `/data/runtimes`, several versions side by side.
+- App supervisor: start after nginx, restart policy, backoff from 1 second to 5 minutes, crash loop detection, health checks (nginx sends traffic only to healthy apps), graceful stop. Versions with builds in the sandbox, zero-downtime deploys and rollback, environment variables with encrypted secrets, logs with a live view.
+- Memory and CPU of every app, per-app warn and restart limits, and a container memory guard that stops the biggest app before the container runs out of memory (needs a container memory limit). History of 7 days on the app's Resources tab.
+- The host kind `app` serves an app on a domain (Node.js through a proxy with WebSockets, PHP through php-fpm with static files).
+- Deploy apps by upload in the web UI, `POST /api/v1/apps/{id}/versions`, `npme deploy --app` (waits for the build), one-time upload URLs for AI agents and `POST /api/deploy?app=` (with `wait=true`) from GitHub Actions.
+- Events `app.crashed`, `app.crash_loop`, `app.memory_limit`, `app.deployed` and `app.deploy_failed`, metrics `npme_app_*` and `npme_container_memory_*`, and 24 MCP tools for apps and runtimes.
+- New environment variable `NPME_APPS` (`on` or `off`, default `off`).
 
 ### Changed
 
@@ -38,8 +46,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New scope `sites:write` (create sites, change sites and their release source). The `ai-agent` token preset includes it. The scopes `sites:read`, `sites:deploy` and `sites:delete` are now used.
 - The token preset "Deploy site" is now "Deploy one site" and works: it grants deploy, read and analytics on one site.
 - nginx knows more MIME types: `wasm`, `webmanifest`, `avif`, `pdf`, `mp4`, `webm`, `mp3`, `csv`, `zip`, `md`, `xml`, `ttf` and `otf`.
+- New scope `apps:deploy` (upload, build, activate and roll back app versions). The `ai-agent` token preset includes it, together with `apps:read` and `apps:write`, which are now used.
+- `npme reset-admin` started as root (`docker exec` in apps mode) switches to the owner of `/data` before it opens the database.
+- The upload paths without the 1 MiB body limit also cover app uploads (`/api/v1/apps/{id}/versions`, `/api/v1/app-uploads`). The deploy endpoint `/api/deploy` accepts `app=` and works on hosts of kind `app` too.
 - Notification rules with the event type `*` (all events) also match `site.deployed` and `site.deploy_failed`: a site that deploys on every commit sends one message per deploy.
 - The admin host's upload location (large body, no buffering) also covers site uploads, not only the NPM import.
+- Notification rules with the event type `*` (all events) also match the five app events (only sent while apps are on).
 
 ## [0.1.0] - 2026-12-17
 

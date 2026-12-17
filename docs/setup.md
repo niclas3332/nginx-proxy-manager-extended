@@ -256,6 +256,30 @@ Open **Errors** to see every failed request (status 500 or higher) with its caus
 
 npme can also serve a static website, for example the build folder (`dist`) of a React or Vite project. Open **Sites** and press **New site**, enter a name (for example `shop`) and press **Create site**. On the **Versions** tab, drop your build folder or an archive (`.zip`, `.tar.gz`) on the upload area. The version becomes live at once ("Make live after upload" is on). To make the site reachable, open **Hosts**, press **Add host**, choose the kind **Static site**, pick your site, enter the domain and choose a certificate (create one on the **Certificates** page first, or reuse a wildcard certificate). Press **Roll back** on the site page to go back to the previous version at any time. To deploy from GitHub or from the command line, open the **Deploy** tab of the site; it shows the `npme deploy` command and creates the GitHub Actions workflow file for you. Details are in the [README](../README.md#static-sites).
 
+### Run an app (optional)
+
+npme can also run Node.js and PHP apps, each as its own user in a sandbox. Apps are off by default, because they need a different container setup: the container starts as root with four extra capabilities, and npme switches to the owner of `/data` at once. Turn them on only if you want to run apps.
+
+1. Turn apps on.
+   - Docker Compose: download [`compose.apps.yaml`](../compose.apps.yaml) next to `compose.yaml`, make the master key readable by npme only, and start with both files:
+
+     ```sh
+     curl -fsSLO https://raw.githubusercontent.com/niclas3332/nginx-proxy-manager-extended/main/compose.apps.yaml
+     sudo chown 10001:10001 secrets/master_key && sudo chmod 400 secrets/master_key
+     docker compose -f compose.yaml -f compose.apps.yaml up -d
+     ```
+
+     Use both files in later commands too (`docker compose -f compose.yaml -f compose.apps.yaml pull`), or put `COMPOSE_FILE=compose.yaml:compose.apps.yaml` into a file `.env` next to them.
+   - Unraid: **Docker** tab → npme icon → **Edit**, switch to **Advanced View**. In **Extra Parameters** replace `--user 99:100 --stop-timeout=30` with `--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout=75`, set the variable `NPME_APPS` to `on` and click **Apply**.
+
+   Open **Apps**. If it still says "Apps cannot run on this instance", the page shows the reason and what to change.
+2. Install a runtime: **Apps → Runtimes**, then **Install** next to a Node.js or PHP version. It downloads in the background and shows **Installed** when it is ready.
+3. Create the app: **Apps → New app**. Enter a name (for example `shop`), choose the runtime and, for Node.js, the start command (for example `node server.js`; the app must listen on the port in the environment variable `PORT`). An optional build command runs after every upload, for example `npm ci && npm run build`. Click **Create app**.
+4. Upload the app: on the **Versions** tab, drop your app folder (without `node_modules`) or an archive (`.zip`, `.tar.gz`) on the upload area. With "Make live when ready" on, npme builds the version and starts the app. Secrets such as database passwords go on the **Environment** tab.
+5. Put it on a domain: click **Create host for this app** on the **Overview** tab (or **Hosts → Add host → App**), enter the domain, choose a certificate, click **Preview changes**, then **Create host**.
+
+The **Logs** tab shows what the app prints, **Resources** its memory and CPU. A new upload goes live without downtime, and **Roll back** on the **Versions** tab goes back to the previous version. Details, including the sandbox and its limits, are in the [README](../README.md#apps-nodejs-and-php).
+
 ### Next steps
 
 Create your first proxy host on the **Hosts** page, or move your hosts from Nginx Proxy Manager on the **Import from NPM** page. See the [README](../README.md) for all features.
@@ -331,7 +355,7 @@ Start fresh: stop npme, delete its data (Docker Compose: `docker compose down -v
 
 npme writes only to `/data` and `/tmp`, so it runs with a read-only system. If it does not start on your system, remove the read-only setting (Compose: delete `read_only: true`; Unraid: remove `--read-only` from **Extra Parameters**) and [report an issue](https://github.com/niclas3332/nginx-proxy-manager-extended/issues).
 
-If the log says "permission denied" for `/data` on Unraid, the app data folder belongs to another user. Fix it in the Unraid terminal: `chown -R 99:100 /mnt/user/appdata/nginx-proxy-manager-extended`.
+If the log says "permission denied" for `/data` on Unraid, the app data folder belongs to another user. Fix it in the Unraid terminal: `chown -R 99:100 /mnt/user/appdata/nginx-proxy-manager-extended`. With apps, leave out the folder `apps` (its files belong to the app users 200001 and higher on purpose): `find /mnt/user/appdata/nginx-proxy-manager-extended -path /mnt/user/appdata/nginx-proxy-manager-extended/apps -prune -o -exec chown 99:100 {} +`.
 
 ### Requests are missing in the analytics
 
