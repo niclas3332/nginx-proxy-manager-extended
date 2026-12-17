@@ -357,7 +357,7 @@ A rule connects event types, an optional host filter and one or more channels. A
 | ID | Name | Severity | Host filter | Key (one problem = one key) |
 |---|---|---|---|---|
 | `cert.order_failed` | Certificate order failed | warning | yes | certificate ID |
-| `cert.expiring` | Certificate expiring | warning, critical at 3 days or less left, or expired | yes | certificate ID, expiry date and stage (warning, critical, expired): each stage is sent once |
+| `cert.expiring` | Certificate expiring | warning, critical at 3 days or less left, or expired | yes | certificate ID, expiry date and stage (warning, critical, expired), so a new stage notifies again |
 | `auth.login_new_ip` | Login from a new IP address | critical | no | user and IP address |
 | `npme.release_available` | New release available | info | no | release tag |
 | `nginx.reload_failed` | nginx reload failed | critical | yes | `nginx` |
