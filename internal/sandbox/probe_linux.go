@@ -21,11 +21,14 @@ func Probe() Protections {
 		p.UDP = abi >= 10
 	}
 	status := statusFields("/proc/self/status")
-	_, p.Seccomp = status["Seccomp"] // the kernel supports seccomp (CONFIG_SECCOMP)
+	// Filter support: npme already runs under a filter (mode 2, Docker's default profile), or the kernel reports
+	// Seccomp_filters (CONFIG_SECCOMP_FILTER). The Seccomp field alone only means CONFIG_SECCOMP.
+	_, filters := status["Seccomp_filters"]
+	p.Seccomp = status["Seccomp"] == "2" || filters
 	p.NoNewPrivs = status["NoNewPrivs"] == "1"
 	for _, f := range []string{"/proc/self/attr/apparmor/current", "/proc/self/attr/current"} {
-		if name, ok := appArmorProfile(readTrimmed(f)); ok {
-			p.AppArmor = name
+		if name, mode, ok := appArmorProfile(readTrimmed(f)); ok {
+			p.AppArmor, p.AppArmorEnforce = name, mode == "enforce"
 			break
 		}
 	}
@@ -37,18 +40,19 @@ func Probe() Protections {
 	return p
 }
 
-// appArmorProfile returns the profile name of an AppArmor label ("docker-default (enforce)" or "unconfined"). Other
-// labels (an SELinux context in attr/current, an empty or unreadable file) are not AppArmor.
-func appArmorProfile(label string) (string, bool) {
+// appArmorProfile returns the profile name and mode of an AppArmor label ("docker-default (enforce)", "x (complain)"
+// or "unconfined" without a mode). Other labels (an SELinux context in attr/current, an empty or unreadable file) are
+// not AppArmor.
+func appArmorProfile(label string) (name, mode string, ok bool) {
 	label = strings.TrimRight(label, "\x00\n ")
 	if label == "unconfined" {
-		return label, true
+		return label, "", true
 	}
-	name, mode, ok := strings.Cut(label, " (")
+	name, mode, ok = strings.Cut(label, " (")
 	if !ok || name == "" || !strings.HasSuffix(mode, ")") {
-		return "", false
+		return "", "", false
 	}
-	return name, true
+	return name, strings.TrimSuffix(mode, ")"), true
 }
 
 func statusFields(path string) map[string]string {

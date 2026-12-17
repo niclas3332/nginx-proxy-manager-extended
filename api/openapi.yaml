@@ -838,7 +838,7 @@ components:
             - array
             - "null"
         health_path:
-          description: "Node.js: path that must answer 2xx or 3xx while the app is healthy. Default /."
+          description: "Node.js: path of the health check; any status below 500 (100–499) counts as healthy. Default /."
           type: string
         keep_versions:
           description: Versions kept, 1–20. Default 5. The live and the previous version are never removed.

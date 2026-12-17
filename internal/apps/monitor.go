@@ -410,7 +410,7 @@ func mib(b int64) string { return fmt.Sprintf("%d MiB", b>>20) }
 // until start, restart or deploy), so a desired state stored meanwhile stays. It does not wait for the stop.
 func (s *Service) guardStop(ctx context.Context, appID string) error {
 	if s.isClosed() {
-		return errShuttingDown
+		return ErrShuttingDown
 	}
 	if err := s.repo.SetStopReason(ctx, s.st.DB, appID, StopMemoryGuard); err != nil {
 		return err

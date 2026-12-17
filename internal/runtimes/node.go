@@ -14,6 +14,7 @@ import (
 
 const (
 	nodeIndexTTL     = 24 * time.Hour
+	nodeRefreshMin   = time.Minute // a refresh within this time returns the cached index
 	nodeMinMajor     = 20
 	maxNodeIndex     = 16 << 20
 	maxNodeChecksums = 1 << 20
@@ -42,27 +43,47 @@ type nodeIndexEntry struct {
 	Files   []string        `json:"files"`
 }
 
-// nodeReleases returns the installable Node.js versions (cached 24 h). A failed fetch falls back to an older
-// cache unless refresh is set.
+// nodeReleases returns the installable Node.js versions (cached 24 h; refresh fetches again, at most once per
+// minute). One fetch runs at a time: concurrent callers wait for it. A failed fetch falls back to an older cache
+// unless refresh is set.
 func (m *Manager) nodeReleases(ctx context.Context, refresh bool) ([]Available, error) {
-	m.mu.Lock()
-	cached, fetched := m.nodeIndex, m.nodeFetched
-	m.mu.Unlock()
-	if !refresh && !fetched.IsZero() && m.now().Sub(fetched) < nodeIndexTTL {
-		return cached, nil
-	}
-	rels, err := m.fetchNodeIndex(ctx)
-	if err != nil {
-		if !refresh && !fetched.IsZero() {
-			m.log.Warn("refresh the Node.js index; using the cached one", "error", err)
+	for {
+		m.mu.Lock()
+		cached, fetched, running := m.nodeIndex, m.nodeFetched, m.nodeFetch
+		age := m.now().Sub(fetched)
+		if !fetched.IsZero() && (age < nodeRefreshMin || (!refresh && age < nodeIndexTTL)) {
+			m.mu.Unlock()
 			return cached, nil
 		}
-		return nil, err
+		if running != nil {
+			m.mu.Unlock()
+			select {
+			case <-running:
+				continue // use what that fetch stored
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		done := make(chan struct{})
+		m.nodeFetch = done
+		m.mu.Unlock()
+		rels, err := m.fetchNodeIndex(ctx)
+		m.mu.Lock()
+		m.nodeFetch = nil
+		if err == nil {
+			m.nodeIndex, m.nodeFetched = rels, m.now()
+		}
+		close(done)
+		m.mu.Unlock()
+		if err != nil {
+			if !refresh && !fetched.IsZero() {
+				m.log.Warn("refresh the Node.js index; using the cached one", "error", err)
+				return cached, nil
+			}
+			return nil, err
+		}
+		return rels, nil
 	}
-	m.mu.Lock()
-	m.nodeIndex, m.nodeFetched = rels, m.now()
-	m.mu.Unlock()
-	return rels, nil
 }
 
 // fetchNodeIndex reads index.json: release versions with major >= 20 and a Linux build for this architecture,

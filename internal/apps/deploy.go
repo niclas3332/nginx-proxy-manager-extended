@@ -74,7 +74,7 @@ func (s *Service) activate(ctx context.Context, actor Actor, ref, versionRef str
 		kind = switchRollback
 	}
 	if !s.goSwitch(a.ID, v.ID, kind, actor, release) {
-		return AppView{}, errShuttingDown
+		return AppView{}, ErrShuttingDown
 	}
 	handed = true
 	s.auditLog(ctx, actor, "app.version_activated", a.ID, map[string]any{"version_id": v.ID, "number": v.Number, "rollback": rollback})

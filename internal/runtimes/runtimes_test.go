@@ -205,7 +205,8 @@ func TestRuntimes(t *testing.T) {
 				t.Fatal(err)
 			}
 			in := status(KindNode, "26.15.0")
-			if in.Status != StatusFailed || in.Error == "" || (mode == "wronghash" && !strings.Contains(in.Error, "checksum")) {
+			if in.Status != StatusFailed || in.Error == "" || (mode == "wronghash" && !strings.Contains(in.Error, "checksum")) ||
+				(mode == "redirect" && !strings.Contains(in.Error, "https")) {
 				t.Fatalf("%s: %+v", mode, in)
 			}
 			if _, err := os.Lstat(filepath.Join(dir, "node", "26.15.0")); !os.IsNotExist(err) {

@@ -811,8 +811,8 @@ func logAppsReady(ctx context.Context, appsSvc *apps.Service, log *slog.Logger) 
 const appsFlags = "--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN"
 
 // appsAvailability says whether apps can run (Rulings 2 and 3) and, if not, why: NPME_APPS is off (no reason), npme
-// was not started as root and dropped (drop nil), the effective capabilities eff lack one of privdrop.AppCaps, or a
-// secret file is readable by others. Hard links need no check: the app seccomp filter denies them on every host
+// was not started as root and dropped (drop nil), the effective capabilities eff lack one of privdrop.AppCaps, the
+// container lacks no-new-privileges (every launch would fail), or a secret file is readable by others. Hard links need no check: the app seccomp filter denies them on every host
 // (Ruling T9-4b).
 func appsAvailability(cfg config.Config, drop *privdrop.Result, eff uint64, secretFiles []string, prot sandbox.Protections) (bool, string) {
 	if !cfg.Apps {
@@ -834,6 +834,9 @@ func appsAvailability(cfg config.Config, drop *privdrop.Result, eff uint64, secr
 	if len(missing) > 0 {
 		return false, "the container lacks the capabilities " + strings.Join(missing, ", ") + ": add " + strings.Join(flags, " ") +
 			" (see README → Apps)"
+	}
+	if !prot.NoNewPrivs {
+		return false, "apps need the container flag --security-opt no-new-privileges (see README → Apps)"
 	}
 	for _, f := range secretFiles {
 		if fi, err := os.Stat(f); err == nil && fi.Mode().Perm()&0o004 != 0 {

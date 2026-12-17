@@ -197,3 +197,16 @@ func TestResetAdmin(t *testing.T) {
 		}
 	})
 }
+
+// In apps mode the healthcheck runs as root without CAP_DAC_OVERRIDE: it must not read the _FILE secrets (0400, owned
+// by npme), only NPME_ADMIN_LISTEN.
+func TestHealthcheckURL(t *testing.T) {
+	env := map[string]string{"NPME_ADMIN_LISTEN": ":9443", "NPME_DB_DSN_FILE": "/nonexistent/db_dsn", "NPME_MASTER_KEY_FILE": "/nonexistent/key"}
+	u, err := healthcheckURL(func(k string) string { return env[k] })
+	if err != nil || u != "https://127.0.0.1:9443/healthz" {
+		t.Fatalf("got %q %v", u, err)
+	}
+	if u, err := healthcheckURL(func(string) string { return "" }); err != nil || u != "https://127.0.0.1:8081/healthz" {
+		t.Fatalf("default: %q %v", u, err)
+	}
+}

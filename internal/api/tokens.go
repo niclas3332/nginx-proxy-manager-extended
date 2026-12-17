@@ -40,7 +40,7 @@ var scopeDescriptions = map[authz.Scope]string{
 	authz.ScopeSitesRead:           "See static sites, their versions, release source status and deploy workflows.",
 	authz.ScopeSitesDeploy:         "Upload, activate and roll back versions of static sites, create one-time upload URLs and check GitHub releases.",
 	authz.ScopeSitesWrite:          "Create static sites and change their settings and GitHub release source.",
-	authz.ScopeAppsRead:            "See apps, their versions, logs, resources and environment variable names, runtimes and sandbox protections.",
+	authz.ScopeAppsRead:            "See apps, their versions, logs, resources and environment variables (names, and values that are not secret), runtimes and sandbox protections.",
 	authz.ScopeAppsWrite:           "Create apps, change their settings and environment, start, stop and restart them, install runtimes.",
 	authz.ScopeAppsDeploy:          "Upload, build, activate and roll back app versions and create one-time upload URLs.",
 	authz.ScopeAnalyticsRead:       "See visitor numbers, requests and other traffic analytics.",

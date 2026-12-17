@@ -26,7 +26,8 @@ const DeployPath = "/api/deploy"
 // or POST /api/deploy?app=<id|name>&label=&activate=&dry_run=&wait= with the archive as body. Only a Bearer token counts; cookies and forwarded headers are never read. Failed
 // authentications go through limiter (key auth.IPKey of the client address), whose slot is freed right after the
 // token check, so long uploads hold none. The answer is the one of upload-site-version or upload-app-version with
-// source push; for an app it adds deploy (with wait=true after the deploy finished: 201, or 202 after 540 s).
+// source push; for an app it adds deploy (with wait=true after the deploy finished: 201 when done, 422
+// app_deploy_failed when it failed, 202 after 540 s while it runs).
 func DeployHandler(d Deps, limiter *auth.LoginLimiter) http.Handler {
 	if d.Log == nil {
 		d.Log = slog.Default()
@@ -166,7 +167,10 @@ func deployApp(ctx context.Context, d Deps, w http.ResponseWriter, r *http.Reque
 				return
 			}
 		}
-		if dp.VersionID == "" || dp.FinishedAt.IsZero() {
+		if dp.VersionID != v.ID { // WaitDeploy returns another version's deploy when one replaced it
+			dp = apps.Deploy{}
+		}
+		if dp.FinishedAt.IsZero() {
 			if view, err := d.Apps.Get(ctx, a.ID); err == nil && view.Deploy != nil && view.Deploy.VersionID == v.ID {
 				dp = *view.Deploy
 			}
@@ -178,10 +182,35 @@ func deployApp(ctx context.Context, d Deps, w http.ResponseWriter, r *http.Reque
 		if after, err := d.Apps.Resolve(ctx, a.ID); err == nil {
 			res.Version = appVersionResponse(v, after)
 		}
+		if wait && dp.Stage == apps.DeployFailed {
+			writeDeployFailed(w, a, res, dp)
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(res)
+}
+
+// deployFailedProblem is 422 app_deploy_failed with the version and deploy of the answer as extension members.
+type deployFailedProblem struct {
+	*Problem
+	Version appVersionBody `json:"version"`
+	Deploy  *appDeployBody `json:"deploy"`
+	DryRun  bool           `json:"dry_run"`
+}
+
+// writeDeployFailed answers a wait=true deploy that failed: 422 problem+json app_deploy_failed, so curl --fail and the
+// CLI see the failure; the body keeps version and deploy.
+func writeDeployFailed(w http.ResponseWriter, a apps.App, res deployAppResponse, dp apps.Deploy) {
+	p := Err(http.StatusUnprocessableEntity, "app_deploy_failed",
+		fmt.Sprintf("The deploy of version %d of app %s failed: %s", res.Version.Number, a.Name, dp.Error),
+		fmt.Sprintf("Read the app log (GET /api/v1/apps/%s/logs) and, for a failed build, the build log "+
+			"(GET /api/v1/apps/%s/versions/%d/build-log). The live version did not change unless the app was stopped.",
+			a.Name, a.Name, res.Version.Number)).(*Problem)
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(p.Status)
+	_ = json.NewEncoder(w).Encode(deployFailedProblem{Problem: p, Version: res.Version, Deploy: res.Deploy, DryRun: res.DryRun})
 }
 
 // deployPrincipal checks a Bearer token. It returns the zero Principal for a missing or invalid token; an error

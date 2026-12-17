@@ -52,17 +52,18 @@ type Spec struct {
 
 // Protections are the sandbox parts this kernel and container offer (Probe).
 type Protections struct {
-	LandlockABI int    `json:"landlock_abi"` // 0 = no Landlock
-	FS          bool   `json:"fs"`           // ABI ≥ 1: filesystem rules
-	Net         bool   `json:"net"`          // ABI ≥ 4: TCP bind/connect ports
-	IoctlDev    bool   `json:"ioctl_dev"`    // ABI ≥ 5: device ioctl
-	Scope       bool   `json:"scope"`        // ABI ≥ 6: signal and abstract unix socket scoping
-	UDP         bool   `json:"udp"`          // ABI ≥ 10: UDP ports
-	Seccomp     bool   `json:"seccomp"`      // the kernel supports seccomp filters
-	NoNewPrivs  bool   `json:"no_new_privs"` // npme runs with no_new_privs (container flag)
-	AppArmor    string `json:"apparmor"`     // profile name or "none"
-	CgroupV2    bool   `json:"cgroup_v2"`    // /sys/fs/cgroup/memory.max is readable
-	MemoryLimit bool   `json:"memory_limit"` // memory.max is a number, not "max"
+	LandlockABI     int    `json:"landlock_abi"`     // 0 = no Landlock
+	FS              bool   `json:"fs"`               // ABI ≥ 1: filesystem rules
+	Net             bool   `json:"net"`              // ABI ≥ 4: TCP bind/connect ports
+	IoctlDev        bool   `json:"ioctl_dev"`        // ABI ≥ 5: device ioctl
+	Scope           bool   `json:"scope"`            // ABI ≥ 6: signal and abstract unix socket scoping
+	UDP             bool   `json:"udp"`              // ABI ≥ 10: UDP ports
+	Seccomp         bool   `json:"seccomp"`          // the kernel supports seccomp filters
+	NoNewPrivs      bool   `json:"no_new_privs"`     // npme runs with no_new_privs (container flag)
+	AppArmor        string `json:"apparmor"`         // profile name or "none"
+	AppArmorEnforce bool   `json:"apparmor_enforce"` // the profile is in enforce mode (complain only logs)
+	CgroupV2        bool   `json:"cgroup_v2"`        // /sys/fs/cgroup/memory.max is readable
+	MemoryLimit     bool   `json:"memory_limit"`     // memory.max is a number, not "max"
 }
 
 // App uids and gids are 200000 + slot, slot 1–9999.

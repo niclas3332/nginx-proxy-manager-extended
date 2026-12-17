@@ -2982,7 +2982,7 @@ export interface components {
             build_command?: string;
             /** @description Outgoing TCP ports the app may connect to (DNS on 53 always works). Omitted: 80 and 443. Empty list: none. Never the admin port. */
             connect_ports?: number[] | null;
-            /** @description Node.js: path that must answer 2xx or 3xx while the app is healthy. Default /. */
+            /** @description Node.js: path of the health check; any status below 500 (100–499) counts as healthy. Default /. */
             health_path?: string;
             /**
              * Format: int64

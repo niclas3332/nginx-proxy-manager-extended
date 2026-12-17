@@ -56,9 +56,10 @@ var (
 	// disk wraps sites.ErrStorageFull.
 	ErrUploadInterrupted = errors.New("the upload was interrupted")
 	// errAppInUse matches ErrInUse and hosts.ErrInUse (409 in_use).
-	errAppInUse     = fmt.Errorf("%w: %w", ErrInUse, hosts.ErrInUse)
-	errDryRun       = errors.New("dry run")
-	errShuttingDown = errors.New("apps: npme is shutting down")
+	errAppInUse = fmt.Errorf("%w: %w", ErrInUse, hosts.ErrInUse)
+	errDryRun   = errors.New("dry run")
+	// ErrShuttingDown: npme is stopping, nothing new starts (503 shutting_down).
+	ErrShuttingDown = errors.New("apps: npme is shutting down")
 )
 
 // ArchiveError is an upload the launcher refused to extract (422 app_archive_invalid); Reason is safe to show.
@@ -553,7 +554,7 @@ func (s *Service) startHook(ctx context.Context, appID string) (*Instance, error
 
 func (s *Service) startActive(ctx context.Context, appID string) (*Instance, error) {
 	if s.isClosed() {
-		return nil, errShuttingDown
+		return nil, ErrShuttingDown
 	}
 	a, err := s.repo.Get(ctx, s.st.DB, appID)
 	if err != nil {
@@ -1152,7 +1153,7 @@ func (s *Service) Update(ctx context.Context, actor Actor, ref string, in AppInp
 	s.auditLog(ctx, actor, "app.updated", a.ID, map[string]any{"before": appDetails(old), "after": appDetails(a)})
 	if r := s.runOf(a.ID); r != nil {
 		r.sup.Configure(a.Config.RestartPolicy, s.checker(a), s.startTimeoutOf(a), stopTimeoutOf(a))
-		if needsRestart(old, a) && r.sup.Snapshot().PID != 0 {
+		if NeedsRestart(old, a) && r.sup.Snapshot().PID != 0 {
 			s.mu.Lock()
 			s.restartRequired[a.ID] = true
 			s.mu.Unlock()
@@ -1225,8 +1226,8 @@ func (s *Service) idleLocked(appID string) bool {
 	return snap.PID == 0 && (snap.State == StateStopped || snap.State == StateCrashed)
 }
 
-// needsRestart reports whether a running instance must restart to apply the change from old to a.
-func needsRestart(old, a App) bool {
+// NeedsRestart reports whether a running instance must restart to apply the change from old to a.
+func NeedsRestart(old, a App) bool {
 	o, n := old.Config, a.Config
 	return old.Runtime != a.Runtime || old.RuntimeVersion != a.RuntimeVersion || o.StartCommand != n.StartCommand ||
 		!slices.Equal(o.ConnectPorts, n.ConnectPorts) || o.Limits != n.Limits || o.MemoryLimitMB != n.MemoryLimitMB || o.PHP != n.PHP
@@ -1450,7 +1451,7 @@ func (s *Service) Restart(ctx context.Context, actor Actor, ref string, dryRun b
 	s.ensureRun(a)
 	if !s.goSwitch(a.ID, a.ActiveVersionID, switchRestart, actor, release) {
 		release()
-		return AppView{}, errShuttingDown
+		return AppView{}, ErrShuttingDown
 	}
 	s.auditLog(ctx, actor, "app.restarted", a.ID, nil)
 	return s.Get(ctx, a.ID)
@@ -1520,7 +1521,7 @@ func (s *Service) mutable() error {
 		return ErrDisabled
 	}
 	if s.isClosed() {
-		return errShuttingDown
+		return ErrShuttingDown
 	}
 	return nil
 }
@@ -1536,7 +1537,7 @@ func (s *Service) claim(appID, op string) (release func(), err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return nil, errShuttingDown
+		return nil, ErrShuttingDown
 	}
 	if s.busy[appID] != "" {
 		return nil, ErrBusy

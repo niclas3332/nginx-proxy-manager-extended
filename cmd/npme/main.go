@@ -72,8 +72,9 @@ func main() {
 		}
 	case "reset-admin":
 		// In apps mode `docker exec` runs as root: drop to the data owner before any file is read (config.Load
-		// reads _FILE secrets), so the database files never get a root owner.
-		if os.Geteuid() == 0 {
+		// reads _FILE secrets), so the database files never get a root owner. Outside apps mode (like serve) npme
+		// may run as root on a root-owned /data, and nothing is dropped.
+		if os.Getenv("NPME_APPS") == "on" && os.Geteuid() == 0 {
 			if _, err := privdrop.ToDataOwner(dataDirEnv(), nil); err != nil {
 				fmt.Fprintln(os.Stderr, "reset-admin:", err)
 				os.Exit(1)
@@ -268,19 +269,15 @@ func serve() error {
 // healthcheck calls /healthz on the local admin port. The certificate is
 // self-signed and the target is always 127.0.0.1, so verification is skipped.
 func healthcheck() error {
-	cfg, err := config.Load(os.Getenv)
+	u, err := healthcheckURL(os.Getenv)
 	if err != nil {
 		return err
-	}
-	_, port, err := net.SplitHostPort(cfg.AdminListen)
-	if err != nil {
-		return fmt.Errorf("invalid NPME_ADMIN_LISTEN %q: %w", cfg.AdminListen, err)
 	}
 	client := &http.Client{
 		Timeout:   5 * time.Second,
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}, //nolint:gosec // localhost only
 	}
-	resp, err := client.Get("https://" + net.JoinHostPort("127.0.0.1", port) + "/healthz")
+	resp, err := client.Get(u)
 	if err != nil {
 		return err
 	}
@@ -289,4 +286,19 @@ func healthcheck() error {
 		return fmt.Errorf("unexpected status %s", resp.Status)
 	}
 	return nil
+}
+
+// healthcheckURL is the /healthz URL of the admin port from NPME_ADMIN_LISTEN (default :8081). It reads only that
+// variable, never config.Load: in apps mode Docker runs the healthcheck as root without CAP_DAC_OVERRIDE, which
+// cannot read the 0400 _FILE secrets owned by npme.
+func healthcheckURL(getenv func(string) string) (string, error) {
+	listen := getenv("NPME_ADMIN_LISTEN")
+	if listen == "" {
+		listen = ":8081"
+	}
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return "", fmt.Errorf("invalid NPME_ADMIN_LISTEN %q: %w", listen, err)
+	}
+	return "https://" + net.JoinHostPort("127.0.0.1", port) + "/healthz", nil
 }

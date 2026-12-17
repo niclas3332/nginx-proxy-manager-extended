@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,6 +59,13 @@ func appsReady(d Deps) error {
 	return nil
 }
 
+// shuttingDown is 503 shutting_down: npme is stopping (no error log, a normal shutdown).
+func shuttingDown() error {
+	return huma.ErrorWithHeaders(
+		Err(http.StatusServiceUnavailable, "shutting_down", "npme is stopping.", "npme is stopping; try again in a few seconds."),
+		http.Header{"Retry-After": {"5"}})
+}
+
 func appNotFound() error {
 	return Err(http.StatusNotFound, "app_not_found", "There is no app with this ID or name.",
 		"List the apps with list-apps; a token only sees the apps it has a grant for.")
@@ -72,6 +80,8 @@ func appsError(ctx context.Context, d Deps, err error) error {
 	switch {
 	case errors.Is(err, apps.ErrDisabled):
 		return appsDisabled(d)
+	case errors.Is(err, apps.ErrShuttingDown), errors.Is(err, apps.ErrLogsClosed):
+		return shuttingDown()
 	case errors.As(err, &archErr):
 		return Err(http.StatusUnprocessableEntity, "app_archive_invalid", archErr.Reason, appArchiveHint)
 	case errors.As(err, &tooBig):
@@ -148,8 +158,8 @@ func appsError(ctx context.Context, d Deps, err error) error {
 	return internalError()
 }
 
-// appFor resolves ref (ID or name) and checks scope on the app. An app the caller can neither read nor deploy (nor
-// use scope on) answers 404 app_not_found, so names of other apps do not leak.
+// appFor resolves ref (ID or name) and checks scope on the app. An app the caller has no apps scope on answers 404
+// app_not_found, so names of other apps do not leak; one it has another apps scope on answers 403 missing_scope.
 func appFor(ctx context.Context, d Deps, ref string, scope authz.Scope) (apps.App, error) {
 	if d.Apps == nil {
 		return apps.App{}, appsDisabled(d)
@@ -160,7 +170,9 @@ func appFor(ctx context.Context, d Deps, ref string, scope authz.Scope) (apps.Ap
 	}
 	p, _ := authz.FromContext(ctx)
 	can := p.Can(scope, authz.KindApp, a.ID)
-	if !can && !p.Can(authz.ScopeAppsRead, authz.KindApp, a.ID) && !p.Can(authz.ScopeAppsDeploy, authz.KindApp, a.ID) {
+	visible := slices.ContainsFunc([]authz.Scope{authz.ScopeAppsRead, authz.ScopeAppsDeploy, authz.ScopeAppsWrite, authz.ScopeAppsDelete},
+		func(sc authz.Scope) bool { return p.Can(sc, authz.KindApp, a.ID) })
+	if !can && !visible {
 		return apps.App{}, appNotFound()
 	}
 	if !can {
@@ -212,7 +224,7 @@ type appPHPInputBody struct {
 type appConfigInputBody struct {
 	StartCommand        string             `json:"start_command" required:"false" doc:"Node.js: shell command that starts the app in the app folder. Default npm start. Ignored for PHP (php-fpm runs)."`
 	BuildCommand        string             `json:"build_command" required:"false" doc:"Optional shell command run after each upload in the sandbox, for example npm ci && npm run build (no git, no root)."`
-	HealthPath          string             `json:"health_path" required:"false" doc:"Node.js: path that must answer 2xx or 3xx while the app is healthy. Default /."`
+	HealthPath          string             `json:"health_path" required:"false" doc:"Node.js: path of the health check; any status below 500 (100–499) counts as healthy. Default /."`
 	RestartPolicy       string             `json:"restart_policy" required:"false" enum:"always,on-failure" doc:"always (default) or on-failure: restart only after a crash."`
 	StartTimeoutSeconds int                `json:"start_timeout_seconds" required:"false" doc:"Time to become healthy after a start, 5–600. Default 60."`
 	StopTimeoutSeconds  int                `json:"stop_timeout_seconds" required:"false" doc:"Time between SIGTERM and SIGKILL, 1–60. Default 10."`
@@ -656,8 +668,9 @@ type appsContainerBody struct {
 	CgroupV2   bool  `json:"cgroup_v2" doc:"The container memory can be read (cgroup v2)"`
 }
 
-func containerResponse(c apps.CgroupSample) appsContainerBody {
-	b := appsContainerBody{WorkingSet: c.WorkingSet, CgroupV2: c.V2}
+// containerResponse: before the monitor's first sample the probe at start says whether cgroup v2 is readable.
+func containerResponse(c apps.CgroupSample, prot sandbox.Protections) appsContainerBody {
+	b := appsContainerBody{WorkingSet: c.WorkingSet, CgroupV2: c.V2 || prot.CgroupV2}
 	if c.HasLimit {
 		b.Limit = c.Limit
 	}
@@ -731,7 +744,11 @@ var knownLimits = []string{
 	"There is no hard per-app memory or CPU limit: Docker does not delegate cgroups to the container. npme restarts an app above its memory limit and the container guard stops the biggest app.",
 	"Landlock restricts ports, not addresses: an app allowed to connect to port 443 reaches every host on 443, also in your LAN. An app can listen on all interfaces on its own port, which bypasses nginx on networks where the container has its own IP address.",
 	"The processes of all apps are visible in /proc (command lines, not their memory or environment).",
-	"On kernels below 6.7 an app can connect to any local port, also the admin port (a login is still needed).",
+	"On kernels below 6.7 an app can connect to any local port, also the admin port (a login is still needed), and listen on any free port, also one of the app port range: if it holds the new port of another app during a deploy, that app's health check passes against it and nginx switches that app's domain to it.",
+	"Through an allowed connect port (80 or 443) an app reaches npme's own nginx as a client on 127.0.0.1, so hosts limited to the network local let it in.",
+	"There is no per-app disk quota (only the largest file per app): an app can fill /data, and then certificate renewals and database writes fail.",
+	"Without Landlock filesystem rules (for example on Unraid) an app can read every world-readable file in the container; npme's data and the folders of other apps stay closed by file permissions.",
+	"Hard links are blocked for apps (seccomp): tools that link files must copy instead (pnpm falls back to copying).",
 }
 
 // protections lists the sandbox protections of the protections panel (Ruling 24).
@@ -742,11 +759,16 @@ func protections(available bool, pr sandbox.Protections) []appsProtectionBody {
 		}
 		return no
 	}
-	apparmor := pr.AppArmor != "" && pr.AppArmor != "none" && pr.AppArmor != "unconfined"
+	profile := pr.AppArmor != "" && pr.AppArmor != "none" && pr.AppArmor != "unconfined"
+	apparmor := profile && pr.AppArmorEnforce
+	apparmorOff := "No AppArmor profile is active."
+	if profile {
+		apparmorOff = "Profile " + pr.AppArmor + " is in complain mode: violations are only logged."
+	}
 	return []appsProtectionBody{
 		{"separate_user", "Separate user per app", available, "Every app runs as its own user (uid 200001 and up) without capabilities; it cannot read other apps or npme's data."},
-		{"landlock_fs", "Landlock filesystem rules", pr.FS, need(pr.FS, fmt.Sprintf("Landlock ABI %d: an app writes only its own folder and reads its runtime.", pr.LandlockABI), "Needs Linux 5.13 or newer with Landlock enabled.")},
-		{"landlock_net", "Landlock TCP port rules", pr.Net, need(pr.Net, "An app binds only its own port and connects only to its connect_ports.", "Needs Linux 6.7 or newer.")},
+		{"landlock_fs", "Landlock filesystem rules", pr.FS, need(pr.FS, fmt.Sprintf("Landlock ABI %d: an app writes only its own folder and reads its runtime.", pr.LandlockABI), "Needs Linux 5.13 or newer with Landlock enabled. Without it an app can read every world-readable file in the container; npme's data and other apps' folders stay closed by file permissions.")},
+		{"landlock_net", "Landlock TCP port rules", pr.Net, need(pr.Net, "An app binds only its own port and connects only to its connect_ports.", "Needs Linux 6.7 or newer; until then apps can bind and connect to any port their user may use.")},
 		{"landlock_ioctl", "Landlock device ioctl rules", pr.IoctlDev, need(pr.IoctlDev, "Device ioctls are denied.", "Needs Linux 6.10 or newer.")},
 		{"landlock_scope", "Landlock signal and socket scoping", pr.Scope, need(pr.Scope, "An app cannot signal other processes or reach abstract unix sockets outside its sandbox.", "Needs Linux 6.12 or newer.")},
 		{"landlock_udp", "Landlock UDP port rules", pr.UDP, need(pr.UDP, "UDP ports are restricted too.", "Needs Landlock ABI 10; until then UDP is not restricted by Landlock.")},
@@ -756,7 +778,7 @@ func protections(available bool, pr sandbox.Protections) []appsProtectionBody {
 		{"rlimits", "Resource limits", available, "Processes, open files and file size per app (limits in the app config)."},
 		{"memory_guard", "Container memory guard", pr.CgroupV2 && pr.MemoryLimit, need(pr.CgroupV2 && pr.MemoryLimit,
 			"The guard stops the app with the most memory before the container runs out.", "Needs cgroup v2 and a container memory limit (docker run --memory).")},
-		{"apparmor", "AppArmor profile", apparmor, need(apparmor, "Profile "+pr.AppArmor+".", "No AppArmor profile is active.")},
+		{"apparmor", "AppArmor profile", apparmor, need(apparmor, "Profile "+pr.AppArmor+".", apparmorOff)},
 	}
 }
 
@@ -889,7 +911,11 @@ func registerApps(h huma.API, d Deps) {
 		}
 		p, _ := authz.FromContext(ctx)
 		out := &updateAppOutput{}
-		out.Body.App, out.Body.RestartRequired, out.Body.DryRun = appResponse(p, v, hl), v.RestartRequired, in.DryRun
+		restart := v.RestartRequired
+		if in.DryRun { // nothing changed: predict what the change would need
+			restart = restart || (v.State.PID != 0 && apps.NeedsRestart(a, updated))
+		}
+		out.Body.App, out.Body.RestartRequired, out.Body.DryRun = appResponse(p, v, hl), restart, in.DryRun
 		return out, nil
 	})
 
@@ -996,7 +1022,7 @@ func registerApps(h huma.API, d Deps) {
 				"Too many live log streams are open: at most 8 in total and 3 per user or token.",
 				"Close a log view in another tab or wait until a stream ends, then try again.")
 		case errors.Is(err, apps.ErrLogsClosed):
-			return nil, Err(http.StatusServiceUnavailable, "internal_error", "The server is stopping.", "Connect again in a few seconds.")
+			return nil, shuttingDown()
 		case err != nil:
 			d.Log.Error("subscribe to an app log", "error", err)
 			return nil, internalError()
@@ -1287,7 +1313,8 @@ func registerApps(h huma.API, d Deps) {
 		for _, s := range rv.Recent {
 			out.Body.Recent = append(out.Body.Recent, appSampleBody(s))
 		}
-		out.Body.Container = containerResponse(rv.Container)
+		_, _, prot := d.Apps.Status()
+		out.Body.Container = containerResponse(rv.Container, prot)
 		return out, nil
 	})
 
@@ -1307,7 +1334,7 @@ func registerApps(h huma.API, d Deps) {
 		b.RunAs.UID, b.RunAs.GID = os.Getuid(), os.Getgid()
 		b.Protections = protections(available, prot)
 		b.Limits = append([]string{}, knownLimits...)
-		b.Container = containerResponse(d.Apps.Container())
+		b.Container = containerResponse(d.Apps.Container(), prot)
 		b.PortRange = rangeBody{First: apps.PortFirst, Last: apps.PortLast}
 		b.UIDRange = rangeBody{First: apps.UIDBase + 1, Last: apps.UIDBase + 9999}
 		return out, nil

@@ -118,6 +118,7 @@ type Manager struct {
 	busy        bool
 	nodeIndex   []Available
 	nodeFetched time.Time
+	nodeFetch   chan struct{} // closed when the running fetch of the Node.js index ends; nil = none runs
 }
 
 // New creates the manager and loads the runtimes table (a failed load is retried by the next call).

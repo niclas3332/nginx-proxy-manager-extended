@@ -32,7 +32,17 @@ const (
 // arches maps Go architectures to static-php-cli names.
 var arches = []struct{ goarch, spc string }{{"amd64", "x86_64"}, {"arm64", "aarch64"}}
 
-var client = &http.Client{Timeout: 10 * time.Minute}
+// client follows at most 3 redirects and only to https, like the runtime manager: a downgraded redirect must never
+// pin the hash of a foreign file.
+var client = &http.Client{Timeout: 10 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	if len(via) > 3 {
+		return errors.New("redirected too often")
+	}
+	if req.URL.Scheme != "https" {
+		return fmt.Errorf("redirected to %s without https", req.URL.Host)
+	}
+	return nil
+}}
 
 func main() {
 	php := flag.String("php", "", "comma-separated PHP versions, e.g. 8.3.32,8.4.23,8.5.8")
