@@ -172,7 +172,7 @@ nginx reaches the admin server through a unix socket in `NPME_RUN_DIR`. This onl
 
 ## Static sites
 
-npme can serve a static website, for example the build folder of a React, Vite, Astro or Next.js export project, without another web server. Open **Sites** in the web UI (needs `sites:read`; creating sites and changing their settings needs `sites:write`, uploading, activating and rolling back needs `sites:deploy`, deleting needs `sites:delete`). All four scopes can be limited to single sites.
+npme can serve a static website, for example the build folder of a React, Vite, Astro or Next.js export project, without another web server. Open **Sites** in the web UI (needs `sites:read`; creating sites and changing their settings needs `sites:write`, uploading, activating and rolling back needs `sites:deploy`, deleting needs `sites:delete`). All four scopes can be limited to single sites, except creating a site, which needs `sites:write` on all sites.
 
 A **site** holds the uploaded versions of one website. A **host** of kind `site` makes it reachable under a domain and certificate. They are separate objects: a site can exist before it has a host (deploy first, add the domain later), it survives deleting its host, and one site can be served by several hosts. A site that a host still uses cannot be deleted (409 `in_use`).
 
@@ -196,7 +196,7 @@ Exactly one version is **live** (the `current` version). A new upload becomes li
 
 - `index.html` is the start page. Clean URLs work: `/about` serves `about.html` or `about/index.html`; a folder URL without a slash gets a relative redirect.
 - **404 page:** a site that is not a single-page app answers unknown paths with `404.html` if the site has one (the status stays 404).
-- **Single-page app (SPA) mode** (`site.spa`): unknown paths answer with `index.html` (status 200), so the app's own router can handle them. Missing files in the hashed-asset folders below (with `cache_assets` on) still answer 404, never HTML.
+- **Single-page app (SPA) mode** (`site.spa`): unknown paths answer with `index.html` (status 200), so the app's own router can handle them. With `cache_assets` on, a missing file under `/_next/static/` or `/_app/immutable/` answers 404, never HTML. A missing file under `/assets/`, `/static/` or `/_astro/` answers 404 only when its name looks hashed (see Cache headers); a missing unhashed name such as `/assets/app.js` also gets `index.html`.
 - **Cache headers:** with `site.cache_assets` on (default), files with a content hash in the name get `Cache-Control: public, max-age=31536000, immutable`. These are everything under `/_next/static/` and `/_app/immutable/`, and files under `/assets/`, `/static/` and `/_astro/` whose name has a part of 8 or more letters, digits, `_` or `-` after a `.` or `-` that contains a digit or an upper-case letter (for example `index-BXk2a9Zq.js`, `main.8a3f2b1c.js`; not `logo-original.png`). Everything else, including `index.html`, gets `Cache-Control: no-cache`, so browsers check for a new version every time (with an ETag, a cheap check). With `cache_assets` off, everything is `no-cache`. The cache header is set once on the server block, so headers from a custom nginx snippet (CSP, other security headers) keep working.
 - **Dotfiles are never served:** every path with a segment that starts with a dot answers 404, except `/.well-known/`. A symlink inside a version is never followed.
 - Types such as `wasm`, `webmanifest`, `avif`, `pdf`, `mp4` and `woff2` have the right MIME type; text types are gzip compressed.
@@ -297,7 +297,7 @@ npme polls the GitHub releases of a repository and deploys the newest one. No in
 - `interval_minutes`: default 5 minutes with a token and 10 without. Minimum 2 with a token and 10 without. GitHub allows 60 requests per hour and address without a token; npme uses at most 40 of them for all sites together and shows the status `rate_limited` when waiting. A repeated check costs almost nothing when nothing changed (`ETag`).
 - The workflow of the **Pull** variant (`permissions: contents: write`, no secret) builds the project and creates a release with the archive for every push. These releases accumulate in your repository; delete old ones yourself.
 - npme verifies the `digest` GitHub reports for the asset. A release that fails 3 times is skipped until a new release appears or you press **Check now** (`POST /sites/{site}/release-source/check`, 10 per minute).
-- The poller only reads from `api.github.com` (and the https download address GitHub redirects to) and sends the token only to `api.github.com`. 
+- The poller only reads from `api.github.com` (and the https download address GitHub redirects to) and sends the token only to `api.github.com`.
 
 ### Deploy tokens
 
