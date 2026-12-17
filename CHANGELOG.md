@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Status pages: the host kind `status` serves a public page with the state, uptime and recent incidents of the monitors you choose, under your own domain.
 - Error reporting: nginx sends its error log to npme over a second socket, so every 5xx request, every stream error and every failed reload or certificate order gets a cause (upstream timeout, connection refused, DNS failed, TLS error and more). The Errors page shows groups, raw errors (stored without client IP and query for `raw_retention_days`) and error spikes; spike detection compares the error rate of a host with its own last 24 hours and opens an incident. Events `errors.spike` and `errors.spike_ended`, metrics (`npme_error_*`, `npme_errors_*`) and 6 MCP tools.
 - Scanner blocker: addresses that cause 5 hits (401, 403 or 404 on known scanner paths such as `/.env` or `/wp-login.php`) within 10 minutes are blocked for 1 day (doubling for repeat offenders). Built-in and custom patterns, optional 404 threshold, never-block rules (loopback, trusted proxies, your own allow list, private addresses), manual block and unblock, and the Blocked IPs page. Blocks are marker files that nginx checks per request (answer 444), so nginx is never reloaded for a block. Aggregated event `scanner.blocked`, metrics (`npme_scanner_*`) and 6 MCP tools.
+- Static sites: the host kind `site` serves the uploaded build of a site under your own domain. Sites have versions with an atomic switch of the live version (no reload), rollback and a keep-N limit, a single-page-app mode, clean URLs, `404.html`, long cache headers for hashed assets (`cache_assets`), and never serve dotfiles. Sites are stored in `/data/sites`.
+- Deploy by upload: drag and drop of a folder or archive in the web UI, `POST /api/v1/sites/{id}/versions`, the command `npme deploy` (upload, `--list`, `--rollback`, `--activate-version`; https only, `--fingerprint` pins the self-signed certificate) and one-time upload URLs for AI agents. Archives (zip, tar, tar.gz) are checked strictly (no links, no path tricks, 256 MiB, 1 GiB unpacked, 20 000 files).
+- GitHub Actions: a host can switch on a deploy endpoint (`POST https://<domain>/api/deploy`, HTTPS only, served by a separate socket) for the push variant; npme can also poll the GitHub releases of a repository (pull variant, token for private repositories stored encrypted, rate limit aware). The site's Deploy tab generates the workflow file.
+- Events `site.deployed` and `site.deploy_failed`, metrics `npme_site_deploys_total`, `npme_site_release_checks_total` and `npme_site_storage_bytes`, and 15 MCP tools for sites.
 
 ### Changed
 
@@ -31,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every HTTP server block except the admin host, and the default server, checks the block directory first. The access log lines carry the nginx worker `pid` and the `connection` number.
 - Notification rules with the event type `*` (all events) also match `errors.spike`, `errors.spike_ended` and `scanner.blocked`. `nginx.reload_failed` has a new field `stage` (`config_test` or `reload`).
 - New error code `ip_not_blockable` (422).
+- New scope `sites:write` (create sites, change sites and their release source). The `ai-agent` token preset includes it. The scopes `sites:read`, `sites:deploy` and `sites:delete` are now used.
+- The token preset "Deploy site" is now "Deploy one site" and works: it grants deploy, read and analytics on one site.
+- nginx knows more MIME types: `wasm`, `webmanifest`, `avif`, `pdf`, `mp4`, `webm`, `mp3`, `csv`, `zip`, `md`, `xml`, `ttf` and `otf`.
+- Notification rules with the event type `*` (all events) also match `site.deployed` and `site.deploy_failed`: a site that deploys on every commit sends one message per deploy.
+- The admin host's upload location (large body, no buffering) also covers site uploads, not only the NPM import.
 
 ## [0.1.0] - 2026-12-17
 

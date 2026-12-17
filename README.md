@@ -69,7 +69,8 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Setup wizard**: after the first login, six steps to your own admin domain with HTTPS: two-factor login, domain (with a DNS and port 80 check), Let's Encrypt certificate, admin host, switch to HTTPS, admin port. Each step says why it matters. Skip it at any time; Settings starts it again.
 - **Dashboard**: requests of the last 24 hours, things that need attention (certificates, nginx), hosts and top domains.
 - **Analytics**: totals, time series, world map and top lists for any range, with filters in the URL. **Requests** lists single stored requests with all details and a CSV export, **Live** shows new requests as nginx answers them.
-- **Hosts**: proxy, redirect, stream, 404, admin and status page hosts. Every change shows the nginx config diff before it is saved.
+- **Hosts**: proxy, redirect, stream, 404, static site, admin and status page hosts. Every change shows the nginx config diff before it is saved.
+- **Sites**: static websites with versions, drag and drop upload, rollback, deploy setup for `npme deploy` and GitHub Actions (see [Static sites](#static-sites)).
 - **Access lists**, **Networks**, **Proxy profiles**: logins and IP rules, named CIDR lists, and trusted proxies that send the real client IP.
 - **Certificates**, **DNS credentials**: Let's Encrypt (HTTP-01 or DNS-01) and uploaded certificates, and the DNS provider keys for DNS-01.
 - **Notifications**: channels, rules and the history of sent notifications (see [Notifications](#notifications)).
@@ -168,6 +169,141 @@ An admin host (`"kind":"admin"`) serves the admin API through nginx under your o
 `NPME_ADMIN_ALLOW` does not apply to it: the admin host is protected only by its own network policy (`network`) and access list. Keep it on `local` or `vpn` unless you really want the admin login on the internet. Creating, changing, deleting, enabling or disabling the admin host, and changing the access list, network or certificate it uses, needs the `settings:write` scope. While an admin host exists, creating, changing or enabling a stream host also needs `settings:write`: a stream that relays to the published HTTP or HTTPS port (for example through the Docker host's address) makes the admin host see the relay as the client, which bypasses its network policy. Streams to the HTTP, HTTPS or admin port of this machine are always rejected. The setup wizard creates it local-only.
 
 nginx reaches the admin server through a unix socket in `NPME_RUN_DIR`. This only works if `npme` does not run as root (as root, the nginx workers run as another user and the admin host answers 502; `npme` logs a warning at start). The image runs as a non-root user by default.
+
+## Static sites
+
+npme can serve a static website, for example the build folder of a React, Vite, Astro or Next.js export project, without another web server. Open **Sites** in the web UI (needs `sites:read`; creating sites and changing their settings needs `sites:write`, uploading, activating and rolling back needs `sites:deploy`, deleting needs `sites:delete`). All four scopes can be limited to single sites.
+
+A **site** holds the uploaded versions of one website. A **host** of kind `site` makes it reachable under a domain and certificate. They are separate objects: a site can exist before it has a host (deploy first, add the domain later), it survives deleting its host, and one site can be served by several hosts. A site that a host still uses cannot be deleted (409 `in_use`).
+
+Create a site with a name (lowercase letters, digits and `-`, at most 63 characters; the name is what the CLI and the API accept instead of the ID), then create the host:
+
+```sh
+curl -sk -X POST https://<host>:8081/api/v1/sites -H 'Authorization: Bearer npme_...' -H 'Content-Type: application/json' -d '{"name":"shop","keep_versions":10}'
+
+curl -sk -X POST https://<host>:8081/api/v1/hosts -H 'Authorization: Bearer npme_...' -H 'Content-Type: application/json' -d '{"name":"Shop","kind":"site","domains":["shop.example.com"],"site":{"site_id":"<site id>","spa":true,"cache_assets":true},"certificate_id":"<certificate id>","network":{"mode":"everyone"}}'
+```
+
+### Versions, activation and rollback
+
+Every upload creates a new **version** with a number (1, 2, 3, ...), an optional label (the CLI and the generated GitHub workflow use the commit hash), the number of files, the size and the source (`upload`, `upload_url`, `push` or `release`). Versions are stored in `/data/sites/<site id>/versions/<version id>` and are never changed afterwards.
+
+Exactly one version is **live** (the `current` version). A new upload becomes live at once, unless you turn off "Make live after upload" (`activate=false`, `--no-activate`); then you can check it and activate it later. Activating switches a link on disk in one step: nginx serves the new version with the next request, without a reload and without a moment where files are missing. **Roll back** makes the previous live version live again (409 `no_previous_version` when there is none). A site without a live version answers 404.
+
+`keep_versions` (1 to 100, default 10) is the number of versions npme stores. After each upload, the oldest versions beyond this number are deleted. The live version and the previous live version are never deleted, so with `keep_versions` 1 up to three versions can exist. You can delete a version yourself, except the live one (409 `version_active`). A version reference in paths and the CLI is the version ID or its number.
+
+### What is served
+
+- `index.html` is the start page. Clean URLs work: `/about` serves `about.html` or `about/index.html`; a folder URL without a slash gets a relative redirect.
+- **404 page:** a site that is not a single-page app answers unknown paths with `404.html` if the site has one (the status stays 404).
+- **Single-page app (SPA) mode** (`site.spa`): unknown paths answer with `index.html` (status 200), so the app's own router can handle them. Missing files in the hashed-asset folders below (with `cache_assets` on) still answer 404, never HTML.
+- **Cache headers:** with `site.cache_assets` on (default), files with a content hash in the name get `Cache-Control: public, max-age=31536000, immutable`. These are everything under `/_next/static/` and `/_app/immutable/`, and files under `/assets/`, `/static/` and `/_astro/` whose name has a part of 8 or more letters, digits, `_` or `-` after a `.` or `-` that contains a digit or an upper-case letter (for example `index-BXk2a9Zq.js`, `main.8a3f2b1c.js`; not `logo-original.png`). Everything else, including `index.html`, gets `Cache-Control: no-cache`, so browsers check for a new version every time (with an ETag, a cheap check). With `cache_assets` off, everything is `no-cache`. The cache header is set once on the server block, so headers from a custom nginx snippet (CSP, other security headers) keep working.
+- **Dotfiles are never served:** every path with a segment that starts with a dot answers 404, except `/.well-known/`. A symlink inside a version is never followed.
+- Types such as `wasm`, `webmanifest`, `avif`, `pdf`, `mp4` and `woff2` have the right MIME type; text types are gzip compressed.
+- The host's network policy, access list, HSTS, force-HTTPS and custom snippet work as for other hosts. Requests show up in the analytics like other hosts' requests.
+
+### Archives
+
+An upload is a `.zip`, `.tar.gz` (`.tgz`) or plain `.tar` archive. npme detects the format by its content, not by the name. `index.html` must be at the top, or inside the only top-level folder (so `zip -r site.zip dist` works). Rules, checked before anything goes live; one violation rejects the whole archive (422 `site_archive_invalid`, with the reason and the file name):
+
+- At most 256 MiB for the upload (413 `body_too_large`), 1 GiB unpacked and 20 000 files.
+- No symbolic links, hard links, devices or other special files; no absolute paths, `..` or backslashes in names; names are valid UTF-8, a name part has at most 255 bytes, a whole path 1024 bytes and 32 folders; no duplicates; no encrypted zip entries. `__MACOSX/` and `.DS_Store` are ignored.
+- Add `dry_run=true` to check an archive without storing it.
+
+One deploy per site runs at a time (409 `deploy_in_progress`) and two in the whole instance (503 `deploy_busy`, retry after 30 seconds). A full data volume answers 507 `storage_full`.
+
+Sites live in `/data/sites` of the data volume; `/data/sites/.tmp` holds unfinished uploads and is cleaned at start. The database is the source of truth: at start npme makes the links on disk match it, removes unfinished uploads and files without a database row. Back up `/data` as a whole.
+
+A site host gets no default uptime check, because nginx serves it and there is no upstream to ask. Add an HTTP monitor with the public URL on **Uptime** if you want one.
+
+## Deploying sites
+
+There are six ways to get a build into a site. All of them end in the same version list, and every upload is in the audit log.
+
+### From the web UI
+
+Open **Sites**, the site, the **Versions** tab. Drop the build folder (for example `dist`) or an archive on the upload area, or use **Choose folder** and **Choose archive**. A folder is packed in your browser to a `.tar.gz` (a browser without `CompressionStream` sends the plain `.tar`) and shows the upload progress. "Make live after upload" is on by default; an optional label names the version. The same tab lists the versions with **Activate**, **Delete** and **Roll back**.
+
+### REST
+
+Send the archive as the body. Needs a session or a token with `sites:deploy` on the site; `activate` (default `true`), `label` and `dry_run` are query parameters. `{site}` is the site ID or name.
+
+```sh
+zip -r site.zip dist   # or: tar -czf site.tar.gz -C dist .
+curl --fail-with-body -X POST "https://<host>:8081/api/v1/sites/shop/versions?label=v1.4.0" \
+  -H 'Authorization: Bearer npme_...' -H 'Content-Type: application/octet-stream' --data-binary @site.zip
+```
+
+The answer has the new version, whether it is live and the public addresses of the hosts that serve the site. More operations: `GET /sites/{site}/versions`, `POST /sites/{site}/versions/{version}/activate`, `POST /sites/{site}/rollback`, `DELETE /sites/{site}/versions/{version}`. Changes accept `?dry_run=true`. Self-signed port 8081 needs `-k` or `--cacert <data>/tls/admin.crt`.
+
+### `npme deploy`
+
+The image's entry point is `npme`, so any machine with Docker can deploy a folder without installing anything. Create a token with the preset **Deploy one site** first (Tokens page, see below) and export it:
+
+```sh
+export NPME_TOKEN=npme_...
+docker run --rm -e NPME_TOKEN -v "$PWD/dist:/dist:ro" ghcr.io/niclas3332/nginx-proxy-manager-extended \
+  deploy --url https://npme.example.com --site shop /dist
+```
+
+Output: `Version 12 (143 files, 2203648 bytes): live` and the addresses that serve the site. The same command works with the `npme` binary.
+
+```
+npme deploy --site <name|id> [options] <folder|archive>
+npme deploy --site <name|id> --list | --rollback | --activate-version <version>
+```
+
+| Flag | Meaning |
+|---|---|
+| `--site` | Site name or ID (required). |
+| `--url` | Address of the admin UI, for example `https://npme.example.com` (or `NPME_URL`). |
+| `--deploy-url` | `https://<domain>/api/deploy` of a host with the [deploy endpoint](#github-actions-push) instead of `--url` (upload only). |
+| `--token-file` | Read the token from this file. Otherwise the token comes from `NPME_TOKEN`. There is no `--token` flag, so the token does not land in process lists or shell history. |
+| `--label` | Label of the version. |
+| `--no-activate` | Store the version but do not make it live. |
+| `--dry-run` | Check the archive (or the activation) without changing anything. |
+| `--list` | List the versions (number, ID, label, files, size, live or previous). |
+| `--rollback` | Make the previous version live. |
+| `--activate-version` | Make this version (number or ID) live. |
+| `--insecure` | Do not check the server certificate. |
+| `--fingerprint` | Trust only the certificate with this SHA-256 fingerprint (colons and case do not matter). |
+| `--allow-http` | Accept a plain `http://` address. |
+
+- The address must be `https://`. `http://` is only accepted for `localhost` or a loopback address, or with `--allow-http` (the token travels in clear text then). Redirects are never followed, so the token cannot be sent somewhere else.
+- A folder is sent as a `.tar.gz` while it is read. `.git`, `.DS_Store` and `__MACOSX` are skipped; a symbolic link or other non-regular file is an error that names the file. An existing `.zip`, `.tar.gz`, `.tgz` or `.tar` is sent as it is.
+- On the admin port 8081 the certificate is self-signed. Instead of `--insecure`, pin it with `--fingerprint`: npme logs the value at start (`docker logs npme`, the line `admin TLS certificate ready` has `sha256_fingerprint=AA:BB:...`). Through an admin host with a Let's Encrypt certificate you need neither.
+
+### MCP upload URL
+
+AI agents do not send files through MCP. The tool `create_site_upload_url` returns a **one-time URL** and a `curl` command that the agent runs in its own shell. The URL is valid for 15 minutes and works once (a failed upload needs a new URL; add `&dry_run=true` to check an archive without using the URL up). At most 100 URLs can be open (429 `rate_limited`); they are kept in memory and lost at a restart. The secret is in the `token` query parameter, which the analytics never store. The upload runs with the rights of the token that created the URL; if that token is revoked or expires, the URL stops working (410 `upload_url_invalid`, the same answer as for unknown, used or expired URLs). The URL starts with the address the agent reached npme on. When npme cannot know it, the answer contains only the path and a note to prefix it with the admin UI address.
+
+### GitHub Actions: push
+
+A host with the **deploy endpoint** switched on accepts deploys from a GitHub Actions workflow at `https://<domain>/api/deploy`. Use this when your admin UI is internal and GitHub cannot reach it. Switch **Deploy endpoint** on in the host form (`"deploy_endpoint": true`; possible on proxy, static site and 404 hosts). It needs a certificate: only HTTPS is accepted (plain HTTP answers 403), because the deploy token must not travel in clear text.
+
+- Only `POST /api/deploy` is public. nginx forwards it to a separate unix socket that serves nothing else, so the admin UI and the API stay internal. The host's network policy and access list still apply (a host limited to `local` cannot receive GitHub deploys); its Basic auth does not, because the `Authorization` header carries the deploy token.
+- The token needs `sites:deploy` on the site. A valid token for another site answers 404 `site_not_found` (so the endpoint does not reveal which sites exist); a missing or invalid token answers 401. Cookies are ignored. Wrong tokens count as failed logins per client address (429 `too_many_attempts`), separately from the admin login.
+- Send the archive as `application/octet-stream` (`.tar.gz` is what the generated workflow sends; the format is detected): `POST https://<domain>/api/deploy?site=<site ID or name>&label=<text>&activate=true`.
+- On the site's **Deploy** tab, **GitHub Actions** → **Push**, you choose the host, branch, package manager and build command and get the workflow file (`.github/workflows/npme-deploy-<site>.yml`). It builds, packs the output folder and uploads it. **Create deploy token** creates a token with the preset "Deploy one site" for this site and shows it once. Add it in the GitHub repository under Settings → Secrets and variables → Actions as **`NPME_DEPLOY_TOKEN`**. The workflow uses only `actions/checkout`, `actions/setup-node` and (for pnpm) `pnpm/action-setup`, never other third-party actions, and has `permissions: contents: read`.
+- **Warning:** do not point a workflow at a host that does not have the deploy endpoint switched on. Without the flag, `/api/deploy` on a proxy host goes to that host's upstream, together with your deploy token. The generated workflow only offers hosts that have the flag, and a proxy host that has its own location `/api/deploy` cannot switch the flag on.
+- The workflow assumes the project is at the repository root. For a monorepo, add a `working-directory` by hand.
+
+### GitHub Actions: pull
+
+npme polls the GitHub releases of a repository and deploys the newest one. No inbound connection is needed, so this works for an npme that GitHub cannot reach. In the **Deploy** tab choose **GitHub Actions** → **Pull**, fill in the release source (or `PUT /api/v1/sites/{site}/release-source`):
+
+- `repo` (`owner/name`), `asset_name` (default `site.zip`; the release asset that holds the build, a `.zip`, `.tar.gz`, `.tgz` or `.tar` file; the generated workflow creates a `.zip`), `auto_activate` (default on; otherwise the version is stored, not live).
+- A **token** is only needed for private repositories (a fine-grained token with read-only "Contents" permission). It is stored encrypted, never returned and can only be replaced or removed.
+- `interval_minutes`: default 5 minutes with a token and 10 without. Minimum 2 with a token and 10 without. GitHub allows 60 requests per hour and address without a token; npme uses at most 40 of them for all sites together and shows the status `rate_limited` when waiting. A repeated check costs almost nothing when nothing changed (`ETag`).
+- The workflow of the **Pull** variant (`permissions: contents: write`, no secret) builds the project and creates a release with the archive for every push. These releases accumulate in your repository; delete old ones yourself.
+- npme verifies the `digest` GitHub reports for the asset. A release that fails 3 times is skipped until a new release appears or you press **Check now** (`POST /sites/{site}/release-source/check`, 10 per minute).
+- The poller only reads from `api.github.com` (and the https download address GitHub redirects to) and sends the token only to `api.github.com`. 
+
+### Deploy tokens
+
+On the **Tokens** page choose the preset **Deploy one site**, then the site. The token gets `sites:deploy`, `sites:read` and `analytics:read` on that site only (it can read the analytics of the hosts that serve it). Use it for GitHub, `npme deploy` and CI. Give it an expiry date. `sites:write` (create sites, change a site and its release source) is a normal scope and part of the **AI agent** preset; `sites:delete` is sensitive.
+
+Events: `site.deployed` and `site.deploy_failed` (see [Notifications](#rules)). Metrics: see [Metrics](#metrics).
 
 ## Import from Nginx Proxy Manager
 
@@ -317,7 +453,7 @@ IP geolocation by DB-IP, https://db-ip.com, licensed CC BY 4.0. `npme` downloads
 
 ## Metrics
 
-`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
+`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the site metrics (`npme_site_deploys_total{source,result}` with source `upload`, `upload_url`, `push` or `release` and result `ok` or `failed`, `npme_site_release_checks_total{result}` with result `not_modified`, `unchanged`, `deployed`, `failed`, `rate_limited` or `skipped`, `npme_site_storage_bytes` for the stored versions of all sites), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
 
 `/metrics` needs a session or a token with the `metrics:read` scope on all resources (included in the `analytics-readonly` preset). `NPME_METRICS_PUBLIC=1` serves it without authentication on the admin port only (`NPME_ADMIN_ALLOW` still applies); through an admin host, `/metrics` always needs `metrics:read`. When the admin port is limited to this machine (see [Security](#security)), scrape `https://<admin domain>/metrics` with a token instead.
 
@@ -367,10 +503,13 @@ A rule connects event types, an optional host filter and one or more channels. A
 | `errors.spike` | Error spike | warning | yes | host ID |
 | `errors.spike_ended` | Error spike ended | info | yes | host ID |
 | `scanner.blocked` | IP addresses blocked | info | yes | period start |
+| `site.deployed` | Site deployed | info | yes (hosts that serve the site) | site ID and version ID |
+| `site.deploy_failed` | Site deploy failed | warning | yes (hosts that serve the site) | site ID |
 
 - **Certificate order failed** covers issuing and renewal. **Certificate expiring** is checked every 6 hours; the **Notifications** card on the **Settings** page sets how many days before expiry it starts (1 to 60, default 14). Let's Encrypt certificates renew about 30 days before expiry, so this event means renewal has failed for weeks. Uploaded certificates are never renewed, so for them it is the main warning.
 - **Login from a new IP address** is sent when a user signs in from an address that this user has not used before (IPv6: another /64). The first login of a user and the first login after the upgrade are recorded without a message. Addresses unused for 365 days are forgotten.
 - **nginx reload failed** carries no nginx output, because messages can leave your network. Open Settings → nginx for the error. Its field `stage` is `config_test` (`nginx -t` rejected the new configuration) or `reload` (nginx did not load it).
+- **Site deployed** is sent for every new version, whatever its source. **Site deploy failed** is sent when an unattended deploy fails (the GitHub release poller; failed uploads report the error to whoever uploaded). It stops when the next deploy of this site works. See [Deploying sites](#deploying-sites).
 - **Error spike**, **Error spike ended** and **IP addresses blocked** are described under [Error reporting](#spike-detection-and-incidents) and [Scanner blocker](#event-and-privacy).
 - A host filter only applies to event types that belong to hosts. Other events never match a rule that has a host filter. A rule whose hosts were all deleted matches nothing.
 
@@ -661,14 +800,15 @@ Tools by group (an agent only sees the tools its token allows):
 | Notifications | `list_notification_event_types`, `list_notification_channel_types`, `list_notification_channels`, `get_notification_channel`, `create_notification_channel`, `update_notification_channel`, `delete_notification_channel`, `test_notification_channel`, `list_notification_rules`, `get_notification_rule`, `create_notification_rule`, `update_notification_rule`, `delete_notification_rule`, `list_notification_events`, `get_notification_settings`, `update_notification_settings`, `get_update_status` |
 | Uptime | `list_uptime_monitors`, `get_uptime_monitor`, `create_uptime_monitor`, `update_uptime_monitor`, `delete_uptime_monitor`, `pause_uptime_monitor`, `resume_uptime_monitor`, `check_uptime_monitor`, `list_uptime_results`, `get_uptime_history`, `list_uptime_incidents`, `get_uptime_overview`, `get_uptime_settings`, `update_uptime_settings`, `list_status_pages`, `get_status_page`, `create_status_page`, `update_status_page`, `delete_status_page` |
 | Errors | `list_error_groups`, `list_errors`, `get_error_timeseries`, `list_error_incidents`, `get_error_settings`, `update_error_settings` |
+| Sites | `list_sites`, `get_site`, `create_site`, `update_site`, `delete_site`, `list_site_versions`, `activate_site_version`, `rollback_site`, `delete_site_version`, `create_site_upload_url`, `get_site_release_source`, `put_site_release_source`, `delete_site_release_source`, `check_site_release`, `get_site_workflow` |
 | Scanner | `get_scanner_status`, `list_scanner_blocks`, `block_ip`, `unblock_ip`, `get_scanner_settings`, `update_scanner_settings` |
 | System | `list_audit`, `nginx_status`, `nginx_config`, `get_me`, `list_token_scopes` |
 
-Not available through MCP: tokens, login and sessions, the live view, CSV export, the NPM importer and Web Push subscriptions (they need a browser). Sites, apps and config export come with later phases.
+Not available through MCP: tokens, login and sessions, the live view, CSV export, the NPM importer and Web Push subscriptions (they need a browser). Archive uploads (use `create_site_upload_url` and let the agent upload with `curl`) are not tools. Apps and config export come with later phases.
 
 ### Token
 
-Create a token on the Tokens page with the preset "AI agent". It has no sensitive scopes. It does include `scanner:write`, so the agent can block and unblock IP addresses, and `logs:read`, so it can read errors, error incidents and the scanner state. Grant sensitive scopes (for example `hosts:delete`, `certs:delete`, `hosts:snippets` or `settings:write`) only on purpose. `get_me` shows what the token may do.
+Create a token on the Tokens page with the preset "AI agent". It has no sensitive scopes. It does include `scanner:write`, so the agent can block and unblock IP addresses, `logs:read`, so it can read errors, error incidents and the scanner state, and `sites:write`, so it can create and change sites and their GitHub release source (`sites:deploy` is included too: it can upload, activate and roll back versions; `sites:delete` is sensitive and not included). Grant sensitive scopes (for example `hosts:delete`, `certs:delete`, `hosts:snippets` or `settings:write`) only on purpose. `get_me` shows what the token may do.
 
 ### URL
 
@@ -838,7 +978,6 @@ Update with Compose: `docker compose pull && docker compose up -d` (PostgreSQL v
 
 Planned for phase 2:
 
-- Static sites (with a CLI deploy)
 - Backups
 - OIDC login
 - Config export and import (YAML)
