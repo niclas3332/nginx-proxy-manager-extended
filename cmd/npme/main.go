@@ -24,6 +24,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/privdrop"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/server"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -69,6 +70,18 @@ func main() {
 			os.Exit(1)
 		}
 	case "reset-admin":
+		// In apps mode `docker exec` runs as root: drop to the data owner before any file is read (config.Load
+		// reads _FILE secrets), so the database files never get a root owner.
+		if os.Geteuid() == 0 {
+			dataDir := os.Getenv("NPME_DATA_DIR")
+			if dataDir == "" {
+				dataDir = "/data"
+			}
+			if _, err := privdrop.ToDataOwner(dataDir, nil); err != nil {
+				fmt.Fprintln(os.Stderr, "reset-admin:", err)
+				os.Exit(1)
+			}
+		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		err := resetAdmin(ctx, os.Getenv, os.Args[2:], os.Stdout)
 		stop()

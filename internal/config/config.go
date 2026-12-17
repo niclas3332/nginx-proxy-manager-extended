@@ -48,6 +48,8 @@ type Config struct {
 	UpdateCheck bool // false (NPME_UPDATE_CHECK=off): no daily request to GitHub, wins over the stored setting
 
 	ImportPath string // NPME_IMPORT_PATH: folder with NPM's data for the NPM importer (mounted read-only)
+
+	Apps bool // NPME_APPS=on: apps mode (Node.js and PHP apps); default off
 }
 
 const defaultStreamModule = "/usr/lib/nginx/modules/ngx_stream_module.so"
@@ -102,6 +104,14 @@ func Load(getenv func(string) string) (Config, error) {
 	case "off":
 	default:
 		return Config{}, fmt.Errorf("invalid NPME_NGINX %q (use on or off)", s)
+	}
+	// Not loadSwitch: apps mode is off unless asked for.
+	switch s := valueOr(getenv("NPME_APPS"), "off"); s {
+	case "on":
+		cfg.Apps = true
+	case "off":
+	default:
+		return Config{}, fmt.Errorf("invalid NPME_APPS %q (use on or off)", s)
 	}
 
 	if cfg.Analytics, err = loadSwitch(getenv, "NPME_ANALYTICS"); err != nil {

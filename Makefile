@@ -43,6 +43,24 @@ test-nginx:
 	docker run --rm --init --sysctl net.unix.max_dgram_qlen=512 -v "$(CURDIR)":/src:ro -v npme-test-gomod:/go/pkg/mod -v npme-test-gocache:/cache \
 		-w /src $(TEST_NGINX_IMAGE) sh -c '$(TEST_NGINX_SCRIPT)'
 
+# test-sandbox runs the real-kernel tests (privilege drop, sandbox launcher, app stop) in the image's base system as
+# root with exactly the apps-mode container flags. The test binaries are built for the Docker host's architecture
+# into bin/ and run from the read-only /t mount (the /tmp tmpfs is noexec). A package that does not exist yet is
+# skipped.
+SANDBOX_IMAGE := debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+SANDBOX_PKGS := privdrop sandbox apps
+SANDBOX_TESTS := TestDrop|TestSandbox|TestStopApp|TestSeccompProgram
+
+test-sandbox:
+	set -e; arch=$$(docker version --format '{{.Server.Arch}}'); \
+	for p in $(SANDBOX_PKGS); do \
+		[ -d internal/$$p ] || continue; \
+		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go test -c -o bin/$$p.test ./internal/$$p; \
+		docker run --rm --read-only --tmpfs /tmp --user 0:0 --cap-drop ALL --cap-add SETUID --cap-add SETGID \
+			--cap-add KILL --cap-add CHOWN --security-opt no-new-privileges -e NPME_TEST_SANDBOX=1 \
+			-v "$(CURDIR)/bin":/t:ro $(SANDBOX_IMAGE) /t/$$p.test -test.v -test.run '$(SANDBOX_TESTS)'; \
+	done
+
 openapi:
 	go run ./cmd/npme openapi > api/openapi.yaml
 
@@ -105,4 +123,4 @@ screenshots:
 	$(MAKE) e2e-up && (cd web && npx playwright install chromium && NPME_SCREENSHOTS=1 npx playwright test e2e/screenshots.spec.ts); \
 		rc=$$?; $(MAKE) e2e-down; exit $$rc
 
-.PHONY: web dev-api e2e-image e2e-up e2e-down e2e-test e2e screenshots pebble-up pebble-down test-acme openapi dnsproviders test test-nginx pg-up pg-down test-pg vuln check
+.PHONY: web dev-api e2e-image e2e-up e2e-down e2e-test e2e screenshots pebble-up pebble-down test-acme openapi dnsproviders test test-nginx test-sandbox pg-up pg-down test-pg vuln check

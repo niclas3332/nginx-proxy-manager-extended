@@ -58,19 +58,27 @@ jobs:
           NPME_TEST_POSTGRES_DSN: postgres://postgres:test@localhost:5432/postgres?sslmode=disable
           NPME_TEST_NGINX: "1"
           NPME_TEST_PEBBLE: https://127.0.0.1:14000/dir
+      - name: Real-kernel tests (root with the apps-mode capabilities, in Docker)
+        run: make test-sandbox
       - run: make vuln
 
   # test-arm64 runs the tests on a native arm64 runner with SQLite and a real nginx (Postgres and Pebble run on amd64
   # only). It uses make test-nginx: the Debian trixie container has the same nginx as the image; the runner's Ubuntu
-  # 24.04 nginx (1.24) is too old for "http2 on;".
+  # 24.04 nginx (1.24) is too old for "http2 on;". Go is only needed to build the make test-sandbox binaries.
   test-arm64:
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.26.x'
+          check-latest: true
       - name: Tests (real nginx, uid 10001, race detector)
         run: make test-nginx
+      - name: Real-kernel tests (root with the apps-mode capabilities, in Docker)
+        run: make test-sandbox
 
   web:
     runs-on: ubuntu-latest

@@ -145,3 +145,17 @@ func TestLoadUpdateCheck(t *testing.T) {
 		t.Error("maybe: Load succeeded, want an error")
 	}
 }
+
+func TestLoadApps(t *testing.T) {
+	cfg, err := Load(env(nil))
+	if err != nil || cfg.Apps {
+		t.Errorf("unset: Apps = %v, err = %v", cfg.Apps, err)
+	}
+	cfg, err = Load(env(map[string]string{"NPME_APPS": "on"}))
+	if err != nil || !cfg.Apps {
+		t.Errorf("on: Apps = %v, err = %v", cfg.Apps, err)
+	}
+	if _, err = Load(env(map[string]string{"NPME_APPS": "maybe"})); err == nil {
+		t.Error("maybe: Load succeeded, want an error")
+	}
+}
