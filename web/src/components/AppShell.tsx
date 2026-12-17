@@ -5,6 +5,7 @@ import {
   Bell,
   ChevronsUpDown,
   FileKey2,
+  FolderUp,
   Globe,
   HeartPulse,
   Import,
@@ -64,6 +65,10 @@ const nav: { group: string; items: NavItem[] }[] = [
       { to: "/proxy-profiles", label: "Proxy profiles", icon: SlidersHorizontal },
       { to: "/blocked-ips", label: "Blocked IPs", icon: ShieldBan },
     ],
+  },
+  {
+    group: "Hosting",
+    items: [{ to: "/sites", label: "Sites", icon: FolderUp }],
   },
   {
     group: "HTTPS",

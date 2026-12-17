@@ -62,4 +62,10 @@ export const qk = {
   scannerBlocks: (params: Record<string, string>) => ["scanner", "blocks", params] as const,
   scannerSettings: ["settings", "scanner"] as const,
   npmImport: ["import", "npm"] as const,
+  /** Prefix of every site query (list, site, versions, release source, workflow). */
+  sites: ["sites"] as const,
+  site: (id: string) => ["sites", id] as const,
+  siteVersions: (id: string) => ["sites", id, "versions"] as const,
+  siteRelease: (id: string) => ["sites", id, "release"] as const,
+  siteWorkflow: (id: string, params: Record<string, string>) => ["sites", id, "workflow", params] as const,
 };

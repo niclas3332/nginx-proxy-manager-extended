@@ -1,0 +1,225 @@
+import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
+import { api, ApiError, unwrap, type Problem } from "../../api/client";
+import { qk } from "../../api/keys";
+import { queryClient } from "../../api/queryClient";
+import type { components, operations } from "../../api/schema";
+
+export type Site = components["schemas"]["SiteBody"];
+export type SiteVersion = components["schemas"]["VersionBody"];
+export type ReleaseSource = components["schemas"]["ReleaseSourceBody"];
+export type ReleaseSourceInput = components["schemas"]["PutReleaseSourceInputBody"];
+export type SiteWorkflow = components["schemas"]["SiteWorkflowOutputBody"];
+export type WorkflowParams = operations["get-site-workflow"]["parameters"]["query"];
+export type UploadResult = components["schemas"]["UploadBody"];
+export type CheckResult = components["schemas"]["CheckReleaseOutputBody"];
+
+/** Largest archive the API accepts (256 MiB). */
+export const maxUploadBytes = 256 * 1024 * 1024;
+
+/** Lists and the site page refetch every 30 s (Ruling 26). */
+const refetchInterval = 30_000;
+
+/** A deploy, activation or settings change touches the list, the site, its versions and release status: refetch all. */
+const invalidateSites = () => queryClient.invalidateQueries({ queryKey: qk.sites });
+
+export function useSites(enabled = true) {
+  return useQuery({
+    queryKey: qk.sites,
+    enabled,
+    queryFn: async (): Promise<Site[]> => unwrap(await api.GET("/api/v1/sites")).sites ?? [],
+    refetchInterval,
+  });
+}
+
+export function useSite(id: string) {
+  return useQuery({
+    queryKey: qk.site(id),
+    queryFn: async () => unwrap(await api.GET("/api/v1/sites/{id}", { params: { path: { id } } })).site,
+    refetchInterval,
+  });
+}
+
+/** Newest first. */
+export function useSiteVersions(id: string) {
+  return useQuery({
+    queryKey: qk.siteVersions(id),
+    queryFn: async (): Promise<SiteVersion[]> =>
+      unwrap(await api.GET("/api/v1/sites/{id}/versions", { params: { path: { id } } })).versions ?? [],
+    refetchInterval,
+  });
+}
+
+/** The GitHub release source; null when the site has none (404 not_found). */
+export function useReleaseSource(id: string) {
+  return useQuery({
+    queryKey: qk.siteRelease(id),
+    queryFn: async (): Promise<ReleaseSource | null> => {
+      try {
+        return unwrap(await api.GET("/api/v1/sites/{id}/release-source", { params: { path: { id } } })).release_source;
+      } catch (e) {
+        if (e instanceof ApiError && e.problem.code === "not_found") return null;
+        throw e;
+      }
+    },
+    refetchInterval,
+  });
+}
+
+/** The generated workflow; keeps the last answer while new inputs load, so the YAML does not flicker. */
+export function useSiteWorkflow(id: string, params: WorkflowParams, enabled: boolean) {
+  // Empty inputs are left out: the server fills in its defaults.
+  const query = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== "")) as WorkflowParams;
+  return useQuery({
+    queryKey: qk.siteWorkflow(id, query as Record<string, string>),
+    enabled,
+    queryFn: async () => unwrap(await api.GET("/api/v1/sites/{id}/workflow", { params: { path: { id }, query } })),
+    placeholderData: keepPreviousData,
+    staleTime: 5 * 60_000,
+  });
+}
+
+export async function createSite(body: { name: string; keep_versions: number }): Promise<Site> {
+  try {
+    return unwrap(await api.POST("/api/v1/sites", { body })).site;
+  } finally {
+    await invalidateSites();
+  }
+}
+
+export async function updateSite(id: string, body: { name: string; keep_versions: number }): Promise<Site> {
+  try {
+    return unwrap(await api.PUT("/api/v1/sites/{id}", { params: { path: { id } }, body })).site;
+  } finally {
+    await invalidateSites();
+  }
+}
+
+/** DELETE; 409 in_use while a host serves the site. The queries of the deleted site are dropped, not refetched (404). */
+export function useDeleteSite() {
+  return useMutation({
+    mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/sites/{id}", { params: { path: { id } } })),
+    onSuccess: (_data, id) => queryClient.removeQueries({ queryKey: qk.site(id) }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: qk.sites, exact: true }),
+  });
+}
+
+export function useActivateVersion() {
+  return useMutation({
+    mutationFn: async ({ siteId, versionId }: { siteId: string; versionId: string }) =>
+      unwrap(await api.POST("/api/v1/sites/{id}/versions/{version}/activate", { params: { path: { id: siteId, version: versionId } } })).version,
+    onSettled: invalidateSites,
+  });
+}
+
+/** 409 no_previous_version without a previous version. */
+export function useRollbackSite() {
+  return useMutation({
+    mutationFn: async (siteId: string) => unwrap(await api.POST("/api/v1/sites/{id}/rollback", { params: { path: { id: siteId } } })).version,
+    onSettled: invalidateSites,
+  });
+}
+
+/** 409 version_active for the live version. */
+export function useDeleteVersion() {
+  return useMutation({
+    mutationFn: async ({ siteId, versionId }: { siteId: string; versionId: string }) =>
+      unwrap(await api.DELETE("/api/v1/sites/{id}/versions/{version}", { params: { path: { id: siteId, version: versionId } } })),
+    onSettled: invalidateSites,
+  });
+}
+
+/** Replaces the release source; token omitted keeps the stored token, "" removes it. */
+export async function saveReleaseSource(id: string, body: ReleaseSourceInput): Promise<ReleaseSource> {
+  try {
+    return unwrap(await api.PUT("/api/v1/sites/{id}/release-source", { params: { path: { id } }, body })).release_source;
+  } finally {
+    await invalidateSites();
+  }
+}
+
+export function useDeleteReleaseSource() {
+  return useMutation({
+    mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/sites/{id}/release-source", { params: { path: { id } } })),
+    onSettled: invalidateSites,
+  });
+}
+
+/** Asks GitHub now; 429 rate_limited after 10 checks per minute in the instance. */
+export function useCheckRelease() {
+  return useMutation({
+    mutationFn: async (id: string): Promise<CheckResult> =>
+      unwrap(await api.POST("/api/v1/sites/{id}/release-source/check", { params: { path: { id } } })),
+    onSettled: invalidateSites,
+  });
+}
+
+function asProblem(v: unknown, status: number): Problem | null {
+  if (typeof v !== "object" || v === null || typeof (v as { code?: unknown }).code !== "string") return null;
+  const p = v as Problem;
+  return { ...p, status: typeof p.status === "number" ? p.status : status };
+}
+
+/** The problem of a failed upload; nginx answers 413 with HTML before the request reaches npme. */
+function uploadProblem(status: number, body: string, statusText: string): Problem {
+  let parsed: unknown = null;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    // not JSON
+  }
+  const p = asProblem(parsed, status);
+  if (p) return p;
+  if (status === 413) {
+    return { status, code: "body_too_large", detail: "The archive is larger than 256 MiB.", hint: "Leave out source maps or large media, or serve them from elsewhere." };
+  }
+  return { status, code: `http_${status}`, detail: statusText || `HTTP ${status}` };
+}
+
+/**
+ * Uploads an archive as a new version with XMLHttpRequest (fetch has no upload progress). onProgress gets the sent
+ * bytes; abort through signal rejects with an AbortError. Errors are ApiErrors like those of api; a 401 clears the
+ * query cache, so the login guard takes over (as the api client's 401 handler does).
+ */
+export function uploadSiteVersion(
+  siteId: string,
+  archive: Blob,
+  opts: { activate: boolean; label: string },
+  onProgress: (loaded: number, total: number) => void,
+  signal: AbortSignal,
+): Promise<UploadResult> {
+  return new Promise((resolve, reject) => {
+    const q = new URLSearchParams({ activate: String(opts.activate) });
+    if (opts.label) q.set("label", opts.label);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/v1/sites/${encodeURIComponent(siteId)}/versions?${q}`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader("X-NPME-Request", "1");
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (e) => onProgress(e.loaded, e.lengthComputable ? e.total : archive.size);
+    xhr.onload = () => {
+      if (xhr.status === 401) {
+        queryClient.clear();
+        reject(new ApiError(uploadProblem(xhr.status, xhr.responseText, xhr.statusText)));
+        return;
+      }
+      void invalidateSites();
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          resolve(JSON.parse(xhr.responseText) as UploadResult);
+        } catch {
+          reject(new ApiError({ status: xhr.status, code: "invalid_response", detail: "npme sent an answer that is not JSON." }));
+        }
+        return;
+      }
+      reject(new ApiError(uploadProblem(xhr.status, xhr.responseText, xhr.statusText)));
+    };
+    xhr.onerror = () => reject(new Error("The upload failed: npme could not be reached or closed the connection."));
+    xhr.onabort = () => reject(new DOMException("The upload was cancelled.", "AbortError"));
+    if (signal.aborted) {
+      reject(new DOMException("The upload was cancelled.", "AbortError"));
+      return;
+    }
+    signal.addEventListener("abort", () => xhr.abort(), { once: true });
+    xhr.send(archive);
+  });
+}
