@@ -573,7 +573,7 @@ Difference to the uptime traffic checks: an outage can raise both `uptime.monito
 
 ## Scanner blocker
 
-Internet scanners probe every server for weak paths (`/wp-login.php`, `/.env`, `/.git/config`, ...). The scanner blocker finds addresses that do this and closes their connections. Open **Blocked IPs** in the web UI (needs `logs:read`; blocking and unblocking need `scanner:write`; the settings need `settings:write`).
+Internet scanners probe every server for weak paths (`/wp-login.php`, `/.env`, `/.git/config`, ...). The scanner blocker finds addresses that do this and closes their connections. Open **Blocked IPs** in the web UI (needs `logs:read` on all resources; blocking and unblocking need `scanner:write`; the settings need `settings:write`).
 
 ### What counts as a hit
 
@@ -613,7 +613,7 @@ An address is never blocked, neither automatically nor by hand (a manual block a
 
 The **admin host** never has the block check, so you can always reach the UI to unblock an address, also when your own address is blocked. Port 8081 is not behind nginx and is not affected either.
 
-Turn **Never block private addresses** off only when you know what it does. Then a scanner or a faulty device in your own LAN can be blocked, and so can every client that reaches npme through one private address: with Docker Desktop, the Docker userland proxy, or a reverse proxy in front of npme that is not set up as a trusted [proxy profile](#proxy-hosts), all visitors have the same private source address, and one scanner would block them all. The web UI warns before you turn it off.
+Turn **Never block private addresses** off only when you know what it does. Then a scanner or a faulty device in your own LAN can be blocked, and so can every client that reaches npme through one private address: with Docker Desktop, the Docker userland proxy, or a reverse proxy in front of npme that is not set up as a trusted [proxy profile](#proxy-hosts), all visitors have the same private source address, and one scanner would block them all. The help text of the setting in the web UI describes this risk.
 
 ### How blocks work
 
