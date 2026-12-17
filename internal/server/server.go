@@ -238,7 +238,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	})
 	svc.SetEvents(notifySvc)
 	certsSvc.SetEvents(notifySvc)
-	log.Info("notifications ready", "time_zone", time.Local.String())
+	log.Info("notifications ready", "time_zone", time.Now().Format("MST -07:00"), "tz", os.Getenv("TZ"))
 	if !cfg.UpdateCheck {
 		log.Info("update check is off (NPME_UPDATE_CHECK=off)")
 	}
@@ -249,7 +249,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 
 	// nginx, the Cloudflare refresh, the certificate worker and the session sweeper stop after the admin server
 	// has shut down (deferred, before st.Close). Then the notification service stores its queued events (the
-	// producers have stopped), then the access log reader stops (nginx sends no more lines), then the analytics service, whose writer stores the queued rows before the analytics database closes.
+	// producers have stopped), then the access log reader stops (nginx sends no more lines), then the analytics
+	// service, whose writer stores the queued rows before the analytics database closes.
 	bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
 	serveCtx, serveCancel := context.WithCancel(context.WithoutCancel(ctx))
 	notifyCtx, notifyCancel := context.WithCancel(context.WithoutCancel(ctx))

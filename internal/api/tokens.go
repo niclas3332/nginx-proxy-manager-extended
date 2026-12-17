@@ -45,7 +45,7 @@ var scopeDescriptions = map[authz.Scope]string{
 	authz.ScopeLogsRead:            "Read access and error logs. Not used yet (planned feature).",
 	authz.ScopeUptimeRead:          "See uptime checks and their results. Not used yet (planned feature).",
 	authz.ScopeNotificationsWrite:  "Create and change notification channels and rules, send test messages and change notification settings.",
-	authz.ScopeNotificationsRead:   "See notification channels (without secrets), rules and the notification history.",
+	authz.ScopeNotificationsRead:   "See notification channels (without secrets), rules and the notification history. The history includes login alerts with username, IP and browser.",
 	authz.ScopeConfigExport:        "Export the configuration without secrets. Not used yet (planned feature).",
 	authz.ScopeAuditRead:           "Read the audit log: who changed what and when.",
 	authz.ScopeTokensRead:          "See API tokens and presets. Token secrets are never shown.",

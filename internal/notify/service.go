@@ -655,7 +655,9 @@ func ruleDetails(r Rule) map[string]any {
 }
 
 // validateRule checks everything except the existence of the channels (checked in the write transaction).
-func (s *Service) validateRule(ctx context.Context, in Rule) (Rule, error) {
+// storedHosts are the host IDs the rule already has: they may belong to deleted hosts (Ruling 23: such a rule
+// matches nothing), so only other host IDs must exist.
+func (s *Service) validateRule(ctx context.Context, in Rule, storedHosts []string) (Rule, error) {
 	name, err := validName("name", in.Name)
 	if err != nil {
 		return Rule{}, err
@@ -701,7 +703,7 @@ func (s *Service) validateRule(ctx context.Context, in Rule) (Rule, error) {
 			}
 		}
 		for _, id := range r.HostIDs {
-			if !known[id] {
+			if !known[id] && !slices.Contains(storedHosts, id) {
 				return Rule{}, invalid("host_ids", "host %q does not exist", id)
 			}
 		}
@@ -743,7 +745,7 @@ func (s *Service) GetRule(ctx context.Context, id string) (Rule, error) {
 }
 
 func (s *Service) CreateRule(ctx context.Context, a proxy.Actor, in Rule, dryRun bool) (Rule, error) {
-	r, err := s.validateRule(ctx, in)
+	r, err := s.validateRule(ctx, in, nil)
 	if err != nil {
 		return Rule{}, err
 	}
@@ -764,19 +766,19 @@ func (s *Service) CreateRule(ctx context.Context, a proxy.Actor, in Rule, dryRun
 	return r, nil
 }
 
+// UpdateRule replaces the rule. Host IDs the rule already has may belong to deleted hosts; new ones must exist.
 func (s *Service) UpdateRule(ctx context.Context, a proxy.Actor, id string, in Rule, dryRun bool) (Rule, error) {
-	r, err := s.validateRule(ctx, in)
-	if err != nil {
-		return Rule{}, err
-	}
-	r.ID = id
-	var old Rule
-	err = s.locked(func() error {
+	var old, r Rule
+	err := s.locked(func() error {
+		var err error
+		if old, err = s.repo.GetRule(ctx, s.st.DB, id); err != nil {
+			return err
+		}
+		if r, err = s.validateRule(ctx, in, old.HostIDs); err != nil {
+			return err
+		}
+		r.ID = id
 		return s.write(ctx, dryRun, func(tx *sql.Tx) error {
-			var err error
-			if old, err = s.repo.GetRule(ctx, tx, id); err != nil {
-				return err
-			}
 			if err := s.checkRuleChannels(ctx, tx, r.ChannelIDs); err != nil {
 				return err
 			}

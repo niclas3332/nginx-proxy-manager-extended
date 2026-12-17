@@ -61,7 +61,15 @@ func sendSMTP(ctx context.Context, _ *sendEnv, ch Channel, m Message) error {
 	msg.SetDate()
 	msg.SetMessageID()
 
-	err = client.DialAndSendWithContext(ctx, msg)
+	// go-mail honours ctx only while dialling; after that a slow server holds the send for up to its 15 s
+	// timeout. Return when ctx ends (shutdown, send timeout); the send goroutine finishes on its own.
+	done := make(chan error, 1)
+	go func() { done <- client.DialAndSendWithContext(ctx, msg) }()
+	select {
+	case err = <-done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	if err == nil {
 		return nil
 	}
