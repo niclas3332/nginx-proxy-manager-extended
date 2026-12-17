@@ -39,6 +39,7 @@ type sendFunc func(ctx context.Context, env *sendEnv, ch Channel, m Message) err
 type sendEnv struct {
 	HTTP *http.Client
 	Now  func() time.Time
+	push *pushEnv // Web Push: VAPID keys, contact and subscriptions
 }
 
 // senders maps a channel type to its sender. smtp.go and webpush.go add theirs with func init().
