@@ -12,7 +12,7 @@ import { toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
 import { putAppEnv, useLifecycle, type App } from "./api";
-import { envRows, type EnvRow } from "./model";
+import { envRows, envValueError, markStored, type EnvRow } from "./model";
 
 type Values = { rows: EnvRow[] };
 
@@ -28,14 +28,24 @@ function nameError(name: string, all: EnvRow[]): string | true {
   return true;
 }
 
-function EnvRowFields({ form, index, onRemove, disabled }: { form: UseFormReturn<Values>; index: number; onRemove: () => void; disabled: boolean }) {
+function EnvRowFields({
+  form,
+  index,
+  storedSecrets,
+  onRemove,
+  disabled,
+}: {
+  form: UseFormReturn<Values>;
+  index: number;
+  storedSecrets: ReadonlySet<string>;
+  onRemove: () => void;
+  disabled: boolean;
+}) {
   const id = useId();
   const row = useWatch({ control: form.control, name: `rows.${index}` });
   const errors = form.formState.errors.rows?.[index];
-  // A stored secret keeps its value when the field stays empty.
-  const keeps = row.stored && row.secret;
-  // A changed name or secret flag cannot keep the stored value (the server keeps values by name, secrets only).
-  const unstore = () => form.setValue(`rows.${index}.stored`, false, { shouldDirty: true });
+  // A secret with the name of a stored secret keeps its value when the field stays empty (markStored).
+  const keeps = row.secret && storedSecrets.has(row.name.trim());
   return (
     <li className="grid gap-2 border-b border-line py-3 last:border-b-0 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto_auto] sm:items-start sm:gap-3">
       <div className="min-w-0">
@@ -51,7 +61,6 @@ function EnvRowFields({ form, index, onRemove, disabled }: { form: UseFormReturn
           aria-invalid={errors?.name ? true : undefined}
           {...form.register(`rows.${index}.name`, {
             validate: (v, all) => nameError(v, all.rows),
-            onChange: () => row.stored && unstore(),
           })}
         />
         {errors?.name && <p className="mt-1 text-[13px] text-danger">{errors.name.message}</p>}
@@ -67,8 +76,12 @@ function EnvRowFields({ form, index, onRemove, disabled }: { form: UseFormReturn
           autoComplete={row.secret ? "new-password" : "off"}
           spellCheck={false}
           placeholder={keeps ? "Stored — leave empty to keep" : "value"}
-          {...form.register(`rows.${index}.value`)}
+          aria-invalid={errors?.value ? true : undefined}
+          {...form.register(`rows.${index}.value`, {
+            validate: (v, all) => envValueError({ ...all.rows[index], value: v }, storedSecrets) ?? true,
+          })}
         />
+        {errors?.value && <p className="mt-1 text-[13px] text-danger">{errors.value.message}</p>}
       </div>
       <div className="flex h-9 items-center gap-2">
         <Controller
@@ -79,10 +92,7 @@ function EnvRowFields({ form, index, onRemove, disabled }: { form: UseFormReturn
               id={`${id}-secret`}
               checked={field.value}
               disabled={disabled}
-              onCheckedChange={(c) => {
-                field.onChange(c === true);
-                if (row.stored) unstore();
-              }}
+              onCheckedChange={(c) => field.onChange(c === true)}
             />
           )}
         />
@@ -112,12 +122,14 @@ export function EnvTab({ app }: { app: App }) {
   const [pending, setPending] = useState(false);
   const [restart, setRestart] = useState(false);
   const guard = useStaleGuard(form, JSON.stringify(app.env ?? []), latest, pending);
+  // Secrets the server holds now: only these can keep their value (by name).
+  const storedSecrets = new Set((app.env ?? []).filter((e) => e.secret).map((e) => e.name));
 
   const save = form.handleSubmit(async (v) => {
     setProblem(null);
     setPending(true);
     try {
-      const res = await putAppEnv(app.id, v.rows);
+      const res = await putAppEnv(app.id, markStored(v.rows, storedSecrets));
       form.reset({ rows: envRows(res.vars ?? []) });
       setRestart(res.restart_required);
       toast({ title: "Environment saved", description: res.restart_required ? `${app.name} gets it with the next restart.` : app.name });
@@ -177,7 +189,7 @@ export function EnvTab({ app }: { app: App }) {
               </div>
               <ul>
                 {rows.fields.map((f, i) => (
-                  <EnvRowFields key={f.id} form={form} index={i} onRemove={() => rows.remove(i)} disabled={!write} />
+                  <EnvRowFields key={f.id} form={form} index={i} storedSecrets={storedSecrets} onRemove={() => rows.remove(i)} disabled={!write} />
                 ))}
               </ul>
             </fieldset>

@@ -11,7 +11,7 @@ import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { fetchAppLogs, type App } from "./api";
-import { appendLines, mergeLines, type LogLine } from "./model";
+import { mergeLines, type LogLine } from "./model";
 
 /** Lines the tab keeps (the server keeps the last 2000 per app too). */
 const MAX_LINES = 2000;
@@ -76,7 +76,8 @@ function useAppLog(appId: string) {
       const batch = incoming.current;
       if (batch.length === 0) return;
       incoming.current = [];
-      show(appendLines(all.current, batch, MAX_LINES));
+      // Merged, not appended: lines the history fetch already showed are not shown twice.
+      show(mergeLines(all.current, batch, MAX_LINES));
       if (pausedRef.current) setPending((p) => p + batch.length);
     }, FLUSH_MS);
     return () => window.clearInterval(t);
@@ -89,7 +90,6 @@ function useAppLog(appId: string) {
     let timer: number | undefined;
     let stopped = false;
     let fails = 0;
-    let opened = false;
 
     // Lines between a known time and now (first load: the newest lines; after a reconnect: the gap).
     const fill = async (since: string) => {
@@ -146,14 +146,15 @@ function useAppLog(appId: string) {
         fails = 0;
         setStatus("open");
         setProblem(null);
-        // The first open loads the newest lines; every later open (a reconnect) loads what was missed.
-        void fill(opened ? lastTime.current : "");
-        opened = true;
+        // Loads what arrived since the newest shown line (after a reconnect: the gap).
+        void fill(lastTime.current);
       };
       source.addEventListener("line", (e) => {
         try {
           const l: unknown = JSON.parse((e as MessageEvent<string>).data);
           if (isLine(l)) incoming.current.push(l);
+          // Background tabs flush rarely: keep only what the view can show.
+          if (incoming.current.length > MAX_LINES) incoming.current.splice(0, incoming.current.length - MAX_LINES);
         } catch {
           // ignore a broken event
         }
@@ -179,6 +180,8 @@ function useAppLog(appId: string) {
       };
     };
 
+    // The newest lines load also when the stream is refused (too many live streams, apps turned off).
+    void fill("");
     connect();
     return () => {
       stopped = true;
@@ -193,7 +196,10 @@ function useAppLog(appId: string) {
     const got = await fetchAppLogs(appId, { lines: MAX_LINES });
     const before = all.current.length;
     show(mergeLines(all.current, got, MAX_LINES));
-    return all.current.length - before;
+    const added = all.current.length - before;
+    // While paused the view keeps its lines: the older ones show on resume.
+    if (pausedRef.current) setPending((p) => p + added);
+    return added;
   }, [appId, show]);
 
   return {
