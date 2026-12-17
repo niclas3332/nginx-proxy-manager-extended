@@ -1,0 +1,1334 @@
+package apps
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/runtimes"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+)
+
+// Desired states and stop reasons (apps.desired_state, apps.stop_reason).
+const (
+	DesiredRunning  = "running"
+	DesiredStopped  = "stopped"
+	StopMemoryGuard = "memory_guard" // the container guard stopped the app: no automatic start until start, restart or deploy
+)
+
+const (
+	maxStarting     = 4  // instances started at the same time (Ruling 30)
+	maxQueuedBuilds = 20 // builds waiting or running in the instance (Ruling 16)
+	healthTimeout   = 5 * time.Second
+)
+
+var (
+	// ErrRuntimeNotInstalled: the app's runtime version is not installed for this architecture (422).
+	ErrRuntimeNotInstalled = errors.New("the runtime version is not installed")
+	// ErrUploadInterrupted means the archive could not be read to its end (the client went away or sent a broken
+	// body): the API answers 400 invalid_input "Send the archive again.". Size errors stay *http.MaxBytesError, a full
+	// disk wraps sites.ErrStorageFull.
+	ErrUploadInterrupted = errors.New("the upload was interrupted")
+	// errAppInUse matches ErrInUse and hosts.ErrInUse (409 in_use).
+	errAppInUse     = fmt.Errorf("%w: %w", ErrInUse, hosts.ErrInUse)
+	errDryRun       = errors.New("dry run")
+	errShuttingDown = errors.New("apps: npme is shutting down")
+)
+
+// ArchiveError is an upload the launcher refused to extract (422 app_archive_invalid); Reason is safe to show.
+type ArchiveError struct{ Reason string }
+
+func (e *ArchiveError) Error() string { return e.Reason }
+
+// HostSource is the part of proxy.Service the apps service needs.
+type HostSource interface {
+	ListHosts(ctx context.Context) ([]hosts.Host, error)
+	ChangeApps(ctx context.Context, action string, fn func(ctx context.Context, tx *sql.Tx, st hosts.State) error) error
+}
+
+// Actor is who made a change, for the audit log.
+type Actor struct {
+	Principal authz.Principal
+	IP        string
+}
+
+type Options struct {
+	Store    *store.Store
+	Box      *secretbox.Box
+	Audit    *audit.Logger
+	Events   events.Publisher // nil = events.Nop{}
+	Metrics  *metrics.Metrics // nil in tests
+	Hosts    HostSource
+	Runtimes *runtimes.Manager
+	Layout   Layout
+	Self     string // the npme binary (npme sandbox-exec)
+	// AdminPort is refused in connect_ports and never handed out as an app port; ReservedPorts (nginx's HTTP and
+	// HTTPS ports) are never handed out either.
+	AdminPort     int
+	ReservedPorts []int
+	// Available is false outside apps mode or when a check failed (Reason says why, Ruling 2): every mutation then
+	// returns ErrDisabled.
+	Available   bool
+	Reason      string
+	Protections sandbox.Protections
+	// Exec starts instances and runs the sandboxed modes; nil = a Runner. Tests (also internal/api) pass appstest.Exec.
+	Exec Executor
+	// Checker returns the health check of an app; nil = HTTP (Node) or the FastCGI ping (PHP). Tests pass a fake.
+	Checker func(App) Checker
+	Now     func() time.Time
+	Log     *slog.Logger
+}
+
+// AppInput creates or changes an app. On update an empty Name, Runtime or RuntimeVersion keeps the stored value and a
+// zero Config keeps the stored config (a zero Config on create, or with a new runtime, means DefaultConfig).
+type AppInput struct {
+	Name           string
+	Runtime        RuntimeKind
+	RuntimeVersion string
+	Config         Config
+}
+
+// EnvInput is one variable of PutEnv. A nil Value on a secret keeps the stored secret value of that name.
+type EnvInput struct {
+	Name   string
+	Value  *string
+	Secret bool
+}
+
+type DeployOptions struct {
+	Source           sites.Source
+	SourceRef, Label string
+	Activate, DryRun bool
+}
+
+// Deploy is the progress of the last upload, build, activation or restart of an app (Ruling 19). Stage is queued,
+// building, starting, health, switching, done or failed (Error says why); FinishedAt is zero while it runs.
+type Deploy struct {
+	VersionID, Stage, Error string
+	StartedAt, FinishedAt   time.Time
+}
+
+// Deploy stages.
+const (
+	DeployQueued    = "queued"
+	DeployBuilding  = "building"
+	DeployStarting  = "starting"
+	DeployHealth    = "health"
+	DeploySwitching = "switching"
+	DeployDone      = "done"
+	DeployFailed    = "failed"
+)
+
+// Sample is one measurement of an app's resource use (filled by the monitor, Task 11).
+type Sample struct {
+	Time      time.Time
+	RSS       int64
+	CPURatio  float64
+	Processes int
+}
+
+// AppView is an app for the API: secret env values are empty, State is the supervisor's, Active the live version,
+// HostIDs and Domains the hosts serving it. RestartRequired: the start command, environment or limits changed while an
+// instance ran (a restart applies them).
+type AppView struct {
+	App
+	State           Snapshot
+	Deploy          *Deploy
+	Active          *Version
+	HostIDs         []string
+	Domains         []string
+	Resources       *Sample
+	RestartRequired bool
+}
+
+// appRun is the supervisor of one app and the cancel of its Run goroutine.
+type appRun struct {
+	sup    *Supervisor
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+// liveInst is a port taken by an instance of an app (inst is nil while the instance starts).
+type liveInst struct {
+	appID string
+	inst  *Instance
+}
+
+// uidSweeper is implemented by the Runner (real processes); the in-process test executor has none.
+type uidSweeper interface {
+	SweepUID(uid int) (int, error)
+	SweepUIDExcept(uid int, keep []int) (int, error)
+}
+
+// Service owns the apps: their rows, files, supervisors, builds and deploys.
+//
+// Locking: s.mu is short (maps, the port allocator, inserts and the read-modify-write of app rows); it is never held
+// while waiting for a supervisor, an instance or a build. An app is claimed (s.busy, ErrBusy) for an upload, build,
+// activation, restart or delete until the operation and the work it queued have ended. Lock order: s.mu → proxy
+// (Hosts.ChangeApps); nothing under proxy's mutex calls the apps service, and no ChangeApps fn takes s.mu. With SQLite
+// (one connection) no audit entry is written and s.st.DB is not used while a transaction is open. Supervisor hooks run
+// on supervisor goroutines and take s.mu only briefly.
+type Service struct {
+	st        *store.Store
+	repo      *Repo
+	audit     *audit.Logger
+	events    events.Publisher
+	metrics   *metrics.Metrics
+	hosts     HostSource
+	runtimes  *runtimes.Manager
+	layout    Layout
+	adminPort int
+	reserved  []int
+	available bool
+	reason    string
+	prot      sandbox.Protections
+	exec      Executor
+	checker   func(App) Checker
+	now       func() time.Time
+	log       *slog.Logger
+	logs      *LogStore
+
+	// Timings (Ruling 19); export_test.go shortens them.
+	poll         time.Duration // health poll of a new instance
+	drain        time.Duration // old nginx workers drain before the old instance stops
+	startTimeout time.Duration // 0 = the app's start_timeout_seconds
+	supTimings   *timings      // nil = the supervisor defaults
+
+	opCtx      context.Context // cancelled by Shutdown: builds, extractions and deploys end
+	opCancel   context.CancelFunc
+	wg         sync.WaitGroup // deploys, restarts and the build worker's activations
+	startSlots chan struct{}
+	buildWake  chan struct{}
+
+	mu              sync.Mutex
+	closed          bool
+	runCtx          context.Context // set by Run; nil before
+	runWG           sync.WaitGroup  // supervisor goroutines and the build worker
+	runs            map[string]*appRun
+	busy            map[string]string // app ID → operation
+	live            map[int]*liveInst // port → instance
+	deploys         map[string]*Deploy
+	deployCh        map[string]chan struct{} // closed and replaced at every change of deploys[app]
+	restartRequired map[string]bool
+	builds          []buildJob
+	buildCount      int // waiting and running builds
+}
+
+func New(o Options) *Service {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	if o.Events == nil {
+		o.Events = events.Nop{}
+	}
+	if o.Checker == nil {
+		o.Checker = defaultChecker
+	}
+	logs := NewLogStore(o.Layout.LogsDir, o.Now)
+	if o.Exec == nil {
+		o.Exec = &Runner{Self: o.Self, Layout: o.Layout, Logs: logs, Log: o.Log}
+	}
+	s := &Service{
+		st: o.Store, repo: NewRepo(o.Store, o.Box, o.Now), audit: o.Audit, events: o.Events, metrics: o.Metrics,
+		hosts: o.Hosts, runtimes: o.Runtimes, layout: o.Layout, adminPort: o.AdminPort, reserved: slices.Clone(o.ReservedPorts),
+		available: o.Available, reason: o.Reason, prot: o.Protections, exec: o.Exec, checker: o.Checker,
+		now: o.Now, log: o.Log, logs: logs,
+		poll: time.Second, drain: 10 * time.Second,
+		startSlots: make(chan struct{}, maxStarting), buildWake: make(chan struct{}, 1),
+		runs: map[string]*appRun{}, busy: map[string]string{}, live: map[int]*liveInst{},
+		deploys: map[string]*Deploy{}, deployCh: map[string]chan struct{}{}, restartRequired: map[string]bool{},
+	}
+	s.opCtx, s.opCancel = context.WithCancel(context.Background())
+	return s
+}
+
+// Status says whether apps can be used, why not, and which sandbox protections the kernel offers.
+func (s *Service) Status() (available bool, reason string, p sandbox.Protections) {
+	return s.available, s.reason, s.prot
+}
+
+// Logs is the output of every app.
+func (s *Service) Logs() *LogStore { return s.logs }
+
+// ---- start-up and shutdown ----
+
+// Load prepares the files before nginx starts (Ruling 30): the apps, .tmp and marker folders, an empty .tmp, no stale
+// health markers, the folders of every app, versions left extracting or building by a restart marked failed, and
+// the files of deleted apps and versions removed. Outside apps mode it does nothing (no folder is created).
+func (s *Service) Load(ctx context.Context) error {
+	if !s.available {
+		return nil
+	}
+	tmp := filepath.Join(s.layout.AppsDir, ".tmp")
+	markers := filepath.Join(s.layout.RunDir, "apps")
+	for _, d := range []struct {
+		path string
+		mode fs.FileMode
+	}{{s.layout.AppsDir, 0o711}, {tmp, 0o700}, {markers, 0o700}} {
+		if err := os.MkdirAll(d.path, d.mode); err != nil {
+			return fmt.Errorf("apps: create %s: %w", d.path, err)
+		}
+		if err := os.Chmod(d.path, d.mode); err != nil {
+			return fmt.Errorf("apps: %w", err)
+		}
+	}
+	for _, dir := range []string{tmp, markers} {
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			return fmt.Errorf("apps: read %s: %w", dir, err)
+		}
+		for _, e := range ents {
+			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+				s.log.Warn("removing an old apps file failed", "path", filepath.Join(dir, e.Name()), "error", err)
+			}
+		}
+	}
+	list, err := s.repo.List(ctx, s.st.DB)
+	if err != nil {
+		return err
+	}
+	known := map[string]bool{}
+	for _, a := range list {
+		known[a.ID] = true
+		if err := s.layout.Ensure(a); err != nil {
+			s.log.Error("creating the folders of an app failed", "app", a.Name, "error", err)
+			continue
+		}
+		vs, err := s.repo.Versions(ctx, s.st.DB, a.ID)
+		if err != nil {
+			return err
+		}
+		rows := map[string]bool{}
+		for _, v := range vs {
+			rows[v.ID] = true
+			if v.Status != VersionExtracting && v.Status != VersionBuilding {
+				continue
+			}
+			v.Stage = StageBuild
+			if v.Status == VersionExtracting {
+				v.Stage = StageExtract
+			}
+			v.Status, v.Error = VersionFailed, "interrupted by a restart of npme"
+			if err := s.repo.UpdateVersion(ctx, s.st.DB, v); err != nil {
+				return err
+			}
+		}
+		ents, err := os.ReadDir(filepath.Join(s.layout.AppDir(a.ID), "versions"))
+		if err != nil {
+			s.log.Warn("reading the versions of an app failed", "app", a.Name, "error", err)
+			continue
+		}
+		for _, e := range ents {
+			if !rows[e.Name()] {
+				s.log.Info("removing app files without a version", "app", a.Name, "entry", e.Name())
+				s.removeVersionFiles(ctx, a, e.Name())
+			}
+		}
+	}
+	ents, err := os.ReadDir(s.layout.AppsDir)
+	if err != nil {
+		return fmt.Errorf("apps: read %s: %w", s.layout.AppsDir, err)
+	}
+	for _, e := range ents {
+		if e.Name() == ".tmp" || known[e.Name()] {
+			continue
+		}
+		s.log.Info("removing the files of a deleted app", "app", e.Name())
+		uid, _ := ownerUID(filepath.Join(s.layout.AppsDir, e.Name(), "data"))
+		s.removeAppFiles(ctx, App{ID: e.Name(), UID: uid})
+	}
+	return nil
+}
+
+// Run starts a supervisor for every app, starts the apps whose desired state is running (except those the memory
+// guard stopped) and runs the build queue until ctx ends. Then the supervisors stop what still runs (Shutdown has
+// normally stopped everything before).
+func (s *Service) Run(ctx context.Context) {
+	if !s.available {
+		<-ctx.Done()
+		return
+	}
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.mu.Lock()
+	s.runCtx = rctx
+	s.mu.Unlock()
+	list, err := s.repo.List(ctx, s.st.DB)
+	if err != nil {
+		s.log.Error("listing apps failed; no app is started", "error", err)
+	}
+	for _, a := range list {
+		run := s.ensureRun(a)
+		if run != nil && a.DesiredState == DesiredRunning && a.ActiveVersionID != "" && a.StopReason == "" {
+			run.sup.Start()
+		}
+	}
+	s.mu.Lock()
+	if !s.closed {
+		s.runWG.Add(1)
+		go func() {
+			defer s.runWG.Done()
+			s.buildWorker(rctx)
+		}()
+	}
+	s.mu.Unlock()
+	<-ctx.Done()
+	cancel()
+	s.runWG.Wait()
+}
+
+// Shutdown stops everything (Ruling 30): no instance, build or deploy starts afterwards; running builds, extractions
+// and deploys are cancelled; every app is stopped in parallel with its stop timeout; then each app uid is swept.
+func (s *Service) Shutdown(ctx context.Context) {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	runs := make([]*appRun, 0, len(s.runs))
+	for _, r := range s.runs {
+		runs = append(runs, r)
+	}
+	s.mu.Unlock()
+	s.opCancel()
+
+	var wg sync.WaitGroup
+	for _, r := range runs {
+		wg.Go(func() {
+			select {
+			case <-r.sup.Stop(0):
+			case <-ctx.Done():
+			}
+		})
+	}
+	wg.Wait()
+	ops := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(ops)
+	}()
+	select {
+	case <-ops:
+	case <-ctx.Done():
+		s.log.Warn("app operations did not end before the shutdown deadline")
+	}
+	if sw, ok := s.exec.(uidSweeper); ok {
+		list, err := s.repo.List(context.WithoutCancel(ctx), s.st.DB)
+		if err != nil {
+			s.log.Error("listing apps for the final uid sweep failed", "error", err)
+		}
+		for _, a := range list {
+			if n, err := sw.SweepUID(a.UID); err != nil || n > 0 {
+				s.log.Info("app uid swept at shutdown", "app", a.Name, "killed", n, "error", err)
+			}
+		}
+	}
+}
+
+// ensureRun creates and starts the supervisor of a (once Run has started; nil before or after Shutdown).
+func (s *Service) ensureRun(a App) *appRun {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.runCtx == nil || s.closed {
+		return nil
+	}
+	if r := s.runs[a.ID]; r != nil {
+		return r
+	}
+	id, uid := a.ID, a.UID
+	sup := NewSupervisor(id, a.Config.RestartPolicy, s.layout.MarkerPath(id), s.checker(a), Hooks{
+		Start:    func(ctx context.Context) (*Instance, error) { return s.startHook(ctx, id) },
+		Publish:  func(e events.Event) { s.publish(id, e) },
+		Resolve:  s.events.Resolve,
+		Restarts: func(reason string) { s.countRestart(id, reason) },
+		Sweep:    func() { s.sweepIfAlone(id, uid) },
+		Exited:   func() { s.exitedHook(id) },
+	}, nil, s.log)
+	if s.supTimings != nil {
+		sup.m.timings = *s.supTimings
+	}
+	sup.Configure("", nil, s.startTimeoutOf(a), time.Duration(a.Config.StopTimeoutSeconds)*time.Second)
+	ctx, cancel := context.WithCancel(s.runCtx)
+	r := &appRun{sup: sup, cancel: cancel, done: make(chan struct{})}
+	s.runs[id] = r
+	s.runWG.Add(1)
+	go func() {
+		defer s.runWG.Done()
+		defer close(r.done)
+		sup.Run(ctx)
+	}()
+	return r
+}
+
+func (s *Service) runOf(appID string) *appRun {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.runs[appID]
+}
+
+func (s *Service) snapshot(appID string) Snapshot {
+	if r := s.runOf(appID); r != nil {
+		return r.sup.Snapshot()
+	}
+	return Snapshot{State: StateStopped}
+}
+
+func (s *Service) startTimeoutOf(a App) time.Duration {
+	if s.startTimeout > 0 {
+		return s.startTimeout
+	}
+	return time.Duration(a.Config.StartTimeoutSeconds) * time.Second
+}
+
+func stopTimeoutOf(a App) time.Duration {
+	return time.Duration(a.Config.StopTimeoutSeconds) * time.Second
+}
+
+// ---- supervisor hooks ----
+
+// startHook starts an instance of the app's active version for its supervisor, on the stored port when it is free.
+// A failure is also written to the app's log.
+func (s *Service) startHook(ctx context.Context, appID string) (*Instance, error) {
+	inst, err := s.startActive(ctx, appID)
+	if err != nil {
+		s.npmeLine(appID, "start failed: "+err.Error())
+	}
+	return inst, err
+}
+
+func (s *Service) startActive(ctx context.Context, appID string) (*Instance, error) {
+	if s.isClosed() {
+		return nil, errShuttingDown
+	}
+	a, err := s.repo.Get(ctx, s.st.DB, appID)
+	if err != nil {
+		return nil, err
+	}
+	if a.ActiveVersionID == "" {
+		return nil, errors.New("the app has no active version")
+	}
+	v, err := s.repo.Version(ctx, s.st.DB, a.ID, a.ActiveVersionID)
+	if err != nil {
+		return nil, err
+	}
+	if v.Status != VersionReady {
+		return nil, fmt.Errorf("version %d is %s", v.Number, v.Status)
+	}
+	rt, err := s.runtimeDir(a)
+	if err != nil {
+		return nil, err
+	}
+	select {
+	case s.startSlots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	defer func() { <-s.startSlots }()
+	return s.launch(ctx, a, v, rt, a.Port, true)
+}
+
+// launch takes a port (prefer when it is free), stores it when store is set and it changed (nginx is switched with
+// it), and starts an instance of version v on it.
+func (s *Service) launch(ctx context.Context, a App, v Version, rt string, prefer int, store bool) (*Instance, error) {
+	if err := s.layout.Ensure(a); err != nil {
+		return nil, err
+	}
+	port, err := s.allocPort(ctx, a.ID, prefer)
+	if err != nil {
+		return nil, err
+	}
+	if store && port != a.Port {
+		err := s.hosts.ChangeApps(ctx, "app "+a.Name+" port", func(ctx context.Context, tx *sql.Tx, _ hosts.State) error {
+			cur, err := s.repo.Get(ctx, tx, a.ID)
+			if err != nil {
+				return err
+			}
+			return s.repo.SetRuntimeState(ctx, tx, a.ID, port, cur.DesiredState, cur.StopReason)
+		})
+		if err != nil && !s.portStored(a.ID, port) {
+			s.releasePort(port, nil)
+			return nil, fmt.Errorf("store the port: %w", err)
+		}
+	}
+	inst, err := s.exec.Start(ctx, a, v, rt, port, envList(a.Env))
+	if err != nil {
+		s.releasePort(port, nil)
+		return nil, err
+	}
+	s.mu.Lock()
+	s.live[port] = &liveInst{appID: a.ID, inst: inst}
+	delete(s.restartRequired, a.ID)
+	s.mu.Unlock()
+	go func() {
+		<-inst.Done()
+		s.releasePort(port, inst)
+	}()
+	return inst, nil
+}
+
+// sweepIfAlone sweeps the app uid when no instance of the app runs or starts (Ruling 18, carry T7-2 a). Two sweeps
+// may run at once (the supervisor's shutdown and a watch): killing a process twice is harmless.
+func (s *Service) sweepIfAlone(appID string, uid int) {
+	sw, ok := s.exec.(uidSweeper)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	for _, l := range s.live {
+		if l.appID == appID && (l.inst == nil || !l.inst.Exited()) {
+			s.mu.Unlock()
+			return
+		}
+	}
+	s.mu.Unlock()
+	if n, err := sw.SweepUID(uid); err != nil || n > 0 {
+		s.log.Info("app uid swept", "app_id", appID, "killed", n, "error", err)
+	}
+}
+
+// sweepOthers ends the processes of the app uid outside the trees of its running instances, after a zero-downtime
+// switch stopped the old instance (carry T7-2 b). Nothing happens while an instance of the app is starting.
+func (s *Service) sweepOthers(appID string, uid int) {
+	sw, ok := s.exec.(uidSweeper)
+	if !ok {
+		return
+	}
+	var keep []int
+	s.mu.Lock()
+	for _, l := range s.live {
+		if l.appID != appID {
+			continue
+		}
+		if l.inst == nil {
+			s.mu.Unlock()
+			return
+		}
+		if !l.inst.Exited() {
+			keep = append(keep, l.inst.PID)
+		}
+	}
+	s.mu.Unlock()
+	if len(keep) == 0 {
+		s.sweepIfAlone(appID, uid)
+		return
+	}
+	if n, err := sw.SweepUIDExcept(uid, keep); err != nil || n > 0 {
+		s.log.Info("leftover processes of an old app instance ended", "app_id", appID, "killed", n, "error", err)
+	}
+}
+
+// exitedHook stores desired state stopped after the app ended by itself under restart policy on-failure.
+func (s *Service) exitedHook(appID string) {
+	ctx := context.Background()
+	a, err := s.repo.Get(ctx, s.st.DB, appID)
+	if err == nil {
+		err = s.repo.SetRuntimeState(ctx, s.st.DB, a.ID, a.Port, DesiredStopped, "")
+	}
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		s.log.Error("storing the stopped state of an app failed", "app_id", appID, "error", err)
+	}
+}
+
+// publish adds app_name and the hosts serving the app to a supervisor event.
+func (s *Service) publish(appID string, e events.Event) {
+	ctx := context.Background()
+	f := make(map[string]string, len(e.Fields)+1)
+	for k, v := range e.Fields {
+		f[k] = v
+	}
+	if a, err := s.repo.Get(ctx, s.st.DB, appID); err == nil {
+		f["app_name"] = a.Name
+		e.Title += ": " + a.Name
+	}
+	e.Fields, e.HostIDs = f, s.hostIDs(ctx, appID)
+	s.events.Publish(e)
+}
+
+func (s *Service) countRestart(appID, reason string) {
+	if s.metrics == nil {
+		return
+	}
+	name := appID
+	if a, err := s.repo.Get(context.Background(), s.st.DB, appID); err == nil {
+		name = a.Name
+	}
+	s.metrics.AppRestart(name, reason)
+}
+
+// npmeLine writes one line of npme's own into the app's log.
+func (s *Service) npmeLine(appID, text string) {
+	w := s.logs.Writer(appID, "npme", "stderr")
+	_, _ = io.WriteString(w, "npme: "+strings.ReplaceAll(text, "\n", " ")+"\n")
+	_ = w.Close()
+}
+
+// ---- ports ----
+
+// allocPort takes a port of 20000–20999 for an instance of appID (Ruling 11): prefer when it is free, else the
+// lowest free one. Free means: not the admin or a reserved port, not a stream host's port, not the stored port of
+// another app, not taken by a live instance, and bindable on 127.0.0.1. The port is held (s.live) until releasePort.
+func (s *Service) allocPort(ctx context.Context, appID string, prefer int) (int, error) {
+	used := map[int]bool{s.adminPort: true}
+	for _, p := range s.reserved {
+		used[p] = true
+	}
+	list, err := s.repo.List(ctx, s.st.DB)
+	if err != nil {
+		return 0, err
+	}
+	for _, a := range list {
+		if a.ID != appID && a.Port != 0 {
+			used[a.Port] = true
+		}
+	}
+	hl, err := s.hosts.ListHosts(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, h := range hl {
+		if h.Kind == hosts.KindStream && h.Stream != nil {
+			used[h.Stream.Port] = true
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for p := range s.live {
+		used[p] = true
+	}
+	try := func(p int) bool {
+		if p < PortFirst || p > PortLast || used[p] || !bindable(p) {
+			return false
+		}
+		s.live[p] = &liveInst{appID: appID}
+		return true
+	}
+	if try(prefer) {
+		return prefer, nil
+	}
+	for p := PortFirst; p <= PortLast; p++ {
+		if try(p) {
+			return p, nil
+		}
+	}
+	return 0, fmt.Errorf("no free port in %d–%d", PortFirst, PortLast)
+}
+
+// releasePort frees port when it is still held by inst (nil: by a start that did not get an instance).
+func (s *Service) releasePort(port int, inst *Instance) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if l := s.live[port]; l != nil && l.inst == inst {
+		delete(s.live, port)
+	}
+}
+
+func bindable(port int) bool {
+	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return false
+	}
+	ln.Close()
+	return true
+}
+
+// portStored reports whether the app's stored port is port (a ChangeApps whose nginx activation failed has committed).
+func (s *Service) portStored(appID string, port int) bool {
+	a, err := s.repo.Get(context.Background(), s.st.DB, appID)
+	return err == nil && a.Port == port
+}
+
+// ---- apps ----
+
+// Resolve finds an app by its ID or its name. Any other ref gives ErrNotFound without a query.
+func (s *Service) Resolve(ctx context.Context, ref string) (App, error) {
+	if _, err := uuid.Parse(ref); err == nil {
+		return s.repo.Get(ctx, s.st.DB, ref)
+	}
+	return s.repo.GetByName(ctx, s.st.DB, ref)
+}
+
+func (s *Service) List(ctx context.Context) ([]AppView, error) {
+	list, err := s.repo.List(ctx, s.st.DB)
+	if err != nil {
+		return nil, err
+	}
+	hl, err := s.hosts.ListHosts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]AppView, 0, len(list))
+	for _, a := range list {
+		v, err := s.view(ctx, a, hl)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (s *Service) Get(ctx context.Context, ref string) (AppView, error) {
+	a, err := s.Resolve(ctx, ref)
+	if err != nil {
+		return AppView{}, err
+	}
+	hl, err := s.hosts.ListHosts(ctx)
+	if err != nil {
+		return AppView{}, err
+	}
+	return s.view(ctx, a, hl)
+}
+
+// serves reports whether h is an app host of the app.
+func serves(h hosts.Host, appID string) bool {
+	return h.Kind == hosts.KindApp && h.App != nil && h.App.AppID == appID
+}
+
+func (s *Service) view(ctx context.Context, a App, hl []hosts.Host) (AppView, error) {
+	a.Env = publicEnv(a.Env)
+	out := AppView{App: a, State: s.snapshot(a.ID)}
+	if a.ActiveVersionID != "" {
+		v, err := s.repo.Version(ctx, s.st.DB, a.ID, a.ActiveVersionID)
+		if err != nil && !errors.Is(err, ErrVersionNotFound) {
+			return AppView{}, err
+		}
+		if err == nil {
+			out.Active = &v
+		}
+	}
+	for _, h := range hl {
+		if !serves(h, a.ID) {
+			continue
+		}
+		out.HostIDs = append(out.HostIDs, h.ID)
+		for _, d := range h.Domains {
+			if !slices.Contains(out.Domains, d) {
+				out.Domains = append(out.Domains, d)
+			}
+		}
+	}
+	s.mu.Lock()
+	if d := s.deploys[a.ID]; d != nil {
+		c := *d
+		out.Deploy = &c
+	}
+	out.RestartRequired = s.restartRequired[a.ID]
+	s.mu.Unlock()
+	return out, nil
+}
+
+func (s *Service) hostIDs(ctx context.Context, appID string) []string {
+	hl, err := s.hosts.ListHosts(ctx)
+	if err != nil {
+		s.log.Warn("listing the hosts of an app failed", "app_id", appID, "error", err)
+		return nil
+	}
+	var ids []string
+	for _, h := range hl {
+		if serves(h, appID) {
+			ids = append(ids, h.ID)
+		}
+	}
+	return ids
+}
+
+func appDetails(a App) map[string]any {
+	return map[string]any{"name": a.Name, "runtime": string(a.Runtime), "runtime_version": a.RuntimeVersion, "config": a.Config}
+}
+
+// Create adds an app (desired state running: it starts with its first activated version). A zero Config means
+// DefaultConfig. The runtime version must be installed.
+func (s *Service) Create(ctx context.Context, actor Actor, in AppInput, dryRun bool) (App, error) {
+	if err := s.mutable(); err != nil {
+		return App{}, err
+	}
+	if err := sites.ValidateName(in.Name); err != nil {
+		return App{}, err
+	}
+	cfg := in.Config
+	if reflect.DeepEqual(cfg, Config{}) {
+		cfg = DefaultConfig(in.Runtime)
+	}
+	if err := cfg.Normalize(in.Runtime, s.adminPort); err != nil {
+		return App{}, err
+	}
+	a := App{Name: in.Name, Runtime: in.Runtime, RuntimeVersion: in.RuntimeVersion, Config: cfg, DesiredState: DesiredRunning}
+	if _, err := s.runtimeDir(a); err != nil {
+		return App{}, err
+	}
+	s.mu.Lock()
+	err := s.write(ctx, dryRun, func(tx *sql.Tx) error { return s.repo.Insert(ctx, tx, &a) })
+	s.mu.Unlock()
+	if err != nil {
+		return App{}, err
+	}
+	if dryRun {
+		return a, nil
+	}
+	if err := s.layout.Ensure(a); err != nil {
+		s.log.Error("creating the folders of an app failed (tried again at its first upload)", "app", a.Name, "error", err)
+	}
+	s.auditLog(ctx, actor, "app.created", a.ID, map[string]any{"after": appDetails(a)})
+	s.ensureRun(a)
+	return a, nil
+}
+
+// Update changes name, runtime and config (see AppInput). Health check, timeouts and restart policy apply at once;
+// a changed start command, runtime or limit marks RestartRequired while an instance runs.
+func (s *Service) Update(ctx context.Context, actor Actor, ref string, in AppInput, dryRun bool) (App, error) {
+	if err := s.mutable(); err != nil {
+		return App{}, err
+	}
+	s.mu.Lock() // the read-modify-write of the row (PutEnv writes the same row)
+	old, a, err := s.updated(ctx, ref, in)
+	if err == nil {
+		err = s.write(ctx, dryRun, func(tx *sql.Tx) error { return s.repo.Update(ctx, tx, a) })
+	}
+	s.mu.Unlock()
+	if err != nil || dryRun {
+		return a, err
+	}
+	s.auditLog(ctx, actor, "app.updated", a.ID, map[string]any{"before": appDetails(old), "after": appDetails(a)})
+	if r := s.runOf(a.ID); r != nil {
+		r.sup.Configure(a.Config.RestartPolicy, s.checker(a), s.startTimeoutOf(a), stopTimeoutOf(a))
+		if needsRestart(old, a) && r.sup.Snapshot().PID != 0 {
+			s.mu.Lock()
+			s.restartRequired[a.ID] = true
+			s.mu.Unlock()
+		}
+	}
+	return s.repo.Get(ctx, s.st.DB, a.ID)
+}
+
+func (s *Service) updated(ctx context.Context, ref string, in AppInput) (old, a App, err error) {
+	if old, err = s.Resolve(ctx, ref); err != nil {
+		return App{}, App{}, err
+	}
+	a = old
+	if in.Name != "" {
+		if err := sites.ValidateName(in.Name); err != nil {
+			return App{}, App{}, err
+		}
+		a.Name = in.Name
+	}
+	if in.Runtime != "" {
+		a.Runtime = in.Runtime
+	}
+	if in.RuntimeVersion != "" {
+		a.RuntimeVersion = in.RuntimeVersion
+	}
+	switch {
+	case !reflect.DeepEqual(in.Config, Config{}):
+		a.Config = in.Config
+	case a.Runtime != old.Runtime:
+		a.Config = DefaultConfig(a.Runtime)
+	}
+	if err := a.Config.Normalize(a.Runtime, s.adminPort); err != nil {
+		return App{}, App{}, err
+	}
+	if a.Runtime != old.Runtime || a.RuntimeVersion != old.RuntimeVersion {
+		if _, err := s.runtimeDir(a); err != nil {
+			return App{}, App{}, err
+		}
+	}
+	if err := ValidateEnv(a.Env, a.Runtime); err != nil {
+		return App{}, App{}, err
+	}
+	return old, a, nil
+}
+
+// needsRestart reports whether a running instance must restart to apply the change from old to a.
+func needsRestart(old, a App) bool {
+	o, n := old.Config, a.Config
+	return old.Runtime != a.Runtime || old.RuntimeVersion != a.RuntimeVersion || o.StartCommand != n.StartCommand ||
+		!slices.Equal(o.ConnectPorts, n.ConnectPorts) || o.Limits != n.Limits || o.MemoryLimitMB != n.MemoryLimitMB || o.PHP != n.PHP
+}
+
+// Delete removes an app with its versions and files. A host serving it gives an error matching ErrInUse and
+// hosts.ErrInUse; the check runs inside ChangeApps, so no host can start to reference the app meanwhile.
+func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bool) (App, error) {
+	if err := s.mutable(); err != nil {
+		return App{}, err
+	}
+	a, err := s.Resolve(ctx, ref)
+	if err != nil {
+		return App{}, err
+	}
+	release, err := s.claim(a.ID, "delete")
+	if err != nil {
+		return App{}, err
+	}
+	defer release()
+	guard := func(ctx context.Context, tx *sql.Tx, st hosts.State) error {
+		for _, h := range st.Hosts {
+			if serves(h, a.ID) {
+				return errAppInUse
+			}
+		}
+		if err := s.repo.Delete(ctx, tx, a.ID); err != nil {
+			return err
+		}
+		if dryRun {
+			return errDryRun
+		}
+		return nil
+	}
+	if dryRun {
+		if err := s.hosts.ChangeApps(ctx, "app "+a.Name+" delete (dry run)", guard); !errors.Is(err, errDryRun) {
+			return App{}, err
+		}
+		return a, nil
+	}
+	// Refuse before anything stops; the guard below decides.
+	if len(s.hostIDs(ctx, a.ID)) > 0 {
+		return App{}, errAppInUse
+	}
+	ctx = context.WithoutCancel(ctx)
+	r := s.runOf(a.ID)
+	if r != nil {
+		<-r.sup.Stop(0)
+	}
+	if err := s.hosts.ChangeApps(ctx, "app "+a.Name+" delete", guard); err != nil {
+		if cur, gerr := s.repo.Get(ctx, s.st.DB, a.ID); gerr == nil && r != nil && cur.DesiredState == DesiredRunning && cur.ActiveVersionID != "" && cur.StopReason == "" {
+			r.sup.Start()
+		}
+		return App{}, err
+	}
+	if r != nil {
+		r.cancel()
+		<-r.done
+	}
+	s.mu.Lock()
+	delete(s.runs, a.ID)
+	delete(s.deploys, a.ID)
+	delete(s.restartRequired, a.ID)
+	s.mu.Unlock()
+	s.sweepIfAlone(a.ID, a.UID)
+	s.removeAppFiles(ctx, a)
+	s.logs.Remove(a.ID)
+	_ = os.Remove(s.layout.MarkerPath(a.ID))
+	s.auditLog(ctx, actor, "app.deleted", a.ID, map[string]any{"before": appDetails(a)})
+	a.Env = publicEnv(a.Env)
+	return a, nil
+}
+
+// PutEnv replaces the environment of an app. A secret with a nil Value keeps its stored value. The audit entry lists
+// names only; the result has empty secret values.
+func (s *Service) PutEnv(ctx context.Context, actor Actor, ref string, vars []EnvInput, dryRun bool) ([]EnvVar, error) {
+	if err := s.mutable(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	a, err := s.Resolve(ctx, ref)
+	var env []EnvVar
+	if err == nil {
+		env, err = mergeEnv(a.Env, vars)
+	}
+	if err == nil {
+		err = ValidateEnv(env, a.Runtime)
+	}
+	if err == nil && !dryRun {
+		a.Env = env
+		err = s.write(ctx, false, func(tx *sql.Tx) error { return s.repo.Update(ctx, tx, a) })
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if dryRun {
+		return publicEnv(env), nil
+	}
+	names, secret := make([]string, 0, len(env)), []string{}
+	for _, e := range env {
+		names = append(names, e.Name)
+		if e.Secret {
+			secret = append(secret, e.Name)
+		}
+	}
+	s.auditLog(ctx, actor, "app.env_updated", a.ID, map[string]any{"names": names, "secret_names": secret})
+	if r := s.runOf(a.ID); r != nil && r.sup.Snapshot().PID != 0 {
+		s.mu.Lock()
+		s.restartRequired[a.ID] = true
+		s.mu.Unlock()
+	}
+	return publicEnv(env), nil
+}
+
+func mergeEnv(stored []EnvVar, vars []EnvInput) ([]EnvVar, error) {
+	old := map[string]EnvVar{}
+	for _, e := range stored {
+		old[e.Name] = e
+	}
+	env := make([]EnvVar, 0, len(vars))
+	for _, in := range vars {
+		e := EnvVar{Name: in.Name, Secret: in.Secret}
+		switch {
+		case in.Value != nil:
+			e.Value = *in.Value
+		case in.Secret && old[in.Name].Secret:
+			e.Value = old[in.Name].Value
+		default:
+			return nil, &hosts.ValidationError{Field: "env", Reason: fmt.Sprintf("%s needs a value", truncate(in.Name, 130))}
+		}
+		env = append(env, e)
+	}
+	return env, nil
+}
+
+// publicEnv returns a copy with empty secret values.
+func publicEnv(env []EnvVar) []EnvVar {
+	out := make([]EnvVar, len(env))
+	for i, e := range env {
+		if e.Secret {
+			e.Value = ""
+		}
+		out[i] = e
+	}
+	return out
+}
+
+func envList(env []EnvVar) []string {
+	out := make([]string, len(env))
+	for i, e := range env {
+		out[i] = e.Name + "=" + e.Value
+	}
+	return out
+}
+
+// Start sets the desired state running and starts the active version (also after a crash loop or a guard stop).
+func (s *Service) Start(ctx context.Context, actor Actor, ref string, dryRun bool) (AppView, error) {
+	a, err := s.lifecycle(ctx, ref)
+	if err != nil || dryRun {
+		return s.viewOrErr(ctx, a, err)
+	}
+	if err := s.repo.SetRuntimeState(ctx, s.st.DB, a.ID, a.Port, DesiredRunning, ""); err != nil {
+		return AppView{}, err
+	}
+	if r := s.ensureRun(a); r != nil && a.ActiveVersionID != "" {
+		r.sup.Start()
+	}
+	s.auditLog(ctx, actor, "app.started", a.ID, nil)
+	return s.Get(ctx, a.ID)
+}
+
+// Stop sets the desired state stopped and stops the app (SIGTERM, SIGKILL after its stop timeout; then the uid sweep).
+func (s *Service) Stop(ctx context.Context, actor Actor, ref string, dryRun bool) (AppView, error) {
+	a, err := s.lifecycle(ctx, ref)
+	if err != nil || dryRun {
+		return s.viewOrErr(ctx, a, err)
+	}
+	if err := s.repo.SetRuntimeState(ctx, s.st.DB, a.ID, a.Port, DesiredStopped, ""); err != nil {
+		return AppView{}, err
+	}
+	if r := s.runOf(a.ID); r != nil {
+		r.sup.Stop(0)
+	}
+	s.auditLog(ctx, actor, "app.stopped", a.ID, nil)
+	return s.Get(ctx, a.ID)
+}
+
+// Restart restarts the active version without downtime while the app runs (a new instance takes over once healthy,
+// Ruling 19), else starts it. It applies changed commands, environment and limits. Asynchronous: progress is in
+// AppView.Deploy.
+func (s *Service) Restart(ctx context.Context, actor Actor, ref string, dryRun bool) (AppView, error) {
+	a, err := s.lifecycle(ctx, ref)
+	if err != nil {
+		return AppView{}, err
+	}
+	if a.ActiveVersionID == "" {
+		return AppView{}, ErrNotReady
+	}
+	if dryRun {
+		return s.Get(ctx, a.ID)
+	}
+	release, err := s.claim(a.ID, "restart")
+	if err != nil {
+		return AppView{}, err
+	}
+	if err := s.repo.SetRuntimeState(ctx, s.st.DB, a.ID, a.Port, DesiredRunning, ""); err != nil {
+		release()
+		return AppView{}, err
+	}
+	s.ensureRun(a)
+	s.goSwitch(a.ID, a.ActiveVersionID, switchRestart, actor, release)
+	s.auditLog(ctx, actor, "app.restarted", a.ID, nil)
+	return s.Get(ctx, a.ID)
+}
+
+// lifecycle checks a start, stop or restart request: apps available, the app exists and is not being deleted.
+func (s *Service) lifecycle(ctx context.Context, ref string) (App, error) {
+	if err := s.mutable(); err != nil {
+		return App{}, err
+	}
+	a, err := s.Resolve(ctx, ref)
+	if err != nil {
+		return App{}, err
+	}
+	s.mu.Lock()
+	deleting := s.busy[a.ID] == "delete"
+	s.mu.Unlock()
+	if deleting {
+		return App{}, ErrBusy
+	}
+	return a, nil
+}
+
+func (s *Service) viewOrErr(ctx context.Context, a App, err error) (AppView, error) {
+	if err != nil {
+		return AppView{}, err
+	}
+	return s.Get(ctx, a.ID)
+}
+
+// ---- settings ----
+
+func (s *Service) Settings(ctx context.Context) (Settings, error) { return s.repo.LoadSettings(ctx) }
+
+// UpdateSettings validates and stores the settings (audit settings.apps_updated); dryRun only validates.
+func (s *Service) UpdateSettings(ctx context.Context, actor Actor, in Settings, dryRun bool) (Settings, error) {
+	if err := s.mutable(); err != nil {
+		return Settings{}, err
+	}
+	if err := in.Validate(); err != nil {
+		return Settings{}, err
+	}
+	if dryRun {
+		return in, nil
+	}
+	before, err := s.repo.LoadSettings(ctx)
+	if err != nil {
+		before = DefaultSettings()
+	}
+	if err := s.repo.SaveSettings(ctx, in); err != nil {
+		return Settings{}, err
+	}
+	if s.audit != nil {
+		if err := s.audit.Record(context.WithoutCancel(ctx), actor.Principal, actor.IP, "settings.apps_updated", "apps_settings", "",
+			map[string]any{"before": before, "after": in}); err != nil {
+			s.log.Error("writing audit entry failed", "action", "settings.apps_updated", "error", err)
+		}
+	}
+	return in, nil
+}
+
+// ---- helpers ----
+
+// mutable refuses changes outside apps mode (ErrDisabled) and during shutdown.
+func (s *Service) mutable() error {
+	if !s.available {
+		return ErrDisabled
+	}
+	if s.isClosed() {
+		return errShuttingDown
+	}
+	return nil
+}
+
+func (s *Service) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
+}
+
+// claim marks an app busy for one operation (ErrBusy when another runs). release may be called more than once.
+func (s *Service) claim(appID, op string) (release func(), err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, errShuttingDown
+	}
+	if s.busy[appID] != "" {
+		return nil, ErrBusy
+	}
+	s.busy[appID] = op
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.mu.Lock()
+			delete(s.busy, appID)
+			s.mu.Unlock()
+		})
+	}, nil
+}
+
+// runtimeDir returns the folder of the app's installed runtime (ErrRuntimeNotInstalled).
+func (s *Service) runtimeDir(a App) (string, error) {
+	if a.Runtime != RuntimeNode && a.Runtime != RuntimePHP {
+		return "", &hosts.ValidationError{Field: "runtime", Reason: "must be node or php"}
+	}
+	if s.runtimes != nil {
+		if dir, ok := s.runtimes.Dir(runtimes.Kind(a.Runtime), a.RuntimeVersion); ok {
+			return dir, nil
+		}
+	}
+	return "", fmt.Errorf("%w: %s %s", ErrRuntimeNotInstalled, a.Runtime, a.RuntimeVersion)
+}
+
+func (s *Service) stamp() time.Time { return time.UnixMilli(s.now().UnixMilli()).UTC() }
+
+// write runs fn in a transaction and commits unless dryRun. With SQLite (one connection) fn must only use tx.
+func (s *Service) write(ctx context.Context, dryRun bool, fn func(tx *sql.Tx) error) error {
+	tx, err := s.st.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if dryRun {
+		return nil
+	}
+	return tx.Commit()
+}
+
+// auditLog writes the audit entry after the commit. A failure is only logged.
+func (s *Service) auditLog(ctx context.Context, a Actor, action, appID string, details map[string]any) {
+	if s.audit == nil {
+		return
+	}
+	if err := s.audit.Record(context.WithoutCancel(ctx), a.Principal, a.IP, action, "app", appID, details); err != nil {
+		s.log.Error("writing audit entry failed", "action", action, "target", appID, "error", err)
+	}
+}
+
+// ownerUID returns the owner of path.
+func ownerUID(path string) (int, bool) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return 0, false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return int(st.Uid), true
+}

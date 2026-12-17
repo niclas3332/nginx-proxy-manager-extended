@@ -22,6 +22,7 @@ const (
 	ExitSeccomp  = 73
 	ExitExec     = 74
 	ExitMode     = 75 // extract, clean or du failed
+	ExitNoSpace  = 76 // extract, clean or du ran out of disk space or quota (ENOSPC, EDQUOT)
 )
 
 // maxSpecBytes caps the spec JSON on fd 3.

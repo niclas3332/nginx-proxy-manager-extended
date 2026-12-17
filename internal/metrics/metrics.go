@@ -54,6 +54,9 @@ type Metrics struct {
 	siteDeploys       *prometheus.CounterVec
 	siteReleaseChecks *prometheus.CounterVec
 
+	appRestarts *prometheus.CounterVec
+	appBuilds   *prometheus.CounterVec
+
 	mu    sync.Mutex
 	seen  map[string]struct{} // host IDs that may have per-host series
 	names map[string]string   // host ID → name, as last set by SetHosts
@@ -156,8 +159,19 @@ func New() *Metrics {
 			Name: "npme_site_release_checks_total",
 			Help: "GitHub release checks of sites, by result (not_modified, unchanged, deployed, failed, rate_limited, skipped).",
 		}, []string{"result"}),
+		appRestarts: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_app_restarts_total",
+			Help: "Automatic app restarts, by app name and reason (crash, start_timeout, unhealthy, memory).",
+		}, []string{"app", "reason"}),
+		appBuilds: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_app_builds_total",
+			Help: "App builds, by result (ok, failed).",
+		}, []string{"result"}),
 		seen:  map[string]struct{}{},
 		names: map[string]string{},
+	}
+	for _, r := range []string{"ok", "failed"} {
+		m.appBuilds.WithLabelValues(r)
 	}
 	for _, src := range []string{"upload", "upload_url", "push", "release"} {
 		for _, r := range []string{"ok", "failed"} {
@@ -198,6 +212,7 @@ func New() *Metrics {
 		m.errorLogLines, m.errorCauses, m.errorsDropped,
 		m.scannerHits, m.scannerBlocks, m.scannerBlocked,
 		m.siteDeploys, m.siteReleaseChecks,
+		m.appRestarts, m.appBuilds,
 	)
 	return m
 }
@@ -354,6 +369,12 @@ func (m *Metrics) SiteDeploy(source, result string) {
 
 // SiteReleaseCheck counts one GitHub release check of a site.
 func (m *Metrics) SiteReleaseCheck(result string) { m.siteReleaseChecks.WithLabelValues(result).Inc() }
+
+// AppRestart counts one automatic restart of an app (reason crash, start_timeout, unhealthy or memory).
+func (m *Metrics) AppRestart(app, reason string) { m.appRestarts.WithLabelValues(app, reason).Inc() }
+
+// AppBuild counts one finished app build: result is ok or failed.
+func (m *Metrics) AppBuild(result string) { m.appBuilds.WithLabelValues(result).Inc() }
 
 // RegisterSiteStorage adds npme_site_storage_bytes (the size of all stored site versions). A nil bytes registers
 // nothing. Call it at most once.

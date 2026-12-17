@@ -82,6 +82,13 @@ func (i *Instance) Done() <-chan Exit {
 	return ch
 }
 
+// Exited reports whether the instance has ended (true before a receive from Done can see it).
+func (i *Instance) Exited() bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.exited
+}
+
 // Stop ends the instance: SIGTERM to its process group, after timeout SIGKILL to the group and to every descendant
 // (found by ppid), and returns the exit of the main process. Further calls wait for the first and return its result.
 func (i *Instance) Stop(timeout time.Duration) Exit {
@@ -133,16 +140,14 @@ func (r *Runner) log() *slog.Logger {
 }
 
 // Start empties <app>/tmp (mode clean) and starts version v of app a on port: Node runs "/bin/sh -c
-// <start_command>" in <vid>/app. The sandbox grants read access to runtimeDir and <vid>/app, write access to
-// <app>/{data,home,tmp}, binding port and connecting to the config's connect_ports, with the config's limits and
-// oom_score_adj 800. env holds the app's own variables as NAME=value; Start puts the variables of Ruling 20 in front.
-// stdout and stderr go to the LogStore. ctx only bounds the start; the instance runs until Stop or its exit.
+// <start_command>" in <vid>/app, PHP runs php-fpm in the foreground with the config of phpFPMConfig (written by the
+// launcher into <app>/tmp; the shell creates <app>/data/sessions first). The sandbox grants read access to runtimeDir
+// and <vid>/app, write access to <app>/{data,home,tmp}, binding port and connecting to the config's connect_ports,
+// with the config's limits and oom_score_adj 800. env holds the app's own variables as NAME=value; Start puts the
+// variables of Ruling 20 in front. stdout and stderr go to the LogStore. ctx only bounds the start; the instance runs
+// until Stop or its exit.
 func (r *Runner) Start(ctx context.Context, a App, v Version, runtimeDir string, port int, env []string) (*Instance, error) {
-	switch a.Runtime {
-	case RuntimeNode:
-	case RuntimePHP:
-		return nil, errors.New("apps: PHP apps cannot be started yet (php-fpm config missing)")
-	default:
+	if a.Runtime != RuntimeNode && a.Runtime != RuntimePHP {
 		return nil, fmt.Errorf("apps: unknown runtime %q", a.Runtime)
 	}
 	if v.ID == "" {
@@ -158,6 +163,7 @@ func (r *Runner) Start(ctx context.Context, a App, v Version, runtimeDir string,
 		return nil, fmt.Errorf("apps: empty the tmp folder: %w", err)
 	}
 
+	id := strings.ToLower(rand.Text()[:8])
 	appDir := filepath.Join(r.Layout.VersionDir(a.ID, v.ID), "app")
 	s := sandbox.Spec{
 		Mode: sandbox.ModeRun, UID: a.UID, GID: a.UID, Dir: appDir,
@@ -168,11 +174,20 @@ func (r *Runner) Start(ctx context.Context, a App, v Version, runtimeDir string,
 		BindPort: port, ConnectPorts: a.Config.ConnectPorts,
 		Limits: limitsOf(a.Config), OOMScoreAdj: 800,
 	}
+	if a.Runtime == RuntimePHP {
+		conf := filepath.Join(tmp, "php-fpm-"+id+".conf")
+		text, err := phpFPMConfig(a, v.ID, dir, port, s.Env)
+		if err != nil {
+			return nil, err
+		}
+		s.Files = []sandbox.File{{Path: conf, Content: text, Mode: 0o600}}
+		s.Argv = []string{"/bin/sh", "-c", "mkdir -p " + shellQuote(filepath.Join(dir, "data", "sessions")) + " && exec " +
+			shellQuote(filepath.Join(runtimeDir, "bin", "php-fpm")) + " -F -O -p " + shellQuote(tmp) + " -y " + shellQuote(conf)}
+	}
 	if err := r.checkGrants(a, s); err != nil {
 		return nil, err
 	}
 
-	id := strings.ToLower(rand.Text()[:8])
 	outR, outW, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -618,6 +633,54 @@ func (r *Runner) SweepUID(uid int) (int, error) {
 	}
 	return len(killed), fmt.Errorf("apps: processes of uid %d are still running after 10 rounds", uid)
 }
+
+// SweepUIDExcept kills every process of uid that is neither in the process group of one of the keep leaders nor
+// below one of them by ppid (Ruling 18, carry T7-2 b): after a zero-downtime switch stopped the old instance, its
+// daemonized leftovers end while the new instance keeps running. It returns how many processes it killed.
+func (r *Runner) SweepUIDExcept(uid int, keep []int) (int, error) {
+	if uid <= UIDBase || uid > UIDBase+maxSlot {
+		return 0, fmt.Errorf("apps: uid %d is not an app uid", uid)
+	}
+	procs, err := listProcs(r.procRoot())
+	if err != nil {
+		return 0, err
+	}
+	kept := map[int]bool{}
+	children := map[int][]int{}
+	var queue []int
+	for _, p := range procs {
+		children[p.ppid] = append(children[p.ppid], p.pid)
+		if slices.Contains(keep, p.pgid) || slices.Contains(keep, p.pid) {
+			kept[p.pid] = true
+			queue = append(queue, p.pid)
+		}
+	}
+	for len(queue) > 0 {
+		pid := queue[0]
+		queue = queue[1:]
+		for _, c := range children[pid] {
+			if !kept[c] {
+				kept[c] = true
+				queue = append(queue, c)
+			}
+		}
+	}
+	killed := 0
+	for _, p := range procs {
+		if p.uid != uid || p.zombie || kept[p.pid] {
+			continue
+		}
+		if ok, err := killProc(r.procRoot(), p.pid, uid, syscall.SIGKILL); ok {
+			killed++
+		} else if err != nil {
+			r.log().Debug("uid sweep: kill failed", "pid", p.pid, "err", err)
+		}
+	}
+	return killed, nil
+}
+
+// shellQuote quotes s for /bin/sh.
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
 // procInfo is one process of /proc.
 type procInfo struct {

@@ -1,0 +1,545 @@
+package apps_test
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/apps"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/apps/appstest"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/runtimes"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+)
+
+// journal is the shared order of starts, stops, passed health checks and stored ports.
+type journal struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (j *journal) add(s string) { j.mu.Lock(); j.lines = append(j.lines, s); j.mu.Unlock() }
+func (j *journal) all() []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.lines)
+}
+
+// index returns the first index ≥ from of line (-1 when missing).
+func (j *journal) index(line string, from int) int {
+	l := j.all()
+	for i := max(from, 0); i < len(l); i++ {
+		if l[i] == line {
+			return i
+		}
+	}
+	return -1
+}
+
+// recExec wraps appstest.Exec and writes starts and stops into the journal.
+type recExec struct {
+	*appstest.Exec
+	j *journal
+}
+
+func (e *recExec) Start(ctx context.Context, a apps.App, v apps.Version, rt string, port int, env []string) (*apps.Instance, error) {
+	inst, err := e.Exec.Start(ctx, a, v, rt, port, env)
+	if err != nil {
+		return nil, err
+	}
+	e.j.add(fmt.Sprintf("start %d", port))
+	return apps.NewInstance(inst.ID, inst.Port, inst.PID, func(d time.Duration) apps.Exit {
+		e.j.add(fmt.Sprintf("stop %d", port))
+		return inst.Stop(d)
+	}, inst.Done()), nil
+}
+
+// checker passes when the instance answers 200 and writes "healthy <port>" once per port into the journal.
+type checker struct {
+	j    *journal
+	mu   sync.Mutex
+	seen map[int]bool
+}
+
+func (c *checker) Check(ctx context.Context, port int) error {
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+"/", nil)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", res.StatusCode)
+	}
+	c.mu.Lock()
+	if !c.seen[port] {
+		c.seen[port] = true
+		c.j.add(fmt.Sprintf("healthy %d", port))
+	}
+	c.mu.Unlock()
+	return nil
+}
+
+// fakeHosts runs ChangeApps in a real transaction and writes "change <port>" (the stored port of the app shop).
+// listed are the hosts ListHosts returns, inTx those the ChangeApps fn sees.
+type fakeHosts struct {
+	st           *store.Store
+	j            *journal
+	mu           sync.Mutex
+	listed, inTx []hosts.Host
+}
+
+func (h *fakeHosts) set(listed, inTx []hosts.Host) {
+	h.mu.Lock()
+	h.listed, h.inTx = listed, inTx
+	h.mu.Unlock()
+}
+
+func (h *fakeHosts) ListHosts(context.Context) ([]hosts.Host, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.listed), nil
+}
+
+func (h *fakeHosts) ChangeApps(ctx context.Context, _ string, fn func(ctx context.Context, tx *sql.Tx, st hosts.State) error) error {
+	h.mu.Lock()
+	hs := slices.Clone(h.inTx)
+	h.mu.Unlock()
+	tx, err := h.st.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := fn(ctx, tx, hosts.State{Hosts: hs}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	var port int
+	if err := h.st.DB.QueryRowContext(ctx, h.st.Rebind("SELECT port FROM apps WHERE name = ?"), "shop").Scan(&port); err == nil {
+		h.j.add(fmt.Sprintf("change %d", port))
+	}
+	return nil
+}
+
+type recPub struct {
+	mu  sync.Mutex
+	evs []events.Event
+}
+
+func (r *recPub) Publish(e events.Event) { r.mu.Lock(); r.evs = append(r.evs, e); r.mu.Unlock() }
+func (r *recPub) Resolve(string, string) {}
+func (r *recPub) find(typ, field, value string) *events.Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := range r.evs {
+		if r.evs[i].Type == typ && (field == "" || r.evs[i].Fields[field] == value) {
+			e := r.evs[i]
+			return &e
+		}
+	}
+	return nil
+}
+
+func tarGz(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
+	}
+	slices.Sort(names)
+	for _, n := range names {
+		if err := tw.WriteHeader(&tar.Header{Name: n, Mode: 0o644, Size: int64(len(files[n])), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(tw, files[n]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestAppsService(t *testing.T) {
+	ctx := context.Background()
+	data := t.TempDir()
+	st, err := store.Open(ctx, config.DriverSQLite, filepath.Join(data, "npme.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	box, err := secretbox.New([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A Node.js runtime "installed" for this architecture (the files are never run by appstest).
+	rtDir := filepath.Join(data, "runtimes")
+	if _, err := st.DB.ExecContext(ctx, st.Rebind("INSERT INTO runtimes (kind, version, arch, status, error, size_bytes, sha256, source_url, installed_at) VALUES (?, ?, ?, ?, '', 0, '', '', ?)"),
+		"node", "24.11.0", runtime.GOARCH, runtimes.StatusInstalled, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	rts := runtimes.New(runtimes.Options{Dir: rtDir, Store: st, Arch: runtime.GOARCH})
+	j := &journal{}
+	hs := &fakeHosts{st: st, j: j}
+	pub := &recPub{}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	layout := apps.Layout{AppsDir: filepath.Join(data, "apps"), RunDir: filepath.Join(data, "run"), RuntimesDir: rtDir, GID: os.Getgid(), Chown: appstest.Chown}
+	handler := func(_ apps.App, v apps.Version) http.Handler {
+		if v.Label == "broken" {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+		}
+		return nil
+	}
+	opts := func(available bool) apps.Options {
+		chk := &checker{j: j, seen: map[int]bool{}}
+		return apps.Options{
+			Store: st, Box: box, Audit: audit.NewLogger(st, time.Now), Events: pub, Hosts: hs, Runtimes: rts, Layout: layout,
+			AdminPort: 8081, ReservedPorts: []int{8080, 8443}, Available: available,
+			Exec:    &recExec{Exec: &appstest.Exec{Handler: handler}, j: j},
+			Checker: func(apps.App) apps.Checker { return chk },
+			Log:     log,
+		}
+	}
+	start := func(o apps.Options) (*apps.Service, func()) {
+		svc := apps.New(o)
+		svc.SetTestTimings(20*time.Millisecond, 10*time.Millisecond, time.Second)
+		if err := svc.Load(ctx); err != nil {
+			t.Fatal(err)
+		}
+		rctx, cancel := context.WithCancel(ctx)
+		ran := make(chan struct{})
+		go func() { svc.Run(rctx); close(ran) }()
+		var once sync.Once
+		stop := func() {
+			once.Do(func() {
+				sctx, c := context.WithTimeout(ctx, 20*time.Second)
+				defer c()
+				svc.Shutdown(sctx)
+				cancel()
+				<-ran
+			})
+		}
+		t.Cleanup(stop)
+		return svc, stop
+	}
+	svc, stop1 := start(opts(true))
+	actor := apps.Actor{Principal: authz.Principal{Kind: authz.PrincipalToken, TokenID: "t1", Label: "ci"}, IP: "192.0.2.1"}
+	archive := func(label string) *bytes.Reader {
+		return bytes.NewReader(tarGz(t, map[string]string{"package.json": `{"name":"shop"}`, "server.js": "// " + label}))
+	}
+	upload := func(ref, label string, activate bool) (apps.Version, error) {
+		return svc.Upload(ctx, actor, ref, archive(label), apps.DeployOptions{Source: sites.SourceUpload, Label: label, Activate: activate})
+	}
+	wait := func(appID, vid string) apps.Deploy {
+		t.Helper()
+		wctx, c := context.WithTimeout(ctx, 20*time.Second)
+		defer c()
+		d, err := svc.WaitDeploy(wctx, appID, vid)
+		if err != nil {
+			t.Fatalf("WaitDeploy: %v", err)
+		}
+		return d
+	}
+	get := func(ref string) apps.AppView {
+		t.Helper()
+		v, err := svc.Get(ctx, ref)
+		if err != nil {
+			t.Fatalf("Get %s: %v", ref, err)
+		}
+		return v
+	}
+
+	// Create and the first activation.
+	shop, err := svc.Create(ctx, actor, apps.AppInput{Name: "shop", Runtime: apps.RuntimeNode, RuntimeVersion: "24.11.0"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shop.UID != 200001 || shop.DesiredState != apps.DesiredRunning || shop.Config.StartCommand != "npm start" {
+		t.Fatalf("created: %+v", shop)
+	}
+	if _, err := svc.Create(ctx, actor, apps.AppInput{Name: "old", Runtime: apps.RuntimeNode, RuntimeVersion: "18.0.0"}, false); !errors.Is(err, apps.ErrRuntimeNotInstalled) {
+		t.Fatalf("missing runtime: %v", err)
+	}
+	v1, err := upload("shop", "v1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := wait(shop.ID, v1.ID); d.Stage != apps.DeployDone {
+		t.Fatalf("v1 deploy: %+v", d)
+	}
+	view := get("shop")
+	p1 := view.Port
+	if view.Active == nil || view.Active.ID != v1.ID || view.Active.Status != apps.VersionReady || view.State.State != apps.StateRunning || p1 < apps.PortFirst {
+		t.Fatalf("after v1: %+v", view)
+	}
+	if j.index("change "+strconv.Itoa(p1), 0) < 0 {
+		t.Fatalf("ChangeApps did not store %d: %v", p1, j.all())
+	}
+	eventually(t, "health marker", func() bool { _, err := os.Stat(layout.MarkerPath(shop.ID)); return err == nil })
+	if pub.find(events.AppDeployed, "version_id", v1.ID) == nil {
+		t.Fatal("no app.deployed for v1")
+	}
+
+	// Zero-downtime deploy of v2: start B → healthy → ChangeApps → stop A.
+	mark := len(j.all())
+	v2, err := upload("shop", "v2", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := wait(shop.ID, v2.ID); d.Stage != apps.DeployDone {
+		t.Fatalf("v2 deploy: %+v", d)
+	}
+	view = get("shop")
+	p2 := view.Port
+	if p2 == p1 || view.Active.ID != v2.ID || view.PreviousVersionID != v1.ID {
+		t.Fatalf("after v2: port %d (was %d) %+v", p2, p1, view.App)
+	}
+	sB := j.index("start "+strconv.Itoa(p2), mark)
+	hB := j.index("healthy "+strconv.Itoa(p2), sB)
+	cB := j.index("change "+strconv.Itoa(p2), hB)
+	sA := j.index("stop "+strconv.Itoa(p1), cB)
+	if sB < 0 || hB < 0 || cB < 0 || sA < 0 {
+		t.Fatalf("deploy order: %v", j.all()[mark:])
+	}
+
+	// Rollback to v1 on a third port.
+	if _, err := svc.Rollback(ctx, actor, "shop", false); err != nil {
+		t.Fatal(err)
+	}
+	wait(shop.ID, v1.ID)
+	view = get("shop")
+	p3 := view.Port
+	if p3 == p2 || view.Active.ID != v1.ID || view.PreviousVersionID != v2.ID || view.State.State != apps.StateRunning {
+		t.Fatalf("after rollback: port %d %+v", p3, view.App)
+	}
+
+	// A version whose instance never gets healthy leaves the live version alone.
+	v3, err := upload("shop", "broken", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := wait(shop.ID, v3.ID); d.Stage != apps.DeployFailed || d.Error == "" {
+		t.Fatalf("broken deploy: %+v", d)
+	}
+	view = get("shop")
+	if view.Port != p3 || view.Active.ID != v1.ID || view.State.State != apps.StateRunning {
+		t.Fatalf("after broken deploy: %+v", view)
+	}
+	if e := pub.find(events.AppDeployFailed, "version_id", v3.ID); e == nil || e.Fields["stage"] != apps.StageHealth || e.Fields["app_name"] != "shop" {
+		t.Fatalf("deploy_failed: %+v", e)
+	}
+	if vs, err := svc.Versions(ctx, "shop"); err != nil || vs[0].ID != v3.ID || vs[0].Status != apps.VersionReady {
+		t.Fatalf("v3 after failed deploy: %+v %v", vs, err)
+	}
+
+	// Builds: a failing build, ErrBusy while it runs.
+	cfg := view.Config
+	cfg.BuildCommand = "sleep 0.5; false"
+	if _, err := svc.Update(ctx, actor, "shop", apps.AppInput{Config: cfg}, false); err != nil {
+		t.Fatal(err)
+	}
+	v4, err := upload("shop", "v4", false)
+	if err != nil || v4.Status != apps.VersionBuilding {
+		t.Fatalf("upload with build: %+v %v", v4, err)
+	}
+	if _, err := upload("shop", "v5", false); !errors.Is(err, apps.ErrBusy) {
+		t.Fatalf("upload while building: %v", err)
+	}
+	if d := wait(shop.ID, v4.ID); d.Stage != apps.DeployFailed {
+		t.Fatalf("failed build: %+v", d)
+	}
+	if vs, _ := svc.Versions(ctx, "shop"); vs[0].ID != v4.ID || vs[0].Status != apps.VersionFailed || vs[0].Stage != apps.StageBuild {
+		t.Fatalf("v4: %+v", vs[0])
+	}
+	if e := pub.find(events.AppDeployFailed, "version_id", v4.ID); e == nil || e.Fields["stage"] != apps.StageBuild {
+		t.Fatalf("build deploy_failed: %+v", e)
+	}
+
+	// Environment: a secret keeps its value with a nil Value; the audit lists names only.
+	secret, other := "fake-secret-value-1", "debug"
+	if _, err := svc.PutEnv(ctx, actor, "shop", []apps.EnvInput{{Name: "API_KEY", Value: &secret, Secret: true}, {Name: "LOG_LEVEL", Value: &other}}, false); err != nil {
+		t.Fatal(err)
+	}
+	env, err := svc.PutEnv(ctx, actor, "shop", []apps.EnvInput{{Name: "API_KEY", Secret: true}, {Name: "LOG_LEVEL", Value: &other}}, false)
+	if err != nil || env[0].Value != "" {
+		t.Fatalf("PutEnv keep: %+v %v", env, err)
+	}
+	if a, _ := svc.Resolve(ctx, "shop"); a.Env[0].Value != secret {
+		t.Fatalf("secret not kept: %+v", a.Env)
+	}
+	rows, err := st.DB.QueryContext(ctx, st.Rebind("SELECT details_json FROM audit_log WHERE action = ?"), "app.env_updated")
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(d, secret) || !strings.Contains(d, "API_KEY") {
+			t.Fatalf("audit details: %s", d)
+		}
+		n++
+	}
+	rows.Close()
+	if n != 2 {
+		t.Fatalf("env audit entries: %d", n)
+	}
+
+	// 20 builds wait or run in the instance; the 21st is refused.
+	slow := apps.DefaultConfig(apps.RuntimeNode)
+	slow.BuildCommand = "exec sleep 30"
+	for i := range 21 {
+		name := fmt.Sprintf("b%d", i)
+		if _, err := svc.Create(ctx, actor, apps.AppInput{Name: name, Runtime: apps.RuntimeNode, RuntimeVersion: "24.11.0", Config: slow}, false); err != nil {
+			t.Fatal(err)
+		}
+		_, err := upload(name, name, false)
+		if i < 20 && err != nil {
+			t.Fatalf("build %d: %v", i, err)
+		}
+		if i == 20 && !errors.Is(err, apps.ErrBuildBusy) {
+			t.Fatalf("21st build: %v", err)
+		}
+	}
+
+	// Restart of npme: a new service on the same store starts shop on its stored port.
+	stop1()
+	if s := j.index("stop "+strconv.Itoa(p3), 0); s < 0 {
+		t.Fatalf("shutdown did not stop shop: %v", j.all())
+	}
+	mark = len(j.all())
+	svc, _ = start(opts(true))
+	eventually(t, "shop restarted", func() bool { return get("shop").State.State == apps.StateRunning })
+	if j.index("start "+strconv.Itoa(p3), mark) < 0 {
+		t.Fatalf("not started on the stored port %d: %v", p3, j.all()[mark:])
+	}
+	if vs, _ := svc.Versions(ctx, "b0"); vs[0].Status != apps.VersionFailed {
+		t.Fatalf("interrupted build: %+v", vs[0])
+	}
+
+	// Delete: refused while a host serves the app (also when only the ChangeApps guard sees the host).
+	appHost := hosts.Host{ID: "0193f0a0-0000-7000-8000-000000000001", Kind: hosts.KindApp, Domains: []string{"shop.example.test"}, App: &hosts.AppConfig{AppID: shop.ID}}
+	hs.set([]hosts.Host{appHost}, []hosts.Host{appHost})
+	if _, err := svc.Delete(ctx, actor, "shop", false); !errors.Is(err, hosts.ErrInUse) || !errors.Is(err, apps.ErrInUse) {
+		t.Fatalf("delete in use: %v", err)
+	}
+	hs.set(nil, []hosts.Host{appHost})
+	if _, err := svc.Delete(ctx, actor, "shop", false); !errors.Is(err, hosts.ErrInUse) {
+		t.Fatalf("delete in use (guard): %v", err)
+	}
+	eventually(t, "shop running again", func() bool { return get("shop").State.State == apps.StateRunning })
+	hs.set(nil, nil)
+	if _, err := svc.Delete(ctx, actor, "shop", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Resolve(ctx, "shop"); !errors.Is(err, apps.ErrNotFound) {
+		t.Fatalf("deleted app: %v", err)
+	}
+	var left int
+	if err := st.DB.QueryRowContext(ctx, st.Rebind("SELECT COUNT(*) FROM app_versions WHERE app_id = ?"), shop.ID).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("version rows left: %d %v", left, err)
+	}
+	if _, err := os.Stat(layout.AppDir(shop.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("app folder left: %v", err)
+	}
+
+	// Outside apps mode every change is refused.
+	off := apps.New(opts(false))
+	val := "x"
+	for name, err := range map[string]error{
+		"create": func() error {
+			_, err := off.Create(ctx, actor, apps.AppInput{Name: "x", Runtime: apps.RuntimeNode}, false)
+			return err
+		}(),
+		"update": func() error { _, err := off.Update(ctx, actor, "b0", apps.AppInput{}, false); return err }(),
+		"delete": func() error { _, err := off.Delete(ctx, actor, "b0", false); return err }(),
+		"env": func() error {
+			_, err := off.PutEnv(ctx, actor, "b0", []apps.EnvInput{{Name: "A", Value: &val}}, false)
+			return err
+		}(),
+		"start":   func() error { _, err := off.Start(ctx, actor, "b0", false); return err }(),
+		"stop":    func() error { _, err := off.Stop(ctx, actor, "b0", false); return err }(),
+		"restart": func() error { _, err := off.Restart(ctx, actor, "b0", false); return err }(),
+		"upload": func() error {
+			_, err := off.Upload(ctx, actor, "b0", archive("x"), apps.DeployOptions{Source: sites.SourceUpload})
+			return err
+		}(),
+		"build":          func() error { _, err := off.Build(ctx, actor, "b0", "1", false); return err }(),
+		"activate":       func() error { _, err := off.Activate(ctx, actor, "b0", "1", false); return err }(),
+		"rollback":       func() error { _, err := off.Rollback(ctx, actor, "b0", false); return err }(),
+		"delete_version": func() error { _, err := off.DeleteVersion(ctx, actor, "b0", "1", false); return err }(),
+		"settings":       func() error { _, err := off.UpdateSettings(ctx, actor, apps.DefaultSettings(), false); return err }(),
+	} {
+		if !errors.Is(err, apps.ErrDisabled) {
+			t.Errorf("%s while disabled: %v", name, err)
+		}
+	}
+
+	// The php-fpm config of an instance.
+	php := apps.App{ID: "0193f0a0-0000-7000-8000-0000000000aa", Runtime: apps.RuntimePHP, Config: apps.DefaultConfig(apps.RuntimePHP)}
+	if err := php.Config.Normalize(apps.RuntimePHP, 8081); err != nil {
+		t.Fatal(err)
+	}
+	appDir := filepath.Join(layout.AppsDir, php.ID)
+	conf, err := apps.PHPFPMConfig(php, "0193f0a0-0000-7000-8000-0000000000bb", appDir, 20005, []string{"DB_HOST=db.example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"listen = 127.0.0.1:20005",
+		"open_basedir] = \"" + appDir + "/versions/0193f0a0-0000-7000-8000-0000000000bb/app:" + appDir + "/data:" + appDir + "/tmp\"",
+		"ping.path = /__npme_ping",
+		`env[DB_HOST] = "db.example.test"`,
+	} {
+		if !strings.Contains(conf, want) {
+			t.Errorf("php-fpm config lacks %q:\n%s", want, conf)
+		}
+	}
+	if _, err := apps.PHPFPMConfig(php, "v", appDir, 20005, []string{"X=${HOME}"}); err == nil {
+		t.Error("php-fpm config accepted ${…}")
+	}
+}

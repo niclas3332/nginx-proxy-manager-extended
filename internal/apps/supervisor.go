@@ -15,12 +15,6 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 )
 
-// Event types the supervisor publishes (registered in internal/events by the apps service).
-const (
-	eventCrashed   = "app.crashed"
-	eventCrashLoop = "app.crash_loop"
-)
-
 // Hooks connect a Supervisor to the apps service. Every hook may be nil except Start.
 type Hooks struct {
 	// Start starts a new instance (the service picks version, port and env). An error counts as a crash.
@@ -128,6 +122,14 @@ type (
 		kind timerKind
 		gen  int
 	}
+	msgAdopt struct {
+		inst  *Instance
+		reply chan adoptReply
+	}
+	adoptReply struct {
+		old *Instance
+		ok  bool
+	}
 )
 
 // NewSupervisor returns a stopped supervisor of app appID with restart policy policy (RestartAlways or
@@ -167,6 +169,20 @@ func (s *Supervisor) Stop(timeout time.Duration) <-chan struct{} {
 // ones). They apply from the next start, policy at once.
 func (s *Supervisor) Configure(policy string, chk Checker, startTimeout, stopTimeout time.Duration) {
 	s.post(msgConfig{policy: policy, chk: chk, startTimeout: startTimeout, stopTimeout: stopTimeout})
+}
+
+// Adopt makes inst the app's current instance: a zero-downtime deploy or restart started inst itself, found it
+// healthy and switched nginx to its port. The app must be running or unhealthy with an instance that is neither
+// starting nor being stopped; then it is running with inst (marker created), and Adopt returns the replaced instance,
+// which the caller stops (its exit is no crash). ok is false otherwise (stopped, stopping, starting, backoff,
+// crashed, or Run has returned): the supervisor is unchanged and the caller stops inst.
+func (s *Supervisor) Adopt(inst *Instance) (old *Instance, ok bool) {
+	reply := make(chan adoptReply, 1)
+	if !s.post(msgAdopt{inst: inst, reply: reply}) {
+		return nil, false
+	}
+	r := <-reply
+	return r.old, r.ok
 }
 
 // Snapshot returns the current state.
@@ -255,6 +271,18 @@ func (s *Supervisor) handle(msg any) {
 		}
 	case msgStarted:
 		s.started(m)
+	case msgAdopt:
+		if s.launching || s.inst == nil || s.instStopping || (s.m.State != StateRunning && s.m.State != StateUnhealthy) {
+			m.reply <- adoptReply{}
+			return
+		}
+		old := s.inst
+		// The old instance's exit and a check of it still in flight are ignored from now on (they compare inst).
+		s.inst, s.checking = m.inst, false
+		go s.watch(m.inst)
+		s.apply(s.m.step(Input{Kind: InAdopt, At: s.now()}))
+		s.armHealth()
+		m.reply <- adoptReply{old: old, ok: true}
 	case msgExit:
 		if m.inst != s.inst {
 			return
@@ -391,11 +419,11 @@ func (s *Supervisor) apply(acts []Action) {
 			s.publishLoop()
 		case ActResolveCrash:
 			if s.h.Resolve != nil {
-				s.h.Resolve(eventCrashed, s.appID)
+				s.h.Resolve(events.AppCrashed, s.appID)
 			}
 		case ActResolveLoop:
 			if s.h.Resolve != nil {
-				s.h.Resolve(eventCrashLoop, s.appID)
+				s.h.Resolve(events.AppCrashLoop, s.appID)
 			}
 		}
 	}
@@ -528,7 +556,7 @@ func (s *Supervisor) publishCrashed(a Action) {
 		}
 	}
 	s.h.Publish(events.Event{
-		Type: eventCrashed, Key: s.appID, Title: "App crashed",
+		Type: events.AppCrashed, Key: s.appID, Title: "App crashed",
 		Message: msg + "; it is restarted in " + a.After.String() + ".",
 		Fields:  f, Path: "/apps/" + s.appID, Time: s.now(),
 	})
@@ -540,7 +568,7 @@ func (s *Supervisor) publishLoop() {
 	}
 	window := int(s.m.loopWindow / time.Minute)
 	s.h.Publish(events.Event{
-		Type: eventCrashLoop, Key: s.appID, Title: "App crash loop",
+		Type: events.AppCrashLoop, Key: s.appID, Title: "App crash loop",
 		Message: fmt.Sprintf("The app crashed %d times within %d minutes and is not restarted until it is started again.", len(s.m.Crashes), window),
 		Fields: map[string]string{
 			"app_id": s.appID, "crashes": strconv.Itoa(len(s.m.Crashes)), "window_minutes": strconv.Itoa(window),

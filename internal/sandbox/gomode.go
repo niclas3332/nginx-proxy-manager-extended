@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
@@ -19,6 +20,15 @@ import (
 type Usage struct {
 	Bytes int64 `json:"bytes"`
 	Files int64 `json:"files"`
+}
+
+// ModeExitCode is the launcher's exit code for a failed Go mode: ExitNoSpace when the disk or the quota is full (the
+// caller answers 507 without matching error text), else ExitMode.
+func ModeExitCode(err error) int {
+	if errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) {
+		return ExitNoSpace
+	}
+	return ExitMode
 }
 
 // RunGoMode runs extract, clean or du in the current process without any restriction; ExecMain calls it after

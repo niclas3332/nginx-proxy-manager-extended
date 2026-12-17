@@ -30,6 +30,7 @@ const (
 	InStartTimeout                      // the instance did not get healthy within the start timeout
 	InBackoffDone                       // the backoff delay is over
 	InTick                              // time passed (checks the 10 min healthy reset and the 5 min unhealthy restart)
+	InAdopt                             // a zero-downtime deploy or restart handed over a new, healthy instance
 )
 
 // Input is one input of the state machine. At is the time it happened (the machine never reads the clock).
@@ -180,6 +181,13 @@ func (m *machine) step(in Input) []Action {
 	case InStartTimeout:
 		if m.State == StateStarting {
 			return m.crash(in.At, reasonStartTimeout, true)
+		}
+	case InAdopt:
+		switch m.State {
+		case StateRunning, StateUnhealthy:
+			m.enter(StateRunning)
+			m.HealthySince = in.At
+			return []Action{{Kind: ActMarkUp}}
 		}
 	case InBackoffDone:
 		if m.State == StateBackoff {

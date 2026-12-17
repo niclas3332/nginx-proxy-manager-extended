@@ -129,6 +129,18 @@ func DefaultSettings() Settings {
 	return Settings{GuardEnabled: true, GuardPercent: 90, BuildTimeoutMinutes: 30}
 }
 
+// Validate checks the settings: guard_percent 50–99 (Ruling 23), build_timeout_minutes 1–240. Errors are
+// *hosts.ValidationError.
+func (st Settings) Validate() error {
+	if st.GuardPercent < 50 || st.GuardPercent > 99 {
+		return &hosts.ValidationError{Field: "guard_percent", Reason: "must be between 50 and 99"}
+	}
+	if st.BuildTimeoutMinutes < 1 || st.BuildTimeoutMinutes > 240 {
+		return &hosts.ValidationError{Field: "build_timeout_minutes", Reason: "must be between 1 and 240"}
+	}
+	return nil
+}
+
 const (
 	UIDBase   = 200000 // app uid = gid = UIDBase + slot
 	MaxApps   = 200
@@ -324,8 +336,9 @@ var reservedEnv = map[string]bool{"PORT": true, "HOST": true, "HOSTNAME": true, 
 
 // ValidateEnv checks an app environment (Ruling 20): at most 100 unique names matching
 // ^[A-Za-z_][A-Za-z0-9_]{0,127}$, not reserved (PORT, HOST, HOSTNAME, HOME, TMPDIR, PATH, prefix NPME_), values valid
-// UTF-8 without NUL and at most 32 KiB, names and values together at most 256 KiB. PHP values must not contain '"' or
-// a line break (they are written into the php-fpm config, Ruling 22). Reasons name the variable, never its value.
+// UTF-8 without NUL and at most 32 KiB, names and values together at most 256 KiB. PHP values are written into the
+// php-fpm config (Ruling 22) and must be read back unchanged (iniSafe: no '"', line break, "${", "\\", "\$" or
+// trailing backslash). Reasons name the variable, never its value.
 func ValidateEnv(env []EnvVar, kind RuntimeKind) error {
 	if len(env) > maxEnvVars {
 		return &hosts.ValidationError{Field: "env", Reason: "must have at most 100 variables"}
@@ -346,8 +359,8 @@ func ValidateEnv(env []EnvVar, kind RuntimeKind) error {
 		if len(e.Value) > maxEnvValueBytes || !utf8.ValidString(e.Value) || strings.ContainsRune(e.Value, 0) {
 			return &hosts.ValidationError{Field: "env", Reason: fmt.Sprintf("value of %s must be valid UTF-8 without NUL and at most 32 KiB", e.Name)}
 		}
-		if kind == RuntimePHP && strings.ContainsAny(e.Value, "\"\r\n") {
-			return &hosts.ValidationError{Field: "env", Reason: fmt.Sprintf("value of %s must not contain \" or a line break in a PHP app", e.Name)}
+		if kind == RuntimePHP && !iniSafe(e.Value) {
+			return &hosts.ValidationError{Field: "env", Reason: fmt.Sprintf("value of %s cannot be used in a PHP app (%s)", e.Name, iniRule)}
 		}
 		total += len(e.Name) + len(e.Value)
 	}

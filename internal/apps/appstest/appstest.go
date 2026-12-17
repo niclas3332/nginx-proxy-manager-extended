@@ -86,13 +86,14 @@ func (e *Exec) Start(_ context.Context, a apps.App, v apps.Version, _ string, po
 	return apps.NewInstance(fmt.Sprintf("test%d", port), port, os.Getpid(), stop, done), nil
 }
 
-// RunMode runs extract, clean and du through sandbox.RunGoMode (a failure is an *apps.LaunchError with exit code
-// sandbox.ExitMode, as from the launcher) and builds as plain children with the spec's argv, folder and env.
+// RunMode runs extract, clean and du through sandbox.RunGoMode (a failure is an *apps.LaunchError with the launcher's
+// exit code, sandbox.ModeExitCode) and builds as plain children with the spec's argv, folder and env.
 func (e *Exec) RunMode(ctx context.Context, _ apps.App, s sandbox.Spec, stdin *os.File, out io.Writer) (apps.Exit, error) {
 	switch s.Mode {
 	case sandbox.ModeExtract, sandbox.ModeClean, sandbox.ModeDU:
 		if err := sandbox.RunGoMode(ctx, s, stdin, out); err != nil {
-			return apps.Exit{Code: sandbox.ExitMode, At: time.Now()}, &apps.LaunchError{Code: sandbox.ExitMode, Text: err.Error()}
+			code := sandbox.ModeExitCode(err)
+			return apps.Exit{Code: code, At: time.Now()}, &apps.LaunchError{Code: code, Text: err.Error()}
 		}
 		return apps.Exit{At: time.Now()}, nil
 	case sandbox.ModeBuild:

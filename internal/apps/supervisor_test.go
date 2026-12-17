@@ -358,12 +358,12 @@ func TestSupervisor(t *testing.T) {
 		var loops, crashes int
 		for _, e := range published {
 			switch e.Type {
-			case eventCrashLoop:
+			case events.AppCrashLoop:
 				loops++
 				if e.Key != appID {
 					t.Fatalf("crash loop key %q, want the app ID", e.Key)
 				}
-			case eventCrashed:
+			case events.AppCrashed:
 				crashes++
 			}
 		}

@@ -1,0 +1,408 @@
+package apps
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+)
+
+type switchKind int
+
+const (
+	switchActivate switchKind = iota // a new version goes live (upload with activate, Activate)
+	switchRollback                   // the previous version goes live
+	switchRestart                    // the active version restarts
+)
+
+// Activate makes a ready version live (asynchronously: AppView.Deploy, WaitDeploy). While the app runs, a new
+// instance starts on a second port, nginx switches once it is healthy and the old instance stops after a drain
+// (Ruling 19); a failed start or health check leaves the live version untouched. A stopped app only gets the new
+// active version. Errors: ErrNotReady (409 version_not_ready), ErrBusy.
+func (s *Service) Activate(ctx context.Context, actor Actor, ref, versionRef string, dryRun bool) (AppView, error) {
+	return s.activate(ctx, actor, ref, versionRef, false, dryRun)
+}
+
+// Rollback activates the previous version (ErrNoPrevious when there is none), like Activate.
+func (s *Service) Rollback(ctx context.Context, actor Actor, ref string, dryRun bool) (AppView, error) {
+	return s.activate(ctx, actor, ref, "", true, dryRun)
+}
+
+func (s *Service) activate(ctx context.Context, actor Actor, ref, versionRef string, rollback, dryRun bool) (AppView, error) {
+	if err := s.mutable(); err != nil {
+		return AppView{}, err
+	}
+	a, err := s.Resolve(ctx, ref)
+	if err != nil {
+		return AppView{}, err
+	}
+	release, err := s.claim(a.ID, "activate")
+	if err != nil {
+		return AppView{}, err
+	}
+	handed := false
+	defer func() {
+		if !handed {
+			release()
+		}
+	}()
+	if a, err = s.repo.Get(ctx, s.st.DB, a.ID); err != nil {
+		return AppView{}, err
+	}
+	if rollback {
+		if a.PreviousVersionID == "" {
+			return AppView{}, ErrNoPrevious
+		}
+		versionRef = a.PreviousVersionID
+	}
+	v, err := s.repo.Version(ctx, s.st.DB, a.ID, versionRef)
+	if err != nil {
+		return AppView{}, err
+	}
+	if v.Status != VersionReady {
+		return AppView{}, ErrNotReady
+	}
+	if dryRun || v.ID == a.ActiveVersionID {
+		return s.Get(ctx, a.ID)
+	}
+	kind := switchActivate
+	if rollback {
+		kind = switchRollback
+	}
+	if !s.goSwitch(a.ID, v.ID, kind, actor, release) {
+		return AppView{}, errShuttingDown
+	}
+	handed = true
+	s.auditLog(ctx, actor, "app.version_activated", a.ID, map[string]any{"version_id": v.ID, "number": v.Number, "rollback": rollback})
+	return s.Get(ctx, a.ID)
+}
+
+// WaitDeploy waits until the deploy of versionID (any deploy when empty) of the app has finished and returns it. It
+// returns at once when no such deploy runs.
+func (s *Service) WaitDeploy(ctx context.Context, appID, versionID string) (Deploy, error) {
+	for {
+		s.mu.Lock()
+		d, ch := s.deploys[appID], s.deployCh[appID]
+		if d == nil || !d.FinishedAt.IsZero() || (versionID != "" && d.VersionID != versionID) {
+			var out Deploy
+			if d != nil {
+				out = *d
+			}
+			s.mu.Unlock()
+			return out, nil
+		}
+		if ch == nil {
+			ch = make(chan struct{})
+			s.deployCh[appID] = ch
+		}
+		s.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return Deploy{}, ctx.Err()
+		}
+	}
+}
+
+// setDeploy replaces the deploy state of an app and wakes WaitDeploy.
+func (s *Service) setDeploy(appID string, d Deploy) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deploys[appID] = &d
+	s.wakeDeployLocked(appID)
+}
+
+// updateDeploy changes the deploy of versionID (nothing when another deploy replaced it).
+func (s *Service) updateDeploy(appID, versionID string, fn func(*Deploy)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d := s.deploys[appID]; d != nil && d.VersionID == versionID {
+		fn(d)
+		s.wakeDeployLocked(appID)
+	}
+}
+
+// finishDeploy ends the deploy of versionID: done, or failed with err.
+func (s *Service) finishDeploy(appID, versionID string, err error) {
+	s.updateDeploy(appID, versionID, func(d *Deploy) {
+		d.Stage, d.Error, d.FinishedAt = DeployDone, "", s.stamp()
+		if err != nil {
+			d.Stage, d.Error = DeployFailed, shortErr(err)
+		}
+	})
+}
+
+func (s *Service) wakeDeployLocked(appID string) {
+	if ch := s.deployCh[appID]; ch != nil {
+		close(ch)
+		delete(s.deployCh, appID)
+	}
+}
+
+// goSwitch runs a deploy (activation, rollback or restart) of version vid in the background. The app's claim passes
+// to it (release runs at its end). false: npme is shutting down, nothing started (the caller still owns the claim).
+func (s *Service) goSwitch(appID, vid string, kind switchKind, actor Actor, release func()) bool {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return false
+	}
+	s.wg.Add(1)
+	s.mu.Unlock()
+	if d := s.currentDeploy(appID); d == nil || d.VersionID != vid || !d.FinishedAt.IsZero() {
+		s.setDeploy(appID, Deploy{VersionID: vid, Stage: DeployStarting, StartedAt: s.stamp()})
+	} else {
+		s.updateDeploy(appID, vid, func(d *Deploy) { d.Stage = DeployStarting })
+	}
+	go func() {
+		defer s.wg.Done()
+		defer release()
+		err := s.doSwitch(appID, vid, kind, actor)
+		s.finishDeploy(appID, vid, err)
+		if err != nil {
+			s.log.Warn("app deploy failed", "app_id", appID, "version", vid, "error", err)
+		}
+	}()
+	return true
+}
+
+func (s *Service) currentDeploy(appID string) *Deploy {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d := s.deploys[appID]; d != nil {
+		c := *d
+		return &c
+	}
+	return nil
+}
+
+// stageError is a deploy failure at a stage (start, health, switch).
+type stageError struct {
+	stage string
+	err   error
+}
+
+func (e *stageError) Error() string { return e.err.Error() }
+func (e *stageError) Unwrap() error { return e.err }
+
+// doSwitch makes vid live: zero-downtime while an instance runs and is healthy enough to serve (running or
+// unhealthy), else a stored switch and a (re)start through the supervisor.
+func (s *Service) doSwitch(appID, vid string, kind switchKind, actor Actor) (err error) {
+	ctx := s.opCtx
+	a, err := s.repo.Get(ctx, s.st.DB, appID)
+	if err != nil {
+		return err
+	}
+	v, err := s.repo.Version(ctx, s.st.DB, appID, vid)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		var se *stageError
+		if err != nil && errors.As(err, &se) && s.opCtx.Err() == nil {
+			s.deployFailed(a, v, se.stage, se.err)
+		}
+	}()
+	if v.Status != VersionReady {
+		return fmt.Errorf("version %d is %s", v.Number, v.Status)
+	}
+	r := s.runOf(appID)
+	snap := s.snapshot(appID)
+	live := r != nil && a.DesiredState == DesiredRunning && snap.PID != 0 &&
+		(snap.State == StateRunning || snap.State == StateUnhealthy)
+	if live {
+		err = s.switchLive(ctx, a, v, kind, r)
+	} else {
+		err = s.switchCold(ctx, a, v, kind, r)
+	}
+	if err != nil {
+		return err
+	}
+	if kind != switchRestart {
+		s.publishDeployed(a, v)
+	}
+	s.events.Resolve(events.AppDeployFailed, a.ID)
+	return nil
+}
+
+// store writes the switch to vid (not for a restart) and the instance port in one ChangeApps (nginx follows).
+func (s *Service) store(ctx context.Context, a App, vid string, kind switchKind, port int) error {
+	return s.hosts.ChangeApps(ctx, "app "+a.Name+" deploy", func(ctx context.Context, tx *sql.Tx, _ hosts.State) error {
+		cur, err := s.repo.Get(ctx, tx, a.ID)
+		if err != nil {
+			return err
+		}
+		if kind != switchRestart && cur.ActiveVersionID != vid {
+			if err := s.repo.SetActive(ctx, tx, a.ID, vid, cur.ActiveVersionID, s.stamp()); err != nil {
+				return err
+			}
+		}
+		if port == 0 {
+			port = cur.Port
+		}
+		return s.repo.SetRuntimeState(ctx, tx, a.ID, port, cur.DesiredState, "")
+	})
+}
+
+// switchLive is the zero-downtime path (Ruling 19): start B on a new port, wait until healthy, store the switch
+// (nginx moves to B), hand B to the supervisor, drain, stop A, end what A left behind.
+func (s *Service) switchLive(ctx context.Context, a App, v Version, kind switchKind, r *appRun) error {
+	rt, err := s.runtimeDir(a)
+	if err != nil {
+		return &stageError{StageStart, err}
+	}
+	select {
+	case s.startSlots <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	b, err := s.launch(ctx, a, v, rt, 0, false)
+	<-s.startSlots
+	if err != nil {
+		s.npmeLine(a.ID, "start failed: "+err.Error())
+		return &stageError{StageStart, err}
+	}
+	stopB := func() {
+		b.Stop(stopTimeoutOf(a))
+		s.sweepOthers(a.ID, a.UID)
+	}
+	s.updateDeploy(a.ID, v.ID, func(d *Deploy) { d.Stage = DeployHealth })
+	if err := s.awaitHealthy(ctx, a, b); err != nil {
+		stopB()
+		return &stageError{StageHealth, err}
+	}
+	s.updateDeploy(a.ID, v.ID, func(d *Deploy) { d.Stage = DeploySwitching })
+	if err := s.store(ctx, a, v.ID, kind, b.Port); err != nil {
+		if !s.portStored(a.ID, b.Port) {
+			stopB()
+			return &stageError{StageSwitch, err}
+		}
+		// Stored, but nginx did not reload: the next reload routes to B.
+		s.log.Error("app deploy stored but nginx was not reloaded", "app", a.Name, "error", err)
+	}
+	old, ok := r.sup.Adopt(b)
+	if !ok {
+		// The app stopped, crashed or is restarting meanwhile: the switch is stored; the supervisor starts the new
+		// version on the stored port when the app should run.
+		b.Stop(stopTimeoutOf(a))
+		if cur, err := s.repo.Get(context.WithoutCancel(ctx), s.st.DB, a.ID); err == nil && cur.DesiredState == DesiredRunning && !s.isClosed() {
+			r.sup.Start()
+		}
+		return nil
+	}
+	select {
+	case <-time.After(s.drain):
+	case <-ctx.Done():
+	}
+	old.Stop(stopTimeoutOf(a))
+	s.sweepOthers(a.ID, a.UID)
+	return nil
+}
+
+// awaitHealthy polls the new instance until its health check passes, it exits or the start timeout ends.
+func (s *Service) awaitHealthy(ctx context.Context, a App, b *Instance) error {
+	chk := s.checker(a)
+	timeout := s.startTimeoutOf(a)
+	deadline := time.Now().Add(timeout)
+	done := b.Done()
+	for {
+		cctx, cancel := context.WithTimeout(ctx, healthTimeout)
+		err := chk.Check(cctx, b.Port)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("the new instance did not become healthy within %s: %v", timeout, err)
+		}
+		select {
+		case e := <-done:
+			return fmt.Errorf("the new instance exited during its start (%s)", exitText(e))
+		case <-time.After(s.poll):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func exitText(e Exit) string {
+	if e.Signal != "" {
+		return "signal " + e.Signal
+	}
+	return fmt.Sprintf("exit code %d", e.Code)
+}
+
+// switchCold stores the switch and (re)starts the app through its supervisor when it should run; it waits until the
+// new instance runs or the start failed.
+func (s *Service) switchCold(ctx context.Context, a App, v Version, kind switchKind, r *appRun) error {
+	s.updateDeploy(a.ID, v.ID, func(d *Deploy) { d.Stage = DeploySwitching })
+	if err := s.store(ctx, a, v.ID, kind, 0); err != nil {
+		var se error = err
+		if cur, gerr := s.repo.Get(context.WithoutCancel(ctx), s.st.DB, a.ID); gerr == nil && (kind == switchRestart || cur.ActiveVersionID == v.ID) {
+			s.log.Error("app deploy stored but nginx was not reloaded", "app", a.Name, "error", err)
+			se = nil
+		}
+		if se != nil {
+			return &stageError{StageSwitch, se}
+		}
+	}
+	if r == nil || a.DesiredState != DesiredRunning || s.isClosed() {
+		return nil
+	}
+	s.updateDeploy(a.ID, v.ID, func(d *Deploy) { d.Stage = DeployStarting })
+	if snap := r.sup.Snapshot(); snap.State != StateStopped || snap.PID != 0 {
+		select {
+		case <-r.sup.Stop(0):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	t0 := time.Now()
+	r.sup.Start()
+	limit := time.After(s.startTimeoutOf(a) + 30*time.Second)
+	tick := time.NewTicker(max(s.poll/10, 10*time.Millisecond))
+	defer tick.Stop()
+	for {
+		snap := r.sup.Snapshot()
+		if !snap.Since.Before(t0) {
+			switch snap.State {
+			case StateRunning:
+				return nil
+			case StateStarting:
+				s.updateDeploy(a.ID, v.ID, func(d *Deploy) { d.Stage = DeployHealth })
+			case StateBackoff, StateCrashed, StateStopped:
+				msg := "the new instance did not start"
+				if snap.LastExit != nil {
+					msg += " (" + exitText(*snap.LastExit) + ")"
+				}
+				return &stageError{StageHealth, errors.New(msg)}
+			}
+		}
+		select {
+		case <-tick.C:
+		case <-limit:
+			return &stageError{StageHealth, errors.New("the new instance did not become healthy in time")}
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// publishDeployed raises app.deployed for a version that went live.
+func (s *Service) publishDeployed(a App, v Version) {
+	s.events.Publish(events.Event{
+		Type: events.AppDeployed, Key: a.ID + ":" + v.ID, HostIDs: s.hostIDs(context.Background(), a.ID),
+		Title:   fmt.Sprintf("App deployed: %s #%d", a.Name, v.Number),
+		Message: fmt.Sprintf("Version %d of %s is live.", v.Number, a.Name),
+		Fields: map[string]string{
+			"app_id": a.ID, "app_name": a.Name, "version_id": v.ID, "version_number": fmt.Sprint(v.Number),
+			"label": v.Label, "source": string(v.Source),
+		},
+		Path: "/apps/" + a.ID,
+		Time: s.now(),
+	})
+}

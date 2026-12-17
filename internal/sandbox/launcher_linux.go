@@ -22,7 +22,7 @@ import (
 
 // ExecMain is "npme sandbox-exec": reads the Spec from fd 3, applies Ruling 6 in order and execs (run/build) or
 // runs the Go mode (extract/clean/du). It returns an exit code only on failure: 70 = spec/credential check,
-// 71 = rlimit/oom/nice, 72 = landlock, 73 = seccomp, 74 = exec, 75 = mode error.
+// 71 = rlimit/oom/nice, 72 = landlock, 73 = seccomp, 74 = exec, 75 = mode error, 76 = mode out of disk space.
 func ExecMain(args []string) int {
 	// Never unlocked: nice is set per thread and the exec runs on this thread.
 	runtime.LockOSThread()
@@ -70,7 +70,7 @@ func ExecMain(args []string) int {
 		return fail(ExitExec, fmt.Errorf("exec %s: %w", s.Argv[0], err))
 	}
 	if err := RunGoMode(context.Background(), s, os.Stdin, os.Stdout); err != nil {
-		return fail(ExitMode, err)
+		return fail(ModeExitCode(err), err)
 	}
 	return 0
 }
