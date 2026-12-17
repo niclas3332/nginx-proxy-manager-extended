@@ -39,6 +39,8 @@ export function useErrorRows(params: Record<string, string>) {
     },
     getNextPageParam: (last) => last.next || undefined,
     ...reports,
+    // After "Load more" the list stays as loaded (no refetch of every page every 30 s) until Refresh or a filter change.
+    refetchInterval: (q) => ((q.state.data?.pages.length ?? 0) > 1 ? false : refetchInterval),
   });
 }
 

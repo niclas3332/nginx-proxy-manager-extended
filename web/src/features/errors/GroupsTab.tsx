@@ -108,7 +108,7 @@ function GroupTable({ groups, filters, hostNames, now }: { groups: ErrorGroup[];
                 {formatRelative(g.last_seen, now)}
               </TD>
               <TD className="hidden max-w-sm min-w-60 text-[13px] text-muted lg:table-cell">
-                <span className="line-clamp-2 break-words" title={g.message}>
+                <span className="line-clamp-2 [overflow-wrap:anywhere]" title={g.message}>
                   {g.message || "–"}
                 </span>
               </TD>

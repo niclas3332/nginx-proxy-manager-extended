@@ -1,4 +1,5 @@
 import { RotateCw } from "lucide-react";
+import { useEffect } from "react";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -79,7 +80,7 @@ function Rows({ rows, hostNames, now }: { rows: ErrorRow[]; hostNames: Map<strin
                 </span>
               </TD>
               <TD className="hidden max-w-sm min-w-60 text-[13px] text-muted lg:table-cell">
-                <span className="line-clamp-2 break-words" title={r.message}>
+                <span className="line-clamp-2 [overflow-wrap:anywhere]" title={r.message}>
                   {r.message || "–"}
                 </span>
               </TD>
@@ -103,13 +104,18 @@ export function RawTab({
   filters,
   hostNames,
   onClear,
+  onPages,
 }: {
   params: Record<string, string>;
   filters: ErrorFilters;
   hostNames: Map<string, string> | null;
   onClear: () => void;
+  /** Number of loaded pages, so the page keeps the range while more than one is shown. */
+  onPages: (n: number) => void;
 }) {
   const query = useErrorRows(params);
+  const pages = query.data?.pages.length ?? 0;
+  useEffect(() => onPages(pages), [pages, onPages]);
   const rows = query.data?.pages.flatMap((p) => p.errors) ?? [];
   if (query.isPending) return <SkeletonRows rows={8} />;
   if (query.isError && rows.length === 0) {

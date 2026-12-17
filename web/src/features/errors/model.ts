@@ -15,6 +15,9 @@ export type ErrorSource = "request" | "stream" | "system";
 // API rejects with 422.
 export type ErrorFilters = { range: ErrorRange; host?: string; cause?: string; status?: number; source?: ErrorSource; domain?: string; path?: string };
 
+/** The server's default raw retention; used for the range when the analytics settings cannot be read. */
+export const DEFAULT_RAW_DAYS = 30;
+
 export const ERROR_RANGES: ErrorRange[] = ["1h", "24h", "7d", "30d"];
 export const ERROR_SOURCES: ErrorSource[] = ["request", "stream", "system"];
 
@@ -101,6 +104,15 @@ export function errorRange(f: ErrorFilters, now: number, rawDays?: number): { fr
     }
   }
   return { from, to, clipped };
+}
+
+/**
+ * Whether the 30 s timer may move the range into a new minute. Not while the Raw tab holds pages loaded with
+ * "Load more": a new range is a new list that starts again at page 1. Filter changes, tab focus and Refresh still
+ * move it.
+ */
+export function timerMayMoveRange(tab: "groups" | "raw" | "incidents", rawPages: number): boolean {
+  return tab !== "raw" || rawPages <= 1;
 }
 
 /** Query parameters of the error queries: from, to and the filters (never empty values). */

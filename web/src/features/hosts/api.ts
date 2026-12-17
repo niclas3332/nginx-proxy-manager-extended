@@ -74,9 +74,11 @@ export function useCertificates() {
   });
 }
 
-export function useAnalyticsSettings() {
+/** enabled false skips the request (no analytics:read). */
+export function useAnalyticsSettings(enabled = true) {
   return useQuery({
     queryKey: qk.analyticsSettings,
+    enabled,
     queryFn: async (): Promise<AnalyticsSettings> => unwrap(await api.GET("/api/v1/settings/analytics")),
     retry: analyticsRetry,
   });

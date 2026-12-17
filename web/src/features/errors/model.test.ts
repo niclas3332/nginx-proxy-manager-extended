@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { errorSearch, formatRate, parseErrorSearch, rawFiltersForGroup, type ErrorGroup } from "./model";
+import { errorSearch, formatRate, parseErrorSearch, rawFiltersForGroup, timerMayMoveRange, type ErrorGroup } from "./model";
 
 const group = (g: Partial<ErrorGroup>): ErrorGroup => ({
   host_id: "",
@@ -33,6 +33,14 @@ describe("rawFiltersForGroup", () => {
   });
   it("leaves out fields the group does not have", () => {
     expect(rawFiltersForGroup(group({ cause: "dns_failed" }), { range: "1h" })).toEqual({ range: "1h", cause: "dns_failed" });
+  });
+});
+
+describe("timerMayMoveRange", () => {
+  it("keeps the range while the Raw tab holds more than one page", () => {
+    expect(timerMayMoveRange("raw", 1)).toBe(true);
+    expect(timerMayMoveRange("raw", 2)).toBe(false);
+    expect(timerMayMoveRange("groups", 3)).toBe(true);
   });
 });
 
