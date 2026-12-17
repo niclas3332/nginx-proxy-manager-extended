@@ -375,7 +375,7 @@ test.describe.serial("smoke", () => {
       await expect(toggle).toHaveAttribute("aria-checked", String(!on));
       await toggle.click();
       await page.getByRole("button", { name: "Save scanner settings" }).click();
-      await expect(page.getByText("Scanner settings saved")).toBeVisible();
+      await expect(page.getByText("Scanner settings saved", { exact: true })).toBeVisible();
     };
     let restored = false;
     try {

@@ -428,8 +428,10 @@ func (s *Service) runBuild(j buildJob) {
 		return
 	}
 	if exitErr != nil {
-		s.finishDeploy(a.ID, v.ID, exitErr)
+		// The event first: finishDeploy wakes WaitDeploy, and a waiter must find the event already published (the
+		// switch path does the same).
 		s.deployFailed(a, v, StageBuild, exitErr, "The live version did not change.")
+		s.finishDeploy(a.ID, v.ID, exitErr)
 		return
 	}
 	s.prune(ctx, a.ID)
@@ -461,9 +463,11 @@ func (s *Service) build(a App, v Version, timeout time.Duration) error {
 		RODirs: []string{rt}, RWDirs: []string{appDir, home, tmp}, ConnectPorts: a.Config.ConnectPorts,
 	}
 	// A Laravel version links storage to the kept folder: artisan storage:link, config:cache and view:cache write there.
+	// The grant is the parent <app>/data, never the storage folder itself: the app may replace storage with a symlink
+	// (to /, for example), and Landlock would follow it; <app>/data lives in npme's folder, so the app cannot replace it.
 	if storage := s.layout.StorageDir(a.ID); a.Runtime == RuntimePHP {
 		if target, err := os.Readlink(filepath.Join(appDir, "storage")); err == nil && target == storage {
-			spec.RWDirs = append(spec.RWDirs, storage)
+			spec.RWDirs = append(spec.RWDirs, filepath.Dir(storage))
 		}
 	}
 	ctx, cancel := context.WithTimeout(s.opCtx, timeout)

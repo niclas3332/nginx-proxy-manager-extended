@@ -92,6 +92,10 @@ func keepStorage(dst, target string) error {
 	if err := os.Symlink(target, src); err != nil {
 		return fmt.Errorf("keep the storage folder: %w", err)
 	}
+	// nginx (group G) passes through <app>/data to storage/app/public; a data folder made before that was 0700.
+	if err := os.Chmod(filepath.Dir(target), 0o710); err != nil {
+		return fmt.Errorf("keep the storage folder: %w", err)
+	}
 	return nil
 }
 

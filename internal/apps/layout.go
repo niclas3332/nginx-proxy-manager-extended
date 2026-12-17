@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // Layout is the file layout of apps mode (Ruling 12). AppsDir = <data>/apps, RunDir = npme's run folder (health
@@ -66,7 +67,9 @@ func (l Layout) Ensure(a App) error {
 		if err != nil {
 			return err
 		}
-		if created && d.owned {
+		if created && d.owned || d.owned && d.gid != a.UID && groupOf(d.path) != d.gid {
+			// An existing data folder of an app created before Ruling P13-L has group = app gid: it gets group G (the
+			// launcher's Laravel step sets 0710, as the app uid). Never recursive.
 			if err := l.chown(d.path, a.UID, d.gid); err != nil {
 				return fmt.Errorf("apps: chown %s: %w", d.path, err)
 			}
@@ -114,4 +117,16 @@ func (l Layout) mkdir(path string, mode fs.FileMode) (bool, error) {
 		return false, fmt.Errorf("apps: %w", err)
 	}
 	return true, nil
+}
+
+// groupOf returns the group of path (not following a link), or -1.
+func groupOf(path string) int {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return -1
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return int(st.Gid)
+	}
+	return -1
 }
