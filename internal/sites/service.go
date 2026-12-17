@@ -126,7 +126,8 @@ type Service struct {
 	now     func() time.Time
 	log     *slog.Logger
 
-	gh *githubClient
+	gh      *githubClient
+	uploads *UploadURLs
 
 	slots chan struct{}
 
@@ -154,23 +155,29 @@ func New(o Options) *Service {
 	return &Service{
 		st: o.Store, repo: NewRepo(o.Store, o.Now), box: o.Box, audit: o.Audit, events: o.Events, metrics: o.Metrics,
 		hosts: o.Hosts, files: layout{dir: o.Dir}, limits: DefaultLimits, now: o.Now, log: o.Log,
-		gh:    newGitHubClient(o.GitHubBaseURL, o.HTTPClient, o.Version, o.Now),
-		slots: make(chan struct{}, maxDeploys), busy: map[string]bool{}, locks: map[string]*sync.Mutex{},
+		gh:      newGitHubClient(o.GitHubBaseURL, o.HTTPClient, o.Version, o.Now),
+		uploads: NewUploadURLs(o.Now),
+		slots:   make(chan struct{}, maxDeploys), busy: map[string]bool{}, locks: map[string]*sync.Mutex{},
 		checking: map[string]bool{},
 	}
 }
 
-// Run runs the background work of the sites until ctx ends: the GitHub release poller (every 30 s). A release
-// download in flight is cancelled with ctx and its temporary files are removed.
+// Run runs the background work of the sites until ctx ends: the GitHub release poller (every 30 s) and the sweeper
+// of expired upload URLs (every minute). A release download in flight is cancelled with ctx and its temporary
+// files are removed.
 func (s *Service) Run(ctx context.Context) {
 	t := time.NewTicker(pollInterval)
 	defer t.Stop()
+	sweep := time.NewTicker(time.Minute)
+	defer sweep.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 			s.pollDue(ctx)
+		case <-sweep.C:
+			s.uploads.Sweep()
 		}
 	}
 }

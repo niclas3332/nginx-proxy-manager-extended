@@ -1,0 +1,68 @@
+package sites
+
+import (
+	"encoding/base64"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+)
+
+func TestUploadURLs(t *testing.T) {
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	u := NewUploadURLs(func() time.Time { return now })
+	g := UploadGrant{SiteID: "site-a", Principal: authz.Principal{Kind: authz.PrincipalToken, TokenID: "t1"}, Activate: true, Label: "abc"}
+
+	secret, err := u.Create(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := base64.RawURLEncoding.DecodeString(secret); len(secret) != 43 || err != nil || len(raw) != 32 {
+		t.Fatalf("secret %q (%d characters): %v", secret, len(secret), err)
+	}
+	for range 2 {
+		got, err := u.Peek(secret)
+		if err != nil || got.SiteID != "site-a" || got.Label != "abc" || !got.ExpiresAt.Equal(now.Add(UploadURLTTL)) {
+			t.Fatalf("peek: %+v %v", got, err)
+		}
+	}
+	if _, err := u.Take(secret); err != nil {
+		t.Fatalf("take: %v", err)
+	}
+	if _, err := u.Take(secret); !errors.Is(err, ErrUploadURLInvalid) {
+		t.Fatalf("second take: %v", err)
+	}
+	if _, err := u.Peek("not-a-secret"); !errors.Is(err, ErrUploadURLInvalid) {
+		t.Fatalf("unknown: %v", err)
+	}
+
+	old, err := u.Create(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(16 * time.Minute)
+	if _, err := u.Peek(old); !errors.Is(err, ErrUploadURLInvalid) {
+		t.Fatalf("expired peek: %v", err)
+	}
+	if _, err := u.Take(old); !errors.Is(err, ErrUploadURLInvalid) {
+		t.Fatalf("expired take: %v", err)
+	}
+
+	for i := range maxUploadURLs {
+		if _, err := u.Create(g); err != nil {
+			t.Fatalf("create %d: %v", i+1, err)
+		}
+	}
+	if _, err := u.Create(g); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("create %d: %v", maxUploadURLs+1, err)
+	}
+	now = now.Add(16 * time.Minute)
+	u.Sweep()
+	if n := len(u.grants); n != 0 {
+		t.Fatalf("after sweep: %d outstanding", n)
+	}
+	if _, err := u.Create(g); err != nil {
+		t.Fatalf("create after sweep: %v", err)
+	}
+}

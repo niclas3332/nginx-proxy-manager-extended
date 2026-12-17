@@ -21,7 +21,7 @@ import (
 const argHint = "Fix the argument named in the detail; the tool's input schema lists every argument."
 
 // Call runs t as an in-process request to apiHandler with the credentials of outer (the /mcp HTTP request:
-// Authorization, User-Agent, RemoteAddr) and returns the MCP result. It never returns a protocol error: every
+// Authorization, User-Agent, RemoteAddr) and its base URL (api.BaseURL) and returns the MCP result. It never returns a protocol error: every
 // failure is a tool error (IsError, one text content = problem JSON). code is the problem code, "" on success.
 // A panic in apiHandler is recovered and logged to log (nil: slog.Default()) and becomes internal_error.
 func Call(ctx context.Context, apiHandler http.Handler, outer *http.Request, t Tool, args json.RawMessage, log *slog.Logger) (res *mcp.CallToolResult, code string) {
@@ -30,6 +30,8 @@ func Call(ctx context.Context, apiHandler http.Handler, outer *http.Request, t T
 		return toolError(api.Err(http.StatusUnprocessableEntity, "invalid_input", perr, argHint))
 	}
 
+	// The tool's request sees the address the client used for /mcp (one-time upload URLs are built from it).
+	ctx = api.WithBaseURL(ctx, api.BaseURL(outer.Context()))
 	var in *http.Request
 	var err error
 	if body != nil {

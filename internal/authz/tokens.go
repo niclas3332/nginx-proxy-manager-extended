@@ -245,6 +245,24 @@ func (t *Tokens) Authenticate(ctx context.Context, plaintext, ip string) (Princi
 	return p, nil
 }
 
+// Active checks that the token with this ID can still be used, with the rules of Authenticate: ErrTokenInvalid
+// when it is missing, revoked or expired. It does not record a use.
+func (t *Tokens) Active(ctx context.Context, id string) error {
+	var expiresAt, revokedAt sql.NullInt64
+	err := t.s.DB.QueryRowContext(ctx, t.s.Rebind(
+		"SELECT expires_at, revoked_at FROM api_tokens WHERE id = ?"), id).Scan(&expiresAt, &revokedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrTokenInvalid
+	}
+	if err != nil {
+		return err
+	}
+	if revokedAt.Valid || (expiresAt.Valid && expiresAt.Int64 <= t.now().UTC().UnixMilli()) {
+		return ErrTokenInvalid
+	}
+	return nil
+}
+
 // List returns all tokens that are not revoked, oldest first.
 func (t *Tokens) List(ctx context.Context) ([]Token, error) {
 	rows, err := t.s.DB.QueryContext(ctx, t.s.Rebind(

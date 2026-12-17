@@ -150,6 +150,44 @@ func TestRevokedAndExpiredTokensRejected(t *testing.T) {
 	})
 }
 
+func TestTokenActive(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		now := fixedNow
+		tk := NewTokens(s, func() time.Time { return now })
+		grants := []Grant{{ScopeHostsRead, KindAll, "*"}}
+
+		_, tokR, err := tk.Create(ctx, admin(), "r", grants, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exp := now.Add(time.Hour)
+		_, tokE, err := tk.Create(ctx, admin(), "e", grants, &exp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tk.Active(ctx, tokR.ID); err != nil {
+			t.Errorf("fresh: %v", err)
+		}
+		if err := tk.Revoke(ctx, tokR.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := tk.Active(ctx, tokR.ID); !errors.Is(err, ErrTokenInvalid) {
+			t.Errorf("revoked: %v", err)
+		}
+		if err := tk.Active(ctx, tokE.ID); err != nil {
+			t.Errorf("not yet expired: %v", err)
+		}
+		now = now.Add(2 * time.Hour)
+		if err := tk.Active(ctx, tokE.ID); !errors.Is(err, ErrTokenInvalid) {
+			t.Errorf("expired: %v", err)
+		}
+		if err := tk.Active(ctx, "00000000000000000000000000000000"); !errors.Is(err, ErrTokenInvalid) {
+			t.Errorf("unknown: %v", err)
+		}
+	})
+}
+
 func TestAuthenticateRejections(t *testing.T) {
 	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
 		ctx := context.Background()
