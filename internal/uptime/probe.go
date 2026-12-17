@@ -1,0 +1,250 @@
+package uptime
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// Outcome is the result of one check. Error is one of the fixed classes of Ruling 13, never a target, address or
+// response content.
+type Outcome struct {
+	OK, Unknown  bool
+	MS           int       // -1 = none
+	StatusCode   int       // http only
+	Error        string    // a fixed class; "" when OK
+	CertNotAfter time.Time // https and cert checks
+}
+
+// Prober runs the checks. Use it as a pointer; it must not be copied after the first check.
+type Prober struct {
+	Version  string        // User-Agent npme-uptime/<version>
+	Resolver *net.Resolver // nil = net.DefaultResolver
+	Now      func() time.Time
+
+	once       sync.Once
+	transports [2]*http.Transport // [0] verifies TLS, [1] does not
+}
+
+var errTooManyRedirects = errors.New("too many redirects")
+
+func failed(class string) Outcome { return Outcome{MS: -1, Error: class} }
+
+func sinceMS(start time.Time) int { return int(time.Since(start) / time.Millisecond) }
+
+func (p *Prober) now() time.Time {
+	if p.Now != nil {
+		return p.Now()
+	}
+	return time.Now()
+}
+
+// Check runs one check of m; ctx carries the monitor timeout.
+func (p *Prober) Check(ctx context.Context, m Monitor) Outcome {
+	switch {
+	case m.Type == TypeHTTP && m.HTTP != nil:
+		return p.checkHTTP(ctx, m.HTTP)
+	case m.Type == TypeTCP && m.TCP != nil:
+		return p.checkTCP(ctx, m.TCP)
+	case m.Type == TypePing && m.Ping != nil:
+		return ping(ctx, p.Resolver, m.Ping.Host)
+	case m.Type == TypeCert && m.Cert != nil:
+		return p.checkCert(ctx, m.Cert)
+	}
+	return Outcome{Unknown: true, MS: -1}
+}
+
+func (p *Prober) dialer() *net.Dialer { return &net.Dialer{Resolver: p.Resolver} }
+
+func (p *Prober) transport(verify bool) *http.Transport {
+	p.once.Do(func() {
+		for i, skip := range []bool{false, true} {
+			p.transports[i] = &http.Transport{
+				Proxy:                  nil,
+				DialContext:            p.dialer().DialContext,
+				TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: skip}, //nolint:gosec // verify_tls off is the owner's choice
+				DisableKeepAlives:      true,
+				MaxResponseHeaderBytes: 64 << 10,
+			}
+		}
+	})
+	if verify {
+		return p.transports[0]
+	}
+	return p.transports[1]
+}
+
+func (p *Prober) checkHTTP(ctx context.Context, c *HTTPConfig) Outcome {
+	client := &http.Client{
+		Transport: p.transport(c.VerifyTLS),
+		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+			if !c.FollowRedirects {
+				return http.ErrUseLastResponse
+			}
+			if len(via) > maxRedirects {
+				return errTooManyRedirects
+			}
+			return nil
+		},
+	}
+	req, err := http.NewRequestWithContext(ctx, c.Method, c.URL, nil)
+	if err != nil {
+		return failed("connection failed")
+	}
+	if c.HostHeader != "" {
+		req.Host = c.HostHeader
+	}
+	req.Header.Set("User-Agent", "npme-uptime/"+p.Version)
+
+	start := time.Now()
+	resp, err := client.Do(req)
+	if err != nil {
+		return failed(classify(err))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	out := Outcome{MS: sinceMS(start), StatusCode: resp.StatusCode}
+	if resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
+		out.CertNotAfter = resp.TLS.PeerCertificates[0].NotAfter
+	}
+
+	if !statusExpected(c.ExpectedStatus, resp.StatusCode) {
+		out.Error = "HTTP " + strconv.Itoa(resp.StatusCode)
+		return out
+	}
+	if c.Keyword != "" && c.Method != http.MethodHead {
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyRead))
+		if err != nil {
+			out.Error = classify(err)
+			return out
+		}
+		found := bytes.Contains(body, []byte(c.Keyword))
+		switch {
+		case c.KeywordMode == "absent" && found:
+			out.Error = "keyword found"
+			return out
+		case c.KeywordMode != "absent" && !found:
+			out.Error = "keyword not found"
+			return out
+		}
+	}
+	if c.MaxResponseMS > 0 && out.MS > c.MaxResponseMS {
+		out.Error = fmt.Sprintf("slow: %d ms", out.MS)
+		return out
+	}
+	out.OK = true
+	return out
+}
+
+func statusExpected(expected string, code int) bool {
+	ranges, err := ParseExpectedStatus(expected)
+	if err != nil {
+		return false
+	}
+	for _, r := range ranges {
+		if code >= r[0] && code <= r[1] {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Prober) checkTCP(ctx context.Context, c *TCPConfig) Outcome {
+	start := time.Now()
+	conn, err := p.dialer().DialContext(ctx, "tcp", net.JoinHostPort(c.Host, strconv.Itoa(c.Port)))
+	if err != nil {
+		return failed(classify(err))
+	}
+	out := Outcome{OK: true, MS: sinceMS(start)}
+	_ = conn.Close()
+	return out
+}
+
+func (p *Prober) checkCert(ctx context.Context, c *CertConfig) Outcome {
+	d := &tls.Dialer{
+		NetDialer: p.dialer(),
+		Config:    &tls.Config{MinVersion: tls.VersionTLS12, ServerName: c.ServerName, InsecureSkipVerify: !c.Verify}, //nolint:gosec // verify off is the owner's choice
+	}
+	start := time.Now()
+	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(c.Host, strconv.Itoa(c.Port)))
+	if err != nil {
+		return failed(classify(err))
+	}
+	defer func() { _ = conn.Close() }()
+	out := Outcome{MS: sinceMS(start)}
+	certs := conn.(*tls.Conn).ConnectionState().PeerCertificates
+	if len(certs) == 0 {
+		out.Error = "TLS error"
+		return out
+	}
+	out.CertNotAfter = certs[0].NotAfter
+	left := out.CertNotAfter.Sub(p.now())
+	if left <= 0 {
+		out.Error = "certificate expired"
+		return out
+	}
+	if n := int(left / (24 * time.Hour)); n < c.Days {
+		out.Error = fmt.Sprintf("certificate expires in %d days", n)
+		return out
+	}
+	out.OK = true
+	return out
+}
+
+// classify maps an error to a fixed class of Ruling 13.
+func classify(err error) string {
+	var (
+		dnsErr      *net.DNSError
+		hostErr     x509.HostnameError
+		unknownAuth x509.UnknownAuthorityError
+		invalid     x509.CertificateInvalidError
+		verifyErr   *tls.CertificateVerificationError
+		recordErr   tls.RecordHeaderError
+		alertErr    tls.AlertError
+		netErr      net.Error
+	)
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, errTooManyRedirects):
+		return "too many redirects"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.As(err, &dnsErr):
+		return "DNS lookup failed"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused"
+	case errors.As(err, &hostErr):
+		return "certificate name mismatch"
+	case errors.As(err, &invalid) && invalid.Reason == x509.Expired:
+		return "certificate expired"
+	case errors.As(err, &unknownAuth), errors.As(err, &invalid), errors.As(err, &verifyErr):
+		return "certificate not trusted"
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return "timeout"
+	case errors.As(err, &recordErr), errors.As(err, &alertErr), isTLSText(err):
+		return "TLS error"
+	}
+	return "connection failed"
+}
+
+// isTLSText reports whether the innermost error is one of the plain "tls: …" errors of crypto/tls.
+func isTLSText(err error) bool {
+	for {
+		next := errors.Unwrap(err)
+		if next == nil {
+			return strings.Contains(err.Error(), "tls: ")
+		}
+		err = next
+	}
+}
