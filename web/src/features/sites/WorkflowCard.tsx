@@ -145,7 +145,8 @@ export function WorkflowCard({ site }: { site: Site }) {
   const problem = wf.isError ? toProblem(wf.error) : null;
   const errs = problem ? fieldErrors(problem) : {};
   const placedKeys = ["branch", "package_manager", "node_version", "build_command", "output_dir", "host_id"];
-  const unplaced = problem && !placedKeys.some((k) => k in errs) ? problem : null;
+  // A problem goes to the alert when no input shows it (for example asset_name of the release source).
+  const unplaced = problem && (Object.keys(errs).length === 0 || Object.keys(errs).some((k) => !placedKeys.includes(k))) ? problem : null;
   const bcPlaceholder = inputs.packageManager === "pnpm" ? "pnpm run build" : inputs.packageManager === "none" ? "No build step" : "npm run build";
 
   return (
@@ -175,7 +176,9 @@ export function WorkflowCard({ site }: { site: Site }) {
               error={errs.host_id}
               className="sm:col-span-2 lg:col-span-3"
               help={
-                endpointHosts.length === 0 && !hosts.isPending ? (
+                hosts.isError ? (
+                  "The host list could not be loaded. Choosing a deploy host needs the hosts:read permission."
+                ) : endpointHosts.length === 0 && !hosts.isPending ? (
                   <>
                     No host accepts deploys yet. Turn on Deploy endpoint on a host with a certificate.{" "}
                     <Link to="/hosts" className="text-accent hover:underline">
@@ -233,8 +236,11 @@ export function WorkflowCard({ site }: { site: Site }) {
           {!ready ? (
             <p className="text-[13px] text-muted">Choose a deploy host to get the workflow.</p>
           ) : wf.isError ? (
-            // The detail already names the field (for example asset_name of the release source): no second list.
-            <ProblemAlert problem={unplaced ?? { status: 422, code: "invalid_input", detail: "Fix the fields marked in red." }} fields={Object.keys(errs)} />
+            // Not listed again: errors shown at the inputs, and the field the detail already names ("asset_name: …").
+            <ProblemAlert
+              problem={unplaced ?? { status: 422, code: "invalid_input", detail: "Fix the fields marked in red." }}
+              fields={Object.keys(errs).filter((k) => placedKeys.includes(k) || problem?.detail?.startsWith(`${k}:`))}
+            />
           ) : wf.data ? (
             // While new inputs load, the last workflow stays visible but dimmed.
             <div className={wf.isPlaceholderData ? "opacity-60" : undefined} aria-busy={wf.isPlaceholderData}>

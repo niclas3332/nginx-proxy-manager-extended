@@ -246,7 +246,7 @@ function SourceForm({ site, rs }: { site: Site; rs: ReleaseSource | null }) {
             <Input
               id={`${id}-token`}
               type="password"
-              autoComplete="off"
+              autoComplete="new-password"
               aria-label="GitHub token"
               aria-invalid={err("token") ? true : undefined}
               placeholder={rs?.token_set ? "New token" : "Optional, for private repositories"}
@@ -331,8 +331,8 @@ export function ReleaseSourceCard({ site }: { site: Site }) {
       <QueryState query={rs} loading={<Skeleton className="h-40" />}>
         {(source) => (
           <div className="space-y-6">
-            {/* Remounted when the source is created or removed, so the form starts from the stored state. */}
-            <SourceForm key={source ? "set" : "none"} site={site} rs={source} />
+            {/* Remounted for another site and when the source is created or removed, so the form starts from the stored state. */}
+            <SourceForm key={`${site.id}:${source ? "set" : "none"}`} site={site} rs={source} />
             {source && <Status site={site} rs={source} />}
           </div>
         )}

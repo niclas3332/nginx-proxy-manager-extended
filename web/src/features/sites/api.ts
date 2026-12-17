@@ -213,8 +213,15 @@ export function uploadSiteVersion(
       }
       reject(new ApiError(uploadProblem(xhr.status, xhr.responseText, xhr.statusText)));
     };
-    xhr.onerror = () => reject(new Error("The upload failed: npme could not be reached or closed the connection."));
-    xhr.onabort = () => reject(new DOMException("The upload was cancelled.", "AbortError"));
+    // The server may have stored (and activated) the version before the connection broke or the user cancelled.
+    xhr.onerror = () => {
+      void invalidateSites();
+      reject(new Error("The upload failed: npme could not be reached or closed the connection."));
+    };
+    xhr.onabort = () => {
+      void invalidateSites();
+      reject(new DOMException("The upload was cancelled.", "AbortError"));
+    };
     if (signal.aborted) {
       reject(new DOMException("The upload was cancelled.", "AbortError"));
       return;

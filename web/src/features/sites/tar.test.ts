@@ -25,6 +25,13 @@ describe("tarHeader", () => {
     expect(text(h, 0, 49)).toBe("c".repeat(49));
   });
 
+  it("splits a UTF-8 path on the bytes at a slash", () => {
+    const dir = "ü".repeat(40) + "/" + "a".repeat(20); // 101 bytes
+    const h = tarHeader(`${dir}/${"ä".repeat(24)}`, 0, 0); // 150 bytes
+    expect(text(h, 345, 345 + 101)).toBe(dir);
+    expect(text(h, 0, 48)).toBe("ä".repeat(24));
+  });
+
   it("rejects a path that fits neither field", () => {
     const path = "x".repeat(300);
     expect(() => tarHeader(path, 0, 0)).toThrow(path);

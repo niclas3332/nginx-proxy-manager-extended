@@ -10,7 +10,7 @@ import { cn } from "../../lib/cn";
 import { formatBytes, formatNumber } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { maxUploadBytes, uploadSiteVersion, type Site, type UploadResult } from "./api";
-import { tarBytes, type TarEntry } from "./tar";
+import { tarHeader } from "./tar";
 
 /** Server limits of an archive (422 site_archive_invalid); checked before the browser reads the files. */
 const maxFiles = 20_000;
@@ -69,13 +69,23 @@ function fromFolderInput(list: FileList): Picked[] {
 
 const problemOf = (detail: string, hint: string, code = "invalid_input"): Problem => ({ status: 0, code, detail, hint });
 
-/** Packs the files, in the given order, into a tar.gz in the browser. */
+/**
+ * Packs the files, in the given order, into a tar.gz in the browser (the layout of tarBytes). The tar is a Blob of
+ * headers and the File objects, so the files are read while compressing, not copied into memory first. Browsers
+ * without CompressionStream send the plain tar (the server accepts it).
+ */
 async function pack(files: Picked[]): Promise<Blob> {
-  const entries: TarEntry[] = [];
-  for (const f of files) entries.push({ path: f.path, data: new Uint8Array(await f.file.arrayBuffer()) });
-  const tar = tarBytes(entries, Math.floor(Date.now() / 1000));
-  const gz = new Blob([tar as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new CompressionStream("gzip"));
-  return new Response(gz).blob();
+  const mtime = Math.floor(Date.now() / 1000);
+  const parts: BlobPart[] = [];
+  for (const f of files) {
+    parts.push(tarHeader(f.path, f.file.size, mtime) as Uint8Array<ArrayBuffer>, f.file);
+    const pad = (512 - (f.file.size % 512)) % 512;
+    if (pad > 0) parts.push(new Uint8Array(pad));
+  }
+  parts.push(new Uint8Array(1024));
+  const tar = new Blob(parts);
+  if (typeof CompressionStream === "undefined") return tar;
+  return new Response(tar.stream().pipeThrough(new CompressionStream("gzip"))).blob();
 }
 
 function UploadDone({ result }: { result: UploadResult }) {
