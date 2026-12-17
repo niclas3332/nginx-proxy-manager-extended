@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -218,6 +219,10 @@ type UpstreamObserver interface {
 	ObserveUpstream(hostID string, ts int64, upstreamError bool, upstreamMS int64)
 }
 
+// RequestObserver gets every parsed request before privacy and storage are applied. Observe runs on the
+// pipeline worker: it must not block and must not keep r.
+type RequestObserver interface{ Observe(r *Request) }
+
 // Pipeline turns access log datagrams into metrics and stored rows.
 type Pipeline struct {
 	w     *Writer
@@ -227,11 +232,12 @@ type Pipeline struct {
 	now   func() time.Time
 	log   *slog.Logger
 
-	hosts    atomic.Pointer[Snapshot]
-	settings atomic.Pointer[Settings]
-	live     atomic.Pointer[Live]
-	upstream atomic.Pointer[UpstreamObserver]
-	lastLog  atomic.Int64 // unix ms of the last logged error
+	hosts     atomic.Pointer[Snapshot]
+	settings  atomic.Pointer[Settings]
+	live      atomic.Pointer[Live]
+	upstream  atomic.Pointer[UpstreamObserver]
+	observers atomic.Pointer[[]RequestObserver]
+	lastLog   atomic.Int64 // unix ms of the last logged error
 }
 
 // NewPipeline creates a pipeline. w nil means analytics storage is off: only metrics are counted.
@@ -272,6 +278,16 @@ func (p *Pipeline) SetUpstreamObserver(o UpstreamObserver) {
 	p.upstream.Store(&o)
 }
 
+// SetRequestObservers sets the observers that Handle passes every parsed request to; none = nil.
+func (p *Pipeline) SetRequestObservers(obs ...RequestObserver) {
+	if len(obs) == 0 {
+		p.observers.Store(nil)
+		return
+	}
+	obs = slices.Clone(obs)
+	p.observers.Store(&obs)
+}
+
 // Handle processes one datagram.
 func (p *Pipeline) Handle(b []byte) {
 	p.m.IngestLine()
@@ -294,6 +310,11 @@ func (p *Pipeline) Handle(b []byte) {
 	if r.HostID != "" && (r.UpstreamStatus != 0 || r.UpstreamError) {
 		if o := p.upstream.Load(); o != nil {
 			(*o).ObserveUpstream(r.HostID, r.TS, r.UpstreamError, r.UpstreamMS)
+		}
+	}
+	if obs := p.observers.Load(); obs != nil {
+		for _, o := range *obs {
+			o.Observe(&r)
 		}
 	}
 
@@ -352,18 +373,45 @@ func (p *Pipeline) Handle(b []byte) {
 	p.w.Enqueue(row)
 }
 
-// Serve reads datagrams from conn until ctx ends, then closes conn. The read
-// loop only copies each datagram into a queue (65536 datagrams, at most
-// 64 MiB), so the socket is emptied fast even when a datagram takes long to
-// handle; one worker goroutine runs Handle. A full queue drops the datagram
-// (reason queue_full). After ctx ends, Serve waits up to 5 s for the worker to
-// handle the queued datagrams; the rest is counted as dropped (reason
-// shutdown). Serve returns only after the worker has stopped.
+// Serve reads access log datagrams from conn until ctx ends, then closes conn (see ServeDatagrams):
+// 256 KiB per datagram, a queue of 65536 datagrams and at most 64 MiB.
 func (p *Pipeline) Serve(ctx context.Context, conn *net.UnixConn) {
+	ServeDatagrams(ctx, conn, DatagramOptions{
+		BufferSize: readBuffer,
+		QueueSize:  readQueueSize,
+		QueueBytes: readQueueBytes,
+		Handle:     p.Handle,
+		Dropped: func(reason string) {
+			p.m.IngestLine()
+			p.m.IngestDropped(reason)
+		},
+		LogError: func(_ string, err error) { p.logError("analytics: read access log socket", err) },
+	})
+}
+
+// DatagramOptions configures ServeDatagrams.
+type DatagramOptions struct {
+	BufferSize int                         // read buffer per datagram
+	QueueSize  int                         // datagrams waiting for Handle
+	QueueBytes int64                       // and their bytes
+	Handle     func(b []byte)              // runs on one worker goroutine
+	Dropped    func(reason string)         // "queue_full" | "shutdown"
+	LogError   func(msg string, err error) // read errors (rate-limited by the caller)
+}
+
+// ServeDatagrams reads datagrams from conn until ctx ends, then closes conn.
+// The read loop only copies each datagram into a queue (o.QueueSize
+// datagrams, at most o.QueueBytes bytes), so the socket is emptied fast even
+// when a datagram takes long to handle; one worker goroutine runs o.Handle. A
+// full queue drops the datagram (reason queue_full). After ctx ends,
+// ServeDatagrams waits up to 5 s for the worker to handle the queued
+// datagrams; the rest is counted as dropped (reason shutdown). It returns only
+// after the worker has stopped.
+func ServeDatagrams(ctx context.Context, conn *net.UnixConn, o DatagramOptions) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 
-	queue := make(chan []byte, readQueueSize)
+	queue := make(chan []byte, o.QueueSize)
 	var queuedBytes atomic.Int64
 	var abort atomic.Bool
 	done := make(chan struct{})
@@ -372,11 +420,10 @@ func (p *Pipeline) Serve(ctx context.Context, conn *net.UnixConn) {
 		for b := range queue {
 			queuedBytes.Add(-int64(len(b)))
 			if abort.Load() {
-				p.m.IngestLine()
-				p.m.IngestDropped("shutdown")
+				o.Dropped("shutdown")
 				continue
 			}
-			p.Handle(b)
+			o.Handle(b)
 		}
 	}()
 	defer func() {
@@ -391,29 +438,27 @@ func (p *Pipeline) Serve(ctx context.Context, conn *net.UnixConn) {
 		}
 	}()
 
-	buf := make([]byte, readBuffer)
+	buf := make([]byte, o.BufferSize)
 	for {
 		n, err := conn.Read(buf)
 		if err != nil {
 			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
 				return
 			}
-			p.logError("analytics: read access log socket", err)
+			o.LogError("read socket", err)
 			time.Sleep(readErrPause)
 			continue
 		}
-		if queuedBytes.Add(int64(n)) > readQueueBytes {
+		if queuedBytes.Add(int64(n)) > o.QueueBytes {
 			queuedBytes.Add(-int64(n))
-			p.m.IngestLine()
-			p.m.IngestDropped("queue_full")
+			o.Dropped("queue_full")
 			continue
 		}
 		select {
 		case queue <- bytes.Clone(buf[:n]):
 		default:
 			queuedBytes.Add(-int64(n))
-			p.m.IngestLine()
-			p.m.IngestDropped("queue_full")
+			o.Dropped("queue_full")
 		}
 	}
 }

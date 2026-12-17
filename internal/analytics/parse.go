@@ -30,6 +30,8 @@ type Line struct {
 	TLS              string `json:"tls"`
 	Cache            string `json:"cache"`
 	RequestID        string `json:"request_id"`
+	PID              string `json:"pid"`
+	Connection       string `json:"connection"`
 	CFRay            string `json:"cf_ray"`
 	CFCountry        string `json:"cf_country"`
 	TrustedProxy     string `json:"trusted_proxy"`

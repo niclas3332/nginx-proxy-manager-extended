@@ -185,6 +185,60 @@ func TestHandleUpstreamObserver(t *testing.T) {
 	}
 }
 
+type observed struct {
+	hostID      string
+	pid, status int
+	conn        int64
+}
+
+type recordRequests struct{ calls []observed }
+
+func (o *recordRequests) Observe(r *Request) {
+	o.calls = append(o.calls, observed{r.HostID, r.PID, r.Status, r.Conn})
+}
+
+func TestHandleRequestObservers(t *testing.T) {
+	line := func(hostID, extra string) []byte {
+		return []byte(`<190>Dec 16 12:00:00 npme: {"msec":"1765886400.123","host_id":"` + hostID +
+			`","status":"502","remote_addr":"203.0.113.7"` + extra + `}`)
+	}
+	d := openSQLite(t)
+	m := metrics.New()
+	w := NewWriter(d, m, nil)
+	startWriter(t, w)
+	p := NewPipeline(w, nil, m, nil, nil, nil)
+	p.SetHosts(&Snapshot{Hosts: map[string]HostInfo{
+		"h1":  {Name: "h1", Domains: []string{"a.example"}, Privacy: "full"},
+		"off": {Name: "off", Domains: []string{"b.example"}, Privacy: "off"},
+	}})
+	o := &recordRequests{}
+	p.SetRequestObservers(o)
+	p.Handle(line("h1", `,"pid":"12","connection":"345"`))
+	p.Handle(line("off", `,"pid":"12","connection":"345"`))
+	p.Handle(line("h1", ""))
+	p.Handle(line("h1", `,"pid":"12","connection":"-"`))
+
+	noStore := NewPipeline(nil, nil, metrics.New(), nil, nil, nil)
+	noStore.SetRequestObservers(o)
+	noStore.Handle(line("h1", `,"pid":"12","connection":"345"`))
+
+	want := []observed{
+		{"h1", 12, 502, 345},
+		{"off", 12, 502, 345},
+		{"h1", 0, 502, 0},
+		{"h1", 12, 502, 0},
+		{"h1", 12, 502, 345},
+	}
+	if len(o.calls) != len(want) {
+		t.Fatalf("calls %+v", o.calls)
+	}
+	for i := range want {
+		if o.calls[i] != want[i] {
+			t.Errorf("call %d = %+v, want %+v", i, o.calls[i], want[i])
+		}
+	}
+}
+
 func TestServeReadsDatagrams(t *testing.T) {
 	dir, err := os.MkdirTemp("", "npme")
 	if err != nil {

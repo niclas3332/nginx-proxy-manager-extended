@@ -30,6 +30,8 @@ type Request struct {
 	IP                                       netip.Addr // full client IP (IPv4-mapped IPv6 unmapped)
 	UA, Referrer, ReferrerDomain, TLS        string
 	Cache, RequestID, CFRay, CFCountry       string
+	PID                                      int   // nginx worker PID; 0 = unknown
+	Conn                                     int64 // nginx connection serial number; 0 = unknown
 }
 
 // Byte limits of stored strings.
@@ -102,6 +104,8 @@ func Normalize(l Line, s *Snapshot) (Request, error) {
 	r.TLS = clean(dash(l.TLS), maxField)
 	r.Cache = clean(dash(l.Cache), maxField)
 	r.RequestID = clean(dash(l.RequestID), maxField)
+	r.PID = int(positive(l.PID, math.MaxInt32))
+	r.Conn = positive(l.Connection, math.MaxInt64)
 	if l.TrustedProxy == "1" {
 		r.CFRay = clean(dash(l.CFRay), maxField)
 		r.CFCountry = clean(dash(l.CFCountry), maxField)
@@ -336,6 +340,16 @@ func parseCount(s string) (int64, error) {
 		return 0, errors.New("not a count")
 	}
 	return n, nil
+}
+
+// positive parses a positive decimal number up to limit; anything else (also "", "-") is 0, never an error,
+// so lines of an older log format still parse.
+func positive(s string, limit int64) int64 {
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n <= 0 || n > limit || s[0] == '+' {
+		return 0
+	}
+	return n
 }
 
 // parseSeconds parses nginx seconds with ms resolution ("0.010") into ms; "" and "-" are 0.
