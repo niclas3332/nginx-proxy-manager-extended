@@ -10,7 +10,7 @@ import { cn } from "../../lib/cn";
 import { formatBytes, formatNumber } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { maxUploadBytes, uploadSiteVersion, type Site, type UploadResult } from "./api";
-import { tarHeader } from "./tar";
+import { skippedEntry, tarHeader } from "./tar";
 
 /** Server limits of an archive (422 site_archive_invalid); checked before the browser reads the files. */
 const maxFiles = 20_000;
@@ -24,11 +24,6 @@ type Phase =
   | { kind: "idle" }
   | { kind: "packing"; files: number }
   | { kind: "uploading"; name: string; loaded: number; total: number };
-
-/** Files and folders that never belong in a deploy. */
-function skipped(name: string, dir: boolean): boolean {
-  return dir ? name === ".git" : name === ".DS_Store";
-}
 
 function readFile(entry: FileSystemFileEntry): Promise<File> {
   return new Promise((resolve, reject) => entry.file(resolve, reject));
@@ -48,7 +43,7 @@ async function readDir(entry: FileSystemDirectoryEntry): Promise<FileSystemEntry
 /** Walks dropped entries in name order; the folder name stays as the first path part (the server strips it). */
 async function collect(entries: FileSystemEntry[], prefix: string, out: Picked[]): Promise<void> {
   for (const e of [...entries].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
-    if (skipped(e.name, e.isDirectory)) continue;
+    if (skippedEntry(e.name)) continue;
     if (e.isDirectory) await collect(await readDir(e as FileSystemDirectoryEntry), `${prefix}${e.name}/`, out);
     else if (e.isFile) out.push({ path: prefix + e.name, file: await readFile(e as FileSystemFileEntry) });
     if (out.length > maxFiles) return;
@@ -61,7 +56,7 @@ function fromFolderInput(list: FileList): Picked[] {
   for (const file of Array.from(list)) {
     const path = file.webkitRelativePath || file.name;
     const parts = path.split("/");
-    if (parts.some((p, i) => skipped(p, i < parts.length - 1))) continue;
+    if (parts.some(skippedEntry)) continue;
     out.push({ path, file });
   }
   return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -72,9 +67,9 @@ const problemOf = (detail: string, hint: string, code = "invalid_input"): Proble
 /**
  * Packs the files, in the given order, into a tar.gz in the browser (the layout of tarBytes). The tar is a Blob of
  * headers and the File objects, so the files are read while compressing, not copied into memory first. Browsers
- * without CompressionStream send the plain tar (the server accepts it).
+ * without CompressionStream send the plain tar (the server accepts it). An abort of signal stops the compression.
  */
-async function pack(files: Picked[]): Promise<Blob> {
+async function pack(files: Picked[], signal: AbortSignal): Promise<Blob> {
   const mtime = Math.floor(Date.now() / 1000);
   const parts: BlobPart[] = [];
   for (const f of files) {
@@ -85,7 +80,7 @@ async function pack(files: Picked[]): Promise<Blob> {
   parts.push(new Uint8Array(1024));
   const tar = new Blob(parts);
   if (typeof CompressionStream === "undefined") return tar;
-  return new Response(tar.stream().pipeThrough(new CompressionStream("gzip"))).blob();
+  return new Response(tar.stream().pipeThrough(new CompressionStream("gzip"), { signal })).blob();
 }
 
 function UploadDone({ result }: { result: UploadResult }) {
@@ -127,20 +122,27 @@ export function UploadDropZone({ site }: { site: Site }) {
   const [done, setDone] = useState<UploadResult | null>(null);
   const busy = phase.kind !== "idle";
 
-  // Leaving the page cancels a running upload.
+  // Leaving the page cancels a running packing or upload.
   useEffect(() => () => abort.current?.abort(), []);
   // The folder picker attribute is not in React's input types.
   useEffect(() => {
     folderInput.current?.setAttribute("webkitdirectory", "");
   }, []);
 
-  const send = async (archive: Blob, name: string) => {
+  const cancelled = () => toast({ title: "Upload cancelled", description: site.name });
+
+  /** Ends a run: no abort target, the drop zone is idle again. */
+  const finish = () => {
+    abort.current = null;
+    setPhase({ kind: "idle" });
+  };
+
+  const send = async (archive: Blob, name: string, ctrl: AbortController) => {
     if (archive.size > maxUploadBytes) {
       setProblem(problemOf(`The archive is ${formatBytes(archive.size)}, more than 256 MiB.`, "Leave out source maps or large media, or serve them from elsewhere.", "body_too_large"));
+      finish();
       return;
     }
-    const ctrl = new AbortController();
-    abort.current = ctrl;
     setPhase({ kind: "uploading", name, loaded: 0, total: archive.size });
     try {
       const res = await uploadSiteVersion(
@@ -154,53 +156,62 @@ export function UploadDropZone({ site }: { site: Site }) {
       setLabel("");
       toast({ title: `Version #${res.version.number} uploaded`, description: res.activated ? `${site.name} is live with it.` : site.name });
     } catch (e) {
-      if (e instanceof DOMException && e.name === "AbortError") toast({ title: "Upload cancelled", description: site.name });
+      if (e instanceof DOMException && e.name === "AbortError") cancelled();
       else setProblem(toProblem(e));
     } finally {
-      abort.current = null;
-      setPhase({ kind: "idle" });
+      finish();
     }
   };
 
   const start = async (load: () => Promise<Picked[]>) => {
     setProblem(null);
     setDone(null);
+    // Created before packing, so Cancel and leaving the page also stop the packing and no upload starts later.
+    const ctrl = new AbortController();
+    abort.current = ctrl;
     setPhase({ kind: "packing", files: 0 });
     let archive: Blob;
     let name: string;
     try {
       const files = await load();
+      ctrl.signal.throwIfAborted();
       if (files.length === 0) {
         setProblem(problemOf("The folder has no files.", "Drop the build output folder, for example dist, that contains index.html."));
-        setPhase({ kind: "idle" });
+        finish();
         return;
       }
       if (files.length > maxFiles) {
         setProblem(problemOf(`The folder has more than ${formatNumber(maxFiles)} files.`, "Drop only the build output folder, not the whole project."));
-        setPhase({ kind: "idle" });
+        finish();
         return;
       }
       const size = files.reduce((n, f) => n + f.file.size, 0);
       if (size > maxUnpacked) {
         setProblem(problemOf(`The folder holds ${formatBytes(size)}, more than 1 GiB.`, "Drop only the build output folder, not the whole project."));
-        setPhase({ kind: "idle" });
+        finish();
         return;
       }
       setPhase({ kind: "packing", files: files.length });
-      archive = await pack(files);
+      archive = await pack(files, ctrl.signal);
+      ctrl.signal.throwIfAborted();
       name = `${files[0].path.split("/")[0] || "folder"} (${formatNumber(files.length)} ${files.length === 1 ? "file" : "files"})`;
     } catch (e) {
-      setProblem(problemOf(e instanceof Error ? e.message : String(e), "Check that the browser may read the folder, then try again."));
-      setPhase({ kind: "idle" });
+      if (ctrl.signal.aborted) cancelled();
+      else setProblem(problemOf(e instanceof Error ? e.message : String(e), "Check that the browser may read the folder, then try again."));
+      finish();
       return;
     }
-    await send(archive, name);
+    await send(archive, name, ctrl);
   };
 
   const sendFile = (file: File) => {
     setProblem(null);
     setDone(null);
-    if (archiveRe.test(file.name)) void send(file, file.name);
+    if (archiveRe.test(file.name)) {
+      const ctrl = new AbortController();
+      abort.current = ctrl;
+      void send(file, file.name, ctrl);
+    }
     // A single loose file (index.html) becomes a one-file archive.
     else void start(async () => [{ path: file.name, file }]);
   };
@@ -270,9 +281,15 @@ export function UploadDropZone({ site }: { site: Site }) {
             </div>
           </div>
         ) : phase.kind === "packing" ? (
-          <p role="status" className="text-center text-sm text-muted">
-            Packing {phase.files > 0 ? `${formatNumber(phase.files)} ${phase.files === 1 ? "file" : "files"}` : "the folder"}…
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p role="status" className="text-sm text-muted">
+              Packing {phase.files > 0 ? `${formatNumber(phase.files)} ${phase.files === 1 ? "file" : "files"}` : "the folder"}…
+            </p>
+            <Button variant="secondary" size="sm" onClick={() => abort.current?.abort()}>
+              <X aria-hidden />
+              Cancel
+            </Button>
+          </div>
         ) : (
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm">

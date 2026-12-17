@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { tarBytes, tarHeader } from "./tar";
+import { skippedEntry, tarBytes, tarHeader } from "./tar";
 
 const text = (b: Uint8Array, from: number, to: number) => new TextDecoder().decode(b.subarray(from, to));
 
@@ -49,5 +49,13 @@ describe("tarBytes", () => {
       0,
     );
     expect(b.length).toBe(2 * 512 + 2 * 512 + 1024);
+  });
+});
+
+describe("skippedEntry", () => {
+  it("skips version control and macOS metadata like npme deploy", () => {
+    const kept = ["dist/index.html", "dist/assets/app.js", "dist/_redirects", "dist/.well-known/security.txt"];
+    const all = [...kept, "dist/__MACOSX/index.html", "dist/._index.html", "dist/assets/._app.js", "dist/.DS_Store", "dist/.git/HEAD"];
+    expect(all.filter((p) => !p.split("/").some(skippedEntry))).toEqual(kept);
   });
 });

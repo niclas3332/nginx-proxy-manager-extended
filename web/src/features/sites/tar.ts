@@ -7,6 +7,14 @@ const maxSize = 0o77777777777; // 11 octal digits
 
 const encoder = new TextEncoder();
 
+/**
+ * Files and folders that never belong in a deploy: version control and macOS metadata (the skip list of
+ * `npme deploy`; the server skips __MACOSX/, .DS_Store and ._* too).
+ */
+export function skippedEntry(name: string): boolean {
+  return name === ".git" || name === ".DS_Store" || name === "__MACOSX" || name.startsWith("._");
+}
+
 /** Writes value as zero-padded octal of width-1 digits plus a NUL into h at offset. */
 function octal(h: Uint8Array, offset: number, width: number, value: number): void {
   h.set(encoder.encode(value.toString(8).padStart(width - 1, "0") + "\0"), offset);
