@@ -21,6 +21,8 @@ const (
 	KindDead     Kind = "dead"
 	// KindAdmin serves the admin API through nginx (at most one; needs a certificate).
 	KindAdmin Kind = "admin"
+	// KindStatus serves a public uptime status page through nginx.
+	KindStatus Kind = "status"
 )
 
 // Host is one nginx host. Exactly one of Proxy, Redirect, Stream is set, matching Kind (none for KindDead and KindAdmin).
