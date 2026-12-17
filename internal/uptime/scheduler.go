@@ -1,0 +1,495 @@
+package uptime
+
+import (
+	"cmp"
+	"context"
+	"log/slog"
+	"math/rand/v2"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
+)
+
+const (
+	retryAfter    = 30 * time.Second // next check while 0 < failures < threshold (at most the interval)
+	firstRunMax   = 60 * time.Second // first check after start or resume within min(interval, 60 s)
+	flapTickEvery = 30 * time.Second
+	maxWait       = time.Minute // the loop wakes up at least this often
+)
+
+type entry struct {
+	m                Monitor // definition plus the current state columns
+	st               monitorState
+	cause            string // cause of the open incident
+	next             time.Time
+	running          bool
+	idle             chan struct{} // closed when the running check ends
+	lastDownNotified time.Time     // memory only (Ruling 15)
+	hostDisabled     bool
+}
+
+func (e *entry) paused() bool { return !e.m.Enabled || e.hostDisabled }
+
+// syncState copies st into the state columns of m.
+func (e *entry) syncState() {
+	e.m.State, e.m.StateSince, e.m.Failures = e.st.State, e.st.Since, e.st.Failures
+}
+
+// scheduler keeps the state of every monitor in memory under one mutex (Ruling 5), runs the due checks on at most
+// maxWorkers goroutines and hands every change to the writer as a record. Records are queued under the mutex, so
+// the records of one monitor reach the writer in the order of the changes. The writer must run while the
+// scheduler runs, and stop after it.
+type scheduler struct {
+	// probe runs one check; tests replace it.
+	probe   func(ctx context.Context, m Monitor) Outcome
+	jitter  func(d time.Duration) time.Duration // [0, d)
+	passive *Tracker
+	w       *writer
+	metrics *metrics.Metrics
+	now     func() time.Time
+	log     *slog.Logger
+
+	slots   chan struct{}
+	workers sync.WaitGroup
+	wake    chan struct{}
+
+	mu     sync.Mutex
+	states map[string]*entry
+}
+
+func newScheduler(p *Prober, w *writer, met *metrics.Metrics, now func() time.Time, log *slog.Logger) *scheduler {
+	return &scheduler{
+		probe: p.Check, passive: p.Passive, w: w, metrics: met, now: now, log: log,
+		jitter: func(d time.Duration) time.Duration { return rand.N(d) },
+		slots:  make(chan struct{}, maxWorkers), wake: make(chan struct{}, 1), states: map[string]*entry{},
+	}
+}
+
+func (s *scheduler) stamp() time.Time { return time.UnixMilli(s.now().UnixMilli()).UTC() }
+
+func (s *scheduler) signal() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *scheduler) firstRun(now time.Time, interval time.Duration) time.Time {
+	return now.Add(s.jitter(min(interval, firstRunMax)))
+}
+
+// load adds every stored monitor with its stored state and open incident. Monitors added by upsert before load
+// are kept. An open incident of a monitor that is not down (left by an interrupted write) is closed.
+func (s *scheduler) load(ctx context.Context) error {
+	db := s.w.s.DB
+	list, err := s.w.repo.ListMonitors(ctx, db)
+	if err != nil {
+		return err
+	}
+	open := map[string]Incident{}
+	f := IncidentFilter{OpenOnly: true, Limit: maxListLimit}
+	for {
+		page, err := s.w.repo.ListIncidents(ctx, db, f)
+		if err != nil {
+			return err
+		}
+		for _, i := range page {
+			if _, ok := open[i.MonitorID]; !ok { // newest first
+				open[i.MonitorID] = i
+			}
+		}
+		if len(page) < maxListLimit {
+			break
+		}
+		c := page[len(page)-1].Cursor()
+		f.Cursor = &c
+	}
+
+	now := s.stamp()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range list {
+		if s.states[m.ID] != nil {
+			continue
+		}
+		e := &entry{m: m, st: monitorState{State: m.State, Since: m.StateSince, Failures: m.Failures}, next: s.firstRun(now, m.Interval)}
+		if inc, ok := open[m.ID]; ok {
+			if m.State == StateDown {
+				e.st.IncidentID, e.st.Notified, e.cause = inc.ID, inc.Notified, inc.Cause
+			} else {
+				s.w.enqueue(record{Monitor: m, CloseID: inc.ID, Resolve: [][2]string{{events.MonitorDown, m.ID}}})
+			}
+		}
+		s.states[m.ID] = e
+	}
+	s.signal()
+	return nil
+}
+
+// upsert adds m or replaces the definition of a known monitor; the state in memory is kept. Disabling pauses the
+// monitor, enabling resumes it.
+func (s *scheduler) upsert(m Monitor) {
+	now := s.stamp()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.states[m.ID]
+	if e == nil {
+		e = &entry{m: m, st: monitorState{State: m.State, Since: m.StateSince, Failures: m.Failures}, next: s.firstRun(now, m.Interval)}
+		if e.st.State == "" {
+			e.st = monitorState{State: StatePending, Since: now}
+			e.syncState()
+		}
+		s.states[m.ID] = e
+	} else {
+		old := e.m
+		e.m = m
+		e.syncState()
+		e.m.LastCheckAt, e.m.LastMS, e.m.LastError, e.m.CertNotAfter = old.LastCheckAt, old.LastMS, old.LastError, old.CertNotAfter
+		if soon := now.Add(m.Interval); m.Interval < old.Interval && soon.Before(e.next) {
+			e.next = soon
+		}
+	}
+	s.applyPause(e, now)
+	s.signal()
+}
+
+// remove forgets the monitor; a running check of it is dropped and queued records find no row.
+func (s *scheduler) remove(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.states, id)
+}
+
+// setHostDisabled pauses the managed monitors of the hosts in ids and resumes the others.
+func (s *scheduler) setHostDisabled(ids map[string]bool) {
+	now := s.stamp()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.states {
+		e.hostDisabled = e.m.Managed != "" && ids[e.m.HostID]
+		s.applyPause(e, now)
+	}
+	s.signal()
+}
+
+// applyPause moves e into or out of paused (Ruling 4). Pausing closes the open incident without an up event.
+// s.mu is held.
+func (s *scheduler) applyPause(e *entry, now time.Time) {
+	switch {
+	case e.paused() && e.st.State != StatePaused:
+		r := record{}
+		if e.st.IncidentID != "" {
+			r.CloseID = e.st.IncidentID
+			r.Resolve = [][2]string{{events.MonitorDown, e.m.ID}}
+		}
+		e.st, e.cause = monitorState{State: StatePaused, Since: now}, ""
+		e.syncState()
+		r.Monitor = e.m
+		s.w.enqueue(r)
+	case !e.paused() && e.st.State == StatePaused:
+		e.st = monitorState{State: StatePending, Since: now}
+		e.next = s.firstRun(now, e.m.Interval)
+		e.syncState()
+		s.w.enqueue(record{Monitor: e.m})
+	}
+}
+
+// run starts the due checks and the flap guard until ctx ends, then waits for the running checks (their outcomes
+// are dropped).
+func (s *scheduler) run(ctx context.Context) {
+	defer s.workers.Wait()
+	flap := time.NewTicker(flapTickEvery)
+	defer flap.Stop()
+	timer := time.NewTimer(maxWait)
+	defer timer.Stop()
+	for {
+		s.runDue(ctx)
+		wait := maxWait
+		if next, ok := s.nextDue(); ok {
+			wait = min(max(next.Sub(s.now()), 0), maxWait)
+		}
+		timer.Reset(wait)
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		case <-s.wake:
+		case <-flap.C:
+			s.flapTick(ctx)
+		}
+	}
+}
+
+// nextDue returns the earliest planned check of the monitors that are neither running nor paused.
+func (s *scheduler) nextDue() (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var next time.Time
+	for _, e := range s.states {
+		if e.running || e.paused() {
+			continue
+		}
+		if next.IsZero() || e.next.Before(next) {
+			next = e.next
+		}
+	}
+	return next, !next.IsZero()
+}
+
+// runDue starts every due check, oldest first; it waits for free workers but not for the checks.
+func (s *scheduler) runDue(ctx context.Context) {
+	now := s.stamp()
+	s.mu.Lock()
+	var due []*entry
+	for _, e := range s.states {
+		if !e.running && !e.paused() && e.st.State != StatePaused && !e.next.After(now) {
+			due = append(due, e)
+		}
+	}
+	slices.SortFunc(due, func(a, b *entry) int { return a.next.Compare(b.next) })
+	defs := make([]Monitor, len(due))
+	for i, e := range due {
+		defs[i] = e.m
+		e.running, e.idle = true, make(chan struct{})
+		// every interval from the planned time; missed slots are skipped
+		e.next = e.next.Add(e.m.Interval)
+		if !e.next.After(now) {
+			e.next = e.next.Add((now.Sub(e.next)/e.m.Interval + 1) * e.m.Interval)
+		}
+	}
+	s.mu.Unlock()
+
+	for i, e := range due {
+		select {
+		case s.slots <- struct{}{}:
+		case <-ctx.Done():
+			s.mu.Lock()
+			for _, e := range due[i:] {
+				s.endRun(e)
+			}
+			s.mu.Unlock()
+			return
+		}
+		s.workers.Add(1)
+		go s.check(ctx, e, defs[i])
+	}
+}
+
+func (s *scheduler) check(ctx context.Context, e *entry, m Monitor) {
+	defer s.workers.Done()
+	defer func() { <-s.slots }()
+	start := s.stamp()
+	cctx, cancel := context.WithTimeout(ctx, m.Timeout)
+	o := s.probe(cctx, m)
+	cancel()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.endRun(e)
+	if ctx.Err() != nil || s.states[m.ID] != e || e.paused() {
+		return // shutdown, removed or paused meanwhile: dropped
+	}
+	s.apply(e, o, start)
+	s.signal()
+}
+
+// endRun marks the end of a check of e. s.mu is held.
+func (s *scheduler) endRun(e *entry) {
+	if e.running {
+		e.running = false
+		close(e.idle)
+		e.idle = nil
+	}
+}
+
+// checkNow runs a check of id in the calling goroutine, after a running check of the same monitor ended. The record
+// goes into the writer queue like a scheduled one; the returned Result is the in-memory one. A paused monitor is
+// probed but nothing changes and nothing is stored (Result.State paused).
+func (s *scheduler) checkNow(ctx context.Context, id string) (Result, Outcome, error) {
+	s.mu.Lock()
+	var e *entry
+	for {
+		if e = s.states[id]; e == nil {
+			s.mu.Unlock()
+			return Result{}, Outcome{}, hosts.ErrNotFound
+		}
+		if !e.running {
+			break
+		}
+		idle := e.idle
+		s.mu.Unlock()
+		select {
+		case <-idle:
+		case <-ctx.Done():
+			return Result{}, Outcome{}, ctx.Err()
+		}
+		s.mu.Lock()
+	}
+	e.running, e.idle = true, make(chan struct{})
+	m := e.m
+	s.mu.Unlock()
+
+	start := s.stamp()
+	cctx, cancel := context.WithTimeout(ctx, m.Timeout)
+	o := s.probe(cctx, m)
+	cancel()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.endRun(e)
+	switch {
+	case s.states[id] != e:
+		return Result{}, Outcome{}, hosts.ErrNotFound
+	case ctx.Err() != nil:
+		return Result{}, Outcome{}, ctx.Err()
+	case e.paused():
+		return Result{MonitorID: id, Time: start, OK: o.OK, State: StatePaused, MS: o.MS, StatusCode: o.StatusCode, Error: o.Error}, o, nil
+	}
+	res := s.apply(e, o, start)
+	s.signal()
+	return res, o, nil
+}
+
+// apply runs the state machine for one outcome of a check that started at at, updates e and queues the record.
+// s.mu is held.
+func (s *scheduler) apply(e *entry, o Outcome, at time.Time) Result {
+	old := e.st
+	st, tr := step(old, o, e.m.FailureThreshold, at)
+	id := e.m.ID
+	r := record{}
+	switch tr {
+	case wentDown:
+		st.IncidentID = uuid.Must(uuid.NewV7()).String()
+		inc := &Incident{ID: st.IncidentID, MonitorID: id, StartedAt: at, Cause: o.Error}
+		if e.lastDownNotified.IsZero() || at.Sub(e.lastDownNotified) >= flapGuard {
+			st.Notified, inc.Notified, e.lastDownNotified = true, true, at
+			r.Resolve = [][2]string{{events.MonitorUp, id}}
+			r.Publish = []events.Event{downEvent(e.m, at, o.Error, at)}
+		}
+		r.Open, e.cause = inc, o.Error
+	case wentUp:
+		r.CloseID = old.IncidentID
+		r.Resolve = [][2]string{{events.MonitorDown, id}}
+		if old.Notified {
+			r.Publish = []events.Event{upEvent(e.m, old.Since, at)}
+		}
+		e.cause = ""
+	}
+	e.st = st
+	e.syncState()
+	e.m.LastCheckAt, e.m.LastMS, e.m.LastError = at, o.MS, o.Error
+	if !o.CertNotAfter.IsZero() {
+		e.m.CertNotAfter = o.CertNotAfter.UTC()
+	}
+	if retry := at.Add(min(e.m.Interval, retryAfter)); st.State != StateDown && st.Failures > 0 && retry.Before(e.next) {
+		e.next = retry
+	}
+
+	res := Result{MonitorID: id, Time: at, OK: o.OK, State: StateUp, MS: o.MS, StatusCode: o.StatusCode, Error: o.Error}
+	if st.State == StateDown {
+		res.State = StateDown
+	}
+	keep := !o.Unknown
+	if keep && e.m.Type == TypePassive && st.State == old.State {
+		// Ruling 8: a passive result is stored only with traffic in the last minute or on a state change.
+		keep = s.passive != nil && s.passive.Window(e.m.HostID, 1).Requests > 0
+	}
+	if keep {
+		r.Result = &res
+	}
+	r.Monitor = e.m
+	s.w.enqueue(r)
+
+	if s.metrics != nil {
+		result := "failed"
+		switch {
+		case o.Unknown:
+			result = "unknown"
+		case o.OK:
+			result = "ok"
+		}
+		s.metrics.UptimeCheck(string(e.m.Type), result)
+	}
+	return res
+}
+
+// flapTick publishes the down event of an open, not notified incident once the last down event of its monitor is
+// at least 15 minutes old (Ruling 15).
+func (s *scheduler) flapTick(_ context.Context) {
+	now := s.stamp()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, e := range s.states {
+		if e.st.State != StateDown || e.st.IncidentID == "" || e.st.Notified {
+			continue
+		}
+		if !e.lastDownNotified.IsZero() && now.Sub(e.lastDownNotified) < flapGuard {
+			continue
+		}
+		e.st.Notified, e.lastDownNotified = true, now
+		s.w.enqueue(record{
+			Monitor: e.m, NotifyID: e.st.IncidentID,
+			Resolve: [][2]string{{events.MonitorUp, e.m.ID}},
+			Publish: []events.Event{downEvent(e.m, e.st.Since, e.cause, now)},
+		})
+	}
+}
+
+// snapshot returns every monitor with its current state, ordered like Repo.ListMonitors.
+func (s *scheduler) snapshot() []Monitor {
+	s.mu.Lock()
+	out := make([]Monitor, 0, len(s.states))
+	for _, e := range s.states {
+		out = append(out, e.m)
+	}
+	s.mu.Unlock()
+	slices.SortFunc(out, func(a, b Monitor) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) })
+	return out
+}
+
+func utcText(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05") + " UTC" }
+
+// downEvent builds uptime.monitor_down (Ruling 14). Targets and addresses are never part of it.
+func downEvent(m Monitor, since time.Time, cause string, at time.Time) events.Event {
+	e := events.Event{
+		Type: events.MonitorDown, Key: m.ID, Severity: m.Severity,
+		Title:   "Down: " + m.Name,
+		Message: m.Name + " is down since " + utcText(since) + ": " + cause + ".",
+		Fields: map[string]string{
+			"monitor_id": m.ID, "monitor_name": m.Name, "monitor_type": string(m.Type), "cause": cause,
+			"started_at": since.UTC().Format(time.RFC3339),
+		},
+		Path: "/uptime/monitors/" + m.ID,
+		Time: at,
+	}
+	if m.HostID != "" {
+		e.HostIDs = []string{m.HostID}
+	}
+	return e
+}
+
+// upEvent builds uptime.monitor_up for an outage from started to ended.
+func upEvent(m Monitor, started, ended time.Time) events.Event {
+	d := ended.Sub(started).Round(time.Second).String()
+	e := events.Event{
+		Type: events.MonitorUp, Key: m.ID,
+		Title:   "Up again: " + m.Name,
+		Message: m.Name + " is up again after " + d + ".",
+		Fields: map[string]string{
+			"monitor_id": m.ID, "monitor_name": m.Name, "monitor_type": string(m.Type),
+			"started_at": started.UTC().Format(time.RFC3339), "ended_at": ended.UTC().Format(time.RFC3339), "duration": d,
+		},
+		Path: "/uptime/monitors/" + m.ID,
+		Time: ended,
+	}
+	if m.HostID != "" {
+		e.HostIDs = []string{m.HostID}
+	}
+	return e
+}

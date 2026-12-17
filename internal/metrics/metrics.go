@@ -40,6 +40,8 @@ type Metrics struct {
 	notifyDropped    prometheus.Counter
 	notifyDeliveries *prometheus.CounterVec
 
+	uptimeChecks *prometheus.CounterVec
+
 	mu    sync.Mutex
 	seen  map[string]struct{} // host IDs that may have per-host series
 	names map[string]string   // host ID → name, as last set by SetHosts
@@ -102,6 +104,10 @@ func New() *Metrics {
 			Name: "npme_notification_deliveries_total",
 			Help: "Notification deliveries by channel type and outcome (sent, failed, suppressed).",
 		}, []string{"channel_type", "outcome"}),
+		uptimeChecks: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_uptime_checks_total",
+			Help: "Uptime checks by monitor type and result (ok, failed, unknown).",
+		}, []string{"type", "result"}),
 		seen:  map[string]struct{}{},
 		names: map[string]string{},
 	}
@@ -113,12 +119,17 @@ func New() *Metrics {
 			m.notifyDeliveries.WithLabelValues(t, o)
 		}
 	}
+	for _, t := range []string{"http", "tcp", "ping", "cert", "passive"} {
+		for _, r := range []string{"ok", "failed", "unknown"} {
+			m.uptimeChecks.WithLabelValues(t, r)
+		}
+	}
 	m.reg.MustRegister(
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.requests, m.duration, m.respBytes, m.reqBytes, m.upstreamErrs, m.hostInfo,
 		m.ingestLines, m.ingestDropped, m.ingestLag, m.mcpToolCalls,
-		m.notifyEvents, m.notifyDropped, m.notifyDeliveries,
+		m.notifyEvents, m.notifyDropped, m.notifyDeliveries, m.uptimeChecks,
 	)
 	return m
 }
@@ -192,6 +203,11 @@ func (m *Metrics) NotificationEventDropped() { m.notifyDropped.Inc() }
 // NotificationDelivery counts one delivery outcome: sent, failed or suppressed.
 func (m *Metrics) NotificationDelivery(channelType, outcome string) {
 	m.notifyDeliveries.WithLabelValues(channelType, outcome).Inc()
+}
+
+// UptimeCheck counts one uptime check: result is ok, failed or unknown.
+func (m *Metrics) UptimeCheck(monitorType, result string) {
+	m.uptimeChecks.WithLabelValues(monitorType, result).Inc()
 }
 
 // SetHosts sets npme_host_info to the given hosts (ID → name) and deletes all
@@ -298,6 +314,51 @@ func (m *Metrics) RegisterDBSize(sizes func(ctx context.Context) (map[string]int
 		for db, n := range s {
 			ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, float64(n), db)
 		}
+	}})
+}
+
+// UptimeState is one monitor for the uptime gauges. LastMS is -1 without a response time.
+type UptimeState struct {
+	ID, Name, Type, State string
+	LastMS                int
+}
+
+// RegisterUptime adds npme_uptime_monitor_up{monitor,name,type} (1 up, 0 down; other states have no series) and
+// npme_uptime_response_seconds{monitor} (monitors with LastMS ≥ 0). list runs at scrape time and reads memory
+// only. A nil list registers nothing. Call it at most once.
+func (m *Metrics) RegisterUptime(list func() []UptimeState) {
+	if list == nil {
+		return
+	}
+	upDesc := prometheus.NewDesc("npme_uptime_monitor_up",
+		"1 if the uptime monitor is up, 0 if it is down; no series in other states.", []string{"monitor", "name", "type"}, nil)
+	msDesc := prometheus.NewDesc("npme_uptime_response_seconds",
+		"Response time of the last uptime check.", []string{"monitor"}, nil)
+	each := func(fn func(s UptimeState)) {
+		done := map[string]struct{}{}
+		for _, s := range list() {
+			if _, dup := done[s.ID]; dup {
+				continue // a duplicate series would fail the whole scrape
+			}
+			done[s.ID] = struct{}{}
+			fn(s)
+		}
+	}
+	m.reg.MustRegister(&funcCollector{desc: upDesc, collect: func(ch chan<- prometheus.Metric) {
+		each(func(s UptimeState) {
+			switch s.State {
+			case "up":
+				ch <- prometheus.MustNewConstMetric(upDesc, prometheus.GaugeValue, 1, s.ID, s.Name, s.Type)
+			case "down":
+				ch <- prometheus.MustNewConstMetric(upDesc, prometheus.GaugeValue, 0, s.ID, s.Name, s.Type)
+			}
+		})
+	}}, &funcCollector{desc: msDesc, collect: func(ch chan<- prometheus.Metric) {
+		each(func(s UptimeState) {
+			if s.LastMS >= 0 {
+				ch <- prometheus.MustNewConstMetric(msDesc, prometheus.GaugeValue, float64(s.LastMS)/1000, s.ID)
+			}
+		})
 	}})
 }
 
