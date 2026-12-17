@@ -116,7 +116,7 @@ e2e-up:
 		echo "npme-e2e is not healthy after 60 s"; docker logs npme-e2e; exit 1
 
 e2e-down:
-	docker rm -f npme-e2e
+	docker rm -fv npme-e2e
 
 # e2e-test runs the Playwright smoke tests against a fresh e2e container (make e2e-up).
 e2e-test:
@@ -139,13 +139,16 @@ e2e-apps-up:
 		echo "npme-e2e-apps is not healthy after 60 s"; docker logs npme-e2e-apps; exit 1
 
 e2e-apps-down:
-	docker rm -f npme-e2e-apps
+	docker rm -fv npme-e2e-apps
 
 # e2e-apps runs the apps end-to-end test (e2e/apps.spec.ts) against a fresh apps-enabled container of the existing
-# npme:e2e image and always removes it. The runtimes are downloaded from nodejs.org and static-php.dev.
+# npme:e2e image and always removes it. The runtimes are downloaded from nodejs.org and static-php.dev. On a failure
+# the container log is saved to web/test-results/npme-apps.log first (CI uploads that folder).
 e2e-apps:
 	$(MAKE) e2e-apps-up && (cd web && npx playwright install chromium && NPME_E2E_APPS=1 NPME_E2E_CONTAINER=npme-e2e-apps \
-		NPME_E2E_URL=https://127.0.0.1:18181 npx playwright test e2e/apps.spec.ts); rc=$$?; $(MAKE) e2e-apps-down; exit $$rc
+		NPME_E2E_URL=https://127.0.0.1:18181 npx playwright test e2e/apps.spec.ts); rc=$$?; \
+		if [ $$rc -ne 0 ]; then mkdir -p web/test-results; docker logs npme-e2e-apps > web/test-results/npme-apps.log 2>&1 || true; fi; \
+		$(MAKE) e2e-apps-down; exit $$rc
 
 # screenshots renews docs/images/setup-*.png (docs/setup.md) from a fresh e2e container and always removes it.
 # Never together with the smoke tests: both claim the instance.

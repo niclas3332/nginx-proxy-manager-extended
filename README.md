@@ -312,7 +312,7 @@ npme can run Node.js apps (for example Express, Next.js or Nuxt servers) and PHP
 
 ### Off by default
 
-Apps are off by default. Without `NPME_APPS=on`, npme works exactly as without this feature: it runs as uid 10001 (Unraid: 99:100) without any Linux capability, starts no other programs and creates no `apps` or `runtimes` folder. Every apps operation answers 409 `apps_disabled`.
+Apps are off by default. Without `NPME_APPS=on`, npme works exactly as without this feature: it runs as uid 10001 (Unraid: 99:100) without any Linux capability, starts no other programs and creates no `apps` or `runtimes` folder. Every change answers 409 `apps_disabled`; stored apps can still be read.
 
 Why: to start a program as another user, a process needs the capabilities `SETUID` and `SETGID`. With `--cap-drop ALL` and `no-new-privileges`, a non-root process can never get them. So apps mode starts the container as root with four capabilities, and npme gives up root at once (see [Security model](#security-model)). Turn apps on only if you want to run apps.
 
@@ -365,11 +365,13 @@ npme checks more at start. If one check fails, npme runs without apps and shows 
 
 - npme was not started as root, or a capability is missing: the reason names the missing flags.
 - A secret file (`NPME_MASTER_KEY_FILE`, `NPME_DB_DSN_FILE`, `NPME_MAXMIND_LICENSE_KEY_FILE`) can be read by every user, so apps could read it too: `chmod 400` the file and `chown` it to the npme user.
-- The kernel enforces neither Landlock filesystem rules nor `fs.protected_hardlinks=1`: an app could hard-link npme's files (for example the database) into its folder, and nginx would serve them. Set the host sysctl `fs.protected_hardlinks=1` (the default of most Linux distributions).
+- The container lacks `--security-opt no-new-privileges`: the sandbox launcher needs it, so every app start would fail.
 
 At every start in apps mode npme also limits the data folder: `/data` gets mode 0711 (others may only pass through), `sites` and `runtimes` 0755, `apps` 0711, and every other entry directly in `/data` loses the permissions for other users (not recursive).
 
 Docker Desktop (macOS, Windows): keep `/data` a named volume. Landlock denies every access to Docker Desktop's bind mounts of host folders, so apps fail with a bind-mounted `/data`. Bind mounts on a Linux host work.
+
+Unraid: apps work as they are, also with `/data` on `/mnt/user` (the Unraid share file system). The Unraid kernel has no Landlock (the Protections panel shows ABI 0). Apps then run with their own users, the seccomp filter (also no hard links), `no_new_privs` and the resource limits, but without Landlock file and port rules: an app can read every world-readable file in the container and bind or connect to every port its user may use. npme's data and the folders of other apps stay closed by file permissions.
 
 ### Security model
 
@@ -383,11 +385,11 @@ Docker Desktop (macOS, Windows): keep `/data` a named volume. Landlock denies ev
   - The container's `/tmp` is never allowed (it holds npme's sockets); `TMPDIR` points to the app's own `tmp`.
 - **Landlock network rules**: an app may listen only on its own TCP port and connect only to TCP port 53 (DNS) and the ports in `connect_ports` (default 80 and 443; the admin port is refused). UDP is limited to DNS (port 53) on kernels with Landlock ABI 10.
 - **Landlock scoping**: an app cannot send signals to processes outside its sandbox or connect to their abstract unix sockets.
-- **Seccomp filter** (on top of Docker's own filter): `ptrace`, `process_vm_readv`/`process_vm_writev`, `mount` and the new mount system calls, `umount2`, `pivot_root`, `chroot`, `swapon`/`swapoff`, `reboot`, `kexec_load`/`kexec_file_load`, loading kernel modules, `acct`, `quotactl`, `setns`, `unshare`, the kernel keyring (`keyctl`, `add_key`, `request_key`), `bpf`, `perf_event_open`, `userfaultfd`, `io_uring`, `open_by_handle_at`, `name_to_handle_at`, `syslog` and `vhangup` fail with `EPERM`. `clone` with namespace flags fails with `EPERM`, `clone3` with `ENOSYS` (programs then use `clone`), and MPTCP and SCTP sockets (Landlock does not cover them) with `EPERM`. A system call of another architecture (also x32 on amd64) ends the process.
+- **Seccomp filter** (on top of Docker's own filter): `link`, `linkat` (no hard links), `ptrace`, `process_vm_readv`/`process_vm_writev`, `mount` and the new mount system calls, `umount2`, `pivot_root`, `chroot`, `swapon`/`swapoff`, `reboot`, `kexec_load`/`kexec_file_load`, loading kernel modules, `acct`, `quotactl`, `setns`, `unshare`, the kernel keyring (`keyctl`, `add_key`, `request_key`), `bpf`, `perf_event_open`, `userfaultfd`, `io_uring`, `open_by_handle_at`, `name_to_handle_at`, `syslog` and `vhangup` fail with `EPERM`. `clone` with namespace flags fails with `EPERM`, `clone3` with `ENOSYS` (programs then use `clone`), and MPTCP and SCTP sockets (Landlock does not cover them) with `EPERM`. A system call of another architecture (also x32 on amd64) ends the process.
 - **Resource limits** per app (config `limits`): processes 256 (counted per app user), open files 4096 per process, largest file 1024 MiB, no core dumps. Builds have the same limits and run with nice 10.
 - **Out of memory**: apps have `oom_score_adj` 800, builds and extractions 1000, npme and nginx 0, so the kernel ends apps first when the container runs out of memory.
 - **nginx routes only to healthy apps**: a marker file per app (`<NPME_RUN_DIR>/apps/<app id>.up`) exists while the app is healthy. Without it, nginx answers 503 (no reload needed). For PHP apps only `.php` requests are gated; static files are still served.
-- **No symlink tricks**: a PHP host serves files with `disable_symlinks if_not_owner from=/data/apps`. Below the apps folder, nginx (which runs as npme's user) follows a symbolic link only when the link and its target have the same owner. So an app cannot make nginx serve npme's database or keys through a link. Hard links are blocked by Landlock or by `fs.protected_hardlinks=1` (one of them is required, see above).
+- **No symlink tricks**: a PHP host serves files with `disable_symlinks if_not_owner from=/data/apps`. Below the apps folder, nginx (which runs as npme's user) follows a symbolic link only when the link and its target have the same owner. So an app cannot make nginx serve npme's database or keys through a link. Hard links: the seccomp filter denies `link` and `linkat` for every app process, so an app cannot hard-link npme's files or another app's files into its folder (also without Landlock).
 - **PHP**: one php-fpm per app instance, running as the app's user, with `open_basedir` set to the version's app folder, `data` and `tmp`.
 - npme itself is not dumpable in apps mode (no core dumps, other users cannot read its `/proc` entries).
 
@@ -403,14 +405,18 @@ Docker Desktop (macOS, Windows): keep `/data` a named volume. Landlock denies ev
 | Linux 6.12 (ABI 6) | Scoping: no signals to and no abstract unix sockets of processes outside the sandbox. |
 | Landlock ABI 10 | UDP port rules. |
 
-The panel also shows the seccomp filter, `no_new_privs`, `fs.protected_hardlinks`, the resource limits, the [memory guard](#memory) (needs cgroup v2 and a container memory limit) and the AppArmor profile of the container.
+The panel also shows the seccomp filter and its hard link block, `no_new_privs`, the resource limits, the [memory guard](#memory) (needs cgroup v2 and a container memory limit) and the AppArmor profile of the container.
 
 ### Known limits
 
 - There is no hard per-app memory or CPU limit: Docker does not delegate cgroups to the container. npme restarts an app above its memory limit and the container guard stops the biggest app.
 - Landlock restricts ports, not addresses: an app allowed to connect to port 443 reaches every host on 443, also in your LAN. An app can listen on all interfaces on its own port, which bypasses nginx on networks where the container has its own IP address (macvlan, Unraid `br0`).
 - The processes of all apps are visible in `/proc` (command lines, not their memory or environment).
-- On kernels below 6.7 an app can connect to any local port, also the admin port (a login is still needed).
+- On kernels below 6.7 an app can connect to any local port, also the admin port (a login is still needed), and listen on any free port, also one of the app port range: if it holds the new port of another app during a deploy, that app's health check passes against it and nginx switches that app's domain to it.
+- Through an allowed connect port (80 or 443) an app reaches npme's own nginx as a client on 127.0.0.1, so hosts limited to the network `local` let it in.
+- There is no per-app disk quota, only the largest file per app (`limits.file_size_mb`): an app can fill `/data`, and then certificate renewals and database writes fail.
+- Without Landlock filesystem rules (for example on Unraid) an app can read every world-readable file in the container; npme's data and the folders of other apps stay closed by file permissions.
+- Hard links are blocked for apps. Node.js and npm do not need them; pnpm falls back to copying.
 - UDP is not restricted before Landlock ABI 10 (an app may send UDP anywhere).
 - Builds have no `git` (the image has none); install dependencies from registries instead.
 - An app that writes its secrets to stdout or stderr puts them into its log, which every token with `apps:read` on the app can read.
@@ -470,7 +476,9 @@ App settings (`config`; omitted fields get their defaults, `PUT /api/v1/apps/{ap
 | `php.upload_max_mb` | 32 | Largest request body and upload, 1 to 1024 MiB (also nginx `client_max_body_size`). |
 | `php.max_execution_seconds` | 60 | PHP `max_execution_time`, 1 to 3600. |
 
-Health check, timeouts and restart policy apply at once. A changed start command, runtime, `connect_ports` or limit applies with the next restart; the answer then has `restart_required: true` (**Restart** applies it without downtime).
+**Laravel**: upload the project as a PHP app, with `vendor`, or let the build command run `composer install --no-dev --optimize-autoloader && php artisan storage:link`. `php.document_root` stays `public`. Set the values of `.env` as environment variables of the app. npme keeps the `storage` folder across deploys in `/data/apps/<app id>/data/storage`: the first version with `artisan` and `storage` at the top moves its folder there, later versions use it (their own `storage` folder is dropped, never copied over it).
+
+Health check, timeouts and restart policy apply at once. A changed start command, `connect_ports` or limit applies with the next restart; the answer then has `restart_required: true` (**Restart** applies it without downtime). The runtime changes only while the app is stopped (409 `app_busy` while an instance runs or starts).
 
 ### Environment and secrets
 
@@ -490,6 +498,7 @@ Every upload is a new **version** with a number, an optional label, the source (
 - The archive is unpacked by the app's user inside the sandbox, into `/data/apps/<app id>/versions/<version id>/app`.
 - Builds run one at a time in the whole instance, in the order they come (at most 20 waiting or running, else 503 `build_busy` with `Retry-After: 60`). A build runs `/bin/sh -c <build_command>` in the version's app folder, in the sandbox, with nice 10 and the app's `connect_ports` (npm and Composer need 443). It fails after `build_timeout_minutes` (Settings → Apps, default 30, 1 to 240). Its output is the build log (at most 5 MiB), shown on the **Versions** tab and in `GET /api/v1/apps/{app}/versions/{version}/build-log`. **Build again** (`POST .../versions/{version}/build`) runs it again for a version that is not live.
 - One operation per app runs at a time: upload, build, activation, restart or delete (409 `app_busy`).
+- While npme stops, apps operations answer 503 `shutting_down` with `Retry-After: 5`.
 - npme keeps `keep_versions` versions. The live version, the previous one and a version that is being extracted or built are never deleted. Deleting a version yourself needs `apps:delete` (not for the live version: 409 `version_active`).
 
 ### Deploy an app
@@ -514,7 +523,7 @@ All deploys end in the same version list, and every upload is in the audit log.
 
   `--url`, `--deploy-url`, `--token-file`, `--fingerprint`, `--insecure` and `--allow-http` work as for sites (see [`npme deploy`](#npme-deploy)). With `--url` the CLI asks every 2 seconds for the state (the token needs `apps:read` on the app too); with `--deploy-url` the server waits for it. `--no-wait` returns after the upload, `--timeout` (default 15 minutes) ends the wait (the deploy goes on). `--list`, `--rollback` and `--activate-version` are for sites only: for apps use the UI, REST or MCP.
 - **MCP upload URL**: `create_app_upload_url` returns a one-time URL and a `curl` command, like [`create_site_upload_url`](#mcp-upload-url) (redeemed at `POST /api/v1/app-uploads?token=...`). A site URL does not work for an app and the other way round (410 `upload_url_invalid`).
-- **GitHub Actions**: switch on the [deploy endpoint](#github-actions-push) of a host (proxy, static site, app or 404 host, with a certificate) and send `POST https://<domain>/api/deploy?app=<app ID or name>&label=<text>&activate=true&wait=true` with a token that has `apps:deploy` on the app. A valid token for another app answers 404 `app_not_found`. With `wait=true` the answer comes when the deploy is done or failed (201), or after 540 seconds while it still runs (202). The answer has `deploy.stage`, so check it. There is no workflow generator for apps yet; a step looks like this (repository secret `NPME_DEPLOY_TOKEN`):
+- **GitHub Actions**: switch on the [deploy endpoint](#github-actions-push) of a host (proxy, static site, app or 404 host, with a certificate) and send `POST https://<domain>/api/deploy?app=<app ID or name>&label=<text>&activate=true&wait=true` with a token that has `apps:deploy` on the app. A valid token for another app answers 404 `app_not_found`. With `wait=true` the answer comes when the deploy is done (201) or failed (422 problem+json `app_deploy_failed`; the body still has `version` and `deploy`), or after 540 seconds while it still runs (202, check `deploy.stage`). Behind Cloudflare's proxy a request ends after 100 seconds with 524: use `npme deploy --app --url` (polls) or drop `wait=true` and poll `GET /api/v1/apps/<app>`. There is no workflow generator for apps yet; a step looks like this (repository secret `NPME_DEPLOY_TOKEN`):
 
   ```yaml
   - name: Deploy to npme
