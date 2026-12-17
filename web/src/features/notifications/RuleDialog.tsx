@@ -58,13 +58,12 @@ function existingHosts(ids: string[], hosts: Host[] | undefined): string[] {
   return hosts ? ids.filter((id) => hosts.some((h) => h.id === id)) : ids;
 }
 
-const toValues = (
-  r: NotifyRule | undefined,
-  hosts: Host[] | undefined,
-): Values => ({
+// The stored host IDs stay, also those of deleted hosts: a rule whose hosts were all deleted matches nothing, and
+// dropping them would turn it into "all hosts". They go away when the user changes the host selection.
+const toValues = (r: NotifyRule | undefined): Values => ({
   name: r?.name ?? "",
   eventTypes: r?.event_types ?? [],
-  hostIds: existingHosts(r?.host_ids ?? [], hosts),
+  hostIds: r?.host_ids ?? [],
   channelIds: r?.channel_ids ?? [],
   repeat: String(r?.repeat_minutes ?? 1440),
   quietStart: r?.quiet_start ?? "",
@@ -131,13 +130,13 @@ function RuleForm({
   hosts: Host[] | undefined;
   onDone: () => void;
 }) {
-  const form = useForm<Values>({ defaultValues: toValues(rule, hosts) });
+  const form = useForm<Values>({ defaultValues: toValues(rule) });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
   const guard = useStaleGuard(
     form,
     rule?.updated_at,
-    () => toValues(rule, hosts),
+    () => toValues(rule),
     pending,
   );
   const placed = useMemo(
@@ -148,10 +147,8 @@ function RuleForm({
     control: form.control,
     name: ["eventTypes", "hostIds"],
   });
-  const dropped = rule
-    ? (rule.host_ids ?? []).length -
-      existingHosts(rule.host_ids ?? [], hosts).length
-    : 0;
+  const deletedHosts = hostIds.length - existingHosts(hostIds, hosts).length;
+  const hadHosts = (rule?.host_ids ?? []).length > 0;
   const allEvents = eventTypes.includes(all);
   const hostScoped =
     allEvents || events.some((e) => e.host_scoped && eventTypes.includes(e.id));
@@ -196,10 +193,9 @@ function RuleForm({
     }
   });
 
-  const quietErr = (v: Values) =>
-    (v.quietStart === "") === (v.quietEnd === "")
-      ? true
-      : "Set both times or neither.";
+  // The error appears under the empty field.
+  const bothOrNeither = (value: string, other: string) =>
+    value !== "" || other === "" || "Set both times or neither.";
 
   return (
     <form
@@ -295,14 +291,25 @@ function RuleForm({
                     checked={hostIds.includes(h.id)}
                     disabled={!hostScoped}
                     onChange={(c) =>
-                      field.onChange(toggle(field.value, h.id, c))
+                      field.onChange(
+                        toggle(existingHosts(field.value, hosts), h.id, c),
+                      )
                     }
                   />
                 ))}
               </div>
-              {dropped > 0 && (
+              {hostScoped && deletedHosts > 0 && (
                 <p className="mt-1.5 text-[13px] text-warn">
-                  Removed hosts were dropped.
+                  {deletedHosts === 1
+                    ? "1 selected host was deleted."
+                    : `${deletedHosts} selected hosts were deleted.`}{" "}
+                  The rule matches nothing for deleted hosts. Changing the host
+                  selection removes them.
+                </p>
+              )}
+              {hostScoped && hadHosts && hostIds.length === 0 && (
+                <p className="mt-1.5 text-[13px] text-warn">
+                  No host selected: the rule applies to all hosts.
                 </p>
               )}
             </div>
@@ -373,12 +380,20 @@ function RuleForm({
             <Input
               type="time"
               {...form.register("quietStart", {
-                validate: (_, v) => quietErr(v),
+                validate: (s, v) => bothOrNeither(s, v.quietEnd),
               })}
             />
           </FormField>
-          <FormField label="Until">
-            <Input type="time" {...form.register("quietEnd")} />
+          <FormField
+            label="Until"
+            error={form.formState.errors.quietEnd?.message}
+          >
+            <Input
+              type="time"
+              {...form.register("quietEnd", {
+                validate: (e, v) => bothOrNeither(e, v.quietStart),
+              })}
+            />
           </FormField>
         </div>
         <p className="mt-1.5 text-[13px] text-muted">

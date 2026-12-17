@@ -36,13 +36,15 @@ self.addEventListener("notificationclick", (event) => {
     path = "/";
   }
   event.waitUntil(
-    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
-      for (const client of list) {
-        if ("focus" in client) {
-          return client.focus().then((c) => ("navigate" in c ? c.navigate(path) : c));
-        }
-      }
-      return self.clients.openWindow(path);
+    // navigate() works only on a window this worker controls (matchAll without includeUncontrolled), so use one
+    // of those; when there is none, or focus/navigate fails, open a new window.
+    self.clients.matchAll({ type: "window" }).then((list) => {
+      const client = list.find((c) => "focus" in c && "navigate" in c);
+      if (!client) return self.clients.openWindow(path);
+      return client
+        .focus()
+        .then((c) => c.navigate(path))
+        .catch(() => self.clients.openWindow(path));
     }),
   );
 });

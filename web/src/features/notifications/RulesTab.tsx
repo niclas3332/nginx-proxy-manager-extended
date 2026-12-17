@@ -46,8 +46,11 @@ export function RulesTab() {
       : (events.data?.find((e) => e.id === id)?.name ?? id);
   const channelName = (id: string) =>
     channels.data?.find((c) => c.id === id)?.name ?? id;
+  // Without permission to read hosts the IDs are shown; a stored ID whose host is gone is a deleted host.
   const hostName = (id: string) =>
-    hosts.data?.find((h) => h.id === id)?.name ?? id;
+    hosts.data
+      ? (hosts.data.find((h) => h.id === id)?.name ?? "deleted host")
+      : id;
   const edited =
     editing === "new" || editing === null
       ? undefined

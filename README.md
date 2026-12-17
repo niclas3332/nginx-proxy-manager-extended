@@ -75,7 +75,7 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Notifications**: channels, rules and the history of sent notifications (see [Notifications](#notifications)).
 - **Tokens**: API tokens with scopes and resource grants.
 - **Audit log**: who changed what and when.
-- **Settings**: analytics privacy and retention, the admin port, nginx status and the active nginx config, the setup wizard, version.
+- **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
 - **Account**: change the password, turn two-factor login (TOTP) on or off, passkeys (on the admin domain).
 - **API docs**: the OpenAPI reference, where you can also send requests.
 
@@ -346,7 +346,7 @@ npme can tell you when something needs attention. The flow has three parts: a **
 | Gotify | Server and application token. |
 | Telegram | Bot token and chat ID (a number or `@channelname`). |
 
-Passwords, tokens, webhook URLs and topics are stored encrypted like DNS credentials and are never shown again. If you send new secrets when you edit a channel, they replace all old ones. If you change the SMTP server or the ntfy/Gotify server, you must enter the secrets again.
+Passwords, tokens, webhook URLs and topics are stored encrypted like DNS credentials and are never shown again. If you send new secrets when you edit a channel, they replace all old ones. If you change the SMTP host, port or encryption, or the ntfy/Gotify server, you must enter the secrets again.
 
 **Send test** sends a test message to one channel at once, ignoring rules, repeat and quiet hours. It shows whether the send worked. At most 10 tests per minute.
 
@@ -362,7 +362,7 @@ A rule connects event types, an optional host filter and one or more channels. A
 | `npme.release_available` | New release available | info | no | release tag |
 | `nginx.reload_failed` | nginx reload failed | critical | yes | `nginx` |
 
-- **Certificate order failed** covers issuing and renewal. **Certificate expiring** is checked every 6 hours; the **Settings** page sets how many days before expiry it starts (1 to 60, default 14). Let's Encrypt certificates renew about 30 days before expiry, so this event means renewal has failed for weeks. Uploaded certificates are never renewed, so for them it is the main warning.
+- **Certificate order failed** covers issuing and renewal. **Certificate expiring** is checked every 6 hours; the **Notifications** card on the **Settings** page sets how many days before expiry it starts (1 to 60, default 14). Let's Encrypt certificates renew about 30 days before expiry, so this event means renewal has failed for weeks. Uploaded certificates are never renewed, so for them it is the main warning.
 - **Login from a new IP address** is sent when a user signs in from an address that this user has not used before (IPv6: another /64). The first login of a user and the first login after the upgrade are recorded without a message. Addresses unused for 365 days are forgotten.
 - **nginx reload failed** carries no nginx output, because messages can leave your network. Open Settings → nginx for the error.
 - A host filter only applies to event types that belong to hosts. Other events never match a rule that has a host filter. A rule whose hosts were all deleted matches nothing.
@@ -375,15 +375,15 @@ A rule connects event types, an optional host filter and one or more channels. A
 
 ### History
 
-The history shows every event with its deliveries (sent, failed, suppressed and why). It is kept for 1 to 365 days (default 30; Settings).
+The history shows every event with its deliveries (sent, failed, suppressed and why). It is kept for 1 to 365 days (default 30; **Notifications** card on the **Settings** page).
 
 ### Update check
 
-Once a day npme asks `https://api.github.com/repos/niclas3332/nginx-proxy-manager-extended/releases/latest` for the newest release and shows it in Settings → About. It sends only a GitHub API request with the header `User-Agent: npme/<version>`; no data about your instance. If the release is newer than your version, a **New release available** event is created (once per release). Turn it off in the notification settings or with `NPME_UPDATE_CHECK=off`; the variable wins over the setting. Development builds never report an update.
+Once a day npme asks `https://api.github.com/repos/niclas3332/nginx-proxy-manager-extended/releases/latest` for the newest release and shows it in Settings → About. It sends only a GitHub API request with the header `User-Agent: npme/<version>`; no data about your instance. If the release is newer than your version, a **New release available** event is created (once per release). Turn it off in the **Notifications** card on the **Settings** page or with `NPME_UPDATE_CHECK=off`; the variable wins over the setting. Development builds never report an update.
 
 ### Browser push and the app
 
-Web Push sends notifications to browsers, also when the npme page is closed. It works only on your [admin domain](#admin-host) (HTTPS), never on port 8081. Create a channel of the type "Browser push", open npme on the admin domain and press **Subscribe this browser**. A channel takes up to 20 browsers; you can remove a browser at any time (also from port 8081 or with a token). The push service of the browser vendor sees the encrypted message. npme uses a VAPID key that it creates on first use; an optional contact address for the push services is set in the notification settings.
+Web Push sends notifications to browsers, also when the npme page is closed. It works only on your [admin domain](#admin-host) (HTTPS), never on port 8081. Create a channel of the type "Browser push", open npme on the admin domain and press **Subscribe this browser**. A channel takes up to 20 browsers; you can remove a browser at any time (also from port 8081 or with a token). A browser belongs to one push channel: subscribing it to another channel removes it from the first one (the UI asks first). The push service of the browser vendor sees the encrypted message. npme uses a VAPID key that it creates on first use; an optional contact address for the push services is set in the **Notifications** card on the **Settings** page.
 
 The admin UI is an installable web app (manifest and a service worker that only handles push messages; it caches nothing). Use "Install" in the browser menu. On iPhone and iPad, notifications work only after you add npme to the Home Screen (Share, Add to Home Screen) and open it from there.
 

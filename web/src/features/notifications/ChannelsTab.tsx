@@ -184,9 +184,14 @@ export function ChannelsTab() {
                           <DropdownMenuContent align="end">
                             {write && (
                               <>
-                                <DropdownMenuItem onSelect={() => sendTest(c)}>
+                                <DropdownMenuItem
+                                  disabled={test.isPending}
+                                  onSelect={() => sendTest(c)}
+                                >
                                   <Send aria-hidden />
-                                  Send test
+                                  {test.isPending && test.variables === c.id
+                                    ? "Sending…"
+                                    : "Send test"}
                                 </DropdownMenuItem>
                                 <DropdownMenuItem
                                   onSelect={() => setEditing(c)}

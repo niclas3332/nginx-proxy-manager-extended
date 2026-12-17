@@ -92,7 +92,7 @@ export function HistoryTab() {
   const types = useEventTypes();
   const history = useNotifyEvents(type);
   const events = history.data?.pages.flatMap((p) => p.events) ?? [];
-  // Test messages have their own type id, which the event types list may not contain.
+  // The event types list does not contain notify.test: test messages appear only under "All events".
   const options = [
     { value: anyType, label: "All events" },
     ...(types.data ?? []).map((t) => ({ value: t.id, label: t.name })),

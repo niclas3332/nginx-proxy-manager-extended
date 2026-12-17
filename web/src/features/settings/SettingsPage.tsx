@@ -119,7 +119,7 @@ export function SettingsPage() {
     <>
       <PageHeader
         title="Settings"
-        description="Analytics privacy and retention, the admin port, the state of nginx, the setup wizard and the version of this npme."
+        description="Analytics privacy and retention, notification settings, the admin port, the state of nginx, the setup wizard, the version of this npme and the update status."
       />
       <div className="space-y-6">
         {can("analytics:read") && <AnalyticsSettingsForm />}

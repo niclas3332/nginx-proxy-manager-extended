@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { qk } from "../../api/keys";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Button } from "../../components/ui/button";
 import { toast } from "../../components/ui/toast";
 import { formatDateTime } from "../../lib/format";
@@ -8,6 +9,7 @@ import { toProblem } from "../../lib/problem";
 import {
   currentEndpoint,
   isPermissionDenied,
+  isPermissionDismissed,
   pushSupported,
   sha256Hex,
   subscribeBrowser,
@@ -17,6 +19,7 @@ import { useAdminDomain } from "../auth/useAdminDomain";
 import {
   addPushSubscription,
   deletePushSubscription,
+  useChannels,
   useWebPushInfo,
   type NotifyChannel,
 } from "./api";
@@ -42,18 +45,36 @@ export function WebPushDevices({
       return endpoint ? sha256Hex(endpoint) : null;
     },
   });
+  const channels = useChannels();
   const [busy, setBusy] = useState(false);
-  const [blocked, setBlocked] = useState(false);
+  const [permission, setPermission] = useState<"denied" | "dismissed" | null>(
+    null,
+  );
+  const [moveFrom, setMoveFrom] = useState<NotifyChannel | null>(null);
   const subs = channel.subscriptions ?? [];
   const mine = subs.find((s) => s.endpoint_hash === own.data);
+  // A browser belongs to one push channel: the channel that has this browser now, if it is another one.
+  const elsewhereOf = (
+    hash: string | null | undefined,
+    list = channels.data,
+  ) =>
+    hash
+      ? list?.find(
+          (c) =>
+            c.id !== channel.id &&
+            (c.subscriptions ?? []).some((s) => s.endpoint_hash === hash),
+        )
+      : undefined;
+  const elsewhere = mine ? undefined : elsewhereOf(own.data);
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
-    setBlocked(false);
+    setPermission(null);
     try {
       await fn();
     } catch (e) {
-      if (isPermissionDenied(e)) setBlocked(true);
+      if (isPermissionDenied(e)) setPermission("denied");
+      else if (isPermissionDismissed(e)) setPermission("dismissed");
       else
         toast({
           title: "Not saved",
@@ -66,7 +87,8 @@ export function WebPushDevices({
     }
   };
 
-  const subscribe = () =>
+  // before = endpoint hash of the browser's subscription before subscribing (null: none).
+  const subscribe = (before: string | null) =>
     run(async () => {
       const sub = await subscribeBrowser(info.data?.public_key ?? "");
       try {
@@ -74,13 +96,28 @@ export function WebPushDevices({
       } catch (e) {
         // No orphan push subscription in the browser when the server did not store it. A subscription the
         // browser already had before (same endpoint hash, maybe used by another channel) stays.
-        if ((await sha256Hex(sub.endpoint)) !== own.data) {
+        if ((await sha256Hex(sub.endpoint)) !== before) {
           await unsubscribeBrowser().catch(() => undefined);
         }
         throw e;
       }
       toast({ title: "This browser is subscribed", description: channel.name });
     });
+
+  // Reads the browser's subscription and the channels again, then subscribes or asks before moving the browser.
+  // refetch() does not throw; a failed read leaves the cached data.
+  const startSubscribe = async () => {
+    setBusy(true);
+    const [ownNow, channelsNow] = await Promise.all([
+      own.refetch(),
+      channels.refetch(),
+    ]);
+    setBusy(false);
+    const before = ownNow.data ?? null;
+    const from = elsewhereOf(before, channelsNow.data);
+    if (from) setMoveFrom(from);
+    else await subscribe(before);
+  };
 
   const remove = (id: string, isThisBrowser: boolean) =>
     run(async () => {
@@ -129,22 +166,46 @@ export function WebPushDevices({
               </Button>
             </>
           ) : (
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={busy}
-              onClick={() => void subscribe()}
-            >
-              Subscribe this browser
-            </Button>
+            <>
+              {elsewhere && (
+                <span>
+                  This browser receives the channel “{elsewhere.name}”.
+                </span>
+              )}
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onClick={() => void startSubscribe()}
+              >
+                Subscribe this browser
+              </Button>
+            </>
           )}
         </div>
       )}
-      {blocked && (
+      {permission === "denied" && (
         <p className="text-danger">
           Notifications are blocked for this site in your browser settings.
         </p>
       )}
+      {permission === "dismissed" && (
+        <p className="text-warn">
+          Allow notifications to subscribe this browser.
+        </p>
+      )}
+      <ConfirmDialog
+        open={moveFrom !== null}
+        onOpenChange={(o) => !o && setMoveFrom(null)}
+        title={`Move this browser to "${channel.name}"?`}
+        description={`This browser receives the channel "${moveFrom?.name ?? ""}". A browser belongs to one push channel: subscribing it here removes it from "${moveFrom?.name ?? ""}".`}
+        confirmLabel="Move browser"
+        onConfirm={async () => {
+          const before = own.data ?? null;
+          setMoveFrom(null);
+          await subscribe(before);
+        }}
+      />
       {info.data && !available && (
         <p>
           Web Push works only on your admin domain. Open npme there to subscribe

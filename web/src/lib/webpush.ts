@@ -28,19 +28,23 @@ function base64urlToBytes(s: string): Uint8Array<ArrayBuffer> {
 export async function subscribeBrowser(
   publicKey: string,
 ): Promise<{ endpoint: string; keys: { p256dh: string; auth: string } }> {
-  if ((await Notification.requestPermission()) !== "granted") {
-    throw new Error("permission_denied");
-  }
+  const permission = await Notification.requestPermission();
+  if (permission === "denied") throw new Error("permission_denied");
+  if (permission !== "granted") throw new Error("permission_dismissed");
   const notReady = () =>
     new Error("The service worker is not ready. Reload the page and try again.");
   let reg = await navigator.serviceWorker.getRegistration("/");
   if (!reg) throw notReady();
   if (!reg.active) {
     // Registered but still installing: wait for it, but not forever.
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const ready = await Promise.race([
       navigator.serviceWorker.ready,
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 10_000)),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), 10_000);
+      }),
     ]);
+    clearTimeout(timer);
     if (!ready?.active) throw notReady();
     reg = ready;
   }
@@ -92,6 +96,12 @@ export async function sha256Hex(text: string): Promise<string> {
     .join("");
 }
 
+/** The user blocked notifications for this site (browser settings). */
 export function isPermissionDenied(e: unknown): boolean {
   return e instanceof Error && e.message === "permission_denied";
+}
+
+/** The user closed the permission prompt without an answer; asking again is possible. */
+export function isPermissionDismissed(e: unknown): boolean {
+  return e instanceof Error && e.message === "permission_dismissed";
 }

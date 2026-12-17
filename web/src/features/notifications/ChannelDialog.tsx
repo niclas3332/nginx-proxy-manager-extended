@@ -42,6 +42,7 @@ const templateBase = [
   ".Message",
   ".Time",
   ".URL",
+  ".Color",
   ".Hosts",
   ".Version",
   ".AdminURL",
@@ -125,22 +126,26 @@ function FieldInput({
       (v ?? "").trim() !== "" ||
       `Enter ${field.label.toLowerCase()}.`,
   };
-  let control;
   if (field.kind === "select") {
-    control = (
+    // FormField inside render: FormField gives its child the id and aria attributes, so the child must be the Select.
+    return (
       <Controller
         control={form.control}
         name={name}
         render={({ field: c }) => (
-          <Select
-            value={c.value || undefined}
-            onValueChange={c.onChange}
-            options={(field.options ?? []).map((o) => ({ value: o, label: o }))}
-          />
+          <FormField label={label} required={required} help={help} error={error}>
+            <Select
+              value={c.value || undefined}
+              onValueChange={c.onChange}
+              options={(field.options ?? []).map((o) => ({ value: o, label: o }))}
+            />
+          </FormField>
         )}
       />
     );
-  } else if (field.kind === "textarea") {
+  }
+  let control;
+  if (field.kind === "textarea") {
     control = (
       <Textarea
         mono

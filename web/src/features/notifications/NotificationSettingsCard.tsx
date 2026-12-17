@@ -125,7 +125,7 @@ function SettingsForm({
             label="Warn before certificates expire"
             required
             error={errorOf("cert_expiry_days")}
-            help="Days (1 to 60)."
+            help="Days (1 to 60). Above 30 days, ACME certificates that renew normally also appear."
           >
             <Input
               type="number"

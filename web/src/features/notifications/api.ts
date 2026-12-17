@@ -176,6 +176,7 @@ export function ruleToInput(
   };
 }
 
+/** Switches a rule on or off. The stored host IDs go back unchanged: the server accepts IDs of deleted hosts that the rule already has. */
 export function useToggleRule() {
   return useMutation({
     mutationFn: async ({
