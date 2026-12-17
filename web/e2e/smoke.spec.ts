@@ -301,29 +301,55 @@ test.describe.serial("smoke", () => {
       await page.getByRole("button", { name: "Save scanner settings" }).click();
       await expect(page.getByText("Scanner settings saved")).toBeVisible();
     };
-    await neverPrivate(false);
+    let restored = false;
+    try {
+      await neverPrivate(false);
 
-    // Threshold 5: five hits of /.env* (404 from the default server), then the address is blocked and nginx closes
-    // the connection without an answer. The block is stored by a worker, so the next requests poll until it applies.
-    for (let i = 0; i < 5; i++) expect(await request("/.env", "nothing.e2e.test")).toBe(404);
-    const answer = () =>
-      request("/.env", "nothing.e2e.test").then(
-        (status) => status,
-        () => "closed",
-      );
-    await expect.poll(answer, { timeout: 10_000, intervals: [250] }).toBe("closed");
+      // Threshold 5: five hits of /.env* (404 from the default server), then the address is blocked and nginx closes
+      // the connection without an answer. The block is stored by a worker, so the next requests poll until it applies.
+      for (let i = 0; i < 5; i++) expect(await request("/.env", "nothing.e2e.test")).toBe(404);
+      const answer = () =>
+        request("/.env", "nothing.e2e.test").then(
+          (status) => status,
+          () => "closed",
+        );
+      await expect.poll(answer, { timeout: 10_000, intervals: [250] }).toBe("closed");
 
-    await page.goto("/blocked-ips");
-    const row = page.getByRole("region", { name: "Blocks" }).getByRole("row").filter({ hasText: "/.env*" });
-    await expect(row).toHaveCount(1);
-    await expect(row).toContainText("auto");
-    await row.getByRole("button", { name: /^Unblock / }).click();
-    await page.getByRole("dialog").getByRole("button", { name: "Unblock", exact: true }).click();
-    await expect(page.getByText("Address unblocked")).toBeVisible();
-    await expect.poll(answer, { timeout: 5_000, intervals: [250] }).toBe(404);
+      await page.goto("/blocked-ips");
+      const row = page.getByRole("region", { name: "Blocks" }).getByRole("row").filter({ hasText: "/.env*" });
+      await expect(row).toHaveCount(1);
+      await expect(row).toContainText("auto");
+      await row.getByRole("button", { name: /^Unblock / }).click();
+      await page.getByRole("dialog").getByRole("button", { name: "Unblock", exact: true }).click();
+      await expect(page.getByText("Address unblocked")).toBeVisible();
+      await expect.poll(answer, { timeout: 5_000, intervals: [250] }).toBe(404);
 
-    await neverPrivate(true);
-    const deleted = await api.delete(`/api/v1/hosts/${hostId}`, { headers });
-    expect(deleted.ok()).toBe(true);
+      await neverPrivate(true);
+      restored = true;
+    } finally {
+      // After a failure in the middle: turn the setting back on and release the automatic blocks through the API.
+      if (!restored) {
+        const s = await (await api.get("/api/v1/settings/scanner")).json();
+        await api.put("/api/v1/settings/scanner", {
+          headers,
+          data: {
+            enabled: s.enabled,
+            threshold: s.threshold,
+            window_minutes: s.window_minutes,
+            block_minutes: s.block_minutes,
+            escalate: s.escalate,
+            not_found_threshold: s.not_found_threshold,
+            never_block_private: true,
+            allow_cidrs: s.allow_cidrs ?? [],
+            builtin_patterns: s.builtin_patterns,
+            custom_patterns: s.custom_patterns ?? [],
+          },
+        });
+        const { blocks } = await (await api.get("/api/v1/scanner/blocks?state=active")).json();
+        for (const b of blocks ?? []) if (b.reason === "auto") await api.delete(`/api/v1/scanner/blocks/${b.id}`, { headers });
+      }
+      const deleted = await api.delete(`/api/v1/hosts/${hostId}`, { headers });
+      expect(deleted.ok()).toBe(true);
+    }
   });
 });

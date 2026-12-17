@@ -215,7 +215,7 @@ function SettingsForm({ saved, readOnly }: { saved: ScannerSettings; readOnly: b
           control={form.control}
           name="never_block_private"
           label="Never block private addresses"
-          help="Addresses of your own networks (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, link-local, IPv6 ULA and 100.64.0.0/10 for CGNAT and Tailscale) are never blocked."
+          help="Addresses of your own networks (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, link-local, IPv6 ULA and 100.64.0.0/10 for CGNAT and Tailscale) are never blocked. Turn this off only when npme sees the real client addresses: while it is off, your own devices can be blocked, and if every visitor reaches npme from the same private address (Docker Desktop, Docker's userland proxy, a proxy in front without a proxy profile), one scanner blocks everyone. The admin host stays reachable to unblock."
         />
         <FormField
           label="Allow list"
