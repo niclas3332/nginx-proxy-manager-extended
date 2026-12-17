@@ -15,6 +15,7 @@ import {
   Network,
   ScrollText,
   Settings,
+  ShieldBan,
   ShieldCheck,
   SlidersHorizontal,
   TriangleAlert,
@@ -61,6 +62,7 @@ const nav: { group: string; items: NavItem[] }[] = [
       { to: "/access-lists", label: "Access lists", icon: UsersRound },
       { to: "/networks", label: "Networks", icon: Network },
       { to: "/proxy-profiles", label: "Proxy profiles", icon: SlidersHorizontal },
+      { to: "/blocked-ips", label: "Blocked IPs", icon: ShieldBan },
     ],
   },
   {

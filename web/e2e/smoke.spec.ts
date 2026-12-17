@@ -16,10 +16,13 @@ async function login(page: Page) {
   await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
 }
 
-/** One request to nginx's HTTP port for the e2e host; the upstream is closed, so nginx answers 502. */
-function request(path: string): Promise<number> {
+/**
+ * One request to nginx's HTTP port, by default for the e2e host (its upstream is closed, so nginx answers 502).
+ * A blocked address gets no answer (444): the promise rejects (socket hang up).
+ */
+function request(path: string, host = DOMAIN): Promise<number> {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: "127.0.0.1", port: 18080, path, headers: { Host: DOMAIN } }, (res) => {
+    const req = http.request({ host: "127.0.0.1", port: 18080, path, headers: { Host: host } }, (res) => {
       res.resume();
       res.on("end", () => resolve(res.statusCode ?? 0));
     });
@@ -245,5 +248,82 @@ test.describe.serial("smoke", () => {
     await page.goto("/");
     const card = page.locator("section").filter({ has: page.getByRole("heading", { name: "Uptime", exact: true }) });
     await expect(card.getByRole("link", { name: /E2E tcp/ })).toBeVisible();
+  });
+
+  // Last test of the suite: it blocks the runner's address on port 18080 for a while, so a failure in the middle cannot
+  // affect the requests or analytics counts of the tests above.
+  test("errors and blocks", async ({ page }) => {
+    test.setTimeout(90_000);
+    await login(page);
+    const api = page.request;
+    const headers = { "X-NPME-Request": "1" };
+
+    // A proxy host whose upstream refuses connections: nginx answers 502 and logs "Connection refused".
+    const created = await api.post("/api/v1/hosts", {
+      headers,
+      data: {
+        kind: "proxy",
+        name: "E2E broken",
+        domains: ["broken.e2e.test"],
+        network: { mode: "everyone" },
+        proxy: { scheme: "http", forward_host: "127.0.0.1", forward_port: 1 },
+      },
+    });
+    expect(created.status()).toBe(201);
+    const hostId: string = (await created.json()).host.id;
+    for (let i = 0; i < 3; i++) expect(await request("/", "broken.e2e.test")).toBe(502);
+
+    // The error row needs the error log socket, the (pid, connection) join with the access line and the storage.
+    await page.goto(`/errors?host=${hostId}`);
+    const refused = page.getByRole("table").getByText("Connection refused", { exact: true });
+    await expect
+      .poll(
+        async () => {
+          await page.reload();
+          return refused
+            .first()
+            .waitFor({ timeout: 2_000 })
+            .then(
+              () => true,
+              () => false,
+            );
+        },
+        { timeout: 15_000, intervals: [1_000] },
+      )
+      .toBe(true);
+
+    // The runner reaches nginx through a Docker bridge address (private), so private addresses must be blockable.
+    const neverPrivate = async (on: boolean) => {
+      await page.goto("/settings");
+      const toggle = page.getByRole("switch", { name: "Never block private addresses" });
+      await expect(toggle).toHaveAttribute("aria-checked", String(!on));
+      await toggle.click();
+      await page.getByRole("button", { name: "Save scanner settings" }).click();
+      await expect(page.getByText("Scanner settings saved")).toBeVisible();
+    };
+    await neverPrivate(false);
+
+    // Threshold 5: five hits of /.env* (404 from the default server), then the address is blocked and nginx closes
+    // the connection without an answer. The block is stored by a worker, so the next requests poll until it applies.
+    for (let i = 0; i < 5; i++) expect(await request("/.env", "nothing.e2e.test")).toBe(404);
+    const answer = () =>
+      request("/.env", "nothing.e2e.test").then(
+        (status) => status,
+        () => "closed",
+      );
+    await expect.poll(answer, { timeout: 10_000, intervals: [250] }).toBe("closed");
+
+    await page.goto("/blocked-ips");
+    const row = page.getByRole("region", { name: "Blocks" }).getByRole("row").filter({ hasText: "/.env*" });
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText("auto");
+    await row.getByRole("button", { name: /^Unblock / }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Unblock", exact: true }).click();
+    await expect(page.getByText("Address unblocked")).toBeVisible();
+    await expect.poll(answer, { timeout: 5_000, intervals: [250] }).toBe(404);
+
+    await neverPrivate(true);
+    const deleted = await api.delete(`/api/v1/hosts/${hostId}`, { headers });
+    expect(deleted.ok()).toBe(true);
   });
 });

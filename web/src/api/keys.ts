@@ -56,5 +56,10 @@ export const qk = {
   errorTimeseries: (params: Record<string, string>) => ["errors", "timeseries", params] as const,
   errorIncidents: (params: Record<string, string>) => ["errors", "incidents", params] as const,
   errorSettings: ["settings", "errors"] as const,
+  /** Prefix of the scanner status and block lists. */
+  scanner: ["scanner"] as const,
+  scannerStatus: ["scanner", "status"] as const,
+  scannerBlocks: (params: Record<string, string>) => ["scanner", "blocks", params] as const,
+  scannerSettings: ["settings", "scanner"] as const,
   npmImport: ["import", "npm"] as const,
 };

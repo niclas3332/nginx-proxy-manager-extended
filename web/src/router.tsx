@@ -52,6 +52,7 @@ export const router = createBrowserRouter(
         { path: "access-lists/:id", lazy: page(() => import("./features/access-lists/AccessListEditPage"), (m) => m.AccessListEditPage) },
         { path: "networks", lazy: page(() => import("./features/networks/NetworksPage"), (m) => m.NetworksPage) },
         { path: "proxy-profiles", lazy: page(() => import("./features/proxy-profiles/ProxyProfilesPage"), (m) => m.ProxyProfilesPage) },
+        { path: "blocked-ips", lazy: page(() => import("./features/scanner/BlockedIPsPage"), (m) => m.BlockedIPsPage) },
         { path: "certificates", lazy: page(() => import("./features/certificates/CertificatesPage"), (m) => m.CertificatesPage) },
         { path: "certificates/new", lazy: page(() => import("./features/certificates/CertificateNewPage"), (m) => m.CertificateNewPage) },
         { path: "certificates/:id", lazy: page(() => import("./features/certificates/CertificateDetailPage"), (m) => m.CertificateDetailPage) },
