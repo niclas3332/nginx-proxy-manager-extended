@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"runtime"
 	"strconv"
@@ -51,6 +52,10 @@ func ExecMain(args []string) int {
 	abi, enforced, err := applyLandlock(s)
 	if err != nil {
 		return fail(ExitLandlock, err)
+	}
+	// Descriptors npme leaked without close-on-exec must not reach the app (seccomp does not deny these calls).
+	if err := closeOnExec(); err != nil {
+		return fail(ExitExec, err)
 	}
 	if err := installSeccomp(); err != nil {
 		return fail(ExitSeccomp, err)
@@ -203,6 +208,31 @@ func applyLandlock(s Spec) (abi int, enforced bool, err error) {
 		return abi, false, err
 	}
 	return abi, true, nil
+}
+
+// closeOnExec marks every descriptor from 3 on close-on-exec, so the exec passes only stdin, stdout and stderr. It
+// marks instead of closing: the Go runtime keeps using its own descriptors until the exec. Kernels before 5.11 lack
+// close_range: then every entry of /proc/self/fd gets FD_CLOEXEC.
+func closeOnExec() error {
+	err := unix.CloseRange(3, math.MaxUint32, unix.CLOSE_RANGE_CLOEXEC)
+	if err == nil || !(errors.Is(err, unix.ENOSYS) || errors.Is(err, unix.EINVAL)) {
+		return err
+	}
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return fmt.Errorf("list descriptors: %w", err)
+	}
+	for _, e := range entries {
+		fd, err := strconv.Atoi(e.Name())
+		if err != nil || fd < 3 {
+			continue
+		}
+		// The folder descriptor of ReadDir is closed already (EBADF).
+		if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, unix.FD_CLOEXEC); err != nil && !errors.Is(err, unix.EBADF) {
+			return fmt.Errorf("close-on-exec for descriptor %d: %w", fd, err)
+		}
+	}
+	return nil
 }
 
 // installSeccomp installs the filter of filterProgram on every thread.

@@ -84,6 +84,12 @@ func testAction(action, arg string) int {
 		_ = unix.Getrlimit(unix.RLIMIT_NPROC, &lim)
 		fmt.Printf("CapEff=%s\nNoNewPrivs=%s\nSeccomp=%s\noom=%s\nnproc=%d\n", st["CapEff"], st["NoNewPrivs"],
 			st["Seccomp"], readTrimmed("/proc/self/oom_score_adj"), lim.Cur)
+	case "fds":
+		entries, _ := os.ReadDir("/proc/self/fd")
+		for _, e := range entries {
+			target, _ := os.Readlink("/proc/self/fd/" + e.Name())
+			fmt.Printf("fd %s %s\n", e.Name(), target)
+		}
 	case "sleep":
 		time.Sleep(time.Minute)
 	default:
@@ -238,6 +244,31 @@ func TestSandbox(t *testing.T) {
 			onOff[abi >= 4], onOff[abi >= 6])
 		if first, _, _ := strings.Cut(r.stderr, "\n"); first != want {
 			t.Errorf("first stderr line %q, want %q", first, want)
+		}
+	})
+
+	t.Run("fds", func(t *testing.T) {
+		// A descriptor npme opened without close-on-exec is inherited by the launcher; the app must not get it.
+		leak, err := syscall.Open(testData+"/config.db", syscall.O_RDONLY, 0)
+		must(t, err)
+		defer syscall.Close(leak)
+		r := run(t, appSpec("fds", ""), nil)
+		var extra []string
+		for line := range strings.Lines(r.stdout) {
+			fields := strings.Fields(line)
+			if len(fields) != 3 || fields[0] != "fd" {
+				continue
+			}
+			n, _ := strconv.Atoi(fields[1])
+			// The app's own Go runtime opens the poller, the cgroup CPU limit and the /proc/self/fd folder.
+			if n <= 2 || strings.HasPrefix(fields[2], "anon_inode:") || strings.HasPrefix(fields[2], "/sys/fs/cgroup/") ||
+				strings.HasSuffix(fields[2], "/fd") {
+				continue
+			}
+			extra = append(extra, strings.TrimSpace(line))
+		}
+		if r.code != 0 || len(extra) != 0 {
+			t.Errorf("exit %d, extra descriptors %q (fd %d leaked by the test), stderr %q", r.code, extra, leak, r.stderr)
 		}
 	})
 
