@@ -305,7 +305,22 @@ func (m *Monitor) guard(ctx context.Context, now time.Time, list []App, samples 
 			top, topRSS = &list[i], smp.RSS
 		}
 	}
-	if top == nil || top.StopReason == StopMemoryGuard { // nothing to stop, or the last guard stop is still ending
+	if top == nil {
+		return ""
+	}
+	// A build or extraction of the app (same uid, oom_score_adj 1000) is the expendable consumer: it is cancelled
+	// and fails with ErrMemoryGuard; the app keeps running (Ruling T11-2).
+	if n := m.s.cancelHeavy(top.ID); n > 0 {
+		m.lastGuard = now
+		m.log.Warn("memory guard cancelled the build or extraction of an app", "app", top.Name, "runs", n, "rss_bytes", topRSS,
+			"working_set_bytes", cg.WorkingSet, "limit_bytes", cg.Limit)
+		if m.s.metrics != nil {
+			m.s.metrics.GuardStop()
+		}
+		return ""
+	}
+	// The last guard stop, or a stop by the owner, is still ending.
+	if top.StopReason == StopMemoryGuard || top.DesiredState != DesiredRunning {
 		return ""
 	}
 	if err := m.s.guardStop(ctx, top.ID); err != nil {
@@ -326,7 +341,8 @@ func (m *Monitor) limits(ctx context.Context, now time.Time, a App, smp Sample) 
 	rss := smp.RSS
 	warnKey, limitKey, guardKey := a.ID+":"+levelWarn, a.ID+":"+levelLimit, a.ID+":"+levelContainer
 	if w := int64(a.Config.MemoryWarnMB) << 20; w > 0 && rss > w {
-		if !m.open[warnKey] {
+		// While a build or extraction runs, its memory counts for the app uid: no warning about the app then.
+		if !m.open[warnKey] && m.s.heavyRuns(a.ID) == 0 {
 			m.open[warnKey] = true
 			m.publish(ctx, now, a, levelWarn, rss, w, fmt.Sprintf("%s uses %s of memory, more than its warning limit of %s.", a.Name, mib(rss), mib(w)))
 		}
@@ -390,24 +406,20 @@ func mib(b int64) string { return fmt.Sprintf("%d MiB", b>>20) }
 
 // ---- service side ----
 
-// guardStop stops an app for the container guard: the desired state stays, the stop reason becomes memory_guard (no
-// automatic start until start, restart or deploy). It does not wait for the stop.
+// guardStop stops an app for the container guard: only the stop reason is written (memory_guard: no automatic start
+// until start, restart or deploy), so a desired state stored meanwhile stays. It does not wait for the stop.
 func (s *Service) guardStop(ctx context.Context, appID string) error {
 	if s.isClosed() {
 		return errShuttingDown
 	}
-	a, err := s.repo.Get(ctx, s.st.DB, appID)
-	if err != nil {
+	if err := s.repo.SetStopReason(ctx, s.st.DB, appID, StopMemoryGuard); err != nil {
 		return err
 	}
-	if err := s.repo.SetDesired(ctx, s.st.DB, a.ID, a.DesiredState, StopMemoryGuard); err != nil {
-		return err
-	}
-	if r := s.runOf(a.ID); r != nil {
+	if r := s.runOf(appID); r != nil {
 		r.sup.Stop(0)
 	}
-	s.endLinger(a.ID)
-	s.npmeLine(a.ID, "stopped by the container memory guard (the container is near its memory limit and this app used the most memory); start it again when memory is free")
+	s.endLinger(appID)
+	s.npmeLine(appID, "stopped by the container memory guard (the container is near its memory limit and this app used the most memory); start it again when memory is free")
 	if s.metrics != nil {
 		s.metrics.GuardStop()
 	}

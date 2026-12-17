@@ -288,6 +288,11 @@ func (r *Repo) SetDesired(ctx context.Context, q hosts.DBTX, id, desired, stopRe
 	return r.runtimeUpdate(ctx, q, "UPDATE apps SET desired_state = ?, stop_reason = ? WHERE id = ?", desired, stopReason, id)
 }
 
+// SetStopReason stores only the stop reason (the memory guard; the desired state stays as stored).
+func (r *Repo) SetStopReason(ctx context.Context, q hosts.DBTX, id, stopReason string) error {
+	return r.runtimeUpdate(ctx, q, "UPDATE apps SET stop_reason = ? WHERE id = ?", stopReason, id)
+}
+
 func (r *Repo) runtimeUpdate(ctx context.Context, q hosts.DBTX, query string, args ...any) error {
 	n, err := r.exec(ctx, q, query, args...)
 	if err != nil {

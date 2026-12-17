@@ -49,6 +49,8 @@ const (
 var (
 	// ErrRuntimeNotInstalled: the app's runtime version is not installed for this architecture (422).
 	ErrRuntimeNotInstalled = errors.New("the runtime version is not installed")
+	// ErrMemoryGuard ends a build or extraction that the container memory guard cancelled (the version fails with it).
+	ErrMemoryGuard = errors.New("stopped by the memory guard: the container was near its memory limit and this app's build or extraction used the most memory")
 	// ErrUploadInterrupted means the archive could not be read to its end (the client went away or sent a broken
 	// body): the API answers 400 invalid_input "Send the archive again.". Size errors stay *http.MaxBytesError, a full
 	// disk wraps sites.ErrStorageFull.
@@ -236,8 +238,10 @@ type Service struct {
 	deployCh        map[string]chan struct{} // closed and replaced at every change of deploys[app]
 	restartRequired map[string]bool
 	builds          []buildJob
-	buildCount      int                    // waiting and running builds
-	modes           map[string]int         // running sandboxed mode runs (extract, build, clean) per app
+	buildCount      int                                        // waiting and running builds
+	modes           map[string]int                             // running sandboxed mode runs (extract, build, clean) per app
+	heavy           map[string]map[int]context.CancelCauseFunc // running builds and extractions per app (the guard cancels them)
+	heavySeq        int
 	appLocks        map[string]*sync.Mutex // see appLock
 	lingering       map[string]*Instance   // old instances kept after a switch whose nginx reload failed
 }
@@ -268,7 +272,7 @@ func New(o Options) *Service {
 		startSlots: make(chan struct{}, maxStarting), buildWake: make(chan struct{}, 1),
 		runs: map[string]*appRun{}, busy: map[string]string{}, live: map[int]*liveInst{},
 		deploys: map[string]*Deploy{}, deployCh: map[string]chan struct{}{}, restartRequired: map[string]bool{},
-		modes: map[string]int{}, appLocks: map[string]*sync.Mutex{}, lingering: map[string]*Instance{},
+		modes: map[string]int{}, heavy: map[string]map[int]context.CancelCauseFunc{}, appLocks: map[string]*sync.Mutex{}, lingering: map[string]*Instance{},
 	}
 	s.opCtx, s.opCancel = context.WithCancel(context.Background())
 	s.mon = newMonitor("/proc", "/sys/fs/cgroup", s)
@@ -731,14 +735,60 @@ func (s *Service) aloneLocked(appID string, port int) bool {
 }
 
 // runMode runs a sandboxed extract, build or clean of app a. While it runs, the app uid is not swept and <app>/tmp
-// is not emptied by an instance start.
+// is not emptied by an instance start. A build or extraction can be cancelled by the memory guard (cancelHeavy): it
+// then returns ErrMemoryGuard.
 func (s *Service) runMode(ctx context.Context, a App, spec sandbox.Spec, stdin *os.File, out io.Writer) (Exit, error) {
 	l := s.appLock(a.ID)
 	l.Lock()
 	s.modeDelta(a.ID, 1)
 	l.Unlock()
 	defer s.modeDelta(a.ID, -1)
-	return s.exec.RunMode(ctx, a, spec, stdin, out)
+	if spec.Mode != sandbox.ModeBuild && spec.Mode != sandbox.ModeExtract {
+		return s.exec.RunMode(ctx, a, spec, stdin, out)
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	s.mu.Lock()
+	s.heavySeq++
+	id := s.heavySeq
+	if s.heavy[a.ID] == nil {
+		s.heavy[a.ID] = map[int]context.CancelCauseFunc{}
+	}
+	s.heavy[a.ID][id] = cancel
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		if delete(s.heavy[a.ID], id); len(s.heavy[a.ID]) == 0 {
+			delete(s.heavy, a.ID)
+		}
+		s.mu.Unlock()
+		cancel(nil)
+	}()
+	exit, err := s.exec.RunMode(ctx, a, spec, stdin, out)
+	if err != nil && errors.Is(context.Cause(ctx), ErrMemoryGuard) {
+		err = ErrMemoryGuard
+	}
+	return exit, err
+}
+
+// heavyRuns returns the number of running builds and extractions of the app.
+func (s *Service) heavyRuns(appID string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.heavy[appID])
+}
+
+// cancelHeavy cancels the running builds and extractions of the app with ErrMemoryGuard and returns how many.
+func (s *Service) cancelHeavy(appID string) int {
+	s.mu.Lock()
+	cancels := make([]context.CancelCauseFunc, 0, len(s.heavy[appID]))
+	for _, c := range s.heavy[appID] {
+		cancels = append(cancels, c)
+	}
+	s.mu.Unlock()
+	for _, c := range cancels {
+		c(ErrMemoryGuard)
+	}
+	return len(cancels)
 }
 
 // linger keeps old running after a switch whose nginx reload failed: nginx still routes to it until the next

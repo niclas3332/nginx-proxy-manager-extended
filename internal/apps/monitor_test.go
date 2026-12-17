@@ -30,8 +30,9 @@ import (
 
 // monExec starts fake instances (no process) and records "start <port>" and "stop <port>".
 type monExec struct {
-	mu    sync.Mutex
-	lines []string
+	mu       sync.Mutex
+	lines    []string
+	building chan struct{} // receives when a build starts
 }
 
 func (e *monExec) add(s string) { e.mu.Lock(); e.lines = append(e.lines, s); e.mu.Unlock() }
@@ -52,7 +53,13 @@ func (e *monExec) Start(_ context.Context, _ App, _ Version, _ string, port int,
 	}, done), nil
 }
 
-func (e *monExec) RunMode(context.Context, App, sandbox.Spec, *os.File, io.Writer) (Exit, error) {
+// RunMode returns at once; a build runs until it is cancelled.
+func (e *monExec) RunMode(ctx context.Context, _ App, s sandbox.Spec, _ *os.File, _ io.Writer) (Exit, error) {
+	if s.Mode == sandbox.ModeBuild {
+		e.building <- struct{}{}
+		<-ctx.Done()
+		return Exit{Code: -1, Signal: "SIGKILL", At: time.Now()}, ctx.Err()
+	}
 	return Exit{At: time.Now()}, nil
 }
 
@@ -94,6 +101,18 @@ func (p *monPub) isResolved(typ, key string) bool {
 	return slices.Contains(p.resolved, typ+" "+key)
 }
 
+// message returns the message of the last event of type typ.
+func (p *monPub) message(typ string) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := len(p.evs) - 1; i >= 0; i-- {
+		if p.evs[i].Type == typ {
+			return p.evs[i].Message
+		}
+	}
+	return ""
+}
+
 // levels lists the levels of the app.memory_limit events of app id.
 func (p *monPub) levels(id string) []string {
 	p.mu.Lock()
@@ -124,7 +143,7 @@ func TestMonitor(t *testing.T) {
 		t.Fatal(err)
 	}
 	rtDir := filepath.Join(data, "runtimes")
-	ex, pub, met := &monExec{}, &monPub{}, metrics.New()
+	ex, pub, met := &monExec{building: make(chan struct{}, 1)}, &monPub{}, metrics.New()
 	svc := New(Options{
 		Store: st, Box: box, Events: pub, Metrics: met, Hosts: monHosts{st},
 		Runtimes:  runtimes.New(runtimes.Options{Dir: rtDir, Store: st, Arch: runtime.GOARCH}),
@@ -197,7 +216,7 @@ func TestMonitor(t *testing.T) {
 	}
 	eventually("both apps running", func() bool { return state(shop) == StateRunning && state(blog) == StateRunning })
 	port := func(a App) int { return svc.snapshot(a.ID).InstancePort }
-	shopPort, blogPort := port(shop), port(blog)
+	shopPort := port(shop)
 
 	const MiB = int64(1) << 20
 	proc := func(pid, uid int, rss int64, ticks uint64) {
@@ -311,18 +330,72 @@ func TestMonitor(t *testing.T) {
 		t.Fatal("restart reason memory not counted")
 	}
 
-	// The guard: 850 MiB working set of 1000 MiB (page cache ignored) → nothing; 950 MiB → the biggest app stops.
+	// The guard: 850 MiB working set of 1000 MiB (page cache ignored) → nothing.
+	stopReason := func(a App) string {
+		t.Helper()
+		cur, err := svc.repo.Get(ctx, st.DB, a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cur.StopReason
+	}
 	proc(102, shop.UID, 30*MiB, 100)
 	cgroup(950*MiB, strconv.FormatInt(1000*MiB, 10), 100*MiB)
 	tick(9)
 	if c := m.Container(); c.WorkingSet != 850*MiB || !c.HasLimit || c.Limit != 1000*MiB {
 		t.Fatalf("container: %+v", c)
 	}
-	if a, _ := svc.repo.Get(ctx, st.DB, shop.ID); a.StopReason != "" {
-		t.Fatalf("guard at 85 %%: %+v", a)
+	if r := stopReason(shop); r != "" {
+		t.Fatalf("guard at 85 %%: %q", r)
+	}
+
+	// 950 MiB while shop builds: the build (same uid) is cancelled, shop keeps running.
+	cfg.BuildCommand = "npm run build"
+	if _, err := svc.Update(ctx, actor, shop.ID, AppInput{Config: cfg}, false); err != nil {
+		t.Fatal(err)
+	}
+	v2 := Version{AppID: shop.ID, Source: sites.SourceUpload, Status: VersionReady}
+	if err := svc.write(ctx, false, func(tx *sql.Tx) error { return svc.repo.InsertVersion(ctx, tx, &v2) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Build(ctx, actor, shop.ID, v2.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ex.building:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the build did not start")
 	}
 	cgroup(950*MiB, strconv.FormatInt(1000*MiB, 10), 0)
 	tick(10)
+	eventually("build cancelled", func() bool {
+		v, err := svc.repo.Version(ctx, st.DB, shop.ID, v2.ID)
+		return err == nil && v.Status == VersionFailed && v.Stage == StageBuild && strings.Contains(v.Error, "memory guard")
+	})
+	if log, err := svc.BuildLog(ctx, shop.ID, v2.ID); err != nil || !strings.Contains(log, "npme: stopped by the memory guard") {
+		t.Fatalf("build log: %q %v", log, err)
+	}
+	if msg := pub.message(events.AppDeployFailed); !strings.Contains(msg, "memory guard") {
+		t.Fatalf("deploy_failed message: %q", msg)
+	}
+	if r := stopReason(shop); r != "" || state(shop) != StateRunning {
+		t.Fatalf("app stopped instead of its build: %q %s", r, state(shop))
+	}
+
+	// 5 s later shop is the biggest app itself, but the guard waits 30 s between actions.
+	tick(11)
+	// The first tick of 12:01 stores the minute 12:00.
+	tick(12)
+	if r := stopReason(shop); r != "" {
+		t.Fatalf("second guard action within 30 s: %q", r)
+	}
+	var rssMax, procMax int64
+	if err := st.DB.QueryRowContext(ctx, st.Rebind("SELECT rss_max, processes_max FROM app_metrics WHERE app_id = ? AND ts = ?"), shop.ID, t0.UnixMilli()).Scan(&rssMax, &procMax); err != nil || rssMax != 150*MiB || procMax != 2 {
+		t.Fatalf("minute row of shop: %d %d %v", rssMax, procMax, err)
+	}
+
+	// 30 s after the cancel the biggest app stops: only its stop reason is written.
+	tick(16)
 	if a, _ := svc.repo.Get(ctx, st.DB, shop.ID); a.StopReason != StopMemoryGuard || a.DesiredState != DesiredRunning {
 		t.Fatalf("guard stop stored: %q %q", a.StopReason, a.DesiredState)
 	}
@@ -337,28 +410,20 @@ func TestMonitor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tick(11)
-	// The first tick of 12:01 stores the minute 12:00.
-	tick(12)
-	time.Sleep(50 * time.Millisecond)
-	if slices.Contains(ex.all(), fmt.Sprintf("stop %d", blogPort)) || state(blog) != StateRunning {
-		t.Fatalf("second guard stop within 30 s: %v", ex.all())
-	}
-	var rssMax, procMax int64
-	if err := st.DB.QueryRowContext(ctx, st.Rebind("SELECT rss_max, processes_max FROM app_metrics WHERE app_id = ? AND ts = ?"), shop.ID, t0.UnixMilli()).Scan(&rssMax, &procMax); err != nil || rssMax != 150*MiB || procMax != 2 {
-		t.Fatalf("minute row of shop: %d %d %v", rssMax, procMax, err)
+	tick(17)
+	if r := stopReason(blog); r != "" {
+		t.Fatalf("second guard stop within 30 s: %q", r)
 	}
 
 	// memory.max "max": no guard, also after the pause.
 	cgroup(950*MiB, "max", 0)
-	tick(20)
-	time.Sleep(50 * time.Millisecond)
-	if slices.Contains(ex.all(), fmt.Sprintf("stop %d", blogPort)) || state(blog) != StateRunning {
-		t.Fatalf("guard without a limit: %v", ex.all())
+	tick(24)
+	if r := stopReason(blog); r != "" || state(blog) != StateRunning {
+		t.Fatalf("guard without a limit: %q %s", r, state(blog))
 	}
 	out := scrape()
 	for _, want := range []string{
-		`npme_app_guard_stops_total 1`, `npme_app_up{app="blog"} 1`, `npme_app_up{app="shop"} 0`,
+		`npme_app_guard_stops_total 2`, `npme_app_up{app="blog"} 1`, `npme_app_up{app="shop"} 0`,
 		`npme_app_memory_bytes{app="blog"} 2.097152e+07`, `npme_app_processes{app="blog"} 1`,
 		`npme_container_memory_working_set_bytes 9.961472e+08`,
 	} {

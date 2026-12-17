@@ -170,7 +170,7 @@ func New() *Metrics {
 		}, []string{"result"}),
 		appGuardStops: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "npme_app_guard_stops_total",
-			Help: "Apps stopped by the container memory guard.",
+			Help: "Actions of the container memory guard: apps stopped, or builds and extractions of the biggest app cancelled.",
 		}),
 		seen:  map[string]struct{}{},
 		names: map[string]string{},
@@ -381,7 +381,7 @@ func (m *Metrics) AppRestart(app, reason string) { m.appRestarts.WithLabelValues
 // AppBuild counts one finished app build: result is ok or failed.
 func (m *Metrics) AppBuild(result string) { m.appBuilds.WithLabelValues(result).Inc() }
 
-// GuardStop counts one app stopped by the container memory guard.
+// GuardStop counts one action of the container memory guard (an app stopped, or its builds and extractions cancelled).
 func (m *Metrics) GuardStop() { m.appGuardStops.Inc() }
 
 // AppMetric is one app for the app gauges: its name, whether it is running and healthy, and its last resource sample.

@@ -457,6 +457,9 @@ func (s *Service) build(a App, v Version, timeout time.Duration) error {
 	defer cancel()
 	exit, err := s.runMode(ctx, a, spec, nil, &capWriter{w: f, left: maxBuildLog})
 	switch {
+	case errors.Is(err, ErrMemoryGuard):
+		_, _ = io.WriteString(f, "\nnpme: "+err.Error()+"\n")
+		return err
 	case errors.Is(err, context.DeadlineExceeded):
 		return fmt.Errorf("the build did not finish within %d minutes", int(timeout/time.Minute))
 	case err != nil:
