@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/apps"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
@@ -27,6 +28,8 @@ type fakeApplier struct {
 	discarded int
 	// activateErr is returned by Pending.Activate.
 	activateErr error
+	// last is the state of the last Prepare.
+	last hosts.State
 }
 
 type fakePending struct{ a *fakeApplier }
@@ -37,6 +40,7 @@ func (f *fakeApplier) RedactedDiff(before, after hosts.State) (string, error) {
 
 func (f *fakeApplier) Prepare(ctx context.Context, st hosts.State) (Pending, error) {
 	f.prepared++
+	f.last = st
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -348,6 +352,76 @@ func TestServiceSiteHost(t *testing.T) {
 		}
 		if ok, err := svc.repo.SiteExists(ctx, s.DB, "site1"); err != nil || !ok {
 			t.Fatalf("site after a failed guard: exists %v, err %v", ok, err)
+		}
+	})
+}
+
+func TestServiceAppHost(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		svc, ap, _ := setup(t, s)
+		const vid = "0190ab12-0000-7000-8000-0000000000f1"
+		h := hosts.Host{Name: "shop", Kind: hosts.KindApp, Enabled: true, Domains: []string{"shop.example.test"},
+			App: &hosts.AppConfig{AppID: "0190ab12-0000-7000-8000-0000000000a1", Websockets: true}, Network: hosts.NetworkPolicy{Mode: "everyone"}}
+
+		var ve *hosts.ValidationError
+		if _, err := svc.CreateHost(ctx, actor, h, false); !errors.As(err, &ve) || ve.Field != "app.app_id" {
+			t.Fatalf("missing app: err = %v, want ValidationError on app.app_id", err)
+		}
+		// a real apps.Config, so a renamed json tag of the PHP fields fails the AppTargets check below
+		cfg := apps.DefaultConfig(apps.RuntimeNode)
+		cfg.PHP.DocumentRoot, cfg.PHP.UploadMaxMB = "web/public", 7
+		a := apps.App{Name: "shop", Runtime: apps.RuntimeNode, RuntimeVersion: "24.1.0", Config: cfg, Port: 20001, ActiveVersionID: vid}
+		if err := apps.NewRepo(s, nil, time.Now).Insert(ctx, s.DB, &a); err != nil {
+			t.Fatal(err)
+		}
+		h.App.AppID = a.ID
+		res, err := svc.CreateHost(ctx, actor, h, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := hosts.AppTarget{Port: 20001, Runtime: "node", VersionID: vid, DocumentRoot: "web/public", UploadMaxMB: 7}
+		if got := ap.last.Apps[a.ID]; got != want {
+			t.Fatalf("app target = %+v, want %+v", got, want)
+		}
+
+		setPort := func(port int) func(ctx context.Context, tx *sql.Tx, st hosts.State) error {
+			return func(ctx context.Context, tx *sql.Tx, st hosts.State) error {
+				_, err := tx.ExecContext(ctx, s.Rebind("UPDATE apps SET port = ? WHERE id = ?"), port, a.ID)
+				return err
+			}
+		}
+		activated := ap.activated
+		if err := svc.ChangeApps(ctx, "app.deploy", setPort(20002)); err != nil {
+			t.Fatal(err)
+		}
+		if ap.activated != activated+1 {
+			t.Fatalf("activations = %d, want %d", ap.activated, activated+1)
+		}
+		files, err := nginx.Render(ap.last, nginx.Options{GenDir: "/data/nginx/gens/1", RunDir: "/run/npme", HTTPPort: 8080, HTTPSPort: 8443,
+			CertsDir: "/data/certs", ACMEWebroot: "/data/acme", AppsDir: "/data/apps", AppMarkerDir: "/run/npme/apps"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if text := string(files["http/"+res.Item.ID+".conf"]); !strings.Contains(text, "127.0.0.1:20002") {
+			t.Fatalf("rendered host after ChangeApps:\n%s", text)
+		}
+
+		failing := func(ctx context.Context, tx *sql.Tx, st hosts.State) error {
+			if err := setPort(20003)(ctx, tx, st); err != nil {
+				return err
+			}
+			return hosts.ErrInUse
+		}
+		if err := svc.ChangeApps(ctx, "app.delete", failing); !errors.Is(err, hosts.ErrInUse) {
+			t.Fatalf("failing fn: err = %v, want ErrInUse", err)
+		}
+		var port int
+		if err := s.DB.QueryRowContext(ctx, s.Rebind("SELECT port FROM apps WHERE id = ?"), a.ID).Scan(&port); err != nil || port != 20002 {
+			t.Fatalf("port after a failed ChangeApps = %d (err %v), want 20002", port, err)
+		}
+		if ap.activated != activated+1 {
+			t.Fatalf("a failed ChangeApps activated nginx")
 		}
 	})
 }

@@ -25,21 +25,24 @@ const (
 	KindStatus Kind = "status"
 	// KindSite serves the active version of a static site.
 	KindSite Kind = "site"
+	// KindApp serves a Node.js or PHP app (proxy_pass or FastCGI to its instance, gated by its health marker).
+	KindApp Kind = "app"
 )
 
-// Host is one nginx host. Exactly one of Proxy, Redirect, Stream, Site is set, matching Kind (none for KindDead,
+// Host is one nginx host. Exactly one of Proxy, Redirect, Stream, Site, App is set, matching Kind (none for KindDead,
 // KindAdmin and KindStatus).
 type Host struct {
 	ID, Name string
 	Kind     Kind
 	Enabled  bool
-	// Domains: proxy, redirect, dead, admin, status, site: 1..100; stream: none.
+	// Domains: proxy, redirect, dead, admin, status, site, app: 1..100; stream: none.
 	Domains  []string
 	Proxy    *ProxyConfig
 	Redirect *RedirectConfig
 	Stream   *StreamConfig
 	Site     *SiteConfig
-	// DeployEndpoint serves POST /api/deploy of this host (kinds proxy, site and dead; needs a CertificateID).
+	App      *AppConfig `json:"app,omitempty"`
+	// DeployEndpoint serves POST /api/deploy of this host (kinds proxy, site, app and dead; needs a CertificateID).
 	DeployEndpoint bool
 	// Snippet is raw nginx text inside the server block, at most 64 KiB.
 	Snippet string
@@ -110,6 +113,23 @@ type SiteConfig struct {
 	CacheAssets bool   `json:"cache_assets"`
 }
 
+// AppConfig serves the app AppID. Websockets forwards Upgrade requests (Node apps). The JSON tags are the stored
+// form inside hosts.config_json (key "App").
+type AppConfig struct {
+	AppID      string `json:"app_id"`
+	Websockets bool   `json:"websockets"`
+}
+
+// AppTarget is what nginx needs of an app (table apps): the port of its active instance (0 = none), the runtime
+// (node or php), the active version ("" = none) and, for PHP, the document root relative to the version's app
+// folder and the upload limit in MiB.
+type AppTarget struct {
+	Port                    int
+	Runtime                 string
+	VersionID, DocumentRoot string
+	UploadMaxMB             int
+}
+
 // NetworkPolicy says who may reach a host. Mode is everyone, local, vpn or custom; Deny is 403, 404 or close.
 type NetworkPolicy struct {
 	Mode       string
@@ -166,6 +186,8 @@ type State struct {
 	Profiles    []ProxyProfile
 	// ReadyCerts holds the IDs of certificates that have a PEM. Hosts with other certificate IDs render HTTP-only.
 	ReadyCerts map[string]bool
+	// Apps maps app IDs to their targets. An app host whose app has no port or version answers 503.
+	Apps map[string]AppTarget
 }
 
 // LocalCIDRs are the private, loopback and link-local ranges (a copy of adminnet.DefaultCIDRs).

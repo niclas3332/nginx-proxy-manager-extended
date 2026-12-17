@@ -19,7 +19,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
-// TestRenderedTLSConfigPasses runs "nginx -t" on a rendered config with TLS hosts (and the admin, status and site hosts), the access and
+// TestRenderedTLSConfigPasses runs "nginx -t" on a rendered config with TLS hosts (and the admin, status, site and app hosts), the access and
 // error log sockets set to paths that do not exist yet and the block check on. It skips when nginx is not on PATH, unless
 // NPME_TEST_NGINX=1 (then it fails).
 func TestRenderedTLSConfigPasses(t *testing.T) {
@@ -64,6 +64,7 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 		StatusSocket: filepath.Join(dir, "run", "status", "status.sock"), AccessLogSocket: filepath.Join(dir, "run", "log", "access.sock"), // does not exist
 		ErrorLogSocket: filepath.Join(dir, "run", "log", "error.sock"), BlockDir: filepath.Join(dir, "run", "blocks"),
 		SitesDir: filepath.Join(dir, "sites"), DeploySocket: filepath.Join(dir, "run", "deploy", "deploy.sock"),
+		AppsDir: filepath.Join(dir, "apps"), AppMarkerDir: filepath.Join(dir, "run", "apps"),
 	}
 	if _, err := os.Stat("/usr/lib/nginx/modules/ngx_stream_module.so"); err == nil { // checks the stream error_log line too
 		o.StreamModule = "/usr/lib/nginx/modules/ngx_stream_module.so"
@@ -90,8 +91,23 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 	site.Kind, site.Proxy, site.Domains, site.CertificateID = hosts.KindSite, nil, []string{"site.example.com"}, "cert-1"
 	site.Site = &hosts.SiteConfig{SiteID: "0190ab12-0000-7000-8000-000000000051", SPA: true, CacheAssets: true}
 	site.TLS, site.DeployEndpoint = hosts.TLSOptions{ForceHTTPS: true, HTTP2: true, HSTS: true}, true
+	const nodeID, phpID = "0190ab12-0000-7000-8000-0000000000a1", "0190ab12-0000-7000-8000-0000000000a2"
+	node := proxyHost("0190ab12-0000-7000-8000-000000000010", "")
+	node.Kind, node.Proxy, node.Domains, node.CertificateID = hosts.KindApp, nil, []string{"node.example.com"}, "cert-1"
+	node.App, node.DeployEndpoint = &hosts.AppConfig{AppID: nodeID, Websockets: true}, true
+	node.AccessListID = "acl-1"
+	php := proxyHost("0190ab12-0000-7000-8000-000000000011", "")
+	php.Kind, php.Proxy, php.Domains, php.CertificateID = hosts.KindApp, nil, []string{"php.example.com"}, "cert-1"
+	php.App, php.TLS, php.Snippet = &hosts.AppConfig{AppID: phpID}, hosts.TLSOptions{ForceHTTPS: true, HSTS: true}, `add_header X-Test 1;`
+	php.AccessListID = "acl-1"
 	st := hosts.State{
-		Hosts:      []hosts.Host{proxy, redirect, dead, admin, status, site},
+		Hosts: []hosts.Host{proxy, redirect, dead, admin, status, site, node, php},
+		AccessLists: []hosts.AccessList{{ID: "acl-1", Name: "acl", Satisfy: "any",
+			Users: []hosts.BasicUser{{Username: "u", PasswordHash: "$2a$05$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234"}}, Rules: []hosts.IPRule{{Action: "allow", CIDR: "10.0.0.0/8"}}}},
+		Apps: map[string]hosts.AppTarget{
+			nodeID: {Port: 20001, Runtime: "node", VersionID: "0190ab12-0000-7000-8000-0000000000f1"},
+			phpID:  {Port: 20002, Runtime: "php", VersionID: "0190ab12-0000-7000-8000-0000000000f2", DocumentRoot: "public", UploadMaxMB: 32},
+		},
 		Profiles:   []hosts.ProxyProfile{{ID: "p1", Name: "p1", Kind: "custom", Header: "X-Forwarded-For", CIDRs: []string{"10.1.0.0/16", "fd00::/8"}, Enabled: true}},
 		ReadyCerts: map[string]bool{"cert-1": true},
 	}

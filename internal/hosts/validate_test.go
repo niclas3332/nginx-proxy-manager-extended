@@ -240,3 +240,24 @@ func TestValidateSiteHost(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateAppHost(t *testing.T) {
+	app := func() *Host {
+		return &Host{Name: "shop", Kind: KindApp, Domains: []string{"shop.example.test"},
+			App: &AppConfig{AppID: "a1", Websockets: true}, Network: NetworkPolicy{Mode: "everyone"}}
+	}
+	if err := app().Normalize(); err != nil {
+		t.Fatalf("app host: %v", err)
+	}
+	h := app()
+	h.Proxy = &ProxyConfig{Scheme: "http", Host: "web", Port: 80}
+	var ve *ValidationError
+	if err := h.Normalize(); !errors.As(err, &ve) || ve.Field != "proxy" {
+		t.Errorf("app host with proxy: err = %v, want ValidationError on proxy", err)
+	}
+	h = app()
+	h.CertificateID, h.DeployEndpoint = "c1", true
+	if err := h.Normalize(); err != nil {
+		t.Errorf("app host with deploy endpoint: %v", err)
+	}
+}

@@ -40,6 +40,9 @@ type Options struct {
 	StatusSocket string // absolute path of the status page unix socket; needed for a status host
 	SitesDir     string // absolute; a site is served from <SitesDir>/<site id>/current; needed for a site host
 	DeploySocket string // absolute path of the deploy unix socket; needed for a host with a deploy endpoint
+	// AppsDir is the absolute apps folder: a PHP app is served from <AppsDir>/<app id>/versions/<vid>/app/<document
+	// root>. AppMarkerDir is the absolute folder of the health markers <app id>.up. Both are needed for an app host.
+	AppsDir, AppMarkerDir string
 	// AccessLogSocket is the absolute path of the unix datagram socket the JSON access log is sent to (syslog);
 	// "" = access_log off. nginx -t and nginx itself do not need the socket to exist.
 	AccessLogSocket string
@@ -67,13 +70,16 @@ var (
 var (
 	pathOptRe     = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
 	resolverOptRe = regexp.MustCompile(`^[A-Za-z0-9.:\[\] _-]+$`)
+	// appRefRe and docRootRe are the allow-lists for the app values (from the apps table) that reach a config path.
+	appRefRe  = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+	docRootRe = regexp.MustCompile(`^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$`)
 	// cachedExt is the regex location for static files of a host with caching.
 	cachedExt = `~* \.(css|js|mjs|png|jpe?g|gif|ico|svg|webp|avif|woff2?|ttf)$`
 )
 
 // Validate checks the options as Render does. GenDir must be set (any absolute path of a generation).
 func (o Options) Validate() error {
-	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "SitesDir": o.SitesDir, "DeploySocket": o.DeploySocket, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir} {
+	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "SitesDir": o.SitesDir, "DeploySocket": o.DeploySocket, "AppsDir": o.AppsDir, "AppMarkerDir": o.AppMarkerDir, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir} {
 		if p != "" && !pathOptRe.MatchString(p) {
 			return fmt.Errorf("nginx options: %s contains characters that are not allowed in a config path", name)
 		}
@@ -92,6 +98,12 @@ func (o Options) Validate() error {
 	}
 	if o.DeploySocket != "" && !filepath.IsAbs(o.DeploySocket) {
 		return errors.New("nginx options: DeploySocket must be an absolute path")
+	}
+	if o.AppsDir != "" && !filepath.IsAbs(o.AppsDir) {
+		return errors.New("nginx options: AppsDir must be an absolute path")
+	}
+	if o.AppMarkerDir != "" && !filepath.IsAbs(o.AppMarkerDir) {
+		return errors.New("nginx options: AppMarkerDir must be an absolute path")
 	}
 	if o.AccessLogSocket != "" && !filepath.IsAbs(o.AccessLogSocket) {
 		return errors.New("nginx options: AccessLogSocket must be an absolute path")
@@ -202,6 +214,19 @@ type siteView struct {
 	serverView
 	Root             string
 	SPA, CacheAssets bool
+}
+
+// appView is the server block of an app host. Port 0 = no running instance or no active version: every request
+// answers 503. Node: proxy_pass to 127.0.0.1:Port. PHP (PHP true): static files from Root, .php through FastCGI to
+// 127.0.0.1:Port. Requests to the app answer 503 while the health marker file Marker is missing.
+type appView struct {
+	serverView
+	Port                int
+	PHP                 bool
+	Root, Marker        string
+	Websockets          bool
+	UploadMaxMB         int
+	ClearAuth, CFHeader bool // as in locationView
 }
 
 // statusView is the server block of a status host: its only location proxies to the status page socket.
@@ -470,9 +495,58 @@ func (r *renderer) renderHost(h hosts.Host) error {
 		}
 		sv := siteView{serverView: v, Root: r.o.SitesDir + "/" + h.Site.SiteID + "/current", SPA: h.Site.SPA, CacheAssets: h.Site.CacheAssets}
 		return r.execute("site.conf.tmpl", "http/"+h.ID+".conf", sv)
+	case hosts.KindApp:
+		av, err := r.appHostView(h, v)
+		if err != nil {
+			return err
+		}
+		av.ClearAuth, av.CFHeader = clearAuth, cf
+		return r.execute("app.conf.tmpl", "http/"+h.ID+".conf", av)
 	default: // dead
 		return r.execute("dead.conf.tmpl", "http/"+h.ID+".conf", v)
 	}
+}
+
+// appHostView builds the server block of an app host from its target in the state. An app without a target, port or
+// active version gets Port 0 (503).
+func (r *renderer) appHostView(h hosts.Host, v serverView) (appView, error) {
+	if r.o.AppsDir == "" {
+		return appView{}, errors.New("nginx options: AppsDir is required for an app host")
+	}
+	if r.o.AppMarkerDir == "" {
+		return appView{}, errors.New("nginx options: AppMarkerDir is required for an app host")
+	}
+	id := h.App.AppID
+	av := appView{serverView: v, Marker: r.o.AppMarkerDir + "/" + id + ".up", Websockets: h.App.Websockets}
+	t, ok := r.st.Apps[id]
+	if !ok || t.Port == 0 || t.VersionID == "" {
+		return av, nil
+	}
+	if t.Port < 1 || t.Port > 65535 {
+		return appView{}, &hosts.ValidationError{Field: "app.port", Reason: "port must be between 1 and 65535"}
+	}
+	if !appRefRe.MatchString(t.VersionID) {
+		return appView{}, &hosts.ValidationError{Field: "app.active_version_id", Reason: "not a valid id"}
+	}
+	av.Port = t.Port
+	switch t.Runtime {
+	case "node":
+	case "php":
+		av.PHP, av.UploadMaxMB = true, t.UploadMaxMB
+		if av.UploadMaxMB < 1 || av.UploadMaxMB > 1024 {
+			return appView{}, &hosts.ValidationError{Field: "app.php.upload_max_mb", Reason: "must be between 1 and 1024"}
+		}
+		av.Root = r.o.AppsDir + "/" + id + "/versions/" + t.VersionID + "/app"
+		if d := t.DocumentRoot; d != "" {
+			if len(d) > 255 || !docRootRe.MatchString(d) || slices.ContainsFunc(strings.Split(d, "/"), func(s string) bool { return s == "." || s == ".." }) {
+				return appView{}, &hosts.ValidationError{Field: "app.php.document_root", Reason: "must be a relative folder without . or .."}
+			}
+			av.Root += "/" + d
+		}
+	default:
+		return appView{}, &hosts.ValidationError{Field: "app.runtime", Reason: "must be node or php"}
+	}
+	return av, nil
 }
 
 func (r *renderer) upstream(scheme, host string, port int) upstreamView {
@@ -644,5 +718,5 @@ func (r *renderer) accessList(h hosts.Host) (*aclView, bool, error) {
 	if !hasUsers && len(v.Rules) == 0 {
 		return nil, false, nil
 	}
-	return v, hasUsers && !al.PassAuth && (h.Kind == hosts.KindProxy || h.Kind == hosts.KindAdmin), nil
+	return v, hasUsers && !al.PassAuth && (h.Kind == hosts.KindProxy || h.Kind == hosts.KindAdmin || h.Kind == hosts.KindApp), nil
 }

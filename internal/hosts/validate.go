@@ -271,8 +271,8 @@ func (h *Host) Validate() error {
 	if err := validName(h.Name); err != nil {
 		return err
 	}
-	if !inList(string(h.Kind), "proxy", "redirect", "stream", "dead", "admin", "status", "site") {
-		return invalid("kind", "must be proxy, redirect, stream, dead, admin, status or site")
+	if !inList(string(h.Kind), "proxy", "redirect", "stream", "dead", "admin", "status", "site", "app") {
+		return invalid("kind", "must be proxy, redirect, stream, dead, admin, status, site or app")
 	}
 	if err := validSnippet("snippet", h.Snippet); err != nil {
 		return err
@@ -293,6 +293,9 @@ func (h *Host) Validate() error {
 	}
 	if (h.Kind == KindSite) != (h.Site != nil) {
 		return invalid("site", "must be set if and only if kind is site")
+	}
+	if (h.Kind == KindApp) != (h.App != nil) {
+		return invalid("app", "must be set if and only if kind is app")
 	}
 
 	if h.Kind == KindStream {
@@ -339,10 +342,14 @@ func (h *Host) Validate() error {
 		if err := validID("site.site_id", h.Site.SiteID); err != nil {
 			return err
 		}
+	case h.App != nil:
+		if err := validID("app.app_id", h.App.AppID); err != nil {
+			return err
+		}
 	}
 	if h.DeployEndpoint {
-		if !inList(string(h.Kind), "proxy", "site", "dead") {
-			return invalid("deploy_endpoint", "only proxy, site and 404 hosts can have a deploy endpoint")
+		if !inList(string(h.Kind), "proxy", "site", "app", "dead") {
+			return invalid("deploy_endpoint", "only proxy, site, app and 404 hosts can have a deploy endpoint")
 		}
 		if h.CertificateID == "" {
 			return invalid("deploy_endpoint", "needs a certificate: the deploy token must not travel over plain HTTP")

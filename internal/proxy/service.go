@@ -455,6 +455,79 @@ func (s *Service) GuardSites(ctx context.Context, fn func(ctx context.Context, t
 	return tx.Commit()
 }
 
+// checkApp rejects an app host whose app does not exist. Like checkSite it reads through tx under the service mutex,
+// so a host can never reference an app that is deleted inside ChangeApps.
+func (s *Service) checkApp(ctx context.Context, tx *sql.Tx, h *hosts.Host) error {
+	if h.Kind != hosts.KindApp || h.App == nil {
+		return nil
+	}
+	ok, err := s.repo.AppExists(ctx, tx, h.App.AppID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return &hosts.ValidationError{Field: "app.app_id", Reason: "app not found"}
+	}
+	return nil
+}
+
+// ChangeApps runs fn under the service mutex in a transaction, with the stored state loaded in that transaction.
+// fn changes apps rows (port, active version) or deletes an app after checking st for hosts that reference it. When
+// an enabled app host exists afterwards, the new state is rendered and tested, committed and activated like a host
+// change (the onApplied hook runs, a failed activation raises nginx.reload_failed and returns ErrActivateFailed);
+// otherwise the transaction is only committed. An error of fn, of the render or of nginx -t rolls everything back.
+// action names the change in logs and events. Lock order apps → proxy: the apps service calls this with its own mutex
+// held; nothing under s.mu calls into apps. fn may only use tx. Nothing is audited here (the apps service audits).
+func (s *Service) ChangeApps(ctx context.Context, action string, fn func(ctx context.Context, tx *sql.Tx, st hosts.State) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
+	st, err := s.repo.LoadState(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := fn(ctx, tx, st); err != nil {
+		return err
+	}
+	if st, err = s.repo.LoadState(ctx, tx); err != nil {
+		return err
+	}
+	var appHosts []string
+	for _, h := range st.Hosts {
+		if h.Enabled && h.Kind == hosts.KindApp {
+			appHosts = append(appHosts, h.ID)
+		}
+	}
+	if len(appHosts) == 0 {
+		return tx.Commit()
+	}
+	p, err := s.ap.Prepare(ctx, st)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		p.Discard()
+		return err
+	}
+	var activateErr error
+	if err := p.Activate(); err != nil {
+		s.log.Error("activating nginx config failed after commit", "action", action, "error", err)
+		p.Discard()
+		activateErr = fmt.Errorf("%w: %w", ErrActivateFailed, err)
+		s.reloadFailed(action, "reload", appHosts)
+	} else {
+		s.listening = streamListens(st.Hosts)
+		s.ev.Resolve(events.NginxReloadFailed, "nginx")
+	}
+	s.applied(st)
+	return activateErr
+}
+
 func (s *Service) CreateHost(ctx context.Context, a Actor, h hosts.Host, dryRun bool) (Result[hosts.Host], error) {
 	h.ID = ""
 	if err := h.Normalize(); err != nil {
@@ -468,6 +541,9 @@ func (s *Service) CreateHost(ctx context.Context, a Actor, h hosts.Host, dryRun 
 			return change{}, err
 		}
 		if err := s.checkSite(ctx, tx, &h); err != nil {
+			return change{}, err
+		}
+		if err := s.checkApp(ctx, tx, &h); err != nil {
 			return change{}, err
 		}
 		if err := s.repo.CreateHost(ctx, tx, &h); err != nil {
@@ -495,6 +571,9 @@ func (s *Service) UpdateHost(ctx context.Context, a Actor, id string, h hosts.Ho
 			return change{}, err
 		}
 		if err := s.checkSite(ctx, tx, &h); err != nil {
+			return change{}, err
+		}
+		if err := s.checkApp(ctx, tx, &h); err != nil {
 			return change{}, err
 		}
 		if err := s.repo.UpdateHost(ctx, tx, &h); err != nil {
@@ -962,6 +1041,9 @@ func (s *Service) ImportBatch(ctx context.Context, a Actor, b Batch, dryRun bool
 				return nil, &ItemError{Kind: "host", Index: i, Err: err}
 			}
 			if err := s.checkSite(ctx, tx, h); err != nil {
+				return nil, &ItemError{Kind: "host", Index: i, Err: err}
+			}
+			if err := s.checkApp(ctx, tx, h); err != nil {
 				return nil, &ItemError{Kind: "host", Index: i, Err: err}
 			}
 			if err := s.repo.CreateHost(ctx, tx, h); err != nil {

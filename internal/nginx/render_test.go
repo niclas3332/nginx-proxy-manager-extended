@@ -256,7 +256,7 @@ func TestRenderAdminHost(t *testing.T) {
 	mustContain(t, "ready admin host", text, "proxy_pass http://unix:/tmp/npme/admin.sock:;", `proxy_set_header X-NPME-Proxied "";`,
 		"proxy_set_header X-Forwarded-Host $http_host;",
 		"listen 8443 ssl;", "http2 on;", "if ($npme_need_https) {", `add_header Strict-Transport-Security "max-age=63072000" always;`,
-		"location ^~ /.well-known/acme-challenge/ {", "location ~ ^/api/v1/(?:import/npm/upload|sites/[^/]+/versions|site-uploads)$ {", "client_max_body_size 256m;",
+		"location ^~ /.well-known/acme-challenge/ {", "location ~ ^/api/v1/(?:import/npm/upload|sites/[^/]+/versions|site-uploads|apps/[^/]+/versions|app-uploads)$ {", "client_max_body_size 256m;",
 		"proxy_request_buffering off;", "proxy_read_timeout 600s;")
 	if strings.Contains(text, "X-NPME-Proxied 1") {
 		t.Errorf("admin host must not mark requests as proxied:\n%s", text)
@@ -491,7 +491,7 @@ func TestRenderSiteHost(t *testing.T) {
 	st.Hosts = []hosts.Host{h, px, admin}
 	f = mustRender(t, st, o)
 	mustContain(t, "proxy host with deploy endpoint", string(f["http/"+idB+".conf"]), "location = /api/deploy {", "proxy_pass http://unix:/run/npme/deploy/deploy.sock:;")
-	mustContain(t, "admin host", string(f["http/"+admin.ID+".conf"]), "location ~ ^/api/v1/(?:import/npm/upload|sites/[^/]+/versions|site-uploads)$ {")
+	mustContain(t, "admin host", string(f["http/"+admin.ID+".conf"]), "location ~ ^/api/v1/(?:import/npm/upload|sites/[^/]+/versions|site-uploads|apps/[^/]+/versions|app-uploads)$ {")
 	mustContain(t, "nginx.conf", string(f["nginx.conf"]), "application/wasm")
 
 	noDeploy := o
@@ -503,5 +503,53 @@ func TestRenderSiteHost(t *testing.T) {
 	noSites.SitesDir = ""
 	if _, err := Render(hosts.State{Hosts: []hosts.Host{h}, ReadyCerts: st.ReadyCerts}, noSites); err == nil || !strings.Contains(err.Error(), "SitesDir is required") {
 		t.Errorf("Render without SitesDir: err = %v", err)
+	}
+}
+
+func TestRenderAppHost(t *testing.T) {
+	const appID, vid = "0190ab12-0000-7000-8000-0000000000a1", "0190ab12-0000-7000-8000-0000000000f1"
+	h := hosts.Host{
+		ID: idA, Name: "shop", Kind: hosts.KindApp, Enabled: true, Domains: []string{"shop.example.test"},
+		App: &hosts.AppConfig{AppID: appID, Websockets: true}, Network: hosts.NetworkPolicy{Mode: "everyone", Deny: "403"},
+	}
+	o := opts()
+	o.AppsDir, o.AppMarkerDir = "/data/apps", "/run/npme/apps"
+	node := hosts.State{Hosts: []hosts.Host{h}, Apps: map[string]hosts.AppTarget{appID: {Port: 20001, Runtime: "node", VersionID: vid}}}
+	text := string(mustRender(t, node, o)["http/"+idA+".conf"])
+	mustContain(t, "node app", text, "proxy_pass http://127.0.0.1:20001;", "if (!-f /run/npme/apps/"+appID+".up) { return 503; }",
+		"proxy_set_header Upgrade $http_upgrade;", "proxy_set_header X-NPME-Proxied 1;", "proxy_set_header X-Forwarded-Proto $npme_proto;")
+
+	php := hosts.State{Hosts: []hosts.Host{h}, Apps: map[string]hosts.AppTarget{appID: {Port: 20001, Runtime: "php", VersionID: vid, DocumentRoot: "public", UploadMaxMB: 32}}}
+	text = string(mustRender(t, php, o)["http/"+idA+".conf"])
+	mustContain(t, "php app", text, "root /data/apps/"+appID+"/versions/"+vid+"/app/public;", "disable_symlinks if_not_owner from=$document_root;",
+		"fastcgi_pass 127.0.0.1:20001;", "fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;", "client_max_body_size 32m;",
+		"if (!-f /run/npme/apps/"+appID+".up) { return 503; }", "try_files $uri =404;", `location ~ /\.(?!well-known/) {`)
+	if strings.Contains(text, "proxy_pass") {
+		t.Errorf("php app proxies:\n%s", text)
+	}
+
+	for name, st := range map[string]hosts.State{
+		"port 0":     {Hosts: []hosts.Host{h}, Apps: map[string]hosts.AppTarget{appID: {Runtime: "node", VersionID: vid}}},
+		"no version": {Hosts: []hosts.Host{h}, Apps: map[string]hosts.AppTarget{appID: {Port: 20001, Runtime: "php", DocumentRoot: "public", UploadMaxMB: 32}}},
+	} {
+		text = string(mustRender(t, st, o)["http/"+idA+".conf"])
+		mustContain(t, name, text, "return 503;")
+		if strings.Contains(text, "proxy_pass") || strings.Contains(text, "fastcgi_pass") || strings.Contains(text, "/versions/") {
+			t.Errorf("%s: app without a running instance is served:\n%s", name, text)
+		}
+	}
+
+	admin := hosts.Host{
+		ID: idB, Name: "admin", Kind: hosts.KindAdmin, Enabled: true, Domains: []string{"npme.example.test"},
+		CertificateID: "cert-1", Network: hosts.NetworkPolicy{Mode: "everyone", Deny: "403"},
+	}
+	o.AdminSocket = "/run/npme/admin/admin.sock"
+	f := mustRender(t, hosts.State{Hosts: []hosts.Host{admin}, ReadyCerts: map[string]bool{"cert-1": true}}, o)
+	mustContain(t, "admin host", string(f["http/"+idB+".conf"]), "apps/[^/]+/versions|app-uploads")
+
+	noApps := o
+	noApps.AppsDir = ""
+	if _, err := Render(node, noApps); err == nil || !strings.Contains(err.Error(), "AppsDir is required for an app host") {
+		t.Errorf("Render without AppsDir: err = %v", err)
 	}
 }

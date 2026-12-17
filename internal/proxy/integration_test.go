@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/apps"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
@@ -854,4 +855,92 @@ func TestSiteServing(t *testing.T) {
 	if a := get("/leak"); a.body == "secret" || (a.status != http.StatusForbidden && a.status != http.StatusNotFound && a.body != "two") {
 		t.Errorf("/leak: %d %q, want 403, 404 or the SPA index", a.status, a.body)
 	}
+}
+
+// TestAppServing serves app hosts through a real nginx: the health marker gates a Node-like upstream without a reload;
+// a PHP host serves static files from its document root, hides dotfiles and never follows a symlink whose owner
+// differs from its target's (only checkable as root; the directive itself is asserted in TestRenderAppHost).
+func TestAppServing(t *testing.T) {
+	ctx := context.Background()
+	n := startNginx(t, "", func(n *realNginx) {
+		n.ctl.Options.AppsDir = t.TempDir()
+		n.ctl.Options.AppMarkerDir = t.TempDir()
+	})
+	repo := apps.NewRepo(n.store, nil, time.Now)
+	addApp := func(name string, kind apps.RuntimeKind, port int, vid string) apps.App {
+		t.Helper()
+		a := apps.App{Name: name, Runtime: kind, RuntimeVersion: "1.0.0", Config: apps.DefaultConfig(kind), Port: port, ActiveVersionID: vid}
+		if err := repo.Insert(ctx, n.store.DB, &a); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	appHost := func(domain, appID string) {
+		n.createHost(t, hosts.Host{Name: domain, Kind: hosts.KindApp, Enabled: true, Domains: []string{domain},
+			App: &hosts.AppConfig{AppID: appID, Websockets: true}, Network: hosts.NetworkPolicy{Mode: "everyone"}})
+	}
+
+	// a Node-like upstream on a free port of the app range
+	var ln net.Listener
+	for p := 20000; p < 21000 && ln == nil; p++ {
+		ln, _ = net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(p))
+	}
+	if ln == nil {
+		t.Fatal("no free port in 20000-20999")
+	}
+	up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "app") }))
+	_ = up.Listener.Close()
+	up.Listener = ln
+	up.Start()
+	t.Cleanup(up.Close)
+
+	node := addApp("node", apps.RuntimeNode, ln.Addr().(*net.TCPAddr).Port, "0190ab12-0000-7000-8000-0000000000f1")
+	appHost("node.example.test", node.ID)
+	n.expectAnswer(t, "http", "node.example.test", "/", nil, answer{status: http.StatusServiceUnavailable})
+	if err := os.WriteFile(filepath.Join(n.ctl.Options.AppMarkerDir, node.ID+".up"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if a := n.do(t, "http", "node.example.test", "/", nil); a.status != http.StatusOK || a.body != "app" { // no reload
+		t.Fatalf("node app with marker: %d %q, want 200 app", a.status, a.body)
+	}
+
+	const vid = "0190ab12-0000-7000-8000-0000000000f2"
+	php := addApp("php", apps.RuntimePHP, 20999, vid) // nothing listens: only static files and the gate are checked
+	public := filepath.Join(n.ctl.Options.AppsDir, php.ID, "versions", vid, "app", "public")
+	if err := os.MkdirAll(public, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"style.css": "body{}", ".env": "SECRET=1"} {
+		if err := os.WriteFile(filepath.Join(public, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appHost("php.example.test", php.ID)
+	n.expectAnswer(t, "http", "php.example.test", "/style.css", nil, answer{status: http.StatusOK, body: "body{}"})
+	if a := n.do(t, "http", "php.example.test", "/.env", nil); a.status != http.StatusNotFound {
+		t.Errorf("/.env: %d %q, want 404", a.status, a.body)
+	}
+	if a := n.do(t, "http", "php.example.test", "/index.php", nil); a.status != http.StatusServiceUnavailable {
+		t.Errorf("/index.php without marker: %d %q, want 503", a.status, a.body)
+	}
+
+	t.Run("symlink of another owner", func(t *testing.T) {
+		if os.Geteuid() != 0 {
+			t.Skip("needs root to give the link another owner than its target")
+		}
+		secret := filepath.Join(t.TempDir(), "secret.txt")
+		if err := os.WriteFile(secret, []byte("secret"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(public, "leak")
+		if err := os.Symlink(secret, link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Lchown(link, 65534, 65534); err != nil {
+			t.Fatal(err)
+		}
+		if a := n.do(t, "http", "php.example.test", "/leak", nil); a.body == "secret" || (a.status != http.StatusForbidden && a.status != http.StatusNotFound) {
+			t.Errorf("/leak: %d %q, want 403 or 404", a.status, a.body)
+		}
+	})
 }

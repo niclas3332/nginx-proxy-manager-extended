@@ -107,6 +107,7 @@ type hostConfig struct {
 	Redirect       *RedirectConfig
 	Stream         *StreamConfig
 	Site           *SiteConfig
+	App            *AppConfig
 	DeployEndpoint bool `json:",omitempty"`
 }
 
@@ -141,7 +142,7 @@ func scanHost(sc scanner) (Host, error) {
 	}
 	h.Kind, h.Enabled = Kind(kind), enabled != 0
 	h.Domains, h.Proxy, h.Redirect, h.Stream = cfg.Domains, cfg.Proxy, cfg.Redirect, cfg.Stream
-	h.Site, h.DeployEndpoint = cfg.Site, cfg.DeployEndpoint
+	h.Site, h.App, h.DeployEndpoint = cfg.Site, cfg.App, cfg.DeployEndpoint
 	h.CreatedAt, h.UpdatedAt = fromMillis(created), fromMillis(updated)
 	return h, nil
 }
@@ -234,7 +235,7 @@ func (r *Repo) claimDomains(ctx context.Context, q DBTX, h *Host) error {
 
 func hostJSON(h *Host) (cfg, netw, profiles, tls string, err error) {
 	if cfg, err = toJSON(hostConfig{Domains: h.Domains, Proxy: h.Proxy, Redirect: h.Redirect, Stream: h.Stream,
-		Site: h.Site, DeployEndpoint: h.DeployEndpoint}); err != nil {
+		Site: h.Site, App: h.App, DeployEndpoint: h.DeployEndpoint}); err != nil {
 		return
 	}
 	if netw, err = toJSON(h.Network); err != nil {
@@ -686,6 +687,9 @@ func (r *Repo) LoadState(ctx context.Context, q DBTX) (State, error) {
 	if st.ReadyCerts, err = r.readyCerts(ctx, q); err != nil {
 		return State{}, err
 	}
+	if st.Apps, err = r.AppTargets(ctx, q); err != nil {
+		return State{}, err
+	}
 	return st, nil
 }
 
@@ -725,6 +729,48 @@ func (r *Repo) SiteExists(ctx context.Context, q DBTX, id string) (bool, error) 
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// AppExists reports whether an app with the ID exists.
+func (r *Repo) AppExists(ctx context.Context, q DBTX, id string) (bool, error) {
+	var found string
+	err := q.QueryRowContext(ctx, r.s.Rebind("SELECT id FROM apps WHERE id = ?"), id).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// AppTargets returns the nginx targets of all apps by app ID. Of config_json it reads only php.document_root and
+// php.upload_max_mb (the json tags of apps.Config; hosts must not import apps).
+func (r *Repo) AppTargets(ctx context.Context, q DBTX) (map[string]AppTarget, error) {
+	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT id, port, runtime_kind, active_version_id, config_json FROM apps"))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]AppTarget{}
+	for rows.Next() {
+		var (
+			id, cfgJSON string
+			t           AppTarget
+			cfg         struct {
+				PHP struct {
+					DocumentRoot string `json:"document_root"`
+					UploadMaxMB  int    `json:"upload_max_mb"`
+				} `json:"php"`
+			}
+		)
+		if err := rows.Scan(&id, &t.Port, &t.Runtime, &t.VersionID, &cfgJSON); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(cfgJSON), &cfg); err != nil {
+			return nil, fmt.Errorf("app %s: decode config: %w", id, err)
+		}
+		t.DocumentRoot, t.UploadMaxMB = cfg.PHP.DocumentRoot, cfg.PHP.UploadMaxMB
+		out[id] = t
+	}
+	return out, rows.Err()
 }
 
 // SeedDefaults creates the Cloudflare proxy profile once (kv marker "hosts.seeded").
