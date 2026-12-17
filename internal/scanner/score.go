@@ -47,7 +47,7 @@ type Suspect struct {
 }
 
 // tracker scores addresses in memory. It is not safe for concurrent use: the caller holds its lock.
-// Every call except sweep and top costs O(1).
+// Every call except sweep and best costs O(1).
 type tracker struct {
 	m map[netip.Addr]*suspect
 	// refused counts new addresses not tracked because the table was full.
@@ -131,26 +131,67 @@ func (t *tracker) sweep(now time.Time, window time.Duration) {
 	}
 }
 
-// top returns up to n addresses with a hit in the window before now, by hits, then 404s, then the
-// latest hit.
-func (t *tracker) top(n int, now time.Time, window time.Duration) []Suspect {
+// ranked is a candidate of best: the score of one address without the snapshot.
+type ranked struct {
+	ip       netip.Addr
+	s        *suspect
+	hits, nf int
+}
+
+// compareRanked orders by hits, then 404s, then the latest hit (all descending), then the address.
+func compareRanked(a, b ranked) int {
+	return cmp.Or(cmp.Compare(b.hits, a.hits), cmp.Compare(b.nf, a.nf), b.s.last.Compare(a.s.last), a.ip.Compare(b.ip))
+}
+
+// best returns, unsorted, up to n addresses with a hit in the window before now for which keep (nil = all)
+// is true: the first n in the order of sortSuspects. It keeps at most n candidates and snapshots only those,
+// so the caller can hold its lock for one pass over the table; sort the result outside the lock.
+func (t *tracker) best(n int, now time.Time, window time.Duration, keep func(hits, notFound int) bool) []Suspect {
+	if n <= 0 {
+		return nil
+	}
 	minutes := clampWindow(int(window / time.Minute))
 	cur := unixMinute(now)
-	var out []Suspect
+	cand := make([]ranked, 0, n)
+	worst := 0 // index of the last candidate in the order
 	for ip, s := range t.m {
 		if now.Sub(s.last) >= window {
 			continue
 		}
 		hits, nf := s.count(cur, minutes)
-		out = append(out, s.snapshot(ip, hits, nf))
+		if keep != nil && !keep(hits, nf) {
+			continue
+		}
+		r := ranked{ip: ip, s: s, hits: hits, nf: nf}
+		if len(cand) < n {
+			cand = append(cand, r)
+			if compareRanked(r, cand[worst]) > 0 {
+				worst = len(cand) - 1
+			}
+			continue
+		}
+		if compareRanked(r, cand[worst]) >= 0 {
+			continue
+		}
+		cand[worst] = r
+		for i := range cand {
+			if compareRanked(cand[i], cand[worst]) > 0 {
+				worst = i
+			}
+		}
 	}
+	out := make([]Suspect, len(cand))
+	for i, r := range cand {
+		out[i] = r.s.snapshot(r.ip, r.hits, r.nf)
+	}
+	return out
+}
+
+// sortSuspects sorts by hits, then 404s, then the latest hit (all descending), then the address.
+func sortSuspects(out []Suspect) {
 	slices.SortFunc(out, func(a, b Suspect) int {
 		return cmp.Or(cmp.Compare(b.Hits, a.Hits), cmp.Compare(b.NotFound, a.NotFound), b.LastHit.Compare(a.LastHit), a.IP.Compare(b.IP))
 	})
-	if len(out) > n {
-		out = out[:max(n, 0)]
-	}
-	return out
 }
 
 // len returns the number of tracked addresses.

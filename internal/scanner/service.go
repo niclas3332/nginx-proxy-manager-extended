@@ -575,18 +575,14 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	}
 	c := s.cfg.Load()
 	window := time.Duration(clampWindow(c.set.WindowMinutes)) * time.Minute
+	below := func(hits, notFound int) bool {
+		return hits < c.set.Threshold && (c.set.NotFoundThreshold <= 0 || notFound < c.set.NotFoundThreshold)
+	}
 	s.mu.Lock()
 	st := Status{Enabled: c.set.Enabled, ActiveBlocks: len(s.active), Blocks24h: n24, TrackedIPs: s.tr.len()}
-	all := s.tr.top(s.tr.len(), now, window)
+	st.Suspects = s.tr.best(maxSuspects, now, window, below)
 	s.mu.Unlock()
-	for _, sus := range all {
-		if len(st.Suspects) == maxSuspects {
-			break
-		}
-		if sus.Hits < c.set.Threshold && (c.set.NotFoundThreshold <= 0 || sus.NotFound < c.set.NotFoundThreshold) {
-			st.Suspects = append(st.Suspects, sus)
-		}
-	}
+	sortSuspects(st.Suspects)
 	return st, nil
 }
 

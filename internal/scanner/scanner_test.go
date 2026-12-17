@@ -94,10 +94,23 @@ func TestScoring(t *testing.T) {
 	}
 
 	tr.forget(ip)
-	for _, s := range tr.top(10, t0.Add(5*time.Minute), 10*time.Minute) {
+	for _, s := range tr.best(10, t0.Add(5*time.Minute), 10*time.Minute, nil) {
 		if s.IP == ip {
 			t.Fatalf("after forget: %+v still scored", s)
 		}
+	}
+
+	// best keeps the first n in the sort order: address i has i+1 hits, the filter drops 12+ hits.
+	var many tracker
+	for i := range 30 {
+		for range i + 1 {
+			many.observe(netip.AddrFrom4([4]byte{198, 51, 100, byte(i)}), t0, "/.env*", "h1", false, Settings{Threshold: 1000, WindowMinutes: 10})
+		}
+	}
+	top := many.best(3, t0, 10*time.Minute, func(hits, _ int) bool { return hits < 12 })
+	sortSuspects(top)
+	if len(top) != 3 || top[0].Hits != 11 || top[1].Hits != 10 || top[2].Hits != 9 {
+		t.Fatalf("best = %+v", top)
 	}
 
 	var full tracker
