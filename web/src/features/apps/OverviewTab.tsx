@@ -233,7 +233,10 @@ function DeployCard({ app }: { app: App }) {
         {failed && (
           <p className="flex gap-2 rounded-lg border border-danger/30 bg-danger-soft px-3.5 py-2.5 text-[13px]">
             <X className="mt-0.5 size-3.5 shrink-0 text-danger" aria-hidden />
-            <span className="min-w-0 break-words">{d.error || "The deploy failed."} The live version stays as it was; the Versions tab has the build log.</span>
+            <span className="min-w-0 break-words">{d.error || "The deploy failed."}{" "}
+              {v?.stage === "build" || v?.stage === "extract"
+                ? "The live version stays as it was; the Versions tab has the build log."
+                : "The live version stays as it was; the Logs tab shows why the new instance did not start."}</span>
           </p>
         )}
       </CardContent>

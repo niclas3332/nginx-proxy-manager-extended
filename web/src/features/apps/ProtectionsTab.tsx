@@ -1,39 +1,13 @@
-import { Info, ShieldCheck, ShieldOff, TriangleAlert } from "lucide-react";
+import { Info, ShieldCheck, ShieldOff } from "lucide-react";
 import type { ReactNode } from "react";
 import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { SkeletonRows } from "../../components/ui/skeleton";
-import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format";
 import { useAppsSystem, type AppsSystem } from "./api";
 
 type Protection = NonNullable<AppsSystem["protections"]>[number];
-
-/**
- * Hard links (Ruling T9-4): Landlock filesystem rules or fs.protected_hardlinks=1 stop an app from hard-linking
- * npme's files into its folder; without both, apps cannot run.
- */
-function HardLinks({ list }: { list: Protection[] }) {
-  const fs = list.find((p) => p.id === "landlock_fs")?.active ?? false;
-  const sysctl = list.find((p) => p.id === "protected_hardlinks")?.active ?? false;
-  const ok = fs || sysctl;
-  return (
-    <p className={cn("flex gap-2 rounded-lg border px-3.5 py-2.5 text-[13px]", ok ? "border-line bg-raised/50" : "border-danger/30 bg-danger-soft")}>
-      {ok ? <ShieldCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden /> : <TriangleAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden />}
-      <span className="min-w-0">
-        <span className="font-medium">Hard links: </span>
-        {fs && sysctl
-          ? "blocked twice, by the Landlock filesystem rules and by fs.protected_hardlinks=1. An app cannot link npme's files into its folder."
-          : fs
-            ? "blocked by the Landlock filesystem rules. An app cannot link npme's files into its folder."
-            : sysctl
-              ? "blocked by fs.protected_hardlinks=1 (Landlock filesystem rules are not active). An app cannot link files it does not own."
-              : "not blocked: without Landlock filesystem rules and with fs.protected_hardlinks=0 an app could link npme's files into its folder, so apps cannot run. Set the host sysctl fs.protected_hardlinks=1."}
-      </span>
-    </p>
-  );
-}
 
 function ProtectionRow({ p }: { p: Protection }) {
   return (
@@ -83,19 +57,16 @@ function Protections({ s }: { s: AppsSystem }) {
         />
         <CardContent className="space-y-4">
           {s.enabled ? (
-            <>
-              <ul className="divide-y divide-line">
-                {list.map((p) => (
-                  <ProtectionRow key={p.id} p={p} />
-                ))}
-              </ul>
-              <HardLinks list={list} />
-            </>
+            <ul className="divide-y divide-line">
+              {list.map((p) => (
+                <ProtectionRow key={p.id} p={p} />
+              ))}
+            </ul>
           ) : (
             <p className="flex gap-2 text-sm text-muted">
               <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
               Apps are turned off, so npme has not checked the kernel. After turning them on, this tab shows each protection (Landlock and its ABI version,
-              seccomp, no new privileges, protected hard links, the memory guard, AppArmor) and whether it is active.
+              seccomp with its hard link block, no new privileges, the memory guard, AppArmor) and whether it is active.
             </p>
           )}
         </CardContent>

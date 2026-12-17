@@ -128,7 +128,7 @@ function NewAppForm({ onDone }: { onDone: () => void }) {
         <Input mono autoComplete="off" spellCheck={false} {...form.register("buildCommand")} />
       </FormField>
       {node && (
-        <FormField label="Health check path" help="Must answer 2xx or 3xx while the app is healthy." error={form.formState.errors.healthPath?.message ?? placed?.healthPath} className="sm:max-w-sm">
+        <FormField label="Health check path" help="Any status below 500 counts as healthy." error={form.formState.errors.healthPath?.message ?? placed?.healthPath} className="sm:max-w-sm">
           <Input mono autoComplete="off" spellCheck={false} {...form.register("healthPath", { validate: (s) => s.trim().startsWith("/") || "Start the path with /." })} />
         </FormField>
       )}

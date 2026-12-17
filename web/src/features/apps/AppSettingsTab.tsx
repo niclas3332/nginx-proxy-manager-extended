@@ -283,7 +283,7 @@ function SettingsForm({ app }: { app: App }) {
             <Input mono autoComplete="off" spellCheck={false} placeholder="none" {...form.register("build_command")} />
           </FormField>
           {!php && (
-            <FormField label="Health path" required error={errorOf("health_path")} help="Must answer 2xx or 3xx while the app is healthy.">
+            <FormField label="Health path" required error={errorOf("health_path")} help="Any status below 500 counts as healthy.">
               <Input
                 mono
                 autoComplete="off"

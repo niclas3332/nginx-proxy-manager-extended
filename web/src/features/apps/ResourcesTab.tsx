@@ -93,6 +93,10 @@ export function ResourcesTab({ app }: { app: App }) {
   const res = useAppResources(app.id, range);
   const meta = ranges.find((r) => r.value === range) ?? ranges[0];
   const rows = useMemo(() => (res.data ? chartRows(res.data, meta.stepMs) : []), [res.data, meta.stepMs]);
+  // A warning or restart line far above the use would squash the chart to a flat line: it is drawn only within 2× the
+  // peak (the "Now" card names the values anyway).
+  const peak = rows.reduce((m, r) => Math.max(m, r.max ?? 0), 0);
+  const overflow = (y: number) => (y <= peak * 2 ? "extendDomain" : "discard");
   const hasData = rows.some((r) => r.avg !== null);
   const warn = app.config.memory_warn_mb * mib;
   const limit = app.config.memory_limit_mb * mib;
@@ -178,7 +182,7 @@ export function ResourcesTab({ app }: { app: App }) {
                   {warn > 0 && (
                     <ReferenceLine
                       y={warn}
-                      ifOverflow="extendDomain"
+                      ifOverflow={overflow(warn)}
                       stroke="var(--color-warn)"
                       strokeDasharray="4 3"
                       label={{ value: `Warning ${formatBytes(warn)}`, position: "insideTopLeft", fill: "var(--color-warn)", fontSize: 11 }}
@@ -187,7 +191,7 @@ export function ResourcesTab({ app }: { app: App }) {
                   {limit > 0 && (
                     <ReferenceLine
                       y={limit}
-                      ifOverflow="extendDomain"
+                      ifOverflow={overflow(limit)}
                       stroke="var(--color-danger)"
                       strokeDasharray="4 3"
                       label={{ value: `Restart ${formatBytes(limit)}`, position: "insideTopLeft", fill: "var(--color-danger)", fontSize: 11 }}

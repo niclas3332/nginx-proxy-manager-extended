@@ -41,12 +41,13 @@ export function useAppsSystem() {
   });
 }
 
-export function useApps(enabled = true) {
+/** poll: refetch every 10 s (only the app pages and the dashboard card; other pages load the list once). */
+export function useApps(enabled = true, { poll = false }: { poll?: boolean } = {}) {
   return useQuery({
     queryKey: qk.apps,
     enabled,
     queryFn: async (): Promise<App[]> => unwrap(await api.GET("/api/v1/apps")).apps ?? [],
-    refetchInterval,
+    refetchInterval: poll ? refetchInterval : false,
   });
 }
 

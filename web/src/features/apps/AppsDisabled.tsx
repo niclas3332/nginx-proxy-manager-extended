@@ -80,8 +80,9 @@ export function AppsDisabled({ system }: { system: AppsSystem }) {
           </Step>
         </ol>
         <p className="text-[13px] text-muted">
-          The master key file must be readable by npme only: chmod 400 secrets/master_key and chown 10001:10001 secrets/master_key (Unraid 99:100). A
-          container memory limit (docker run --memory) turns on the memory guard. The README section Apps explains every flag.
+          Compose: the master key file must be readable by npme only: chmod 400 secrets/master_key and chown 10001:10001 secrets/master_key (Unraid
+          passes the key as a variable: nothing to do). A container memory limit (docker run --memory) turns on the memory guard. The README section
+          Apps explains every flag.
         </p>
       </CardContent>
     </Card>

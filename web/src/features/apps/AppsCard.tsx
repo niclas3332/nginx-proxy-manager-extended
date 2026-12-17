@@ -77,7 +77,7 @@ function Overview({ apps, system }: { apps: App[]; system: AppsSystem }) {
 export function AppsCard() {
   const system = useAppsSystem();
   const enabled = system.data?.enabled ?? false;
-  const apps = useApps(enabled);
+  const apps = useApps(enabled, { poll: true });
   if (!system.data || !enabled) return null;
   return (
     <Card>

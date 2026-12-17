@@ -248,7 +248,7 @@ function RollbackButton({ app, versions }: { app: App; versions: AppVersion[] })
         </Button>
       }
       title={`Roll back "${app.name}"?`}
-      description={`${previous ? `Version #${previous.number}` : "The previous version"} becomes live again: a new instance starts and nginx switches once it is healthy. You can switch back by activating version #${app.active_version?.number ?? "?"}.`}
+      description={`${previous ? `Version #${previous.number}` : "The previous version"} becomes the active version again; a running app switches once the new instance is healthy. You can switch back by activating version #${app.active_version?.number ?? "?"}.`}
       confirmLabel="Roll back"
       pending={rollback.isPending}
       problem={rollback.error ? toProblem(rollback.error) : null}

@@ -6,6 +6,7 @@ import { PageHeader } from "../../components/PageHeader";
 import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { SkeletonRows } from "../../components/ui/skeleton";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { formatDateTime, formatRelative } from "../../lib/format";
@@ -116,7 +117,7 @@ export function AppsPage() {
   // A token with grants for some apps only cannot read the system status; the list still works.
   const system = useAppsSystem();
   const unavailable = system.data && !system.data.available ? system.data : null;
-  const apps = useApps();
+  const apps = useApps(true, { poll: true });
   const [creating, setCreating] = useState(false);
   const addButton = !unavailable && can("apps:write", "app") && (
     <Button onClick={() => setCreating(true)}>
@@ -163,6 +164,7 @@ export function AppsPage() {
           </QueryState>
         )}
         {/* list-runtimes answers 409 apps_disabled while apps cannot run: the steps above say why. */}
+        {current === "runtimes" && system.isPending && <SkeletonRows rows={4} />}
         {current === "runtimes" && (system.data?.available || system.isError) && <RuntimesTab />}
         {current === "protections" && <ProtectionsTab />}
       </div>

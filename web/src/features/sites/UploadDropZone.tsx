@@ -135,7 +135,10 @@ async function pack(files: Picked[], signal: AbortSignal): Promise<Blob> {
 /** What happens next with an uploaded version. */
 function nextStep(kind: Kind, r: UploadOutcome): string {
   if (kind === "site") return r.activated ? "It is live." : "It is not live yet: activate it in the list below.";
-  if (r.activated) return r.building ? "It is being built and goes live once the build is done and the app is healthy." : "It goes live as soon as the new instance is healthy.";
+  if (r.activated)
+    return r.building
+      ? "It is being built and becomes the active version when the build is done; a running app switches once the new instance is healthy."
+      : "It becomes the active version; a running app switches once the new instance is healthy.";
   return r.building ? "It is being built; activate it in the list below when it is ready." : "It is not live yet: activate it in the list below.";
 }
 
@@ -212,7 +215,7 @@ export function UploadDropZone({ name, upload, kind = "site" }: { name: string; 
       );
       setDone(res);
       setLabel("");
-      const live = kind === "site" ? `${name} is live with it.` : `${name} switches to it once it is ready.`;
+      const live = kind === "site" ? `${name} is live with it.` : `It becomes the active version of ${name}; a running app switches once the new instance is healthy.`;
       toast({ title: `Version #${res.number} uploaded`, description: res.activated ? live : name });
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") cancelled();
