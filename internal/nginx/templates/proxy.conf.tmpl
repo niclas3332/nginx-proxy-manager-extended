@@ -46,6 +46,7 @@ server {
     set $npme_host "{{.ID}}";
 {{- template "guards" .}}
 {{template "acme" .}}
+{{- template "deploy" .}}
 {{- range .Locations}}
 {{template "location" .}}
 {{- end}}

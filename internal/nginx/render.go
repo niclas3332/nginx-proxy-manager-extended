@@ -38,6 +38,8 @@ type Options struct {
 	MimeTypes    string // path; "" = minimal inline types
 	AdminSocket  string // absolute path of the admin API unix socket; needed once an admin host has a ready certificate
 	StatusSocket string // absolute path of the status page unix socket; needed for a status host
+	SitesDir     string // absolute; a site is served from <SitesDir>/<site id>/current; needed for a site host
+	DeploySocket string // absolute path of the deploy unix socket; needed for a host with a deploy endpoint
 	// AccessLogSocket is the absolute path of the unix datagram socket the JSON access log is sent to (syslog);
 	// "" = access_log off. nginx -t and nginx itself do not need the socket to exist.
 	AccessLogSocket string
@@ -71,7 +73,7 @@ var (
 
 // Validate checks the options as Render does. GenDir must be set (any absolute path of a generation).
 func (o Options) Validate() error {
-	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir} {
+	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "SitesDir": o.SitesDir, "DeploySocket": o.DeploySocket, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir} {
 		if p != "" && !pathOptRe.MatchString(p) {
 			return fmt.Errorf("nginx options: %s contains characters that are not allowed in a config path", name)
 		}
@@ -84,6 +86,12 @@ func (o Options) Validate() error {
 	}
 	if o.StatusSocket != "" && !filepath.IsAbs(o.StatusSocket) {
 		return errors.New("nginx options: StatusSocket must be an absolute path")
+	}
+	if o.SitesDir != "" && !filepath.IsAbs(o.SitesDir) {
+		return errors.New("nginx options: SitesDir must be an absolute path")
+	}
+	if o.DeploySocket != "" && !filepath.IsAbs(o.DeploySocket) {
+		return errors.New("nginx options: DeploySocket must be an absolute path")
 	}
 	if o.AccessLogSocket != "" && !filepath.IsAbs(o.AccessLogSocket) {
 		return errors.New("nginx options: AccessLogSocket must be an absolute path")
@@ -179,6 +187,16 @@ type serverView struct {
 	ACMERoot      string
 	TLS           *tlsView
 	BlockDir      string // "" = no block check (admin host)
+	DeploySocket  string // set for a host with a deploy endpoint: renders location = /api/deploy
+}
+
+// HSTS is the HSTS header value of a host with a ready certificate ("" = none). Locations with their own add_header
+// repeat it, because nginx drops the server-level add_header lines in such a location.
+func (v serverView) HSTS() string {
+	if v.TLS == nil {
+		return ""
+	}
+	return v.TLS.HSTS
 }
 
 // adminView is the server block of the admin host. Socket is set only with a ready certificate.
@@ -186,6 +204,13 @@ type adminView struct {
 	serverView
 	Socket    string
 	ClearAuth bool
+}
+
+// siteView is the server block of a site host: static files from Root (<SitesDir>/<site id>/current).
+type siteView struct {
+	serverView
+	Root             string
+	SPA, CacheAssets bool
 }
 
 // statusView is the server block of a status host: its only location proxies to the status page socket.
@@ -389,6 +414,12 @@ func (r *renderer) renderHost(h hosts.Host) error {
 	if v.ACL, clearAuth, err = r.accessList(h); err != nil {
 		return err
 	}
+	if h.DeployEndpoint {
+		if r.o.DeploySocket == "" {
+			return errors.New("nginx options: DeploySocket is required for a deploy endpoint")
+		}
+		v.DeploySocket = r.o.DeploySocket
+	}
 
 	switch h.Kind {
 	case hosts.KindProxy:
@@ -442,6 +473,12 @@ func (r *renderer) renderHost(h hosts.Host) error {
 			return errors.New("nginx options: StatusSocket is required for a status host")
 		}
 		return r.execute("status.conf.tmpl", "http/"+h.ID+".conf", statusView{serverView: v, Socket: r.o.StatusSocket})
+	case hosts.KindSite:
+		if r.o.SitesDir == "" {
+			return errors.New("nginx options: SitesDir is required for a site host")
+		}
+		sv := siteView{serverView: v, Root: r.o.SitesDir + "/" + h.Site.SiteID + "/current", SPA: h.Site.SPA, CacheAssets: h.Site.CacheAssets}
+		return r.execute("site.conf.tmpl", "http/"+h.ID+".conf", sv)
 	default: // dead
 		return r.execute("dead.conf.tmpl", "http/"+h.ID+".conf", v)
 	}

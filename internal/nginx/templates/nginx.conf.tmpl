@@ -20,7 +20,7 @@ http {
         text/css                   css;
         text/plain                 txt;
         application/javascript     js mjs;
-        application/json           json;
+        application/json           json map;
         image/png                  png;
         image/jpeg                 jpg jpeg;
         image/gif                  gif;
@@ -29,6 +29,19 @@ http {
         image/x-icon               ico;
         font/woff                  woff;
         font/woff2                 woff2;
+        font/ttf                   ttf;
+        font/otf                   otf;
+        image/avif                 avif;
+        application/wasm           wasm;
+        application/manifest+json  webmanifest;
+        application/xml            xml;
+        application/pdf            pdf;
+        application/zip            zip;
+        video/mp4                  mp4;
+        video/webm                 webm;
+        audio/mpeg                 mp3;
+        text/csv                   csv;
+        text/markdown              md;
     }
 {{- end}}
     default_type application/octet-stream;

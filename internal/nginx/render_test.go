@@ -256,7 +256,7 @@ func TestRenderAdminHost(t *testing.T) {
 	mustContain(t, "ready admin host", text, "proxy_pass http://unix:/tmp/npme/admin.sock:;", `proxy_set_header X-NPME-Proxied "";`,
 		"proxy_set_header X-Forwarded-Host $http_host;",
 		"listen 8443 ssl;", "http2 on;", "if ($npme_need_https) {", `add_header Strict-Transport-Security "max-age=63072000" always;`,
-		"location ^~ /.well-known/acme-challenge/ {", "location = /api/v1/import/npm/upload {", "client_max_body_size 256m;",
+		"location ^~ /.well-known/acme-challenge/ {", "location ~ ^/api/v1/(?:import/npm/upload|sites/[^/]+/versions|site-uploads)$ {", "client_max_body_size 256m;",
 		"proxy_request_buffering off;", "proxy_read_timeout 600s;")
 	if strings.Contains(text, "X-NPME-Proxied 1") {
 		t.Errorf("admin host must not mark requests as proxied:\n%s", text)
@@ -388,5 +388,100 @@ func TestRenderErrorLogAndBlocks(t *testing.T) {
 	o.BlockDir = "/run/npme/my blocks"
 	if err := o.Validate(); err == nil {
 		t.Errorf("Validate accepted BlockDir with a space")
+	}
+}
+
+// locationBlocks returns the top-level location blocks of a server file, each from its "location" line to its "}".
+func locationBlocks(text string) []string {
+	var out []string
+	var cur []string
+	for _, l := range strings.Split(text, "\n") {
+		switch {
+		case cur == nil && strings.HasPrefix(l, "    location "):
+			cur = []string{l}
+		case cur != nil:
+			cur = append(cur, l)
+			if l == "    }" {
+				out = append(out, strings.Join(cur, "\n"))
+				cur = nil
+			}
+		}
+	}
+	return out
+}
+
+func TestRenderSiteHost(t *testing.T) {
+	const siteID = "0190ab12-0000-7000-8000-000000000051"
+	h := hosts.Host{
+		ID: idA, Name: "www", Kind: hosts.KindSite, Enabled: true, Domains: []string{"www.example.test"},
+		Site:          &hosts.SiteConfig{SiteID: siteID, SPA: true, CacheAssets: true},
+		CertificateID: "cert-1", TLS: hosts.TLSOptions{HSTS: true}, DeployEndpoint: true,
+		Network: hosts.NetworkPolicy{Mode: "everyone", Deny: "403"},
+	}
+	o := opts()
+	o.SitesDir, o.DeploySocket, o.BlockDir = "/data/sites", "/run/npme/deploy/deploy.sock", "/run/npme/blocks"
+	st := hosts.State{Hosts: []hosts.Host{h}, ReadyCerts: map[string]bool{"cert-1": true}}
+	f := mustRender(t, st, o)
+	text := string(f["http/"+idA+".conf"])
+	mustContain(t, "spa site", text, "root /data/sites/"+siteID+"/current;", "disable_symlinks on from=$document_root;",
+		"absolute_redirect off;", "try_files $uri $uri.html $uri/ /index.html;", "location = /index.html",
+		"if (-f /run/npme/blocks/$remote_addr)", "location ^~ /_next/static/",
+		`location ~ "^/(?:assets|static|_astro)/(?:.+/)?[^/]*[.-](?=[a-z_-]*[0-9A-Z])[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9]+)+$"`,
+		"immutable", "no-cache", `location ~ /\.(?!well-known/)`, "location = /api/deploy", `if ($npme_proto != "https") { return 403; }`,
+		"proxy_pass http://unix:/run/npme/deploy/deploy.sock:;", "auth_basic off;", "gzip_static on;")
+	blocks := locationBlocks(text)
+	if len(blocks) < 6 {
+		t.Fatalf("found %d location blocks:\n%s", len(blocks), text)
+	}
+	for _, b := range blocks {
+		if strings.Contains(b, "add_header") && !strings.Contains(b, "Strict-Transport-Security") {
+			t.Errorf("location with add_header but without HSTS:\n%s", b)
+		}
+	}
+
+	h.Site = &hosts.SiteConfig{SiteID: siteID, CacheAssets: true}
+	st.Hosts = []hosts.Host{h}
+	text = string(mustRender(t, st, o)["http/"+idA+".conf"])
+	mustContain(t, "non-spa site", text, "try_files $uri $uri.html $uri/ =404;")
+	if strings.Contains(text, "location = /index.html") {
+		t.Errorf("non-SPA site has location = /index.html:\n%s", text)
+	}
+	if strings.Count(text, "error_page") != 1 {
+		t.Errorf("non-SPA site: want exactly one error_page:\n%s", text)
+	}
+	for _, b := range locationBlocks(text) {
+		if strings.Contains(b, "error_page 404 /404.html;") != strings.HasPrefix(b, "    location / {") {
+			t.Errorf("error_page must sit in location / only:\n%s", b)
+		}
+	}
+
+	h.Site = &hosts.SiteConfig{SiteID: siteID, SPA: true}
+	st.Hosts = []hosts.Host{h}
+	if text = string(mustRender(t, st, o)["http/"+idA+".conf"]); strings.Contains(text, "immutable") {
+		t.Errorf("cache_assets false still caches:\n%s", text)
+	}
+
+	px := proxyHost(idB, "10.0.0.5")
+	px.CertificateID, px.DeployEndpoint = "cert-1", true
+	admin := hosts.Host{
+		ID: "0190ab12-0000-7000-8000-00000000000c", Name: "admin", Kind: hosts.KindAdmin, Enabled: true, Domains: []string{"npme.example.test"},
+		CertificateID: "cert-1", Network: hosts.NetworkPolicy{Mode: "everyone", Deny: "403"},
+	}
+	o.AdminSocket = "/run/npme/admin/admin.sock"
+	st.Hosts = []hosts.Host{h, px, admin}
+	f = mustRender(t, st, o)
+	mustContain(t, "proxy host with deploy endpoint", string(f["http/"+idB+".conf"]), "location = /api/deploy {", "proxy_pass http://unix:/run/npme/deploy/deploy.sock:;")
+	mustContain(t, "admin host", string(f["http/"+admin.ID+".conf"]), "location ~ ^/api/v1/(?:import/npm/upload|sites/[^/]+/versions|site-uploads)$ {")
+	mustContain(t, "nginx.conf", string(f["nginx.conf"]), "application/wasm")
+
+	noDeploy := o
+	noDeploy.DeploySocket = ""
+	if _, err := Render(hosts.State{Hosts: []hosts.Host{px}, ReadyCerts: st.ReadyCerts}, noDeploy); err == nil || !strings.Contains(err.Error(), "DeploySocket is required") {
+		t.Errorf("Render without DeploySocket: err = %v", err)
+	}
+	noSites := o
+	noSites.SitesDir = ""
+	if _, err := Render(hosts.State{Hosts: []hosts.Host{h}, ReadyCerts: st.ReadyCerts}, noSites); err == nil || !strings.Contains(err.Error(), "SitesDir is required") {
+		t.Errorf("Render without SitesDir: err = %v", err)
 	}
 }

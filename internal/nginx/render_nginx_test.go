@@ -19,7 +19,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
-// TestRenderedTLSConfigPasses runs "nginx -t" on a rendered config with TLS hosts (and the admin and status hosts), the access and
+// TestRenderedTLSConfigPasses runs "nginx -t" on a rendered config with TLS hosts (and the admin, status and site hosts), the access and
 // error log sockets set to paths that do not exist yet and the block check on. It skips when nginx is not on PATH, unless
 // NPME_TEST_NGINX=1 (then it fails).
 func TestRenderedTLSConfigPasses(t *testing.T) {
@@ -63,6 +63,7 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 		CertsDir: filepath.Join(dir, "certs"), ACMEWebroot: filepath.Join(dir, "acme"), AdminSocket: filepath.Join(dir, "run", "admin.sock"),
 		StatusSocket: filepath.Join(dir, "run", "status", "status.sock"), AccessLogSocket: filepath.Join(dir, "run", "log", "access.sock"), // does not exist
 		ErrorLogSocket: filepath.Join(dir, "run", "log", "error.sock"), BlockDir: filepath.Join(dir, "run", "blocks"),
+		SitesDir: filepath.Join(dir, "sites"), DeploySocket: filepath.Join(dir, "run", "deploy", "deploy.sock"),
 	}
 	if _, err := os.Stat("/usr/lib/nginx/modules/ngx_stream_module.so"); err == nil { // checks the stream error_log line too
 		o.StreamModule = "/usr/lib/nginx/modules/ngx_stream_module.so"
@@ -85,8 +86,12 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 	status := proxyHost("0190ab12-0000-7000-8000-00000000000e", "")
 	status.Kind, status.Proxy, status.Domains, status.CertificateID = hosts.KindStatus, nil, []string{"status.example.com"}, "cert-1"
 	status.TLS = hosts.TLSOptions{ForceHTTPS: true, HTTP2: true}
+	site := proxyHost("0190ab12-0000-7000-8000-00000000000f", "")
+	site.Kind, site.Proxy, site.Domains, site.CertificateID = hosts.KindSite, nil, []string{"site.example.com"}, "cert-1"
+	site.Site = &hosts.SiteConfig{SiteID: "0190ab12-0000-7000-8000-000000000051", SPA: true, CacheAssets: true}
+	site.TLS, site.DeployEndpoint = hosts.TLSOptions{ForceHTTPS: true, HTTP2: true, HSTS: true}, true
 	st := hosts.State{
-		Hosts:      []hosts.Host{proxy, redirect, dead, admin, status},
+		Hosts:      []hosts.Host{proxy, redirect, dead, admin, status, site},
 		Profiles:   []hosts.ProxyProfile{{ID: "p1", Name: "p1", Kind: "custom", Header: "X-Forwarded-For", CIDRs: []string{"10.1.0.0/16", "fd00::/8"}, Enabled: true}},
 		ReadyCerts: map[string]bool{"cert-1": true},
 	}

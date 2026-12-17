@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +39,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
@@ -156,10 +158,11 @@ func (n *realNginx) createHost(t *testing.T, h hosts.Host) hosts.Host {
 	return res.Item
 }
 
-// answer is the part of a response the tests compare. Empty body and location are not compared.
+// answer is the part of a response the tests compare. Empty body and location are not compared; header never is.
 type answer struct {
 	status         int
 	body, location string
+	header         http.Header
 }
 
 // do sends GET path for host to nginx: plain HTTP to the HTTP port, or HTTPS to the HTTPS port with host as SNI.
@@ -197,7 +200,7 @@ func (n *realNginx) do(t *testing.T, scheme, host, path string, hdr map[string]s
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	return answer{status: resp.StatusCode, body: string(b), location: resp.Header.Get("Location")}
+	return answer{status: resp.StatusCode, body: string(b), location: resp.Header.Get("Location"), header: resp.Header}
 }
 
 func (n *realNginx) get(t *testing.T, host string, hdr map[string]string) int {
@@ -709,5 +712,138 @@ func TestErrorLogAndBlocks(t *testing.T) {
 	}
 	if a := n.do(t, "http", "err.example.test", "/", nil); a.status != http.StatusBadGateway {
 		t.Fatalf("unblocked request: status %d, want 502", a.status)
+	}
+}
+
+// TestSiteServing serves a static site through a real nginx: SPA fallback, cache headers, clean URLs, the atomic
+// current switch without reload, symlinks outside the version and the deploy location over plain HTTP.
+func TestSiteServing(t *testing.T) {
+	ctx := context.Background()
+	var deploys atomic.Int32
+	n := startNginx(t, "", func(n *realNginx) {
+		n.ctl.Options.SitesDir = t.TempDir()
+		// like the admin socket: the socket path must stay below the unix socket limit
+		n.ctl.Options.DeploySocket = filepath.Join(filepath.Dir(n.opts.AdminSocket), "deploy.sock")
+		ln, err := net.Listen("unix", n.ctl.Options.DeploySocket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { deploys.Add(1) })}
+		go func() { _ = srv.Serve(ln) }()
+		t.Cleanup(func() { _ = srv.Close() })
+	})
+	site := sites.Site{Name: "www", KeepVersions: 5}
+	if err := sites.NewRepo(n.store, time.Now).Insert(ctx, n.store.DB, &site); err != nil {
+		t.Fatal(err)
+	}
+	// a certificate without PEM (before issuance): the host renders HTTP-only, the deploy location is still there
+	if _, err := n.store.DB.ExecContext(ctx,
+		`INSERT INTO certificates (id, name, source, domains_json, challenge, dns_credential_id, email, staging, key_type, status, cert_pem, key_sealed, not_before, not_after, last_error, failures, next_attempt_at, created_at, updated_at)
+		 VALUES ('cert-1', 'c', 'acme', '[]', 'http', '', '', 0, 'ec256', 'pending', '', '', 0, 0, '', 0, 0, 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	const domain = "site.example.test"
+	n.createHost(t, hosts.Host{
+		Name: "site", Kind: hosts.KindSite, Enabled: true, Domains: []string{domain}, CertificateID: "cert-1", DeployEndpoint: true,
+		Site: &hosts.SiteConfig{SiteID: site.ID, SPA: true, CacheAssets: true}, Network: hosts.NetworkPolicy{Mode: "everyone"},
+	})
+
+	// the deploy location answers 403 over plain HTTP (the default server would answer 404); nothing reaches the socket
+	n.expectAnswer(t, "http", domain, "/api/deploy", nil, answer{status: http.StatusForbidden})
+	req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/api/deploy?site=www", n.port), strings.NewReader("archive"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = domain
+	req.Header.Set("Authorization", "Bearer npme_example_secret")
+	resp, err := n.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || deploys.Load() != 0 {
+		t.Fatalf("POST /api/deploy over HTTP: status %d, %d requests at the deploy socket; want 403 and 0", resp.StatusCode, deploys.Load())
+	}
+
+	// no active version: the SPA fallback ends in 404, not in a redirect cycle (500)
+	if a := n.do(t, "http", domain, "/deep/link", nil); a.status != http.StatusNotFound {
+		t.Fatalf("/deep/link without current: %d %q, want 404", a.status, a.body)
+	}
+
+	siteDir := filepath.Join(n.ctl.Options.SitesDir, site.ID)
+	write := func(rel, content string) {
+		t.Helper()
+		p := filepath.Join(siteDir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	activate := func(version string) { // a new symlink renamed over current, like the sites service
+		t.Helper()
+		tmp := filepath.Join(siteDir, ".current-tmp")
+		if err := os.Symlink("versions/"+version, tmp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, filepath.Join(siteDir, "current")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for rel, content := range map[string]string{
+		"index.html": "one", "assets/app-BXk2a9Zq.js": "js", "about/index.html": "about", "docs.html": "docs",
+		"app.wasm": "\x00asm", ".env": "SECRET=1",
+	} {
+		write("versions/v1/"+rel, content)
+	}
+	activate("v1")
+
+	get := func(path string) answer {
+		t.Helper()
+		return n.do(t, "http", domain, path, nil)
+	}
+	if a := get("/"); a.status != http.StatusOK || a.body != "one" || a.header.Get("Cache-Control") != "no-cache" {
+		t.Errorf("/: %d %q Cache-Control %q, want 200 \"one\" no-cache", a.status, a.body, a.header.Get("Cache-Control"))
+	}
+	if a := get("/deep/link"); a.status != http.StatusOK || a.body != "one" {
+		t.Errorf("/deep/link: %d %q, want the SPA index", a.status, a.body)
+	}
+	if a := get("/assets/app-BXk2a9Zq.js"); a.status != http.StatusOK || !strings.Contains(a.header.Get("Cache-Control"), "immutable") {
+		t.Errorf("hashed asset: %d Cache-Control %q, want 200 immutable", a.status, a.header.Get("Cache-Control"))
+	}
+	if a := get("/assets/missing-AAAAAAA1.js"); a.status != http.StatusNotFound || a.body == "one" {
+		t.Errorf("missing hashed asset: %d %q, want 404 without the index", a.status, a.body)
+	}
+	if a := get("/docs"); a.status != http.StatusOK || a.body != "docs" {
+		t.Errorf("/docs: %d %q, want docs.html", a.status, a.body)
+	}
+	if a := get("/about"); !(a.status == http.StatusOK && a.body == "about") && !(a.status == http.StatusMovedPermanently && a.location == "/about/") {
+		t.Errorf("/about: %d %q Location %q, want 200 about/index.html or 301 to /about/", a.status, a.body, a.location)
+	}
+	if a := get("/app.wasm"); a.header.Get("Content-Type") != "application/wasm" {
+		t.Errorf("/app.wasm: %d Content-Type %q", a.status, a.header.Get("Content-Type"))
+	}
+	if a := get("/.env"); a.status != http.StatusNotFound {
+		t.Errorf("/.env: %d %q, want 404", a.status, a.body)
+	}
+
+	// a new version goes live with the symlink swap, without a reload
+	write("versions/v2/index.html", "two")
+	activate("v2")
+	if a := get("/"); a.status != http.StatusOK || a.body != "two" {
+		t.Errorf("/ after the swap: %d %q, want \"two\"", a.status, a.body)
+	}
+
+	// a symlink inside a version that points outside the sites directory is never followed
+	secret := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(secret, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(siteDir, "versions", "v2", "leak")); err != nil {
+		t.Fatal(err)
+	}
+	if a := get("/leak"); a.body == "secret" || (a.status != http.StatusForbidden && a.status != http.StatusNotFound && a.body != "two") {
+		t.Errorf("/leak: %d %q, want 403, 404 or the SPA index", a.status, a.body)
 	}
 }

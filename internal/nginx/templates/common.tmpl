@@ -8,6 +8,28 @@
     }
 {{- end}}
 
+{{define "deploy"}}
+{{- if .DeploySocket}}
+
+    # deploy endpoint: only POST over HTTPS reaches npme; basic auth is off (Authorization carries the deploy token)
+    location = /api/deploy {
+        if ($npme_proto != "https") { return 403; }
+        limit_except POST { deny all; }
+        auth_basic off;
+        client_max_body_size 256m;
+        proxy_request_buffering off;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-NPME-Proxied "";
+        proxy_pass http://unix:{{.DeploySocket}}:;
+    }
+{{- end}}
+{{- end}}
+
 {{define "guards"}}
 {{- if .BlockDir}}
     if (-f {{.BlockDir}}/$remote_addr) {
