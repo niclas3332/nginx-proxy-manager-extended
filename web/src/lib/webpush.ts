@@ -31,11 +31,21 @@ export async function subscribeBrowser(
   if ((await Notification.requestPermission()) !== "granted") {
     throw new Error("permission_denied");
   }
-  const reg = await navigator.serviceWorker.ready;
-  const sub = await reg.pushManager.subscribe({
+  const reg = await navigator.serviceWorker.getRegistration("/");
+  if (!reg) throw new Error("The service worker is not registered. Reload the page and try again.");
+  const options = {
     userVisibleOnly: true,
     applicationServerKey: base64urlToBytes(publicKey),
-  });
+  };
+  let sub: PushSubscription;
+  try {
+    sub = await reg.pushManager.subscribe(options);
+  } catch (e) {
+    // An old subscription with another VAPID key blocks subscribe(): drop it and retry once.
+    if (!(e instanceof DOMException && e.name === "InvalidStateError")) throw e;
+    await (await reg.pushManager.getSubscription())?.unsubscribe();
+    sub = await reg.pushManager.subscribe(options);
+  }
   const json = sub.toJSON();
   if (!json.endpoint || !json.keys?.p256dh || !json.keys.auth) {
     throw new Error("incomplete_subscription");

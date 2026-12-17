@@ -61,7 +61,7 @@ export function WebPushDevices({
           tone: "danger",
         });
     } finally {
-      await own.refetch();
+      if (supported) await own.refetch();
       setBusy(false);
     }
   };
@@ -69,7 +69,13 @@ export function WebPushDevices({
   const subscribe = () =>
     run(async () => {
       const sub = await subscribeBrowser(info.data?.public_key ?? "");
-      await addPushSubscription(channel.id, sub);
+      try {
+        await addPushSubscription(channel.id, sub);
+      } catch (e) {
+        // No orphan push subscription in the browser when the server did not store it.
+        await unsubscribeBrowser().catch(() => undefined);
+        throw e;
+      }
       toast({ title: "This browser is subscribed", description: channel.name });
     });
 

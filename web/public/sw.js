@@ -27,8 +27,14 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const p = event.notification.data && event.notification.data.path;
-  // Same-origin paths only: "/x" yes, "//host" and "https://…" no.
-  const path = typeof p === "string" && p.startsWith("/") && !p.startsWith("//") ? p : "/";
+  // Same-origin only: the URL parser decides, so "/\\host" and "/\t/host" cannot slip through.
+  let path = "/";
+  try {
+    const u = new URL(typeof p === "string" ? p : "/", self.location.origin);
+    if (u.origin === self.location.origin) path = u.pathname + u.search + u.hash;
+  } catch {
+    path = "/";
+  }
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((list) => {
       for (const client of list) {
