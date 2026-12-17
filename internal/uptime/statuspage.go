@@ -25,7 +25,7 @@ const StatusHostHeader = "X-NPME-Status-Host"
 const (
 	statusCacheTTL   = 60 * time.Second
 	statusErrorTTL   = 10 * time.Second // a failed load answers 503 from the cache this long
-	statusCacheMax   = 256 // entries; nginx only sends IDs of status hosts
+	statusCacheMax   = 256              // entries; nginx only sends IDs of status hosts
 	statusLoadTime   = 10 * time.Second
 	incidentLookback = 14 * 24 * time.Hour
 	statusTimeFormat = "2006-01-02 15:04 UTC"
