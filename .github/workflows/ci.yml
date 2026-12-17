@@ -60,28 +60,17 @@ jobs:
           NPME_TEST_PEBBLE: https://127.0.0.1:14000/dir
       - run: make vuln
 
-  # test-arm64 runs the tests on a native arm64 runner (SQLite and a real nginx; Postgres and Pebble run on amd64 only).
+  # test-arm64 runs the tests on a native arm64 runner with SQLite and a real nginx (Postgres and Pebble run on amd64
+  # only). It uses make test-nginx: the Debian trixie container has the same nginx as the image; the runner's Ubuntu
+  # 24.04 nginx (1.24) is too old for "http2 on;".
   test-arm64:
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version: '1.26.x'
-          check-latest: true
-      - name: Install nginx
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y nginx libnginx-mod-stream
-          sudo systemctl stop nginx || true
-      - name: Raise unix datagram queue (access log burst test)
-        run: sudo sysctl -w net.unix.max_dgram_qlen=512
-      - name: Tests
-        run: go test -race ./...
-        env:
-          NPME_TEST_NGINX: "1"
+      - name: Tests (real nginx, uid 10001, race detector)
+        run: make test-nginx
 
   web:
     runs-on: ubuntu-latest
