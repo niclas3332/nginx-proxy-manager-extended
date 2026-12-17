@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Notification metrics (`npme_notification_*`) and 17 MCP tools for notifications.
 - Uptime monitoring: HTTP, TCP, ping and certificate monitors, default checks for every proxy and TCP stream host, passive checks from the real traffic (upstream error rate), incidents, uptime percentages over 24 hours to 365 days, the events `uptime.monitor_down` and `uptime.monitor_up`, metrics (`npme_uptime_*`) and 19 MCP tools.
 - Status pages: the host kind `status` serves a public page with the state, uptime and recent incidents of the monitors you choose, under your own domain.
+- Error reporting: nginx sends its error log to npme over a second socket, so every 5xx request, every stream error and every failed reload or certificate order gets a cause (upstream timeout, connection refused, DNS failed, TLS error and more). The Errors page shows groups, raw errors (stored without client IP and query for `raw_retention_days`) and error spikes; spike detection compares the error rate of a host with its own last 24 hours and opens an incident. Events `errors.spike` and `errors.spike_ended`, metrics (`npme_error_*`, `npme_errors_*`) and 6 MCP tools.
+- Scanner blocker: addresses that cause 5 hits (401, 403 or 404 on known scanner paths such as `/.env` or `/wp-login.php`) within 10 minutes are blocked for 1 day (doubling for repeat offenders). Built-in and custom patterns, optional 404 threshold, never-block rules (loopback, trusted proxies, your own allow list, private addresses), manual block and unblock, and the Blocked IPs page. Blocks are marker files that nginx checks per request (answer 444), so nginx is never reloaded for a block. Aggregated event `scanner.blocked`, metrics (`npme_scanner_*`) and 6 MCP tools.
 
 ### Changed
 
@@ -24,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - After the upgrade, every proxy host and every TCP stream host gets default checks. They only read from the upstream and from your traffic; turn this off in Settings → Uptime (existing checks stay, pause the ones you do not want).
 - Notification rules with the event type `*` (all events) also match the new uptime events: within about 2 minutes after the upgrade, such a rule gets `uptime.monitor_down` for every host whose upstream does not answer.
 - The Compose files set `net.ipv4.ping_group_range`, which ping monitors need.
+- New scope `scanner:write` (block and unblock addresses). The `ai-agent` token preset includes it. The scope `logs:read` is now used: it reads errors, incidents and the scanner state.
+- Request errors of nginx (upstream timeouts, refused connections and so on) go to the error reporting and no longer appear in `docker logs`. Errors of nginx itself (`[emerg]`, `[alert]`, worker crashes) stay there.
+- Every HTTP server block except the admin host, and the default server, checks the block directory first. The access log lines carry the nginx worker `pid` and the `connection` number.
+- Notification rules with the event type `*` (all events) also match `errors.spike`, `errors.spike_ended` and `scanner.blocked`. `nginx.reload_failed` has a new field `stage` (`config_test` or `reload`).
+- New error code `ip_not_blockable` (422).
 
 ## [0.1.0] - 2026-12-17
 

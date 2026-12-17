@@ -248,6 +248,10 @@ npme can warn you about failed certificates, logins from a new address and a bro
 
 npme checks your hosts by itself: every proxy host and TCP stream host gets default checks, and the **Uptime** page and the dot in the hosts list show the result without any setup. They ask the upstream directly, so they do not appear in your analytics. Add your own monitors on **Uptime → Monitors** (for example the public address of a site, a certificate expiry check or a ping), and send `Monitor down` and `Monitor up again` to a channel in **Notifications**. To show the state to other people, create a status page in two steps: create a host of kind **Status page** (own domain and certificate), then open **Uptime → Status pages**, create a page for this host and choose the monitors. Details are in the [README](../README.md#uptime-monitoring).
 
+### See what fails and who scans you
+
+Open **Errors** to see every failed request (status 500 or higher) with its cause, for example "Upstream timeout" or "Connection refused", grouped by host, path and cause. When a host suddenly fails far more often than usual, npme opens an error spike on the **Incidents** tab; send `Error spike` to a channel in **Notifications** to hear about it. Open **Blocked IPs** to see addresses that npme blocked because they probed for paths such as `/.env` or `/wp-login.php`: by default an address with 5 such requests within 10 minutes is blocked for 1 day, longer when it comes back. This works without any setup. npme never blocks your own network (private addresses), trusted proxies and your own allow list, and it never blocks the admin host, so you can always open the page and press **Unblock** next to an address (or **Block IP** to add one yourself). Settings → **Error reporting** and **Scanner blocker** change the values. Details are in the [README](../README.md#error-reporting) and [README](../README.md#scanner-blocker).
+
 ### Next steps
 
 Create your first proxy host on the **Hosts** page, or move your hosts from Nginx Proxy Manager on the **Import from NPM** page. See the [README](../README.md) for all features.

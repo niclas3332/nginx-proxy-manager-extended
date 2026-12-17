@@ -74,9 +74,11 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Certificates**, **DNS credentials**: Let's Encrypt (HTTP-01 or DNS-01) and uploaded certificates, and the DNS provider keys for DNS-01.
 - **Notifications**: channels, rules and the history of sent notifications (see [Notifications](#notifications)).
 - **Uptime**: monitors, incidents and status pages (see [Uptime monitoring](#uptime-monitoring)). The hosts list shows a status dot per host and the dashboard an uptime card.
+- **Errors**: groups, raw errors and spike incidents (see [Error reporting](#error-reporting)).
+- **Blocked IPs**: blocked addresses, manual block and unblock (see [Scanner blocker](#scanner-blocker)).
 - **Tokens**: API tokens with scopes and resource grants.
 - **Audit log**: who changed what and when.
-- **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), uptime settings (default checks, result retention, ping state), the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
+- **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), uptime settings (default checks, result retention, ping state), error reporting (spike detection) and scanner blocker settings, the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
 - **Account**: change the password, turn two-factor login (TOTP) on or off, passkeys (on the admin domain).
 - **API docs**: the OpenAPI reference, where you can also send requests.
 
@@ -315,7 +317,7 @@ IP geolocation by DB-IP, https://db-ip.com, licensed CC BY 4.0. `npme` downloads
 
 ## Metrics
 
-`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
+`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
 
 `/metrics` needs a session or a token with the `metrics:read` scope on all resources (included in the `analytics-readonly` preset). `NPME_METRICS_PUBLIC=1` serves it without authentication on the admin port only (`NPME_ADMIN_ALLOW` still applies); through an admin host, `/metrics` always needs `metrics:read`. When the admin port is limited to this machine (see [Security](#security)), scrape `https://<admin domain>/metrics` with a token instead.
 
@@ -362,10 +364,14 @@ A rule connects event types, an optional host filter and one or more channels. A
 | `auth.login_new_ip` | Login from a new IP address | critical | no | user and IP address |
 | `npme.release_available` | New release available | info | no | release tag |
 | `nginx.reload_failed` | nginx reload failed | critical | yes | `nginx` |
+| `errors.spike` | Error spike | warning | yes | host ID |
+| `errors.spike_ended` | Error spike ended | info | yes | host ID |
+| `scanner.blocked` | IP addresses blocked | info | yes | period start |
 
 - **Certificate order failed** covers issuing and renewal. **Certificate expiring** is checked every 6 hours; the **Notifications** card on the **Settings** page sets how many days before expiry it starts (1 to 60, default 14). Let's Encrypt certificates renew about 30 days before expiry, so this event means renewal has failed for weeks. Uploaded certificates are never renewed, so for them it is the main warning.
 - **Login from a new IP address** is sent when a user signs in from an address that this user has not used before (IPv6: another /64). The first login of a user and the first login after the upgrade are recorded without a message. Addresses unused for 365 days are forgotten.
-- **nginx reload failed** carries no nginx output, because messages can leave your network. Open Settings → nginx for the error.
+- **nginx reload failed** carries no nginx output, because messages can leave your network. Open Settings → nginx for the error. Its field `stage` is `config_test` (`nginx -t` rejected the new configuration) or `reload` (nginx did not load it).
+- **Error spike**, **Error spike ended** and **IP addresses blocked** are described under [Error reporting](#spike-detection-and-incidents) and [Scanner blocker](#event-and-privacy).
 - A host filter only applies to event types that belong to hosts. Other events never match a rule that has a host filter. A rule whose hosts were all deleted matches nothing.
 
 **Repeat:** the first event of a key is sent at once. The same key is sent again only after the rule's repeat time (15 minutes to 30 days, `0` = never; the UI suggests 1 day). In between, the event is stored as suppressed. When the problem is solved (the next certificate order works, nginx loads a configuration), the key is reset and the next occurrence is sent at once.
@@ -493,6 +499,148 @@ What is public: the title, the description, the overall state (`operational`, `d
 
 Monitors are created by users with `uptime:write` and may point at your LAN or at this machine, so private and loopback targets are allowed. What is limited is what comes back: only `GET` and `HEAD`, no request body, no custom headers except `Host`, no proxy from the environment, and the answer is read only to find a keyword and never stored or returned. Errors are one of a fixed list of short texts (for example `timeout`, `connection refused`, `HTTP 503`), never addresses, URLs or response content.
 
+## Error reporting
+
+npme shows what fails in your services and why. Open **Errors** in the web UI (needs `logs:read`; a token limited to some hosts sees only those hosts).
+
+### What counts as an error
+
+- A request that nginx answered with status 500 or higher (`source` `request`). 499 and 4xx are not errors here: the [analytics](#tracking-and-analytics) status codes and the [scanner blocker](#scanner-blocker) cover them.
+- A line of the nginx stream error log with a known cause (`source` `stream`), for stream hosts.
+- A system failure (`source` `system`): `nginx.reload_failed` (the config test failed or the reload failed), `cert.order_failed` and `cert.expiring`. They are stored once per host (or without a host).
+
+### Causes
+
+Every error gets one cause:
+
+| Code | Name | Where it comes from |
+|---|---|---|
+| `upstream_timeout` | Upstream timeout | nginx error log (`upstream timed out`), or status 504 |
+| `upstream_refused` | Connection refused | nginx error log |
+| `upstream_unreachable` | Upstream unreachable | nginx error log (no route to host, network unreachable, host is down) |
+| `dns_failed` | DNS resolution failed | nginx error log |
+| `upstream_tls` | Upstream TLS or certificate error | nginx error log |
+| `upstream_closed` | Upstream closed the connection | nginx error log (closed prematurely, connection reset) |
+| `upstream_unavailable` | No live upstream | nginx error log |
+| `upstream_bad_response` | Invalid upstream response | nginx error log (`upstream sent ...`) |
+| `upstream_5xx` | Upstream server error | access log: the upstream answered 500 or higher |
+| `bad_gateway` | Bad gateway | access log: status 502 without a more specific cause |
+| `nginx_error` | Error inside nginx | access log: 5xx without an upstream |
+| `server_error` | Server error | access log: any other 5xx |
+| `config_test_failed` | nginx config test failed | system (`nginx.reload_failed`, stage `config_test`) |
+| `reload_failed` | nginx reload failed | system (`nginx.reload_failed`, stage `reload`) |
+| `certificate_failed` | Certificate order failed | system (`cert.order_failed`) |
+| `certificate_expiring` | Certificate expiring | system (`cert.expiring`; a reminder every 6 hours adds one row each time) |
+
+How the cause is found: nginx sends its error log (level `error` and higher) to npme over a second unix socket, `<NPME_RUN_DIR>/log/error.sock`, next to the access log. npme holds a 5xx access log line for 2 seconds and gives it the cause of the error line with the same nginx worker process ID and connection number; without a match the cause comes from the access log line (the "access log" rows above).
+
+Known limitation: with HTTP/2 or keep-alive, many requests share one connection. If two requests on the same connection fail with 5xx within 2 seconds, their causes can be swapped. The count per cause stays correct over many errors; a single row can show the cause of its neighbour.
+
+From an nginx error line npme uses only the message before `, client: ` (cut to 300 bytes), never the client, request, host, referrer or upstream fields, because a client can forge parts of them and the upstream field contains the request path and query. The upstream address comes from the access log. An error line that matches no cause (for example `access forbidden by rule` or a failed basic-auth login) is only counted in `npme_error_log_lines_total{result="ignored"}`.
+
+Request errors of nginx (upstream timeouts, refused connections, ...) now go to the error reporting and no longer appear in `docker logs`. Errors of nginx itself (`[emerg]`, `[alert]`, a crashed worker) and the reload watch stay in the log.
+
+### Groups, filters and raw errors
+
+**Groups** is the overview. By default it groups by host, domain, path, status and cause with the count, first and last time and one sample message, most frequent first. `group_by` accepts any non-empty subset of `host`, `domain`, `path`, `status` and `cause`; `group_by=host,cause` gives a short overview. A broken host that is hit by a scanner with random paths makes many small groups; group by `host,cause` then. Filters: time range (default the last 24 hours, inside the raw retention, else 422 `range_outside_raw_retention`), `host`, `domain`, `path` (exact), `status`, `cause` and `source`. The **timeseries** counts errors per cause per minute (ranges up to 6 hours), hour (up to 14 days) or day.
+
+**Raw** lists the single error rows, newest first, with a cursor. A row has time, host, domain, method, path, status, upstream status and address, cause, message, request ID and request time. **It never has the client IP, the query string, the request line, the `Host` or the `Referer`.**
+
+Retention: error rows are kept `raw_retention_days` (the [analytics](#tracking-and-analytics) setting, default 30 days) and are stored in the analytics database. They are stored only while analytics storage runs, and for requests only when the privacy level of the host is not `off`; stream and system rows and rows of the default server follow the global level. Without analytics storage the error list answers 503 `analytics_unavailable`; spike detection, incidents, events and metrics keep working.
+
+### Spike detection and incidents
+
+npme watches the share of 5xx answers per host (all kinds except stream hosts; the default server is not watched), at every privacy level and with `NPME_ANALYTICS=off`. Every minute it compares the last `window_minutes` complete minutes with the host's own baseline: the previous 24 hours, without the window and without minutes that belonged to an incident. A baseline with fewer than 100 requests counts as rate 0. A spike opens when all three hold:
+
+- at least `min_errors` errors in the window (default 10, 1 to 100000),
+- an error rate of at least `min_rate_percent` (default 5 %, 1 to 100),
+- an error rate of at least `factor` times the baseline rate (default 3, 1.5 to 100).
+
+`window_minutes` is 5 by default (1 to 60). The spike closes after 10 evaluations in a row without that condition. Change the values in **Settings → Error reporting** or with `PUT /api/v1/settings/errors` (`settings:write`); `spike_detection: false` turns it off. No spike opens during the first 30 minutes after npme starts, because the baseline is empty; an outage in this time is found by the [uptime monitors](#uptime-monitoring). Incidents that are still open at a restart are loaded again and close by the same rule, without the wait.
+
+An **incident** (`Errors → Incidents`) has the host, start, end (or open), baseline rate, peak rate, error and request totals and the most common cause. Closed incidents are kept 400 days.
+
+Events for the [notification rules](#rules):
+
+| ID | Name | Severity | Host filter | Key |
+|---|---|---|---|---|
+| `errors.spike` | Error spike | warning | yes | host ID |
+| `errors.spike_ended` | Error spike ended | info | yes | host ID |
+
+`errors.spike` reports the error rate at the moment the incident opens, which is the first evaluation after the spike began. The peak of the incident can rise afterwards; the Incidents tab and `errors.spike_ended` (field `peak_rate`) show the peak. The messages never contain addresses or paths.
+
+Difference to the uptime traffic checks: an outage can raise both `uptime.monitor_down` and `errors.spike`. The traffic check of the uptime monitors watches upstream failures against an absolute rate; the spike compares all 5xx answers with the host's own usual level. Route only one of the two events to a channel if one message is enough.
+
+## Scanner blocker
+
+Internet scanners probe every server for weak paths (`/wp-login.php`, `/.env`, `/.git/config`, ...). The scanner blocker finds addresses that do this and closes their connections. Open **Blocked IPs** in the web UI (needs `logs:read`; blocking and unblocking need `scanner:write`; the settings need `settings:write`).
+
+### What counts as a hit
+
+A request is a **hit** when its status is 401, 403 or 404 and its path (lowercased, without the query) matches a pattern. A request that nginx answers with 200 is never a hit. The built-in list has 39 patterns:
+
+- exact paths: `/wp-login.php`, `/xmlrpc.php`, `/wp-config.php`, `/config.php`, `/phpinfo.php`, `/info.php`, `/server-status`, `/.ds_store`, `/.htaccess`, `/.htpasswd`, `/web.config`, `/hnap1`, `/boaform/admin/formlogin`, `/owa/auth/logon.aspx`, `/autodiscover/autodiscover.xml`, `/sftp-config.json`, `/actuator/env`, `/solr/admin/info/system`
+- beginnings: `/.env*`, `/.git/*`, `/.svn/*`, `/.hg/*`, `/.aws/*`, `/.ssh/*`, `/.vscode/*`, `/wp-admin/*`, `/phpmyadmin*`, `/pma/*`, `/myadmin/*`, `/adminer*`, `/cgi-bin/*`, `/vendor/phpunit/*`
+- endings and parts: `*/.env`, `*/.git/config`, `*/wp-login.php`, `*/xmlrpc.php`, `*/phpinfo.php`, `*.sql`, `*/.ds_store`
+
+`/wp-content/*` and `/wp-includes/*` are not in the list on purpose: a WordPress site with a missing theme file would block its own visitors.
+
+**Custom patterns** (up to 100) are lowercase, start with `/` or `*`, are 2 to 200 characters long, have no spaces or control characters, and use `*` only as the first and/or last character: `/a` matches the exact path, `/a*` a prefix, `*a` a suffix, `*a*` a part. Turn the built-in list off with `builtin_patterns: false`. Optionally, `not_found_threshold` (default `0` = off, else 20 to 10000) also blocks an address that causes that many 404 answers on any path within the window.
+
+### Defaults
+
+| Setting | Default | Range |
+|---|---|---|
+| `enabled` | on | |
+| `threshold` (hits in the window) | 5 | 1 to 1000 |
+| `window_minutes` | 10 | 1 to 60 |
+| `block_minutes` (duration of an automatic block) | 1440 (1 day) | 1 to 43200 |
+| `escalate` | on | each automatic block of the same address in the last 30 days doubles the duration, at most 30 days |
+| `not_found_threshold` | 0 (off) | 0 or 20 to 10000 |
+| `never_block_private` | on | |
+| `allow_cidrs` | none | up to 100 addresses or CIDRs |
+
+Change them in **Settings → Scanner blocker** or with `PUT /api/v1/settings/scanner` (`settings:write`). If the stored settings cannot be read, the blocker stays off (`stored_invalid`) until you save the settings again, so a broken allow list never starts blocking.
+
+### What is never blocked
+
+An address is never blocked, neither automatically nor by hand (a manual block answers 422 `ip_not_blockable`):
+
+- loopback addresses,
+- the addresses of every enabled [proxy profile](#proxy-hosts) (Cloudflare ranges, tunnel container, other trusted proxies): a blocked proxy address would block everyone behind it,
+- your `allow_cidrs`,
+- while **Never block private addresses** (`never_block_private`) is on: the private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), link-local addresses (`169.254.0.0/16`, `fe80::/10`) and the carrier-grade NAT range `100.64.0.0/10` (Tailscale).
+
+The **admin host** never has the block check, so you can always reach the UI to unblock an address, also when your own address is blocked. Port 8081 is not behind nginx and is not affected either.
+
+Turn **Never block private addresses** off only when you know what it does. Then a scanner or a faulty device in your own LAN can be blocked, and so can every client that reaches npme through one private address: with Docker Desktop, the Docker userland proxy, or a reverse proxy in front of npme that is not set up as a trusted [proxy profile](#proxy-hosts), all visitors have the same private source address, and one scanner would block them all. The web UI warns before you turn it off.
+
+### How blocks work
+
+For every blocked address npme creates an empty marker file in `<NPME_RUN_DIR>/blocks/` (named like the address as nginx prints it; an IPv4 address also gets its IPv4-mapped IPv6 name). Every HTTP server block except the admin host, and the default server, checks `if (-f <blocks>/$remote_addr) { return 444; }` first. 444 closes the connection without an answer. A block or unblock works with the next request. **nginx is not reloaded**, so a scan wave does not interrupt websockets or run `nginx -t`. The check costs one `stat()` of a missing file per request. Stream hosts are not covered.
+
+Only exact addresses are blocked. There are no CIDR blocks, and an IPv6 scanner that rotates addresses in its /64 is blocked address by address. The blocked requests show in the analytics with status 444 and in `npme_scanner_blocked_requests_total`.
+
+The blocker takes the real client IP that nginx sees (with [proxy profiles](#proxy-hosts) the forwarded one) and scores it per minute in memory, at most 50000 addresses at once. It works at every privacy level, also `off` and with `NPME_ANALYTICS=off`.
+
+Blocks are stored in the configuration database and survive a restart: at start npme reads the active blocks, releases expired ones and writes the marker files **before nginx starts**. Expired blocks are released every 30 seconds, the files are checked every 60 seconds. At most 50000 blocks are active at once. Released blocks stay in the list for 90 days (history and escalation).
+
+**Manual block and unblock:** on the Blocked IPs page, or `POST /api/v1/scanner/blocks` (`ip`, `duration_minutes` `0` = until unblocked or 1 to 525600, optional `note` up to 200 characters) and `DELETE /api/v1/scanner/blocks/{id}`. Blocking an address that is already blocked updates that block (`replaced: true`). Unblocking also clears the address's score. Both are recorded in the audit log (`scanner.ip_blocked`, `scanner.ip_unblocked`); automatic blocks are not.
+
+If the block directory cannot be created at start, npme logs `scanner: blocks are not applied (check NPME_RUN_DIR)` and nginx cannot read the marker files. If npme starts but the directory is not readable for nginx, nginx logs a `[crit] ... stat() "<NPME_RUN_DIR>/blocks/<address>" failed` line for every request and blocks do not work. Request error lines go to the error log socket and not to `docker logs`, so look for the npme line first; the nginx lines only raise `npme_error_log_lines_total{result="ignored"}`. Check that `NPME_RUN_DIR` is writable for the `npme` user.
+
+### Event and privacy
+
+Automatic blocks are reported in one aggregated event, not one per address:
+
+| ID | Name | Severity | Host filter | Key |
+|---|---|---|---|---|
+| `scanner.blocked` | IP addresses blocked | info | yes (the hosts the blocked addresses hit, at most 20) | `scanner:<start of the period>` |
+
+A period starts with the first automatic block and lasts 60 minutes; the event is sent at the end (or at shutdown). It has the number of blocks, the number of active blocks and the most common patterns, never addresses. Manual blocks are not counted. So the first block of a quiet day can be reported up to an hour later.
+
+Privacy: a block stores the blocked IP address (nginx needs it) at **every** privacy level: for the block duration plus 90 days of history. The scoring keeps addresses only in memory and forgets them after the window. The error rows never contain a client IP.
+
 ## MCP server (AI agents)
 
 npme serves the Model Context Protocol at `/mcp` (Streamable HTTP, stateless, JSON responses, POST only), on the admin port and through the admin host. Every tool runs one REST operation in process, so permissions, validation, errors and the audit log are the same as for the REST API.
@@ -510,9 +658,11 @@ Tools by group (an agent only sees the tools its token allows):
 | Analytics | `get_analytics_summary`, `get_analytics_timeseries`, `get_analytics_top`, `list_analytics_requests`, `get_analytics_settings`, `update_analytics_settings` |
 | Notifications | `list_notification_event_types`, `list_notification_channel_types`, `list_notification_channels`, `get_notification_channel`, `create_notification_channel`, `update_notification_channel`, `delete_notification_channel`, `test_notification_channel`, `list_notification_rules`, `get_notification_rule`, `create_notification_rule`, `update_notification_rule`, `delete_notification_rule`, `list_notification_events`, `get_notification_settings`, `update_notification_settings`, `get_update_status` |
 | Uptime | `list_uptime_monitors`, `get_uptime_monitor`, `create_uptime_monitor`, `update_uptime_monitor`, `delete_uptime_monitor`, `pause_uptime_monitor`, `resume_uptime_monitor`, `check_uptime_monitor`, `list_uptime_results`, `get_uptime_history`, `list_uptime_incidents`, `get_uptime_overview`, `get_uptime_settings`, `update_uptime_settings`, `list_status_pages`, `get_status_page`, `create_status_page`, `update_status_page`, `delete_status_page` |
+| Errors | `list_error_groups`, `list_errors`, `get_error_timeseries`, `list_error_incidents`, `get_error_settings`, `update_error_settings` |
+| Scanner | `get_scanner_status`, `list_scanner_blocks`, `block_ip`, `unblock_ip`, `get_scanner_settings`, `update_scanner_settings` |
 | System | `list_audit`, `nginx_status`, `nginx_config`, `get_me`, `list_token_scopes` |
 
-Not available through MCP: tokens, login and sessions, the live view, CSV export, the NPM importer and Web Push subscriptions (they need a browser). Sites, apps, errors and config export come with later phases.
+Not available through MCP: tokens, login and sessions, the live view, CSV export, the NPM importer and Web Push subscriptions (they need a browser). Sites, apps and config export come with later phases.
 
 ### Token
 
@@ -687,8 +837,6 @@ Update with Compose: `docker compose pull && docker compose up -d` (PostgreSQL v
 Planned for phase 2:
 
 - Static sites (with a CLI deploy)
-- Error grouping
-- Scanner blocker
 - Backups
 - OIDC login
 - Config export and import (YAML)
