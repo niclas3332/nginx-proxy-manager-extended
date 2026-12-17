@@ -28,6 +28,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 )
@@ -120,6 +121,11 @@ func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixtur
 	}
 	d.Import = npmimport.New(npmimport.Deps{Proxy: d.Proxy, Certs: d.Certs, Audit: d.Audit,
 		WorkDir: filepath.Join(t.TempDir(), "import"), ImportPath: t.TempDir(), Now: now, Log: log})
+	d.Sites = sites.New(sites.Options{Store: s, Box: box, Audit: d.Audit, Events: d.Events, Hosts: d.Proxy,
+		Dir: t.TempDir(), Now: now, Log: log})
+	if err := d.Sites.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
 	h, a := New(d)
 	ok := func(context.Context, *struct{}) (*testOut, error) { return &testOut{}, nil }
 	Register(a, huma.Operation{OperationID: "test-read", Method: http.MethodGet, Path: "/api/v1/test/audit"},

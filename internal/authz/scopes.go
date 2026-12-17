@@ -15,6 +15,7 @@ const (
 	ScopeCertsWrite         Scope = "certs:write"
 	ScopeSitesRead          Scope = "sites:read"
 	ScopeSitesDeploy        Scope = "sites:deploy"
+	ScopeSitesWrite         Scope = "sites:write"
 	ScopeAppsRead           Scope = "apps:read"
 	ScopeAppsWrite          Scope = "apps:write"
 	ScopeAnalyticsRead      Scope = "analytics:read"
@@ -47,7 +48,7 @@ var ErrUnknownScope = errors.New("unknown scope")
 
 var normalScopes = []Scope{
 	ScopeHostsRead, ScopeHostsWrite, ScopeCertsRead, ScopeCertsWrite,
-	ScopeSitesRead, ScopeSitesDeploy, ScopeAppsRead, ScopeAppsWrite,
+	ScopeSitesRead, ScopeSitesDeploy, ScopeSitesWrite, ScopeAppsRead, ScopeAppsWrite,
 	ScopeAnalyticsRead, ScopeLogsRead, ScopeScannerWrite, ScopeUptimeRead, ScopeUptimeWrite, ScopeNotificationsWrite,
 	ScopeNotificationsRead, ScopeConfigExport, ScopeAuditRead, ScopeTokensRead, ScopeMetricsRead,
 }
@@ -116,8 +117,8 @@ func fullAdminGrants() []Grant { return grantsOnAll(AllScopes) }
 var Presets = []Preset{
 	{
 		ID:          "deploy-site",
-		Name:        "Deploy site",
-		Description: "Deploy and read one site and read its analytics. The caller fills the site ID.",
+		Name:        "Deploy one site",
+		Description: "Deploy and read one static site and read its analytics. For GitHub Actions and npme deploy.",
 		Grants: []Grant{
 			{Scope: ScopeSitesDeploy, Kind: KindSite, ID: ""},
 			{Scope: ScopeSitesRead, Kind: KindSite, ID: ""},

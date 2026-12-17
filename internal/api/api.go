@@ -28,6 +28,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
@@ -81,6 +82,8 @@ type Deps struct {
 	Errors *errorlog.Service
 	// Scanner serves the scanner blocker: status, blocks and settings.
 	Scanner *scanner.Service
+	// Sites serves the static sites, their versions, upload URLs, release sources and workflows.
+	Sites *sites.Service
 	// LoginIPs remembers the networks of successful logins; nil disables "login from a new address".
 	LoginIPs *auth.LoginIPs
 	Now      func() time.Time
@@ -139,6 +142,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerStatusPages(h, d)
 	registerErrors(h, d)
 	registerScanner(h, d)
+	registerSites(h, d)
 	registerNPMImport(h, d)
 	registerAdminPort(h, d)
 	registerWizard(h, d)

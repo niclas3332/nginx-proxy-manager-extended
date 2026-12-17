@@ -31,11 +31,12 @@ type Tool struct {
 // Notes appended to tool descriptions as a last paragraph.
 const (
 	noteReplace  = "This replaces the whole object: read it with the matching get tool first, change the fields and send every field back. Omitted fields are reset, except secrets (passwords, DNS values, keys), which stay when omitted."
-	noteHost     = "For hosts this resets privacy to the global level, proxy_profile_ids to all enabled profiles, and removes certificate_id, access_list_id and locations when omitted. privacy is required here: send \"\" to keep the global level."
+	noteHost     = "For hosts this resets privacy to the global level, proxy_profile_ids to all enabled profiles, turns deploy_endpoint off, resets site (spa off, cache_assets on) and removes certificate_id, access_list_id and locations when omitted. privacy is required here: send \"\" to keep the global level."
 	noteDelete   = "This cannot be undone. Call it with dry_run=true first."
 	notePoll     = "ACME certificates are ordered in the background: poll get_certificate until status is valid or failed."
 	noteLongList = "The list is long (180+ providers). Use get_dns_provider with a code when you know the provider."
 	noteRows     = "Rows are large: use a small limit such as 20 and page with cursor."
+	noteUpload   = "Upload the archive with the returned curl command (zip or tar.gz of the build folder, index.html at the top). Never send file contents through MCP."
 	noteResults  = "Returns up to limit rows (default 500): use a small limit such as 20, and page back by setting to to the time of the oldest row."
 
 	dryRunLine = "\nSet dry_run=true to validate the change and preview it without saving it (hosts, access lists, networks and proxy profiles return the nginx config diff)."
@@ -149,6 +150,21 @@ var catalog = []catalogEntry{
 	{op: "unblock-ip"},
 	{op: "get-scanner-settings"},
 	{op: "update-scanner-settings", notes: []string{noteReplace}},
+	{op: "list-sites"},
+	{op: "get-site"},
+	{op: "create-site"},
+	{op: "update-site", notes: []string{noteReplace}},
+	{op: "delete-site", notes: []string{noteDelete}},
+	{op: "list-site-versions"},
+	{op: "activate-site-version"},
+	{op: "rollback-site"},
+	{op: "delete-site-version", notes: []string{noteDelete}},
+	{op: "create-site-upload-url", notes: []string{noteUpload}},
+	{op: "get-site-release-source"},
+	{op: "put-site-release-source", notes: []string{noteReplace}},
+	{op: "delete-site-release-source", notes: []string{noteDelete}},
+	{op: "check-site-release"},
+	{op: "get-site-workflow"},
 
 	{op: "list-audit"},
 	{op: "nginx-status"},
@@ -157,8 +173,8 @@ var catalog = []catalogEntry{
 	{op: "list-token-scopes"},
 }
 
-// openWorld are the operations that talk to an outside system (ACME CA, DNS provider, notification channel or
-// the target of an uptime monitor).
+// openWorld are the operations that talk to an outside system (ACME CA, DNS provider, notification channel,
+// the target of an uptime monitor or GitHub).
 var openWorld = map[string]bool{
 	"create-certificate":        true,
 	"update-certificate":        true,
@@ -167,6 +183,7 @@ var openWorld = map[string]bool{
 	"update-dns-credential":     true,
 	"test-notification-channel": true,
 	"check-uptime-monitor":      true,
+	"check-site-release":        true,
 }
 
 type goOp struct {

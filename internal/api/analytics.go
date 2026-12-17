@@ -291,8 +291,9 @@ func parseAnalyticsTime(field, v string) (time.Time, error) {
 }
 
 // analyticsFilter builds the filter for the principal: tokens without
-// analytics:read on all hosts see only their granted hosts (never the default
-// server); a host filter outside the grants is 403 missing_scope.
+// analytics:read on all hosts see only their granted hosts and the hosts of
+// their granted sites (never the default server); a host filter outside the
+// grants is 403 missing_scope.
 func analyticsFilter(ctx context.Context, d Deps, in AnalyticsFilterParams) (analytics.Filter, error) {
 	if err := checkText("host", in.Host, "domain", in.Domain, "country", in.Country, "path", in.Path,
 		"referrer_domain", in.ReferrerDomain, "browser", in.Browser, "os", in.OS, "device", in.Device); err != nil {
@@ -365,7 +366,9 @@ func analyticsFilter(ctx context.Context, d Deps, in AnalyticsFilterParams) (ana
 			return analytics.Filter{}, proxyError(ctx, d.Log, err, "host_not_found")
 		}
 		for _, h := range all {
-			if p.Can(authz.ScopeAnalyticsRead, authz.KindHost, h.ID) {
+			// analytics:read on a site grants the analytics of the hosts that serve it.
+			viaSite := h.Kind == hosts.KindSite && h.Site != nil && p.Can(authz.ScopeAnalyticsRead, authz.KindSite, h.Site.SiteID)
+			if viaSite || p.Can(authz.ScopeAnalyticsRead, authz.KindHost, h.ID) {
 				f.HostIDs = append(f.HostIDs, h.ID)
 			}
 		}

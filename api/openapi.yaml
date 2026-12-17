@@ -926,6 +926,35 @@ components:
         - current_password
         - new_password
       type: object
+    CheckReleaseOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CheckReleaseOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        error:
+          type: string
+        result:
+          description: not_modified, unchanged, deployed, failed, rate_limited or skipped; empty in a dry run
+          type: string
+        tag:
+          description: Tag of the newest release
+          type: string
+        version:
+          $ref: "#/components/schemas/VersionBody"
+          description: The stored version when result is deployed
+      required:
+        - result
+        - tag
+        - error
+        - dry_run
+      type: object
     CheckUptimeMonitorOutputBody:
       additionalProperties: false
       properties:
@@ -989,6 +1018,28 @@ components:
           type: string
       required:
         - code
+      type: object
+    CreateSiteInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CreateSiteInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        keep_versions:
+          description: Versions kept, 1–100. Default 10. The live and the previous version are never removed.
+          format: int64
+          type: integer
+        name:
+          description: 1–63 lower-case letters, digits and hyphens, not an ID. The CLI and workflows can use it instead of the ID.
+          examples:
+            - shop
+          type: string
+      required:
+        - name
       type: object
     CreateTokenInputBody:
       additionalProperties: false
@@ -1063,6 +1114,23 @@ components:
         - name
         - grants
         - warning
+      type: object
+    CreateUploadURLInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CreateUploadURLInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        activate:
+          description: Make the uploaded version live. Default true.
+          type: boolean
+        label:
+          description: Label of the uploaded version, up to 200 characters
+          type: string
       type: object
     DnsCredentialBody:
       additionalProperties: false
@@ -1227,6 +1295,21 @@ components:
         - addresses
         - result
         - detail
+      type: object
+    DryRunOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/DryRunOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+      required:
+        - dry_run
       type: object
     EnrollOutputBody:
       additionalProperties: false
@@ -1844,6 +1927,21 @@ components:
         - tracked_ips
         - suspects
       type: object
+    GetSiteOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetSiteOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        site:
+          $ref: "#/components/schemas/SiteBody"
+      required:
+        - site
+      type: object
     GetStatusPageOutputBody:
       additionalProperties: false
       properties:
@@ -1978,6 +2076,9 @@ components:
         created_at:
           format: date-time
           type: string
+        deploy_endpoint:
+          description: Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy, HTTPS only). Kinds proxy, site and dead; needs certificate_id.
+          type: boolean
         domains:
           description: Not allowed for stream hosts
           items:
@@ -1990,7 +2091,7 @@ components:
         id:
           type: string
         kind:
-          description: "proxy, redirect, stream, dead, admin or status. A status host serves a public status page (choose its monitors with create-status-page). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."
+          description: "proxy, redirect, stream, dead, admin, status or site. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."
           examples:
             - proxy
           type: string
@@ -2017,6 +2118,9 @@ components:
         redirect:
           $ref: "#/components/schemas/RedirectBody"
           description: Set if and only if kind is redirect
+        site:
+          $ref: "#/components/schemas/HostSiteBody"
+          description: Set if and only if kind is site
         snippet:
           description: Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403.
           type: string
@@ -2076,6 +2180,9 @@ components:
         certificate_id:
           description: Certificate for HTTPS. Not allowed for stream hosts, required for admin hosts. The host is HTTP-only until the certificate has been issued (an admin host answers 503 until then).
           type: string
+        deploy_endpoint:
+          description: Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy, HTTPS only). Kinds proxy, site and dead; needs certificate_id.
+          type: boolean
         domains:
           description: Not allowed for stream hosts
           items:
@@ -2087,7 +2194,7 @@ components:
           description: "Create: default true. Update: default is the stored value."
           type: boolean
         kind:
-          description: "proxy, redirect, stream, dead, admin or status. A status host serves a public status page (choose its monitors with create-status-page). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."
+          description: "proxy, redirect, stream, dead, admin, status or site. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."
           examples:
             - proxy
           type: string
@@ -2114,6 +2221,9 @@ components:
         redirect:
           $ref: "#/components/schemas/RedirectBody"
           description: Set if and only if kind is redirect
+        site:
+          $ref: "#/components/schemas/HostSiteBody"
+          description: Set if and only if kind is site
         snippet:
           description: Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403.
           type: string
@@ -2127,6 +2237,21 @@ components:
         - name
         - kind
         - network
+      type: object
+    HostSiteBody:
+      additionalProperties: false
+      properties:
+        cache_assets:
+          description: Default true. Let browsers cache hashed assets (for example /assets/index-BXk2a9Zq.js) for a year; everything else is revalidated.
+          type: boolean
+        site_id:
+          description: ID of the static site (create-site)
+          type: string
+        spa:
+          description: "Single-page app: unknown paths show index.html"
+          type: boolean
+      required:
+        - site_id
       type: object
     HttpsCheckOutputBody:
       additionalProperties: false
@@ -2789,6 +2914,45 @@ components:
       required:
         - blocks
         - next_cursor
+      type: object
+    ListSiteVersionsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListSiteVersionsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        versions:
+          description: Newest first
+          items:
+            $ref: "#/components/schemas/VersionBody"
+          type:
+            - array
+            - "null"
+      required:
+        - versions
+      type: object
+    ListSitesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListSitesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        sites:
+          items:
+            $ref: "#/components/schemas/SiteBody"
+          type:
+            - array
+            - "null"
+      required:
+        - sites
       type: object
     ListStatusPagesOutputBody:
       additionalProperties: false
@@ -3855,7 +4019,7 @@ components:
           type: string
         name:
           examples:
-            - Deploy site
+            - Deploy one site
           type: string
       required:
         - id
@@ -4233,6 +4397,44 @@ components:
         - p256dh
         - auth
       type: object
+    PutReleaseSourceInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/PutReleaseSourceInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        asset_name:
+          description: File of the release to deploy, ending in .zip, .tar.gz, .tgz or .tar. Default site.zip.
+          examples:
+            - site.zip
+          type: string
+        auto_activate:
+          description: Make a new release live at once. Default true.
+          type: boolean
+        enabled:
+          description: Poll GitHub on the interval
+          type: boolean
+        interval_minutes:
+          description: "Minutes between checks: 2–1440 with a token, 10–1440 without. Default 5 with a token, 10 without."
+          format: int64
+          type: integer
+        repo:
+          description: GitHub repository owner/name
+          examples:
+            - octo-org/octo-site
+          type: string
+        token:
+          description: "GitHub token (fine-grained, read-only Contents), needed for private repositories. Omitted: keep the stored token; empty: remove it. Never returned."
+          type: string
+          writeOnly: true
+      required:
+        - enabled
+        - repo
+      type: object
     RedirectBody:
       additionalProperties: false
       properties:
@@ -4257,6 +4459,118 @@ components:
         - scheme
         - domain
         - code
+      type: object
+    ReleaseSourceBody:
+      additionalProperties: false
+      properties:
+        asset_name:
+          type: string
+        auto_activate:
+          type: boolean
+        enabled:
+          type: boolean
+        interval_minutes:
+          format: int64
+          type: integer
+        repo:
+          type: string
+        status:
+          $ref: "#/components/schemas/ReleaseStatusBody"
+        token_set:
+          description: A GitHub token is stored (it is never returned)
+          type: boolean
+      required:
+        - enabled
+        - repo
+        - asset_name
+        - interval_minutes
+        - auto_activate
+        - token_set
+        - status
+      type: object
+    ReleaseSourceChangeOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ReleaseSourceChangeOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        release_source:
+          $ref: "#/components/schemas/ReleaseSourceBody"
+      required:
+        - release_source
+        - dry_run
+      type: object
+    ReleaseSourceOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ReleaseSourceOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        release_source:
+          $ref: "#/components/schemas/ReleaseSourceBody"
+      required:
+        - release_source
+      type: object
+    ReleaseStatusBody:
+      additionalProperties: false
+      properties:
+        deployed_tag:
+          description: Tag of the last deployed release
+          type: string
+        failures:
+          description: Failed tries of the newest release; the poller skips it after 3 (check-site-release tries again)
+          format: int64
+          type: integer
+        last_check_at:
+          format: date-time
+          type: string
+        last_error:
+          type: string
+        last_result:
+          description: not_modified, unchanged, deployed, failed, rate_limited or skipped; empty before the first check
+          type: string
+        next_check_at:
+          format: date-time
+          type: string
+        rate_limited_until:
+          description: "GitHub's rate limit: no request before this time"
+          format: date-time
+          type: string
+      required:
+        - last_result
+        - deployed_tag
+        - failures
+        - last_error
+      type: object
+    ReleaseSummaryBody:
+      additionalProperties: false
+      properties:
+        deployed_tag:
+          type: string
+        enabled:
+          type: boolean
+        last_check_at:
+          format: date-time
+          type: string
+        last_result:
+          type: string
+        repo:
+          type: string
+      required:
+        - enabled
+        - repo
+        - last_result
+        - deployed_tag
       type: object
     RenamePasskeyInputBody:
       additionalProperties: false
@@ -4626,6 +4940,123 @@ components:
           type: string
       required:
         - username
+      type: object
+    SiteBody:
+      additionalProperties: false
+      properties:
+        active_version:
+          description: The live version; null when none is live
+          oneOf:
+            - $ref: "#/components/schemas/VersionBody"
+            - type: "null"
+        created_at:
+          format: date-time
+          type: string
+        domains:
+          description: Domains of the hosts that serve the site
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        host_ids:
+          description: Hosts of kind site that serve the site (only those the caller can read)
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        id:
+          type: string
+        keep_versions:
+          format: int64
+          type: integer
+        name:
+          type: string
+        previous_version_id:
+          description: Version that rollback-site activates; empty when none
+          type: string
+        release:
+          description: GitHub release source; null when none is set
+          oneOf:
+            - $ref: "#/components/schemas/ReleaseSummaryBody"
+            - type: "null"
+        storage_bytes:
+          description: Extracted size of all stored versions
+          format: int64
+          type: integer
+        updated_at:
+          format: date-time
+          type: string
+        versions_count:
+          format: int64
+          type: integer
+      required:
+        - id
+        - name
+        - keep_versions
+        - active_version
+        - previous_version_id
+        - versions_count
+        - storage_bytes
+        - domains
+        - host_ids
+        - release
+        - created_at
+        - updated_at
+      type: object
+    SiteChangeOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/SiteChangeOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        site:
+          $ref: "#/components/schemas/SiteBody"
+      required:
+        - site
+        - dry_run
+      type: object
+    SiteWorkflowOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/SiteWorkflowOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        filename:
+          description: Path of the file in the repository
+          type: string
+        secrets:
+          description: Repository secrets the workflow needs
+          items:
+            $ref: "#/components/schemas/WorkflowSecretBody"
+          type:
+            - array
+            - "null"
+        steps:
+          description: What to do, in plain language
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        yaml:
+          type: string
+      required:
+        - filename
+        - yaml
+        - secrets
+        - steps
       type: object
     StatusOutputBody:
       additionalProperties: false
@@ -5157,6 +5588,29 @@ components:
         - builtin_patterns
         - custom_patterns
       type: object
+    UpdateSiteInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateSiteInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        keep_versions:
+          description: Versions kept, 1–100. A smaller number applies with the next deploy.
+          format: int64
+          type: integer
+        name:
+          description: 1–63 lower-case letters, digits and hyphens, not an ID. Workflows that use the old name stop working.
+          examples:
+            - shop
+          type: string
+      required:
+        - name
+        - keep_versions
+      type: object
     UpdateStatusOutputBody:
       additionalProperties: false
       properties:
@@ -5279,6 +5733,75 @@ components:
           type: string
       required:
         - status
+      type: object
+    UploadBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UploadBody.json
+          format: uri
+          readOnly: true
+          type: string
+        activated:
+          description: "The version is live (dry run: would be live)"
+          type: boolean
+        dry_run:
+          type: boolean
+        urls:
+          description: https://<domain>/ of the enabled hosts that serve the site
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        version:
+          $ref: "#/components/schemas/VersionBody"
+      required:
+        - version
+        - activated
+        - dry_run
+        - urls
+      type: object
+    UploadURLOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UploadURLOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        curl:
+          description: Upload command; replace site.zip with the archive
+          type: string
+        dry_run:
+          type: boolean
+        expires_at:
+          format: date-time
+          type: string
+        max_bytes:
+          description: Largest archive accepted
+          format: int64
+          type: integer
+        notes:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        url:
+          description: POST the archive here once; empty in a dry run
+          type: string
+      required:
+        - url
+        - expires_at
+        - max_bytes
+        - curl
+        - notes
+        - dry_run
       type: object
     UptimeCertBody:
       additionalProperties: false
@@ -5921,6 +6444,81 @@ components:
         - host
         - port
       type: object
+    VersionBody:
+      additionalProperties: false
+      properties:
+        activated_at:
+          description: Last activation; absent when never live
+          format: date-time
+          type: string
+        active:
+          description: This version is live
+          type: boolean
+        created_at:
+          format: date-time
+          type: string
+        created_by:
+          type: string
+        files:
+          format: int64
+          type: integer
+        id:
+          description: Empty in a dry run
+          type: string
+        label:
+          type: string
+        number:
+          description: 1, 2, … per site; 0 in a dry run
+          format: int64
+          type: integer
+        previous:
+          description: rollback-site activates this version
+          type: boolean
+        sha256:
+          description: SHA-256 of the uploaded archive
+          type: string
+        size_bytes:
+          description: Extracted size
+          format: int64
+          type: integer
+        source:
+          description: upload, upload_url, push or release
+          type: string
+        source_ref:
+          description: Release tag; empty for other sources
+          type: string
+      required:
+        - id
+        - number
+        - label
+        - source
+        - source_ref
+        - files
+        - size_bytes
+        - sha256
+        - created_by
+        - created_at
+        - active
+        - previous
+      type: object
+    VersionChangeOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/VersionChangeOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        version:
+          $ref: "#/components/schemas/VersionBody"
+      required:
+        - version
+        - dry_run
+      type: object
     VersionOutputBody:
       additionalProperties: false
       properties:
@@ -6115,6 +6713,17 @@ components:
           type: string
       required:
         - domain
+      type: object
+    WorkflowSecretBody:
+      additionalProperties: false
+      properties:
+        description:
+          type: string
+        name:
+          type: string
+      required:
+        - name
+        - description
       type: object
   securitySchemes:
     bearer:
@@ -10564,6 +11173,719 @@ paths:
       summary: Check that nginx serves a trusted certificate for a domain
       tags:
         - setup
+  /api/v1/site-uploads:
+    post:
+      description: "Needs no credentials besides the token of the URL (create-site-upload-url) and the header X-NPME-Request: 1. The upload runs as the creator of the URL. A used, expired or unknown URL, or one whose API token was revoked, answers 410 upload_url_invalid. The body is the same archive as for upload-site-version."
+      operationId: upload-site-version-with-url
+      parameters:
+        - description: Secret of the one-time upload URL
+          explode: false
+          in: query
+          name: token
+          required: true
+          schema:
+            description: Secret of the one-time upload URL
+            type: string
+        - description: Unpack and check the archive, store nothing; the URL stays valid
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Unpack and check the archive, store nothing; the URL stays valid
+            type: boolean
+      requestBody:
+        content:
+          application/octet-stream:
+            schema:
+              contentMediaType: application/octet-stream
+              format: binary
+              type: string
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security: []
+      summary: Upload a version with a one-time upload URL
+      tags:
+        - sites
+  /api/v1/sites:
+    get:
+      description: Static sites with their live version, storage use and the hosts that serve them. API tokens only see sites they have a sites:read grant for.
+      operationId: list-sites
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListSitesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List static sites
+      tags:
+        - sites
+    post:
+      description: Creates an empty site (409 name_taken when the name is used). Upload a version with upload-site-version or an upload URL, and serve it with a host of kind site (create-host). Needs sites:write on all sites.
+      operationId: create-site
+      parameters:
+        - description: Check the site without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the site without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateSiteInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteChangeOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Create a static site
+      tags:
+        - sites
+  /api/v1/sites/{id}:
+    delete:
+      description: Deletes the site with all versions, files and its release source. A host that serves the site gives 409 in_use; a running deploy gives 409 deploy_in_progress.
+      operationId: delete-site
+      parameters:
+        - description: Site ID or name
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Site ID or name
+            type: string
+        - description: Check the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete a static site
+      tags:
+        - sites
+    get:
+      operationId: get-site
+      parameters:
+        - description: Site ID or name
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Site ID or name
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetSiteOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get a static site
+      tags:
+        - sites
+    put:
+      description: Renames the site or changes the number of kept versions.
+      operationId: update-site
+      parameters:
+        - description: Site ID or name
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Site ID or name
+            type: string
+        - description: Check the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the change without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateSiteInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Update a static site
+      tags:
+        - sites
+  /api/v1/sites/{id}/release-source:
+    delete:
+      description: Stops polling and forgets the token. Stored versions stay.
+      operationId: delete-site-release-source
+      parameters:
+        - description: Site ID or name
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Site ID or name
+            type: string
+        - description: Check the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DryRunOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Remove the GitHub release source of a site
+      tags:
+        - sites
+    get:
+      description: 404 not_found when the site has none.
+      operationId: get-site-release-source
+      parameters:
+        - description: Site ID or name
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Site ID or name
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseSourceOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the GitHub release source of a site
+      tags:
+        - sites
+    put:
+      description: npme polls the newest release of the repository and deploys its asset when it changes (variant pull of the workflow). Replaces the source; the token is kept when omitted.
+      operationId: put-site-release-source
+      parameters:
+        - description: Site ID or name
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Site ID or name
+            type: string
+        - description: Check the source without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the source without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PutReleaseSourceInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReleaseSourceChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Set the GitHub release source of a site
+      tags:
+        - sites
+  /api/v1/sites/{id}/release-source/check:
+    post:
+      description: Asks GitHub for the newest release and deploys it when it is new, also when the source is disabled or skips a failing release. At most 10 checks per minute in the instance (429 rate_limited).
+      operationId: check-site-release
+      parameters:
+        - description: Site ID or name
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Site ID or name
+            type: string
+        - description: Check the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckReleaseOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Check GitHub for a new release now
+      tags:
+        - sites
+  /api/v1/sites/{id}/rollback:
+    post:
+      description: Makes the previous version live (409 no_previous_version without one).
+      operationId: rollback-site
+      parameters:
+        - description: Site ID or name
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Site ID or name
+            type: string
+        - description: Check the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Roll back to the previous version
+      tags:
+        - sites
+  /api/v1/sites/{id}/upload-urls:
+    post:
+      description: Returns a URL that accepts one archive upload for this site within 15 minutes, without other credentials, and a curl command for it. At most 100 URLs can be open (429 rate_limited). URLs are lost when npme restarts.
+      operationId: create-site-upload-url
+      parameters:
+        - description: Site ID or name
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Site ID or name
+            type: string
+        - description: Check the request without creating a URL
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the request without creating a URL
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateUploadURLInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadURLOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Create a one-time upload URL
+      tags:
+        - sites
+  /api/v1/sites/{id}/versions:
+    get:
+      operationId: list-site-versions
+      parameters:
+        - description: Site ID or name
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Site ID or name
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListSiteVersionsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List the versions of a static site
+      tags:
+        - sites
+    post:
+      description: The body is a .zip, .tar.gz or .tar (at most 256 MiB) of the build folder with index.html at the top (or in its only folder). Symlinks, more than 20 000 files or more than 1 GiB unpacked are rejected (422 site_archive_invalid). One deploy per site at a time (409 deploy_in_progress), two in the instance (503 deploy_busy).
+      operationId: upload-site-version
+      parameters:
+        - description: Site ID or name
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Site ID or name
+            type: string
+        - description: Make the new version live
+          explode: false
+          in: query
+          name: activate
+          schema:
+            default: true
+            description: Make the new version live
+            type: boolean
+        - description: Up to 200 characters, for example the commit SHA
+          explode: false
+          in: query
+          name: label
+          schema:
+            description: Up to 200 characters, for example the commit SHA
+            type: string
+        - description: Unpack and check the archive, store nothing
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Unpack and check the archive, store nothing
+            type: boolean
+      requestBody:
+        content:
+          application/octet-stream:
+            schema:
+              contentMediaType: application/octet-stream
+              format: binary
+              type: string
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Upload a version of a static site
+      tags:
+        - sites
+  /api/v1/sites/{id}/versions/{version}:
+    delete:
+      description: Deletes a version that is not live (409 version_active). Deleting the previous version leaves nothing to roll back to.
+      operationId: delete-site-version
+      parameters:
+        - description: Site ID or name
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Site ID or name
+            type: string
+        - description: Version ID or number
+          in: path
+          name: version
+          required: true
+          schema:
+            description: Version ID or number
+            type: string
+        - description: Check the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete a version
+      tags:
+        - sites
+  /api/v1/sites/{id}/versions/{version}/activate:
+    post:
+      description: Switches the site to the version (by ID or number) at once, without an nginx reload. The live version becomes the previous one.
+      operationId: activate-site-version
+      parameters:
+        - description: Site ID or name
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Site ID or name
+            type: string
+        - description: Version ID or number
+          in: path
+          name: version
+          required: true
+          schema:
+            description: Version ID or number
+            type: string
+        - description: Check the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VersionChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Make a version live
+      tags:
+        - sites
+  /api/v1/sites/{id}/workflow:
+    get:
+      description: "A ready workflow file that builds the repository and deploys the site. push needs host_id: a host with Deploy endpoint and a certificate (else 422 invalid_input on host_id); the token goes into the secret NPME_DEPLOY_TOKEN. pull publishes a GitHub release with a .zip that the release source deploys."
+      operationId: get-site-workflow
+      parameters:
+        - description: Site ID or name
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Site ID or name
+            type: string
+        - description: "push: the workflow uploads to https://<domain>/api/deploy of host_id. pull: it publishes a GitHub release that the release source deploys."
+          explode: false
+          in: query
+          name: variant
+          required: true
+          schema:
+            description: "push: the workflow uploads to https://<domain>/api/deploy of host_id. pull: it publishes a GitHub release that the release source deploys."
+            enum:
+              - push
+              - pull
+            type: string
+        - description: Branch that triggers a deploy. Default main.
+          explode: false
+          in: query
+          name: branch
+          schema:
+            description: Branch that triggers a deploy. Default main.
+            type: string
+        - description: "Default npm. none: no install and build step."
+          explode: false
+          in: query
+          name: package_manager
+          schema:
+            description: "Default npm. none: no install and build step."
+            enum:
+              - npm
+              - pnpm
+              - none
+            type: string
+        - description: Major version such as 24, or lts/*. Default 24.
+          explode: false
+          in: query
+          name: node_version
+          schema:
+            description: Major version such as 24, or lts/*. Default 24.
+            type: string
+        - description: One line. Default npm run build or pnpm run build.
+          explode: false
+          in: query
+          name: build_command
+          schema:
+            description: One line. Default npm run build or pnpm run build.
+            type: string
+        - description: Folder of the build output. Default dist.
+          explode: false
+          in: query
+          name: output_dir
+          schema:
+            description: Folder of the build output. Default dist.
+            type: string
+        - description: "push only: a host with Deploy endpoint and a certificate"
+          explode: false
+          in: query
+          name: host_id
+          schema:
+            description: "push only: a host with Deploy endpoint and a certificate"
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteWorkflowOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get a GitHub Actions workflow for a site
+      tags:
+        - sites
   /api/v1/status-pages:
     get:
       description: Public status pages. Each is served by a host of kind status; a page without host is a draft.

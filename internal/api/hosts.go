@@ -57,6 +57,13 @@ type networkBody struct {
 	Deny       string   `json:"deny,omitempty" example:"403" doc:"403, 404 or close; default 403"`
 }
 
+// hostSiteBody is the static site a host of kind site serves.
+type hostSiteBody struct {
+	SiteID      string `json:"site_id" doc:"ID of the static site (create-site)"`
+	SPA         bool   `json:"spa" required:"false" doc:"Single-page app: unknown paths show index.html"`
+	CacheAssets *bool  `json:"cache_assets,omitempty" doc:"Default true. Let browsers cache hashed assets (for example /assets/index-BXk2a9Zq.js) for a year; everything else is revalidated."`
+}
+
 type tlsBody struct {
 	ForceHTTPS     bool `json:"force_https" required:"false" doc:"Redirect HTTP to HTTPS. Needs certificate_id."`
 	HTTP2          bool `json:"http2" required:"false"`
@@ -67,10 +74,11 @@ type tlsBody struct {
 // HostFields are the fields of a host that a client can write.
 type HostFields struct {
 	Name         string        `json:"name" minLength:"1" example:"Shop"`
-	Kind         string        `json:"kind" example:"proxy" doc:"proxy, redirect, stream, dead, admin or status. A status host serves a public status page (choose its monitors with create-status-page). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."`
+	Kind         string        `json:"kind" example:"proxy" doc:"proxy, redirect, stream, dead, admin, status or site. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."`
 	Domains      []string      `json:"domains,omitempty" doc:"Not allowed for stream hosts"`
 	Proxy        *proxyBody    `json:"proxy,omitempty" doc:"Set if and only if kind is proxy"`
 	Redirect     *redirectBody `json:"redirect,omitempty" doc:"Set if and only if kind is redirect"`
+	Site         *hostSiteBody `json:"site,omitempty" doc:"Set if and only if kind is site"`
 	Stream       *streamBody   `json:"stream,omitempty" doc:"Set if and only if kind is stream. May not forward to the HTTP, HTTPS or admin port of this machine. While an admin host exists, creating, changing or enabling a stream host needs the settings:write scope."`
 	Snippet      string        `json:"snippet,omitempty" doc:"Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403."`
 	AccessListID string        `json:"access_list_id,omitempty"`
@@ -81,6 +89,7 @@ type HostFields struct {
 	// ProxyProfileIDs: omitted or null means all enabled profiles; an empty list means none.
 	ProxyProfileIDs []string `json:"proxy_profile_ids,omitempty" nullable:"true" doc:"Omitted or null: all enabled proxy profiles. Empty list: none."`
 	Privacy         string   `json:"privacy,omitempty" doc:"Analytics privacy level: \"\" (use the global setting), full, anonymize_after, anonymous, no_ip or off. Stream hosts: only \"\"."`
+	DeployEndpoint  bool     `json:"deploy_endpoint" required:"false" doc:"Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy, HTTPS only). Kinds proxy, site and dead; needs certificate_id."`
 }
 
 // hostInputBody is the body of create and update. ID and timestamps are not writable.
@@ -155,6 +164,10 @@ func hostModel(b hostInputBody, enabled bool) hosts.Host {
 		},
 		ProxyProfileIDs: slices.Clone(b.ProxyProfileIDs),
 		Privacy:         b.Privacy,
+		DeployEndpoint:  b.DeployEndpoint,
+	}
+	if st := b.Site; st != nil {
+		h.Site = &hosts.SiteConfig{SiteID: st.SiteID, SPA: st.SPA, CacheAssets: st.CacheAssets == nil || *st.CacheAssets}
 	}
 	if p := b.Proxy; p != nil {
 		h.Proxy = &hosts.ProxyConfig{
@@ -199,8 +212,12 @@ func hostResponse(p authz.Principal, h hosts.Host) hostBody {
 			Network: networkBody{
 				Mode: h.Network.Mode, NetworkIDs: h.Network.NetworkIDs, CIDRs: h.Network.CIDRs, Deny: h.Network.Deny,
 			},
-			Privacy: h.Privacy,
+			Privacy:        h.Privacy,
+			DeployEndpoint: h.DeployEndpoint,
 		},
+	}
+	if st := h.Site; st != nil {
+		b.Site = &hostSiteBody{SiteID: st.SiteID, SPA: st.SPA, CacheAssets: new(st.CacheAssets)}
 	}
 	if p := h.Proxy; p != nil {
 		b.Proxy = &proxyBody{

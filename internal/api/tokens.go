@@ -20,7 +20,7 @@ type presetGrantBody struct {
 
 type presetBody struct {
 	ID          string            `json:"id" example:"deploy-site"`
-	Name        string            `json:"name" example:"Deploy site"`
+	Name        string            `json:"name" example:"Deploy one site"`
 	Description string            `json:"description"`
 	Grants      []presetGrantBody `json:"grants"`
 }
@@ -37,8 +37,9 @@ var scopeDescriptions = map[authz.Scope]string{
 	authz.ScopeHostsWrite:          "Create and change hosts, access lists and networks. Custom nginx snippets need hosts:snippets.",
 	authz.ScopeCertsRead:           "See certificates, their expiry dates and the names of DNS credentials.",
 	authz.ScopeCertsWrite:          "Request, upload and renew certificates and save DNS credentials.",
-	authz.ScopeSitesRead:           "See static sites and their deployments. Not used yet (planned feature).",
-	authz.ScopeSitesDeploy:         "Upload new versions of static sites. Not used yet (planned feature).",
+	authz.ScopeSitesRead:           "See static sites, their versions, release source status and deploy workflows.",
+	authz.ScopeSitesDeploy:         "Upload, activate and roll back versions of static sites, create one-time upload URLs and check GitHub releases.",
+	authz.ScopeSitesWrite:          "Create static sites and change their settings and GitHub release source.",
 	authz.ScopeAppsRead:            "See apps and their status. Not used yet (planned feature).",
 	authz.ScopeAppsWrite:           "Create, change and restart apps. Not used yet (planned feature).",
 	authz.ScopeAnalyticsRead:       "See visitor numbers, requests and other traffic analytics.",
@@ -55,7 +56,7 @@ var scopeDescriptions = map[authz.Scope]string{
 	authz.ScopeHostsSnippets:       "Read and write raw nginx snippets and see the full nginx config (full admin access).",
 	authz.ScopeHostsDelete:         "Delete hosts, access lists and networks.",
 	authz.ScopeCertsDelete:         "Delete certificates and DNS credentials.",
-	authz.ScopeSitesDelete:         "Delete static sites. Not used yet (planned feature).",
+	authz.ScopeSitesDelete:         "Delete static sites and their versions.",
 	authz.ScopeAppsDelete:          "Delete apps. Not used yet (planned feature).",
 	authz.ScopeNotificationsDelete: "Delete notification channels and rules.",
 	authz.ScopeUptimeDelete:        "Delete uptime monitors and status pages.",

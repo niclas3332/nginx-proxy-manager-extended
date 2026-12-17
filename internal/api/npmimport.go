@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -25,6 +26,21 @@ import (
 
 // NPMImportUploadPath is the upload operation. The admin server's 1 MiB body limit does not apply to it.
 const NPMImportUploadPath = "/api/v1/import/npm/upload"
+
+// SiteUploadsPath is the upload with a one-time upload URL.
+const SiteUploadsPath = "/api/v1/site-uploads"
+
+// siteVersionsPath matches the site upload path (upload-site-version).
+var siteVersionsPath = regexp.MustCompile(`^/api/v1/sites/[^/]+/versions$`)
+
+// IsUploadPath reports whether a request is one of the archive uploads (NPM import, site version, upload URL), to
+// which the admin server's 1 MiB body limit does not apply. The admin host's nginx location lists the same paths.
+func IsUploadPath(method, path string) bool {
+	if method != http.MethodPost {
+		return false
+	}
+	return path == NPMImportUploadPath || path == SiteUploadsPath || siteVersionsPath.MatchString(path)
+}
 
 const (
 	uploadDeadline   = 10 * time.Minute // read and write deadline of an upload

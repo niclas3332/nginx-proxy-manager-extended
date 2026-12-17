@@ -1488,6 +1488,244 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/site-uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload a version with a one-time upload URL
+         * @description Needs no credentials besides the token of the URL (create-site-upload-url) and the header X-NPME-Request: 1. The upload runs as the creator of the URL. A used, expired or unknown URL, or one whose API token was revoked, answers 410 upload_url_invalid. The body is the same archive as for upload-site-version.
+         */
+        post: operations["upload-site-version-with-url"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List static sites
+         * @description Static sites with their live version, storage use and the hosts that serve them. API tokens only see sites they have a sites:read grant for.
+         */
+        get: operations["list-sites"];
+        put?: never;
+        /**
+         * Create a static site
+         * @description Creates an empty site (409 name_taken when the name is used). Upload a version with upload-site-version or an upload URL, and serve it with a host of kind site (create-host). Needs sites:write on all sites.
+         */
+        post: operations["create-site"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sites/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a static site */
+        get: operations["get-site"];
+        /**
+         * Update a static site
+         * @description Renames the site or changes the number of kept versions.
+         */
+        put: operations["update-site"];
+        post?: never;
+        /**
+         * Delete a static site
+         * @description Deletes the site with all versions, files and its release source. A host that serves the site gives 409 in_use; a running deploy gives 409 deploy_in_progress.
+         */
+        delete: operations["delete-site"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sites/{id}/release-source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the GitHub release source of a site
+         * @description 404 not_found when the site has none.
+         */
+        get: operations["get-site-release-source"];
+        /**
+         * Set the GitHub release source of a site
+         * @description npme polls the newest release of the repository and deploys its asset when it changes (variant pull of the workflow). Replaces the source; the token is kept when omitted.
+         */
+        put: operations["put-site-release-source"];
+        post?: never;
+        /**
+         * Remove the GitHub release source of a site
+         * @description Stops polling and forgets the token. Stored versions stay.
+         */
+        delete: operations["delete-site-release-source"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sites/{id}/release-source/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check GitHub for a new release now
+         * @description Asks GitHub for the newest release and deploys it when it is new, also when the source is disabled or skips a failing release. At most 10 checks per minute in the instance (429 rate_limited).
+         */
+        post: operations["check-site-release"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sites/{id}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Roll back to the previous version
+         * @description Makes the previous version live (409 no_previous_version without one).
+         */
+        post: operations["rollback-site"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sites/{id}/upload-urls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a one-time upload URL
+         * @description Returns a URL that accepts one archive upload for this site within 15 minutes, without other credentials, and a curl command for it. At most 100 URLs can be open (429 rate_limited). URLs are lost when npme restarts.
+         */
+        post: operations["create-site-upload-url"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sites/{id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the versions of a static site */
+        get: operations["list-site-versions"];
+        put?: never;
+        /**
+         * Upload a version of a static site
+         * @description The body is a .zip, .tar.gz or .tar (at most 256 MiB) of the build folder with index.html at the top (or in its only folder). Symlinks, more than 20 000 files or more than 1 GiB unpacked are rejected (422 site_archive_invalid). One deploy per site at a time (409 deploy_in_progress), two in the instance (503 deploy_busy).
+         */
+        post: operations["upload-site-version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sites/{id}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a version
+         * @description Deletes a version that is not live (409 version_active). Deleting the previous version leaves nothing to roll back to.
+         */
+        delete: operations["delete-site-version"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sites/{id}/versions/{version}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make a version live
+         * @description Switches the site to the version (by ID or number) at once, without an nginx reload. The live version becomes the previous one.
+         */
+        post: operations["activate-site-version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sites/{id}/workflow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a GitHub Actions workflow for a site
+         * @description A ready workflow file that builds the repository and deploys the site. push needs host_id: a host with Deploy endpoint and a certificate (else 422 invalid_input on host_id); the token goes into the secret NPME_DEPLOY_TOKEN. pull publishes a GitHub release with a .zip that the release source deploys.
+         */
+        get: operations["get-site-workflow"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/status-pages": {
         parameters: {
             query?: never;
@@ -2377,6 +2615,22 @@ export interface components {
             /** @description The new password, at least 12 characters */
             new_password: string;
         };
+        CheckReleaseOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CheckReleaseOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            error: string;
+            /** @description not_modified, unchanged, deployed, failed, rate_limited or skipped; empty in a dry run */
+            result: string;
+            /** @description Tag of the newest release */
+            tag: string;
+            /** @description The stored version when result is deployed */
+            version?: components["schemas"]["VersionBody"];
+        };
         CheckUptimeMonitorOutputBody: {
             /**
              * Format: uri
@@ -2417,6 +2671,24 @@ export interface components {
              * @example 123456
              */
             code: string;
+        };
+        CreateSiteInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CreateSiteInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Versions kept, 1–100. Default 10. The live and the previous version are never removed.
+             */
+            keep_versions?: number;
+            /**
+             * @description 1–63 lower-case letters, digits and hyphens, not an ID. The CLI and workflows can use it instead of the ID.
+             * @example shop
+             */
+            name: string;
         };
         CreateTokenInputBody: {
             /**
@@ -2459,6 +2731,18 @@ export interface components {
             token: string;
             /** @example This token is shown only once. */
             warning: string;
+        };
+        CreateUploadURLInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CreateUploadURLInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Make the uploaded version live. Default true. */
+            activate?: boolean;
+            /** @description Label of the uploaded version, up to 200 characters */
+            label?: string;
         };
         DnsCredentialBody: {
             /** Format: date-time */
@@ -2540,6 +2824,15 @@ export interface components {
              * @enum {string}
              */
             result: "ok" | "dns_not_found" | "not_reachable" | "other_server" | "nginx_off";
+        };
+        DryRunOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/DryRunOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
         };
         EnrollOutputBody: {
             /**
@@ -2911,6 +3204,15 @@ export interface components {
              */
             tracked_ips: number;
         };
+        GetSiteOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetSiteOutputBody.json
+             */
+            readonly $schema?: string;
+            site: components["schemas"]["SiteBody"];
+        };
         GetStatusPageOutputBody: {
             /**
              * Format: uri
@@ -2978,12 +3280,14 @@ export interface components {
             certificate_id?: string;
             /** Format: date-time */
             created_at: string;
+            /** @description Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy, HTTPS only). Kinds proxy, site and dead; needs certificate_id. */
+            deploy_endpoint?: boolean;
             /** @description Not allowed for stream hosts */
             domains?: string[] | null;
             enabled: boolean;
             id: string;
             /**
-             * @description proxy, redirect, stream, dead, admin or status. A status host serves a public status page (choose its monitors with create-status-page). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required.
+             * @description proxy, redirect, stream, dead, admin, status or site. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required.
              * @example proxy
              */
             kind: string;
@@ -2998,6 +3302,8 @@ export interface components {
             proxy_profile_ids: string[] | null;
             /** @description Set if and only if kind is redirect */
             redirect?: components["schemas"]["RedirectBody"];
+            /** @description Set if and only if kind is site */
+            site?: components["schemas"]["HostSiteBody"];
             /** @description Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403. */
             snippet?: string;
             /** @description Set if and only if kind is stream. May not forward to the HTTP, HTTPS or admin port of this machine. While an admin host exists, creating, changing or enabling a stream host needs the settings:write scope. */
@@ -3029,12 +3335,14 @@ export interface components {
             access_list_id?: string;
             /** @description Certificate for HTTPS. Not allowed for stream hosts, required for admin hosts. The host is HTTP-only until the certificate has been issued (an admin host answers 503 until then). */
             certificate_id?: string;
+            /** @description Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy, HTTPS only). Kinds proxy, site and dead; needs certificate_id. */
+            deploy_endpoint?: boolean;
             /** @description Not allowed for stream hosts */
             domains?: string[] | null;
             /** @description Create: default true. Update: default is the stored value. */
             enabled?: boolean;
             /**
-             * @description proxy, redirect, stream, dead, admin or status. A status host serves a public status page (choose its monitors with create-status-page). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required.
+             * @description proxy, redirect, stream, dead, admin, status or site. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required.
              * @example proxy
              */
             kind: string;
@@ -3049,12 +3357,22 @@ export interface components {
             proxy_profile_ids?: string[] | null;
             /** @description Set if and only if kind is redirect */
             redirect?: components["schemas"]["RedirectBody"];
+            /** @description Set if and only if kind is site */
+            site?: components["schemas"]["HostSiteBody"];
             /** @description Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403. */
             snippet?: string;
             /** @description Set if and only if kind is stream. May not forward to the HTTP, HTTPS or admin port of this machine. While an admin host exists, creating, changing or enabling a stream host needs the settings:write scope. */
             stream?: components["schemas"]["StreamBody"];
             /** @description Not allowed for stream hosts */
             tls?: components["schemas"]["TlsBody"];
+        };
+        HostSiteBody: {
+            /** @description Default true. Let browsers cache hashed assets (for example /assets/index-BXk2a9Zq.js) for a year; everything else is revalidated. */
+            cache_assets?: boolean;
+            /** @description ID of the static site (create-site) */
+            site_id: string;
+            /** @description Single-page app: unknown paths show index.html */
+            spa?: boolean;
         };
         HttpsCheckOutputBody: {
             /**
@@ -3376,6 +3694,25 @@ export interface components {
             blocks: components["schemas"]["ScannerBlockBody"][] | null;
             /** @description Pass as cursor to get the next page; empty when this page has fewer blocks than limit */
             next_cursor: string;
+        };
+        ListSiteVersionsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListSiteVersionsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Newest first */
+            versions: components["schemas"]["VersionBody"][] | null;
+        };
+        ListSitesOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListSitesOutputBody.json
+             */
+            readonly $schema?: string;
+            sites: components["schemas"]["SiteBody"][] | null;
         };
         ListStatusPagesOutputBody: {
             /**
@@ -3910,7 +4247,7 @@ export interface components {
             grants: components["schemas"]["PresetGrantBody"][] | null;
             /** @example deploy-site */
             id: string;
-            /** @example Deploy site */
+            /** @example Deploy one site */
             name: string;
         };
         PresetGrantBody: {
@@ -4110,6 +4447,35 @@ export interface components {
             /** @description base64url, from PushSubscription.toJSON() */
             p256dh: string;
         };
+        PutReleaseSourceInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/PutReleaseSourceInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description File of the release to deploy, ending in .zip, .tar.gz, .tgz or .tar. Default site.zip.
+             * @example site.zip
+             */
+            asset_name?: string;
+            /** @description Make a new release live at once. Default true. */
+            auto_activate?: boolean;
+            /** @description Poll GitHub on the interval */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Minutes between checks: 2–1440 with a token, 10–1440 without. Default 5 with a token, 10 without.
+             */
+            interval_minutes?: number;
+            /**
+             * @description GitHub repository owner/name
+             * @example octo-org/octo-site
+             */
+            repo: string;
+            /** @description GitHub token (fine-grained, read-only Contents), needed for private repositories. Omitted: keep the stored token; empty: remove it. Never returned. */
+            token?: string;
+        };
         RedirectBody: {
             /**
              * Format: int64
@@ -4125,6 +4491,65 @@ export interface components {
              * @example auto
              */
             scheme: string;
+        };
+        ReleaseSourceBody: {
+            asset_name: string;
+            auto_activate: boolean;
+            enabled: boolean;
+            /** Format: int64 */
+            interval_minutes: number;
+            repo: string;
+            status: components["schemas"]["ReleaseStatusBody"];
+            /** @description A GitHub token is stored (it is never returned) */
+            token_set: boolean;
+        };
+        ReleaseSourceChangeOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ReleaseSourceChangeOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            release_source: components["schemas"]["ReleaseSourceBody"];
+        };
+        ReleaseSourceOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ReleaseSourceOutputBody.json
+             */
+            readonly $schema?: string;
+            release_source: components["schemas"]["ReleaseSourceBody"];
+        };
+        ReleaseStatusBody: {
+            /** @description Tag of the last deployed release */
+            deployed_tag: string;
+            /**
+             * Format: int64
+             * @description Failed tries of the newest release; the poller skips it after 3 (check-site-release tries again)
+             */
+            failures: number;
+            /** Format: date-time */
+            last_check_at?: string;
+            last_error: string;
+            /** @description not_modified, unchanged, deployed, failed, rate_limited or skipped; empty before the first check */
+            last_result: string;
+            /** Format: date-time */
+            next_check_at?: string;
+            /**
+             * Format: date-time
+             * @description GitHub's rate limit: no request before this time
+             */
+            rate_limited_until?: string;
+        };
+        ReleaseSummaryBody: {
+            deployed_tag: string;
+            enabled: boolean;
+            /** Format: date-time */
+            last_check_at?: string;
+            last_result: string;
+            repo: string;
         };
         RenamePasskeyInputBody: {
             /**
@@ -4344,6 +4769,58 @@ export interface components {
              * @example admin
              */
             username: string;
+        };
+        SiteBody: {
+            /** @description The live version; null when none is live */
+            active_version: components["schemas"]["VersionBody"] | null;
+            /** Format: date-time */
+            created_at: string;
+            /** @description Domains of the hosts that serve the site */
+            domains: string[] | null;
+            /** @description Hosts of kind site that serve the site (only those the caller can read) */
+            host_ids: string[] | null;
+            id: string;
+            /** Format: int64 */
+            keep_versions: number;
+            name: string;
+            /** @description Version that rollback-site activates; empty when none */
+            previous_version_id: string;
+            /** @description GitHub release source; null when none is set */
+            release: components["schemas"]["ReleaseSummaryBody"] | null;
+            /**
+             * Format: int64
+             * @description Extracted size of all stored versions
+             */
+            storage_bytes: number;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: int64 */
+            versions_count: number;
+        };
+        SiteChangeOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SiteChangeOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            site: components["schemas"]["SiteBody"];
+        };
+        SiteWorkflowOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SiteWorkflowOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Path of the file in the repository */
+            filename: string;
+            /** @description Repository secrets the workflow needs */
+            secrets: components["schemas"]["WorkflowSecretBody"][] | null;
+            /** @description What to do, in plain language */
+            steps: string[] | null;
+            yaml: string;
         };
         StatusOutputBody: {
             /**
@@ -4652,6 +5129,24 @@ export interface components {
              */
             window_minutes: number;
         };
+        UpdateSiteInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateSiteInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Versions kept, 1–100. A smaller number applies with the next deploy.
+             */
+            keep_versions: number;
+            /**
+             * @description 1–63 lower-case letters, digits and hyphens, not an ID. Workflows that use the old name stop working.
+             * @example shop
+             */
+            name: string;
+        };
         UpdateStatusOutputBody: {
             /**
              * Format: uri
@@ -4732,6 +5227,41 @@ export interface components {
              * @enum {string}
              */
             status: "in_progress" | "completed" | "skipped";
+        };
+        UploadBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UploadBody.json
+             */
+            readonly $schema?: string;
+            /** @description The version is live (dry run: would be live) */
+            activated: boolean;
+            dry_run: boolean;
+            /** @description https://<domain>/ of the enabled hosts that serve the site */
+            urls: string[] | null;
+            version: components["schemas"]["VersionBody"];
+        };
+        UploadURLOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UploadURLOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Upload command; replace site.zip with the archive */
+            curl: string;
+            dry_run: boolean;
+            /** Format: date-time */
+            expires_at: string;
+            /**
+             * Format: int64
+             * @description Largest archive accepted
+             */
+            max_bytes: number;
+            notes: string[] | null;
+            /** @description POST the archive here once; empty in a dry run */
+            url: string;
         };
         UptimeCertBody: {
             /** Format: int64 */
@@ -5111,6 +5641,51 @@ export interface components {
              */
             port: number;
         };
+        VersionBody: {
+            /**
+             * Format: date-time
+             * @description Last activation; absent when never live
+             */
+            activated_at?: string;
+            /** @description This version is live */
+            active: boolean;
+            /** Format: date-time */
+            created_at: string;
+            created_by: string;
+            /** Format: int64 */
+            files: number;
+            /** @description Empty in a dry run */
+            id: string;
+            label: string;
+            /**
+             * Format: int64
+             * @description 1, 2, … per site; 0 in a dry run
+             */
+            number: number;
+            /** @description rollback-site activates this version */
+            previous: boolean;
+            /** @description SHA-256 of the uploaded archive */
+            sha256: string;
+            /**
+             * Format: int64
+             * @description Extracted size
+             */
+            size_bytes: number;
+            /** @description upload, upload_url, push or release */
+            source: string;
+            /** @description Release tag; empty for other sources */
+            source_ref: string;
+        };
+        VersionChangeOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/VersionChangeOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            version: components["schemas"]["VersionBody"];
+        };
         VersionOutputBody: {
             /**
              * Format: uri
@@ -5223,6 +5798,10 @@ export interface components {
              * @example npme.example.com
              */
             domain: string;
+        };
+        WorkflowSecretBody: {
+            description: string;
+            name: string;
         };
     };
     responses: never;
@@ -8954,6 +9533,626 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HttpsCheckOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "upload-site-version-with-url": {
+        parameters: {
+            query: {
+                /** @description Secret of the one-time upload URL */
+                token: string;
+                /** @description Unpack and check the archive, store nothing; the URL stays valid */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-sites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListSitesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-site": {
+        parameters: {
+            query?: {
+                /** @description Check the site without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateSiteInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-site": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetSiteOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-site": {
+        parameters: {
+            query?: {
+                /** @description Check the change without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateSiteInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-site": {
+        parameters: {
+            query?: {
+                /** @description Check the change without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-site-release-source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseSourceOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "put-site-release-source": {
+        parameters: {
+            query?: {
+                /** @description Check the source without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutReleaseSourceInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseSourceChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-site-release-source": {
+        parameters: {
+            query?: {
+                /** @description Check the change without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DryRunOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "check-site-release": {
+        parameters: {
+            query?: {
+                /** @description Check the change without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckReleaseOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "rollback-site": {
+        parameters: {
+            query?: {
+                /** @description Check the change without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-site-upload-url": {
+        parameters: {
+            query?: {
+                /** @description Check the request without creating a URL */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateUploadURLInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadURLOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-site-versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListSiteVersionsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "upload-site-version": {
+        parameters: {
+            query?: {
+                /** @description Make the new version live */
+                activate?: boolean;
+                /** @description Up to 200 characters, for example the commit SHA */
+                label?: string;
+                /** @description Unpack and check the archive, store nothing */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-site-version": {
+        parameters: {
+            query?: {
+                /** @description Check the change without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+                /** @description Version ID or number */
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "activate-site-version": {
+        parameters: {
+            query?: {
+                /** @description Check the change without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+                /** @description Version ID or number */
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VersionChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-site-workflow": {
+        parameters: {
+            query: {
+                /** @description push: the workflow uploads to https://<domain>/api/deploy of host_id. pull: it publishes a GitHub release that the release source deploys. */
+                variant: "push" | "pull";
+                /** @description Branch that triggers a deploy. Default main. */
+                branch?: string;
+                /** @description Default npm. none: no install and build step. */
+                package_manager?: "npm" | "pnpm" | "none";
+                /** @description Major version such as 24, or lts/*. Default 24. */
+                node_version?: string;
+                /** @description One line. Default npm run build or pnpm run build. */
+                build_command?: string;
+                /** @description Folder of the build output. Default dist. */
+                output_dir?: string;
+                /** @description push only: a host with Deploy endpoint and a certificate */
+                host_id?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteWorkflowOutputBody"];
                 };
             };
             /** @description Error */
