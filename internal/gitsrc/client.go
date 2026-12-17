@@ -1,0 +1,396 @@
+package gitsrc
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/go-git/go-billy/v5/osfs"
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/cache"
+	"github.com/go-git/go-git/v5/plumbing/transport"
+	"github.com/go-git/go-git/v5/plumbing/transport/client"
+	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
+	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
+	"github.com/go-git/go-git/v5/storage/filesystem"
+	"github.com/go-git/go-git/v5/storage/memory"
+	"golang.org/x/crypto/ssh"
+)
+
+// Errors of ListHeads and Snapshot. A *HostKeyError is returned as is; ErrUnreachable wraps its cause.
+var (
+	ErrAuth           = errors.New("git: authentication failed")
+	ErrRepoNotFound   = errors.New("git: repository not found")
+	ErrBranchNotFound = errors.New("git: branch not found")
+	ErrTooLarge       = errors.New("git: repository is too large")
+	ErrUnreachable    = errors.New("git: remote is unreachable")
+)
+
+// Auth is the credential of a remote. Kind "none", "ssh_key" (Seed = ed25519 seed, HostKey = trusted
+// known_hosts line or "") or "token" (TokenUser/Token as HTTP basic auth).
+type Auth struct {
+	Kind             string
+	Seed             []byte
+	TokenUser, Token string
+	HostKey          string
+}
+
+// Remote is a repository with its credential.
+type Remote struct {
+	URL  RepoURL
+	Auth Auth
+}
+
+// Client talks to remotes with go-git. TmpDir holds the bare clones (one new directory per Snapshot).
+// Now is kept for callers (nil = time.Now); the client itself uses commit times only.
+type Client struct {
+	TmpDir string
+	Now    func() time.Time
+}
+
+const sshTimeout = 10 * time.Second
+
+var sshOnce sync.Once
+
+// installSSH replaces go-git's ssh transport once: ~/.ssh/config is ignored and scp-like paths stay
+// home-relative (see sshTransport).
+func installSSH() {
+	sshOnce.Do(func() {
+		gitssh.DefaultSSHConfig = nil
+		client.InstallProtocol("ssh", sshTransport{gitssh.NewClient(nil)})
+	})
+}
+
+// NewHTTPClient returns the HTTP client for git remotes: dial 10 s, TLS 10 s, response headers 30 s,
+// proxy from the environment, redirects only to the same scheme, at most 3.
+func NewHTTPClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = http.ProxyFromEnvironment
+	tr.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	tr.TLSHandshakeTimeout = 10 * time.Second
+	tr.ResponseHeaderTimeout = 30 * time.Second
+	return &http.Client{Transport: tr}
+}
+
+// InstallTransports registers hc for "https" and "http" in go-git (once, at start; not safe while git
+// operations run). nil = NewHTTPClient(). The redirect rule (same scheme as the previous request, at
+// most 3) is set on a copy of hc.
+func InstallTransports(hc *http.Client) {
+	if hc == nil {
+		hc = NewHTTPClient()
+	}
+	c := *hc
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return errors.New("git: too many redirects")
+		}
+		if req.URL.Scheme != via[len(via)-1].URL.Scheme {
+			return errors.New("git: redirect to another scheme")
+		}
+		return nil
+	}
+	t := githttp.NewClient(&c)
+	client.InstallProtocol("https", t)
+	client.InstallProtocol("http", t)
+	installSSH()
+}
+
+// sshTransport wraps go-git's ssh transport: an scp-like URL without a leading slash (git@host:path)
+// sends the path without "/", so plain OpenSSH hosts resolve it relative to the user's home like git
+// does; IPv6 hosts lose the brackets go-git adds. It never pushes.
+type sshTransport struct{ inner transport.Transport }
+
+func (t sshTransport) NewUploadPackSession(ep *transport.Endpoint, auth transport.AuthMethod) (transport.UploadPackSession, error) {
+	e := *ep
+	e.Host = strings.TrimSuffix(strings.TrimPrefix(e.Host, "["), "]")
+	if a, ok := auth.(*sshAuth); ok && a.relative {
+		e.Path = strings.TrimPrefix(e.Path, "/")
+	}
+	return t.inner.NewUploadPackSession(&e, auth)
+}
+
+func (t sshTransport) NewReceivePackSession(*transport.Endpoint, transport.AuthMethod) (transport.ReceivePackSession, error) {
+	return nil, errors.New("git: push is not supported")
+}
+
+// sshAuth adds the dial timeout and the home-relative flag to go-git's public key auth.
+type sshAuth struct {
+	*gitssh.PublicKeys
+	relative bool
+}
+
+func (a *sshAuth) ClientConfig() (*ssh.ClientConfig, error) {
+	cfg, err := a.PublicKeys.ClientConfig()
+	if err != nil {
+		return nil, err
+	}
+	cfg.Timeout = sshTimeout
+	return cfg, nil
+}
+
+// hostKeyAlgorithms limits the negotiation to the key types npme can verify for host: the pinned keys,
+// else the trusted line. nil (unknown host) = defaults, so the presented key can be shown for trust.
+func hostKeyAlgorithms(host, trusted string) []string {
+	var keys []ssh.PublicKey
+	if ks, ok := pinned[strings.ToLower(host)]; ok {
+		keys = ks
+	} else if strings.TrimSpace(trusted) != "" {
+		if _, _, k, _, _, err := ssh.ParseKnownHosts([]byte(trusted)); err == nil {
+			keys = []ssh.PublicKey{k}
+		}
+	}
+	var out []string
+	for _, k := range keys {
+		switch k.Type() {
+		case ssh.KeyAlgoRSA:
+			out = append(out, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256)
+		default:
+			out = append(out, k.Type())
+		}
+	}
+	return out
+}
+
+// endpoint returns the URL string and the go-git auth for r.
+func endpoint(r Remote) (string, transport.AuthMethod, error) {
+	u := r.URL
+	switch u.Scheme {
+	case "file":
+		return u.String(), nil, nil
+	case "https", "http":
+		switch r.Auth.Kind {
+		case "", "none":
+			return u.String(), nil, nil
+		case "token":
+			if u.Scheme != "https" {
+				return "", nil, fmt.Errorf("%w: a token is only sent over https", ErrAuth)
+			}
+			return u.String(), &githttp.BasicAuth{Username: r.Auth.TokenUser, Password: r.Auth.Token}, nil
+		}
+	case "ssh":
+		if r.Auth.Kind != "ssh_key" {
+			return "", nil, fmt.Errorf("%w: an SSH URL needs a deploy key", ErrAuth)
+		}
+		signer, err := Signer(r.Auth.Seed)
+		if err != nil {
+			return "", nil, fmt.Errorf("%w: %v", ErrAuth, err)
+		}
+		a := &sshAuth{
+			PublicKeys: &gitssh.PublicKeys{User: u.User, Signer: signer, HostKeyCallbackHelper: gitssh.HostKeyCallbackHelper{
+				HostKeyCallback:   HostKeyCallback(u.Host, u.Port, r.Auth.HostKey, nil),
+				HostKeyAlgorithms: hostKeyAlgorithms(u.Host, r.Auth.HostKey),
+			}},
+			relative: u.Relative,
+		}
+		// Always the ssh:// form: sshTransport strips the slash of home-relative paths.
+		su := u
+		su.Relative = false
+		return su.String(), a, nil
+	default:
+		return "", nil, fmt.Errorf("git: unsupported URL scheme %q", u.Scheme)
+	}
+	return "", nil, fmt.Errorf("%w: unsupported auth kind %q", ErrAuth, r.Auth.Kind)
+}
+
+// mapErr maps go-git errors to the package errors. Auth and not-found errors drop the remote's text.
+func mapErr(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	var he *HostKeyError
+	switch {
+	case errors.As(err, &he):
+		return he
+	case errors.Is(err, ErrAuth), errors.Is(err, ErrTooLarge):
+		return err
+	case ctx.Err() != nil:
+		if c := context.Cause(ctx); errors.Is(c, ErrTooLarge) {
+			return ErrTooLarge
+		}
+		return ctx.Err()
+	case errors.Is(err, transport.ErrAuthenticationRequired), errors.Is(err, transport.ErrAuthorizationFailed),
+		errors.Is(err, transport.ErrInvalidAuthMethod), strings.Contains(err.Error(), "unable to authenticate"):
+		return ErrAuth
+	case errors.Is(err, transport.ErrRepositoryNotFound):
+		return ErrRepoNotFound
+	case errors.Is(err, plumbing.ErrReferenceNotFound), errors.Is(err, git.NoMatchingRefSpecError{}),
+		errors.Is(err, transport.ErrEmptyRemoteRepository):
+		return ErrBranchNotFound
+	}
+	var (
+		ne  net.Error
+		cve *tls.CertificateVerificationError
+		rhe tls.RecordHeaderError
+		uae x509.UnknownAuthorityError
+		hne x509.HostnameError
+	)
+	if errors.As(err, &ne) || errors.As(err, &cve) || errors.As(err, &rhe) || errors.As(err, &uae) || errors.As(err, &hne) {
+		return fmt.Errorf("%w: %w", ErrUnreachable, err)
+	}
+	return fmt.Errorf("git: %w", err)
+}
+
+// ListHeads returns the branches of the remote: branch name (without refs/heads/) → commit SHA.
+// An empty repository has no branches.
+func (c *Client) ListHeads(ctx context.Context, r Remote) (map[string]string, error) {
+	installSSH()
+	raw, auth, err := endpoint(r)
+	if err != nil {
+		return nil, err
+	}
+	rem := git.NewRemote(memory.NewStorage(), &config.RemoteConfig{Name: "origin", URLs: []string{raw}})
+	refs, err := rem.ListContext(ctx, &git.ListOptions{Auth: auth})
+	if errors.Is(err, transport.ErrEmptyRemoteRepository) {
+		return map[string]string{}, nil
+	}
+	if err != nil {
+		return nil, mapErr(ctx, err)
+	}
+	heads := map[string]string{}
+	for _, ref := range refs {
+		if ref.Type() == plumbing.HashReference && ref.Name().IsBranch() {
+			heads[ref.Name().Short()] = ref.Hash().String()
+		}
+	}
+	return heads, nil
+}
+
+// CommitInfo describes the exported commit. Subject = first line of the message (≤ 200 characters),
+// Author = name only, Time = commit time.
+type CommitInfo struct {
+	SHA, Subject, Author string
+	Time                 time.Time
+}
+
+// Snapshot is the head commit of a branch with its tree. FS is read-only; Close removes the clone.
+type Snapshot struct {
+	Commit CommitInfo
+	FS     fs.FS
+	dir    string
+	close  func() error
+}
+
+// Close removes the clone.
+func (s *Snapshot) Close() error {
+	var err error
+	if s.close != nil {
+		err = s.close()
+	}
+	if s.dir != "" {
+		if rerr := os.RemoveAll(s.dir); err == nil {
+			err = rerr
+		}
+	}
+	return err
+}
+
+// Snapshot clones branch with depth 1 into a new bare repo under TmpDir and returns its head commit.
+// maxBytes > 0 caps the clone directory (watchdog every second, checked again at the end) → ErrTooLarge.
+func (c *Client) Snapshot(ctx context.Context, r Remote, branch string, maxBytes int64) (_ *Snapshot, err error) {
+	installSSH()
+	raw, auth, err := endpoint(r)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp(c.TmpDir, "clone-*.git")
+	if err != nil {
+		return nil, fmt.Errorf("git: create clone directory: %w", err)
+	}
+	st := filesystem.NewStorage(osfs.New(dir, osfs.WithBoundOS()), cache.NewObjectLRUDefault())
+	defer func() {
+		if err != nil {
+			st.Close()
+			os.RemoveAll(dir)
+		}
+	}()
+
+	cctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	if maxBytes > 0 {
+		go watchSize(cctx, cancel, dir, maxBytes)
+	}
+	repo, err := git.CloneContext(cctx, st, nil, &git.CloneOptions{
+		URL:           raw,
+		Auth:          auth,
+		ReferenceName: plumbing.NewBranchReferenceName(branch),
+		SingleBranch:  true,
+		Depth:         1,
+		Tags:          git.NoTags,
+	})
+	if err != nil {
+		return nil, mapErr(cctx, err)
+	}
+	if maxBytes > 0 && dirSize(dir) > maxBytes {
+		return nil, ErrTooLarge
+	}
+	head, err := repo.Head()
+	if err != nil {
+		return nil, mapErr(cctx, err)
+	}
+	commit, err := repo.CommitObject(head.Hash())
+	if err != nil {
+		return nil, fmt.Errorf("git: read commit: %w", err)
+	}
+	tree, err := commit.Tree()
+	if err != nil {
+		return nil, fmt.Errorf("git: read tree: %w", err)
+	}
+	when := commit.Committer.When
+	return &Snapshot{
+		Commit: CommitInfo{SHA: commit.Hash.String(), Subject: subject(commit.Message), Author: commit.Author.Name, Time: when},
+		FS:     &treeFS{root: tree, mtime: when},
+		dir:    dir,
+		close:  st.Close,
+	}, nil
+}
+
+func subject(msg string) string {
+	line, _, _ := strings.Cut(msg, "\n")
+	line = strings.TrimSpace(line)
+	if utf8.RuneCountInString(line) > 200 {
+		line = string([]rune(line)[:200])
+	}
+	return line
+}
+
+func watchSize(ctx context.Context, cancel context.CancelCauseFunc, dir string, max int64) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if dirSize(dir) > max {
+				cancel(ErrTooLarge)
+				return
+			}
+		}
+	}
+}
+
+func dirSize(dir string) int64 {
+	var n int64
+	filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			if fi, err := d.Info(); err == nil {
+				n += fi.Size()
+			}
+		}
+		return nil
+	})
+	return n
+}

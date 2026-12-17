@@ -18,7 +18,8 @@ func TestParseURL(t *testing.T) {
 		{"https://github.com/octo-org/octo-site.git", "https://github.com/octo-org/octo-site.git", 0},
 		{"http://192.0.2.10:3000/octo-org/octo-site", "http://192.0.2.10:3000/octo-org/octo-site", 3000},
 		{"ssh://git@gitlab.example.test:2222/g/p.git", "ssh://git@gitlab.example.test:2222/g/p.git", 2222},
-		{"git@github.com:octo-org/octo-site.git", "ssh://git@github.com/octo-org/octo-site.git", 0},
+		{"git@github.com:octo-org/octo-site.git", "git@github.com:octo-org/octo-site.git", 0},
+		{"git@gitea.example.test:/srv/git/site.git", "ssh://git@gitea.example.test/srv/git/site.git", 0},
 	}
 	for _, c := range ok {
 		u, err := ParseURL(c.raw, false)

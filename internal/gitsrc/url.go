@@ -31,9 +31,12 @@ var (
 )
 
 // RepoURL is a checked repository URL. Port 0 means the default port of the scheme.
+// Relative marks an scp-like URL whose path has no leading slash (git@host:path): the path is sent
+// without the "/" so plain OpenSSH hosts resolve it relative to the user's home, as git does.
 type RepoURL struct {
 	Raw, Scheme, User, Host, Path string // Scheme "https"|"http"|"ssh"|"file"; Path starts with "/"
 	Port                          int
+	Relative                      bool
 }
 
 func invalid(reason string) error { return &hosts.ValidationError{Field: field, Reason: reason} }
@@ -165,13 +168,14 @@ func parseSCP(raw string) (RepoURL, error) {
 	if path == "" {
 		return RepoURL{}, invalid("the repository path is missing")
 	}
-	if !strings.HasPrefix(path, "/") {
+	rel := !strings.HasPrefix(path, "/")
+	if rel {
 		path = "/" + path
 	}
 	if err := checkPath(path); err != nil {
 		return RepoURL{}, err
 	}
-	return RepoURL{Scheme: "ssh", User: user, Host: h, Path: path}, nil
+	return RepoURL{Scheme: "ssh", User: user, Host: h, Path: path, Relative: rel}, nil
 }
 
 func checkHost(s string) (string, error) {
@@ -218,10 +222,18 @@ func checkPath(p string) error {
 	return nil
 }
 
-// String returns the normalized URL; the scp-like form becomes ssh://user@host/path.
+// String returns the normalized URL. A Relative URL keeps the scp-like form user@host:path; an
+// scp-like URL with an absolute path becomes ssh://user@host/path.
 func (u RepoURL) String() string {
 	if u.Scheme == "file" {
 		return (&url.URL{Scheme: "file", Path: u.Path}).String()
+	}
+	if u.Relative {
+		host := u.Host
+		if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		return u.User + "@" + host + ":" + strings.TrimPrefix(u.Path, "/")
 	}
 	host := u.Host
 	if u.Port != 0 {

@@ -58,6 +58,7 @@ jobs:
           NPME_TEST_POSTGRES_DSN: postgres://postgres:test@localhost:5432/postgres?sslmode=disable
           NPME_TEST_NGINX: "1"
           NPME_TEST_PEBBLE: https://127.0.0.1:14000/dir
+          NPME_TEST_GIT: "1"
       - name: Real-kernel tests (root with the apps-mode capabilities, in Docker)
         run: make test-sandbox
       - run: make vuln
