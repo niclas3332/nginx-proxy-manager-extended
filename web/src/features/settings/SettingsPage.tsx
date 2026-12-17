@@ -12,6 +12,9 @@ import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Skeleton } from "../../components/ui/skeleton";
 import { toProblem } from "../../lib/problem";
 import { useCan, useMe } from "../auth/useMe";
+import { NotificationSettingsCard } from "../notifications/NotificationSettingsCard";
+import { useUpdateStatus } from "../notifications/api";
+import { formatDateTime } from "../../lib/format";
 import { useUpdateWizard } from "../wizard/api";
 import { AdminPortCard } from "./AdminPortCard";
 import { AnalyticsSettingsForm } from "./AnalyticsSettingsForm";
@@ -22,11 +25,40 @@ const readme = "https://github.com/niclas3332/nginx-proxy-manager-extended";
 
 function OutLink({ href, children }: { href: string; children: ReactNode }) {
   return (
-    <a href={href} target="_blank" rel="noreferrer noopener" className="inline-flex items-center gap-1 text-accent hover:underline">
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer noopener"
+      className="inline-flex items-center gap-1 text-accent hover:underline"
+    >
       {children}
       <ExternalLink className="size-3.5" aria-hidden />
       <span className="sr-only"> (opens in a new tab)</span>
     </a>
+  );
+}
+
+/** Latest release from the daily update check; nothing while the check is off or has not run yet. */
+function UpdateLine() {
+  const update = useUpdateStatus();
+  const u = update.data;
+  if (!u || !u.enabled || !u.latest) return null;
+  return (
+    <p className="text-sm">
+      Latest release: <span className="font-mono text-[13px]">{u.latest}</span>
+      {u.checked_at && (
+        <span className="text-muted">
+          {" "}
+          (checked {formatDateTime(u.checked_at)})
+        </span>
+      )}
+      {u.available && (
+        <>
+          {" "}
+          <OutLink href={u.url}>Release notes</OutLink>
+        </>
+      )}
+    </p>
   );
 }
 
@@ -50,18 +82,29 @@ function About() {
             </dl>
           )}
         </QueryState>
+        <UpdateLine />
         <ul className="space-y-3 text-sm">
           <li>
             <OutLink href="/api/docs">API docs</OutLink>
-            <p className="text-[13px] text-muted">Every endpoint of the admin API; you can try them with your login.</p>
+            <p className="text-[13px] text-muted">
+              Every endpoint of the admin API; you can try them with your login.
+            </p>
           </li>
           <li>
             <OutLink href={`${readme}#metrics`}>Metrics for Prometheus</OutLink>
-            <p className="text-[13px] text-muted">How to scrape /metrics: requests, errors and certificate expiry per host.</p>
+            <p className="text-[13px] text-muted">
+              How to scrape /metrics: requests, errors and certificate expiry
+              per host.
+            </p>
           </li>
           <li>
-            <OutLink href={`${readme}#tracking-and-analytics`}>Tracking and analytics</OutLink>
-            <p className="text-[13px] text-muted">What npme stores per request and how the privacy levels work, in detail.</p>
+            <OutLink href={`${readme}#tracking-and-analytics`}>
+              Tracking and analytics
+            </OutLink>
+            <p className="text-[13px] text-muted">
+              What npme stores per request and how the privacy levels work, in
+              detail.
+            </p>
           </li>
         </ul>
       </CardContent>
@@ -81,7 +124,16 @@ function SetupWizardCard() {
       />
       <CardContent className="space-y-3">
         <ProblemAlert problem={update.error ? toProblem(update.error) : null} />
-        <Button variant="secondary" pending={update.isPending} onClick={() => update.mutate({ status: "in_progress" }, { onSuccess: () => navigate("/wizard") })}>
+        <Button
+          variant="secondary"
+          pending={update.isPending}
+          onClick={() =>
+            update.mutate(
+              { status: "in_progress" },
+              { onSuccess: () => navigate("/wizard") },
+            )
+          }
+        >
           Run the setup wizard again
         </Button>
       </CardContent>
@@ -102,6 +154,7 @@ export function SettingsPage() {
       <div className="space-y-6">
         {can("analytics:read") && <AnalyticsSettingsForm />}
         {can("settings:write") && <AdminPortCard />}
+        {can("notifications:read") && <NotificationSettingsCard />}
         {can("hosts:read") && <NginxStatusCard />}
         {can("hosts:snippets") && <NginxConfigViewer />}
         {session && can("settings:write") && <SetupWizardCard />}

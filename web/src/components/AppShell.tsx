@@ -2,6 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import {
   Activity,
   BookOpen,
+  Bell,
   ChevronsUpDown,
   FileKey2,
   Globe,
@@ -70,6 +71,7 @@ const nav: { group: string; items: NavItem[] }[] = [
     items: [
       { to: "/tokens", label: "Tokens", icon: KeyRound },
       { to: "/audit", label: "Audit log", icon: ScrollText },
+      { to: "/notifications", label: "Notifications", icon: Bell },
       { to: "/import", label: "Import from NPM", icon: Import },
       { to: "/settings", label: "Settings", icon: Settings },
       { to: "/api/docs", label: "API docs", icon: BookOpen, external: true },

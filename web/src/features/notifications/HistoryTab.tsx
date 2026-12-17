@@ -1,0 +1,219 @@
+import { ChevronRight, History, RotateCw } from "lucide-react";
+import { Fragment, useState } from "react";
+import { EmptyState } from "../../components/EmptyState";
+import { FormField } from "../../components/FormField";
+import { ProblemAlert } from "../../components/ProblemAlert";
+import { Badge, type BadgeTone } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import { Select } from "../../components/ui/select";
+import { SkeletonRows } from "../../components/ui/skeleton";
+import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
+import { cn } from "../../lib/cn";
+import { formatDateTime } from "../../lib/format";
+import { toProblem } from "../../lib/problem";
+import {
+  useEventTypes,
+  useNotifyEvents,
+  type NotifyDelivery,
+  type NotifyEvent,
+} from "./api";
+
+const anyType = "any";
+
+const severityTone = (s: string): BadgeTone =>
+  s === "critical" ? "danger" : s === "warning" ? "warn" : "neutral";
+const statusTone = (s: string): BadgeTone =>
+  s === "sent"
+    ? "ok"
+    : s === "failed"
+      ? "danger"
+      : s === "suppressed"
+        ? "warn"
+        : "neutral";
+
+function Delivery({ d }: { d: NotifyDelivery }) {
+  return (
+    <li className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-[13px]">
+      <span className="font-medium">{d.channel_name || d.channel_type}</span>
+      <Badge tone={statusTone(d.status)}>{d.status}</Badge>
+      {d.reason && (
+        <span className="text-muted">{d.reason.replaceAll("_", " ")}</span>
+      )}
+      {d.rule_name && <span className="text-muted">Rule: {d.rule_name}</span>}
+      <span className="text-muted">
+        {d.attempts} {d.attempts === 1 ? "attempt" : "attempts"}
+      </span>
+      {d.last_error && (
+        <span className="min-w-0 break-words text-danger">{d.last_error}</span>
+      )}
+    </li>
+  );
+}
+
+function Details({ e }: { e: NotifyEvent }) {
+  const fields = Object.entries(e.fields ?? {});
+  const deliveries = e.deliveries ?? [];
+  return (
+    <div className="space-y-3">
+      {e.message && (
+        <p className="text-sm break-words whitespace-pre-wrap">{e.message}</p>
+      )}
+      {fields.length > 0 && (
+        <dl className="grid grid-cols-[minmax(6rem,auto)_1fr] gap-x-4 gap-y-1 text-[13px]">
+          {fields.map(([k, v]) => (
+            <Fragment key={k}>
+              <dt className="font-mono text-muted">{k}</dt>
+              <dd className="min-w-0 break-words">{v}</dd>
+            </Fragment>
+          ))}
+        </dl>
+      )}
+      <div>
+        <p className="mb-1 text-xs font-medium text-muted">Deliveries</p>
+        {deliveries.length === 0 ? (
+          <p className="text-[13px] text-muted">
+            No rule matched this event, so nothing was sent.
+          </p>
+        ) : (
+          <ul className="space-y-1.5">
+            {deliveries.map((d) => (
+              <Delivery key={d.id} d={d} />
+            ))}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function HistoryTab() {
+  const [type, setType] = useState("");
+  const [open, setOpen] = useState<string | null>(null);
+  const types = useEventTypes();
+  const history = useNotifyEvents(type);
+  const events = history.data?.pages.flatMap((p) => p.events) ?? [];
+  // Test messages have their own type id, which the event types list may not contain.
+  const options = [
+    { value: anyType, label: "All events" },
+    ...(types.data ?? []).map((t) => ({ value: t.id, label: t.name })),
+  ];
+
+  return (
+    <>
+      <div className="mb-4 max-w-xs">
+        <FormField label="Event type">
+          <Select
+            value={type || anyType}
+            onValueChange={(v) => setType(v === anyType ? "" : v)}
+            options={options}
+          />
+        </FormField>
+      </div>
+      {history.isPending ? (
+        <SkeletonRows rows={6} />
+      ) : history.isError && !history.data ? (
+        <div className="space-y-3">
+          <ProblemAlert problem={toProblem(history.error)} />
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => history.refetch()}
+            pending={history.isFetching}
+          >
+            <RotateCw aria-hidden />
+            Try again
+          </Button>
+        </div>
+      ) : events.length === 0 ? (
+        <EmptyState
+          icon={<History />}
+          title={type ? "No events of this type" : "No events yet"}
+          description="npme lists the events it created here, with what happened to each notification."
+        />
+      ) : (
+        <>
+          <Table>
+            <THead>
+              <tr>
+                <TH>Time</TH>
+                <TH>Severity</TH>
+                <TH className="hidden sm:table-cell">Type</TH>
+                <TH>Title</TH>
+              </tr>
+            </THead>
+            <TBody>
+              {events.map((e) => {
+                const expanded = open === e.id;
+                return (
+                  <Fragment key={e.id}>
+                    <TR className={cn(expanded && "bg-raised/40")}>
+                      <TD className="whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => setOpen(expanded ? null : e.id)}
+                          aria-expanded={expanded}
+                          aria-controls={`event-${e.id}`}
+                          className="flex items-center gap-1.5 rounded text-left text-[13px]"
+                        >
+                          <ChevronRight
+                            className={cn(
+                              "size-4 shrink-0 text-muted transition-transform",
+                              expanded && "rotate-90",
+                            )}
+                            aria-hidden
+                          />
+                          {formatDateTime(e.time)}
+                        </button>
+                      </TD>
+                      <TD>
+                        <Badge tone={severityTone(e.severity)}>
+                          {e.severity}
+                        </Badge>
+                      </TD>
+                      <TD className="hidden text-[13px] sm:table-cell">
+                        {e.type_name || e.type}
+                      </TD>
+                      <TD className="max-w-64 sm:max-w-md">
+                        <span className="block truncate">{e.title}</span>
+                      </TD>
+                    </TR>
+                    {expanded && (
+                      <tr id={`event-${e.id}`} className="bg-raised/40">
+                        <td
+                          colSpan={4}
+                          className="max-w-0 px-3 pt-1 pb-4 sm:pl-9"
+                        >
+                          <Details e={e} />
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                );
+              })}
+            </TBody>
+          </Table>
+          <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
+            <span>
+              {events.length} {events.length === 1 ? "event" : "events"}
+            </span>
+            {history.hasNextPage ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => history.fetchNextPage()}
+                pending={history.isFetchingNextPage}
+              >
+                Load more
+              </Button>
+            ) : (
+              <span>No older events.</span>
+            )}
+          </div>
+          {history.isFetchNextPageError && (
+            <ProblemAlert className="mt-3" problem={toProblem(history.error)} />
+          )}
+        </>
+      )}
+    </>
+  );
+}

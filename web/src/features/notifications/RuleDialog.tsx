@@ -1,0 +1,446 @@
+import { useMemo, useState } from "react";
+import { Controller, useForm, useWatch } from "react-hook-form";
+import type { Problem } from "../../api/client";
+import { FormField } from "../../components/FormField";
+import { ProblemAlert } from "../../components/ProblemAlert";
+import { Button } from "../../components/ui/button";
+import { Checkbox } from "../../components/ui/checkbox";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogFooter,
+} from "../../components/ui/dialog";
+import { Input } from "../../components/ui/input";
+import { Select } from "../../components/ui/select";
+import { SkeletonRows } from "../../components/ui/skeleton";
+import { toast } from "../../components/ui/toast";
+import { toProblem } from "../../lib/problem";
+import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
+import { useCan } from "../auth/useMe";
+import { useHosts, type Host } from "../hosts/api";
+import {
+  saveRule,
+  useChannels,
+  useEventTypes,
+  type NotifyChannel,
+  type NotifyEventType,
+  type NotifyRule,
+} from "./api";
+
+type Values = {
+  name: string;
+  eventTypes: string[];
+  hostIds: string[];
+  channelIds: string[];
+  repeat: string;
+  quietStart: string;
+  quietEnd: string;
+};
+
+export const repeatOptions = [
+  { value: "0", label: "Never" },
+  { value: "15", label: "15 min" },
+  { value: "60", label: "1 h" },
+  { value: "360", label: "6 h" },
+  { value: "1440", label: "24 h" },
+  { value: "10080", label: "7 days" },
+];
+
+export const repeatLabel = (minutes: number) =>
+  repeatOptions.find((o) => o.value === String(minutes))?.label ??
+  `${minutes} min`;
+
+const all = "*";
+
+/** Hosts that still exist; without a host list (no permission to read hosts) the stored selection stays as it is. */
+function existingHosts(ids: string[], hosts: Host[] | undefined): string[] {
+  return hosts ? ids.filter((id) => hosts.some((h) => h.id === id)) : ids;
+}
+
+const toValues = (
+  r: NotifyRule | undefined,
+  hosts: Host[] | undefined,
+): Values => ({
+  name: r?.name ?? "",
+  eventTypes: r?.event_types ?? [],
+  hostIds: existingHosts(r?.host_ids ?? [], hosts),
+  channelIds: r?.channel_ids ?? [],
+  repeat: String(r?.repeat_minutes ?? 1440),
+  quietStart: r?.quiet_start ?? "",
+  quietEnd: r?.quiet_end ?? "",
+});
+
+function placeErrors(p: Problem): {
+  fields: Record<string, string>;
+  alert: Problem | null;
+} {
+  if (p.code === "name_taken")
+    return {
+      fields: { name: [p.detail, p.hint].filter(Boolean).join(" ") },
+      alert: null,
+    };
+  return { fields: {}, alert: p };
+}
+
+function CheckRow({
+  id,
+  label,
+  hint,
+  checked,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  hint?: string;
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (c: boolean) => void;
+}) {
+  return (
+    <div className="flex items-start gap-2.5">
+      <Checkbox
+        id={id}
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={(c) => onChange(c === true)}
+        className="mt-0.5"
+      />
+      <label htmlFor={id} className="min-w-0 text-sm">
+        {label}
+        {hint && <span className="block text-xs text-muted">{hint}</span>}
+      </label>
+    </div>
+  );
+}
+
+const toggle = (list: string[], id: string, on: boolean) =>
+  on ? [...list.filter((x) => x !== id), id] : list.filter((x) => x !== id);
+
+function RuleForm({
+  rule,
+  events,
+  channels,
+  hosts,
+  onDone,
+}: {
+  rule?: NotifyRule;
+  events: NotifyEventType[];
+  channels: NotifyChannel[];
+  hosts: Host[] | undefined;
+  onDone: () => void;
+}) {
+  const form = useForm<Values>({ defaultValues: toValues(rule, hosts) });
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const [pending, setPending] = useState(false);
+  const guard = useStaleGuard(
+    form,
+    rule?.updated_at,
+    () => toValues(rule, hosts),
+    pending,
+  );
+  const placed = useMemo(
+    () => (problem ? placeErrors(problem) : null),
+    [problem],
+  );
+  const [eventTypes, hostIds] = useWatch({
+    control: form.control,
+    name: ["eventTypes", "hostIds"],
+  });
+  const dropped = rule
+    ? (rule.host_ids ?? []).length -
+      existingHosts(rule.host_ids ?? [], hosts).length
+    : 0;
+  const allEvents = eventTypes.includes(all);
+  const hostScoped =
+    allEvents || events.some((e) => e.host_scoped && eventTypes.includes(e.id));
+  const repeatChoices = repeatOptions.some(
+    (o) => o.value === form.getValues("repeat"),
+  )
+    ? repeatOptions
+    : [
+        ...repeatOptions,
+        {
+          value: form.getValues("repeat"),
+          label: `${form.getValues("repeat")} min`,
+        },
+      ];
+
+  const submit = form.handleSubmit(async (v) => {
+    setProblem(null);
+    setPending(true);
+    try {
+      const saved = await saveRule(
+        {
+          name: v.name.trim(),
+          event_types: v.eventTypes,
+          host_ids: hostScoped ? v.hostIds : [],
+          channel_ids: v.channelIds,
+          repeat_minutes: Number(v.repeat),
+          quiet_start: v.quietStart,
+          quiet_end: v.quietEnd,
+          enabled: rule?.enabled ?? true,
+        },
+        rule?.id,
+      );
+      toast({
+        title: rule ? "Rule saved" : "Rule added",
+        description: saved.name,
+      });
+      onDone();
+    } catch (e) {
+      setProblem(toProblem(e));
+    } finally {
+      setPending(false);
+    }
+  });
+
+  const quietErr = (v: Values) =>
+    (v.quietStart === "") === (v.quietEnd === "")
+      ? true
+      : "Set both times or neither.";
+
+  return (
+    <form
+      noValidate
+      onSubmit={(e) => {
+        e.stopPropagation();
+        void submit(e);
+      }}
+      className="space-y-5"
+    >
+      {guard.stale && <StaleNote what="rule" onReload={guard.reload} />}
+      <FormField
+        label="Name"
+        required
+        error={form.formState.errors.name?.message ?? placed?.fields.name}
+      >
+        <Input
+          autoFocus={Boolean(rule)}
+          placeholder="Certificates"
+          {...form.register("name", {
+            validate: (v) => v.trim() !== "" || "Enter a name.",
+          })}
+        />
+      </FormField>
+
+      <Controller
+        control={form.control}
+        name="eventTypes"
+        rules={{
+          validate: (v) => v.length > 0 || "Choose at least one event.",
+        }}
+        render={({ field }) => (
+          <FormField
+            label="Events"
+            required
+            error={form.formState.errors.eventTypes?.message}
+          >
+            <div
+              role="group"
+              className="max-h-56 space-y-2.5 overflow-y-auto rounded-lg border border-line p-3"
+            >
+              <CheckRow
+                id="ev-all"
+                label="All events"
+                checked={allEvents}
+                onChange={(c) => field.onChange(c ? [all] : [])}
+              />
+              {events.map((e) => (
+                <CheckRow
+                  key={e.id}
+                  id={`ev-${e.id}`}
+                  label={e.name}
+                  hint={e.description}
+                  checked={allEvents || field.value.includes(e.id)}
+                  disabled={allEvents}
+                  onChange={(c) => field.onChange(toggle(field.value, e.id, c))}
+                />
+              ))}
+            </div>
+          </FormField>
+        )}
+      />
+
+      <Controller
+        control={form.control}
+        name="hostIds"
+        render={({ field }) => (
+          <FormField
+            label="Only for these hosts"
+            help={
+              hostScoped
+                ? "Empty: all hosts. Events that do not belong to a host never match a rule with hosts."
+                : "Applies to events that belong to a host; choose such an event first."
+            }
+          >
+            <div>
+              <div
+                role="group"
+                className="max-h-40 space-y-2.5 overflow-y-auto rounded-lg border border-line p-3"
+              >
+                {(hosts ?? []).length === 0 && (
+                  <p className="text-sm text-muted">
+                    {hosts
+                      ? "No hosts yet."
+                      : "Hosts are not readable with your permissions."}
+                  </p>
+                )}
+                {(hosts ?? []).map((h) => (
+                  <CheckRow
+                    key={h.id}
+                    id={`host-${h.id}`}
+                    label={h.name}
+                    checked={hostIds.includes(h.id)}
+                    disabled={!hostScoped}
+                    onChange={(c) =>
+                      field.onChange(toggle(field.value, h.id, c))
+                    }
+                  />
+                ))}
+              </div>
+              {dropped > 0 && (
+                <p className="mt-1.5 text-[13px] text-warn">
+                  Removed hosts were dropped.
+                </p>
+              )}
+            </div>
+          </FormField>
+        )}
+      />
+
+      <Controller
+        control={form.control}
+        name="channelIds"
+        rules={{
+          validate: (v) => v.length > 0 || "Choose at least one channel.",
+        }}
+        render={({ field }) => (
+          <FormField
+            label="Send to"
+            required
+            error={form.formState.errors.channelIds?.message}
+          >
+            <div
+              role="group"
+              className="max-h-40 space-y-2.5 overflow-y-auto rounded-lg border border-line p-3"
+            >
+              {channels.length === 0 && (
+                <p className="text-sm text-muted">Add a channel first.</p>
+              )}
+              {channels.map((c) => (
+                <CheckRow
+                  key={c.id}
+                  id={`ch-${c.id}`}
+                  label={c.name}
+                  hint={c.enabled ? undefined : "Disabled"}
+                  checked={field.value.includes(c.id)}
+                  onChange={(on) =>
+                    field.onChange(toggle(field.value, c.id, on))
+                  }
+                />
+              ))}
+            </div>
+          </FormField>
+        )}
+      />
+
+      <Controller
+        control={form.control}
+        name="repeat"
+        render={({ field }) => (
+          <FormField
+            label="Repeat"
+            help="How often the same event notifies again while it lasts. Never: once per event."
+          >
+            <Select
+              value={field.value}
+              onValueChange={field.onChange}
+              options={repeatChoices}
+            />
+          </FormField>
+        )}
+      />
+
+      <div>
+        <p className="mb-1.5 text-sm font-medium">Quiet hours</p>
+        <div className="grid grid-cols-2 gap-3">
+          <FormField
+            label="From"
+            error={form.formState.errors.quietStart?.message}
+          >
+            <Input
+              type="time"
+              {...form.register("quietStart", {
+                validate: (_, v) => quietErr(v),
+              })}
+            />
+          </FormField>
+          <FormField label="Until">
+            <Input type="time" {...form.register("quietEnd")} />
+          </FormField>
+        </div>
+        <p className="mt-1.5 text-[13px] text-muted">
+          Times in the server time zone. Critical events are sent at once.
+        </p>
+      </div>
+
+      <ProblemAlert problem={placed?.alert ?? null} fields={[]} />
+      <DialogFooter>
+        <DialogClose asChild>
+          <Button variant="secondary">Cancel</Button>
+        </DialogClose>
+        <Button type="submit" pending={pending}>
+          {rule ? "Save rule" : "Add rule"}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+/** Add (rule undefined) or edit a notification rule. */
+export function RuleDialog({
+  open,
+  onOpenChange,
+  rule,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  rule?: NotifyRule;
+}) {
+  const can = useCan();
+  const events = useEventTypes();
+  const channels = useChannels();
+  const hosts = useHosts(can("hosts:read"));
+  const loading =
+    events.isPending ||
+    channels.isPending ||
+    (can("hosts:read") && hosts.isPending);
+  const failed = events.error ?? channels.error;
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        title={rule ? `Edit "${rule.name}"` : "Add rule"}
+        description="A rule sends the events you choose to the channels you choose."
+        className="max-w-lg"
+      >
+        {open &&
+          (failed ? (
+            <ProblemAlert problem={toProblem(failed)} />
+          ) : loading || !events.data || !channels.data ? (
+            <SkeletonRows />
+          ) : (
+            <RuleForm
+              key={rule?.id ?? "new"}
+              rule={rule}
+              events={events.data}
+              channels={channels.data}
+              hosts={hosts.data}
+              onDone={() => onOpenChange(false)}
+            />
+          ))}
+      </DialogContent>
+    </Dialog>
+  );
+}
