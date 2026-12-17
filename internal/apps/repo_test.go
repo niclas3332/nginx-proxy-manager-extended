@@ -117,6 +117,25 @@ func TestAppsRepo(t *testing.T) {
 			t.Fatalf("SetActive: %+v", got)
 		}
 
+		// Every preview gets its own uid; apps and previews share the slots (Ruling P14-U).
+		feat := &Preview{AppID: api.ID, Slug: "feat", Branch: "feat", VersionID: v1.ID, Port: 20010}
+		if err := r.PutPreview(ctx, db, feat); err != nil || feat.UID != 200003 {
+			t.Fatalf("preview uid: %d %v", feat.UID, err)
+		}
+		if docs := newApp("docs", nil); docs.UID != 200004 {
+			t.Fatalf("app after preview: %d", docs.UID)
+		}
+		feat.VersionID, feat.Port = v2.ID, 20011
+		if err := r.PutPreview(ctx, db, feat); err != nil || feat.UID != 200003 {
+			t.Fatalf("preview update kept uid: %d %v", feat.UID, err)
+		}
+		if err := r.DeletePreview(ctx, db, api.ID, "feat"); err != nil {
+			t.Fatal(err)
+		}
+		if wiki := newApp("wiki", nil); wiki.UID != 200003 {
+			t.Fatalf("freed preview uid: %d", wiki.UID)
+		}
+
 		m0 := testNow.Truncate(time.Hour)
 		rows := []MetricRow{
 			{AppID: api.ID, TS: m0, RSSAvg: 100, RSSMax: 150, CPURatioAvg: 0.2, ProcessesMax: 2},

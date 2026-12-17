@@ -124,29 +124,29 @@ func (r *Repo) scanApp(sc scanner) (App, error) {
 	return a, nil
 }
 
-// Insert sets ID, UID (UIDBase + the smallest free slot), NextNumber (1), CreatedAt and UpdatedAt; an empty
-// DesiredState becomes "stopped". A taken name gives ErrNameTaken, a 201st app a *hosts.ValidationError.
-// Callers serialize inserts (the apps service mutex), so two inserts never pick the same slot.
-func (r *Repo) Insert(ctx context.Context, q hosts.DBTX, a *App) error {
-	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT uid FROM apps ORDER BY uid"))
+// freeUID returns UIDBase + the smallest slot used neither by an app nor by an app preview (every preview runs as
+// its own uid, Ruling P14-U). Apps and previews together are limited to MaxApps; field names the input that the
+// *hosts.ValidationError points at. The pick is not atomic: callers serialize (the apps service mutex).
+func (r *Repo) freeUID(ctx context.Context, q hosts.DBTX, field string) (int, error) {
+	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT uid FROM apps UNION ALL SELECT uid FROM app_previews ORDER BY uid"))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var used []int
 	for rows.Next() {
 		var uid int
 		if err := rows.Scan(&uid); err != nil {
 			rows.Close()
-			return err
+			return 0, err
 		}
 		used = append(used, uid)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	if len(used) >= MaxApps {
-		return &hosts.ValidationError{Field: "name", Reason: fmt.Sprintf("at most %d apps can exist; delete one first", MaxApps)}
+		return 0, &hosts.ValidationError{Field: field, Reason: fmt.Sprintf("at most %d apps and app previews can exist together; delete one first", MaxApps)}
 	}
 	uid := UIDBase + 1
 	for _, u := range used { // sorted: the first gap is the smallest free slot
@@ -158,9 +158,19 @@ func (r *Repo) Insert(ctx context.Context, q hosts.DBTX, a *App) error {
 		}
 	}
 	if uid > UIDBase+maxSlot {
-		return &hosts.ValidationError{Field: "name", Reason: "no free app uid slot"}
+		return 0, &hosts.ValidationError{Field: field, Reason: "no free app uid slot"}
 	}
+	return uid, nil
+}
 
+// Insert sets ID, UID (UIDBase + the smallest slot free across apps and previews), NextNumber (1), CreatedAt and
+// UpdatedAt; an empty DesiredState becomes "stopped". A taken name gives ErrNameTaken, a 201st app or preview a
+// *hosts.ValidationError. Callers serialize inserts (the apps service mutex), so two inserts never pick the same slot.
+func (r *Repo) Insert(ctx context.Context, q hosts.DBTX, a *App) error {
+	uid, err := r.freeUID(ctx, q, "name")
+	if err != nil {
+		return err
+	}
 	id, err := newID()
 	if err != nil {
 		return err
@@ -515,6 +525,72 @@ func (r *Repo) PruneMetrics(ctx context.Context, before time.Time) (int64, error
 			return total, nil
 		}
 	}
+}
+
+// ---- previews ----
+
+const previewCols = "app_id, slug, branch, version_id, uid, port, updated_at"
+
+// PutPreview stores the preview (app, slug): a new row gets UID = UIDBase + the smallest slot free across apps and
+// previews (its own uid, Ruling P14-U), an existing row keeps its uid and gets the new branch, version and port.
+// It sets UID and UpdatedAt. Callers serialize (the apps service mutex), like Insert.
+func (r *Repo) PutPreview(ctx context.Context, q hosts.DBTX, p *Preview) error {
+	now := r.stamp()
+	var uid int
+	err := q.QueryRowContext(ctx, r.s.Rebind("SELECT uid FROM app_previews WHERE app_id = ? AND slug = ?"), p.AppID, p.Slug).Scan(&uid)
+	switch {
+	case err == nil:
+		if _, err := r.exec(ctx, q, "UPDATE app_previews SET branch = ?, version_id = ?, port = ?, updated_at = ? WHERE app_id = ? AND slug = ?",
+			p.Branch, p.VersionID, p.Port, now.UnixMilli(), p.AppID, p.Slug); err != nil {
+			return err
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		if uid, err = r.freeUID(ctx, q, "previews"); err != nil {
+			return err
+		}
+		if _, err := r.exec(ctx, q, "INSERT INTO app_previews ("+previewCols+") VALUES (?, ?, ?, ?, ?, ?, ?)",
+			p.AppID, p.Slug, p.Branch, p.VersionID, uid, p.Port, now.UnixMilli()); err != nil {
+			return err
+		}
+	default:
+		return err
+	}
+	p.UID, p.UpdatedAt = uid, now
+	return nil
+}
+
+// Previews lists the previews of an app by slug.
+func (r *Repo) Previews(ctx context.Context, q hosts.DBTX, appID string) ([]Preview, error) {
+	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT "+previewCols+" FROM app_previews WHERE app_id = ? ORDER BY slug"), appID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Preview
+	for rows.Next() {
+		var (
+			p  Preview
+			up int64
+		)
+		if err := rows.Scan(&p.AppID, &p.Slug, &p.Branch, &p.VersionID, &p.UID, &p.Port, &up); err != nil {
+			return nil, err
+		}
+		p.UpdatedAt = fromMillis(up)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// DeletePreview removes the preview row; its uid slot is free again. A missing row gives ErrPreviewNotFound.
+func (r *Repo) DeletePreview(ctx context.Context, q hosts.DBTX, appID, slug string) error {
+	n, err := r.exec(ctx, q, "DELETE FROM app_previews WHERE app_id = ? AND slug = ?", appID, slug)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrPreviewNotFound
+	}
+	return nil
 }
 
 // ---- settings ----

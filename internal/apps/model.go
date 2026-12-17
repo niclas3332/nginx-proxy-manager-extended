@@ -86,6 +86,13 @@ type App struct {
 	CreatedAt, UpdatedAt               time.Time
 }
 
+// Preview is one app preview instance (P14). It runs as its own UID from the app uid range (Ruling P14-U).
+type Preview struct {
+	AppID, Slug, Branch, VersionID string
+	UID, Port                      int
+	UpdatedAt                      time.Time
+}
+
 // Version is one uploaded copy of an app. Zero times mean "not yet" / "never".
 type Version struct {
 	ID, AppID                                               string
@@ -153,6 +160,7 @@ const maxSlot = 9999
 var (
 	ErrNotFound        = errors.New("app not found")
 	ErrVersionNotFound = errors.New("version not found")
+	ErrPreviewNotFound = errors.New("preview not found")
 	ErrNameTaken       = errors.New("app name already in use")
 	ErrInUse           = errors.New("app is in use")
 	ErrBusy            = errors.New("another operation is running for this app")
