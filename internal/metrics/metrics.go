@@ -40,7 +40,8 @@ type Metrics struct {
 	notifyDropped    prometheus.Counter
 	notifyDeliveries *prometheus.CounterVec
 
-	uptimeChecks *prometheus.CounterVec
+	uptimeChecks  *prometheus.CounterVec
+	uptimeDropped prometheus.Counter
 
 	mu    sync.Mutex
 	seen  map[string]struct{} // host IDs that may have per-host series
@@ -108,6 +109,10 @@ func New() *Metrics {
 			Name: "npme_uptime_checks_total",
 			Help: "Uptime checks by monitor type and result (ok, failed, unknown).",
 		}, []string{"type", "result"}),
+		uptimeDropped: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "npme_uptime_records_dropped_total",
+			Help: "Uptime check records not stored because their write failed repeatedly.",
+		}),
 		seen:  map[string]struct{}{},
 		names: map[string]string{},
 	}
@@ -129,7 +134,7 @@ func New() *Metrics {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.requests, m.duration, m.respBytes, m.reqBytes, m.upstreamErrs, m.hostInfo,
 		m.ingestLines, m.ingestDropped, m.ingestLag, m.mcpToolCalls,
-		m.notifyEvents, m.notifyDropped, m.notifyDeliveries, m.uptimeChecks,
+		m.notifyEvents, m.notifyDropped, m.notifyDeliveries, m.uptimeChecks, m.uptimeDropped,
 	)
 	return m
 }
@@ -209,6 +214,9 @@ func (m *Metrics) NotificationDelivery(channelType, outcome string) {
 func (m *Metrics) UptimeCheck(monitorType, result string) {
 	m.uptimeChecks.WithLabelValues(monitorType, result).Inc()
 }
+
+// UptimeRecordsDropped counts uptime records dropped after their write failed repeatedly.
+func (m *Metrics) UptimeRecordsDropped(n int) { m.uptimeDropped.Add(float64(n)) }
 
 // SetHosts sets npme_host_info to the given hosts (ID → name) and deletes all
 // series of hosts that are not listed. The default host "_" always stays.

@@ -3,6 +3,7 @@ package uptime
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"math/rand/v2"
 	"slices"
@@ -35,6 +36,11 @@ type entry struct {
 }
 
 func (e *entry) paused() bool { return !e.m.Enabled || e.hostDisabled }
+
+// schedulable reports whether e may get a scheduled check. runDue and nextDue both use it, so a monitor that is
+// not checked never makes the loop wait for a time in the past. A monitor still in state paused waits for
+// applyPause (upsert or setHostDisabled) to resume it.
+func (e *entry) schedulable() bool { return !e.running && !e.paused() && e.st.State != StatePaused }
 
 // syncState copies st into the state columns of m.
 func (e *entry) syncState() {
@@ -85,14 +91,15 @@ func (s *scheduler) firstRun(now time.Time, interval time.Duration) time.Time {
 }
 
 // load adds every stored monitor with its stored state and open incident. Monitors added by upsert before load
-// are kept. An open incident of a monitor that is not down (left by an interrupted write) is closed.
+// are kept. Open incidents left by failed or interrupted writes are closed here, before the writer runs: all of a
+// monitor that is not down, and all but the newest of a monitor that is down.
 func (s *scheduler) load(ctx context.Context) error {
 	db := s.w.s.DB
 	list, err := s.w.repo.ListMonitors(ctx, db)
 	if err != nil {
 		return err
 	}
-	open := map[string]Incident{}
+	open := map[string][]Incident{} // newest first
 	f := IncidentFilter{OpenOnly: true, Limit: maxListLimit}
 	for {
 		page, err := s.w.repo.ListIncidents(ctx, db, f)
@@ -100,9 +107,7 @@ func (s *scheduler) load(ctx context.Context) error {
 			return err
 		}
 		for _, i := range page {
-			if _, ok := open[i.MonitorID]; !ok { // newest first
-				open[i.MonitorID] = i
-			}
+			open[i.MonitorID] = append(open[i.MonitorID], i)
 		}
 		if len(page) < maxListLimit {
 			break
@@ -112,6 +117,28 @@ func (s *scheduler) load(ctx context.Context) error {
 	}
 
 	now := s.stamp()
+	attached := map[string]Incident{}
+	for _, m := range list {
+		incs := open[m.ID]
+		if m.State == StateDown && len(incs) > 0 {
+			attached[m.ID], incs = incs[0], incs[1:]
+		}
+		for _, inc := range incs {
+			// It ended when the monitor left down, or when the newer incident started; else now.
+			at := m.StateSince
+			if newer, ok := attached[m.ID]; ok {
+				at = newer.StartedAt
+			}
+			if at.Before(inc.StartedAt) {
+				at = now
+			}
+			if err := s.w.repo.CloseIncident(ctx, db, inc.ID, at); err != nil && !errors.Is(err, hosts.ErrNotFound) {
+				return err
+			}
+			s.w.pub.Resolve(events.MonitorDown, m.ID)
+		}
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, m := range list {
@@ -119,12 +146,8 @@ func (s *scheduler) load(ctx context.Context) error {
 			continue
 		}
 		e := &entry{m: m, st: monitorState{State: m.State, Since: m.StateSince, Failures: m.Failures}, next: s.firstRun(now, m.Interval)}
-		if inc, ok := open[m.ID]; ok {
-			if m.State == StateDown {
-				e.st.IncidentID, e.st.Notified, e.cause = inc.ID, inc.Notified, inc.Cause
-			} else {
-				s.w.enqueue(record{Monitor: m, CloseID: inc.ID, Resolve: [][2]string{{events.MonitorDown, m.ID}}})
-			}
+		if inc, ok := attached[m.ID]; ok {
+			e.st.IncidentID, e.st.Notified, e.cause = inc.ID, inc.Notified, inc.Cause
 		}
 		s.states[m.ID] = e
 	}
@@ -232,7 +255,7 @@ func (s *scheduler) nextDue() (time.Time, bool) {
 	defer s.mu.Unlock()
 	var next time.Time
 	for _, e := range s.states {
-		if e.running || e.paused() {
+		if !e.schedulable() {
 			continue
 		}
 		if next.IsZero() || e.next.Before(next) {
@@ -248,7 +271,7 @@ func (s *scheduler) runDue(ctx context.Context) {
 	s.mu.Lock()
 	var due []*entry
 	for _, e := range s.states {
-		if !e.running && !e.paused() && e.st.State != StatePaused && !e.next.After(now) {
+		if e.schedulable() && !e.next.After(now) {
 			due = append(due, e)
 		}
 	}

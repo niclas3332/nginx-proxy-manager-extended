@@ -129,7 +129,7 @@ type schedEnv struct {
 
 func (e *schedEnv) newScheduler(pub events.Publisher, met *metrics.Metrics) (*scheduler, *writer) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	w := newWriter(e.st, e.repo, pub, log)
+	w := newWriter(e.st, e.repo, pub, met, log)
 	s := newScheduler(&Prober{}, w, met, e.clock.now, log)
 	s.probe = e.sc.probe
 	s.jitter = func(time.Duration) time.Duration { return 0 }
@@ -426,6 +426,132 @@ func TestScheduler(t *testing.T) {
 		met.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
 		if !strings.Contains(rec.Body.String(), `npme_uptime_checks_total{result="failed",type="http"} 2`) {
 			t.Fatalf("metrics: %s", rec.Body.String())
+		}
+	})
+}
+
+// TestSchedulerLoad: a monitor stored as paused never makes the loop wait for a past time, and load closes stray
+// open incidents.
+func TestSchedulerLoad(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+		clock := &fakeClock{t: t0}
+		e := &schedEnv{t: t, ctx: context.Background(), st: st, repo: NewRepo(st, clock.now), clock: clock, sc: &script{t: t, q: map[string][]Outcome{}}}
+		save := func(m Monitor) {
+			if err := e.repo.SaveState(e.ctx, st.DB, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		openInc := func(id string, start time.Time) Incident {
+			i := Incident{MonitorID: id, StartedAt: start, Cause: "timeout", Notified: true}
+			if err := e.repo.OpenIncident(e.ctx, st.DB, &i); err != nil {
+				t.Fatal(err)
+			}
+			return i
+		}
+
+		// Managed monitor stored paused (its host was disabled), enabled.
+		hostPaused := schedMonitor("host paused", "h1", 2)
+		hostPaused.Managed = "http"
+		hostPaused = e.monitor(hostPaused)
+		hostPaused.State, hostPaused.StateSince = StatePaused, t0.Add(-time.Hour)
+		save(hostPaused)
+		// Up monitor with an open incident left behind.
+		up := e.monitor(schedMonitor("up", "", 2))
+		up.State, up.StateSince = StateUp, t0.Add(-2*time.Minute)
+		save(up)
+		stray := openInc(up.ID, t0.Add(-10*time.Minute))
+		// Down monitor with two open incidents: the older one is closed when the newer one started.
+		down := e.monitor(schedMonitor("down", "", 2))
+		down.State, down.StateSince = StateDown, t0.Add(-5*time.Minute)
+		save(down)
+		older := openInc(down.ID, t0.Add(-20*time.Minute))
+		newer := openInc(down.ID, t0.Add(-5*time.Minute))
+
+		pub := &recPub{}
+		s, w := e.newScheduler(pub, nil)
+		if err := s.load(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+		if calls, _ := pub.take(); len(calls) != 2 {
+			t.Fatalf("resolves at load: %v", calls)
+		}
+		if got := e.incidents(up.ID); len(got) != 1 || got[0].ID != stray.ID || !got[0].EndedAt.Equal(up.StateSince) {
+			t.Fatalf("stray incident of an up monitor: %+v", got)
+		}
+		got := e.incidents(down.ID)
+		if len(got) != 2 || got[0].ID != newer.ID || !got[0].EndedAt.IsZero() || got[1].ID != older.ID || !got[1].EndedAt.Equal(newer.StartedAt) {
+			t.Fatalf("incidents of the down monitor: %+v", got)
+		}
+		if s.states[down.ID].st.IncidentID != newer.ID {
+			t.Fatalf("attached incident: %+v", s.states[down.ID].st)
+		}
+
+		// Only the two active monitors are due; afterwards the next due time is in the future.
+		e.clock.set(t0.Add(2 * time.Minute))
+		e.sc.push(up.ID, Outcome{OK: true, MS: 1})
+		e.sc.push(down.ID, Outcome{MS: -1, Error: "timeout"})
+		s.runDue(e.ctx)
+		s.workers.Wait()
+		if next, ok := s.nextDue(); !ok || !next.After(e.clock.now()) {
+			t.Fatalf("next due %s %v: the loop would spin", next, ok)
+		}
+		e.flush(w)
+		// Resume through setHostDisabled; then the monitor is checked.
+		s.setHostDisabled(nil)
+		e.checkAt(s, w, t0.Add(2*time.Minute+30*time.Second), hostPaused.ID, Outcome{OK: true, MS: 1})
+		if m := e.stored(hostPaused.ID); m.State != StateUp {
+			t.Fatalf("resumed monitor: %+v", m)
+		}
+	})
+}
+
+// TestWriterRetry: a failed batch is kept and stored by the next flush; after writerAttempts failures it is dropped
+// and counted.
+func TestWriterRetry(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+		clock := &fakeClock{t: t0}
+		e := &schedEnv{t: t, ctx: context.Background(), st: st, repo: NewRepo(st, clock.now), clock: clock}
+		m := e.monitor(schedMonitor("web", "", 2))
+		met := metrics.New()
+		w := newWriter(st, e.repo, &recPub{}, met, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		rename := func(from, to string) {
+			if _, err := st.DB.ExecContext(e.ctx, "ALTER TABLE "+from+" RENAME TO "+to); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res := Result{MonitorID: m.ID, Time: t0, OK: true, State: StateUp, MS: 5}
+		w.batch = []record{{Monitor: m, Result: &res}}
+
+		rename("uptime_results", "uptime_results_off")
+		w.flush(e.ctx, time.Second, false)
+		if len(w.batch) != 1 || w.attempts != 1 {
+			t.Fatalf("failed batch not kept: %d records, %d attempts", len(w.batch), w.attempts)
+		}
+		rename("uptime_results_off", "uptime_results")
+		w.flush(e.ctx, time.Second, false)
+		if len(w.batch) != 0 || len(e.results(m.ID)) != 1 {
+			t.Fatalf("retry: %d left, %d stored", len(w.batch), len(e.results(m.ID)))
+		}
+		if h, err := e.repo.History(e.ctx, st.DB, m.ID, t0, t0.Add(time.Hour), false, time.UTC); err != nil || len(h) != 1 || h[0].Checks != 1 {
+			t.Fatalf("hourly after retry: %+v %v", h, err)
+		}
+
+		res2 := Result{MonitorID: m.ID, Time: t0.Add(time.Minute), OK: true, State: StateUp, MS: 5}
+		w.batch = []record{{Monitor: m, Result: &res2}}
+		rename("uptime_results", "uptime_results_off")
+		for range writerAttempts {
+			w.flush(e.ctx, time.Second, false)
+		}
+		rename("uptime_results_off", "uptime_results")
+		if len(w.batch) != 0 || w.attempts != 0 {
+			t.Fatalf("batch not dropped: %d records, %d attempts", len(w.batch), w.attempts)
+		}
+		rec := httptest.NewRecorder()
+		met.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+		if !strings.Contains(rec.Body.String(), "npme_uptime_records_dropped_total 1") {
+			t.Fatal("dropped records not counted")
 		}
 	})
 }
