@@ -50,6 +50,11 @@ func RunGoMode(ctx context.Context, s Spec, stdin *os.File, stdout io.Writer) er
 			return err
 		}
 		u = Usage{Bytes: st.Bytes, Files: int64(st.Files)}
+		if s.KeepStorage != "" {
+			if err := keepStorage(s.ExtractDst, s.KeepStorage); err != nil {
+				return err
+			}
+		}
 	case ModeClean:
 		return clean(s.Target)
 	case ModeDU:
@@ -61,6 +66,33 @@ func RunGoMode(ctx context.Context, s Spec, stdin *os.File, stdout io.Writer) er
 		return fmt.Errorf("mode %s does not run in Go", s.Mode)
 	}
 	return json.NewEncoder(stdout).Encode(u)
+}
+
+// keepStorage keeps the storage folder of a Laravel app (a top-level artisan file and storage folder in dst) across
+// versions (Ruling P13-L): the first version moves its storage folder to target, later versions drop theirs; then
+// dst/storage becomes a symlink to target. Other archives are left alone. Existing data in target is never replaced.
+func keepStorage(dst, target string) error {
+	if fi, err := os.Lstat(filepath.Join(dst, "artisan")); err != nil || !fi.Mode().IsRegular() {
+		return nil
+	}
+	src := filepath.Join(dst, "storage")
+	if fi, err := os.Lstat(src); err != nil || !fi.IsDir() {
+		return nil
+	}
+	_, err := os.Lstat(target)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		err = os.Rename(src, target)
+	case err == nil:
+		err = os.RemoveAll(src)
+	}
+	if err != nil {
+		return fmt.Errorf("keep the storage folder: %w", err)
+	}
+	if err := os.Symlink(target, src); err != nil {
+		return fmt.Errorf("keep the storage folder: %w", err)
+	}
+	return nil
 }
 
 // clean removes everything inside dir; dir itself stays. Folders the app made read-only (a Go module cache has

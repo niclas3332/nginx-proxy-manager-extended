@@ -17,8 +17,8 @@ var (
 // landlockRules returns the Landlock rules of Ruling 7 for s: the system paths, the spec's own lists (the runtime,
 // the version's app folder, data/home/tmp: the caller chooses them per mode), the mode's own target (extract: the
 // version folder = the parent of ExtractDst, because sites.Extract creates ExtractDst and stripTop renames through
-// its parent; clean and du: Target) and the ports. Writable folders get "refer" only when abi >= 2: asking for it on
-// ABI 1 makes BestEffort drop Landlock completely.
+// its parent, and the parent of KeepStorage; clean and du: Target) and the ports. Writable folders get "refer" only
+// when abi >= 2: asking for it on ABI 1 makes BestEffort drop Landlock completely.
 func landlockRules(s Spec, abi int) []landlock.Rule {
 	ro := make([]string, 0, len(systemDirs)+len(readDirs))
 	for _, d := range systemDirs {
@@ -43,6 +43,9 @@ func landlockRules(s Spec, abi int) []landlock.Rule {
 	switch s.Mode {
 	case ModeExtract:
 		rw = append(rw, filepath.Dir(s.ExtractDst))
+		if s.KeepStorage != "" {
+			rw = append(rw, filepath.Dir(s.KeepStorage)) // the move creates KeepStorage in its parent (<app>/data)
+		}
 	case ModeClean, ModeDU:
 		rw = append(rw, s.Target)
 	}

@@ -45,7 +45,7 @@ type step struct {
 
 // filterProgram returns the seccomp program for the build architecture: foreign arch (and x32 on amd64) → kill the
 // process; clone3 → ENOSYS (glibc falls back to clone); clone with namespace flags → EPERM; socket with the MPTCP or
-// SCTP protocol → EPERM; the deny table → EPERM; everything else is allowed.
+// SCTP protocol → EPERM; the deny table (also link and linkat) → EPERM; everything else is allowed.
 func filterProgram() ([]bpf.RawInstruction, error) {
 	jeq := func(v uint32, target string) step {
 		return step{ins: bpf.JumpIf{Cond: bpf.JumpEqual, Val: v}, jt: target}

@@ -3324,7 +3324,7 @@ export interface components {
         AppsProtectionBody: {
             active: boolean;
             detail: string;
-            /** @description separate_user, landlock_fs, landlock_net, landlock_ioctl, landlock_scope, landlock_udp, seccomp, no_new_privs, protected_hardlinks, rlimits, memory_guard or apparmor */
+            /** @description separate_user, landlock_fs, landlock_net, landlock_ioctl, landlock_scope, landlock_udp, seccomp, no_hardlinks, no_new_privs, rlimits, memory_guard or apparmor */
             id: string;
             name: string;
         };

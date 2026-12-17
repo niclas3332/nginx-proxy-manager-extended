@@ -171,7 +171,7 @@ func (s *Service) Upload(ctx context.Context, actor Actor, ref string, body io.R
 		SizeBytes: size, SHA256: sum, CreatedBy: createdBy(actor.Principal),
 	}
 	if o.DryRun {
-		u, err := s.extract(xctx, a, vid, f)
+		u, err := s.extract(xctx, a, vid, f, false)
 		s.removeVersionFiles(context.WithoutCancel(ctx), a, vid)
 		if err != nil {
 			return Version{}, err
@@ -184,7 +184,7 @@ func (s *Service) Upload(ctx context.Context, actor Actor, ref string, body io.R
 	}
 	// The version row exists: what follows must not stop when the request ends.
 	ctx = context.WithoutCancel(ctx)
-	u, xerr := s.extract(xctx, a, vid, f)
+	u, xerr := s.extract(xctx, a, vid, f, true)
 	if xerr != nil {
 		s.removeVersionFiles(ctx, a, vid)
 		if s.opCtx.Err() != nil {
@@ -227,8 +227,9 @@ func (s *Service) Upload(ctx context.Context, actor Actor, ref string, body io.R
 
 // extract creates the version folder and extracts the spooled archive f into <vid>/app as the app uid. A Node
 // archive needs package.json at its top (or in its only top folder); a PHP archive keeps an only top folder that is
-// its document root (public/).
-func (s *Service) extract(ctx context.Context, a App, vid string, f *os.File) (sandbox.Usage, error) {
+// its document root (public/). With keep (not in a dry run) the storage folder of a Laravel app is kept in
+// <app>/data/storage (Ruling P13-L).
+func (s *Service) extract(ctx context.Context, a App, vid string, f *os.File, keep bool) (sandbox.Usage, error) {
 	if err := s.layout.NewVersionDir(a, vid); err != nil {
 		return sandbox.Usage{}, err
 	}
@@ -240,6 +241,9 @@ func (s *Service) extract(ctx context.Context, a App, vid string, f *os.File) (s
 	}
 	var out bytes.Buffer
 	spec := sandbox.Spec{Mode: sandbox.ModeExtract, ExtractDst: filepath.Join(s.layout.VersionDir(a.ID, vid), "app"), ExtractLimits: lim}
+	if keep && a.Runtime == RuntimePHP {
+		spec.KeepStorage = s.layout.StorageDir(a.ID)
+	}
 	exit, err := s.runMode(ctx, a, spec, f, &out)
 	var le *LaunchError
 	switch {
@@ -455,6 +459,12 @@ func (s *Service) build(a App, v Version, timeout time.Duration) error {
 	spec := sandbox.Spec{
 		Mode: sandbox.ModeBuild, Dir: appDir, Argv: []string{"/bin/sh", "-c", a.Config.BuildCommand}, Env: env,
 		RODirs: []string{rt}, RWDirs: []string{appDir, home, tmp}, ConnectPorts: a.Config.ConnectPorts,
+	}
+	// A Laravel version links storage to the kept folder: artisan storage:link, config:cache and view:cache write there.
+	if storage := s.layout.StorageDir(a.ID); a.Runtime == RuntimePHP {
+		if target, err := os.Readlink(filepath.Join(appDir, "storage")); err == nil && target == storage {
+			spec.RWDirs = append(spec.RWDirs, storage)
+		}
 	}
 	ctx, cancel := context.WithTimeout(s.opCtx, timeout)
 	defer cancel()

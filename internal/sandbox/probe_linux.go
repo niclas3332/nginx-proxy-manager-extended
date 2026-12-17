@@ -23,7 +23,6 @@ func Probe() Protections {
 	status := statusFields("/proc/self/status")
 	_, p.Seccomp = status["Seccomp"] // the kernel supports seccomp (CONFIG_SECCOMP)
 	p.NoNewPrivs = status["NoNewPrivs"] == "1"
-	p.ProtectedHardlinks = readTrimmed("/proc/sys/fs/protected_hardlinks") == "1"
 	for _, f := range []string{"/proc/self/attr/apparmor/current", "/proc/self/attr/current"} {
 		if name, ok := appArmorProfile(readTrimmed(f)); ok {
 			p.AppArmor = name

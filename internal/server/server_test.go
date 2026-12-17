@@ -386,7 +386,7 @@ func TestAppsModeChecks(t *testing.T) {
 	on := config.Config{Apps: true}
 	drop := &privdrop.Result{UID: 10001, GID: 10001}
 	all := uint64(1<<privdrop.CapChown | 1<<privdrop.CapKill | 1<<privdrop.CapSetGID | 1<<privdrop.CapSetUID)
-	full := sandbox.Protections{FS: true, ProtectedHardlinks: true}
+	full := sandbox.Protections{FS: true}
 	for _, c := range []struct {
 		name    string
 		cfg     config.Config
@@ -401,7 +401,7 @@ func TestAppsModeChecks(t *testing.T) {
 		{"not dropped", on, nil, 0, nil, full, false, "--user 0:0"},
 		{"capabilities missing", on, drop, 0xc0, nil, full, false, "--cap-add KILL"},
 		{"secret readable by others", on, drop, all, []string{closed, open}, full, false, "chmod 400 " + open},
-		{"no landlock, no protected hardlinks", on, drop, all, nil, sandbox.Protections{}, false, "fs.protected_hardlinks"},
+		{"no landlock (hard links are blocked by seccomp)", on, drop, all, nil, sandbox.Protections{}, true, ""},
 		{"all fine", on, drop, all, []string{closed}, full, true, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {

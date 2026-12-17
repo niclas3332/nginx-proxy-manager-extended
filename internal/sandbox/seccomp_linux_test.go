@@ -39,6 +39,7 @@ func TestSeccompProgram(t *testing.T) {
 	}
 	cases := []tc{
 		{"ptrace", auditArch, unix.SYS_PTRACE, [6]uint64{}, eperm},
+		{"linkat", auditArch, unix.SYS_LINKAT, [6]uint64{}, eperm},
 		{"clone3", auditArch, unix.SYS_CLONE3, [6]uint64{}, nosys},
 		{"clone new user ns", auditArch, unix.SYS_CLONE, [6]uint64{unix.CLONE_NEWUSER}, eperm},
 		{"clone thread", auditArch, unix.SYS_CLONE, [6]uint64{unix.CLONE_VM | unix.CLONE_THREAD}, allow},

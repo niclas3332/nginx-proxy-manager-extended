@@ -748,7 +748,7 @@ func appsMode(cfg config.Config, dataDir, runtimesDir string, log *slog.Logger) 
 	}
 	prot = sandbox.Probe()
 	log.Info("apps sandbox", "landlock_abi", prot.LandlockABI, "fs", prot.FS, "net", prot.Net, "scope", prot.Scope,
-		"seccomp", prot.Seccomp, "protected_hardlinks", prot.ProtectedHardlinks, "apparmor", prot.AppArmor,
+		"seccomp", prot.Seccomp, "apparmor", prot.AppArmor,
 		"memory_limit", prot.MemoryLimit)
 	if ok, reason = appsAvailability(cfg, drop, eff, secretFiles(cfg), prot); !ok {
 		return false, reason, prot, ""
@@ -810,10 +810,10 @@ func logAppsReady(ctx context.Context, appsSvc *apps.Service, log *slog.Logger) 
 // appsFlags is the container setup apps mode needs (Ruling 1).
 const appsFlags = "--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN"
 
-// appsAvailability says whether apps can run (Rulings 2 and 3, T9-4) and, if not, why: NPME_APPS is off (no reason),
-// npme was not started as root and dropped (drop nil), the effective capabilities eff lack one of privdrop.AppCaps,
-// a secret file is readable by others, or neither Landlock filesystem rules nor fs.protected_hardlinks stop an app
-// uid from hard-linking npme's files into its document root.
+// appsAvailability says whether apps can run (Rulings 2 and 3) and, if not, why: NPME_APPS is off (no reason), npme
+// was not started as root and dropped (drop nil), the effective capabilities eff lack one of privdrop.AppCaps, or a
+// secret file is readable by others. Hard links need no check: the app seccomp filter denies them on every host
+// (Ruling T9-4b).
 func appsAvailability(cfg config.Config, drop *privdrop.Result, eff uint64, secretFiles []string, prot sandbox.Protections) (bool, string) {
 	if !cfg.Apps {
 		return false, ""
@@ -840,10 +840,6 @@ func appsAvailability(cfg config.Config, drop *privdrop.Result, eff uint64, secr
 			return false, fmt.Sprintf("the secret file %s is readable by every user, also by apps: chmod 400 %s and chown it to %d:%d",
 				f, f, drop.UID, drop.GID)
 		}
-	}
-	if !prot.FS && !prot.ProtectedHardlinks {
-		return false, "the kernel enforces neither Landlock filesystem rules nor fs.protected_hardlinks, so an app could " +
-			"hard-link npme's files into its folder: set the host sysctl fs.protected_hardlinks=1"
 	}
 	return true, ""
 }

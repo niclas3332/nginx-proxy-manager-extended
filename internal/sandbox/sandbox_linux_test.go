@@ -78,6 +78,13 @@ func testAction(action, arg string) int {
 		}
 	case "userns":
 		err = unix.Unshare(unix.CLONE_NEWUSER)
+	case "link":
+		err = os.Link(arg, arg+".link")
+	case "cat":
+		var b []byte
+		if b, err = os.ReadFile(arg); err == nil {
+			fmt.Printf("content=%s\n", b)
+		}
 	case "status":
 		st := statusFields("/proc/self/status")
 		var lim unix.Rlimit
@@ -218,6 +225,7 @@ func TestSandbox(t *testing.T) {
 		{"abstract", "@npme-test", "EPERM", 6},
 		{"mptcp", "", "EPERM", 0},
 		{"userns", "", "EPERM", 0},
+		{"link", a + "/data/x", "EPERM", 0},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -314,6 +322,35 @@ func TestSandbox(t *testing.T) {
 		}
 		if _, err := os.Lstat(a + "/versions/escape"); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("escape: %v, want not exist", err)
+		}
+	})
+
+	t.Run("extract laravel", func(t *testing.T) {
+		// The top storage folder of a Laravel app moves to <app>/data/storage once; later versions link to it.
+		laravel := func(vid, content string) runResult {
+			vdir := a + "/versions/" + vid
+			must(t, os.Mkdir(vdir, 0o750))
+			must(t, os.Chmod(vdir, os.ModeSetgid|0o750))
+			must(t, os.Chown(vdir, uidA, npmeID))
+			archive := tarGz(t, map[string]string{"artisan": "<?php", "public/index.php": "<?php", "storage/app/public/x.txt": content})
+			defer archive.Close()
+			r := run(t, Spec{
+				Mode: ModeExtract, UID: uidA, GID: uidA, RODirs: []string{selfDir}, ExtractDst: vdir + "/app",
+				ExtractLimits: sites.AppLimits, KeepStorage: a + "/data/storage", Limits: limits, OOMScoreAdj: 1000,
+			}, archive)
+			if r.code != 0 {
+				t.Fatalf("%s: exit %d, stdout %q, stderr %q", vid, r.code, r.stdout, r.stderr)
+			}
+			if target, err := os.Readlink(vdir + "/app/storage"); err != nil || target != a+"/data/storage" {
+				t.Fatalf("%s: storage link %q %v", vid, target, err)
+			}
+			return r
+		}
+		laravel("l1", "first")
+		laravel("l2", "second")
+		r := run(t, appSpec("cat", a+"/versions/l2/app/storage/app/public/x.txt"), nil)
+		if !strings.Contains(r.stdout, "content=first\n") {
+			t.Errorf("kept storage: exit %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
 		}
 	})
 

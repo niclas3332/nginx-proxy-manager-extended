@@ -297,7 +297,7 @@ func (r *Runner) checkGrants(a App, s sandbox.Spec) error {
 		return errors.New("apps: no app folder")
 	}
 	rw := slices.Concat(s.RWDirs, s.RWFiles)
-	for _, p := range []string{s.ExtractDst, s.Target} {
+	for _, p := range []string{s.ExtractDst, s.Target, s.KeepStorage} {
 		if p != "" {
 			rw = append(rw, p)
 		}

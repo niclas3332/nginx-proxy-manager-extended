@@ -27,4 +27,5 @@ var denyEPERM = []uintptr{
 	unix.SYS_IO_URING_SETUP, unix.SYS_IO_URING_ENTER, unix.SYS_IO_URING_REGISTER,
 	unix.SYS_OPEN_BY_HANDLE_AT, unix.SYS_NAME_TO_HANDLE_AT,
 	unix.SYS_SYSLOG, unix.SYS_VHANGUP,
+	unix.SYS_LINKAT, // hard links (Ruling T9-4b): an app cannot link files it does not own into its folder
 }

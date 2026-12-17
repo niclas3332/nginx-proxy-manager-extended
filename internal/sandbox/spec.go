@@ -45,22 +45,24 @@ type Spec struct {
 	ExtractDst                       string       // extract
 	ExtractLimits                    sites.Limits // extract
 	Target                           string       // clean, du
+	// KeepStorage (extract, PHP apps): when the archive has a top-level artisan file and storage folder (Laravel), the
+	// storage folder moves to this path if nothing is there yet (else it is dropped), and a symlink to it replaces it.
+	KeepStorage string
 }
 
 // Protections are the sandbox parts this kernel and container offer (Probe).
 type Protections struct {
-	LandlockABI        int    `json:"landlock_abi"` // 0 = no Landlock
-	FS                 bool   `json:"fs"`           // ABI ≥ 1: filesystem rules
-	Net                bool   `json:"net"`          // ABI ≥ 4: TCP bind/connect ports
-	IoctlDev           bool   `json:"ioctl_dev"`    // ABI ≥ 5: device ioctl
-	Scope              bool   `json:"scope"`        // ABI ≥ 6: signal and abstract unix socket scoping
-	UDP                bool   `json:"udp"`          // ABI ≥ 10: UDP ports
-	Seccomp            bool   `json:"seccomp"`      // the kernel supports seccomp filters
-	NoNewPrivs         bool   `json:"no_new_privs"` // npme runs with no_new_privs (container flag)
-	ProtectedHardlinks bool   `json:"protected_hardlinks"`
-	AppArmor           string `json:"apparmor"`     // profile name or "none"
-	CgroupV2           bool   `json:"cgroup_v2"`    // /sys/fs/cgroup/memory.max is readable
-	MemoryLimit        bool   `json:"memory_limit"` // memory.max is a number, not "max"
+	LandlockABI int    `json:"landlock_abi"` // 0 = no Landlock
+	FS          bool   `json:"fs"`           // ABI ≥ 1: filesystem rules
+	Net         bool   `json:"net"`          // ABI ≥ 4: TCP bind/connect ports
+	IoctlDev    bool   `json:"ioctl_dev"`    // ABI ≥ 5: device ioctl
+	Scope       bool   `json:"scope"`        // ABI ≥ 6: signal and abstract unix socket scoping
+	UDP         bool   `json:"udp"`          // ABI ≥ 10: UDP ports
+	Seccomp     bool   `json:"seccomp"`      // the kernel supports seccomp filters
+	NoNewPrivs  bool   `json:"no_new_privs"` // npme runs with no_new_privs (container flag)
+	AppArmor    string `json:"apparmor"`     // profile name or "none"
+	CgroupV2    bool   `json:"cgroup_v2"`    // /sys/fs/cgroup/memory.max is readable
+	MemoryLimit bool   `json:"memory_limit"` // memory.max is a number, not "max"
 }
 
 // App uids and gids are 200000 + slot, slot 1–9999.
@@ -101,7 +103,7 @@ func (s Spec) Validate() error {
 			return fmt.Errorf("connect port %d is out of range", p)
 		}
 	}
-	paths := []string{s.Dir, s.ExtractDst, s.Target}
+	paths := []string{s.Dir, s.ExtractDst, s.Target, s.KeepStorage}
 	for _, l := range [][]string{s.RODirs, s.RWDirs, s.ROFiles, s.RWFiles} {
 		for _, p := range l {
 			if p == "" {

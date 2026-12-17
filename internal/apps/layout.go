@@ -26,6 +26,10 @@ func (l Layout) VersionDir(appID, vid string) string {
 	return filepath.Join(l.AppDir(appID), "versions", vid)
 }
 
+// StorageDir is <data>/apps/<id>/data/storage: the storage folder of a Laravel app, kept across versions
+// (Ruling P13-L).
+func (l Layout) StorageDir(id string) string { return filepath.Join(l.AppDir(id), "data", "storage") }
+
 // LogsDir is <data>/apps/<id>/logs (app.log and the build logs).
 func (l Layout) LogsDir(id string) string { return filepath.Join(l.AppDir(id), "logs") }
 
@@ -40,28 +44,30 @@ func (l Layout) chown(path string, uid, gid int) error {
 }
 
 // Ensure creates the folders of app a that are missing: <app> and <app>/versions (npme, 0711: traverse only),
-// <app>/logs (npme, 0700) and <app>/{data,home,tmp} (app uid and gid, 0700). Only folders it creates are given to
-// the app uid; existing ones are left as they are (never a chown over app content).
+// <app>/logs (npme, 0700), <app>/data (app uid and group G, 0710: nginx may pass through to the kept Laravel
+// storage, Ruling P13-L; other apps may not) and <app>/{home,tmp} (app uid and gid, 0700). Only folders it creates
+// are given to the app uid; existing ones are left as they are (never a chown over app content).
 func (l Layout) Ensure(a App) error {
 	dir := l.AppDir(a.ID)
 	for _, d := range []struct {
 		path  string
 		mode  fs.FileMode
 		owned bool // given to the app uid
+		gid   int  // group of an owned folder
 	}{
-		{dir, 0o711, false},
-		{filepath.Join(dir, "versions"), 0o711, false},
-		{filepath.Join(dir, "logs"), 0o700, false},
-		{filepath.Join(dir, "data"), 0o700, true},
-		{filepath.Join(dir, "home"), 0o700, true},
-		{filepath.Join(dir, "tmp"), 0o700, true},
+		{dir, 0o711, false, 0},
+		{filepath.Join(dir, "versions"), 0o711, false, 0},
+		{filepath.Join(dir, "logs"), 0o700, false, 0},
+		{filepath.Join(dir, "data"), 0o710, true, l.GID},
+		{filepath.Join(dir, "home"), 0o700, true, a.UID},
+		{filepath.Join(dir, "tmp"), 0o700, true, a.UID},
 	} {
 		created, err := l.mkdir(d.path, d.mode)
 		if err != nil {
 			return err
 		}
 		if created && d.owned {
-			if err := l.chown(d.path, a.UID, a.UID); err != nil {
+			if err := l.chown(d.path, a.UID, d.gid); err != nil {
 				return fmt.Errorf("apps: chown %s: %w", d.path, err)
 			}
 		}
