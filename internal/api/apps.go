@@ -773,7 +773,7 @@ func protections(available bool, pr sandbox.Protections) []appsProtectionBody {
 		{"landlock_scope", "Landlock signal and socket scoping", pr.Scope, need(pr.Scope, "An app cannot signal other processes or reach abstract unix sockets outside its sandbox.", "Needs Linux 6.12 or newer.")},
 		{"landlock_udp", "Landlock UDP port rules", pr.UDP, need(pr.UDP, "UDP ports are restricted too.", "Needs Landlock ABI 10; until then UDP is not restricted by Landlock.")},
 		{"seccomp", "Seccomp filter", pr.Seccomp, need(pr.Seccomp, "Dangerous system calls (mount, ptrace, kernel modules, namespaces, …) are blocked.", "The kernel does not support seccomp filters.")},
-		{"no_hardlinks", "Hard links blocked (seccomp)", available && pr.Seccomp, "The seccomp filter denies link and linkat: an app cannot hard-link npme's files or another app's files into its folder."},
+		{"no_hardlinks", "Hard links blocked (seccomp)", available && pr.Seccomp, "Seccomp denies link and linkat: an app cannot hard-link npme's files or another app's files into its folder."},
 		{"no_new_privs", "No new privileges", pr.NoNewPrivs, need(pr.NoNewPrivs, "Set-user-ID programs cannot raise privileges.", "Run the container with --security-opt no-new-privileges.")},
 		{"rlimits", "Resource limits", available, "Processes, open files and file size per app (limits in the app config)."},
 		{"memory_guard", "Container memory guard", pr.CgroupV2 && pr.MemoryLimit, need(pr.CgroupV2 && pr.MemoryLimit,
