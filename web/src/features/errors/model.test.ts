@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { errorSearch, formatRate, parseErrorSearch, rawFiltersForGroup, timerMayMoveRange, type ErrorGroup } from "./model";
+import { errorRange, errorSearch, formatRate, parseErrorSearch, rawFiltersForGroup, timerMayMoveRange, type ErrorGroup } from "./model";
 
 const group = (g: Partial<ErrorGroup>): ErrorGroup => ({
   host_id: "",
@@ -33,6 +33,23 @@ describe("rawFiltersForGroup", () => {
   });
   it("leaves out fields the group does not have", () => {
     expect(rawFiltersForGroup(group({ cause: "dns_failed" }), { range: "1h" })).toEqual({ range: "1h", cause: "dns_failed" });
+  });
+});
+
+describe("errorRange", () => {
+  const now = Date.UTC(2026, 11, 17, 10, 30, 20);
+  const day = 24 * 60 * 60 * 1000;
+  it("clips to the raw retention with 60 minutes of margin", () => {
+    // A list with loaded pages keeps its range while the server's raw start moves on: an hour of reading still fits.
+    const r = errorRange({ range: "30d" }, now, 30);
+    expect(r.clipped).toBe(true);
+    expect(r.from).toBe(Date.UTC(2026, 10, 17, 11, 30));
+    expect(r.from - (now + 59 * 60 * 1000 - 30 * day)).toBeGreaterThan(0);
+  });
+  it("keeps a range that starts later", () => {
+    const r = errorRange({ range: "7d" }, now, 30);
+    expect(r.clipped).toBe(false);
+    expect(r.to - r.from).toBe(7 * day);
   });
 });
 

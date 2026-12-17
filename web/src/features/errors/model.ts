@@ -87,17 +87,21 @@ export function formatRate(percent: number): string {
   return `${rate.format(percent)} %`;
 }
 
+/** Minutes a range clipped to the raw retention starts after the oldest raw row. */
+const RAW_CLIP_MARGIN_MINUTES = 60;
+
 /**
  * The range in unix ms. It ends at the start of the next minute (the current minute is included, as in the analytics).
  * With rawDays (the raw retention), from is moved forward to stay inside it: the API answers 422 for an older start.
- * The 3 minutes of margin cover a now that is up to a minute old and the server clock moving on.
+ * The 60 minutes of margin cover the server's raw start moving on while the range stays: the Raw tab keeps its range
+ * while it holds pages loaded with "Load more" (timerMayMoveRange), and the chart and the next page reuse it.
  */
 export function errorRange(f: ErrorFilters, now: number, rawDays?: number): { from: number; to: number; clipped: boolean } {
   const to = (Math.floor(now / MINUTE_MS) + 1) * MINUTE_MS;
   let from = to - RANGE_MS[f.range];
   let clipped = false;
   if (rawDays !== undefined) {
-    const oldest = (Math.floor((now - rawDays * DAY_MS) / MINUTE_MS) + 3) * MINUTE_MS;
+    const oldest = (Math.floor((now - rawDays * DAY_MS) / MINUTE_MS) + RAW_CLIP_MARGIN_MINUTES) * MINUTE_MS;
     if (from < oldest) {
       from = oldest;
       clipped = true;
