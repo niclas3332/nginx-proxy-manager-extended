@@ -1,0 +1,428 @@
+package main
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
+)
+
+const deployUsage = `usage: npme deploy --site <name|id> [options] <folder|archive>
+       npme deploy --site <name|id> --list | --rollback | --activate-version <version>
+
+The token comes from NPME_TOKEN or --token-file (never from an argument). The address of the admin UI comes
+from NPME_URL or --url; --deploy-url <https://domain/api/deploy> uses the public deploy endpoint of a site host
+instead (upload only).`
+
+// deploy runs "npme deploy": it uploads a folder (packed as tar.gz while streaming) or an archive file to a
+// site, or lists, activates and rolls back versions. getenv gives NPME_TOKEN and NPME_URL; out gets the result lines.
+func deploy(ctx context.Context, getenv func(string) string, args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("deploy", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	var (
+		site, baseURL, deployURL, tokenFile, label, fingerprint, activateVersion string
+		noActivate, dryRun, list, rollback, insecure                             bool
+	)
+	flags.StringVar(&site, "site", "", "")
+	flags.StringVar(&baseURL, "url", "", "")
+	flags.StringVar(&deployURL, "deploy-url", "", "")
+	flags.StringVar(&tokenFile, "token-file", "", "")
+	flags.StringVar(&label, "label", "", "")
+	flags.StringVar(&fingerprint, "fingerprint", "", "")
+	flags.StringVar(&activateVersion, "activate-version", "", "")
+	flags.BoolVar(&noActivate, "no-activate", false, "")
+	flags.BoolVar(&dryRun, "dry-run", false, "")
+	flags.BoolVar(&list, "list", false, "")
+	flags.BoolVar(&rollback, "rollback", false, "")
+	flags.BoolVar(&insecure, "insecure", false, "")
+	// Flags may come before and after the path.
+	var paths []string
+	rest := args
+	for {
+		if err := flags.Parse(rest); err != nil {
+			return fmt.Errorf("%w\n%s", err, deployUsage)
+		}
+		if flags.NArg() == 0 {
+			break
+		}
+		paths = append(paths, flags.Arg(0))
+		rest = flags.Args()[1:]
+	}
+	if site == "" {
+		return fmt.Errorf("--site is required\n%s", deployUsage)
+	}
+	modes := 0
+	for _, on := range []bool{list, rollback, activateVersion != ""} {
+		if on {
+			modes++
+		}
+	}
+	upload := modes == 0
+	if modes > 1 || (!upload && len(paths) > 0) || (upload && len(paths) != 1) {
+		return fmt.Errorf("give exactly one of: a folder or archive, --list, --rollback, --activate-version\n%s", deployUsage)
+	}
+	if insecure && fingerprint != "" {
+		return errors.New("use either --insecure or --fingerprint")
+	}
+
+	token := ""
+	if tokenFile != "" {
+		b, err := os.ReadFile(tokenFile)
+		if err != nil {
+			return fmt.Errorf("read the token file: %w", err)
+		}
+		token = strings.TrimSpace(string(b))
+	} else {
+		token = strings.TrimSpace(getenv("NPME_TOKEN"))
+	}
+	if token == "" {
+		return errors.New("set NPME_TOKEN or --token-file")
+	}
+	if upload && deployURL != "" {
+		if _, err := checkURL(deployURL); err != nil {
+			return fmt.Errorf("--deploy-url: %w", err)
+		}
+	} else {
+		if baseURL == "" {
+			baseURL = getenv("NPME_URL")
+		}
+		if baseURL == "" {
+			return errors.New("set NPME_URL or --url (or --deploy-url for an upload)")
+		}
+		u, err := checkURL(baseURL)
+		if err != nil {
+			return fmt.Errorf("NPME_URL/--url: %w", err)
+		}
+		baseURL = strings.TrimRight(u.String(), "/")
+	}
+
+	client := &http.Client{
+		// No overall timeout (an upload takes as long as it takes); a redirect would send the token elsewhere.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	tc := &tls.Config{MinVersion: tls.VersionTLS12}
+	switch {
+	case insecure:
+		tc.InsecureSkipVerify = true //nolint:gosec // explicit --insecure
+	case fingerprint != "":
+		want := normalizeFingerprint(fingerprint)
+		tc.InsecureSkipVerify = true //nolint:gosec // VerifyConnection pins the certificate instead
+		tc.VerifyConnection = func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 || normalizeFingerprint(tlsself.Fingerprint(cs.PeerCertificates[0].Raw)) != want {
+				return errors.New("the server certificate does not match --fingerprint")
+			}
+			return nil
+		}
+	}
+	client.Transport = &http.Transport{TLSClientConfig: tc, ResponseHeaderTimeout: 30 * time.Second, Proxy: http.ProxyFromEnvironment}
+
+	c := &deployClient{client: client, token: token, out: out}
+	sitePath := baseURL + "/api/v1/sites/" + url.PathEscape(site)
+	q := url.Values{}
+	if dryRun {
+		q.Set("dry_run", "true")
+	}
+	switch {
+	case list:
+		return c.list(ctx, sitePath+"/versions")
+	case rollback:
+		return c.change(ctx, sitePath+"/rollback?"+q.Encode())
+	case activateVersion != "":
+		return c.change(ctx, sitePath+"/versions/"+url.PathEscape(activateVersion)+"/activate?"+q.Encode())
+	}
+
+	q.Set("activate", strconv.FormatBool(!noActivate))
+	if label != "" {
+		q.Set("label", label)
+	}
+	target := sitePath + "/versions?" + q.Encode()
+	if deployURL != "" {
+		q.Set("site", site)
+		target = deployURL + "?" + q.Encode()
+	}
+	body, err := openArchive(paths[0])
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	return c.upload(ctx, target, body)
+}
+
+func checkURL(s string) (*url.URL, error) {
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil, errors.New("must be an http(s) address like https://npme.example.com:8081")
+	}
+	if u.RawQuery != "" || u.User != nil {
+		return nil, errors.New("must not contain a query or credentials")
+	}
+	return u, nil
+}
+
+func normalizeFingerprint(s string) string {
+	return strings.ToUpper(strings.NewReplacer(":", "", " ", "").Replace(strings.TrimSpace(s)))
+}
+
+type deployClient struct {
+	client *http.Client
+	token  string
+	out    io.Writer
+}
+
+type deployVersion struct {
+	ID        string `json:"id"`
+	Number    int    `json:"number"`
+	Label     string `json:"label"`
+	Files     int    `json:"files"`
+	SizeBytes int64  `json:"size_bytes"`
+	Active    bool   `json:"active"`
+	Previous  bool   `json:"previous"`
+}
+
+func (c *deployClient) do(ctx context.Context, method, target string, body io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, target, body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("User-Agent", "npme-cli/"+version.Version)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/octet-stream")
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err // the URL contains the query, not the token, but keep the message short
+		}
+		return nil, err
+	}
+	if resp.StatusCode >= 300 {
+		defer resp.Body.Close()
+		return nil, problemError(resp)
+	}
+	return resp, nil
+}
+
+// problemError turns an error answer into "<detail> (<code>) — <hint>". Other bodies are never echoed.
+func problemError(resp *http.Response) error {
+	var p struct {
+		Detail string `json:"detail"`
+		Code   string `json:"code"`
+		Hint   string `json:"hint"`
+	}
+	b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	msg := fmt.Sprintf("HTTP %d", resp.StatusCode)
+	if json.Unmarshal(b, &p) == nil && p.Detail != "" {
+		msg = p.Detail
+		if p.Code != "" {
+			msg += " (" + p.Code + ")"
+		}
+		if p.Hint != "" {
+			msg += " — " + p.Hint
+		}
+	}
+	if ra := resp.Header.Get("Retry-After"); ra != "" && len(ra) < 20 {
+		msg += " [retry after " + ra + " s]"
+	}
+	return errors.New(msg)
+}
+
+func (c *deployClient) upload(ctx context.Context, target string, body io.Reader) error {
+	resp, err := c.do(ctx, http.MethodPost, target, body)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var res struct {
+		Version   deployVersion `json:"version"`
+		Activated bool          `json:"activated"`
+		DryRun    bool          `json:"dry_run"`
+		URLs      []string      `json:"urls"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&res); err != nil {
+		return fmt.Errorf("read the answer: %w", err)
+	}
+	state := "stored, not live"
+	switch {
+	case res.DryRun:
+		state = "dry run, nothing stored"
+	case res.Activated:
+		state = "live"
+	}
+	fmt.Fprintf(c.out, "Version %d (%d files, %d bytes): %s\n", res.Version.Number, res.Version.Files, res.Version.SizeBytes, state)
+	for _, u := range res.URLs {
+		fmt.Fprintln(c.out, u)
+	}
+	return nil
+}
+
+func (c *deployClient) list(ctx context.Context, target string) error {
+	resp, err := c.do(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var res struct {
+		Versions []deployVersion `json:"versions"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&res); err != nil {
+		return fmt.Errorf("read the answer: %w", err)
+	}
+	for _, v := range res.Versions {
+		marker := ""
+		switch {
+		case v.Active:
+			marker = "live"
+		case v.Previous:
+			marker = "previous"
+		}
+		fmt.Fprintf(c.out, "%d\t%s\t%s\t%d files\t%d bytes\t%s\n", v.Number, v.ID, v.Label, v.Files, v.SizeBytes, marker)
+	}
+	return nil
+}
+
+func (c *deployClient) change(ctx context.Context, target string) error {
+	resp, err := c.do(ctx, http.MethodPost, strings.TrimSuffix(target, "?"), nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var res struct {
+		Version   deployVersion `json:"version"`
+		Activated bool          `json:"activated"`
+		DryRun    bool          `json:"dry_run"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&res); err != nil {
+		return fmt.Errorf("read the answer: %w", err)
+	}
+	if res.DryRun {
+		fmt.Fprintf(c.out, "Dry run: version %d would be live.\n", res.Version.Number)
+	} else {
+		fmt.Fprintf(c.out, "Version %d is live.\n", res.Version.Number)
+	}
+	return nil
+}
+
+// skipDeployEntry reports entries that never belong on a site: version control, macOS metadata.
+func skipDeployEntry(name string) bool {
+	return name == ".git" || name == ".DS_Store" || name == "__MACOSX" || strings.HasPrefix(name, "._")
+}
+
+// openArchive returns the body for path: an archive file as it is, a folder as a tar.gz that is created while
+// the request is sent. Symlinks and other non-regular files in a folder are an error (checked before sending).
+func openArchive(path string) (io.ReadCloser, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return os.Open(path)
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	var files, dirs []string
+	err = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == "." {
+			return nil
+		}
+		if skipDeployEntry(d.Name()) {
+			if d.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		switch {
+		case d.IsDir():
+			dirs = append(dirs, p)
+		case d.Type().IsRegular():
+			files = append(files, p)
+		case d.Type()&fs.ModeSymlink != 0:
+			return fmt.Errorf("%s is a symbolic link; replace it with the real file (links are not deployed)", filepath.FromSlash(p))
+		default:
+			return fmt.Errorf("%s is not a regular file", filepath.FromSlash(p))
+		}
+		return nil
+	})
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	if len(files) == 0 {
+		root.Close()
+		return nil, errors.New("the folder has no files to deploy")
+	}
+	pr, pw := io.Pipe()
+	go func() {
+		defer root.Close()
+		pw.CloseWithError(writeTarGz(pw, root, dirs, files))
+	}()
+	return pr, nil
+}
+
+func writeTarGz(w io.Writer, root *os.Root, dirs, files []string) error {
+	gz := gzip.NewWriter(w)
+	tw := tar.NewWriter(gz)
+	for _, d := range dirs {
+		if err := tw.WriteHeader(&tar.Header{Name: d + "/", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+			return err
+		}
+	}
+	for _, p := range files {
+		if err := addFile(tw, root, p); err != nil {
+			return err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	return gz.Close()
+}
+
+func addFile(tw *tar.Writer, root *os.Root, p string) error {
+	f, err := root.Open(p)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s changed while packing", filepath.FromSlash(p))
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: p, Typeflag: tar.TypeReg, Mode: 0o644, Size: info.Size(), ModTime: info.ModTime()}); err != nil {
+		return err
+	}
+	// A file that grows while packing would break the tar: copy exactly the announced size.
+	n, err := io.Copy(tw, io.LimitReader(f, info.Size()))
+	if err != nil {
+		return err
+	}
+	if n != info.Size() {
+		return fmt.Errorf("%s changed while packing", filepath.FromSlash(p))
+	}
+	return nil
+}

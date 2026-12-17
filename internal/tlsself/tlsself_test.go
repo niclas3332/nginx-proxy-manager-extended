@@ -76,7 +76,7 @@ func TestEnsureCertRegeneratesExpired(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "admin.key"), keyPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	oldFP := fingerprint(der)
+	oldFP := Fingerprint(der)
 	_, fp, err := EnsureCert(dir, nil)
 	if err != nil {
 		t.Fatal(err)

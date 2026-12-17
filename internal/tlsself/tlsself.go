@@ -40,7 +40,7 @@ func EnsureCert(dir string, hosts []string) (cert tls.Certificate, fp string, er
 		if leaf, err := x509.ParseCertificate(c.Certificate[0]); err == nil && time.Now().Before(leaf.NotAfter) {
 			c.Leaf = leaf
 			if coversHosts(leaf, hosts) {
-				return c, fingerprint(c.Certificate[0]), nil
+				return c, Fingerprint(c.Certificate[0]), nil
 			}
 		}
 	}
@@ -99,7 +99,7 @@ func EnsureCert(dir string, hosts []string) (cert tls.Certificate, fp string, er
 	if err != nil {
 		return tls.Certificate{}, "", fmt.Errorf("parse certificate: %w", err)
 	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, fingerprint(der), nil
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, Fingerprint(der), nil
 }
 
 // coversHosts reports whether every non-empty entry of hosts is a DNS or IP SAN of leaf.
@@ -161,7 +161,8 @@ func writeAtomic(path string, data []byte) error {
 	return nil
 }
 
-func fingerprint(der []byte) string {
+// Fingerprint is the SHA-256 of a DER certificate as colon-separated uppercase hex (the format of the startup log).
+func Fingerprint(der []byte) string {
 	sum := sha256.Sum256(der)
 	h := strings.ToUpper(hex.EncodeToString(sum[:]))
 	parts := make([]string, 0, len(sum))

@@ -76,6 +76,14 @@ func main() {
 			fmt.Fprintln(os.Stderr, "reset-admin:", err)
 			os.Exit(1)
 		}
+	case "deploy":
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		err := deploy(ctx, os.Getenv, os.Args[2:], os.Stdout)
+		stop()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "deploy:", err)
+			os.Exit(1)
+		}
 	default:
 		usage()
 		os.Exit(2)
@@ -83,7 +91,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: npme <serve|genkey|openapi|healthcheck|reset-admin [--admin-port-only]|version>")
+	fmt.Fprintln(os.Stderr, "usage: npme <serve|genkey|openapi|healthcheck|reset-admin [--admin-port-only]|deploy --site <site> <folder|archive>|version>")
 }
 
 // randomString returns n random characters from keyAlphabet ([A-Za-z0-9]).
