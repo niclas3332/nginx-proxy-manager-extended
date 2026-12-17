@@ -54,8 +54,9 @@ type Metrics struct {
 	siteDeploys       *prometheus.CounterVec
 	siteReleaseChecks *prometheus.CounterVec
 
-	appRestarts *prometheus.CounterVec
-	appBuilds   *prometheus.CounterVec
+	appRestarts   *prometheus.CounterVec
+	appBuilds     *prometheus.CounterVec
+	appGuardStops prometheus.Counter
 
 	mu    sync.Mutex
 	seen  map[string]struct{} // host IDs that may have per-host series
@@ -167,6 +168,10 @@ func New() *Metrics {
 			Name: "npme_app_builds_total",
 			Help: "App builds, by result (ok, failed).",
 		}, []string{"result"}),
+		appGuardStops: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "npme_app_guard_stops_total",
+			Help: "Apps stopped by the container memory guard.",
+		}),
 		seen:  map[string]struct{}{},
 		names: map[string]string{},
 	}
@@ -212,7 +217,7 @@ func New() *Metrics {
 		m.errorLogLines, m.errorCauses, m.errorsDropped,
 		m.scannerHits, m.scannerBlocks, m.scannerBlocked,
 		m.siteDeploys, m.siteReleaseChecks,
-		m.appRestarts, m.appBuilds,
+		m.appRestarts, m.appBuilds, m.appGuardStops,
 	)
 	return m
 }
@@ -375,6 +380,84 @@ func (m *Metrics) AppRestart(app, reason string) { m.appRestarts.WithLabelValues
 
 // AppBuild counts one finished app build: result is ok or failed.
 func (m *Metrics) AppBuild(result string) { m.appBuilds.WithLabelValues(result).Inc() }
+
+// GuardStop counts one app stopped by the container memory guard.
+func (m *Metrics) GuardStop() { m.appGuardStops.Inc() }
+
+// AppMetric is one app for the app gauges: its name, whether it is running and healthy, and its last resource sample.
+type AppMetric struct {
+	App         string
+	Up          bool
+	MemoryBytes int64
+	CPURatio    float64
+	Processes   int
+}
+
+// RegisterApps adds npme_app_up{app}, npme_app_memory_bytes{app}, npme_app_cpu_ratio{app} and
+// npme_app_processes{app}; list runs at scrape time and must only read memory. A nil list registers nothing. Call it
+// at most once.
+func (m *Metrics) RegisterApps(list func() []AppMetric) {
+	if list == nil {
+		return
+	}
+	upDesc := prometheus.NewDesc("npme_app_up", "1 if the app is running and healthy, else 0.", []string{"app"}, nil)
+	memDesc := prometheus.NewDesc("npme_app_memory_bytes", "Resident memory (RSS) of all processes of the app.", []string{"app"}, nil)
+	cpuDesc := prometheus.NewDesc("npme_app_cpu_ratio", "CPU use of the app in cores (1 = one core fully used).", []string{"app"}, nil)
+	procDesc := prometheus.NewDesc("npme_app_processes", "Processes of the app.", []string{"app"}, nil)
+	each := func(fn func(a AppMetric)) {
+		done := map[string]struct{}{}
+		for _, a := range list() {
+			if _, dup := done[a.App]; dup {
+				continue // a duplicate series would fail the whole scrape
+			}
+			done[a.App] = struct{}{}
+			fn(a)
+		}
+	}
+	gauge := func(desc *prometheus.Desc, value func(a AppMetric) float64) *funcCollector {
+		return &funcCollector{desc: desc, collect: func(ch chan<- prometheus.Metric) {
+			each(func(a AppMetric) { ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, value(a), a.App) })
+		}}
+	}
+	m.reg.MustRegister(
+		gauge(upDesc, func(a AppMetric) float64 {
+			if a.Up {
+				return 1
+			}
+			return 0
+		}),
+		gauge(memDesc, func(a AppMetric) float64 { return float64(a.MemoryBytes) }),
+		gauge(cpuDesc, func(a AppMetric) float64 { return a.CPURatio }),
+		gauge(procDesc, func(a AppMetric) float64 { return float64(a.Processes) }),
+	)
+}
+
+// ContainerMemory is the memory of npme's container: Known is false without cgroup v2 (no series), HasLimit false
+// without a memory limit (no limit series).
+type ContainerMemory struct {
+	WorkingSet, Limit int64
+	Known, HasLimit   bool
+}
+
+// RegisterContainerMemory adds npme_container_memory_working_set_bytes and npme_container_memory_limit_bytes; get
+// runs at scrape time and must only read memory. A nil get registers nothing. Call it at most once.
+func (m *Metrics) RegisterContainerMemory(get func() ContainerMemory) {
+	if get == nil {
+		return
+	}
+	wsDesc := prometheus.NewDesc("npme_container_memory_working_set_bytes",
+		"Memory of the container without inactive page cache (cgroup v2 memory.current - inactive_file).", nil, nil)
+	limDesc := prometheus.NewDesc("npme_container_memory_limit_bytes", "Memory limit of the container (cgroup v2 memory.max).", nil, nil)
+	m.reg.MustRegister(&funcCollector{desc: wsDesc, collect: func(ch chan<- prometheus.Metric) {
+		if c := get(); c.Known {
+			ch <- prometheus.MustNewConstMetric(wsDesc, prometheus.GaugeValue, float64(c.WorkingSet))
+		}
+	}}, &funcCollector{desc: limDesc, collect: func(ch chan<- prometheus.Metric) {
+		if c := get(); c.Known && c.HasLimit {
+			ch <- prometheus.MustNewConstMetric(limDesc, prometheus.GaugeValue, float64(c.Limit))
+		}
+	}})
+}
 
 // RegisterSiteStorage adds npme_site_storage_bytes (the size of all stored site versions). A nil bytes registers
 // nothing. Call it at most once.

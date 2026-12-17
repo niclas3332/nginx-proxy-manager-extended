@@ -143,7 +143,7 @@ const (
 	DeployFailed    = "failed"
 )
 
-// Sample is one measurement of an app's resource use (filled by the monitor, Task 11).
+// Sample is one measurement of an app's resource use by the monitor: RSS in bytes, CPU in cores, live processes.
 type Sample struct {
 	Time      time.Time
 	RSS       int64
@@ -211,6 +211,7 @@ type Service struct {
 	now       func() time.Time
 	log       *slog.Logger
 	logs      *LogStore
+	mon       *Monitor
 
 	// Timings (Ruling 19); export_test.go shortens them.
 	poll         time.Duration // health poll of a new instance
@@ -270,6 +271,7 @@ func New(o Options) *Service {
 		modes: map[string]int{}, appLocks: map[string]*sync.Mutex{}, lingering: map[string]*Instance{},
 	}
 	s.opCtx, s.opCancel = context.WithCancel(context.Background())
+	s.mon = newMonitor("/proc", "/sys/fs/cgroup", s)
 	return s
 }
 
@@ -372,12 +374,19 @@ func (s *Service) Load(ctx context.Context) error {
 }
 
 // Run starts a supervisor for every app, starts the apps whose desired state is running (except those the memory
-// guard stopped) and runs the build queue until ctx ends. Then the supervisors stop what still runs (Shutdown has
-// normally stopped everything before).
+// guard stopped), registers the app and container gauges and runs the build queue and the memory monitor until ctx
+// ends. Then the supervisors stop what still runs (Shutdown has normally stopped everything before).
 func (s *Service) Run(ctx context.Context) {
 	if !s.available {
 		<-ctx.Done()
 		return
+	}
+	if s.metrics != nil {
+		s.metrics.RegisterApps(s.mon.appMetrics)
+		s.metrics.RegisterContainerMemory(func() metrics.ContainerMemory {
+			c := s.mon.Container()
+			return metrics.ContainerMemory{WorkingSet: c.WorkingSet, Limit: c.Limit, Known: c.V2, HasLimit: c.HasLimit}
+		})
 	}
 	rctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -396,10 +405,14 @@ func (s *Service) Run(ctx context.Context) {
 	}
 	s.mu.Lock()
 	if !s.closed {
-		s.runWG.Add(1)
+		s.runWG.Add(2)
 		go func() {
 			defer s.runWG.Done()
 			s.buildWorker(rctx)
+		}()
+		go func() {
+			defer s.runWG.Done()
+			s.mon.Run(rctx)
 		}()
 	}
 	s.mu.Unlock()
@@ -967,6 +980,9 @@ func (s *Service) view(ctx context.Context, a App, hl []hosts.Host) (AppView, er
 	}
 	out.RestartRequired = s.restartRequired[a.ID]
 	s.mu.Unlock()
+	if smp, ok := s.mon.latest(a.ID); ok {
+		out.Resources = &smp
+	}
 	return out, nil
 }
 
