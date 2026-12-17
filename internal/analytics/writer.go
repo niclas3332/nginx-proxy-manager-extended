@@ -62,6 +62,7 @@ type Writer struct {
 	domains                                           map[string]int64
 	paths, agents, refs                               map[int64]int64 // text hash → id
 	asns                                              map[uint32]string
+	nextError                                         int64 // 0 = not loaded yet (StoreErrors)
 	lastErrLog                                        time.Time
 	shutdownDrops                                     int
 }

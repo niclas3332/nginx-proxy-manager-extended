@@ -66,8 +66,9 @@ func (j *Jobs) execChunks(ctx context.Context, stmt string, args []any, after fu
 
 // Retention deletes raw rows older than raw_retention_days that the rollup
 // has passed (id <= rollup:last_id) and whose UTC day is closed (day <=
-// rollup:closed_day), minute buckets older than 7 days and hour buckets older
-// than 365 days. Day rollups, visitors and top lists are kept forever.
+// rollup:closed_day), error rows older than raw_retention_days, minute buckets
+// older than 7 days and hour buckets older than 365 days. Day rollups,
+// visitors and top lists are kept forever.
 func (j *Jobs) Retention(ctx context.Context) error {
 	now := j.now().UnixMilli()
 	cutoff := now - int64(j.settings().RawRetentionDays)*dayMS
@@ -98,6 +99,11 @@ func (j *Jobs) Retention(ctx context.Context) error {
 		return fmt.Errorf("retention: %w", err)
 	}
 
+	// Error rows have no rollup: they go at the raw cutoff.
+	if _, err := j.execChunks(ctx, "DELETE FROM an_errors WHERE id IN (SELECT id FROM an_errors WHERE ts < ? LIMIT "+
+		strconv.Itoa(jobChunk)+")", []any{cutoff}, nil); err != nil {
+		return fmt.Errorf("retention errors: %w", err)
+	}
 	if closedEnd > 0 && lastID > 0 {
 		before := min(cutoff, closedEnd)
 		if _, err := j.execChunks(ctx, "DELETE FROM an_requests WHERE id IN (SELECT id FROM an_requests WHERE ts < ? AND id <= ? LIMIT "+
