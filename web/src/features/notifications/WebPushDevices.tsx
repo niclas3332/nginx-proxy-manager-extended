@@ -72,8 +72,11 @@ export function WebPushDevices({
       try {
         await addPushSubscription(channel.id, sub);
       } catch (e) {
-        // No orphan push subscription in the browser when the server did not store it.
-        await unsubscribeBrowser().catch(() => undefined);
+        // No orphan push subscription in the browser when the server did not store it. A subscription the
+        // browser already had before (same endpoint hash, maybe used by another channel) stays.
+        if ((await sha256Hex(sub.endpoint)) !== own.data) {
+          await unsubscribeBrowser().catch(() => undefined);
+        }
         throw e;
       }
       toast({ title: "This browser is subscribed", description: channel.name });

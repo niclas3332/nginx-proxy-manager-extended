@@ -31,8 +31,19 @@ export async function subscribeBrowser(
   if ((await Notification.requestPermission()) !== "granted") {
     throw new Error("permission_denied");
   }
-  const reg = await navigator.serviceWorker.getRegistration("/");
-  if (!reg) throw new Error("The service worker is not registered. Reload the page and try again.");
+  const notReady = () =>
+    new Error("The service worker is not ready. Reload the page and try again.");
+  let reg = await navigator.serviceWorker.getRegistration("/");
+  if (!reg) throw notReady();
+  if (!reg.active) {
+    // Registered but still installing: wait for it, but not forever.
+    const ready = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 10_000)),
+    ]);
+    if (!ready?.active) throw notReady();
+    reg = ready;
+  }
   const options = {
     userVisibleOnly: true,
     applicationServerKey: base64urlToBytes(publicKey),
@@ -41,9 +52,10 @@ export async function subscribeBrowser(
   try {
     sub = await reg.pushManager.subscribe(options);
   } catch (e) {
-    // An old subscription with another VAPID key blocks subscribe(): drop it and retry once.
-    if (!(e instanceof DOMException && e.name === "InvalidStateError")) throw e;
-    await (await reg.pushManager.getSubscription())?.unsubscribe();
+    // An existing subscription with another VAPID key blocks subscribe(): drop it and retry once.
+    const existing = await reg.pushManager.getSubscription();
+    if (!(e instanceof DOMException && e.name === "InvalidStateError") || !existing) throw e;
+    await existing.unsubscribe();
     sub = await reg.pushManager.subscribe(options);
   }
   const json = sub.toJSON();
