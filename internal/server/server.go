@@ -229,7 +229,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// from the first Apply).
 	startState, startStateErr := repo.LoadState(ctx, st.DB)
 	if startStateErr != nil {
-		log.Error("analytics: load hosts", "error", startStateErr)
+		log.Error("load hosts at start-up: analytics, error reporting and the scanner never-block set get the hosts only at the first apply", "error", startStateErr)
 	} else {
 		an.SetHosts(startState)
 	}
