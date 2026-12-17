@@ -40,6 +40,7 @@ services:
       - no-new-privileges:true
     sysctls:
       net.unix.max_dgram_qlen: 512 # keeps request bursts in the analytics
+      net.ipv4.ping_group_range: "0 2147483647" # ping monitors (ICMP without extra privileges)
     stop_grace_period: 30s # time to store the last requests on stop
 
 secrets:

@@ -13,11 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Web Push and an installable admin UI (PWA) on the admin domain.
 - Daily update check against the GitHub releases of this project. `NPME_UPDATE_CHECK=off` turns it off.
 - Notification metrics (`npme_notification_*`) and 17 MCP tools for notifications.
+- Uptime monitoring: HTTP, TCP, ping and certificate monitors, default checks for every proxy and TCP stream host, passive checks from the real traffic (upstream error rate), incidents, uptime percentages over 24 hours to 365 days, the events `uptime.monitor_down` and `uptime.monitor_up`, metrics (`npme_uptime_*`) and 19 MCP tools.
+- Status pages: the host kind `status` serves a public page with the state, uptime and recent incidents of the monitors you choose, under your own domain.
 
 ### Changed
 
 - New scopes `notifications:read` and `notifications:delete`. The `ai-agent` token preset includes `notifications:read`.
 - The image honours `TZ` without a system time zone database.
+- New scopes `uptime:write` and `uptime:delete` (sensitive). The `ai-agent` token preset includes `uptime:write`.
+- After the upgrade, every proxy host and every TCP stream host gets default checks. They only read from the upstream and from your traffic; turn this off in Settings → Uptime (existing checks stay, pause the ones you do not want).
+- The Compose files set `net.ipv4.ping_group_range`, which ping monitors need.
 
 ## [0.1.0] - 2026-12-17
 

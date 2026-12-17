@@ -69,10 +69,11 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Setup wizard**: after the first login, six steps to your own admin domain with HTTPS: two-factor login, domain (with a DNS and port 80 check), Let's Encrypt certificate, admin host, switch to HTTPS, admin port. Each step says why it matters. Skip it at any time; Settings starts it again.
 - **Dashboard**: requests of the last 24 hours, things that need attention (certificates, nginx), hosts and top domains.
 - **Analytics**: totals, time series, world map and top lists for any range, with filters in the URL. **Requests** lists single stored requests with all details and a CSV export, **Live** shows new requests as nginx answers them.
-- **Hosts**: proxy, redirect, stream, 404 and admin hosts. Every change shows the nginx config diff before it is saved.
+- **Hosts**: proxy, redirect, stream, 404, admin and status page hosts. Every change shows the nginx config diff before it is saved.
 - **Access lists**, **Networks**, **Proxy profiles**: logins and IP rules, named CIDR lists, and trusted proxies that send the real client IP.
 - **Certificates**, **DNS credentials**: Let's Encrypt (HTTP-01 or DNS-01) and uploaded certificates, and the DNS provider keys for DNS-01.
 - **Notifications**: channels, rules and the history of sent notifications (see [Notifications](#notifications)).
+- **Uptime**: monitors, incidents and status pages (see [Uptime monitoring](#uptime-monitoring)). The hosts list shows a status dot per host and the dashboard an uptime card.
 - **Tokens**: API tokens with scopes and resource grants.
 - **Audit log**: who changed what and when.
 - **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
@@ -314,7 +315,7 @@ IP geolocation by DB-IP, https://db-ip.com, licensed CC BY 4.0. `npme` downloads
 
 ## Metrics
 
-`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
+`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
 
 `/metrics` needs a session or a token with the `metrics:read` scope on all resources (included in the `analytics-readonly` preset). `NPME_METRICS_PUBLIC=1` serves it without authentication on the admin port only (`NPME_ADMIN_ALLOW` still applies); through an admin host, `/metrics` always needs `metrics:read`. When the admin port is limited to this machine (see [Security](#security)), scrape `https://<admin domain>/metrics` with a token instead.
 
@@ -414,6 +415,84 @@ Functions: `json` writes any value as JSON (with quotes), `truncate` cuts a text
 {"text": {{json (truncate 200 .Title)}}, "severity": {{json .Severity}}, "hosts": [{{range $i, $h := .Hosts}}{{if $i}},{{end}}{{json $h.Name}}{{end}}], "cert": {{json .Fields.certificate_name}}}
 ```
 
+## Uptime monitoring
+
+npme checks whether your services answer and tells you when they do not. Open **Uptime** in the web UI (needs `uptime:read`; changing needs `uptime:write`, deleting `uptime:delete`). A **monitor** runs a check at an interval, keeps the state, and opens an **incident** when the monitor goes down. A monitor can be bound to a host (then it follows the host grants of tokens) or stand alone.
+
+### Monitor types
+
+| Type | What it checks | Options (default) |
+|---|---|---|
+| `http` | An HTTP or HTTPS URL (no user name or password in the URL) | method `GET` or `HEAD` (`GET`); expected status as codes and ranges, up to 10 parts, for example `200-399` (`200-399`); optional keyword, mode `present` or `absent`, searched case-sensitively in the first 1 MiB of the decoded body; maximum response time in ms (`0` = off); follow redirects, at most 5 (on); verify the TLS certificate (on); optional `Host` header. No custom headers, no credentials. |
+| `tcp` | A TCP connection to host and port | host, port |
+| `ping` | ICMP echo to a host: 3 requests 500 ms apart, up when one reply arrives | host |
+| `cert` | The TLS certificate of host and port | port (`443`), server name for SNI (the host), warn when fewer than `days` days are left (14, 1 to 365), verify chain and name (on) |
+| `passive` | The real traffic of a host (see below) | error rate in percent (50, 5 to 100), minimum requests (10, 1 to 100000), window in minutes (5, 1 to 60) |
+
+Common settings: interval 20 to 86400 seconds (default 60; `cert` 6 hours; `passive` always 60 seconds), timeout 1 to 60 seconds and shorter than the interval (default 10; `cert` 15), failure threshold 1 to 10 (default 3; `passive` 2), severity `warning` or `critical` (default `warning`). An `http` check on an HTTPS URL also remembers the expiry date of the certificate. At most 1000 monitors.
+
+### Default checks
+
+Every proxy host gets two monitors by itself, and every stream host with protocol `tcp` or `both` gets one TCP monitor. Redirect, 404, admin and status page hosts and UDP-only streams get none.
+
+- **HTTP check** (named like the host): npme asks the **upstream directly**, the way nginx does: scheme, forward host and port of the host, with the first domain as `Host` header, TLS certificate not verified, no redirects followed. Any answer below 500 counts as up (`100-499`). It does not go through nginx on purpose: the host's network restriction, access list or HTTPS redirect would answer 403, 401 or 301 instead of your service, and every probe would show up in your analytics. nginx itself is covered by `/healthz` and the metric `npme_nginx_up`. A broken nginx server block of one host (for example a faulty snippet) is therefore not found by this check: add an `http` monitor with the public URL for that.
+- **Traffic check** (named `<host> (traffic)`): see the next section.
+- **TCP check** for stream hosts.
+
+They follow the host: the name, URL, `Host` header and port change with the host, and they are deleted with the host (with their results and incidents). Those fields are read-only on the monitor; interval, timeout, threshold, severity and the other options can be changed. A default check cannot be deleted (409 `managed_monitor`). To opt out for one host, **pause** its monitor; it stays paused. **Settings → Uptime** switches the default checks for new hosts off (HTTP and TCP, and traffic checks separately). Turning a setting off creates no new default checks and keeps the existing ones. After an upgrade from a version without uptime monitoring, every existing host gets its checks. Changes of default checks are not written to the audit log (the host change is). The dot in the hosts list shows the worst state of the default checks of a host only, not of monitors that you added yourself.
+
+### Traffic checks (passive)
+
+A traffic check does not send requests. It counts what nginx saw: for every minute, the requests that reached the upstream and how many of them failed (the upstream answered 5xx, or nginx could not reach it). Every minute it looks at the window (default 5 minutes). It fails when there are at least `min_requests` requests and the share of failed requests is at least `error_rate_percent`; the error text is for example `error rate 62% (31 of 50 requests)`. Little or no traffic is a success, so a down traffic check recovers when requests stop; the active check decides then. The threshold is absolute (no comparison with earlier days). A host whose upstream normally answers half of its requests with a 5xx would be down all the time: raise the threshold or pause the check. It uses the access log, so it also works with `NPME_ANALYTICS=off`, at every privacy level.
+
+### States, incidents and uptime
+
+States: `pending` (no result yet), `up`, `down`, `unknown` (the check cannot run, for example ping without permission), `paused`.
+
+- A failed check does not change the state at once. After `failure threshold` failures in a row the monitor goes `down` and an incident opens. While a monitor is failing but not yet down, the next check runs after the interval or 30 seconds, whichever is shorter, so a 60 second monitor with threshold 3 is down about 60 seconds after the first failure. One successful check sets it `up` and closes the incident. `unknown` never closes an incident.
+- Pausing a monitor (or disabling its host) closes an open incident without a message. Resuming sets it `pending`.
+- **Check now** runs one check at once and shows the result (10 per minute). On a paused monitor it runs, but returns the state `paused` and stores nothing.
+- **Uptime %** = checks in state `up` / (checks in state `up` + checks in state `down`). Checks count in the state the monitor has after the check, so a failed check below the threshold counts as up. `pending`, `unknown` and paused time are not counted; without checks the value is empty. It is shown with two decimals for 24 hours, 7, 30 and 365 days. Daily values use the time zone of the container (`TZ`).
+- **Retention:** single results are kept 7 days (Settings → Uptime, 1 to 90 days). Hourly sums and closed incidents are kept 400 days. Results are stored in the configuration database (SQLite or PostgreSQL); a check result reaches the database within about 2 seconds, the shown state is current at once.
+- Checks start at a random time after the start, at most 16 run at the same time. State, failures and open incidents survive a restart.
+
+### Notifications
+
+Two events for the [Notifications](#notifications) rules:
+
+| ID | Name | Severity | Host filter | Key |
+|---|---|---|---|---|
+| `uptime.monitor_down` | Monitor down | the severity of the monitor (`warning` or `critical`) | yes (the host of the monitor) | monitor ID |
+| `uptime.monitor_up` | Monitor up again | info | yes | monitor ID |
+
+A monitor with severity `critical` is also sent during quiet hours. Each outage sends one message; there is no reminder while it lasts. **Flap guard:** a down message is sent only when the last one of this monitor is at least 15 minutes old. A monitor that goes down again sooner gets an incident without a message, and the message follows once the incident has lasted until the 15 minutes have passed (at most 15 minutes late); an up message is sent only for incidents that were announced. Messages never contain the target of the check, only the monitor name, type, cause and times.
+
+### Ping (ICMP)
+
+npme sends ping only through unprivileged ping sockets, never with raw sockets or `NET_RAW`. The kernel setting `net.ipv4.ping_group_range` must include the group of npme. Docker sets it for every container by itself (Docker 20.10 or newer, own network namespace), and the Compose files set it again for clarity:
+
+```yaml
+    sysctls:
+      net.ipv4.ping_group_range: "0 2147483647"
+```
+
+With `docker run`: `--sysctl net.ipv4.ping_group_range="0 2147483647"`. With `--network host` the setting of the Docker host applies: set it there (`sysctl -w net.ipv4.ping_group_range="0 2147483647"`, and in `/etc/sysctl.d/` to keep it). With user namespace remapping the container is not allowed to set it: set it on the host as well. If ping is not permitted, ping monitors show the state `unknown` with the error `ICMP not permitted`, count as neither up nor down and open no incident. Settings → Uptime shows whether ping works, and npme logs a warning at start when ping monitors exist and ping is not available.
+
+### Status pages
+
+A status page is a public page with the state of the monitors you choose, under your own domain, without a login.
+
+1. Create a host of kind **Status page** (Hosts → New host). It is a normal host: domains, certificate, HTTPS options, network restriction and access list work as for other hosts. Its only content is the status page, nginx forwards only `GET` and `HEAD`.
+2. Open **Uptime → Status pages**, create a page, choose the status host, a title, a description, how many days of history to show (30, 60 or 90) and the monitors (with a label each; the default is the monitor name when you save). A page without host is a draft.
+
+The page link in the list is `http://` as long as the status host has no certificate. Edits show up on the public page within 60 seconds (the page is built at most once per minute per page, so many visitors cause one database read per minute).
+
+What is public: the title, the description, the overall state (`operational`, `degraded` or `down`), for every listed monitor its label, state (`up`, `down`, `unknown` or `paused`), uptime over the history and one bar per day, and the incidents of the last 14 days (label, start, end or ongoing, duration). Never public: targets, URLs, host names, IDs, error texts, causes and response times. The HTML page needs no JavaScript and refreshes itself every 60 seconds. `/status.json` returns the same data as JSON. Everything else on the status host (admin API, MCP, UI, `/metrics`) does not exist.
+
+### Outbound connections
+
+Monitors are created by users with `uptime:write` and may point at your LAN or at this machine, so private and loopback targets are allowed. What is limited is what comes back: only `GET` and `HEAD`, no request body, no custom headers except `Host`, no proxy from the environment, and the answer is read only to find a keyword and never stored or returned. Errors are one of a fixed list of short texts (for example `timeout`, `connection refused`, `HTTP 503`), never addresses, URLs or response content.
+
 ## MCP server (AI agents)
 
 npme serves the Model Context Protocol at `/mcp` (Streamable HTTP, stateless, JSON responses, POST only), on the admin port and through the admin host. Every tool runs one REST operation in process, so permissions, validation, errors and the audit log are the same as for the REST API.
@@ -430,9 +509,10 @@ Tools by group (an agent only sees the tools its token allows):
 | DNS providers and credentials | `list_dns_providers`, `get_dns_provider`, `list_dns_credentials`, `get_dns_credential`, `create_dns_credential`, `update_dns_credential`, `delete_dns_credential` |
 | Analytics | `get_analytics_summary`, `get_analytics_timeseries`, `get_analytics_top`, `list_analytics_requests`, `get_analytics_settings`, `update_analytics_settings` |
 | Notifications | `list_notification_event_types`, `list_notification_channel_types`, `list_notification_channels`, `get_notification_channel`, `create_notification_channel`, `update_notification_channel`, `delete_notification_channel`, `test_notification_channel`, `list_notification_rules`, `get_notification_rule`, `create_notification_rule`, `update_notification_rule`, `delete_notification_rule`, `list_notification_events`, `get_notification_settings`, `update_notification_settings`, `get_update_status` |
+| Uptime | `list_uptime_monitors`, `get_uptime_monitor`, `create_uptime_monitor`, `update_uptime_monitor`, `delete_uptime_monitor`, `pause_uptime_monitor`, `resume_uptime_monitor`, `check_uptime_monitor`, `list_uptime_results`, `get_uptime_history`, `list_uptime_incidents`, `get_uptime_overview`, `get_uptime_settings`, `update_uptime_settings`, `list_status_pages`, `get_status_page`, `create_status_page`, `update_status_page`, `delete_status_page` |
 | System | `list_audit`, `nginx_status`, `nginx_config`, `get_me`, `list_token_scopes` |
 
-Not available through MCP: tokens, login and sessions, the live view, CSV export, the NPM importer and Web Push subscriptions (they need a browser). Sites, apps, uptime, errors and config export come with later phases.
+Not available through MCP: tokens, login and sessions, the live view, CSV export, the NPM importer and Web Push subscriptions (they need a browser). Sites, apps, errors and config export come with later phases.
 
 ### Token
 
@@ -607,7 +687,6 @@ Update with Compose: `docker compose pull && docker compose up -d` (PostgreSQL v
 Planned for phase 2:
 
 - Static sites (with a CLI deploy)
-- Uptime checks
 - Error grouping
 - Scanner blocker
 - Backups

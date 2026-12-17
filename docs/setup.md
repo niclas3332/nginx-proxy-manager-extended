@@ -99,7 +99,7 @@ echo "postgres://npme:$(cat secrets/postgres_password)@db:5432/npme?sslmode=disa
 docker compose -f compose.postgres.yaml up -d
 ```
 
-Both files run npme with a read-only system, without extra privileges, with a larger queue for request logs (`net.unix.max_dgram_qlen`, so the analytics keep every request during bursts) and with 30 seconds to stop (so npme can store the last requests). The nginx cache lives in RAM (`/tmp`); set `NPME_RUN_DIR=/data/run` for a cache on disk. To use the NPM importer with a folder, add your Nginx Proxy Manager folder as a read-only volume (the commented line `/path/to/npm:/import:ro` in the file).
+Both files run npme with a read-only system, without extra privileges, with a larger queue for request logs (`net.unix.max_dgram_qlen`, so the analytics keep every request during bursts), with ping allowed for unprivileged users (`net.ipv4.ping_group_range`, for ping monitors) and with 30 seconds to stop (so npme can store the last requests). The nginx cache lives in RAM (`/tmp`); set `NPME_RUN_DIR=/data/run` for a cache on disk. To use the NPM importer with a folder, add your Nginx Proxy Manager folder as a read-only volume (the commented line `/path/to/npm:/import:ro` in the file).
 
 ## 3. Get the setup code
 
@@ -243,6 +243,10 @@ Docker Compose: `docker compose pull && docker compose up -d` (PostgreSQL: `dock
 ### Get notified
 
 npme can warn you about failed certificates, logins from a new address and a broken nginx configuration. Open **Notifications**, create a channel (for example e-mail, ntfy or Telegram), then create a rule that sends the events you care about to this channel, and press **Send test**. For push messages in your browser, create a channel of the type "Browser push", open npme on your admin domain and press **Subscribe this browser**; this works only on the admin domain, not on port 8081. Details are in the [README](../README.md#notifications).
+
+### Watch your services
+
+npme checks your hosts by itself: every proxy host and TCP stream host gets default checks, and the **Uptime** page and the dot in the hosts list show the result without any setup. They ask the upstream directly, so they do not appear in your analytics. Add your own monitors on **Uptime → Monitors** (for example the public address of a site, a certificate expiry check or a ping), and send `Monitor down` and `Monitor up again` to a channel in **Notifications**. To show the state to other people, create a status page in two steps: create a host of kind **Status page** (own domain and certificate), then open **Uptime → Status pages**, create a page for this host and choose the monitors. Details are in the [README](../README.md#uptime-monitoring).
 
 ### Next steps
 
