@@ -194,7 +194,7 @@ func validateChannel(c *Channel) error {
 	case "webhook":
 		return validateWebhook(c)
 	case "ntfy":
-		if err := validateServerURL("config.server_url", c.Config["server_url"]); err != nil {
+		if err := validatePlainServerURL("config.server_url", c.Config["server_url"]); err != nil {
 			return err
 		}
 		c.Config["server_url"] = strings.TrimRight(c.Config["server_url"], "/")
@@ -202,7 +202,7 @@ func validateChannel(c *Channel) error {
 			return invalid("secrets.topic", "may only contain letters, digits, _ and -")
 		}
 	case "gotify":
-		if err := validateServerURL("config.server_url", c.Config["server_url"]); err != nil {
+		if err := validatePlainServerURL("config.server_url", c.Config["server_url"]); err != nil {
 			return err
 		}
 		c.Config["server_url"] = strings.TrimRight(c.Config["server_url"], "/")
@@ -268,6 +268,18 @@ func validateServerURL(field, s string) error {
 	u, err := url.Parse(s)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return invalid(field, "must be an http:// or https:// URL")
+	}
+	return nil
+}
+
+// validatePlainServerURL is for non-secret server URLs (returned in plaintext): no userinfo, query or fragment.
+func validatePlainServerURL(field, s string) error {
+	if err := validateServerURL(field, s); err != nil {
+		return err
+	}
+	u, _ := url.Parse(s)
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(s, "#") {
+		return invalid(field, "must not contain a user name, password, query or fragment")
 	}
 	return nil
 }

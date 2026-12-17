@@ -61,10 +61,11 @@ func TestTemplates(t *testing.T) {
 	}
 
 	for name, src := range map[string]string{
-		"define":   `{{define "a"}}{{template "a"}}{{end}}{{template "a"}}`,
-		"block":    `{{block "b" .}}x{{end}}`,
-		"printf":   `{{printf "%s" .Title}}`,
-		"too long": strings.Repeat("x", 9<<10),
+		"define":    `{{define "a"}}{{template "a"}}{{end}}{{template "a"}}`,
+		"block":     `{{block "b" .}}x{{end}}`,
+		"printf":    `{{printf "%s" .Title}}`,
+		"too long":  strings.Repeat("x", 9<<10),
+		"range int": `{{range 100000000}}{{end}}`,
 	} {
 		if _, err := parseTemplate(src); !errors.Is(err, ErrInvalidTemplate) {
 			t.Errorf("%s: err = %v, want ErrInvalidTemplate", name, err)
@@ -72,6 +73,25 @@ func TestTemplates(t *testing.T) {
 	}
 	if _, err := parseTemplate(`{{range $i := .Hosts}}{{end}}`); err != nil {
 		t.Errorf("variables: %v", err)
+	}
+	for _, src := range []string{`{{truncate 10 .Title}}`, `{{.Title | truncate 10}}`} {
+		if _, err := parseTemplate(src); err != nil {
+			t.Errorf("%s: %v", src, err)
+		}
+	}
+	bad := webhook(map[string]string{"format": "custom", "template": `{{printf "x"}}`})
+	if err := validateChannel(&bad); !errors.Is(err, ErrInvalidTemplate) {
+		t.Errorf("bad custom template: err = %v", err)
+	}
+	good := webhook(map[string]string{"format": "custom", "template": `{"t": {{json .Title}}}`})
+	if err := validateChannel(&good); err != nil {
+		t.Errorf("valid custom webhook: %v", err)
+	}
+	for _, u := range []string{"https://user:pw@gotify.example.test", "https://gotify.example.test/?a=1", "https://gotify.example.test/#x"} {
+		g := Channel{Type: "gotify", Config: map[string]string{"server_url": u}, Secrets: map[string]string{"app_token": "t"}}
+		if err := validateChannel(&g); !errors.Is(err, hosts.ErrInvalid) {
+			t.Errorf("server_url %s: err = %v", u, err)
+		}
 	}
 
 	for name, c := range map[string]Channel{

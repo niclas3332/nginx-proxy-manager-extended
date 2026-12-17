@@ -11,17 +11,25 @@ import (
 )
 
 type TemplateHost struct {
-	ID, Name string
-	Domains  []string
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Domains []string `json:"domains"`
 }
 
 // TemplateData is the fixed data model of webhook templates: plain values only.
 type TemplateData struct {
-	Type, TypeName, Severity, Title, Message, Time, URL string // Time RFC 3339 UTC; URL absolute or ""
-	Color                                               int    // Discord embed color
-	Hosts                                               []TemplateHost
-	Fields                                              map[string]string
-	Version, AdminURL                                   string
+	Type     string            `json:"type"`
+	TypeName string            `json:"type_name"`
+	Severity string            `json:"severity"`
+	Title    string            `json:"title"`
+	Message  string            `json:"message"`
+	Time     string            `json:"time"`  // RFC 3339 UTC
+	URL      string            `json:"url"`   // absolute or ""
+	Color    int               `json:"color"` // Discord embed color
+	Hosts    []TemplateHost    `json:"hosts"`
+	Fields   map[string]string `json:"fields"`
+	Version  string            `json:"version"`
+	AdminURL string            `json:"admin_url"`
 }
 
 const (
@@ -116,7 +124,13 @@ func walk(n parse.Node) error {
 			}
 		}
 	case *parse.CommandNode:
-		for _, a := range n.Args {
+		for i, a := range n.Args {
+			// the only integer literal allowed is the length argument of truncate (range <int> would burn CPU)
+			if _, ok := a.(*parse.NumberNode); ok && i == 1 {
+				if id, ok := n.Args[0].(*parse.IdentifierNode); ok && id.Ident == "truncate" {
+					continue
+				}
+			}
 			if err := walk(a); err != nil {
 				return err
 			}
@@ -131,6 +145,8 @@ func walk(n parse.Node) error {
 		return walk(n.Node)
 	case *parse.TemplateNode:
 		return invalidTemplate("template calls are not allowed")
+	case *parse.NumberNode:
+		return invalidTemplate("number literals are not allowed (except the length of truncate)")
 	case *parse.IdentifierNode:
 		if n.Ident != "json" && n.Ident != "truncate" {
 			return invalidTemplate("function %q is not allowed (only json and truncate)", n.Ident)
