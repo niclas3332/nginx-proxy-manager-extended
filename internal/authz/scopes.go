@@ -18,6 +18,7 @@ const (
 	ScopeSitesWrite         Scope = "sites:write"
 	ScopeAppsRead           Scope = "apps:read"
 	ScopeAppsWrite          Scope = "apps:write"
+	ScopeAppsDeploy         Scope = "apps:deploy"
 	ScopeAnalyticsRead      Scope = "analytics:read"
 	ScopeLogsRead           Scope = "logs:read"
 	ScopeScannerWrite       Scope = "scanner:write"
@@ -49,7 +50,7 @@ var ErrUnknownScope = errors.New("unknown scope")
 var normalScopes = []Scope{
 	ScopeHostsRead, ScopeHostsWrite, ScopeCertsRead, ScopeCertsWrite,
 	ScopeSitesRead, ScopeSitesDeploy, ScopeSitesWrite, ScopeAppsRead, ScopeAppsWrite,
-	ScopeAnalyticsRead, ScopeLogsRead, ScopeScannerWrite, ScopeUptimeRead, ScopeUptimeWrite, ScopeNotificationsWrite,
+	ScopeAppsDeploy, ScopeAnalyticsRead, ScopeLogsRead, ScopeScannerWrite, ScopeUptimeRead, ScopeUptimeWrite, ScopeNotificationsWrite,
 	ScopeNotificationsRead, ScopeConfigExport, ScopeAuditRead, ScopeTokensRead, ScopeMetricsRead,
 }
 

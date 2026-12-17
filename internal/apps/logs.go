@@ -76,8 +76,14 @@ type appLog struct {
 	count   int   // lines stored in that second
 	dropped int   // lines dropped since the last note
 
-	subs    map[chan Line]string // channel → key of the live stream
-	removed bool                 // Remove was called: writers still running store nothing
+	subs    map[chan Line]*logSub // channel → its live stream
+	removed bool                  // Remove was called: writers still running store nothing
+}
+
+// logSub is one live stream: the caller's key and the lines it missed because it read too slowly.
+type logSub struct {
+	key     string
+	dropped int
 }
 
 // NewLogStore returns a store that writes the log files of an app into dirOf(appID) (the folder must exist).
@@ -91,7 +97,7 @@ func (s *LogStore) app(appID string, create bool) *appLog {
 	defer s.mu.Unlock()
 	al := s.apps[appID]
 	if al == nil && create {
-		al = &appLog{subs: map[chan Line]string{}}
+		al = &appLog{subs: map[chan Line]*logSub{}}
 		s.apps[appID] = al
 	}
 	return al
@@ -130,7 +136,7 @@ func (s *LogStore) Tail(appID string, n int, stream string, since time.Time) []L
 
 // Subscribe returns a channel with every new line of the app until cancel is called (cancel closes it); key is the
 // caller (user or token). At most 8 live streams exist in total and 3 per key (ErrTooManyStreams); after Close it
-// returns ErrLogsClosed. A subscriber more than 256 lines behind misses lines.
+// returns ErrLogsClosed. A subscriber more than 256 lines behind misses lines (TakeDropped counts them).
 func (s *LogStore) Subscribe(appID, key string) (<-chan Line, func(), error) {
 	al := s.app(appID, true)
 	s.streamsMu.Lock()
@@ -150,22 +156,41 @@ func (s *LogStore) Subscribe(appID, key string) (<-chan Line, func(), error) {
 	}
 	s.streams++
 	s.perKey[key]++
-	al.subs[ch] = key
+	al.subs[ch] = &logSub{key: key}
 	var once sync.Once
 	return ch, func() {
 		once.Do(func() {
 			al.mu.Lock()
-			key, ok := al.subs[ch]
+			sub, ok := al.subs[ch]
 			if ok { // else Remove or Close closed it already
 				delete(al.subs, ch)
 				close(ch)
 			}
 			al.mu.Unlock()
 			if ok {
-				s.release([]string{key})
+				s.release([]string{sub.key})
 			}
 		})
 	}, nil
+}
+
+// TakeDropped returns how many lines the live stream c of the app missed since the last call (it read more than 256
+// lines too slowly) and resets the count.
+func (s *LogStore) TakeDropped(appID string, c <-chan Line) int {
+	al := s.app(appID, false)
+	if al == nil {
+		return 0
+	}
+	al.mu.Lock()
+	defer al.mu.Unlock()
+	for ch, sub := range al.subs {
+		if (<-chan Line)(ch) == c {
+			n := sub.dropped
+			sub.dropped = 0
+			return n
+		}
+	}
+	return 0
 }
 
 // release gives back the live stream slots of keys (streams that were closed).
@@ -185,10 +210,10 @@ func (al *appLog) closeSubs() []string {
 	al.mu.Lock()
 	defer al.mu.Unlock()
 	keys := make([]string, 0, len(al.subs))
-	for ch, k := range al.subs {
+	for ch, sub := range al.subs {
 		delete(al.subs, ch)
 		close(ch)
-		keys = append(keys, k)
+		keys = append(keys, sub.key)
 	}
 	return keys
 }
@@ -311,10 +336,11 @@ func (s *LogStore) store(al *appLog, appID string, l Line) {
 		al.next = (al.next + 1) % logRingLines
 	}
 	s.writeFile(al, appID, l)
-	for ch := range al.subs {
+	for ch, sub := range al.subs {
 		select {
 		case ch <- l:
 		default:
+			sub.dropped++
 		}
 	}
 }

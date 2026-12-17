@@ -64,6 +64,12 @@ type hostSiteBody struct {
 	CacheAssets *bool  `json:"cache_assets,omitempty" doc:"Default true. Let browsers cache hashed assets (for example /assets/index-BXk2a9Zq.js) for a year; everything else is revalidated."`
 }
 
+// hostAppBody is the app a host of kind app serves.
+type hostAppBody struct {
+	AppID      string `json:"app_id" doc:"ID of the app (create-app)"`
+	Websockets *bool  `json:"websockets,omitempty" doc:"Default true. Pass WebSocket upgrades to the app (Node.js)."`
+}
+
 type tlsBody struct {
 	ForceHTTPS     bool `json:"force_https" required:"false" doc:"Redirect HTTP to HTTPS. Needs certificate_id."`
 	HTTP2          bool `json:"http2" required:"false"`
@@ -74,11 +80,12 @@ type tlsBody struct {
 // HostFields are the fields of a host that a client can write.
 type HostFields struct {
 	Name         string        `json:"name" minLength:"1" example:"Shop"`
-	Kind         string        `json:"kind" example:"proxy" doc:"proxy, redirect, stream, dead, admin, status or site. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."`
+	Kind         string        `json:"kind" example:"proxy" doc:"proxy, redirect, stream, dead, admin, status, site or app. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An app host serves a Node.js or PHP app (app.app_id; create the app with create-app); nginx sends requests to it only while it is healthy, else 503. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."`
 	Domains      []string      `json:"domains,omitempty" doc:"Not allowed for stream hosts"`
 	Proxy        *proxyBody    `json:"proxy,omitempty" doc:"Set if and only if kind is proxy"`
 	Redirect     *redirectBody `json:"redirect,omitempty" doc:"Set if and only if kind is redirect"`
 	Site         *hostSiteBody `json:"site,omitempty" doc:"Set if and only if kind is site"`
+	App          *hostAppBody  `json:"app,omitempty" doc:"Set if and only if kind is app"`
 	Stream       *streamBody   `json:"stream,omitempty" doc:"Set if and only if kind is stream. May not forward to the HTTP, HTTPS or admin port of this machine. While an admin host exists, creating, changing or enabling a stream host needs the settings:write scope."`
 	Snippet      string        `json:"snippet,omitempty" doc:"Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403."`
 	AccessListID string        `json:"access_list_id,omitempty"`
@@ -89,7 +96,7 @@ type HostFields struct {
 	// ProxyProfileIDs: omitted or null means all enabled profiles; an empty list means none.
 	ProxyProfileIDs []string `json:"proxy_profile_ids,omitempty" nullable:"true" doc:"Omitted or null: all enabled proxy profiles. Empty list: none."`
 	Privacy         string   `json:"privacy,omitempty" doc:"Analytics privacy level: \"\" (use the global setting), full, anonymize_after, anonymous, no_ip or off. Stream hosts: only \"\"."`
-	DeployEndpoint  bool     `json:"deploy_endpoint" required:"false" doc:"Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy, HTTPS only). Kinds proxy, site and dead; needs certificate_id."`
+	DeployEndpoint  bool     `json:"deploy_endpoint" required:"false" doc:"Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id."`
 }
 
 // hostInputBody is the body of create and update. ID and timestamps are not writable.
@@ -169,6 +176,9 @@ func hostModel(b hostInputBody, enabled bool) hosts.Host {
 	if st := b.Site; st != nil {
 		h.Site = &hosts.SiteConfig{SiteID: st.SiteID, SPA: st.SPA, CacheAssets: st.CacheAssets == nil || *st.CacheAssets}
 	}
+	if a := b.App; a != nil {
+		h.App = &hosts.AppConfig{AppID: a.AppID, Websockets: a.Websockets == nil || *a.Websockets}
+	}
 	if p := b.Proxy; p != nil {
 		h.Proxy = &hosts.ProxyConfig{
 			Scheme: p.Scheme, Host: p.ForwardHost, Port: p.ForwardPort,
@@ -218,6 +228,9 @@ func hostResponse(p authz.Principal, h hosts.Host) hostBody {
 	}
 	if st := h.Site; st != nil {
 		b.Site = &hostSiteBody{SiteID: st.SiteID, SPA: st.SPA, CacheAssets: new(st.CacheAssets)}
+	}
+	if a := h.App; a != nil {
+		b.App = &hostAppBody{AppID: a.AppID, Websockets: new(a.Websockets)}
 	}
 	if p := h.Proxy; p != nil {
 		b.Proxy = &proxyBody{

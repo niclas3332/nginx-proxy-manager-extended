@@ -93,9 +93,21 @@ func liveRecheck(hctx huma.Context, d Deps) func(context.Context) bool {
 
 // streamLive writes the events of sub until the lifetime ends, ctx ends, sub
 // is closed, a write fails or, at a heartbeat, valid reports that the
-// credentials are no longer valid. Every write gets its own deadline, so the
-// stream outlives the server's WriteTimeout.
+// credentials are no longer valid.
 func streamLive(ctx context.Context, w http.ResponseWriter, sub *analytics.Subscription, valid func(context.Context) bool) {
+	streamSSE(ctx, w, sub.C, valid, func() int64 { return sub.TakeDropped() }, func(r analytics.RequestRow) (string, bool) {
+		b, err := json.Marshal(analyticsRequestBody(r))
+		return "event: request\ndata: " + string(b) + "\n\n", err == nil
+	})
+}
+
+// streamSSE is the server-sent events loop of the live streams (analytics requests, app logs): "retry: 5000" first,
+// then every value of c as the event text that event returns (false ends the stream). Every 15 s it sends ": ping"
+// and, when dropped reports missed values, an event "dropped" with {"count":n}; before that valid checks the
+// credentials again. The stream ends after 10 minutes, when ctx ends, c is closed, a write fails or valid is false.
+// Every write gets its own deadline, so the stream outlives the server's WriteTimeout.
+func streamSSE[T any](ctx context.Context, w http.ResponseWriter, c <-chan T, valid func(context.Context) bool,
+	dropped func() int64, event func(T) (string, bool)) {
 	rc := http.NewResponseController(w)
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
@@ -128,18 +140,18 @@ func streamLive(ctx context.Context, w http.ResponseWriter, sub *analytics.Subsc
 				return
 			}
 			msg := ": ping\n\n"
-			if n := sub.TakeDropped(); n > 0 {
+			if n := dropped(); n > 0 {
 				msg += fmt.Sprintf("event: dropped\ndata: {\"count\":%d}\n\n", n)
 			}
 			if !write(msg) {
 				return
 			}
-		case r, ok := <-sub.C:
+		case v, ok := <-c:
 			if !ok {
 				return
 			}
-			b, err := json.Marshal(analyticsRequestBody(r))
-			if err != nil || !write("event: request\ndata: "+string(b)+"\n\n") {
+			text, ok := event(v)
+			if !ok || !write(text) {
 				return
 			}
 		}

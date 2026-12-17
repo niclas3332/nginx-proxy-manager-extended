@@ -30,14 +30,15 @@ type Tool struct {
 
 // Notes appended to tool descriptions as a last paragraph.
 const (
-	noteReplace  = "This replaces the whole object: read it with the matching get tool first, change the fields and send every field back. Omitted fields are reset, except secrets (passwords, DNS values, keys), which stay when omitted."
-	noteHost     = "For hosts this resets privacy to the global level, proxy_profile_ids to all enabled profiles, turns deploy_endpoint off, resets site (spa off, cache_assets on) and removes certificate_id, access_list_id and locations when omitted. privacy is required here: send \"\" to keep the global level."
-	noteDelete   = "This cannot be undone. Call it with dry_run=true first."
-	notePoll     = "ACME certificates are ordered in the background: poll get_certificate until status is valid or failed."
-	noteLongList = "The list is long (180+ providers). Use get_dns_provider with a code when you know the provider."
-	noteRows     = "Rows are large: use a small limit such as 20 and page with cursor."
-	noteUpload   = "Upload the archive with the returned curl command (zip or tar.gz of the build folder, index.html at the top). Never send file contents through MCP."
-	noteResults  = "Returns up to limit rows (default 500): use a small limit such as 20, and page back by setting to to the time of the oldest row."
+	noteReplace   = "This replaces the whole object: read it with the matching get tool first, change the fields and send every field back. Omitted fields are reset, except secrets (passwords, DNS values, keys), which stay when omitted."
+	noteHost      = "For hosts this resets privacy to the global level, proxy_profile_ids to all enabled profiles, turns deploy_endpoint off, resets site (spa off, cache_assets on), resets app (websockets on) and removes certificate_id, access_list_id and locations when omitted. privacy is required here: send \"\" to keep the global level."
+	noteDelete    = "This cannot be undone. Call it with dry_run=true first."
+	notePoll      = "ACME certificates are ordered in the background: poll get_certificate until status is valid or failed."
+	noteLongList  = "The list is long (180+ providers). Use get_dns_provider with a code when you know the provider."
+	noteRows      = "Rows are large: use a small limit such as 20 and page with cursor."
+	noteUpload    = "Upload the archive with the returned curl command (zip or tar.gz of the build folder, index.html at the top). Never send file contents through MCP."
+	noteAppUpload = "Upload the archive with the returned curl command (zip or tar.gz of the app folder, package.json at the top for Node.js). Never send file contents through MCP."
+	noteResults   = "Returns up to limit rows (default 500): use a small limit such as 20, and page back by setting to to the time of the oldest row."
 
 	dryRunLine = "\nSet dry_run=true to validate the change and preview it without saving it (hosts, access lists, networks and proxy profiles return the nginx config diff)."
 
@@ -166,6 +167,31 @@ var catalog = []catalogEntry{
 	{op: "check-site-release"},
 	{op: "get-site-workflow"},
 
+	{op: "list-apps"},
+	{op: "get-app"},
+	{op: "create-app"},
+	{op: "update-app", notes: []string{noteReplace}},
+	{op: "delete-app", notes: []string{noteDelete}},
+	{op: "start-app"},
+	{op: "stop-app"},
+	{op: "restart-app"},
+	{op: "get-app-logs"},
+	{op: "put-app-env", notes: []string{noteReplace}},
+	{op: "list-app-versions"},
+	{op: "create-app-upload-url", notes: []string{noteAppUpload}},
+	{op: "build-app-version"},
+	{op: "get-app-build-log"},
+	{op: "activate-app-version"},
+	{op: "rollback-app"},
+	{op: "delete-app-version", notes: []string{noteDelete}},
+	{op: "get-app-resources"},
+	{op: "get-apps-system"},
+	{op: "get-apps-settings"},
+	{op: "update-apps-settings", notes: []string{noteReplace}},
+	{op: "list-runtimes"},
+	{op: "install-runtime"},
+	{op: "delete-runtime", notes: []string{noteDelete}},
+
 	{op: "list-audit"},
 	{op: "nginx-status"},
 	{op: "nginx-config"},
@@ -174,7 +200,7 @@ var catalog = []catalogEntry{
 }
 
 // openWorld are the operations that talk to an outside system (ACME CA, DNS provider, notification channel,
-// the target of an uptime monitor or GitHub).
+// the target of an uptime monitor, GitHub or nodejs.org).
 var openWorld = map[string]bool{
 	"create-certificate":        true,
 	"update-certificate":        true,
@@ -184,6 +210,8 @@ var openWorld = map[string]bool{
 	"test-notification-channel": true,
 	"check-uptime-monitor":      true,
 	"check-site-release":        true,
+	"list-runtimes":             true,
+	"install-runtime":           true,
 }
 
 type goOp struct {

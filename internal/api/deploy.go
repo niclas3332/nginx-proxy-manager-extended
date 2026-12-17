@@ -8,9 +8,11 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/apps"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
@@ -21,9 +23,10 @@ import (
 const DeployPath = "/api/deploy"
 
 // DeployHandler serves the public deploy endpoint (Ruling 12): POST /api/deploy?site=<id|name>&label=&activate=&dry_run=
-// with the archive as body. Only a Bearer token counts; cookies and forwarded headers are never read. Failed
+// or POST /api/deploy?app=<id|name>&label=&activate=&dry_run=&wait= with the archive as body. Only a Bearer token counts; cookies and forwarded headers are never read. Failed
 // authentications go through limiter (key auth.IPKey of the client address), whose slot is freed right after the
-// token check, so long uploads hold none. The answer is the one of upload-site-version with source push.
+// token check, so long uploads hold none. The answer is the one of upload-site-version or upload-app-version with
+// source push; for an app it adds deploy (with wait=true after the deploy finished: 201, or 202 after 540 s).
 func DeployHandler(d Deps, limiter *auth.LoginLimiter) http.Handler {
 	if d.Log == nil {
 		d.Log = slog.Default()
@@ -32,13 +35,13 @@ func DeployHandler(d Deps, limiter *auth.LoginLimiter) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.Path != DeployPath {
 			writeDeployError(w, Err(http.StatusNotFound, "not_found", "There is no endpoint at this path.",
-				"Deploy with POST "+DeployPath+"?site=<site ID or name>."))
+				"Deploy with POST "+DeployPath+"?site=<site ID or name> or ?app=<app ID or name>."))
 			return
 		}
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
 			writeDeployError(w, Err(http.StatusMethodNotAllowed, "method_not_allowed", "This path only supports POST.",
-				"Send the archive with POST "+DeployPath+"?site=<site ID or name>."))
+				"Send the archive with POST "+DeployPath+"?site=<site ID or name> or ?app=<app ID or name>."))
 			return
 		}
 		ctx, ip := r.Context(), hostOf(r.RemoteAddr)
@@ -61,10 +64,6 @@ func DeployHandler(d Deps, limiter *auth.LoginLimiter) http.Handler {
 				"Send a deploy token as \"Authorization: Bearer <token>\" (for example the repository secret NPME_DEPLOY_TOKEN)."))
 			return
 		}
-		if !p.CanAny(authz.ScopeSitesDeploy) {
-			writeDeployError(w, missingScope(authz.ScopeSitesDeploy))
-			return
-		}
 		ctx = authz.WithPrincipal(ctx, p)
 
 		q := r.URL.Query()
@@ -78,13 +77,32 @@ func DeployHandler(d Deps, limiter *auth.LoginLimiter) http.Handler {
 			writeDeployError(w, queryError("dry_run"))
 			return
 		}
-		ref := q.Get("site")
-		if ref == "" {
-			writeDeployError(w, Err(http.StatusUnprocessableEntity, "invalid_input", "The query parameter site is missing.",
-				"Add ?site=<site ID or name> to the URL."))
+		waitDeploy, err := boolQuery(q.Get("wait"), false)
+		if err != nil {
+			writeDeployError(w, queryError("wait"))
 			return
 		}
-		site, err := siteFor(ctx, d, ref, authz.ScopeSitesDeploy)
+		siteRef, appRef := q.Get("site"), q.Get("app")
+		switch {
+		case siteRef != "" && appRef != "":
+			writeDeployError(w, Err(http.StatusUnprocessableEntity, "invalid_input", "Send either site or app, not both.",
+				"Use ?site=<site ID or name> for a static site or ?app=<app ID or name> for an app."))
+			return
+		case appRef != "":
+			deployApp(ctx, d, w, r, p, ip, appRef, apps.DeployOptions{
+				Source: sites.SourcePush, Label: q.Get("label"), Activate: activate, DryRun: dryRun,
+			}, waitDeploy)
+			return
+		case siteRef == "":
+			writeDeployError(w, Err(http.StatusUnprocessableEntity, "invalid_input", "The query parameter site or app is missing.",
+				"Add ?site=<site ID or name> or ?app=<app ID or name> to the URL."))
+			return
+		}
+		if !p.CanAny(authz.ScopeSitesDeploy) {
+			writeDeployError(w, missingScope(authz.ScopeSitesDeploy))
+			return
+		}
+		site, err := siteFor(ctx, d, siteRef, authz.ScopeSitesDeploy)
 		if err != nil {
 			writeDeployError(w, err)
 			return
@@ -99,6 +117,71 @@ func DeployHandler(d Deps, limiter *auth.LoginLimiter) http.Handler {
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(res)
 	})
+}
+
+// deployWait is how long wait=true waits for the deploy of an app; the write deadline is set to deployWriteDeadline
+// after the upload (nginx's deploy location has proxy_read_timeout 600s).
+var (
+	deployWait          = 540 * time.Second
+	deployWriteDeadline = 600 * time.Second
+)
+
+type deployAppResponse struct {
+	Version appVersionBody `json:"version"`
+	Deploy  *appDeployBody `json:"deploy"`
+	DryRun  bool           `json:"dry_run"`
+}
+
+// deployApp uploads the body as a version of the app ref (apps:deploy) and answers 201 with the version and the
+// deploy state; with wait it first waits up to deployWait for the deploy to finish (202 when it still runs).
+func deployApp(ctx context.Context, d Deps, w http.ResponseWriter, r *http.Request, p authz.Principal, ip, ref string, o apps.DeployOptions, wait bool) {
+	if !p.CanAny(authz.ScopeAppsDeploy) {
+		writeDeployError(w, missingScope(authz.ScopeAppsDeploy))
+		return
+	}
+	a, err := appFor(ctx, d, ref, authz.ScopeAppsDeploy)
+	if err != nil {
+		writeDeployError(w, err)
+		return
+	}
+	v, err := uploadAppVersion(ctx, d, apps.Actor{Principal: p, IP: ip}, a.ID, r.Body, w, o)
+	if err != nil {
+		writeDeployError(w, err)
+		return
+	}
+	status := http.StatusCreated
+	res := deployAppResponse{Version: appVersionResponse(v, apps.App{}), DryRun: o.DryRun}
+	if !o.DryRun {
+		var dp apps.Deploy
+		if wait {
+			// the upload deadline started before the upload; the wait needs its own
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(deployWriteDeadline))
+			wctx, cancel := context.WithTimeout(ctx, deployWait)
+			dp, err = d.Apps.WaitDeploy(wctx, a.ID, v.ID)
+			cancel()
+			if errors.Is(err, context.DeadlineExceeded) {
+				status, err = http.StatusAccepted, nil
+			}
+			if err != nil { // the client went away
+				return
+			}
+		}
+		if dp.VersionID == "" || dp.FinishedAt.IsZero() {
+			if view, err := d.Apps.Get(ctx, a.ID); err == nil && view.Deploy != nil && view.Deploy.VersionID == v.ID {
+				dp = *view.Deploy
+			}
+		}
+		if dp.VersionID != "" {
+			b := appDeployResponse(dp)
+			res.Deploy = &b
+		}
+		if after, err := d.Apps.Resolve(ctx, a.ID); err == nil {
+			res.Version = appVersionResponse(v, after)
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(res)
 }
 
 // deployPrincipal checks a Bearer token. It returns the zero Principal for a missing or invalid token; an error

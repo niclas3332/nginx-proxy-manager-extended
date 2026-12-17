@@ -170,6 +170,353 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/app-uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload an app version with a one-time upload URL
+         * @description Needs no credentials besides the token of the URL (create-app-upload-url) and the header X-NPME-Request: 1. The upload runs as the creator of the URL. A used, expired or unknown URL, one of a site, or one whose API token was revoked answers 410 upload_url_invalid. The body is the same archive as for upload-app-version.
+         */
+        post: operations["upload-app-version-with-url"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List apps
+         * @description Node.js and PHP apps with their state, live version, last deploy and resource use. API tokens only see apps they have an apps:read grant for.
+         */
+        get: operations["list-apps"];
+        put?: never;
+        /**
+         * Create an app
+         * @description Creates an app with its own user (409 name_taken when the name is used). The runtime version must be installed (422 runtime_not_installed; install-runtime). Upload a version with upload-app-version or an upload URL: the app starts with its first live version. Serve it with a host of kind app (create-host). Needs apps:write on all apps.
+         */
+        post: operations["create-app"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/apps/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get an app */
+        get: operations["get-app"];
+        /**
+         * Update an app
+         * @description Replaces name, runtime and config (omitted config fields get their defaults). Health check, timeouts and restart policy apply at once; a changed start command, runtime or limit applies with the next restart (restart_required).
+         */
+        put: operations["update-app"];
+        post?: never;
+        /**
+         * Delete an app
+         * @description Stops the app and deletes it with all versions, files, logs and its data folder. A host that serves the app gives 409 in_use; a running upload, build or deploy gives 409 app_busy.
+         */
+        delete: operations["delete-app"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/apps/{id}/env": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the environment of an app
+         * @description Replaces all environment variables (at most 100, values up to 32 KiB, 256 KiB in total). Secret values are write-only: omit value of a secret to keep its stored value. The app gets the new environment with its next restart (restart_required; restart-app applies it without downtime).
+         */
+        put: operations["put-app-env"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/apps/{id}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the log of an app
+         * @description The newest output lines (stdout and stderr) of the app's instances and npme's notes about it, from the last 2000 lines in memory.
+         */
+        get: operations["get-app-logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/apps/{id}/logs/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream the log of an app
+         * @description Server-sent events with every new output line of the app. The stream starts with "retry: 5000". Each line is an event "line" whose data is a line object as in get-app-logs. Every 15 seconds the server sends the comment ": ping" and, when lines were dropped because the client read too slowly (256 lines buffered), an event "dropped" with data {"count":n}. The stream ends after 10 minutes (EventSource reconnects) and when the app is deleted. At most 8 streams run at the same time, at most 3 per user or token (429 too_many_live_streams). Every 15 seconds the server checks the credentials again.
+         */
+        get: operations["stream-app-logs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/apps/{id}/resources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the memory and CPU use of an app
+         * @description Memory (RSS of all processes of the app user) and CPU history of the range, the last samples and the container memory.
+         */
+        get: operations["get-app-resources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/apps/{id}/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restart an app
+         * @description Restarts the live version without downtime while the app runs (a new instance takes over once healthy) and applies a changed start command, environment and limits. Progress is in deploy of get-app. Answers 202 at once; the state changes in the background.
+         */
+        post: operations["restart-app"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/apps/{id}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Roll an app back to the previous version
+         * @description Makes the previous version live like activate-app-version (409 no_previous_version without one).
+         */
+        post: operations["rollback-app"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/apps/{id}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start an app
+         * @description Sets the desired state running and starts the live version (also after a crash loop or a memory guard stop). Answers 202 at once; the state changes in the background.
+         */
+        post: operations["start-app"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/apps/{id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Stop an app
+         * @description Sets the desired state stopped and stops the app (SIGTERM, SIGKILL after stop_timeout_seconds). nginx answers 503 for its hosts. Answers 202 at once; the state changes in the background.
+         */
+        post: operations["stop-app"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/apps/{id}/upload-urls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a one-time upload URL for an app
+         * @description Returns a URL that accepts one archive upload for this app within 15 minutes, without other credentials, and a curl command for it. At most 100 URLs (sites and apps) can be open (429 rate_limited). URLs are lost when npme restarts.
+         */
+        post: operations["create-app-upload-url"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/apps/{id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the versions of an app */
+        get: operations["list-app-versions"];
+        put?: never;
+        /**
+         * Upload a version of an app
+         * @description The body is a .zip, .tar.gz or .tar (at most 256 MiB) of the app folder; a Node.js app needs package.json at the top (or in its only folder). Symlinks must stay inside the archive (422 app_archive_invalid). With a build command the version is built in the background (status building). With activate it goes live once ready, without downtime while the app runs; deploy of get-app shows the progress. One operation per app at a time (409 app_busy).
+         */
+        post: operations["upload-app-version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/apps/{id}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete an app version
+         * @description Deletes a version that is not live (409 version_active) and not being extracted or built. Deleting the previous version leaves nothing to roll back to.
+         */
+        delete: operations["delete-app-version"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/apps/{id}/versions/{version}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Make an app version live
+         * @description Switches the app to a ready version (by ID or number; 409 version_not_ready otherwise). While the app runs, a new instance starts and nginx switches once it is healthy; a failed start leaves the live version as it is. deploy of get-app shows the progress.
+         */
+        post: operations["activate-app-version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/apps/{id}/versions/{version}/build": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Build an app version again
+         * @description Runs the app's build command again in the version's folder (not for the live version: 409 version_active). The build is queued (503 build_busy when 20 builds wait or run); the version is building until it ends. get-app-build-log shows the output.
+         */
+        post: operations["build-app-version"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/apps/{id}/versions/{version}/build-log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the build log of an app version */
+        get: operations["get-app-build-log"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/audit": {
         parameters: {
             query?: never;
@@ -1188,6 +1535,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runtimes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the app runtimes
+         * @description Installed Node.js and PHP versions with the apps that use them, and the versions that can be installed (Node.js from nodejs.org, PHP from the static-php builds in npme's catalog). Needs apps:read on all apps.
+         */
+        get: operations["list-runtimes"];
+        put?: never;
+        /**
+         * Install an app runtime
+         * @description Downloads and verifies a Node.js or PHP version in the background (status installing, then installed or failed in list-runtimes). One install or delete at a time (409 runtime_busy). 404 runtime_not_found when the version is not available for this architecture; 502 runtime_download_failed when nodejs.org cannot be reached. Recorded in the audit log as runtime.installed.
+         */
+        post: operations["install-runtime"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runtimes/{kind}/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete an app runtime
+         * @description Deletes an installed or failed runtime version. 409 in_use while an app uses it (the detail names the apps), 409 runtime_busy while an install or delete runs. Recorded in the audit log as runtime.deleted.
+         */
+        delete: operations["delete-runtime"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scanner/blocks": {
         parameters: {
             query?: never;
@@ -1290,6 +1681,30 @@ export interface paths {
          * @description Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. Recorded in the audit log as analytics_settings.updated.
          */
         put: operations["update-analytics-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the apps settings
+         * @description The container memory guard and the build timeout. Needs apps:read on all apps.
+         */
+        get: operations["get-apps-settings"];
+        /**
+         * Change the apps settings
+         * @description Replaces the settings: the guard stops the app with the most memory when the container reaches guard_percent of its memory limit; builds fail after build_timeout_minutes. Recorded in the audit log as settings.apps_updated.
+         */
+        put: operations["update-apps-settings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1773,6 +2188,26 @@ export interface paths {
          * @description The status host stays and answers 404 until it gets another page.
          */
         delete: operations["delete-status-page"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the apps sandbox status
+         * @description Whether apps are enabled and can run (reason when not), the sandbox protections the kernel offers, the known limits, the container memory and the port and user ID ranges of apps. Needs apps:read on all apps.
+         */
+        get: operations["get-apps-system"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2457,6 +2892,484 @@ export interface components {
              */
             visitors: number | null;
         };
+        AppBody: {
+            /** @description The live version; null when none is live */
+            active_version: components["schemas"]["AppVersionBody"] | null;
+            config: components["schemas"]["AppConfigBody"];
+            /** Format: date-time */
+            created_at?: string;
+            /** @description The last upload, build, activation or restart; null when none ran since npme started */
+            deploy: components["schemas"]["AppDeployBody"] | null;
+            /** @description running or stopped */
+            desired_state: string;
+            /** Format: int64 */
+            disk_bytes: number;
+            /** @description Names of the environment variables (values: put-app-env answers the non-secret ones) */
+            env: components["schemas"]["AppEnvNameBody"][] | null;
+            /** @description Hosts of kind app that serve the app (only those the caller can read) */
+            hosts: components["schemas"]["AppHostRefBody"][] | null;
+            id: string;
+            /** @description How the last instance ended; null when none ended */
+            last_exit: components["schemas"]["AppExitBody"] | null;
+            name: string;
+            /**
+             * Format: date-time
+             * @description Next automatic restart after a crash (state backoff)
+             */
+            next_restart_at?: string;
+            /**
+             * Format: int64
+             * @description Port of the serving instance on 127.0.0.1 (20000–20999); 0 before the first start
+             */
+            port: number;
+            /** @description Version that rollback-app activates; empty when none */
+            previous_version_id: string;
+            /** @description Last measurement (every 5 s); null before the first one */
+            resources: components["schemas"]["AppResourcesBody"] | null;
+            /**
+             * Format: int64
+             * @description Automatic restarts since the last start
+             */
+            restarts: number;
+            runtime: components["schemas"]["AppRuntimeBody"];
+            /** @description stopped, starting, running, unhealthy, backoff, crashed or stopping */
+            state: string;
+            /** Format: date-time */
+            state_since?: string;
+            /** @description memory_guard when the container memory guard stopped the app (no automatic start until start, restart or deploy) */
+            stop_reason: string;
+            /**
+             * Format: int64
+             * @description User ID the app runs as (200001 and up)
+             */
+            uid: number;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        AppChangeOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AppChangeOutputBody.json
+             */
+            readonly $schema?: string;
+            app: components["schemas"]["AppBody"];
+            dry_run: boolean;
+        };
+        AppConfigBody: {
+            build_command: string;
+            connect_ports: number[] | null;
+            health_path: string;
+            /** Format: int64 */
+            keep_versions: number;
+            limits: components["schemas"]["AppLimitsBody"];
+            /** Format: int64 */
+            memory_limit_mb: number;
+            /** Format: int64 */
+            memory_limit_seconds: number;
+            /** Format: int64 */
+            memory_warn_mb: number;
+            php: components["schemas"]["AppPHPBody"];
+            restart_policy: string;
+            start_command: string;
+            /** Format: int64 */
+            start_timeout_seconds: number;
+            /** Format: int64 */
+            stop_timeout_seconds: number;
+        };
+        AppConfigInputBody: {
+            /** @description Optional shell command run after each upload in the sandbox, for example npm ci && npm run build (no git, no root). */
+            build_command?: string;
+            /** @description Outgoing TCP ports the app may connect to (DNS on 53 always works). Omitted: 80 and 443. Empty list: none. Never the admin port. */
+            connect_ports?: number[] | null;
+            /** @description Node.js: path that must answer 2xx or 3xx while the app is healthy. Default /. */
+            health_path?: string;
+            /**
+             * Format: int64
+             * @description Versions kept, 1–20. Default 5. The live and the previous version are never removed.
+             */
+            keep_versions?: number;
+            limits?: components["schemas"]["AppLimitsInputBody"];
+            /**
+             * Format: int64
+             * @description Restart the app when it stays above this memory use in MiB; 0 = off (default), else 32–65536. Node.js gets --max-old-space-size of 75 %.
+             */
+            memory_limit_mb?: number;
+            /**
+             * Format: int64
+             * @description How long the app may stay above memory_limit_mb, 5–600. Default 30.
+             */
+            memory_limit_seconds?: number;
+            /**
+             * Format: int64
+             * @description Notify above this memory use in MiB; 0 = off (default), else 1–65536.
+             */
+            memory_warn_mb?: number;
+            /** @description PHP only; ignored for Node.js */
+            php?: components["schemas"]["AppPHPInputBody"];
+            /**
+             * @description always (default) or on-failure: restart only after a crash.
+             * @enum {string}
+             */
+            restart_policy?: "always" | "on-failure";
+            /** @description Node.js: shell command that starts the app in the app folder. Default npm start. Ignored for PHP (php-fpm runs). */
+            start_command?: string;
+            /**
+             * Format: int64
+             * @description Time to become healthy after a start, 5–600. Default 60.
+             */
+            start_timeout_seconds?: number;
+            /**
+             * Format: int64
+             * @description Time between SIGTERM and SIGKILL, 1–60. Default 10.
+             */
+            stop_timeout_seconds?: number;
+        };
+        AppDeployBody: {
+            /** @description Why the deploy failed */
+            error: string;
+            /**
+             * Format: date-time
+             * @description Absent while the deploy runs
+             */
+            finished_at?: string;
+            /** @description queued, building, starting, health, switching, done or failed */
+            stage: string;
+            /** Format: date-time */
+            started_at: string;
+            version_id: string;
+        };
+        AppEnvInputVar: {
+            /**
+             * @description Letters, digits and _, not starting with a digit; PORT, HOST, HOSTNAME, HOME, TMPDIR, PATH and NPME_* are reserved
+             * @example DATABASE_URL
+             */
+            name: string;
+            /** @description Write-only: the value is never returned */
+            secret?: boolean;
+            /** @description Omitted for a secret: keep the stored value of this name */
+            value?: string;
+        };
+        AppEnvNameBody: {
+            name: string;
+            /** @description The value is write-only */
+            secret: boolean;
+        };
+        AppEnvVarBody: {
+            name: string;
+            secret: boolean;
+            /** @description Empty for secrets */
+            value: string;
+        };
+        AppExitBody: {
+            /** Format: date-time */
+            at: string;
+            /**
+             * Format: int64
+             * @description Exit code; -1 when a signal ended the process
+             */
+            code: number;
+            /** @description Signal that ended the process (SIGTERM, SIGKILL, …); empty for an exit */
+            signal: string;
+        };
+        AppHostRefBody: {
+            domains: string[] | null;
+            id: string;
+        };
+        AppInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AppInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Omitted fields get their defaults. */
+            config?: components["schemas"]["AppConfigInputBody"];
+            /**
+             * @description 1–63 lower-case letters, digits and hyphens, not an ID. The CLI and deploys can use it instead of the ID.
+             * @example shop
+             */
+            name: string;
+            runtime: components["schemas"]["AppRuntimeBody"];
+        };
+        AppLimitsBody: {
+            /** Format: int64 */
+            file_size_mb: number;
+            /** Format: int64 */
+            open_files: number;
+            /** Format: int64 */
+            processes: number;
+        };
+        AppLimitsInputBody: {
+            /**
+             * Format: int64
+             * @description Largest file the app may write in MiB, 1–102400. Default 1024.
+             */
+            file_size_mb?: number;
+            /**
+             * Format: int64
+             * @description Open files per process, 256–65536. Default 4096.
+             */
+            open_files?: number;
+            /**
+             * Format: int64
+             * @description Processes and threads of the app user, 16–4096. Default 256.
+             */
+            processes?: number;
+        };
+        AppLogLineBody: {
+            /** @description Instance that wrote the line; npme for npme's own notes */
+            instance: string;
+            /** @description stdout or stderr */
+            stream: string;
+            text: string;
+            /** Format: date-time */
+            time: string;
+        };
+        AppLogsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AppLogsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Oldest first */
+            lines: components["schemas"]["AppLogLineBody"][] | null;
+        };
+        AppMetricPointBody: {
+            /**
+             * Format: double
+             * @description Average CPU use in cores
+             */
+            cpu_ratio: number;
+            /**
+             * Format: int64
+             * @description Most processes
+             */
+            processes: number;
+            /** Format: int64 */
+            rss_avg: number;
+            /** Format: int64 */
+            rss_max: number;
+            /**
+             * Format: date-time
+             * @description Start of the bucket
+             */
+            time: string;
+        };
+        AppPHPBody: {
+            document_root: string;
+            /** Format: int64 */
+            max_children: number;
+            /** Format: int64 */
+            max_execution_seconds: number;
+            /** Format: int64 */
+            memory_limit_mb: number;
+            /** Format: int64 */
+            upload_max_mb: number;
+        };
+        AppPHPInputBody: {
+            /** @description Folder of the app that nginx serves, relative, like public or web/public; empty = the whole app folder. Default public. */
+            document_root?: string;
+            /**
+             * Format: int64
+             * @description php-fpm workers, 1–50. Default 5.
+             */
+            max_children?: number;
+            /**
+             * Format: int64
+             * @description PHP max_execution_time, 1–3600. Default 60.
+             */
+            max_execution_seconds?: number;
+            /**
+             * Format: int64
+             * @description PHP memory_limit in MiB, 16–4096. Default 256.
+             */
+            memory_limit_mb?: number;
+            /**
+             * Format: int64
+             * @description Largest request body and upload in MiB, 1–1024. Default 32.
+             */
+            upload_max_mb?: number;
+        };
+        AppResourcesBody: {
+            /**
+             * Format: double
+             * @description CPU use in cores (1.0 = one core)
+             */
+            cpu_ratio: number;
+            /** Format: int64 */
+            processes: number;
+            /**
+             * Format: int64
+             * @description Resident memory of all processes of the app user in bytes
+             */
+            rss: number;
+        };
+        AppResourcesOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AppResourcesOutputBody.json
+             */
+            readonly $schema?: string;
+            container: components["schemas"]["AppsContainerBody"];
+            /** @description Stored minutes of the range, oldest first (kept 7 days) */
+            points: components["schemas"]["AppMetricPointBody"][] | null;
+            /** @description The last samples (every 5 s, up to 60), oldest first */
+            recent: components["schemas"]["AppSampleBody"][] | null;
+        };
+        AppRuntimeBody: {
+            /**
+             * @description node or php
+             * @enum {string}
+             */
+            kind: "node" | "php";
+            /**
+             * @description An installed version of the runtime (list-runtimes)
+             * @example 24.11.0
+             */
+            version: string;
+        };
+        AppSampleBody: {
+            /** Format: double */
+            cpu_ratio: number;
+            /** Format: int64 */
+            processes: number;
+            /** Format: int64 */
+            rss: number;
+            /** Format: date-time */
+            time: string;
+        };
+        AppUploadBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AppUploadBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            /** @description status ready, or building when the app has a build command */
+            version: components["schemas"]["AppVersionBody"];
+        };
+        AppVersionBody: {
+            /**
+             * Format: date-time
+             * @description Last activation; absent when never live
+             */
+            activated_at?: string;
+            /** @description This version is live */
+            active: boolean;
+            /** Format: date-time */
+            build_finished_at?: string;
+            /** Format: date-time */
+            build_started_at?: string;
+            /** Format: date-time */
+            created_at?: string;
+            created_by: string;
+            error: string;
+            /** Format: int64 */
+            files: number;
+            /** @description Empty in a dry run */
+            id: string;
+            label: string;
+            /**
+             * Format: int64
+             * @description 1, 2, … per app; 0 in a dry run
+             */
+            number: number;
+            /** @description rollback-app activates this version */
+            previous: boolean;
+            /** @description SHA-256 of the uploaded archive */
+            sha256: string;
+            /**
+             * Format: int64
+             * @description Extracted size (archive size while extracting)
+             */
+            size_bytes: number;
+            /** @description upload, upload_url or push */
+            source: string;
+            source_ref: string;
+            /** @description Where a failed version stopped: extract, build, start, health or switch */
+            stage: string;
+            /** @description extracting, building, ready or failed */
+            status: string;
+        };
+        AppVersionChangeOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AppVersionChangeOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            version: components["schemas"]["AppVersionBody"];
+        };
+        AppsContainerBody: {
+            /** @description The container memory can be read (cgroup v2) */
+            cgroup_v2: boolean;
+            /**
+             * Format: int64
+             * @description Memory limit of the container in bytes; 0 = none
+             */
+            limit: number;
+            /**
+             * Format: int64
+             * @description Memory use of the container in bytes (without reclaimable file cache)
+             */
+            working_set: number;
+        };
+        AppsProtectionBody: {
+            active: boolean;
+            detail: string;
+            /** @description separate_user, landlock_fs, landlock_net, landlock_ioctl, landlock_scope, landlock_udp, seccomp, no_new_privs, protected_hardlinks, rlimits, memory_guard or apparmor */
+            id: string;
+            name: string;
+        };
+        AppsSettingsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AppsSettingsBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description A build that runs longer fails, 1–240
+             */
+            build_timeout_minutes: number;
+            /** @description Stop the app with the most memory when the container is near its memory limit */
+            guard_enabled: boolean;
+            /**
+             * Format: int64
+             * @description Percent of the container memory limit at which the guard acts, 50–99
+             */
+            guard_percent: number;
+        };
+        AppsSystemOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AppsSystemOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Apps can run */
+            available: boolean;
+            container: components["schemas"]["AppsContainerBody"];
+            /** @description NPME_APPS=on */
+            enabled: boolean;
+            /** @description Known limits of the sandbox */
+            limits: string[] | null;
+            /** @description Ports of app instances on 127.0.0.1 */
+            port_range: components["schemas"]["RangeBody"];
+            protections: components["schemas"]["AppsProtectionBody"][] | null;
+            /** @description Why apps cannot run although they are enabled */
+            reason: string;
+            /** @description User and group of npme (and nginx) */
+            run_as: components["schemas"]["RunAsBody"];
+            /** @description User IDs of apps */
+            uid_range: components["schemas"]["RangeBody"];
+        };
         AuditEntryBody: {
             /** @example token.created */
             action: string;
@@ -2484,6 +3397,12 @@ export interface components {
             entries: components["schemas"]["AuditEntryBody"][] | null;
             /** @description Pass as cursor to get the next page; empty when this page has fewer entries than limit */
             next_cursor: string;
+        };
+        AvailableRuntimeBody: {
+            kind: string;
+            /** @description Node.js LTS code name; empty for other versions and PHP */
+            lts: string;
+            version: string;
         };
         BlockIPInputBody: {
             /**
@@ -2517,6 +3436,18 @@ export interface components {
             dry_run: boolean;
             /** @description true when the address was already blocked: that block got the new duration and note */
             replaced: boolean;
+        };
+        BuildLogOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/BuildLogOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Output of the build command; empty when the version was never built */
+            log: string;
+            /** @description tail left out older lines */
+            truncated: boolean;
         };
         CertificateBody: {
             challenge?: string;
@@ -3085,6 +4016,15 @@ export interface components {
             readonly $schema?: string;
             access_list: components["schemas"]["AccessListBody"];
         };
+        GetAppOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetAppOutputBody.json
+             */
+            readonly $schema?: string;
+            app: components["schemas"]["AppBody"];
+        };
         GetCertificateOutputBody: {
             /**
              * Format: uri
@@ -3274,20 +4214,28 @@ export interface components {
             /** @example hosts:read */
             scope: string;
         };
+        HostAppBody: {
+            /** @description ID of the app (create-app) */
+            app_id: string;
+            /** @description Default true. Pass WebSocket upgrades to the app (Node.js). */
+            websockets?: boolean;
+        };
         HostBody: {
             access_list_id?: string;
+            /** @description Set if and only if kind is app */
+            app?: components["schemas"]["HostAppBody"];
             /** @description Certificate for HTTPS. Not allowed for stream hosts, required for admin hosts. The host is HTTP-only until the certificate has been issued (an admin host answers 503 until then). */
             certificate_id?: string;
             /** Format: date-time */
             created_at: string;
-            /** @description Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy, HTTPS only). Kinds proxy, site and dead; needs certificate_id. */
+            /** @description Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id. */
             deploy_endpoint?: boolean;
             /** @description Not allowed for stream hosts */
             domains?: string[] | null;
             enabled: boolean;
             id: string;
             /**
-             * @description proxy, redirect, stream, dead, admin, status or site. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required.
+             * @description proxy, redirect, stream, dead, admin, status, site or app. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An app host serves a Node.js or PHP app (app.app_id; create the app with create-app); nginx sends requests to it only while it is healthy, else 503. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required.
              * @example proxy
              */
             kind: string;
@@ -3333,16 +4281,18 @@ export interface components {
              */
             readonly $schema?: string;
             access_list_id?: string;
+            /** @description Set if and only if kind is app */
+            app?: components["schemas"]["HostAppBody"];
             /** @description Certificate for HTTPS. Not allowed for stream hosts, required for admin hosts. The host is HTTP-only until the certificate has been issued (an admin host answers 503 until then). */
             certificate_id?: string;
-            /** @description Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy, HTTPS only). Kinds proxy, site and dead; needs certificate_id. */
+            /** @description Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id. */
             deploy_endpoint?: boolean;
             /** @description Not allowed for stream hosts */
             domains?: string[] | null;
             /** @description Create: default true. Update: default is the stored value. */
             enabled?: boolean;
             /**
-             * @description proxy, redirect, stream, dead, admin, status or site. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required.
+             * @description proxy, redirect, stream, dead, admin, status, site or app. A status host serves a public status page (choose its monitors with create-status-page). A site host serves the live version of a static site (site.site_id; create the site with create-site). An app host serves a Node.js or PHP app (app.app_id; create the app with create-app); nginx sends requests to it only while it is healthy, else 503. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required.
              * @example proxy
              */
             kind: string;
@@ -3532,6 +4482,25 @@ export interface components {
             readonly $schema?: string;
             access_lists: components["schemas"]["AccessListBody"][] | null;
         };
+        ListAppVersionsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListAppVersionsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Newest first */
+            versions: components["schemas"]["AppVersionBody"][] | null;
+        };
+        ListAppsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListAppsOutputBody.json
+             */
+            readonly $schema?: string;
+            apps: components["schemas"]["AppBody"][] | null;
+        };
         ListCertificatesOutputBody: {
             /**
              * Format: uri
@@ -3682,6 +4651,20 @@ export interface components {
              */
             readonly $schema?: string;
             proxy_profiles: components["schemas"]["ProxyProfileBody"][] | null;
+        };
+        ListRuntimesOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListRuntimesOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Versions that can be installed for this architecture, newest first */
+            available: components["schemas"]["AvailableRuntimeBody"][] | null;
+            /** @description Why the Node.js index could not be fetched (available then lists no versions) */
+            error: string;
+            /** @description Installed, installing and failed versions */
+            installed: components["schemas"]["RuntimeBody"][] | null;
         };
         ListScannerBlocksOutputBody: {
             /**
@@ -4447,6 +5430,28 @@ export interface components {
             /** @description base64url, from PushSubscription.toJSON() */
             p256dh: string;
         };
+        PutAppEnvInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/PutAppEnvInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description The whole environment; variables not listed are removed */
+            vars: components["schemas"]["AppEnvInputVar"][] | null;
+        };
+        PutAppEnvOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/PutAppEnvOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            /** @description The app runs with the old environment: restart-app applies it without downtime */
+            restart_required: boolean;
+            vars: components["schemas"]["AppEnvVarBody"][] | null;
+        };
         PutReleaseSourceInputBody: {
             /**
              * Format: uri
@@ -4475,6 +5480,12 @@ export interface components {
             repo: string;
             /** @description GitHub token (fine-grained, read-only Contents), needed for private repositories. Omitted: keep the stored token; empty: remove it. Never returned. */
             token?: string;
+        };
+        RangeBody: {
+            /** Format: int64 */
+            first: number;
+            /** Format: int64 */
+            last: number;
         };
         RedirectBody: {
             /**
@@ -4561,6 +5572,12 @@ export interface components {
             /** @example Phone */
             name: string;
         };
+        RunAsBody: {
+            /** Format: int64 */
+            gid: number;
+            /** Format: int64 */
+            uid: number;
+        };
         RunNPMImportInputBody: {
             /**
              * Format: uri
@@ -4571,6 +5588,49 @@ export interface components {
             /** @description Keys of new items; the items they depend on are added */
             selection: string[] | null;
             session_id: string;
+        };
+        RuntimeBody: {
+            /** @description amd64 or arm64 */
+            arch: string;
+            /** @description Why the install failed */
+            error: string;
+            /**
+             * Format: date-time
+             * @description Last status change
+             */
+            installed_at?: string;
+            /** @description node or php */
+            kind: string;
+            /** Format: int64 */
+            size_bytes: number;
+            /** @description installing, installed, failed or wrong_arch (installed for another architecture: install it again) */
+            status: string;
+            /** @description Names of the apps that use this version */
+            used_by: string[] | null;
+            version: string;
+        };
+        RuntimeChangeOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/RuntimeChangeOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            /** @description The runtime after the change (status installing after an install; in a dry run or after a delete the row as it was, or kind and version only) */
+            runtime: components["schemas"]["RuntimeBody"];
+        };
+        RuntimeKindBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/RuntimeKindBody.json
+             */
+            readonly $schema?: string;
+            /** @enum {string} */
+            kind: "node" | "php";
+            /** @example 24.11.0 */
+            version: string;
         };
         ScannerBlockBody: {
             /** @description Not released and not expired */
@@ -5018,6 +6078,27 @@ export interface components {
             raw_retention_days: number;
             /** @description always false: a saved or validated settings object is valid */
             stored_invalid: boolean;
+        };
+        UpdateAppOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateAppOutputBody.json
+             */
+            readonly $schema?: string;
+            app: components["schemas"]["AppBody"];
+            dry_run: boolean;
+            /** @description A running instance still uses the old start command, runtime or limits: restart-app applies them without downtime */
+            restart_required: boolean;
+        };
+        UpdateAppsSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateAppsSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
         };
         UpdateErrorSettingsOutputBody: {
             /**
@@ -6340,6 +7421,762 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AnalyticsTopBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "upload-app-version-with-url": {
+        parameters: {
+            query: {
+                /** @description Secret of the one-time upload URL */
+                token: string;
+                /** @description Unpack and check the archive, store nothing; the URL stays valid */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppUploadBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-apps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListAppsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-app": {
+        parameters: {
+            query?: {
+                /** @description Check the app without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-app": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetAppOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-app": {
+        parameters: {
+            query?: {
+                /** @description Check the change without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateAppOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-app": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "put-app-env": {
+        parameters: {
+            query?: {
+                /** @description Check the variables without saving them */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutAppEnvInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PutAppEnvOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-app-logs": {
+        parameters: {
+            query?: {
+                /** @description Newest lines to return */
+                lines?: number;
+                /** @description Only this output stream */
+                stream?: "stdout" | "stderr";
+                /** @description Only lines at or after this time (RFC 3339) */
+                since?: string;
+            };
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppLogsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "stream-app-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Event stream */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-app-resources": {
+        parameters: {
+            query?: {
+                /** @description 1h: one point per minute, 24h: per 5 minutes, 7d: per hour */
+                range?: "1h" | "24h" | "7d";
+            };
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppResourcesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "restart-app": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "rollback-app": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "start-app": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "stop-app": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-app-upload-url": {
+        parameters: {
+            query?: {
+                /** @description Check the request without creating a URL */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateUploadURLInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadURLOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-app-versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListAppVersionsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "upload-app-version": {
+        parameters: {
+            query?: {
+                /** @description Make the new version live once it is ready (zero-downtime switch while the app runs) */
+                activate?: boolean;
+                /** @description Up to 200 characters, for example the commit SHA */
+                label?: string;
+                /** @description Unpack and check the archive, store nothing */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppUploadBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-app-version": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+                /** @description Version ID or number */
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppVersionChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "activate-app-version": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+                /** @description Version ID or number */
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "build-app-version": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+                /** @description Version ID or number */
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppVersionChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-app-build-log": {
+        parameters: {
+            query?: {
+                /** @description Only the last lines; default all (the log is cut at 5 MiB) */
+                tail?: number;
+            };
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+                /** @description Version ID or number */
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuildLogOutputBody"];
                 };
             };
             /** @description Error */
@@ -8831,6 +10668,109 @@ export interface operations {
             };
         };
     };
+    "list-runtimes": {
+        parameters: {
+            query?: {
+                /** @description Fetch the Node.js version index again (else cached 24 hours) */
+                refresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListRuntimesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "install-runtime": {
+        parameters: {
+            query?: {
+                /** @description Check that the version can be installed without installing it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuntimeKindBody"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-runtime": {
+        parameters: {
+            query?: {
+                /** @description Check the delete without deleting */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                kind: "node" | "php";
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-scanner-blocks": {
         parameters: {
             query?: {
@@ -9082,6 +11022,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateAnalyticsSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-apps-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppsSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-apps-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate the settings without saving them */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppsSettingsBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateAppsSettingsOutputBody"];
                 };
             };
             /** @description Error */
@@ -10321,6 +12326,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StatusPageChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-apps-system": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppsSystemOutputBody"];
                 };
             };
             /** @description Error */

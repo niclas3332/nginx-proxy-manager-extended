@@ -478,6 +478,13 @@ type downloadError struct{ msg string }
 
 func (e *downloadError) Error() string { return e.msg }
 
+// IsDownloadError reports whether err is a failed download of the Node.js index (Available, Install): its text is
+// safe to show.
+func IsDownloadError(err error) bool {
+	var de *downloadError
+	return errors.As(err, &de)
+}
+
 // checkRedirect follows at most 3 redirects, only to https.
 func checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) > maxRedirects {

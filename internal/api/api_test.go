@@ -9,12 +9,16 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/apps"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/apps/appstest"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
@@ -26,6 +30,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/runtimes"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
@@ -39,6 +44,7 @@ type fixture struct {
 	userID  string
 	applier *fakeApplier
 	logs    *bytes.Buffer
+	appsOpt apps.Options // the options of deps.Apps (newApps builds another service from them)
 }
 
 type testOut struct {
@@ -126,6 +132,12 @@ func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixtur
 	if err := d.Sites.Load(ctx); err != nil {
 		t.Fatal(err)
 	}
+	appsOpt := fixtureApps(t, s, box, d, log)
+	d.Runtimes = appsOpt.Runtimes
+	d.Apps = apps.New(appsOpt)
+	if err := d.Apps.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
 	h, a := New(d)
 	ok := func(context.Context, *struct{}) (*testOut, error) { return &testOut{}, nil }
 	Register(a, huma.Operation{OperationID: "test-read", Method: http.MethodGet, Path: "/api/v1/test/audit"},
@@ -134,7 +146,61 @@ func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixtur
 		OpMeta{Scope: authz.ScopeAuditRead}, ok)
 	Register(a, huma.Operation{OperationID: "test-body", Method: http.MethodPost, Path: "/api/v1/test/body"},
 		OpMeta{}, func(context.Context, *testIn) (*testOut, error) { return &testOut{}, nil })
-	return &fixture{handler: h, deps: d, userID: userID, applier: ap, logs: logs}
+	return &fixture{handler: h, deps: d, userID: userID, applier: ap, logs: logs, appsOpt: appsOpt}
+}
+
+// fixtureNode is the Node.js version the fixture's runtime table has installed (and the fake index lists).
+const fixtureNode = "26.15.0"
+
+// fixtureApps returns the options of an available apps service that runs apps in process (appstest) with a Node.js
+// runtime row "installed" and a fake nodejs.org index. Nothing runs until runApps.
+func fixtureApps(t *testing.T, s *store.Store, box *secretbox.Box, d Deps, log *slog.Logger) apps.Options {
+	t.Helper()
+	data := t.TempDir()
+	if _, err := s.DB.ExecContext(context.Background(), s.Rebind("INSERT INTO runtimes (kind, version, arch, status, error, size_bytes, sha256, source_url, installed_at) VALUES (?, ?, ?, ?, '', 0, '', '', ?)"),
+		"node", fixtureNode, runtime.GOARCH, runtimes.StatusInstalled, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	index := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/dist/index.json" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`[{"version":"v` + fixtureNode + `","lts":false,"files":["linux-x64","linux-arm64"]}]`))
+	}))
+	t.Cleanup(index.Close)
+	rtDir := filepath.Join(data, "runtimes")
+	rts := runtimes.New(runtimes.Options{Dir: rtDir, Store: s, HTTP: index.Client(), NodeBaseURL: index.URL + "/dist", Arch: runtime.GOARCH, Log: log})
+	return apps.Options{
+		Store: s, Box: box, Audit: d.Audit, Events: d.Events, Hosts: d.Proxy, Runtimes: rts,
+		Layout:    apps.Layout{AppsDir: filepath.Join(data, "apps"), RunDir: filepath.Join(data, "run"), RuntimesDir: rtDir, GID: os.Getgid(), Chown: appstest.Chown},
+		AdminPort: 8081, ReservedPorts: []int{8080, 8443}, Available: true,
+		Exec:    &appstest.Exec{},
+		Checker: func(apps.App) apps.Checker { return okChecker{} },
+		Log:     log,
+	}
+}
+
+type okChecker struct{}
+
+func (okChecker) Check(context.Context, int) error { return nil }
+
+// runApps starts Run of the fixture's apps service; the test's cleanup shuts it down (every instance stopped).
+func (f *fixture) runApps(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	ran := make(chan struct{})
+	go func() { f.deps.Apps.Run(ctx); close(ran) }()
+	var once sync.Once
+	t.Cleanup(func() {
+		once.Do(func() {
+			sctx, c := context.WithTimeout(context.Background(), 20*time.Second)
+			defer c()
+			f.deps.Apps.Shutdown(sctx)
+			cancel()
+			<-ran
+		})
+	})
 }
 
 type noReload struct{}

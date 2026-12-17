@@ -27,19 +27,23 @@ import (
 // NPMImportUploadPath is the upload operation. The admin server's 1 MiB body limit does not apply to it.
 const NPMImportUploadPath = "/api/v1/import/npm/upload"
 
-// SiteUploadsPath is the upload with a one-time upload URL.
+// SiteUploadsPath is the site upload with a one-time upload URL.
 const SiteUploadsPath = "/api/v1/site-uploads"
 
-// siteVersionsPath matches the site upload path (upload-site-version).
-var siteVersionsPath = regexp.MustCompile(`^/api/v1/sites/[^/]+/versions$`)
+// AppUploadsPath is the app upload with a one-time upload URL.
+const AppUploadsPath = "/api/v1/app-uploads"
 
-// IsUploadPath reports whether a request is one of the archive uploads (NPM import, site version, upload URL), to
-// which the admin server's 1 MiB body limit does not apply. The admin host's nginx location lists the same paths.
+// versionsPath matches the site and app upload paths (upload-site-version, upload-app-version).
+var versionsPath = regexp.MustCompile(`^/api/v1/(?:sites|apps)/[^/]+/versions$`)
+
+// IsUploadPath reports whether a request is one of the archive uploads (NPM import, site or app version, upload
+// URL), to which the admin server's 1 MiB body limit does not apply. The admin host's nginx location lists the same
+// paths.
 func IsUploadPath(method, path string) bool {
 	if method != http.MethodPost {
 		return false
 	}
-	return path == NPMImportUploadPath || path == SiteUploadsPath || siteVersionsPath.MatchString(path)
+	return path == NPMImportUploadPath || path == SiteUploadsPath || path == AppUploadsPath || versionsPath.MatchString(path)
 }
 
 const (

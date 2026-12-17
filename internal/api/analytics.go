@@ -366,9 +366,10 @@ func analyticsFilter(ctx context.Context, d Deps, in AnalyticsFilterParams) (ana
 			return analytics.Filter{}, proxyError(ctx, d.Log, err, "host_not_found")
 		}
 		for _, h := range all {
-			// analytics:read on a site grants the analytics of the hosts that serve it.
+			// analytics:read on a site or an app grants the analytics of the hosts that serve it.
 			viaSite := h.Kind == hosts.KindSite && h.Site != nil && p.Can(authz.ScopeAnalyticsRead, authz.KindSite, h.Site.SiteID)
-			if viaSite || p.Can(authz.ScopeAnalyticsRead, authz.KindHost, h.ID) {
+			viaApp := h.Kind == hosts.KindApp && h.App != nil && p.Can(authz.ScopeAnalyticsRead, authz.KindApp, h.App.AppID)
+			if viaSite || viaApp || p.Can(authz.ScopeAnalyticsRead, authz.KindHost, h.ID) {
 				f.HostIDs = append(f.HostIDs, h.ID)
 			}
 		}

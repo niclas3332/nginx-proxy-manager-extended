@@ -1073,11 +1073,12 @@ func (s *Service) Create(ctx context.Context, actor Actor, in AppInput, dryRun b
 		return App{}, err
 	}
 	a := App{Name: in.Name, Runtime: in.Runtime, RuntimeVersion: in.RuntimeVersion, Config: cfg, DesiredState: DesiredRunning}
-	if _, err := s.runtimeDir(a); err != nil {
-		return App{}, err
-	}
+	// The runtime check runs under the mutex, like DeleteRuntime: no runtime is deleted between check and insert.
 	s.mu.Lock()
-	err := s.write(ctx, dryRun, func(tx *sql.Tx) error { return s.repo.Insert(ctx, tx, &a) })
+	_, err := s.runtimeDir(a)
+	if err == nil {
+		err = s.write(ctx, dryRun, func(tx *sql.Tx) error { return s.repo.Insert(ctx, tx, &a) })
+	}
 	s.mu.Unlock()
 	if err != nil {
 		return App{}, err

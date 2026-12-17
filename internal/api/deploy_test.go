@@ -105,4 +105,24 @@ func TestDeployEndpoint(t *testing.T) {
 	if rec.Code != 201 {
 		t.Fatalf("deploy from another address: %d %s", rec.Code, rec.Body)
 	}
+
+	// Apps: apps:deploy on the app; wait=true answers when the deploy has finished.
+	f.runApps(t)
+	appID := createShop(t, f, cookie)
+	appBearer := appToken(t, f, appID, authz.ScopeAppsDeploy)
+	const ip2 = "192.0.2.9:0"
+	wantProblem(t, "site and app", send(ip2, "POST", "/api/deploy?site=shop&app=shop", archive, appBearer, ""), 422, "invalid_input")
+	wantProblem(t, "site token on an app", send(ip2, "POST", "/api/deploy?app=shop", archive, bearer, ""), 403, "missing_scope")
+	otherApp := appToken(t, f, "0190f000-0000-7000-8000-000000000000", authz.ScopeAppsDeploy)
+	wantProblem(t, "token of another app", send(ip2, "POST", "/api/deploy?app=shop", archive, otherApp, ""), 404, "app_not_found")
+	rec = send(ip2, "POST", "/api/deploy?app=shop&wait=true&label=abc", appTarGz(t, "push", ""), appBearer, "")
+	if rec.Code != 201 {
+		t.Fatalf("app deploy: %d %s", rec.Code, rec.Body)
+	}
+	m = decode(t, rec)
+	v, _ := m["version"].(map[string]any)
+	dp, _ := m["deploy"].(map[string]any)
+	if v["source"] != "push" || v["label"] != "abc" || dp["stage"] != "done" || dp["version_id"] != v["id"] {
+		t.Fatalf("app deploy: %s", rec.Body)
+	}
 }

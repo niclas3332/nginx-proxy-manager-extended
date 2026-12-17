@@ -284,6 +284,23 @@ func uploadVersion(ctx context.Context, d Deps, a sites.Actor, ref string, body 
 	return uploadBody{Version: v, Activated: res.Activated, DryRun: res.DryRun, URLs: siteURLs(ctx, d, res.Version.SiteID)}, nil
 }
 
+// takeUploadGrant returns the grant of a one-time upload URL: used up (Take), or only read in a dry run (Peek). A grant
+// that is not for this endpoint (forKind false: an app URL sent to site-uploads or the reverse) is
+// sites.ErrUploadURLInvalid and stays valid for its own endpoint.
+func takeUploadGrant(d Deps, token string, dryRun bool, forKind func(sites.UploadGrant) bool) (sites.UploadGrant, error) {
+	g, err := d.Sites.Uploads().Peek(token)
+	if err != nil {
+		return sites.UploadGrant{}, err
+	}
+	if !forKind(g) {
+		return sites.UploadGrant{}, sites.ErrUploadURLInvalid
+	}
+	if dryRun {
+		return g, nil
+	}
+	return d.Sites.Uploads().Take(token)
+}
+
 // ---- inputs and outputs ----
 
 type siteRefInput struct {
@@ -797,11 +814,7 @@ func registerSites(h huma.API, d Deps) {
 			},
 		},
 	}, OpMeta{Public: true}, func(ctx context.Context, in *uploadWithURLInput) (*uploadOutput, error) {
-		take := d.Sites.Uploads().Take
-		if in.DryRun {
-			take = d.Sites.Uploads().Peek
-		}
-		g, err := take(in.Token)
+		g, err := takeUploadGrant(d, in.Token, in.DryRun, func(g sites.UploadGrant) bool { return g.SiteID != "" })
 		if err != nil {
 			return nil, siteError(ctx, d.Log, err)
 		}
