@@ -1,6 +1,7 @@
 package events
 
 import (
+	"reflect"
 	"sort"
 	"testing"
 )
@@ -13,8 +14,14 @@ func TestRegistry(t *testing.T) {
 	if ty, ok := Lookup(MonitorDown); !ok || ty.Severity != Warning || !ty.HostScoped {
 		t.Fatalf("lookup monitor down: %+v %v", ty, ok)
 	}
+	if ty, ok := Lookup(SpikeStarted); !ok || ty.Severity != Warning || !ty.HostScoped {
+		t.Fatalf("lookup spike: %+v %v", ty, ok)
+	}
+	if ty, ok := Lookup(ScannerBlocked); !ok || ty.Severity != Info {
+		t.Fatalf("lookup scanner blocked: %+v %v", ty, ok)
+	}
 	all := All()
-	if len(all) != 8 || !sort.SliceIsSorted(all, func(i, j int) bool { return all[i].ID < all[j].ID }) {
+	if len(all) != 11 || !sort.SliceIsSorted(all, func(i, j int) bool { return all[i].ID < all[j].ID }) {
 		t.Fatalf("all: %+v", all)
 	}
 	mustPanic := func(name string, ty Type) {
@@ -28,4 +35,33 @@ func TestRegistry(t *testing.T) {
 	}
 	mustPanic("bad id", Type{ID: "Bad ID"})
 	mustPanic("duplicate", Type{ID: CertExpiring})
+}
+
+type recorder struct {
+	name  string
+	calls *[]string
+}
+
+func (r recorder) Publish(e Event) { *r.calls = append(*r.calls, r.name+" publish "+e.Type) }
+func (r recorder) Resolve(typ, key string) {
+	*r.calls = append(*r.calls, r.name+" resolve "+typ+" "+key)
+}
+
+func TestTee(t *testing.T) {
+	var calls []string
+	p := Tee(recorder{"a", &calls}, recorder{"b", &calls})
+	p.Publish(Event{Type: SpikeStarted})
+	p.Resolve(SpikeEnded, "h1")
+	want := []string{"a publish errors.spike", "b publish errors.spike", "a resolve errors.spike_ended h1", "b resolve errors.spike_ended h1"}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("calls %v", calls)
+	}
+
+	calls = nil
+	p = Tee(nil, recorder{"c", &calls})
+	p.Publish(Event{Type: ScannerBlocked})
+	p.Resolve(ScannerBlocked, "k")
+	if want := []string{"c publish scanner.blocked", "c resolve scanner.blocked k"}; !reflect.DeepEqual(calls, want) {
+		t.Fatalf("calls with nil %v", calls)
+	}
 }

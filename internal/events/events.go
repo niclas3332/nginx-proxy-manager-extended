@@ -98,3 +98,28 @@ func All() []Type {
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
+
+type tee []Publisher
+
+func (t tee) Publish(e Event) {
+	for _, p := range t {
+		p.Publish(e)
+	}
+}
+
+func (t tee) Resolve(eventType, key string) {
+	for _, p := range t {
+		p.Resolve(eventType, key)
+	}
+}
+
+// Tee returns a Publisher that forwards every call to each of ps in order (nil entries skipped).
+func Tee(ps ...Publisher) Publisher {
+	t := make(tee, 0, len(ps))
+	for _, p := range ps {
+		if p != nil {
+			t = append(t, p)
+		}
+	}
+	return t
+}
