@@ -562,13 +562,17 @@ func warnDgramQueue(log *slog.Logger) {
 // logUptimeReady logs the stored monitors and whether ping checks can run; it warns when ping monitors exist
 // that cannot run (Ruling 9: unprivileged ping sockets only).
 func logUptimeReady(ctx context.Context, up *uptime.Service, log *slog.Logger) {
-	icmp, _ := up.ICMP()
+	icmp, detail := up.ICMP()
 	list, err := up.ListMonitors(ctx, uptime.MonitorFilter{})
 	if err != nil {
 		log.Error("uptime: load monitors", "error", err)
 		return
 	}
-	log.Info("uptime ready", "monitors", len(list), "icmp", icmp)
+	if icmp {
+		log.Info("uptime ready", "monitors", len(list), "icmp", icmp)
+	} else {
+		log.Info("uptime ready", "monitors", len(list), "icmp", icmp, "icmp_detail", detail) // an OS error text
+	}
 	if !icmp && slices.ContainsFunc(list, func(v uptime.MonitorView) bool { return v.Type == uptime.TypePing }) {
 		log.Warn(`ping monitors cannot run: start the container with --sysctl net.ipv4.ping_group_range="0 2147483647" (see README)`)
 	}

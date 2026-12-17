@@ -54,7 +54,7 @@ footer{margin-top:32px;color:var(--muted);font-size:13px}
 <div class="bars">
 {{- range .Bars}}<span class="{{.Class}}" role="img" title="{{.Text}}" aria-label="{{.Text}}"></span>{{end -}}
 </div>
-<div class="legend"><span>{{$.HistoryDays}} days ago</span><span>{{.UptimeText}}</span><span>Today</span></div>
+<div class="legend"><span>{{$.OldestDaysAgo}} days ago</span><span>{{.UptimeText}}</span><span>Today</span></div>
 </li>
 {{- end}}
 </ul>

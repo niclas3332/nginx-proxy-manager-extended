@@ -574,7 +574,7 @@ func registerUptime(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "create-uptime-monitor", Method: http.MethodPost, Path: "/api/v1/uptime/monitors",
 		Summary:       "Create an uptime monitor",
-		Description:   "Answers 201, or 200 with dry_run=true (nothing is saved). The monitor starts pending and runs its first check within a minute. A monitor with host_id needs uptime:write on that host and the host must exist (else 422 invalid_input); without host_id it needs uptime:write on all resources. Default checks of hosts are created by npme, not here. At most 1000 monitors.",
+		Description:   "Answers 201, or 200 with dry_run=true (nothing is saved). The monitor starts pending and runs its first check within a minute. A monitor with host_id needs uptime:write on that host and the host must exist (else 422 invalid_input); without host_id it needs uptime:write on all resources. Default checks of hosts are created by npme, not here. At most 1000 monitors of your own (default checks do not count).",
 		Tags:          []string{tag},
 		DefaultStatus: http.StatusCreated,
 	}, OpMeta{Scope: write}, func(ctx context.Context, in *createUptimeMonitorInput) (*uptimeMonitorChangeOutput, error) {
@@ -598,7 +598,7 @@ func registerUptime(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "update-uptime-monitor", Method: http.MethodPut, Path: "/api/v1/uptime/monitors/{id}",
 		Summary:     "Update an uptime monitor",
-		Description: "Replaces the definition; the state stays. " + managedDoc + " Sending other values for them answers 422 invalid_input. Moving a monitor to another host needs uptime:write on both hosts.",
+		Description: "Replaces the whole definition; the state stays. Send the current values back with your changes: omitted fields get their defaults, omitted booleans are true, and an omitted enabled resumes a paused monitor. " + managedDoc + " Sending other values for them answers 422 invalid_input. Moving a monitor to another host needs uptime:write on both hosts.",
 		Tags:        []string{tag},
 	}, OpMeta{Scope: write}, func(ctx context.Context, in *updateUptimeMonitorInput) (*uptimeMonitorChangeOutput, error) {
 		if err := checkText("host_id", in.Body.HostID); err != nil {
@@ -661,7 +661,7 @@ func registerUptime(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "check-uptime-monitor", Method: http.MethodPost, Path: "/api/v1/uptime/monitors/{id}/check",
 		Summary:     "Run a check now",
-		Description: "Runs the check now (up to the monitor's timeout) and returns its result; it is stored and counted like a scheduled check. A paused monitor is checked too, but nothing is stored and the result has state paused. At most 10 manual checks per minute (429 rate_limited). With dry_run=true only the monitor is checked to exist: no probe, and it does not count against the limit.",
+		Description: "Runs the check now and returns its result; this can take up to the monitor's timeout (timeout_seconds). While a check of the monitor is already running, it waits for that check and returns its result. The result is stored and counted like a scheduled check. A paused monitor is checked too, but nothing is stored and the result has state paused. At most 10 manual checks per minute (429 rate_limited). With dry_run=true only the monitor is checked to exist: no probe, and it does not count against the limit.",
 		Tags:        []string{tag},
 	}, OpMeta{Scope: write}, func(ctx context.Context, in *checkUptimeMonitorInput) (*checkUptimeMonitorOutput, error) {
 		if _, err := monitorFor(ctx, in.ID, write); err != nil {

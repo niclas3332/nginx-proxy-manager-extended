@@ -332,8 +332,9 @@ type UptimeState struct {
 }
 
 // RegisterUptime adds npme_uptime_monitor_up{monitor,name,type} (1 up, 0 down; other states have no series) and
-// npme_uptime_response_seconds{monitor} (monitors with LastMS ≥ 0). list runs at scrape time and reads memory
-// only. A nil list registers nothing. Call it at most once.
+// npme_uptime_response_seconds{monitor} (monitors with LastMS ≥ 0). list runs at scrape time and reads memory,
+// but it takes the uptime scheduler mutex, so a scrape can wait while the uptime writer queue is full. A nil list
+// registers nothing. Call it at most once.
 func (m *Metrics) RegisterUptime(list func() []UptimeState) {
 	if list == nil {
 		return

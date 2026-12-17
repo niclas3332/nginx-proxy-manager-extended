@@ -622,8 +622,15 @@ func (s *Service) CreateMonitor(ctx context.Context, a proxy.Actor, in Monitor, 
 		if err != nil {
 			return err
 		}
-		if len(list) >= maxMonitors {
-			return invalid("monitors", "at most 1000 monitors are allowed")
+		// Ruling T5-2: only your own monitors count; default checks grow with the hosts.
+		own := 0
+		for _, e := range list {
+			if e.Managed == "" {
+				own++
+			}
+		}
+		if own >= maxMonitors {
+			return invalid("monitors", "at most 1000 monitors of your own are allowed (default checks do not count)")
 		}
 		return s.repo.CreateMonitor(ctx, tx, &m)
 	})
@@ -740,14 +747,18 @@ func (s *Service) SetMonitorEnabled(ctx context.Context, a proxy.Actor, id strin
 	if err != nil {
 		return MonitorView{}, err
 	}
+	if changed && !dryRun {
+		action := "uptime_monitor.resumed"
+		if !enabled {
+			action = "uptime_monitor.paused"
+		}
+		s.auditLog(ctx, a, action, "uptime_monitor", id, map[string]any{"monitor": monitorDetails(m)})
+	}
 	v, err := s.view(ctx, m)
 	if err != nil {
 		return MonitorView{}, err
 	}
-	if !changed {
-		return v, nil
-	}
-	if dryRun {
+	if changed && dryRun {
 		// What upsert would do (Ruling 4): pausing sets paused, resuming sets pending unless the host is disabled.
 		switch {
 		case v.Paused != "" && v.State != StatePaused:
@@ -755,13 +766,7 @@ func (s *Service) SetMonitorEnabled(ctx context.Context, a proxy.Actor, id strin
 		case v.Paused == "" && v.State == StatePaused:
 			v.State, v.StateSince, v.Failures = StatePending, s.now().UTC(), 0
 		}
-		return v, nil
 	}
-	action := "uptime_monitor.resumed"
-	if !enabled {
-		action = "uptime_monitor.paused"
-	}
-	s.auditLog(ctx, a, action, "uptime_monitor", id, map[string]any{"monitor": monitorDetails(m)})
 	return v, nil
 }
 
@@ -779,7 +784,9 @@ func (s *Service) takeCheckSlot() bool {
 }
 
 // CheckNow runs a check of the monitor now (Ruling 5) and returns its result; the record is stored by the writer
-// like a scheduled one. A paused monitor is probed, but nothing is stored and the result has state paused.
+// like a scheduled one. While a check of the monitor runs, it waits for that check and returns its result, so it
+// takes at most about the monitor timeout. A paused monitor is probed, but nothing is stored and the result has
+// state paused.
 // dryRun only checks that the monitor exists: no probe, no slot of the limit.
 func (s *Service) CheckNow(ctx context.Context, _ proxy.Actor, id string, dryRun bool) (Result, error) {
 	if _, err := s.repo.GetMonitor(ctx, s.st.DB, id); err != nil {

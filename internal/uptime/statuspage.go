@@ -24,6 +24,7 @@ const StatusHostHeader = "X-NPME-Status-Host"
 
 const (
 	statusCacheTTL   = 60 * time.Second
+	statusErrorTTL   = 10 * time.Second // a failed load answers 503 from the cache this long
 	statusCacheMax   = 256 // entries; nginx only sends IDs of status hosts
 	statusLoadTime   = 10 * time.Second
 	incidentLookback = 14 * 24 * time.Hour
@@ -223,7 +224,7 @@ type htmlIncident struct{ Label, When, Duration string }
 
 type htmlPage struct {
 	Title, Description, Overall, OverallText, Updated string
-	HistoryDays                                       int
+	OldestDaysAgo                                     int // age of the first bar: the last bar is today
 	Monitors                                          []htmlMonitor
 	Incidents                                         []htmlIncident
 }
@@ -260,7 +261,7 @@ func humanDuration(d time.Duration) string {
 func renderStatusHTML(p PublicPage) ([]byte, error) {
 	v := htmlPage{
 		Title: p.Title, Description: p.Description, Overall: p.Overall, OverallText: overallText[p.Overall],
-		Updated: p.UpdatedAt.UTC().Format(statusTimeFormat), HistoryDays: p.HistoryDays,
+		Updated: p.UpdatedAt.UTC().Format(statusTimeFormat), OldestDaysAgo: p.HistoryDays - 1,
 	}
 	for _, m := range p.Monitors {
 		hm := htmlMonitor{Label: m.Label, State: m.State, StateText: stateText[m.State], UptimeText: "no data"}
@@ -300,12 +301,15 @@ func renderStatusHTML(p PublicPage) ([]byte, error) {
 // ---- handler ----
 
 // statusEntry is the cached snapshot of the page of one status host. found false = no page (or no monitors).
+// err is the last failed load, kept statusErrorTTL from failedAt.
 type statusEntry struct {
 	mu         sync.Mutex
 	loadedAt   time.Time
 	loaded     bool
 	found      bool
 	html, json []byte
+	err        error
+	failedAt   time.Time
 }
 
 type statusCache struct {
@@ -327,7 +331,8 @@ func (c *statusCache) entry(hostID string) *statusEntry {
 	return e
 }
 
-// snapshot returns the rendered page of hostID, loaded at most once per statusCacheTTL. Errors are not cached.
+// snapshot returns the rendered page of hostID, loaded at most once per statusCacheTTL. A failed load is logged
+// and kept statusErrorTTL: until then every request gets the error without a new load (and without a log line).
 func (s *Service) snapshot(ctx context.Context, c *statusCache, hostID string) (found bool, html, js []byte, err error) {
 	if validID("host", hostID) != nil {
 		return false, nil, nil, nil
@@ -336,6 +341,9 @@ func (s *Service) snapshot(ctx context.Context, c *statusCache, hostID string) (
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := s.now()
+	if e.err != nil && now.Sub(e.failedAt) >= 0 && now.Sub(e.failedAt) < statusErrorTTL {
+		return false, nil, nil, e.err
+	}
 	if e.loaded && now.Sub(e.loadedAt) >= 0 && now.Sub(e.loadedAt) < statusCacheTTL {
 		return e.found, e.html, e.json, nil
 	}
@@ -343,8 +351,11 @@ func (s *Service) snapshot(ctx context.Context, c *statusCache, hostID string) (
 	defer cancel()
 	found, html, js, err = s.loadSnapshot(ctx, hostID)
 	if err != nil {
+		s.log.Error("loading a status page failed", "host", hostID, "error", err)
+		e.err, e.failedAt = err, now
 		return false, nil, nil, err
 	}
+	e.err = nil
 	e.loaded, e.loadedAt, e.found, e.html, e.json = true, now, found, html, js
 	return found, html, js, nil
 }
@@ -403,8 +414,7 @@ func (s *Service) StatusHandler() http.Handler {
 		hostID := r.Header.Get(StatusHostHeader)
 		found, page, js, err := s.snapshot(r.Context(), c, hostID)
 		switch {
-		case err != nil:
-			s.log.Error("loading a status page failed", "host", hostID, "error", err)
+		case err != nil: // logged by snapshot
 			writeStatus(w, http.StatusServiceUnavailable, html, "no-store", []byte(statusUnavailable))
 		case !found:
 			writeStatus(w, http.StatusNotFound, html, "no-store", []byte(statusNotFound))

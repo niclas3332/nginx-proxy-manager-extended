@@ -34,7 +34,8 @@ type record struct {
 
 // writer stores the records of the scheduler in batches (Ruling 16). It is the only writer of monitor state,
 // results, hourly rows and incidents; events are published after the commit. A batch whose transaction failed is
-// kept and tried again on the next tick, at most writerAttempts times, then dropped (logged and counted).
+// kept and tried again on the next tick, at most writerAttempts times, then dropped (logged and counted); the
+// Resolve calls of a dropped batch still run, its events are not published.
 type writer struct {
 	in      chan record
 	done    chan struct{} // closed when run returns
@@ -94,7 +95,8 @@ func (w *writer) run(ctx context.Context) {
 }
 
 // flush stores w.batch. On failure the batch is kept for the next flush; after writerAttempts failures, or at once
-// when final, it is dropped.
+// when final, it is dropped. The Resolve calls of a dropped batch still run: the in-memory state has changed, so a
+// kept dedup key would suppress the next event of the same monitor.
 func (w *writer) flush(parent context.Context, timeout time.Duration, final bool) {
 	if len(w.batch) == 0 {
 		return
@@ -114,6 +116,11 @@ func (w *writer) flush(parent context.Context, timeout time.Duration, final bool
 	w.log.Error("storing uptime results failed, records dropped", "records", len(w.batch), "attempts", w.attempts, "error", err)
 	if w.metrics != nil {
 		w.metrics.UptimeRecordsDropped(len(w.batch))
+	}
+	for _, r := range w.batch {
+		for _, k := range r.Resolve {
+			w.pub.Resolve(k[0], k[1])
+		}
 	}
 	w.batch, w.attempts = nil, 0
 }

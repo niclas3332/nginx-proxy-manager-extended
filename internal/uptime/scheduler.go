@@ -33,6 +33,9 @@ type entry struct {
 	idle             chan struct{} // closed when the running check ends
 	lastDownNotified time.Time     // memory only (Ruling 15)
 	hostDisabled     bool
+	applied          uint64  // outcomes applied so far
+	lastRes          Result  // of the last applied outcome
+	lastOut          Outcome // the last applied outcome
 }
 
 func (e *entry) paused() bool { return !e.m.Enabled || e.hostDisabled }
@@ -341,21 +344,32 @@ func (s *scheduler) endRun(e *entry) {
 	}
 }
 
-// checkNow runs a check of id in the calling goroutine, after a running check of the same monitor ended. The record
-// goes into the writer queue like a scheduled one; the returned Result is the in-memory one. A paused monitor is
-// probed but nothing changes and nothing is stored (Result.State paused).
+// checkNow runs a check of id in the calling goroutine. While a check of the same monitor runs, it waits for that
+// check and returns its result (so it takes at most about the monitor timeout); only when that check was dropped
+// does it run its own. The record goes into the writer queue like a scheduled one; the returned Result is the
+// in-memory one. A paused monitor is probed but nothing changes and nothing is stored (Result.State paused).
 func (s *scheduler) checkNow(ctx context.Context, id string) (Result, Outcome, error) {
 	s.mu.Lock()
-	var e *entry
+	var (
+		e       *entry
+		waited  *entry
+		applied uint64
+	)
 	for {
 		if e = s.states[id]; e == nil {
 			s.mu.Unlock()
 			return Result{}, Outcome{}, hosts.ErrNotFound
 		}
+		if e == waited && e.applied != applied { // the awaited check ended with an outcome
+			res, o := e.lastRes, e.lastOut
+			s.mu.Unlock()
+			return res, o, nil
+		}
 		if !e.running {
 			break
 		}
 		idle := e.idle
+		waited, applied = e, e.applied
 		s.mu.Unlock()
 		select {
 		case <-idle:
@@ -428,6 +442,7 @@ func (s *scheduler) apply(e *entry, o Outcome, at time.Time) Result {
 	if st.State == StateDown {
 		res.State = StateDown
 	}
+	e.applied, e.lastRes, e.lastOut = e.applied+1, res, o
 	keep := !o.Unknown
 	if keep && e.m.Type == TypePassive && st.State == old.State {
 		// Ruling 8: a passive result is stored only with traffic in the last minute or on a state change.
