@@ -1,0 +1,661 @@
+package apps
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
+)
+
+// Exit is how an instance or a sandboxed run ended: Code is the exit code (-1 when a signal ended it), Signal the
+// signal name ("SIGTERM") or "".
+type Exit struct {
+	Code   int
+	Signal string
+	At     time.Time
+}
+
+// Instance is one running process tree of an app (the launcher execs the app, so PID is the app's main process and
+// the id of its process group).
+type Instance struct {
+	ID        string
+	Port      int
+	PID       int
+	StartedAt time.Time
+
+	stop     func(time.Duration) Exit
+	stopOnce sync.Once
+	stopExit Exit
+
+	mu      sync.Mutex
+	exited  bool
+	exit    Exit
+	waiters []chan Exit
+}
+
+// NewInstance builds an instance from a stop function and a channel that delivers the exit once. The Runner uses
+// it; test executors (appstest) build their fake instances with it.
+func NewInstance(id string, port, pid int, stop func(time.Duration) Exit, done <-chan Exit) *Instance {
+	i := &Instance{ID: id, Port: port, PID: pid, StartedAt: time.Now(), stop: stop}
+	go func() {
+		e := <-done
+		i.mu.Lock()
+		i.exited, i.exit = true, e
+		ws := i.waiters
+		i.waiters = nil
+		i.mu.Unlock()
+		for _, w := range ws {
+			w <- e
+			close(w)
+		}
+	}()
+	return i
+}
+
+// Done returns a channel that delivers the exit of the instance once (every call gets its own channel).
+func (i *Instance) Done() <-chan Exit {
+	ch := make(chan Exit, 1)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.exited {
+		ch <- i.exit
+		close(ch)
+		return ch
+	}
+	i.waiters = append(i.waiters, ch)
+	return ch
+}
+
+// Stop ends the instance: SIGTERM to its process group, after timeout SIGKILL to the group and to every descendant
+// (found by ppid), and returns the exit of the main process. Further calls wait for the first and return its result.
+func (i *Instance) Stop(timeout time.Duration) Exit {
+	i.stopOnce.Do(func() { i.stopExit = i.stop(timeout) })
+	return i.stopExit
+}
+
+// Executor starts app instances and runs the sandboxed modes. *Runner is the real one; appstest.Exec runs everything
+// in process for tests outside a real kernel (macOS, non-root CI).
+type Executor interface {
+	Start(ctx context.Context, a App, v Version, runtimeDir string, port int, env []string) (*Instance, error)
+	RunMode(ctx context.Context, a App, s sandbox.Spec, stdin *os.File, out io.Writer) (Exit, error)
+}
+
+var _ Executor = (*Runner)(nil)
+
+// LaunchError is a failure of npme sandbox-exec itself, not of the program it runs: a spec, limit, Landlock,
+// seccomp or exec error, or the failed Go mode (Text then says why, e.g. why an archive was refused).
+type LaunchError struct {
+	Code int
+	Text string
+}
+
+func (e *LaunchError) Error() string { return "sandbox-exec: " + e.Text }
+
+// Runner starts app processes through "npme sandbox-exec" (Self) as the app's uid.
+type Runner struct {
+	Self     string // the npme binary
+	Layout   Layout
+	Logs     *LogStore
+	Log      *slog.Logger
+	ProcRoot string // "" = /proc
+	// ExtraRODirs are granted read-only in every spec. Tests only: the folder of the test binary.
+	ExtraRODirs []string
+}
+
+func (r *Runner) procRoot() string {
+	if r.ProcRoot == "" {
+		return "/proc"
+	}
+	return r.ProcRoot
+}
+
+func (r *Runner) log() *slog.Logger {
+	if r.Log == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return r.Log
+}
+
+// Start empties <app>/tmp (mode clean) and starts version v of app a on port: Node runs "/bin/sh -c
+// <start_command>" in <vid>/app. The sandbox grants read access to runtimeDir and <vid>/app, write access to
+// <app>/{data,home,tmp}, binding port and connecting to the config's connect_ports, with the config's limits and
+// oom_score_adj 800. env holds the app's own variables as NAME=value; Start puts the variables of Ruling 20 in front.
+// stdout and stderr go to the LogStore. ctx only bounds the start; the instance runs until Stop or its exit.
+func (r *Runner) Start(ctx context.Context, a App, v Version, runtimeDir string, port int, env []string) (*Instance, error) {
+	switch a.Runtime {
+	case RuntimeNode:
+	case RuntimePHP:
+		return nil, errors.New("apps: PHP apps cannot be started yet (php-fpm config missing)")
+	default:
+		return nil, fmt.Errorf("apps: unknown runtime %q", a.Runtime)
+	}
+	if v.ID == "" {
+		return nil, errors.New("apps: no version to start")
+	}
+	dir := r.Layout.AppDir(a.ID)
+	tmp := filepath.Join(dir, "tmp")
+	exit, err := r.RunMode(ctx, a, sandbox.Spec{Mode: sandbox.ModeClean, Target: tmp}, nil, io.Discard)
+	if err == nil && exit.Code != 0 {
+		err = fmt.Errorf("exit code %d", exit.Code)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("apps: empty the tmp folder: %w", err)
+	}
+
+	appDir := filepath.Join(r.Layout.VersionDir(a.ID, v.ID), "app")
+	s := sandbox.Spec{
+		Mode: sandbox.ModeRun, UID: a.UID, GID: a.UID, Dir: appDir,
+		Argv:     []string{"/bin/sh", "-c", a.Config.StartCommand},
+		Env:      processEnv(a, runtimeDir, dir, port, env),
+		RODirs:   append([]string{runtimeDir, appDir}, r.ExtraRODirs...),
+		RWDirs:   []string{filepath.Join(dir, "data"), filepath.Join(dir, "home"), tmp},
+		BindPort: port, ConnectPorts: a.Config.ConnectPorts,
+		Limits: limitsOf(a.Config), OOMScoreAdj: 800,
+	}
+	if err := r.checkGrants(a, s); err != nil {
+		return nil, err
+	}
+
+	id := strings.ToLower(rand.Text()[:8])
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		outR.Close()
+		outW.Close()
+		return nil, err
+	}
+	c, err := r.launch(s, nil, outW, errW, 0)
+	// The child has its own copies; the read ends see EOF when every process holding them is gone.
+	outW.Close()
+	errW.Close()
+	if err != nil {
+		outR.Close()
+		errR.Close()
+		return nil, fmt.Errorf("apps: start sandbox-exec: %w", err)
+	}
+	go r.pump(outR, a.ID, id, "stdout")
+	go r.pump(errR, a.ID, id, "stderr")
+
+	done := make(chan Exit, 1)
+	go func() {
+		<-c.exited
+		done <- c.exit
+	}()
+	inst := NewInstance(id, port, c.pid, func(timeout time.Duration) Exit { return r.stop(c, a.UID, timeout) }, done)
+	r.log().Info("app instance started", "app", a.Name, "instance", id, "version", v.ID, "port", port, "pid", c.pid)
+	return inst, nil
+}
+
+func (r *Runner) pump(src *os.File, appID, instance, stream string) {
+	var w io.WriteCloser = nopWriteCloser{io.Discard}
+	if r.Logs != nil {
+		w = r.Logs.Writer(appID, instance, stream)
+	}
+	_, _ = io.Copy(w, src)
+	src.Close()
+	w.Close()
+}
+
+type nopWriteCloser struct{ io.Writer }
+
+func (nopWriteCloser) Close() error { return nil }
+
+// RunMode runs one sandboxed extract, clean, du or build of app a and waits for it. It sets the spec's uid and gid
+// to the app's, the config's limits when s.Limits is zero, oom_score_adj 1000 when zero, nice 10 for builds when
+// zero, and adds ExtraRODirs. stdin is the spool file of mode extract (reopened read-only, so the app uid never gets
+// a writable descriptor of npme's file) or nil. Program output (stdout and stderr) goes to out; the launcher's own
+// lines do not: its error line becomes a *LaunchError next to the Exit. ctx cancels the run (SIGKILL to the group).
+func (r *Runner) RunMode(ctx context.Context, a App, s sandbox.Spec, stdin *os.File, out io.Writer) (Exit, error) {
+	switch s.Mode {
+	case sandbox.ModeExtract, sandbox.ModeClean, sandbox.ModeDU, sandbox.ModeBuild:
+	default:
+		return Exit{}, fmt.Errorf("apps: RunMode does not run mode %q", s.Mode)
+	}
+	s.UID, s.GID = a.UID, a.UID
+	if s.Limits == (sandbox.Limits{}) {
+		s.Limits = limitsOf(a.Config)
+	}
+	if s.OOMScoreAdj == 0 {
+		s.OOMScoreAdj = 1000
+	}
+	if s.Mode == sandbox.ModeBuild && s.Nice == 0 {
+		s.Nice = 10
+	}
+	s.RODirs = append(slices.Clone(s.RODirs), r.ExtraRODirs...)
+	if err := r.checkGrants(a, s); err != nil {
+		return Exit{}, err
+	}
+	if stdin != nil {
+		ro, err := reopenReadOnly(stdin)
+		if err != nil {
+			return Exit{}, err
+		}
+		defer ro.Close()
+		stdin = ro
+	}
+
+	sw := &syncWriter{w: out}
+	filter := &launcherLines{out: sw, goMode: s.Mode != sandbox.ModeBuild}
+	c, err := r.launch(s, stdin, sw, filter, 5*time.Second)
+	if err != nil {
+		return Exit{}, fmt.Errorf("apps: start sandbox-exec: %w", err)
+	}
+	var cancelled error
+	select {
+	case <-c.exited:
+	case <-ctx.Done():
+		c.signalGroup(syscall.SIGKILL)
+		<-c.exited
+		cancelled = ctx.Err()
+	}
+	filter.flush()
+	if cancelled != nil {
+		return c.exit, cancelled
+	}
+	if filter.errText != "" {
+		return c.exit, &LaunchError{Code: c.exit.Code, Text: filter.errText}
+	}
+	return c.exit, nil
+}
+
+// checkGrants refuses a spec that grants anything outside the app's own folder (read-write) or outside the app's
+// folder, the runtimes and ExtraRODirs (read-only): never /tmp, <RunDir>, <data> or another app.
+func (r *Runner) checkGrants(a App, s sandbox.Spec) error {
+	own := r.Layout.AppDir(a.ID)
+	if r.Layout.AppsDir == "" || a.ID == "" {
+		return errors.New("apps: no app folder")
+	}
+	rw := slices.Concat(s.RWDirs, s.RWFiles)
+	for _, p := range []string{s.ExtractDst, s.Target} {
+		if p != "" {
+			rw = append(rw, p)
+		}
+	}
+	for _, p := range rw {
+		if !within(p, own) {
+			return fmt.Errorf("apps: the sandbox may not write %s", p)
+		}
+	}
+	roots := append([]string{own, r.Layout.RuntimesDir}, r.ExtraRODirs...)
+	for _, p := range slices.Concat(s.RODirs, s.ROFiles) {
+		if !slices.ContainsFunc(roots, func(root string) bool { return within(p, root) }) {
+			return fmt.Errorf("apps: the sandbox may not read %s", p)
+		}
+	}
+	return nil
+}
+
+// within reports whether p is dir or below it (dir "" contains nothing).
+func within(p, dir string) bool {
+	if dir == "" {
+		return false
+	}
+	p, dir = filepath.Clean(p), filepath.Clean(dir)
+	return p == dir || strings.HasPrefix(p, dir+string(filepath.Separator))
+}
+
+func reopenReadOnly(f *os.File) (*os.File, error) {
+	ro, err := os.Open(f.Name())
+	if err != nil {
+		return nil, fmt.Errorf("apps: reopen the archive: %w", err)
+	}
+	a, err1 := f.Stat()
+	b, err2 := ro.Stat()
+	if err1 != nil || err2 != nil || !b.Mode().IsRegular() || !os.SameFile(a, b) {
+		ro.Close()
+		return nil, errors.New("apps: the archive is not the spooled file")
+	}
+	return ro, nil
+}
+
+// processEnv builds the environment of Ruling 20 from scratch, followed by the app's own variables.
+func processEnv(a App, runtimeDir, appDir string, port int, appEnv []string) []string {
+	env := []string{
+		"PATH=" + runtimeDir + "/bin:/usr/bin:/bin",
+		"HOME=" + filepath.Join(appDir, "home"),
+		"TMPDIR=" + filepath.Join(appDir, "tmp"),
+		"LANG=C.UTF-8",
+		"PORT=" + strconv.Itoa(port),
+		"HOST=127.0.0.1",
+		"HOSTNAME=127.0.0.1", // Next.js standalone binds to HOSTNAME
+	}
+	if tz := os.Getenv("TZ"); tz != "" {
+		env = append(env, "TZ="+tz)
+	}
+	given := map[string]string{}
+	for _, e := range appEnv {
+		name, value, _ := strings.Cut(e, "=")
+		given[name] = value
+	}
+	nodeOptions := ""
+	if a.Runtime == RuntimeNode {
+		if _, ok := given["NODE_ENV"]; !ok {
+			env = append(env, "NODE_ENV=production")
+		}
+		if opts := given["NODE_OPTIONS"]; a.Config.MemoryLimitMB > 0 && !strings.Contains(opts, "--max-old-space-size") {
+			nodeOptions = strings.TrimSpace(opts + " --max-old-space-size=" + strconv.Itoa(a.Config.MemoryLimitMB*3/4))
+		}
+	}
+	for _, e := range appEnv {
+		if nodeOptions != "" && strings.HasPrefix(e, "NODE_OPTIONS=") {
+			continue
+		}
+		env = append(env, e)
+	}
+	if nodeOptions != "" {
+		env = append(env, "NODE_OPTIONS="+nodeOptions)
+	}
+	return env
+}
+
+func limitsOf(c Config) sandbox.Limits {
+	return sandbox.Limits{
+		NProc:      uint64(c.Limits.Processes),
+		NoFile:     uint64(c.Limits.OpenFiles),
+		FSizeBytes: uint64(c.Limits.FileSizeMB) << 20,
+	}
+}
+
+// child is one started launcher. Its pid is also the id of its process group. kill(-pid) is only safe while the
+// leader is not reaped: after the reap the number may name another group. On Linux the waiter first waits without
+// reaping (waitid WNOWAIT), so groupOpen stays true until it reaps.
+type child struct {
+	cmd *exec.Cmd
+	pid int
+
+	mu           sync.Mutex
+	leaderExited bool // the leader has exited (a zombie until it is reaped)
+	groupOpen    bool // kill(-pid) still names this group
+	stopping     bool // Stop runs: the waiter keeps the leader unreaped until release is closed
+	release      chan struct{}
+
+	exited chan struct{} // closed after the reap; exit is set then
+	exit   Exit
+}
+
+// launch starts the launcher with spec s. stdout and stderr are pipes (Start) or writers (RunMode; waitDelay bounds
+// how long Wait waits for their copies after the exit).
+func (r *Runner) launch(s sandbox.Spec, stdin *os.File, stdout, stderr io.Writer, waitDelay time.Duration) (*child, error) {
+	cmd, start, err := sandbox.Command(context.Background(), r.Self, s)
+	if err != nil {
+		return nil, err
+	}
+	if stdin != nil {
+		cmd.Stdin = stdin
+	}
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.WaitDelay = waitDelay
+	if err := start(); err != nil {
+		return nil, err
+	}
+	c := &child{cmd: cmd, pid: cmd.Process.Pid, groupOpen: true, release: make(chan struct{}), exited: make(chan struct{})}
+	go c.wait()
+	return c, nil
+}
+
+// wait reaps the leader. When the leader ends on its own, the rest of its process group is killed with it (a build's
+// background jobs, the app behind a dead shell); during Stop the waiter leaves the group to Stop until release.
+func (c *child) wait() {
+	if waitExited(c.pid) == nil {
+		c.mu.Lock()
+		c.leaderExited = true
+		stopping := c.stopping
+		if !stopping {
+			_ = syscall.Kill(-c.pid, syscall.SIGKILL)
+		}
+		c.mu.Unlock()
+		if stopping {
+			<-c.release
+		}
+		c.mu.Lock()
+		c.groupOpen = false
+		c.mu.Unlock()
+		_ = c.cmd.Wait()
+	} else { // no waitid (not Linux): the group is open until the reap
+		_ = c.cmd.Wait()
+		c.mu.Lock()
+		c.leaderExited, c.groupOpen = true, false
+		c.mu.Unlock()
+	}
+	c.exit = exitOf(c.cmd.ProcessState)
+	close(c.exited)
+}
+
+// signalGroup sends sig to the process group while its id is safe to use.
+func (c *child) signalGroup(sig syscall.Signal) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.groupOpen {
+		_ = syscall.Kill(-c.pid, sig)
+	}
+}
+
+func exitOf(ps *os.ProcessState) Exit {
+	e := Exit{Code: -1, At: time.Now()}
+	if ps == nil {
+		return e
+	}
+	e.Code = ps.ExitCode()
+	if ws, ok := ps.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		if e.Signal = unix.SignalName(ws.Signal()); e.Signal == "" {
+			e.Signal = ws.Signal().String()
+		}
+	}
+	return e
+}
+
+// stop is Instance.Stop of a Runner instance (uid = the app uid).
+func (r *Runner) stop(c *child, uid int, timeout time.Duration) Exit {
+	c.mu.Lock()
+	if c.leaderExited && !c.stopping { // ended on its own; wait cleaned up the group
+		c.mu.Unlock()
+		<-c.exited
+		return c.exit
+	}
+	c.stopping = true
+	if c.groupOpen {
+		_ = syscall.Kill(-c.pid, syscall.SIGTERM)
+	}
+	c.mu.Unlock()
+
+	if !r.waitGroup(c, uid, timeout) {
+		c.signalGroup(syscall.SIGKILL)
+		for _, pid := range r.tree(c.pid, uid) {
+			_, _ = killProc(r.procRoot(), pid, uid, syscall.SIGKILL)
+		}
+		if !r.waitGroup(c, uid, 5*time.Second) {
+			r.log().Warn("app processes did not end after SIGKILL", "pid", c.pid, "uid", uid)
+		}
+	}
+	close(c.release)
+	select {
+	case <-c.exited:
+		return c.exit
+	case <-time.After(10 * time.Second):
+		r.log().Warn("app instance did not exit after SIGKILL", "pid", c.pid, "uid", uid)
+		return Exit{Code: -1, At: time.Now()}
+	}
+}
+
+// waitGroup waits up to timeout until the leader has exited and no live process of uid is left in its group.
+func (r *Runner) waitGroup(c *child, uid int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if !r.groupAlive(c, uid) {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func (r *Runner) groupAlive(c *child, uid int) bool {
+	c.mu.Lock()
+	exited := c.leaderExited
+	c.mu.Unlock()
+	if !exited {
+		return true
+	}
+	procs, err := listProcs(r.procRoot())
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(procs, func(p procInfo) bool { return p.pgid == c.pid && p.uid == uid && !p.zombie })
+}
+
+// tree returns the live processes of uid in the group of leader or below it by ppid (descendants that moved to
+// their own group or session while the leader lived).
+func (r *Runner) tree(leader, uid int) []int {
+	procs, err := listProcs(r.procRoot())
+	if err != nil {
+		return nil
+	}
+	children := map[int][]procInfo{}
+	var out []int
+	seen := map[int]bool{}
+	for _, p := range procs {
+		children[p.ppid] = append(children[p.ppid], p)
+		if p.pgid == leader && p.uid == uid && !p.zombie {
+			out = append(out, p.pid)
+			seen[p.pid] = true
+		}
+	}
+	queue := []int{leader}
+	for len(queue) > 0 {
+		pid := queue[0]
+		queue = queue[1:]
+		for _, ch := range children[pid] {
+			if ch.uid != uid || seen[ch.pid] {
+				continue
+			}
+			seen[ch.pid] = true
+			queue = append(queue, ch.pid)
+			if !ch.zombie {
+				out = append(out, ch.pid)
+			}
+		}
+	}
+	return out
+}
+
+// SweepUID kills every process whose real uid is uid (Ruling 18: also daemonized ones), in up to 10 rounds of
+// scanning /proc, and returns how many processes it killed. Zombies are skipped (tini reaps them).
+func (r *Runner) SweepUID(uid int) (int, error) {
+	if uid <= UIDBase || uid > UIDBase+maxSlot {
+		return 0, fmt.Errorf("apps: uid %d is not an app uid", uid)
+	}
+	killed := map[int]bool{}
+	for round := range 10 {
+		procs, err := listProcs(r.procRoot())
+		if err != nil {
+			return len(killed), err
+		}
+		found := false
+		for _, p := range procs {
+			if p.uid != uid || p.zombie {
+				continue
+			}
+			found = true
+			if ok, err := killProc(r.procRoot(), p.pid, uid, syscall.SIGKILL); ok {
+				killed[p.pid] = true
+			} else if err != nil {
+				r.log().Debug("uid sweep: kill failed", "pid", p.pid, "err", err)
+			}
+		}
+		if !found {
+			return len(killed), nil
+		}
+		time.Sleep(time.Duration(round+1) * 20 * time.Millisecond)
+	}
+	return len(killed), fmt.Errorf("apps: processes of uid %d are still running after 10 rounds", uid)
+}
+
+// procInfo is one process of /proc.
+type procInfo struct {
+	pid, ppid, pgid, uid int
+	zombie               bool
+}
+
+// syncWriter serializes the writes of the stdout and stderr copies into one writer.
+type syncWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *syncWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
+// launcherLines is the stderr of a RunMode run: it drops the launcher's own lines (sandbox.StatusPrefix) and keeps
+// its error text. In the Go modes every such line is the launcher's; in mode build only those before the status
+// line (after it the build command writes to the same stream).
+type launcherLines struct {
+	out        io.Writer
+	goMode     bool
+	buf        []byte
+	statusSeen bool
+	errText    string
+}
+
+func (l *launcherLines) Write(p []byte) (int, error) {
+	n := len(p)
+	for len(p) > 0 {
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			l.buf = append(l.buf, p...)
+			if len(l.buf) > 64<<10 { // no launcher line is that long
+				_, _ = l.out.Write(l.buf)
+				l.buf = l.buf[:0]
+			}
+			break
+		}
+		l.buf = append(l.buf, p[:i+1]...)
+		l.line()
+		p = p[i+1:]
+	}
+	return n, nil
+}
+
+func (l *launcherLines) line() {
+	text := strings.TrimSuffix(string(l.buf), "\n")
+	if strings.HasPrefix(text, sandbox.StatusPrefix) && (l.goMode || !l.statusSeen) {
+		if msg, ok := strings.CutPrefix(text, sandbox.StatusPrefix+"error: "); ok {
+			l.errText = msg
+		} else {
+			l.statusSeen = true
+		}
+	} else {
+		_, _ = l.out.Write(l.buf)
+	}
+	l.buf = l.buf[:0]
+}
+
+// flush handles a last line without a line break; called after the copies ended.
+func (l *launcherLines) flush() {
+	if len(l.buf) > 0 {
+		l.line()
+	}
+}
