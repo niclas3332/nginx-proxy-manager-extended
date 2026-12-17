@@ -68,6 +68,16 @@ openapi:
 dnsproviders:
 	go generate ./internal/certs/dnscatalog
 
+# phpcatalog renews the pinned PHP runtime catalog (static-php-cli builds + composer.phar, SHA-256 of the real files;
+# needs internet). Review the diff before committing it.
+PHP_VERSIONS := 8.3.32,8.4.23,8.5.8
+COMPOSER_VERSION := 2.11.4
+
+phpcatalog:
+	go run ./internal/runtimes/gencatalog -php $(PHP_VERSIONS) -composer $(COMPOSER_VERSION) > internal/runtimes/php_catalog.json.new \
+		|| { rm -f internal/runtimes/php_catalog.json.new; exit 1; }
+	mv internal/runtimes/php_catalog.json.new internal/runtimes/php_catalog.json
+
 vuln:
 	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
@@ -124,4 +134,4 @@ screenshots:
 	$(MAKE) e2e-up && (cd web && npx playwright install chromium && NPME_SCREENSHOTS=1 npx playwright test e2e/screenshots.spec.ts); \
 		rc=$$?; $(MAKE) e2e-down; exit $$rc
 
-.PHONY: web dev-api e2e-image e2e-up e2e-down e2e-test e2e screenshots pebble-up pebble-down test-acme openapi dnsproviders test test-nginx test-sandbox pg-up pg-down test-pg vuln check
+.PHONY: web dev-api e2e-image e2e-up e2e-down e2e-test e2e screenshots pebble-up pebble-down test-acme openapi dnsproviders phpcatalog test test-nginx test-sandbox pg-up pg-down test-pg vuln check

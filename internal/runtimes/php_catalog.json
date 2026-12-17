@@ -1,0 +1,96 @@
+{
+  "php": [
+    {
+      "version": "8.3.32",
+      "files": {
+        "amd64": {
+          "cli": {
+            "url": "https://dl.static-php.dev/static-php-cli/common/php-8.3.32-cli-linux-x86_64.tar.gz",
+            "sha256": "d7ff2bc40846f4efed2757e5929f7469c96f672fbf33eb4bb80cd695534750fe",
+            "size": 11744291
+          },
+          "fpm": {
+            "url": "https://dl.static-php.dev/static-php-cli/common/php-8.3.32-fpm-linux-x86_64.tar.gz",
+            "sha256": "78d9ac9d52fedacc33d428196d0e5e9ace8ac010091c334daae85a669370f861",
+            "size": 11769021
+          }
+        },
+        "arm64": {
+          "cli": {
+            "url": "https://dl.static-php.dev/static-php-cli/common/php-8.3.32-cli-linux-aarch64.tar.gz",
+            "sha256": "e7644c646a62c44627d00e3deff498eeb943814adcc948b3de42a8ebfe07aaf2",
+            "size": 12151982
+          },
+          "fpm": {
+            "url": "https://dl.static-php.dev/static-php-cli/common/php-8.3.32-fpm-linux-aarch64.tar.gz",
+            "sha256": "64685282cd98d89703fce3f25fe265ba72a3cf5c71ba828e516b1c89e073134f",
+            "size": 12173307
+          }
+        }
+      }
+    },
+    {
+      "version": "8.4.23",
+      "files": {
+        "amd64": {
+          "cli": {
+            "url": "https://dl.static-php.dev/static-php-cli/common/php-8.4.23-cli-linux-x86_64.tar.gz",
+            "sha256": "1aeed5bc7967977ca5b1da7163acd91bf9ba3ac56037045d4e91ee2ff2712bb7",
+            "size": 12375301
+          },
+          "fpm": {
+            "url": "https://dl.static-php.dev/static-php-cli/common/php-8.4.23-fpm-linux-x86_64.tar.gz",
+            "sha256": "baa5ddcf2f9aabff78848cb6851bb104a4c0873347b8ee65eb9bcf4760a4d31a",
+            "size": 12398139
+          }
+        },
+        "arm64": {
+          "cli": {
+            "url": "https://dl.static-php.dev/static-php-cli/common/php-8.4.23-cli-linux-aarch64.tar.gz",
+            "sha256": "0978d89157292bcc9268a34a73a4d5d2793f8dff1403b5138a94d2af6b7a09b0",
+            "size": 12768307
+          },
+          "fpm": {
+            "url": "https://dl.static-php.dev/static-php-cli/common/php-8.4.23-fpm-linux-aarch64.tar.gz",
+            "sha256": "dcd8795cf91f8f88e6b383efab8569dffa469891cf2d90225dcca9711f8115c4",
+            "size": 12790780
+          }
+        }
+      }
+    },
+    {
+      "version": "8.5.8",
+      "files": {
+        "amd64": {
+          "cli": {
+            "url": "https://dl.static-php.dev/static-php-cli/common/php-8.5.8-cli-linux-x86_64.tar.gz",
+            "sha256": "517a18e0f0874de35669fe134eb3c52508e128a6d1da5bf890760cb800ada410",
+            "size": 12931817
+          },
+          "fpm": {
+            "url": "https://dl.static-php.dev/static-php-cli/common/php-8.5.8-fpm-linux-x86_64.tar.gz",
+            "sha256": "836412ac76432e9f8e49a88c440c381acb2d262cc6dab4ba0a80468ab568a239",
+            "size": 12954233
+          }
+        },
+        "arm64": {
+          "cli": {
+            "url": "https://dl.static-php.dev/static-php-cli/common/php-8.5.8-cli-linux-aarch64.tar.gz",
+            "sha256": "af995ef6b3187b39932a00714dfb97e44bfa40a9243c4c29f61f19d583950753",
+            "size": 13570407
+          },
+          "fpm": {
+            "url": "https://dl.static-php.dev/static-php-cli/common/php-8.5.8-fpm-linux-aarch64.tar.gz",
+            "sha256": "10380823b81f46fb26fdadc8e93b968a2b7d26852b0694e3f1b7bf6ee0a14e8d",
+            "size": 13594235
+          }
+        }
+      }
+    }
+  ],
+  "composer": {
+    "version": "2.11.4",
+    "url": "https://getcomposer.org/download/2.11.4/composer.phar",
+    "sha256": "564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
+  }
+}
