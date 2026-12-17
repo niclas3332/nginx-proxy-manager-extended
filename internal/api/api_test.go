@@ -22,6 +22,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
@@ -53,7 +54,7 @@ func newFixture(t *testing.T) *fixture { return newFixtureWith(t, true) }
 // newFixtureWith builds the API on a fresh SQLite store; withUser creates the admin user.
 func newFixtureWith(t *testing.T, withUser bool) *fixture { return newFixtureEvents(t, withUser, nil) }
 
-// newFixtureEvents is newFixtureWith with a publisher for Deps.Events (nil: none).
+// newFixtureEvents is newFixtureWith with a publisher for Deps.Events (nil: the notify service).
 func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixture {
 	t.Helper()
 	ctx := context.Background()
@@ -98,6 +99,10 @@ func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixtur
 	}
 	d.Proxy.SetLogger(log)
 	d.Certs.SetLogger(log)
+	d.Notify = notify.New(notify.Options{Store: s, Box: box, Audit: d.Audit, Hosts: d.Proxy, Certs: d.Certs, Now: now, Log: log})
+	if pub == nil {
+		d.Events = d.Notify
+	}
 	d.Import = npmimport.New(npmimport.Deps{Proxy: d.Proxy, Certs: d.Certs, Audit: d.Audit,
 		WorkDir: filepath.Join(t.TempDir(), "import"), ImportPath: t.TempDir(), Now: now, Log: log})
 	h, a := New(d)

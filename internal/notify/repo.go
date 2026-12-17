@@ -286,11 +286,11 @@ func (r *Repo) ListSubscriptions(ctx context.Context, q hosts.DBTX, channelID st
 	var out []Subscription
 	for rows.Next() {
 		var (
-			s            Subscription
-			hash, sealed string
-			cr, ok       int64
+			s      Subscription
+			sealed string
+			cr, ok int64
 		)
-		if err := rows.Scan(&s.ID, &s.ChannelID, &s.Label, &s.EndpointHost, &hash, &sealed, &cr, &ok); err != nil {
+		if err := rows.Scan(&s.ID, &s.ChannelID, &s.Label, &s.EndpointHost, &s.EndpointHash, &sealed, &cr, &ok); err != nil {
 			return nil, err
 		}
 		plain, err := r.box.Open(sealed, "notify_push:"+s.ID)
@@ -321,13 +321,13 @@ func (r *Repo) AddSubscription(ctx context.Context, q hosts.DBTX, s *Subscriptio
 	if err != nil {
 		return err
 	}
-	hash := endpointHash(s.Endpoint)
-	if _, err := r.exec(ctx, q, "DELETE FROM notify_push_subscriptions WHERE endpoint_hash = ?", hash); err != nil {
+	s.EndpointHash = endpointHash(s.Endpoint)
+	if _, err := r.exec(ctx, q, "DELETE FROM notify_push_subscriptions WHERE endpoint_hash = ?", s.EndpointHash); err != nil {
 		return err
 	}
 	now := r.stamp()
 	if _, err := r.exec(ctx, q, "INSERT INTO notify_push_subscriptions ("+subCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-		s.ID, s.ChannelID, s.Label, s.EndpointHost, hash, sealed, now.UnixMilli(), toMillis(s.LastSuccessAt)); err != nil {
+		s.ID, s.ChannelID, s.Label, s.EndpointHost, s.EndpointHash, sealed, now.UnixMilli(), toMillis(s.LastSuccessAt)); err != nil {
 		return err
 	}
 	s.CreatedAt = now

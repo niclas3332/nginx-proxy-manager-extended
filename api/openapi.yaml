@@ -122,6 +122,30 @@ components:
       required:
         - username
       type: object
+    AddPushSubscriptionInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AddPushSubscriptionInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        endpoint:
+          description: PushSubscription.endpoint (https)
+          maxLength: 2048
+          type: string
+        keys:
+          $ref: "#/components/schemas/PushSubscriptionKeys"
+        name:
+          description: "Label of this browser; default: browser and OS from the User-Agent"
+          maxLength: 64
+          type: string
+      required:
+        - endpoint
+        - keys
+      type: object
     AdminPortSettingsBody:
       additionalProperties: false
       properties:
@@ -1327,6 +1351,36 @@ components:
       required:
         - network
       type: object
+    GetNotificationChannelOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetNotificationChannelOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        channel:
+          $ref: "#/components/schemas/NotificationChannelBody"
+      required:
+        - channel
+      type: object
+    GetNotificationRuleOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetNotificationRuleOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        rule:
+          $ref: "#/components/schemas/NotificationRuleBody"
+      required:
+        - rule
+      type: object
     GetProxyProfileOutputBody:
       additionalProperties: false
       properties:
@@ -1959,6 +2013,106 @@ components:
       required:
         - networks
       type: object
+    ListNotificationChannelTypesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListNotificationChannelTypesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        channel_types:
+          items:
+            $ref: "#/components/schemas/NotificationChannelTypeBody"
+          type:
+            - array
+            - "null"
+      required:
+        - channel_types
+      type: object
+    ListNotificationChannelsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListNotificationChannelsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        channels:
+          items:
+            $ref: "#/components/schemas/NotificationChannelBody"
+          type:
+            - array
+            - "null"
+      required:
+        - channels
+      type: object
+    ListNotificationEventTypesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListNotificationEventTypesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        event_types:
+          items:
+            $ref: "#/components/schemas/NotificationEventTypeBody"
+          type:
+            - array
+            - "null"
+      required:
+        - event_types
+      type: object
+    ListNotificationEventsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListNotificationEventsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        events:
+          description: Newest first
+          items:
+            $ref: "#/components/schemas/NotificationEventBody"
+          type:
+            - array
+            - "null"
+        next_cursor:
+          description: Pass as cursor to get the next page; empty when this page has fewer events than limit
+          type: string
+      required:
+        - events
+        - next_cursor
+      type: object
+    ListNotificationRulesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListNotificationRulesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        rules:
+          items:
+            $ref: "#/components/schemas/NotificationRuleBody"
+          type:
+            - array
+            - "null"
+      required:
+        - rules
+      type: object
     ListProxyProfilesOutputBody:
       additionalProperties: false
       properties:
@@ -2232,6 +2386,570 @@ components:
         - running
         - restarts
         - generation
+      type: object
+    NotificationChannelBody:
+      additionalProperties: false
+      properties:
+        config:
+          additionalProperties:
+            type: string
+          description: Non-secret settings
+          type: object
+        created_at:
+          format: date-time
+          type: string
+        enabled:
+          type: boolean
+        id:
+          type: string
+        last_error:
+          description: Error of the last failed send, without secrets
+          type: string
+        last_error_at:
+          format: date-time
+          type: string
+        last_success_at:
+          format: date-time
+          type: string
+        name:
+          type: string
+        secret_fields:
+          description: Names of the secret settings that are set; the values are never returned
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        subscriptions:
+          description: Subscribed browsers (webpush channels only)
+          items:
+            $ref: "#/components/schemas/NotificationSubscriptionBody"
+          type:
+            - array
+            - "null"
+        type:
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - name
+        - type
+        - enabled
+        - config
+        - secret_fields
+        - last_error
+        - created_at
+        - updated_at
+      type: object
+    NotificationChannelChangeOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/NotificationChannelChangeOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        channel:
+          $ref: "#/components/schemas/NotificationChannelBody"
+        dry_run:
+          type: boolean
+      required:
+        - channel
+        - dry_run
+      type: object
+    NotificationChannelFieldBody:
+      additionalProperties: false
+      properties:
+        default:
+          type: string
+        help:
+          type: string
+        kind:
+          description: text, number, select, textarea or emails
+          type: string
+        label:
+          type: string
+        max_length:
+          format: int64
+          type: integer
+        name:
+          type: string
+        options:
+          description: Allowed values of a select field
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        required:
+          type: boolean
+        secret:
+          description: Sent in secrets, stored encrypted and never returned
+          type: boolean
+      required:
+        - name
+        - label
+        - help
+        - kind
+        - secret
+        - required
+        - default
+        - options
+        - max_length
+      type: object
+    NotificationChannelInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/NotificationChannelInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        config:
+          additionalProperties:
+            type: string
+          description: Non-secret settings by field name (see the channel type)
+          type: object
+        enabled:
+          description: Default true
+          type: boolean
+        name:
+          examples:
+            - Phone
+          maxLength: 100
+          minLength: 1
+          type: string
+        secrets:
+          additionalProperties:
+            type: string
+          description: "Secret settings by field name; empty values are ignored. Stored encrypted and never returned. On update: secrets replace all stored secrets (send every secret again, also to change one); omit them to keep the stored ones, which works only while type and server stay the same."
+          type: object
+        type:
+          description: Channel type from GET /api/v1/notifications/channel-types
+          enum:
+            - smtp
+            - pushover
+            - webpush
+            - webhook
+            - ntfy
+            - gotify
+            - telegram
+          type: string
+      required:
+        - name
+        - type
+      type: object
+    NotificationChannelTypeBody:
+      additionalProperties: false
+      properties:
+        description:
+          type: string
+        fields:
+          items:
+            $ref: "#/components/schemas/NotificationChannelFieldBody"
+          type:
+            - array
+            - "null"
+        id:
+          examples:
+            - telegram
+          type: string
+        name:
+          type: string
+        subscriptions:
+          description: "true for webpush: browsers subscribe on the admin domain instead of fields"
+          type: boolean
+      required:
+        - id
+        - name
+        - description
+        - subscriptions
+        - fields
+      type: object
+    NotificationDeliveryBody:
+      additionalProperties: false
+      properties:
+        attempts:
+          format: int64
+          type: integer
+        channel_id:
+          type: string
+        channel_name:
+          type: string
+        channel_type:
+          type: string
+        id:
+          type: string
+        last_error:
+          type: string
+        reason:
+          description: duplicate, quiet_hours, channel_disabled, channel_deleted, expired, permanent_error or empty
+          type: string
+        rule_id:
+          description: Empty for a test message
+          type: string
+        rule_name:
+          type: string
+        status:
+          description: pending, sent, failed or suppressed
+          type: string
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - rule_id
+        - rule_name
+        - channel_id
+        - channel_name
+        - channel_type
+        - status
+        - reason
+        - attempts
+        - last_error
+        - updated_at
+      type: object
+    NotificationEventBody:
+      additionalProperties: false
+      properties:
+        deliveries:
+          items:
+            $ref: "#/components/schemas/NotificationDeliveryBody"
+          type:
+            - array
+            - "null"
+        fields:
+          additionalProperties:
+            type: string
+          type: object
+        host_ids:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        id:
+          type: string
+        message:
+          type: string
+        path:
+          description: Admin UI path of the event, or empty
+          type: string
+        severity:
+          type: string
+        time:
+          format: date-time
+          type: string
+        title:
+          type: string
+        type:
+          type: string
+        type_name:
+          type: string
+      required:
+        - id
+        - time
+        - type
+        - type_name
+        - severity
+        - title
+        - message
+        - host_ids
+        - fields
+        - path
+        - deliveries
+      type: object
+    NotificationEventTypeBody:
+      additionalProperties: false
+      properties:
+        description:
+          type: string
+        fields:
+          description: Keys of the event fields (template data)
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        host_scoped:
+          description: Events of this type name hosts; only these types match a rule with host_ids
+          type: boolean
+        id:
+          examples:
+            - cert.expiring
+          type: string
+        name:
+          type: string
+        severity:
+          description: "Default severity: info, warning or critical"
+          type: string
+      required:
+        - id
+        - name
+        - description
+        - severity
+        - host_scoped
+        - fields
+      type: object
+    NotificationRuleBody:
+      additionalProperties: false
+      properties:
+        channel_ids:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        created_at:
+          format: date-time
+          type: string
+        enabled:
+          type: boolean
+        event_types:
+          description: Event type IDs, or ["*"] for every type
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        host_ids:
+          description: "Empty: no host filter. Else only host-scoped events of these hosts match."
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        id:
+          type: string
+        name:
+          type: string
+        quiet_end:
+          examples:
+            - "07:00"
+          type: string
+        quiet_start:
+          examples:
+            - "22:00"
+          type: string
+        repeat_minutes:
+          description: "0: an event with the same key notifies only once; else again after this many minutes"
+          format: int64
+          type: integer
+        updated_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - name
+        - enabled
+        - event_types
+        - host_ids
+        - channel_ids
+        - repeat_minutes
+        - quiet_start
+        - quiet_end
+        - created_at
+        - updated_at
+      type: object
+    NotificationRuleChangeOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/NotificationRuleChangeOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        rule:
+          $ref: "#/components/schemas/NotificationRuleBody"
+      required:
+        - rule
+        - dry_run
+      type: object
+    NotificationRuleInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/NotificationRuleInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        channel_ids:
+          description: Channels that get the notification
+          items:
+            type: string
+          maxItems: 20
+          minItems: 1
+          type:
+            - array
+            - "null"
+        enabled:
+          description: Default true
+          type: boolean
+        event_types:
+          description: Event type IDs from GET /api/v1/notifications/event-types, or ["*"] for every type
+          items:
+            type: string
+          maxItems: 100
+          minItems: 1
+          type:
+            - array
+            - "null"
+        host_ids:
+          description: "Only events of these hosts (host-scoped types only; other events never match a rule with hosts). Empty: no host filter."
+          items:
+            type: string
+          maxItems: 500
+          type:
+            - array
+            - "null"
+        name:
+          examples:
+            - Certificates
+          maxLength: 100
+          minLength: 1
+          type: string
+        quiet_end:
+          examples:
+            - "07:00"
+          maxLength: 5
+          type: string
+        quiet_start:
+          description: HH:MM in the instance time zone; non-critical notifications wait until quiet_end. Both or neither.
+          examples:
+            - "22:00"
+          maxLength: 5
+          type: string
+        repeat_minutes:
+          description: "0 (default): notify once per event key; 15..43200: notify again after this many minutes"
+          format: int64
+          maximum: 43200
+          minimum: 0
+          type: integer
+      required:
+        - name
+        - event_types
+        - channel_ids
+      type: object
+    NotificationSettingsBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/NotificationSettingsBody.json
+          format: uri
+          readOnly: true
+          type: string
+        cert_expiry_days:
+          description: Warn when a certificate expires within this many days
+          format: int64
+          type: integer
+        history_days:
+          description: Days the notification history is kept
+          format: int64
+          type: integer
+        update_check:
+          description: Check GitHub once a day for a new npme release
+          type: boolean
+        update_check_forced_off:
+          description: true when NPME_UPDATE_CHECK=off turns the update check off regardless of update_check
+          type: boolean
+        web_push_contact:
+          description: "E-mail address sent to push services as the VAPID contact; empty: the project URL"
+          type: string
+      required:
+        - update_check
+        - update_check_forced_off
+        - history_days
+        - cert_expiry_days
+        - web_push_contact
+      type: object
+    NotificationSettingsInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/NotificationSettingsInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        cert_expiry_days:
+          description: Warn when a certificate expires within this many days
+          examples:
+            - 14
+          format: int64
+          maximum: 60
+          minimum: 1
+          type: integer
+        history_days:
+          description: Days the notification history is kept
+          examples:
+            - 30
+          format: int64
+          maximum: 365
+          minimum: 1
+          type: integer
+        update_check:
+          description: Check GitHub once a day for a new npme release
+          type: boolean
+        web_push_contact:
+          description: E-mail address sent to push services as the VAPID contact, or empty
+          maxLength: 254
+          type: string
+      required:
+        - update_check
+        - history_days
+        - cert_expiry_days
+        - web_push_contact
+      type: object
+    NotificationSubscriptionBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/NotificationSubscriptionBody.json
+          format: uri
+          readOnly: true
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        endpoint_hash:
+          description: Hex SHA-256 of the endpoint, so a browser can recognise its own subscription
+          type: string
+        endpoint_host:
+          description: Host of the push service; the endpoint itself is never returned
+          examples:
+            - push.example.test
+          type: string
+        id:
+          type: string
+        label:
+          description: The given name, or browser and OS from the User-Agent
+          type: string
+        last_success_at:
+          format: date-time
+          type: string
+      required:
+        - id
+        - label
+        - endpoint_host
+        - endpoint_hash
+        - created_at
       type: object
     OpenNPMImportDatabaseInputBody:
       additionalProperties: false
@@ -2652,6 +3370,21 @@ components:
         - header
         - cidrs
       type: object
+    PushSubscriptionKeys:
+      additionalProperties: false
+      properties:
+        auth:
+          description: base64url, from PushSubscription.toJSON()
+          maxLength: 64
+          type: string
+        p256dh:
+          description: base64url, from PushSubscription.toJSON()
+          maxLength: 256
+          type: string
+      required:
+        - p256dh
+        - auth
+      type: object
     RedirectBody:
       additionalProperties: false
       properties:
@@ -2821,6 +3554,29 @@ components:
         - forward_host
         - forward_port
       type: object
+    TestNotificationChannelOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/TestNotificationChannelOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        detail:
+          description: "\"Sent.\" or the error, without secrets"
+          type: string
+        dry_run:
+          type: boolean
+        ok:
+          description: true when the message was sent (always true for a dry run)
+          type: boolean
+      required:
+        - ok
+        - detail
+        - dry_run
+      type: object
     TlsBody:
       additionalProperties: false
       properties:
@@ -2956,6 +3712,70 @@ components:
         - raw_retention_days
         - bots
       type: object
+    UpdateNotificationSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateNotificationSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          description: true when the settings were only validated and not saved
+          type: boolean
+      required:
+        - dry_run
+      type: object
+    UpdateStatusOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateStatusOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        available:
+          description: latest is newer than current (never for dev and main builds)
+          type: boolean
+        checked_at:
+          description: Time of the last check
+          format: date-time
+          type: string
+        current:
+          description: Running version
+          examples:
+            - 0.1.0
+          type: string
+        enabled:
+          description: The daily update check is on
+          type: boolean
+        error:
+          description: Error of the last check, or empty
+          type: string
+        forced_off:
+          description: NPME_UPDATE_CHECK=off turns the check off regardless of the setting
+          type: boolean
+        latest:
+          description: Tag of the latest release; empty before the first successful check
+          examples:
+            - v0.2.0
+          type: string
+        url:
+          description: Release page of the latest release
+          type: string
+      required:
+        - enabled
+        - forced_off
+        - current
+        - latest
+        - url
+        - available
+        - error
+      type: object
     UpdateWizardInputBody:
       additionalProperties: false
       properties:
@@ -3009,6 +3829,26 @@ components:
       required:
         - version
         - commit
+      type: object
+    WebPushInfoOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/WebPushInfoOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        available:
+          description: true when this request came through the admin host
+          type: boolean
+        public_key:
+          description: VAPID applicationServerKey (base64url); empty when available is false
+          type: string
+      required:
+        - available
+        - public_key
       type: object
     WizardAdminHostBody:
       additionalProperties: false
@@ -5855,6 +6695,551 @@ paths:
       summary: nginx process status and active config generation
       tags:
         - nginx
+  /api/v1/notifications/channel-types:
+    get:
+      description: Every channel type with its fields. Secret fields go into secrets, all others into config.
+      operationId: list-notification-channel-types
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListNotificationChannelTypesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List notification channel types
+      tags:
+        - notifications
+  /api/v1/notifications/channels:
+    get:
+      description: Secret values are never returned; secret_fields names the secrets that are set.
+      operationId: list-notification-channels
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListNotificationChannelsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List notification channels
+      tags:
+        - notifications
+    post:
+      description: "Answers 201, or 200 with dry_run=true (nothing is saved). Saving does not test the connection: use test-notification-channel. Errors: 422 invalid_input, 422 invalid_template (custom webhook template), 409 name_taken."
+      operationId: create-notification-channel
+      parameters:
+        - description: Validate the channel without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the channel without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationChannelInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationChannelChangeOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Create a notification channel
+      tags:
+        - notifications
+  /api/v1/notifications/channels/{id}:
+    delete:
+      description: Also deletes its browser subscriptions. Answers 409 in_use while a rule uses it.
+      operationId: delete-notification-channel
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationChannelChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete a notification channel
+      tags:
+        - notifications
+    get:
+      operationId: get-notification-channel
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetNotificationChannelOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get a notification channel
+      tags:
+        - notifications
+    put:
+      description: Replaces name, type, enabled and config. Secrets sent replace all stored secrets (they are not merged). Without secrets the stored ones stay, but only while the type and the server (SMTP host, port and encryption; ntfy and Gotify server URL) stay the same; else 422.
+      operationId: update-notification-channel
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate the channel without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the channel without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationChannelInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationChannelChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Update a notification channel
+      tags:
+        - notifications
+  /api/v1/notifications/channels/{id}/push-subscriptions:
+    post:
+      description: Send the result of PushSubscription.toJSON(). Works only through the admin host (else 409 web_push_unavailable). A browser that subscribes again replaces its old subscription; at most 20 per channel. The endpoint and keys are stored encrypted and never returned.
+      operationId: add-push-subscription
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddPushSubscriptionInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationSubscriptionBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Subscribe this browser to a Web Push channel
+      tags:
+        - notifications
+  /api/v1/notifications/channels/{id}/push-subscriptions/{subscription_id}:
+    delete:
+      description: Works from anywhere (also with a token), so lost devices can be removed.
+      operationId: delete-push-subscription
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - in: path
+          name: subscription_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Remove a browser from a Web Push channel
+      tags:
+        - notifications
+  /api/v1/notifications/channels/{id}/test:
+    post:
+      description: "Sends a test message now (up to 20 s), without rules, deduplication or quiet hours, and stores it in the history. Answers 200 also when sending failed: see ok and detail. At most 10 tests per minute (429 rate_limited). With dry_run=true the channel is only validated and nothing is sent."
+      operationId: test-notification-channel
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate the channel without sending anything
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the channel without sending anything
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestNotificationChannelOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Send a test message
+      tags:
+        - notifications
+  /api/v1/notifications/event-types:
+    get:
+      description: The event types that rules can select, with the field names available to webhook templates.
+      operationId: list-notification-event-types
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListNotificationEventTypesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List notification event types
+      tags:
+        - notifications
+  /api/v1/notifications/events:
+    get:
+      description: Every event is stored, also when no rule matched, with its deliveries per rule and channel.
+      operationId: list-notification-events
+      parameters:
+        - description: Maximum number of events
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 50
+            description: Maximum number of events
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+        - description: next_cursor of the previous page
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: next_cursor of the previous page
+            maxLength: 100
+            type: string
+        - description: Only events of this type
+          explode: false
+          in: query
+          name: type
+          schema:
+            description: Only events of this type
+            examples:
+              - cert.expiring
+            maxLength: 64
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListNotificationEventsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List the notification history, newest first
+      tags:
+        - notifications
+  /api/v1/notifications/rules:
+    get:
+      operationId: list-notification-rules
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListNotificationRulesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List notification rules
+      tags:
+        - notifications
+    post:
+      description: Answers 201, or 200 with dry_run=true (nothing is saved). Unknown event types, hosts or channels answer 422 invalid_input.
+      operationId: create-notification-rule
+      parameters:
+        - description: Validate the rule without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the rule without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationRuleInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationRuleChangeOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Create a notification rule
+      tags:
+        - notifications
+  /api/v1/notifications/rules/{id}:
+    delete:
+      operationId: delete-notification-rule
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate and render the change without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate and render the change without saving it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationRuleChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete a notification rule
+      tags:
+        - notifications
+    get:
+      operationId: get-notification-rule
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetNotificationRuleOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get a notification rule
+      tags:
+        - notifications
+    put:
+      operationId: update-notification-rule
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate the rule without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the rule without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationRuleInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationRuleChangeOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Update a notification rule
+      tags:
+        - notifications
+  /api/v1/notifications/web-push:
+    get:
+      description: available is true when this request came through the admin host, the only place where browsers can subscribe. public_key is the VAPID applicationServerKey (base64url); empty when available is false.
+      operationId: get-web-push-info
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebPushInfoOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the Web Push key
+      tags:
+        - notifications
   /api/v1/proxy-profiles:
     get:
       operationId: list-proxy-profiles
@@ -6125,6 +7510,64 @@ paths:
       summary: Change the analytics settings
       tags:
         - analytics
+  /api/v1/settings/notifications:
+    get:
+      operationId: get-notification-settings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationSettingsBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the notification settings
+      tags:
+        - notifications
+    put:
+      description: Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. Recorded in the audit log as settings.notifications_updated.
+      operationId: update-notification-settings
+      parameters:
+        - description: Validate the settings without saving them
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the settings without saving them
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationSettingsInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateNotificationSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Change the notification settings
+      tags:
+        - notifications
   /api/v1/setup/claim:
     post:
       description: "Creates the admin account and logs it in. Only works once. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing)."
@@ -6281,6 +7724,29 @@ paths:
       summary: Check that nginx serves a trusted certificate for a domain
       tags:
         - setup
+  /api/v1/system/update:
+    get:
+      description: The result of the last daily check for a new npme release on GitHub.
+      operationId: get-update-status
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateStatusOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the result of the update check
+      tags:
+        - system
   /api/v1/system/version:
     get:
       operationId: get-version

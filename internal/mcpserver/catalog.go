@@ -99,6 +99,24 @@ var catalog = []catalogEntry{
 	{op: "get-analytics-settings"},
 	{op: "update-analytics-settings"},
 
+	{op: "list-notification-event-types"},
+	{op: "list-notification-channel-types"},
+	{op: "list-notification-channels"},
+	{op: "get-notification-channel"},
+	{op: "create-notification-channel"},
+	{op: "update-notification-channel", notes: []string{noteReplace}},
+	{op: "delete-notification-channel", notes: []string{noteDelete}},
+	{op: "test-notification-channel"},
+	{op: "list-notification-rules"},
+	{op: "get-notification-rule"},
+	{op: "create-notification-rule"},
+	{op: "update-notification-rule", notes: []string{noteReplace}},
+	{op: "delete-notification-rule", notes: []string{noteDelete}},
+	{op: "list-notification-events"},
+	{op: "get-notification-settings"},
+	{op: "update-notification-settings"},
+	{op: "get-update-status"},
+
 	{op: "list-audit"},
 	{op: "nginx-status"},
 	{op: "nginx-config"},
@@ -106,13 +124,14 @@ var catalog = []catalogEntry{
 	{op: "list-token-scopes"},
 }
 
-// openWorld are the operations that talk to an outside system (ACME CA or DNS provider).
+// openWorld are the operations that talk to an outside system (ACME CA, DNS provider or notification channel).
 var openWorld = map[string]bool{
-	"create-certificate":    true,
-	"update-certificate":    true,
-	"renew-certificate":     true,
-	"create-dns-credential": true,
-	"update-dns-credential": true,
+	"create-certificate":        true,
+	"update-certificate":        true,
+	"renew-certificate":         true,
+	"create-dns-credential":     true,
+	"update-dns-credential":     true,
+	"test-notification-channel": true,
 }
 
 type goOp struct {
@@ -351,7 +370,7 @@ func description(summary string, jop map[string]any, scope authz.Scope, dryRun b
 
 // annotations follow Ruling 14: GET is read-only; PUT and DELETE are destructive (PUT also idempotent);
 // POST is not destructive except disable-host; enable-host and disable-host are idempotent; only operations
-// that talk to the ACME CA or a DNS provider are open-world.
+// that talk to the ACME CA, a DNS provider or a notification channel are open-world.
 func annotations(op, method string) *mcp.ToolAnnotations {
 	a := &mcp.ToolAnnotations{OpenWorldHint: new(openWorld[op])}
 	switch method {

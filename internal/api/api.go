@@ -23,6 +23,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -69,6 +70,8 @@ type Deps struct {
 	Import    *npmimport.Service
 	// Events receives notification events; nil publishes nothing.
 	Events events.Publisher
+	// Notify serves the notification endpoints (channels, rules, history, settings, update status).
+	Notify *notify.Service
 	// LoginIPs remembers the networks of successful logins; nil disables "login from a new address".
 	LoginIPs *auth.LoginIPs
 	Now      func() time.Time
@@ -105,7 +108,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	mux := http.NewServeMux()
 	h := humago.New(mux, cfg)
 	h.UseMiddleware(authMiddleware(d))
-	registerSystem(h)
+	registerSystem(h, d)
 	registerSetup(h, d)
 	registerAuth(h, d)
 	registerPasskeys(h, d)
@@ -122,6 +125,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerAnalytics(h, d)
 	registerAnalyticsLive(h, d)
 	registerAnalyticsCSV(h, d)
+	registerNotifications(h, d)
 	registerNPMImport(h, d)
 	registerAdminPort(h, d)
 	registerWizard(h, d)

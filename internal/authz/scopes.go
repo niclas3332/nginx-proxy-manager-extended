@@ -21,6 +21,7 @@ const (
 	ScopeLogsRead           Scope = "logs:read"
 	ScopeUptimeRead         Scope = "uptime:read"
 	ScopeNotificationsWrite Scope = "notifications:write"
+	ScopeNotificationsRead  Scope = "notifications:read"
 	ScopeConfigExport       Scope = "config:export"
 	ScopeAuditRead          Scope = "audit:read"
 	ScopeTokensRead         Scope = "tokens:read"
@@ -32,6 +33,7 @@ const (
 	ScopeCertsDelete         Scope = "certs:delete"
 	ScopeSitesDelete         Scope = "sites:delete"
 	ScopeAppsDelete          Scope = "apps:delete"
+	ScopeNotificationsDelete Scope = "notifications:delete"
 	ScopeSecretsRead         Scope = "secrets:read"
 	ScopeConfigExportSecrets Scope = "config:export-secrets"
 	ScopeTokensWrite         Scope = "tokens:write"
@@ -44,12 +46,12 @@ var normalScopes = []Scope{
 	ScopeHostsRead, ScopeHostsWrite, ScopeCertsRead, ScopeCertsWrite,
 	ScopeSitesRead, ScopeSitesDeploy, ScopeAppsRead, ScopeAppsWrite,
 	ScopeAnalyticsRead, ScopeLogsRead, ScopeUptimeRead, ScopeNotificationsWrite,
-	ScopeConfigExport, ScopeAuditRead, ScopeTokensRead, ScopeMetricsRead,
+	ScopeNotificationsRead, ScopeConfigExport, ScopeAuditRead, ScopeTokensRead, ScopeMetricsRead,
 }
 
 var sensitiveScopes = []Scope{
 	ScopeHostsSnippets, ScopeHostsDelete, ScopeCertsDelete, ScopeSitesDelete,
-	ScopeAppsDelete, ScopeSecretsRead, ScopeConfigExportSecrets,
+	ScopeAppsDelete, ScopeNotificationsDelete, ScopeSecretsRead, ScopeConfigExportSecrets,
 	ScopeTokensWrite, ScopeSettingsWrite,
 }
 

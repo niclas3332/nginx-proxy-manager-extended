@@ -321,6 +321,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Nginx:    ctl,
 		Import:   importSvc,
 		Events:   notifySvc,
+		Notify:   notifySvc,
 		LoginIPs: loginIPs,
 		Now:      now,
 		Log:      log,

@@ -344,9 +344,10 @@ Tools by group (an agent only sees the tools its token allows):
 | Certificates | `list_certificates`, `get_certificate`, `create_certificate`, `update_certificate`, `delete_certificate`, `renew_certificate` |
 | DNS providers and credentials | `list_dns_providers`, `get_dns_provider`, `list_dns_credentials`, `get_dns_credential`, `create_dns_credential`, `update_dns_credential`, `delete_dns_credential` |
 | Analytics | `get_analytics_summary`, `get_analytics_timeseries`, `get_analytics_top`, `list_analytics_requests`, `get_analytics_settings`, `update_analytics_settings` |
+| Notifications | `list_notification_event_types`, `list_notification_channel_types`, `list_notification_channels`, `get_notification_channel`, `create_notification_channel`, `update_notification_channel`, `delete_notification_channel`, `test_notification_channel`, `list_notification_rules`, `get_notification_rule`, `create_notification_rule`, `update_notification_rule`, `delete_notification_rule`, `list_notification_events`, `get_notification_settings`, `update_notification_settings`, `get_update_status` |
 | System | `list_audit`, `nginx_status`, `nginx_config`, `get_me`, `list_token_scopes` |
 
-Not available through MCP: tokens, login and sessions, the live view, CSV export and the NPM importer. Sites, apps, uptime, errors, notifications and config export come with later phases.
+Not available through MCP: tokens, login and sessions, the live view, CSV export, the NPM importer and Web Push subscriptions (they need a browser). Sites, apps, uptime, errors and config export come with later phases.
 
 ### Token
 

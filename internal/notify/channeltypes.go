@@ -33,6 +33,14 @@ type Field struct {
 	MaxLen            int      // 0 = 2048
 }
 
+// MaxLength is the maximum length of a value in characters.
+func (f Field) MaxLength() int {
+	if f.MaxLen == 0 {
+		return defaultFieldMaxLen
+	}
+	return f.MaxLen
+}
+
 type ChannelType struct {
 	ID, Name, Description string
 	Fields                []Field
@@ -157,10 +165,7 @@ func validateChannel(c *Channel) error {
 			delete(m, f.Name)
 			continue
 		}
-		max := f.MaxLen
-		if max == 0 {
-			max = defaultFieldMaxLen
-		}
+		max := f.MaxLength()
 		if len([]rune(v)) > max {
 			return invalid(path, "is longer than %d characters", max)
 		}

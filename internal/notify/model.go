@@ -23,6 +23,7 @@ type Channel struct {
 
 type Subscription struct {
 	ID, ChannelID, Label, EndpointHost string
+	EndpointHash                       string // hex SHA-256 of the endpoint (one-way; a browser recognises its own row)
 	Endpoint, P256DH, Auth             string // sealed; never returned by the API
 	CreatedAt, LastSuccessAt           time.Time
 }

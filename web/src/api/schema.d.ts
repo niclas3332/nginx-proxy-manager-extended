@@ -833,6 +833,235 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/notifications/channel-types": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List notification channel types
+         * @description Every channel type with its fields. Secret fields go into secrets, all others into config.
+         */
+        get: operations["list-notification-channel-types"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/channels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List notification channels
+         * @description Secret values are never returned; secret_fields names the secrets that are set.
+         */
+        get: operations["list-notification-channels"];
+        put?: never;
+        /**
+         * Create a notification channel
+         * @description Answers 201, or 200 with dry_run=true (nothing is saved). Saving does not test the connection: use test-notification-channel. Errors: 422 invalid_input, 422 invalid_template (custom webhook template), 409 name_taken.
+         */
+        post: operations["create-notification-channel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/channels/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a notification channel */
+        get: operations["get-notification-channel"];
+        /**
+         * Update a notification channel
+         * @description Replaces name, type, enabled and config. Secrets sent replace all stored secrets (they are not merged). Without secrets the stored ones stay, but only while the type and the server (SMTP host, port and encryption; ntfy and Gotify server URL) stay the same; else 422.
+         */
+        put: operations["update-notification-channel"];
+        post?: never;
+        /**
+         * Delete a notification channel
+         * @description Also deletes its browser subscriptions. Answers 409 in_use while a rule uses it.
+         */
+        delete: operations["delete-notification-channel"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/channels/{id}/push-subscriptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Subscribe this browser to a Web Push channel
+         * @description Send the result of PushSubscription.toJSON(). Works only through the admin host (else 409 web_push_unavailable). A browser that subscribes again replaces its old subscription; at most 20 per channel. The endpoint and keys are stored encrypted and never returned.
+         */
+        post: operations["add-push-subscription"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/channels/{id}/push-subscriptions/{subscription_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a browser from a Web Push channel
+         * @description Works from anywhere (also with a token), so lost devices can be removed.
+         */
+        delete: operations["delete-push-subscription"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/channels/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a test message
+         * @description Sends a test message now (up to 20 s), without rules, deduplication or quiet hours, and stores it in the history. Answers 200 also when sending failed: see ok and detail. At most 10 tests per minute (429 rate_limited). With dry_run=true the channel is only validated and nothing is sent.
+         */
+        post: operations["test-notification-channel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/event-types": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List notification event types
+         * @description The event types that rules can select, with the field names available to webhook templates.
+         */
+        get: operations["list-notification-event-types"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the notification history, newest first
+         * @description Every event is stored, also when no rule matched, with its deliveries per rule and channel.
+         */
+        get: operations["list-notification-events"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List notification rules */
+        get: operations["list-notification-rules"];
+        put?: never;
+        /**
+         * Create a notification rule
+         * @description Answers 201, or 200 with dry_run=true (nothing is saved). Unknown event types, hosts or channels answer 422 invalid_input.
+         */
+        post: operations["create-notification-rule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/rules/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get a notification rule */
+        get: operations["get-notification-rule"];
+        /** Update a notification rule */
+        put: operations["update-notification-rule"];
+        post?: never;
+        /** Delete a notification rule */
+        delete: operations["delete-notification-rule"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/notifications/web-push": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the Web Push key
+         * @description available is true when this request came through the admin host, the only place where browsers can subscribe. public_key is the VAPID applicationServerKey (base64url); empty when available is false.
+         */
+        get: operations["get-web-push-info"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/proxy-profiles": {
         parameters: {
             query?: never;
@@ -917,6 +1146,27 @@ export interface paths {
          * @description Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. Recorded in the audit log as analytics_settings.updated.
          */
         put: operations["update-analytics-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/notifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get the notification settings */
+        get: operations["get-notification-settings"];
+        /**
+         * Change the notification settings
+         * @description Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. Recorded in the audit log as settings.notifications_updated.
+         */
+        put: operations["update-notification-settings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -1019,6 +1269,26 @@ export interface paths {
          * @description Connects to nginx's HTTPS port on this machine with the domain as SNI, verifies the certificate against the system roots and fetches /healthz through the admin host. 503 means the certificate is not issued yet.
          */
         post: operations["check-setup-https"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the result of the update check
+         * @description The result of the last daily check for a new npme release on GitHub.
+         */
+        get: operations["get-update-status"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1173,6 +1443,19 @@ export interface components {
             password?: string;
             /** @example alice */
             username: string;
+        };
+        AddPushSubscriptionInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AddPushSubscriptionInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description PushSubscription.endpoint (https) */
+            endpoint: string;
+            keys: components["schemas"]["PushSubscriptionKeys"];
+            /** @description Label of this browser; default: browser and OS from the User-Agent */
+            name?: string;
         };
         AdminPortSettingsBody: {
             /**
@@ -1876,6 +2159,24 @@ export interface components {
             readonly $schema?: string;
             network: components["schemas"]["NetworkEntityBody"];
         };
+        GetNotificationChannelOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetNotificationChannelOutputBody.json
+             */
+            readonly $schema?: string;
+            channel: components["schemas"]["NotificationChannelBody"];
+        };
+        GetNotificationRuleOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetNotificationRuleOutputBody.json
+             */
+            readonly $schema?: string;
+            rule: components["schemas"]["NotificationRuleBody"];
+        };
         GetProxyProfileOutputBody: {
             /**
              * Format: uri
@@ -2180,6 +2481,54 @@ export interface components {
             readonly $schema?: string;
             networks: components["schemas"]["NetworkEntityBody"][] | null;
         };
+        ListNotificationChannelTypesOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListNotificationChannelTypesOutputBody.json
+             */
+            readonly $schema?: string;
+            channel_types: components["schemas"]["NotificationChannelTypeBody"][] | null;
+        };
+        ListNotificationChannelsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListNotificationChannelsOutputBody.json
+             */
+            readonly $schema?: string;
+            channels: components["schemas"]["NotificationChannelBody"][] | null;
+        };
+        ListNotificationEventTypesOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListNotificationEventTypesOutputBody.json
+             */
+            readonly $schema?: string;
+            event_types: components["schemas"]["NotificationEventTypeBody"][] | null;
+        };
+        ListNotificationEventsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListNotificationEventsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Newest first */
+            events: components["schemas"]["NotificationEventBody"][] | null;
+            /** @description Pass as cursor to get the next page; empty when this page has fewer events than limit */
+            next_cursor: string;
+        };
+        ListNotificationRulesOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListNotificationRulesOutputBody.json
+             */
+            readonly $schema?: string;
+            rules: components["schemas"]["NotificationRuleBody"][] | null;
+        };
         ListProxyProfilesOutputBody: {
             /**
              * Format: uri
@@ -2331,6 +2680,269 @@ export interface components {
             running: boolean;
             /** Format: date-time */
             started_at?: string;
+        };
+        NotificationChannelBody: {
+            /** @description Non-secret settings */
+            config: {
+                [key: string]: string;
+            };
+            /** Format: date-time */
+            created_at: string;
+            enabled: boolean;
+            id: string;
+            /** @description Error of the last failed send, without secrets */
+            last_error: string;
+            /** Format: date-time */
+            last_error_at?: string;
+            /** Format: date-time */
+            last_success_at?: string;
+            name: string;
+            /** @description Names of the secret settings that are set; the values are never returned */
+            secret_fields: string[] | null;
+            /** @description Subscribed browsers (webpush channels only) */
+            subscriptions?: components["schemas"]["NotificationSubscriptionBody"][] | null;
+            type: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        NotificationChannelChangeOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/NotificationChannelChangeOutputBody.json
+             */
+            readonly $schema?: string;
+            channel: components["schemas"]["NotificationChannelBody"];
+            dry_run: boolean;
+        };
+        NotificationChannelFieldBody: {
+            default: string;
+            help: string;
+            /** @description text, number, select, textarea or emails */
+            kind: string;
+            label: string;
+            /** Format: int64 */
+            max_length: number;
+            name: string;
+            /** @description Allowed values of a select field */
+            options: string[] | null;
+            required: boolean;
+            /** @description Sent in secrets, stored encrypted and never returned */
+            secret: boolean;
+        };
+        NotificationChannelInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/NotificationChannelInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Non-secret settings by field name (see the channel type) */
+            config?: {
+                [key: string]: string;
+            };
+            /** @description Default true */
+            enabled?: boolean;
+            /** @example Phone */
+            name: string;
+            /** @description Secret settings by field name; empty values are ignored. Stored encrypted and never returned. On update: secrets replace all stored secrets (send every secret again, also to change one); omit them to keep the stored ones, which works only while type and server stay the same. */
+            secrets?: {
+                [key: string]: string;
+            };
+            /**
+             * @description Channel type from GET /api/v1/notifications/channel-types
+             * @enum {string}
+             */
+            type: "smtp" | "pushover" | "webpush" | "webhook" | "ntfy" | "gotify" | "telegram";
+        };
+        NotificationChannelTypeBody: {
+            description: string;
+            fields: components["schemas"]["NotificationChannelFieldBody"][] | null;
+            /** @example telegram */
+            id: string;
+            name: string;
+            /** @description true for webpush: browsers subscribe on the admin domain instead of fields */
+            subscriptions: boolean;
+        };
+        NotificationDeliveryBody: {
+            /** Format: int64 */
+            attempts: number;
+            channel_id: string;
+            channel_name: string;
+            channel_type: string;
+            id: string;
+            last_error: string;
+            /** @description duplicate, quiet_hours, channel_disabled, channel_deleted, expired, permanent_error or empty */
+            reason: string;
+            /** @description Empty for a test message */
+            rule_id: string;
+            rule_name: string;
+            /** @description pending, sent, failed or suppressed */
+            status: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        NotificationEventBody: {
+            deliveries: components["schemas"]["NotificationDeliveryBody"][] | null;
+            fields: {
+                [key: string]: string;
+            };
+            host_ids: string[] | null;
+            id: string;
+            message: string;
+            /** @description Admin UI path of the event, or empty */
+            path: string;
+            severity: string;
+            /** Format: date-time */
+            time: string;
+            title: string;
+            type: string;
+            type_name: string;
+        };
+        NotificationEventTypeBody: {
+            description: string;
+            /** @description Keys of the event fields (template data) */
+            fields: string[] | null;
+            /** @description Events of this type name hosts; only these types match a rule with host_ids */
+            host_scoped: boolean;
+            /** @example cert.expiring */
+            id: string;
+            name: string;
+            /** @description Default severity: info, warning or critical */
+            severity: string;
+        };
+        NotificationRuleBody: {
+            channel_ids: string[] | null;
+            /** Format: date-time */
+            created_at: string;
+            enabled: boolean;
+            /** @description Event type IDs, or ["*"] for every type */
+            event_types: string[] | null;
+            /** @description Empty: no host filter. Else only host-scoped events of these hosts match. */
+            host_ids: string[] | null;
+            id: string;
+            name: string;
+            /** @example 07:00 */
+            quiet_end: string;
+            /** @example 22:00 */
+            quiet_start: string;
+            /**
+             * Format: int64
+             * @description 0: an event with the same key notifies only once; else again after this many minutes
+             */
+            repeat_minutes: number;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        NotificationRuleChangeOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/NotificationRuleChangeOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            rule: components["schemas"]["NotificationRuleBody"];
+        };
+        NotificationRuleInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/NotificationRuleInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Channels that get the notification */
+            channel_ids: string[] | null;
+            /** @description Default true */
+            enabled?: boolean;
+            /** @description Event type IDs from GET /api/v1/notifications/event-types, or ["*"] for every type */
+            event_types: string[] | null;
+            /** @description Only events of these hosts (host-scoped types only; other events never match a rule with hosts). Empty: no host filter. */
+            host_ids?: string[] | null;
+            /** @example Certificates */
+            name: string;
+            /** @example 07:00 */
+            quiet_end?: string;
+            /**
+             * @description HH:MM in the instance time zone; non-critical notifications wait until quiet_end. Both or neither.
+             * @example 22:00
+             */
+            quiet_start?: string;
+            /**
+             * Format: int64
+             * @description 0 (default): notify once per event key; 15..43200: notify again after this many minutes
+             */
+            repeat_minutes?: number;
+        };
+        NotificationSettingsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/NotificationSettingsBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Warn when a certificate expires within this many days
+             */
+            cert_expiry_days: number;
+            /**
+             * Format: int64
+             * @description Days the notification history is kept
+             */
+            history_days: number;
+            /** @description Check GitHub once a day for a new npme release */
+            update_check: boolean;
+            /** @description true when NPME_UPDATE_CHECK=off turns the update check off regardless of update_check */
+            update_check_forced_off: boolean;
+            /** @description E-mail address sent to push services as the VAPID contact; empty: the project URL */
+            web_push_contact: string;
+        };
+        NotificationSettingsInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/NotificationSettingsInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Warn when a certificate expires within this many days
+             * @example 14
+             */
+            cert_expiry_days: number;
+            /**
+             * Format: int64
+             * @description Days the notification history is kept
+             * @example 30
+             */
+            history_days: number;
+            /** @description Check GitHub once a day for a new npme release */
+            update_check: boolean;
+            /** @description E-mail address sent to push services as the VAPID contact, or empty */
+            web_push_contact: string;
+        };
+        NotificationSubscriptionBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/NotificationSubscriptionBody.json
+             */
+            readonly $schema?: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @description Hex SHA-256 of the endpoint, so a browser can recognise its own subscription */
+            endpoint_hash: string;
+            /**
+             * @description Host of the push service; the endpoint itself is never returned
+             * @example push.example.test
+             */
+            endpoint_host: string;
+            id: string;
+            /** @description The given name, or browser and OS from the User-Agent */
+            label: string;
+            /** Format: date-time */
+            last_success_at?: string;
         };
         OpenNPMImportDatabaseInputBody: {
             /**
@@ -2569,6 +3181,12 @@ export interface components {
             /** @example Cloudflare */
             name: string;
         };
+        PushSubscriptionKeys: {
+            /** @description base64url, from PushSubscription.toJSON() */
+            auth: string;
+            /** @description base64url, from PushSubscription.toJSON() */
+            p256dh: string;
+        };
         RedirectBody: {
             /**
              * Format: int64
@@ -2664,6 +3282,19 @@ export interface components {
              */
             protocol: string;
         };
+        TestNotificationChannelOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/TestNotificationChannelOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description "Sent." or the error, without secrets */
+            detail: string;
+            dry_run: boolean;
+            /** @description true when the message was sent (always true for a dry run) */
+            ok: boolean;
+        };
         TlsBody: {
             /** @description Redirect HTTP to HTTPS. Needs certificate_id. */
             force_https?: boolean;
@@ -2744,6 +3375,49 @@ export interface components {
             /** @description always false: a saved or validated settings object is valid */
             stored_invalid: boolean;
         };
+        UpdateNotificationSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateNotificationSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description true when the settings were only validated and not saved */
+            dry_run: boolean;
+        };
+        UpdateStatusOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateStatusOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description latest is newer than current (never for dev and main builds) */
+            available: boolean;
+            /**
+             * Format: date-time
+             * @description Time of the last check
+             */
+            checked_at?: string;
+            /**
+             * @description Running version
+             * @example 0.1.0
+             */
+            current: string;
+            /** @description The daily update check is on */
+            enabled: boolean;
+            /** @description Error of the last check, or empty */
+            error: string;
+            /** @description NPME_UPDATE_CHECK=off turns the check off regardless of the setting */
+            forced_off: boolean;
+            /**
+             * @description Tag of the latest release; empty before the first successful check
+             * @example v0.2.0
+             */
+            latest: string;
+            /** @description Release page of the latest release */
+            url: string;
+        };
         UpdateWizardInputBody: {
             /**
              * Format: uri
@@ -2781,6 +3455,18 @@ export interface components {
              * @example 1.0.0
              */
             version: string;
+        };
+        WebPushInfoOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/WebPushInfoOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description true when this request came through the admin host */
+            available: boolean;
+            /** @description VAPID applicationServerKey (base64url); empty when available is false */
+            public_key: string;
         };
         WizardAdminHostBody: {
             certificate_id: string;
@@ -4983,6 +5669,564 @@ export interface operations {
             };
         };
     };
+    "list-notification-channel-types": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListNotificationChannelTypesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-notification-channels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListNotificationChannelsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-notification-channel": {
+        parameters: {
+            query?: {
+                /** @description Validate the channel without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationChannelInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationChannelChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-notification-channel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetNotificationChannelOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-notification-channel": {
+        parameters: {
+            query?: {
+                /** @description Validate the channel without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationChannelInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationChannelChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-notification-channel": {
+        parameters: {
+            query?: {
+                /** @description Validate and render the change without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationChannelChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "add-push-subscription": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddPushSubscriptionInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationSubscriptionBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-push-subscription": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                subscription_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "test-notification-channel": {
+        parameters: {
+            query?: {
+                /** @description Validate the channel without sending anything */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestNotificationChannelOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-notification-event-types": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListNotificationEventTypesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-notification-events": {
+        parameters: {
+            query?: {
+                /** @description Maximum number of events */
+                limit?: number;
+                /** @description next_cursor of the previous page */
+                cursor?: string;
+                /** @description Only events of this type */
+                type?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListNotificationEventsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-notification-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListNotificationRulesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-notification-rule": {
+        parameters: {
+            query?: {
+                /** @description Validate the rule without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationRuleInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationRuleChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-notification-rule": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetNotificationRuleOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-notification-rule": {
+        parameters: {
+            query?: {
+                /** @description Validate the rule without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationRuleInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationRuleChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-notification-rule": {
+        parameters: {
+            query?: {
+                /** @description Validate and render the change without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationRuleChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-web-push-info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebPushInfoOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-proxy-profiles": {
         parameters: {
             query?: never;
@@ -5278,6 +6522,71 @@ export interface operations {
             };
         };
     };
+    "get-notification-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NotificationSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-notification-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate the settings without saving them */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NotificationSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateNotificationSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "claim-instance": {
         parameters: {
             query?: never;
@@ -5456,6 +6765,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HttpsCheckOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-update-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateStatusOutputBody"];
                 };
             };
             /** @description Error */
