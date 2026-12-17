@@ -13,7 +13,7 @@ import { filterAction } from "./TopTable";
 
 // Categorical series colors (dataviz reference palette, validated on this app's surfaces: light #ffffff,
 // dark #172024). Slots are given in this fixed order; a series keeps its slot while it stays on screen.
-const SLOTS = [
+export const SLOTS = [
   "light-dark(#257de0, #338ced)",
   "light-dark(#f47230, #e76624)",
   "light-dark(#00b894, #00a888)",
@@ -23,7 +23,7 @@ const SLOTS = [
   "light-dark(#6a4ce2, #9887ef)",
   "light-dark(#ec4647, #eb6263)",
 ];
-const OTHER = "light-dark(#a7b1b5, #4f5d63)";
+export const OTHER = "light-dark(#a7b1b5, #4f5d63)";
 /** At most 8 named series; the rest is folded into "other". */
 const MAX_NAMED = SLOTS.length;
 

@@ -17,6 +17,7 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
+  TriangleAlert,
   UserRound,
   UsersRound,
   type LucideIcon,
@@ -50,6 +51,7 @@ const nav: { group: string; items: NavItem[] }[] = [
       { to: "/", label: "Dashboard", icon: LayoutDashboard },
       { to: "/analytics", label: "Analytics", icon: Activity },
       { to: "/uptime", label: "Uptime", icon: HeartPulse },
+      { to: "/errors", label: "Errors", icon: TriangleAlert },
     ],
   },
   {

@@ -25,7 +25,7 @@ export function plainDescription(s: ScopeInfo): string {
 }
 
 /** Scopes the API also checks per host; only these can be limited to single hosts. */
-export const hostScopes = new Set(["hosts:read", "hosts:write", "hosts:snippets", "hosts:delete", "analytics:read"]);
+export const hostScopes = new Set(["hosts:read", "hosts:write", "hosts:snippets", "hosts:delete", "analytics:read", "logs:read"]);
 
 export function useTokens() {
   return useQuery({

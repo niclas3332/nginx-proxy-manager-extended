@@ -29,11 +29,13 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { Tooltip as Hint } from "../../components/ui/tooltip";
 import { certState, type Certificate } from "../../lib/certs";
 import { cn } from "../../lib/cn";
-import { deltaPercent, formatBytes, formatNumber, formatPercent, formatRelative } from "../../lib/format";
+import { deltaPercent, formatBytes, formatDateTime, formatNumber, formatPercent, formatRelative } from "../../lib/format";
 import { analyticsRetry, problemCode, toProblem } from "../../lib/problem";
 import { domainLabel, fineMs } from "../analytics/labels";
 import { useCan } from "../auth/useMe";
 import { useCertificateList } from "../certificates/api";
+import { useOpenErrorIncidents } from "../errors/api";
+import { formatRate, type ErrorIncident } from "../errors/model";
 import { useHosts, type Host } from "../hosts/api";
 import { kindMeta } from "../hosts/kinds";
 import { kinds } from "../hosts/model";
@@ -411,6 +413,19 @@ function nginxItems(s: NginxStatus): Attention[] {
   return out;
 }
 
+function spikeItems(list: ErrorIncident[], hosts: Host[] | undefined): Attention[] {
+  const names = new Map((hosts ?? []).map((h) => [h.id, h.name]));
+  return list.map((i) => ({
+    key: `spike-${i.id}`,
+    tone: "warn",
+    icon: TriangleAlert,
+    title: `Error spike on ${i.host_name || names.get(i.host_id) || i.host_id} since ${formatDateTime(i.started_at)}`,
+    detail: `Up to ${formatRate(i.peak_rate_percent)} of the requests failed, usually ${formatRate(i.baseline_rate_percent)}.${i.top_cause_name ? ` Most common cause: ${i.top_cause_name}.` : ""}`,
+    to: `/errors/incidents?host=${encodeURIComponent(i.host_id)}`,
+    action: "Open incidents",
+  }));
+}
+
 function AttentionRow({ item }: { item: Attention }) {
   const Icon = item.icon;
   return (
@@ -447,22 +462,28 @@ function SourceError({ what, query }: { what: string; query: UseQueryResult<unkn
   );
 }
 
-function AttentionCard({ canCerts, canHosts }: { canCerts: boolean; canHosts: boolean }) {
+function AttentionCard({ canCerts, canHosts, canLogs }: { canCerts: boolean; canHosts: boolean; canLogs: boolean }) {
   // Only what the user may read is loaded; the sources below follow the same checks.
   const certs = useCertificateList(canCerts);
   const hosts = useHosts(canHosts);
   const nginx = useNginxStatus(canHosts);
+  const spikes = useOpenErrorIncidents(canLogs);
   const now = certs.dataUpdatedAt;
 
   const items = useMemo(() => {
-    const list = [...(canCerts && certs.data ? certItems(certs.data, hosts.data, now) : []), ...(canHosts && nginx.data ? nginxItems(nginx.data) : [])];
+    const list = [
+      ...(canCerts && certs.data ? certItems(certs.data, hosts.data, now) : []),
+      ...(canHosts && nginx.data ? nginxItems(nginx.data) : []),
+      ...(canLogs && spikes.data ? spikeItems(spikes.data, hosts.data) : []),
+    ];
     return list.sort((a, b) => toneOrder[a.tone] - toneOrder[b.tone]);
-  }, [canCerts, canHosts, certs.data, hosts.data, nginx.data, now]);
+  }, [canCerts, canHosts, canLogs, certs.data, hosts.data, nginx.data, spikes.data, now]);
 
   const sources = [
     canCerts && { what: "certificates", query: certs as UseQueryResult<unknown> },
     canHosts && { what: "hosts", query: hosts as UseQueryResult<unknown> },
     canHosts && !isNginxNotManaged(nginx.error) && { what: "nginx", query: nginx as UseQueryResult<unknown> },
+    canLogs && { what: "error spikes", query: spikes as UseQueryResult<unknown> },
   ].filter((s): s is { what: string; query: UseQueryResult<unknown> } => !!s);
   if (sources.length === 0) return null;
   const loading = sources.some((s) => s.query.isPending);
@@ -470,7 +491,7 @@ function AttentionCard({ canCerts, canHosts }: { canCerts: boolean; canHosts: bo
 
   return (
     <Card>
-      <CardHeader title="Needs attention" description="Certificates that fail or run out, and problems with nginx." />
+      <CardHeader title="Needs attention" description="Certificates that fail or run out, error spikes on your hosts, and problems with nginx." />
       <CardContent>
         {items.length === 0 && failed.length === 0 && !loading ? (
           <p className="flex items-center gap-2 text-sm">
@@ -690,7 +711,7 @@ export function DashboardPage() {
         {canAnalytics && <TrafficCard />}
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
           <div className="min-w-0 space-y-6">
-            <AttentionCard canCerts={can("certs:read")} canHosts={canHosts} />
+            <AttentionCard canCerts={can("certs:read")} canHosts={canHosts} canLogs={can("logs:read", "*")} />
             {can("uptime:read", "*") && <UptimeCard />}
             {canAnalytics && <TopDomainsCard />}
           </div>

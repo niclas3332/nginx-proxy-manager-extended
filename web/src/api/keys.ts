@@ -49,5 +49,10 @@ export const qk = {
   uptimeSettings: ["settings", "uptime"] as const,
   statusPages: ["status-pages"] as const,
   statusPage: (id: string) => ["status-pages", id] as const,
+  errorGroups: (params: Record<string, string>) => ["errors", "groups", params] as const,
+  errors: (params: Record<string, string>) => ["errors", "rows", params] as const,
+  errorTimeseries: (params: Record<string, string>) => ["errors", "timeseries", params] as const,
+  errorIncidents: (params: Record<string, string>) => ["errors", "incidents", params] as const,
+  errorSettings: ["settings", "errors"] as const,
   npmImport: ["import", "npm"] as const,
 };

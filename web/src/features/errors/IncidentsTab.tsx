@@ -1,0 +1,128 @@
+import { RotateCw, ShieldCheck } from "lucide-react";
+import { useId } from "react";
+import { EmptyState } from "../../components/EmptyState";
+import { ProblemAlert } from "../../components/ProblemAlert";
+import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import { SkeletonRows } from "../../components/ui/skeleton";
+import { Switch } from "../../components/ui/switch";
+import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
+import { formatDateTime, formatNumber } from "../../lib/format";
+import { toProblem } from "../../lib/problem";
+import { formatDuration } from "../uptime/model";
+import { useErrorIncidents } from "./api";
+import { formatRate } from "./model";
+
+function IncidentList({ open, host, hostNames }: { open: boolean; host: string; hostNames: Map<string, string> | null }) {
+  const incidents = useErrorIncidents({ open, host });
+  const list = incidents.data?.pages.flatMap((p) => p.incidents) ?? [];
+  if (incidents.isPending) return <SkeletonRows rows={4} />;
+  if (incidents.isError && !incidents.data) {
+    return (
+      <div className="space-y-3">
+        <ProblemAlert problem={toProblem(incidents.error)} />
+        <Button variant="secondary" size="sm" onClick={() => incidents.refetch()} pending={incidents.isFetching}>
+          <RotateCw aria-hidden />
+          Try again
+        </Button>
+      </div>
+    );
+  }
+  if (list.length === 0) {
+    return (
+      <EmptyState
+        icon={<ShieldCheck />}
+        title={open ? "No open error spikes" : "No error spikes"}
+        description="An incident opens when the error rate of a host jumps well above its usual rate, and closes after 10 minutes without a spike."
+      />
+    );
+  }
+  return (
+    <>
+      <Table>
+        <THead>
+          <tr>
+            <TH>Host</TH>
+            <TH>Started</TH>
+            <TH>Ended</TH>
+            <TH className="hidden sm:table-cell">Duration</TH>
+            <TH>Peak rate</TH>
+            <TH className="hidden md:table-cell">Errors</TH>
+            <TH className="hidden md:table-cell">Top cause</TH>
+          </tr>
+        </THead>
+        <TBody>
+          {list.map((i) => (
+            <TR key={i.id}>
+              <TD className="max-w-40 sm:max-w-56">
+                <span className="block truncate font-medium">{i.host_name || hostNames?.get(i.host_id) || <span className="text-muted italic">Deleted host</span>}</span>
+              </TD>
+              <TD className="text-[13px] whitespace-nowrap">{formatDateTime(i.started_at)}</TD>
+              <TD className="text-[13px] whitespace-nowrap">
+                {i.ended_at ? (
+                  formatDateTime(i.ended_at)
+                ) : (
+                  <Badge tone="danger" dot>
+                    ongoing
+                  </Badge>
+                )}
+              </TD>
+              <TD className="hidden text-[13px] whitespace-nowrap tabular-nums sm:table-cell">{formatDuration(i.duration_seconds)}</TD>
+              <TD className="text-[13px] whitespace-nowrap tabular-nums">
+                <span className="font-medium">{formatRate(i.peak_rate_percent)}</span>
+                <span className="text-muted"> / usually {formatRate(i.baseline_rate_percent)}</span>
+              </TD>
+              <TD className="hidden text-[13px] whitespace-nowrap tabular-nums md:table-cell">
+                {formatNumber(i.errors)} of {formatNumber(i.requests)} requests
+              </TD>
+              <TD className="hidden max-w-48 text-[13px] md:table-cell">
+                <span className="block truncate" title={i.top_cause}>
+                  {i.top_cause_name || i.top_cause || "–"}
+                </span>
+              </TD>
+            </TR>
+          ))}
+        </TBody>
+      </Table>
+      <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
+        <span>
+          {list.length} {list.length === 1 ? "incident" : "incidents"}
+        </span>
+        {incidents.hasNextPage ? (
+          <Button variant="secondary" size="sm" onClick={() => incidents.fetchNextPage()} pending={incidents.isFetchingNextPage}>
+            Load more
+          </Button>
+        ) : (
+          <span>No older incidents.</span>
+        )}
+      </div>
+      {incidents.isFetchNextPageError && <ProblemAlert className="mt-3" problem={toProblem(incidents.error)} />}
+    </>
+  );
+}
+
+/** /errors/incidents: error spikes of all hosts or one host, optionally only the open ones. */
+export function IncidentsTab({
+  host,
+  openOnly,
+  onOpenOnlyChange,
+  hostNames,
+}: {
+  host: string;
+  openOnly: boolean;
+  onOpenOnlyChange: (v: boolean) => void;
+  hostNames: Map<string, string> | null;
+}) {
+  const id = useId();
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-2.5">
+        <Switch id={id} checked={openOnly} onCheckedChange={onOpenOnlyChange} />
+        <label htmlFor={id} className="text-sm">
+          Open only
+        </label>
+      </div>
+      <IncidentList open={openOnly} host={host} hostNames={hostNames} />
+    </div>
+  );
+}
