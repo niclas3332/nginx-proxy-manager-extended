@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Notifications: channels (e-mail, Pushover, browser push, webhook with JSON, Discord, Slack and custom templates, ntfy, Gotify, Telegram), rules with host filter, repeat interval and quiet hours, send test, and a history of events and deliveries. Events: certificate order failed, certificate expiring, login from a new IP address, new npme release, nginx reload failed.
+- Web Push and an installable admin UI (PWA) on the admin domain.
+- Daily update check against the GitHub releases of this project. `NPME_UPDATE_CHECK=off` turns it off.
+- Notification metrics (`npme_notification_*`) and 17 MCP tools for notifications.
+
+### Changed
+
+- New scopes `notifications:read` and `notifications:delete`. The `ai-agent` token preset includes `notifications:read`.
+- The image honours `TZ` without a system time zone database.
+
 ## [0.1.0] - 2026-12-17
 
 First release.

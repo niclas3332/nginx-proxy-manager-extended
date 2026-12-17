@@ -72,6 +72,7 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Hosts**: proxy, redirect, stream, 404 and admin hosts. Every change shows the nginx config diff before it is saved.
 - **Access lists**, **Networks**, **Proxy profiles**: logins and IP rules, named CIDR lists, and trusted proxies that send the real client IP.
 - **Certificates**, **DNS credentials**: Let's Encrypt (HTTP-01 or DNS-01) and uploaded certificates, and the DNS provider keys for DNS-01.
+- **Notifications**: channels, rules and the history of sent notifications (see [Notifications](#notifications)).
 - **Tokens**: API tokens with scopes and resource grants.
 - **Audit log**: who changed what and when.
 - **Settings**: analytics privacy and retention, the admin port, nginx status and the active nginx config, the setup wizard, version.
@@ -313,7 +314,7 @@ IP geolocation by DB-IP, https://db-ip.com, licensed CC BY 4.0. `npme` downloads
 
 ## Metrics
 
-`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up` and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
+`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
 
 `/metrics` needs a session or a token with the `metrics:read` scope on all resources (included in the `analytics-readonly` preset). `NPME_METRICS_PUBLIC=1` serves it without authentication on the admin port only (`NPME_ADMIN_ALLOW` still applies); through an admin host, `/metrics` always needs `metrics:read`. When the admin port is limited to this machine (see [Security](#security)), scrape `https://<admin domain>/metrics` with a token instead.
 
@@ -327,6 +328,90 @@ scrape_configs:
       credentials: <token with metrics:read>
     static_configs:
       - targets: ["192.0.2.10:8081"]
+```
+
+## Notifications
+
+npme can tell you when something needs attention. The flow has three parts: a **channel** says where a message goes, a **rule** says which events go to which channels, and the **history** shows what happened. Open **Notifications** in the web UI (needs the scopes `notifications:read` and `notifications:write`; deleting needs `notifications:delete`).
+
+### Channels
+
+| Type | What you enter |
+|---|---|
+| E-mail (SMTP) | Server, port (587), encryption (`starttls`, `tls` or `none`), username, password, sender address, 1 to 10 recipients. `none` cannot be used with a username. |
+| Pushover | User key, API token, optional device. |
+| Browser push (Web Push) | Nothing. Browsers subscribe on the admin domain (see below). |
+| Webhook | Format (`json`, `discord`, `slack` or `custom`), URL, optional extra header. The `custom` format needs a [template](#webhook-templates). |
+| ntfy | Server (default `https://ntfy.sh`), topic, optional access token. |
+| Gotify | Server and application token. |
+| Telegram | Bot token and chat ID (a number or `@channelname`). |
+
+Passwords, tokens, webhook URLs and topics are stored encrypted like DNS credentials and are never shown again. If you send new secrets when you edit a channel, they replace all old ones. If you change the SMTP server or the ntfy/Gotify server, you must enter the secrets again.
+
+**Send test** sends a test message to one channel at once, ignoring rules, repeat and quiet hours. It shows whether the send worked. At most 10 tests per minute.
+
+### Rules
+
+A rule connects event types, an optional host filter and one or more channels. A rule with the event type `*` matches every event type that you can select.
+
+| ID | Name | Severity | Host filter | Key (one problem = one key) |
+|---|---|---|---|---|
+| `cert.order_failed` | Certificate order failed | warning | yes | certificate ID |
+| `cert.expiring` | Certificate expiring | warning, critical at 3 days or less left, or expired | yes | certificate ID and expiry date |
+| `auth.login_new_ip` | Login from a new IP address | critical | no | user and IP address |
+| `npme.release_available` | New release available | info | no | release tag |
+| `nginx.reload_failed` | nginx reload failed | critical | yes | `nginx` |
+
+- **Certificate order failed** covers issuing and renewal. **Certificate expiring** is checked every 6 hours; the **Settings** page sets how many days before expiry it starts (1 to 60, default 14). Let's Encrypt certificates renew about 30 days before expiry, so this event means renewal has failed for weeks. Uploaded certificates are never renewed, so for them it is the main warning.
+- **Login from a new IP address** is sent when a user signs in from an address that this user has not used before (IPv6: another /64). The first login of a user and the first login after the upgrade are recorded without a message. Addresses unused for 365 days are forgotten.
+- **nginx reload failed** carries no nginx output, because messages can leave your network. Open Settings → nginx for the error.
+- A host filter only applies to event types that belong to hosts. Other events never match a rule that has a host filter. A rule whose hosts were all deleted matches nothing.
+
+**Repeat:** the first event of a key is sent at once. The same key is sent again only after the rule's repeat time (15 minutes to 30 days, `0` = never; the UI suggests 1 day). In between, the event is stored as suppressed. When the problem is solved (the next certificate order works, nginx loads a configuration), the key is reset and the next occurrence is sent at once.
+
+**Quiet hours:** a rule can have a start and end time (`HH:MM`, may cross midnight) in the time zone of the container (`TZ`, for example `TZ=Europe/Berlin`; the image knows all zones). During quiet hours, notifications that are not critical wait and are sent when the window ends. Critical events are sent at once.
+
+**Delivery:** every event is stored first, then sent. A failed send is tried again after 1 minute, 5 minutes and 30 minutes (4 attempts); an error that cannot get better (for example HTTP 401) fails at once; a delivery that is still pending after 24 hours fails. Pending deliveries survive a restart.
+
+### History
+
+The history shows every event with its deliveries (sent, failed, suppressed and why). It is kept for 1 to 365 days (default 30; Settings).
+
+### Update check
+
+Once a day npme asks `https://api.github.com/repos/niclas3332/nginx-proxy-manager-extended/releases/latest` for the newest release and shows it in Settings → About. It sends only a GitHub API request with the header `User-Agent: npme/<version>`; no data about your instance. If the release is newer than your version, a **New release available** event is created (once per release). Turn it off in the notification settings or with `NPME_UPDATE_CHECK=off`; the variable wins over the setting. Development builds never report an update.
+
+### Browser push and the app
+
+Web Push sends notifications to browsers, also when the npme page is closed. It works only on your [admin domain](#admin-host) (HTTPS), never on port 8081. Create a channel of the type "Browser push", open npme on the admin domain and press **Subscribe this browser**. A channel takes up to 20 browsers; you can remove a browser at any time (also from port 8081 or with a token). The push service of the browser vendor sees the encrypted message. npme uses a VAPID key that it creates on first use; an optional contact address for the push services is set in the notification settings.
+
+The admin UI is an installable web app (manifest and a service worker that only handles push messages; it caches nothing). Use "Install" in the browser menu. On iPhone and iPad, notifications work only after you add npme to the Home Screen (Share, Add to Home Screen) and open it from there.
+
+### Outbound connections
+
+npme sends notifications with POST requests to `http` and `https` URLs and never follows redirects. Targets in your local network are allowed (self-hosted ntfy, Gotify and webhooks). npme never shows the answer of a configured URL: errors say only "HTTP <status>" or a short class such as `timeout`, `connection failed` or `TLS error`; only Telegram and Pushover may add their error text. Requests time out after 15 seconds. `HTTP_PROXY` and `HTTPS_PROXY` from the environment are used.
+
+### Webhook templates
+
+The `custom` webhook format renders your template with Go `text/template` and sends the result. Content type `application/json` (default) must produce valid JSON; `text/plain` is also possible. Saving a channel renders the template with a sample event and rejects errors (422 `invalid_template`).
+
+| Field | Content |
+|---|---|
+| `.Type`, `.TypeName` | Event type ID and its name |
+| `.Severity` | `info`, `warning` or `critical` |
+| `.Title`, `.Message` | Short title and text |
+| `.Time` | Time of the event, RFC 3339, UTC |
+| `.URL` | Link to the related page in npme (empty without an admin host) |
+| `.Color` | Number for Discord embeds |
+| `.Hosts` | List of hosts; each has `.ID`, `.Name` and `.Domains` (a list) |
+| `.Fields` | Map of extra values of the event type, for example `.Fields.certificate_name` |
+| `.Version` | npme version |
+| `.AdminURL` | Address of the admin UI |
+
+Functions: `json` writes any value as JSON (with quotes), `truncate` cuts a text to a length (`truncate 100 .Message`). No other functions, no `define`/`template`/`block`, number literals only as the length of `truncate`, and `range` at most 2 levels deep. The template may be 8 KiB, the result 64 KiB. The built-in `json` format sends the whole object with lowercase keys (`type`, `type_name`, `severity`, `title`, `message`, `time`, `url`, `color`, `hosts`, `fields`, `version`, `admin_url`).
+
+```
+{"text": {{json (truncate 200 .Title)}}, "severity": {{json .Severity}}, "hosts": [{{range $i, $h := .Hosts}}{{if $i}},{{end}}{{json $h.Name}}{{end}}], "cert": {{json .Fields.certificate_name}}}
 ```
 
 ## MCP server (AI agents)
@@ -434,6 +519,7 @@ Before the instance is claimed, there is nothing to reset: restart the container
 
 ## Security
 
+- Notification secrets (SMTP password, Pushover keys, webhook URLs and header values, ntfy topic and token, Gotify and Telegram tokens, Web Push subscriptions) are stored encrypted like DNS credentials, never returned by the API and never written to the log or the audit log. See [Notifications](#notifications) for the outbound rules.
 - Hardened container: npme writes only to `/data` and `/tmp`, so it runs with `--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges` (Docker 20.10 or newer; ports below 1024 in macvlan mode need no capability). The Compose files and the Unraid template use these flags, and the CI end-to-end tests run the image this way. The nginx proxy cache lives in `NPME_RUN_DIR` (`/tmp/npme`), which is RAM with `--tmpfs /tmp`; set `NPME_RUN_DIR=/data/run` for a cache on disk.
 - Admin port access: once an admin host with a valid certificate works, limit port 8081 to this machine (setup wizard step 6, Settings → Admin port 8081, or `PUT /api/v1/settings/admin-port` with `{"access":"loopback"}`; needs `settings:write` and a login session). Inside Docker, "this machine" means the inside of the container (Docker health check, `docker exec`): the Docker host is blocked too, because Docker changes the source address of published ports, and Prometheus can no longer scrape `/metrics` on port 8081 (scrape through the admin domain with a token). The switch to `loopback` works only from the admin domain or from the container itself, else 409 `admin_host_required`. npme re-reads the setting every 30 seconds; `npme reset-admin --admin-port-only` sets it back to `network` (see [Recovery](#recovery)). To close the port completely, also remove the port mapping.
 - Password login (`POST /api/v1/auth/login`), the claim (`POST /api/v1/setup/claim`) and the passkey sign-in (`/api/v1/auth/passkey-login/options`, `/api/v1/auth/passkey-login`) need the header `X-NPME-Request: 1` (else 403 `csrf_header_missing`), like every other request with the session cookie that changes something. The web UI sends it. Scripts should use API tokens (`Authorization: Bearer ...`) instead of a password login.
@@ -470,6 +556,7 @@ Before the instance is claimed, there is nothing to reset: restart the container
 | `NPME_MAXMIND_LICENSE_KEY` | none | MaxMind license key (never logged). Set together with `NPME_MAXMIND_ACCOUNT_ID`. |
 | `NPME_MAXMIND_LICENSE_KEY_FILE` | none | Path to a file that contains the MaxMind license key. Not together with `NPME_MAXMIND_LICENSE_KEY`. |
 | `NPME_METRICS_PUBLIC` | `0` | `1` serves `/metrics` without authentication (the admin allowlist still applies). |
+| `NPME_UPDATE_CHECK` | `on` | `off` never contacts GitHub for new releases (see [Notifications](#update-check)). Wins over the setting in the UI. |
 | `NPME_IMPORT_PATH` | `/import` | Folder the NPM importer reads when you choose "Server folder". Mount NPM's folder there read-only. |
 
 ## Development
@@ -521,7 +608,6 @@ Planned for phase 2:
 
 - Static sites (with a CLI deploy)
 - Uptime checks
-- Notifications
 - Error grouping
 - Scanner blocker
 - Backups

@@ -240,6 +240,10 @@ The Docker health check keeps working, because it runs inside the container. Wit
 
 Docker Compose: `docker compose pull && docker compose up -d` (PostgreSQL: `docker compose -f compose.postgres.yaml pull && docker compose -f compose.postgres.yaml up -d`). Unraid: **Docker** tab → **Check for Updates**, then **apply update**. Read the [CHANGELOG](../CHANGELOG.md) before you update: it lists what changed and what to do.
 
+### Get notified
+
+npme can warn you about failed certificates, logins from a new address and a broken nginx configuration. Open **Notifications**, create a channel (for example e-mail, ntfy or Telegram), then create a rule that sends the events you care about to this channel, and press **Send test**. For push messages in your browser, create a channel of the type "Browser push", open npme on your admin domain and press **Subscribe this browser**; this works only on the admin domain, not on port 8081. Details are in the [README](../README.md#notifications).
+
 ### Next steps
 
 Create your first proxy host on the **Hosts** page, or move your hosts from Nginx Proxy Manager on the **Import from NPM** page. See the [README](../README.md) for all features.
