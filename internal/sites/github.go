@@ -170,7 +170,7 @@ func (c *githubClient) statusErr(resp *http.Response) error {
 	now := c.now()
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
 		if s, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && s >= 0 {
-			return &rateLimitError{until: now.Add(time.Duration(s) * time.Second)}
+			return &rateLimitError{until: now.Add(time.Duration(min(s, 86400)) * time.Second)} // at most a day
 		}
 		if resp.Header.Get("X-Ratelimit-Remaining") == "0" {
 			until := now.Add(ghSecondaryWait)

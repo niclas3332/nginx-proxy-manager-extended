@@ -38,6 +38,7 @@ type fakeGitHub struct {
 	digest     string
 	asset      []byte
 	rateReset  int64 // > 0: answer 403 with x-ratelimit-remaining 0
+	assetLimit int64 // > 0: the asset endpoint answers 403 with x-ratelimit-remaining 0
 	latestHits int
 	latestAuth []string
 	apiVersion string
@@ -95,6 +96,12 @@ func TestReleasePoller(t *testing.T) {
 			})
 		case fmt.Sprintf("/repos/octo-org/octo-site/releases/assets/%d", gh.assetID):
 			gh.assetHits++
+			if gh.assetLimit > 0 {
+				w.Header().Set("x-ratelimit-remaining", "0")
+				w.Header().Set("x-ratelimit-reset", strconv.FormatInt(gh.assetLimit, 10))
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			http.Redirect(w, r, "https://assets.example.com:"+cdnPort+"/blob", http.StatusFound)
 		default:
 			http.NotFound(w, r)
@@ -112,7 +119,7 @@ func TestReleasePoller(t *testing.T) {
 		gh.mu.Lock()
 		defer gh.mu.Unlock()
 		gh.tag, gh.etag, gh.assetID, gh.asset, gh.assetSize, gh.digest = tag, `"`+tag+`"`, id, body, int64(len(body)), digest
-		gh.rateReset = 0
+		gh.rateReset, gh.assetLimit = 0, 0
 	}
 	hits := func() (latest, asset int) {
 		gh.mu.Lock()
@@ -222,6 +229,7 @@ func TestReleasePoller(t *testing.T) {
 	if _, a := hits(); a != assetBefore+1 {
 		t.Fatal("check now did not try again")
 	}
+	advance(5 * time.Minute) // Check now moved the next check by one interval
 
 	// An asset over 256 MiB fails before any download.
 	release("v3", 13, nil, "")
@@ -229,12 +237,41 @@ func TestReleasePoller(t *testing.T) {
 	gh.assetSize = 300 << 20
 	gh.mu.Unlock()
 	_, assetBefore = hits()
-	if rs := poll(); rs.LastResult != "failed" {
+	if rs := poll(); rs.LastResult != "failed" || rs.FailedKey != "v3#13" {
 		t.Fatalf("big asset: %+v", rs)
 	}
 	if _, a := hits(); a != assetBefore {
 		t.Fatal("big asset was downloaded")
 	}
+
+	// A rate limit on the asset download waits like one on the release lookup: not counted, no event.
+	failedEvents := func() int {
+		pub.mu.Lock()
+		defer pub.mu.Unlock()
+		n := 0
+		for _, e := range pub.published {
+			if e.Type == events.SiteDeployFailed {
+				n++
+			}
+		}
+		return n
+	}
+	v4zip := zipOf(t, zent{name: "index.html", body: "four"})
+	sum4 := sha256.Sum256(v4zip)
+	release("v4", 14, v4zip, "sha256:"+hex.EncodeToString(sum4[:]))
+	assetReset := now().Add(600 * time.Second).Unix()
+	gh.mu.Lock()
+	gh.assetLimit = assetReset
+	gh.mu.Unlock()
+	before, eventsBefore := source(), failedEvents()
+	if rs := poll(); rs.LastResult != "rate_limited" || rs.Failures != before.Failures || rs.FailedKey != before.FailedKey ||
+		rs.NextCheckAt.Unix() < assetReset || failedEvents() != eventsBefore {
+		t.Fatalf("rate limit on the asset: %+v (before %+v)", rs, before)
+	}
+	gh.mu.Lock()
+	gh.assetLimit = 0
+	gh.mu.Unlock()
+	advance(10 * time.Minute)
 
 	// Rate limit: wait until the reset.
 	reset := now().Add(600 * time.Second).Unix()
@@ -286,14 +323,14 @@ func TestReleasePoller(t *testing.T) {
 		t.Fatal(err)
 	}
 	site, _ := free.Resolve(ctx, "free")
-	latestBefore, _ := hits()
+	latestBefore, assetBefore := hits() // the budget counts release lookups and asset downloads
 	var res CheckResult
 	for range 41 {
 		if res, err = free.checkSource(ctx, actor, site.ID, true); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if l, _ := hits(); l-latestBefore != 40 || res.Result != "rate_limited" {
-		t.Fatalf("unauthenticated budget: %d requests, last %+v", l-latestBefore, res)
+	if l, a := hits(); l-latestBefore+a-assetBefore != 40 || res.Result != "rate_limited" {
+		t.Fatalf("unauthenticated budget: %d requests, last %+v", l-latestBefore+a-assetBefore, res)
 	}
 }

@@ -382,7 +382,9 @@ func (s *Service) runCheck(ctx context.Context, a Actor, site Site, rs ReleaseSo
 	case asset == nil:
 		return out(fail(stageDownload, key, fmt.Sprintf("the release %q has no asset named %q", rel.TagName, rs.AssetName)))
 	case asset.State != "uploaded":
-		return out(fail(stageDownload, key, "the asset is not completely uploaded yet"))
+		o := fail(stageDownload, key, "the asset is not completely uploaded yet; the next check tries again")
+		o.transient = true // the upload usually finishes after the release was published
+		return out(o)
 	case asset.Size > MaxUploadBytes:
 		return out(fail(stageDownload, key, "the asset is larger than 256 MiB"))
 	}
@@ -393,6 +395,8 @@ func (s *Service) runCheck(ctx context.Context, a Actor, site Site, rs ReleaseSo
 		return out(checkOutcome{CheckResult: CheckResult{Result: ResultDeployed, Version: &v}, etag: etag, key: key})
 	case ctx.Err() != nil:
 		return checkOutcome{}
+	case errors.As(err, &rle):
+		return out(limited(rle.until)) // the asset request hit a rate limit or the budget
 	case errors.Is(err, ErrDeployInProgress) || errors.Is(err, ErrBusy):
 		o := fail(stage, key, "another deploy was running; the next check tries again")
 		o.transient = true
@@ -537,7 +541,8 @@ func (s *Service) saveCheck(ctx context.Context, rs ReleaseSource, o checkOutcom
 			cur.DeployedKey, cur.FailedKey, cur.Failures, cur.LastError = o.key, "", 0, ""
 		case ResultFailed:
 			cur.LastError = o.Error
-			if !o.transient {
+			// no key (the release could not be read): the skip of a failing release stays as it is
+			if !o.transient && o.key != "" {
 				if cur.FailedKey == o.key {
 					cur.Failures++
 				} else {
