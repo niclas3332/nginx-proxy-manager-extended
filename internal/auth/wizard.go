@@ -21,9 +21,6 @@ const (
 	WizardKey = "setup.wizard"
 )
 
-// kvUpsert is the SQL of store.KVSet, for use inside a transaction.
-const kvUpsert = "INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value"
-
 // WizardState is the stored state of the setup wizard. Domain and CertificateID are what the user chose in the
 // wizard; the live facts (admin host, certificate status) are read from their own tables.
 type WizardState struct {

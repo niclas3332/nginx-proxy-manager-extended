@@ -22,8 +22,10 @@ const (
 	minMasterKeyLen = 32
 	hkdfInfo        = "npme master key v1"
 	sealedPrefix    = "v1."
-	checkKey        = "secretbox.check"
 	checkPlaintext  = "npme-key-check"
+
+	// CheckKey is the kv key of the master key check value that VerifyOrInit stores at the first start.
+	CheckKey = "secretbox.check"
 )
 
 var (
@@ -106,18 +108,18 @@ func (b *Box) Open(sealed string, aad string) ([]byte, error) {
 
 // VerifyOrInit stores a check value on first use and verifies it afterwards.
 func VerifyOrInit(ctx context.Context, s *store.Store, b *Box) error {
-	val, found, err := s.KVGet(ctx, checkKey)
+	val, found, err := s.KVGet(ctx, CheckKey)
 	if err != nil {
 		return err
 	}
 	if !found {
-		sealed, err := b.Seal([]byte(checkPlaintext), checkKey)
+		sealed, err := b.Seal([]byte(checkPlaintext), CheckKey)
 		if err != nil {
 			return err
 		}
-		return s.KVSet(ctx, checkKey, sealed)
+		return s.KVSet(ctx, CheckKey, sealed)
 	}
-	if _, err := b.Open(val, checkKey); err != nil {
+	if _, err := b.Open(val, CheckKey); err != nil {
 		return ErrMasterKeyMismatch
 	}
 	return nil

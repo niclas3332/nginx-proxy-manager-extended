@@ -34,10 +34,6 @@ const (
 	keyLength   = 48
 
 	resetPasswordLength = 20 // new admin password of npme reset-admin
-
-	// masterKeyCheckKey is the kv key of the master key check value that secretbox.VerifyOrInit stores at the first
-	// start of npme serve.
-	masterKeyCheckKey = "secretbox.check"
 )
 
 func main() {
@@ -150,7 +146,7 @@ func resetAdmin(ctx context.Context, getenv func(string) string, args []string, 
 	}
 	// A database without the master key check value was never used by npme serve (a wrong or empty database, for
 	// example a wrong NPME_DB_DSN): VerifyOrInit would accept any key there.
-	if _, ok, err := st.KVGet(ctx, masterKeyCheckKey); err != nil {
+	if _, ok, err := st.KVGet(ctx, secretbox.CheckKey); err != nil {
 		return err
 	} else if !ok {
 		return errors.New("this database was never used by npme (check NPME_DATA_DIR and NPME_DB_DSN)")

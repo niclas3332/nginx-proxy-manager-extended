@@ -28,7 +28,7 @@ func TestSetupWizardEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := f.do("POST", "/api/v1/setup/claim", claimBody(code, "admin", testPassword), nil, "")
+	rec := f.do("POST", "/api/v1/setup/claim", claimBody(code, "admin", testPassword), reqHdr(), "")
 	if rec.Code != 201 {
 		t.Fatalf("claim: %d %s", rec.Code, rec.Body)
 	}

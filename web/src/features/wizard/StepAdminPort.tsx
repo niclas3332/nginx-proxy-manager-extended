@@ -60,8 +60,8 @@ export function StepAdminPort({ wizard }: { wizard: Wizard }) {
       <Note>
         <p>To close it completely, also remove the port mapping 8081 in Unraid or Compose.</p>
         <p className="text-[13px] text-muted">
-          If your domain ever stops working, <span className="font-mono text-[12px]">docker exec npme npme reset-admin --admin-port-only</span> opens
-          port 8081 for your local network again.
+          If your domain ever stops working, <span className="font-mono text-[12px]">{"docker exec <container> npme reset-admin --admin-port-only"}</span>{" "}
+          (container: npme with Compose, nginx-proxy-manager-extended on Unraid) opens port 8081 for your local network again.
         </p>
       </Note>
       <ProblemAlert problem={finish.error ? toProblem(finish.error) : null} />

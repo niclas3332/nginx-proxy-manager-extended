@@ -48,8 +48,8 @@ export function AdminPortCard() {
                 </div>
               )}
               <p className="text-[13px] text-muted">
-                If the admin domain stops working, <span className="font-mono text-[12px]">docker exec npme npme reset-admin --admin-port-only</span> opens
-                port 8081 for the local network again.
+                If the admin domain stops working, <span className="font-mono text-[12px]">{"docker exec <container> npme reset-admin --admin-port-only"}</span>{" "}
+                (container: npme with Compose, nginx-proxy-manager-extended on Unraid) opens port 8081 for the local network again.
               </p>
               {p.access === "loopback" ? (
                 <>

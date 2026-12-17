@@ -196,7 +196,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Log in with username and password */
+        /**
+         * Log in with username and password
+         * @description Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing). Scripts should use API tokens.
+         */
         post: operations["login"];
         delete?: never;
         options?: never;
@@ -249,7 +252,7 @@ export interface paths {
         put?: never;
         /**
          * Sign in with a passkey
-         * @description Verifies the response of navigator.credentials.get and returns a session cookie. A passkey sign-in needs no password and no TOTP code: the passkey checks possession and the PIN or biometric of the device.
+         * @description Verifies the response of navigator.credentials.get and returns a session cookie. A passkey sign-in needs no password and no TOTP code: the passkey checks possession and the PIN or biometric of the device. Errors: 409 passkeys_unavailable (not through the admin host), 401 passkey_invalid, 429 too_many_attempts. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).
          */
         post: operations["finish-passkey-login"];
         delete?: never;
@@ -269,7 +272,7 @@ export interface paths {
         put?: never;
         /**
          * Start a sign-in with a passkey
-         * @description Works only through the admin host. Pass the options to navigator.credentials.get and send the result to POST /api/v1/auth/passkey-login. At most 10 starts per minute per address (429 too_many_attempts).
+         * @description Works only through the admin host (else 409 passkeys_unavailable). Pass the options to navigator.credentials.get and send the result to POST /api/v1/auth/passkey-login. At most 10 starts per minute per address (429 too_many_attempts). Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).
          */
         post: operations["begin-passkey-login"];
         delete?: never;
@@ -290,7 +293,7 @@ export interface paths {
         put?: never;
         /**
          * Add a passkey
-         * @description Verifies the response of navigator.credentials.create and stores the passkey for the admin domain of this request.
+         * @description Verifies the response of navigator.credentials.create and stores the passkey for the admin domain of this request. Errors: 409 passkeys_unavailable (not through the admin host), 422 passkey_invalid (verification failed or the ceremony expired), 422 invalid_input (bad name).
          */
         post: operations["finish-passkey-registration"];
         delete?: never;
@@ -310,7 +313,7 @@ export interface paths {
         put?: never;
         /**
          * Start adding a passkey
-         * @description Works only through the admin host. Pass the options to navigator.credentials.create and send the result to POST /api/v1/auth/passkeys.
+         * @description Works only through the admin host (else 409 passkeys_unavailable). Pass the options to navigator.credentials.create and send the result to POST /api/v1/auth/passkeys.
          */
         post: operations["begin-passkey-registration"];
         delete?: never;
@@ -327,10 +330,16 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        /** Rename a passkey */
+        /**
+         * Rename a passkey
+         * @description Errors: 404 passkey_not_found, 422 invalid_input (bad name).
+         */
         put: operations["rename-passkey"];
         post?: never;
-        /** Delete a passkey */
+        /**
+         * Delete a passkey
+         * @description Errors: 404 passkey_not_found.
+         */
         delete: operations["delete-passkey"];
         options?: never;
         head?: never;
@@ -926,7 +935,7 @@ export interface paths {
         put?: never;
         /**
          * Claim the instance with the setup code
-         * @description Creates the admin account and logs it in. Only works once.
+         * @description Creates the admin account and logs it in. Only works once. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).
          */
         post: operations["claim-instance"];
         delete?: never;
@@ -1895,7 +1904,7 @@ export interface components {
             enabled: boolean;
             id: string;
             /**
-             * @description proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable.
+             * @description proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required.
              * @example proxy
              */
             kind: string;
@@ -1946,7 +1955,7 @@ export interface components {
             /** @description Create: default true. Update: default is the stored value. */
             enabled?: boolean;
             /**
-             * @description proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable.
+             * @description proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required.
              * @example proxy
              */
             kind: string;

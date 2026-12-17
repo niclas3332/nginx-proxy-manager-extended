@@ -150,6 +150,7 @@ func claim(t *testing.T, r *running) *http.Cookie {
 	claim, _ := json.Marshal(map[string]string{"code": m[1], "username": "admin", "password": "correct horse battery"})
 	req, _ := http.NewRequest("POST", "https://"+r.addr+"/api/v1/setup/claim", bytes.NewReader(claim))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-NPME-Request", "1")
 	resp, err := r.client.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +229,7 @@ func TestMissingMasterKeyFailsFast(t *testing.T) {
 func TestBodyLimit(t *testing.T) {
 	r := start(t, testConfig(t.TempDir(), testKey))
 	big := `{"username":"` + strings.Repeat("a", 2<<20) + `"}`
-	code, body := r.do(t, "POST", "/api/v1/auth/login", big, map[string]string{"Content-Type": "application/json"})
+	code, body := r.do(t, "POST", "/api/v1/auth/login", big, map[string]string{"Content-Type": "application/json", "X-NPME-Request": "1"})
 	if code != 413 || !strings.Contains(body, `"body_too_large"`) {
 		t.Fatalf("got %d %.200s", code, body)
 	}
@@ -259,6 +260,7 @@ func TestBodyLimitStreamed(t *testing.T) {
 	}
 	req.ContentLength = -1
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-NPME-Request", "1")
 	resp, err := r.client.Do(req)
 	if err != nil {
 		t.Fatal(err)

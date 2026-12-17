@@ -1385,7 +1385,7 @@ components:
         id:
           type: string
         kind:
-          description: "proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable."
+          description: "proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."
           examples:
             - proxy
           type: string
@@ -1482,7 +1482,7 @@ components:
           description: "Create: default true. Update: default is the stored value."
           type: boolean
         kind:
-          description: "proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable."
+          description: "proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."
           examples:
             - proxy
           type: string
@@ -4467,6 +4467,7 @@ paths:
         - audit
   /api/v1/auth/login:
     post:
+      description: "Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing). Scripts should use API tokens."
       operationId: login
       requestBody:
         content:
@@ -4545,7 +4546,7 @@ paths:
         - auth
   /api/v1/auth/passkey-login:
     post:
-      description: "Verifies the response of navigator.credentials.get and returns a session cookie. A passkey sign-in needs no password and no TOTP code: the passkey checks possession and the PIN or biometric of the device."
+      description: "Verifies the response of navigator.credentials.get and returns a session cookie. A passkey sign-in needs no password and no TOTP code: the passkey checks possession and the PIN or biometric of the device. Errors: 409 passkeys_unavailable (not through the admin host), 401 passkey_invalid, 429 too_many_attempts. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing)."
       operationId: finish-passkey-login
       requestBody:
         content:
@@ -4576,7 +4577,7 @@ paths:
         - auth
   /api/v1/auth/passkey-login/options:
     post:
-      description: Works only through the admin host. Pass the options to navigator.credentials.get and send the result to POST /api/v1/auth/passkey-login. At most 10 starts per minute per address (429 too_many_attempts).
+      description: "Works only through the admin host (else 409 passkeys_unavailable). Pass the options to navigator.credentials.get and send the result to POST /api/v1/auth/passkey-login. At most 10 starts per minute per address (429 too_many_attempts). Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing)."
       operationId: begin-passkey-login
       responses:
         "200":
@@ -4617,7 +4618,7 @@ paths:
       tags:
         - auth
     post:
-      description: Verifies the response of navigator.credentials.create and stores the passkey for the admin domain of this request.
+      description: "Verifies the response of navigator.credentials.create and stores the passkey for the admin domain of this request. Errors: 409 passkeys_unavailable (not through the admin host), 422 passkey_invalid (verification failed or the ceremony expired), 422 invalid_input (bad name)."
       operationId: finish-passkey-registration
       requestBody:
         content:
@@ -4645,7 +4646,7 @@ paths:
         - auth
   /api/v1/auth/passkeys/registration:
     post:
-      description: Works only through the admin host. Pass the options to navigator.credentials.create and send the result to POST /api/v1/auth/passkeys.
+      description: Works only through the admin host (else 409 passkeys_unavailable). Pass the options to navigator.credentials.create and send the result to POST /api/v1/auth/passkeys.
       operationId: begin-passkey-registration
       responses:
         "200":
@@ -4667,6 +4668,7 @@ paths:
         - auth
   /api/v1/auth/passkeys/{id}:
     delete:
+      description: "Errors: 404 passkey_not_found."
       operationId: delete-passkey
       parameters:
         - description: Passkey ID
@@ -4691,6 +4693,7 @@ paths:
       tags:
         - auth
     put:
+      description: "Errors: 404 passkey_not_found, 422 invalid_input (bad name)."
       operationId: rename-passkey
       parameters:
         - description: Passkey ID
@@ -6124,7 +6127,7 @@ paths:
         - analytics
   /api/v1/setup/claim:
     post:
-      description: Creates the admin account and logs it in. Only works once.
+      description: "Creates the admin account and logs it in. Only works once. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing)."
       operationId: claim-instance
       requestBody:
         content:

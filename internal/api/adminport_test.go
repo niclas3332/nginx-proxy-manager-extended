@@ -62,3 +62,57 @@ func TestAdminPortSetting(t *testing.T) {
 		t.Fatalf("network: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestAdminHostChangesKeepAccessWhilePortIsLoopback(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	cookie := f.sessionCookie(t)
+	if _, err := f.deps.Store.DB.ExecContext(ctx,
+		`INSERT INTO certificates (id, name, source, domains_json, challenge, dns_credential_id, email, staging, key_type, status, cert_pem, key_sealed, not_before, not_after, last_error, failures, next_attempt_at, created_at, updated_at)
+		 VALUES ('cert-1', 'c', 'acme', '["npme.example.com"]', 'http', '', '', 0, 'ec256', 'valid', 'CERT', '', 0, 4102444800000, '', 0, 0, 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	admin := `{"name":"admin","kind":"admin","domains":["npme.example.com"],"certificate_id":"cert-1","network":{"mode":"local"}}`
+	rec := f.do("POST", "/api/v1/hosts", admin, csrfHdr, cookie)
+	if rec.Code != 201 {
+		t.Fatalf("create admin host: %d %s", rec.Code, rec.Body)
+	}
+	id, _ := decode(t, rec)["host"].(map[string]any)["id"].(string)
+	if err := adminnet.SaveAccess(ctx, f.deps.Store, adminnet.AccessLoopback); err != nil {
+		t.Fatal(err)
+	}
+	token := tokenWith(t, f,
+		authz.Grant{Scope: authz.ScopeHostsWrite, Kind: authz.KindAll, ID: "*"},
+		authz.Grant{Scope: authz.ScopeHostsDelete, Kind: authz.KindAll, ID: "*"},
+		authz.Grant{Scope: authz.ScopeSettingsWrite, Kind: authz.KindAll, ID: "*"},
+		authz.Grant{Scope: authz.ScopeHostsSnippets, Kind: authz.KindAll, ID: "*"}) // with snippets: no redacted diff render
+	noCert := `{"name":"admin","kind":"admin","domains":["npme.example.com"],"certificate_id":"cert-missing","network":{"mode":"local"}}`
+	asProxy := `{"name":"admin","kind":"proxy","domains":["npme.example.com"],"proxy":{"scheme":"http","forward_host":"app","forward_port":80},"network":{"mode":"everyone"}}`
+	for _, c := range []struct {
+		name, method, path, body string
+		hdr                      map[string]string
+		cookie                   string
+	}{
+		{"disable", "POST", "/api/v1/hosts/" + id + "/disable", "", csrfHdr, cookie},
+		{"disable by token, dry run", "POST", "/api/v1/hosts/" + id + "/disable?dry_run=true", "", token, ""},
+		{"delete by token", "DELETE", "/api/v1/hosts/" + id, "", token, ""},
+		{"delete, dry run", "DELETE", "/api/v1/hosts/" + id + "?dry_run=true", "", csrfHdr, cookie},
+		{"update to a disabled host", "PUT", "/api/v1/hosts/" + id, strings.Replace(admin, `"name":"admin"`, `"name":"admin","enabled":false`, 1), csrfHdr, cookie},
+		{"update to a missing certificate", "PUT", "/api/v1/hosts/" + id, noCert, token, ""},
+		{"update to a proxy host", "PUT", "/api/v1/hosts/" + id, asProxy, csrfHdr, cookie},
+	} {
+		if rec := f.do(c.method, c.path, c.body, c.hdr, c.cookie); rec.Code != 409 || decode(t, rec)["code"] != "admin_host_required" {
+			t.Fatalf("%s: %d %s", c.name, rec.Code, rec.Body)
+		}
+	}
+	renamed := strings.Replace(admin, `"name":"admin"`, `"name":"admin panel"`, 1)
+	if rec := f.do("PUT", "/api/v1/hosts/"+id, renamed, token, ""); rec.Code != 200 {
+		t.Fatalf("rename keeps the admin host working: %d %s", rec.Code, rec.Body)
+	}
+	if err := adminnet.SaveAccess(ctx, f.deps.Store, adminnet.AccessNetwork); err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.do("POST", "/api/v1/hosts/"+id+"/disable", "", csrfHdr, cookie); rec.Code != 200 {
+		t.Fatalf("disable with port 8081 on network: %d %s", rec.Code, rec.Body)
+	}
+}

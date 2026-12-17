@@ -83,6 +83,13 @@ func Open(ctx context.Context, driver config.DBDriver, dsn string) (*DB, error) 
 		_ = d.W.Close()
 		return nil, fmt.Errorf("create analytics migration provider: %w", err)
 	}
+	if driver == config.DriverSQLite {
+		// Migration 2 copies every stored row once. Only a database at version 1 has rows to copy; a failed
+		// version check just skips this note.
+		if v, err := provider.GetDBVersion(ctx); err == nil && v == 1 {
+			slog.Info("one-time rebuild of the analytics tables, can take minutes; nginx starts afterwards")
+		}
+	}
 	results, err := provider.Up(ctx)
 	if err != nil {
 		_ = d.W.Close()

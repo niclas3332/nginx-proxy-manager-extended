@@ -21,7 +21,7 @@ const redactionTitle = {
  */
 export function actorKind(e: AuditEntry): string {
   if (e.actor_kind === "session") return "user";
-  if (e.actor_kind === "system") return "System";
+  if (e.actor_kind === "system") return "system";
   if (e.actor_kind === "token") return "API token";
   if (e.actor_kind === "anonymous") return e.actor_label === "system" ? "automatic" : "not logged in";
   return e.actor_kind;

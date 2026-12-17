@@ -139,7 +139,7 @@ func (st *Setup) Claim(ctx context.Context, code, username, password string) (Us
 	if err != nil {
 		return User{}, err
 	}
-	if _, err := tx.ExecContext(ctx, st.s.Rebind(kvUpsert), WizardKey, wizard); err != nil {
+	if err := st.s.KVSetTx(ctx, tx, WizardKey, wizard); err != nil {
 		return User{}, err
 	}
 	if err := tx.Commit(); err != nil {

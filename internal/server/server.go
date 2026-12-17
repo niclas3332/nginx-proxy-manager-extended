@@ -312,6 +312,15 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if adb != nil {
 		deps.Analytics = an // without storage the analytics endpoints answer 503 analytics_unavailable
 	}
+	if access == adminnet.AccessLoopback {
+		// Port 8081 only answers this machine: without a working admin host there is no way in from a browser.
+		if ok, err := deps.AdminHostWorks(ctx); err != nil {
+			log.Error("check the admin host", "error", err)
+		} else if !ok {
+			log.Warn("port 8081 is limited to this machine, but no admin host works (missing, disabled or its certificate " +
+				"is not valid): run npme reset-admin --admin-port-only to open port 8081 for NPME_ADMIN_ALLOW again")
+		}
+	}
 	apiHandler, humaAPI := api.New(deps)
 	tools, err := mcpserver.BuildCatalog(humaAPI)
 	if err != nil {
@@ -355,7 +364,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		if a == adminnet.AccessLoopback {
 			writeProblem(w, api.Err(http.StatusForbidden, "admin_network_denied",
 				"The admin port is limited to this machine.",
-				"Open npme on your admin domain, or run: docker exec npme npme reset-admin --admin-port-only"))
+				"Open npme on your admin domain, or run: docker exec <container> npme reset-admin --admin-port-only"))
 			return
 		}
 		writeProblem(w, api.Err(http.StatusForbidden, "admin_network_denied",
@@ -626,7 +635,10 @@ func configDBSize(ctx context.Context, cfg config.Config, st *store.Store) (int6
 }
 
 // refreshAdminAccess re-reads the admin port access every 30 s, so npme reset-admin (another process) takes effect
-// without a restart. It logs only changes. A database error keeps the current mode (logged once until a read
+// without a restart. It logs only changes. A read that started before a PUT of the setting can set the old mode
+// again for up to 30 s, until the next read. This is harmless both ways: an old network mode still applies
+// NPME_ADMIN_ALLOW (as before the PUT), and an old loopback mode keeps the client of the PUT in (it came through the
+// admin host or from this machine). A database error keeps the current mode (logged once until a read
 // works again); an invalid stored value means network, so a broken value never locks the admin out.
 func refreshAdminAccess(ctx context.Context, st *store.Store, gate *adminnet.Gate, log *slog.Logger) {
 	t := time.NewTicker(adminAccessRefresh)

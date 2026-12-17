@@ -114,7 +114,7 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	cfg.MaxMindLicenseKey = strings.TrimSpace(cfg.MaxMindLicenseKey)
 	if (cfg.MaxMindAccountID == "") != (cfg.MaxMindLicenseKey == "") {
-		return Config{}, fmt.Errorf("set both NPME_MAXMIND_ACCOUNT_ID and NPME_MAXMIND_LICENSE_KEY, or neither")
+		return Config{}, fmt.Errorf("set both NPME_MAXMIND_ACCOUNT_ID and NPME_MAXMIND_LICENSE_KEY (or NPME_MAXMIND_LICENSE_KEY_FILE), or neither")
 	}
 	switch s := valueOr(getenv("NPME_METRICS_PUBLIC"), "0"); s {
 	case "0":
@@ -131,7 +131,7 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 	case DriverPostgres:
 		if cfg.DBDSN == "" {
-			return Config{}, fmt.Errorf("NPME_DB_DSN is required when NPME_DB_DRIVER is postgres")
+			return Config{}, fmt.Errorf("NPME_DB_DSN is required when NPME_DB_DRIVER is postgres (or set NPME_DB_DSN_FILE)")
 		}
 	default:
 		return Config{}, fmt.Errorf("unsupported NPME_DB_DRIVER %q (use sqlite or postgres)", string(cfg.DBDriver))

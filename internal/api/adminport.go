@@ -63,9 +63,9 @@ func (d Deps) adminPortResponse(a adminnet.Access) *adminPortSettingsOutput {
 	return &adminPortSettingsOutput{Body: adminPortSettingsBody{Access: string(a), Allowlist: allow}}
 }
 
-// adminHostWorks reports whether an enabled admin host exists whose certificate is valid, has a PEM chain and is
+// AdminHostWorks reports whether an enabled admin host exists whose certificate is valid, has a PEM chain and is
 // not expired (an uploaded certificate keeps status valid after it expires).
-func (d Deps) adminHostWorks(ctx context.Context) (bool, error) {
+func (d Deps) AdminHostWorks(ctx context.Context) (bool, error) {
 	if d.Proxy == nil || d.Certs == nil {
 		return false, nil
 	}
@@ -74,21 +74,59 @@ func (d Deps) adminHostWorks(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	for _, h := range list {
-		if h.Kind != hosts.KindAdmin || !h.Enabled || h.CertificateID == "" {
-			continue
-		}
-		c, err := d.Certs.GetCertificate(ctx, h.CertificateID)
-		if errors.Is(err, hosts.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		if c.Status == certs.StatusValid && c.Ready() && d.Now().Before(c.NotAfter) {
-			return true, nil
+		ok, err := d.adminHostUsable(ctx, h)
+		if ok || err != nil {
+			return ok, err
 		}
 	}
 	return false, nil
+}
+
+// adminHostUsable reports whether h is an enabled admin host whose certificate is valid, has a PEM chain and is not
+// expired.
+func (d Deps) adminHostUsable(ctx context.Context, h hosts.Host) (bool, error) {
+	if d.Certs == nil || h.Kind != hosts.KindAdmin || !h.Enabled || h.CertificateID == "" {
+		return false, nil
+	}
+	c, err := d.Certs.GetCertificate(ctx, h.CertificateID)
+	if errors.Is(err, hosts.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return c.Status == certs.StatusValid && c.Ready() && d.Now().Before(c.NotAfter), nil
+}
+
+// loopbackGuard protects the only way in while port 8081 is limited to this machine: a change of the stored admin
+// host that would leave it deleted (after == nil), disabled, no longer an admin host, or without a valid, issued and
+// unexpired certificate is refused with 409 admin_host_required. Call it only when the stored host is the admin host
+// (also on dry runs). It holds for sessions, API tokens and MCP alike.
+func (d Deps) loopbackGuard(ctx context.Context, after *hosts.Host) error {
+	if d.Store == nil {
+		return nil
+	}
+	a, err := adminnet.LoadAccess(ctx, d.Store)
+	if a == "" {
+		d.Log.Error("admin host change: load the admin port access", "error", err)
+		return internalError()
+	}
+	if a != adminnet.AccessLoopback { // an unreadable stored value counts as network, like the gate
+		return nil
+	}
+	if after != nil {
+		ok, err := d.adminHostUsable(ctx, *after)
+		if err != nil {
+			d.Log.Error("admin host change: check the certificate", "error", err)
+			return internalError()
+		}
+		if ok {
+			return nil
+		}
+	}
+	return Err(http.StatusConflict, "admin_host_required",
+		"Port 8081 is limited to this machine; this change would leave no working admin host.",
+		"Set port 8081 to network first (Settings → Admin port 8081).")
 }
 
 func registerAdminPort(h huma.API, d Deps) {
@@ -117,7 +155,7 @@ func registerAdminPort(h huma.API, d Deps) {
 		p, _ := authz.FromContext(ctx)
 		a := adminnet.Access(in.Body.Access)
 		if a == adminnet.AccessLoopback {
-			ok, err := d.adminHostWorks(ctx)
+			ok, err := d.AdminHostWorks(ctx)
 			if err != nil {
 				d.Log.Error("update admin port settings: check the admin host", "error", err)
 				return nil, internalError()

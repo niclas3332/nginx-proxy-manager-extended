@@ -67,7 +67,7 @@ type tlsBody struct {
 // HostFields are the fields of a host that a client can write.
 type HostFields struct {
 	Name         string        `json:"name" minLength:"1" example:"Shop"`
-	Kind         string        `json:"kind" example:"proxy" doc:"proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable."`
+	Kind         string        `json:"kind" example:"proxy" doc:"proxy, redirect, stream, dead or admin. An admin host serves the admin API through nginx: at most one, needs certificate_id, ignores tls (always HTTPS with HTTP/2 and HSTS), and needs the settings:write scope to create, change, delete, enable or disable. While port 8081 is limited to loopback, a change that leaves no working admin host (deleted, disabled, other kind, certificate not valid) answers 409 admin_host_required."`
 	Domains      []string      `json:"domains,omitempty" doc:"Not allowed for stream hosts"`
 	Proxy        *proxyBody    `json:"proxy,omitempty" doc:"Set if and only if kind is proxy"`
 	Redirect     *redirectBody `json:"redirect,omitempty" doc:"Set if and only if kind is redirect"`
@@ -305,15 +305,6 @@ func streamScope(ctx context.Context, d Deps, p authz.Principal, kinds ...hosts.
 	return adminRefScope(ctx, d, p, func(hosts.Host) bool { return true })
 }
 
-// storedAdminScope is adminScope for the stored kind of host id. An unknown id becomes a 404 problem.
-func storedAdminScope(ctx context.Context, d Deps, p authz.Principal, id string) error {
-	stored, err := d.Proxy.GetHost(ctx, id)
-	if err != nil {
-		return proxyError(ctx, d.Log, err, "host_not_found")
-	}
-	return adminScope(p, stored.Kind)
-}
-
 func actorOf(ctx context.Context, ip string) proxy.Actor {
 	p, _ := authz.FromContext(ctx)
 	return proxy.Actor{Principal: p, IP: ip, HideSnippets: !p.Can(authz.ScopeHostsSnippets, authz.KindHost, "*")}
@@ -493,6 +484,11 @@ func registerHosts(h huma.API, d Deps) {
 		if err := adminScope(p, stored.Kind, model.Kind); err != nil {
 			return nil, err
 		}
+		if stored.Kind == hosts.KindAdmin {
+			if err := d.loopbackGuard(ctx, &model); err != nil {
+				return nil, err
+			}
+		}
 		if err := streamScope(ctx, d, p, stored.Kind, model.Kind); err != nil {
 			return nil, err
 		}
@@ -520,8 +516,17 @@ func registerHosts(h huma.API, d Deps) {
 		if !p.Can(authz.ScopeHostsDelete, authz.KindHost, in.ID) {
 			return nil, missingScope(authz.ScopeHostsDelete)
 		}
-		if err := storedAdminScope(ctx, d, p, in.ID); err != nil {
+		stored, err := d.Proxy.GetHost(ctx, in.ID)
+		if err != nil {
+			return nil, proxyError(ctx, d.Log, err, "host_not_found")
+		}
+		if err := adminScope(p, stored.Kind); err != nil {
 			return nil, err
+		}
+		if stored.Kind == hosts.KindAdmin {
+			if err := d.loopbackGuard(ctx, nil); err != nil {
+				return nil, err
+			}
 		}
 		res, err := d.Proxy.DeleteHost(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
 		if err != nil {
@@ -551,6 +556,13 @@ func registerHosts(h huma.API, d Deps) {
 			}
 			if err := adminScope(p, stored.Kind); err != nil {
 				return nil, err
+			}
+			if stored.Kind == hosts.KindAdmin {
+				after := stored
+				after.Enabled = op.enabled
+				if err := d.loopbackGuard(ctx, &after); err != nil {
+					return nil, err
+				}
 			}
 			if op.enabled {
 				if err := streamScope(ctx, d, p, stored.Kind); err != nil {

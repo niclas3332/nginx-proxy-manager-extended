@@ -109,7 +109,7 @@ func registerSetup(h huma.API, d Deps) {
 		Method:        http.MethodPost,
 		Path:          "/api/v1/setup/claim",
 		Summary:       "Claim the instance with the setup code",
-		Description:   "Creates the admin account and logs it in. Only works once.",
+		Description:   "Creates the admin account and logs it in. Only works once. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).",
 		Tags:          []string{"setup"},
 		DefaultStatus: http.StatusCreated,
 	}, OpMeta{Public: true}, func(ctx context.Context, in *claimInput) (*sessionOutput, error) {

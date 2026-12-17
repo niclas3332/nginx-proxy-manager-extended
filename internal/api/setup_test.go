@@ -35,7 +35,7 @@ func TestClaimThenLogin(t *testing.T) {
 	if rec := f.do("GET", "/api/v1/setup/status", "", nil, ""); decode(t, rec)["claimed"] != false {
 		t.Fatalf("status before claim: %s", rec.Body)
 	}
-	rec := f.do("POST", "/api/v1/setup/claim", claimBody(code, "Admin", testPassword), nil, "")
+	rec := f.do("POST", "/api/v1/setup/claim", claimBody(code, "Admin", testPassword), reqHdr(), "")
 	if rec.Code != 201 {
 		t.Fatalf("claim: %d %s", rec.Code, rec.Body)
 	}
@@ -58,7 +58,7 @@ func TestClaimThenLogin(t *testing.T) {
 		t.Fatalf("status after claim: %s", rec.Body)
 	}
 
-	rec = f.do("POST", "/api/v1/setup/claim", claimBody(code, "other", testPassword), nil, "")
+	rec = f.do("POST", "/api/v1/setup/claim", claimBody(code, "other", testPassword), reqHdr(), "")
 	if rec.Code != 409 || decode(t, rec)["code"] != "already_claimed" {
 		t.Fatalf("second claim: %d %s", rec.Code, rec.Body)
 	}
@@ -70,12 +70,12 @@ func TestClaimWrongCodeRateLimited(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 5; i++ {
-		rec := f.do("POST", "/api/v1/setup/claim", claimBody("AAAA-AAAA-AAAA", "admin", testPassword), nil, "")
+		rec := f.do("POST", "/api/v1/setup/claim", claimBody("AAAA-AAAA-AAAA", "admin", testPassword), reqHdr(), "")
 		if rec.Code != 401 || decode(t, rec)["code"] != "invalid_setup_code" {
 			t.Fatalf("attempt %d: %d %s", i+1, rec.Code, rec.Body)
 		}
 	}
-	rec := f.do("POST", "/api/v1/setup/claim", claimBody("AAAA-AAAA-AAAA", "admin", testPassword), nil, "")
+	rec := f.do("POST", "/api/v1/setup/claim", claimBody("AAAA-AAAA-AAAA", "admin", testPassword), reqHdr(), "")
 	if rec.Code != 429 || decode(t, rec)["code"] != "too_many_attempts" {
 		t.Fatalf("6th attempt: %d %s", rec.Code, rec.Body)
 	}

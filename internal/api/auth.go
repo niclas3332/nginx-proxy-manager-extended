@@ -99,6 +99,7 @@ func registerAuth(h huma.API, d Deps) {
 		Method:      http.MethodPost,
 		Path:        "/api/v1/auth/login",
 		Summary:     "Log in with username and password",
+		Description: "Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing). Scripts should use API tokens.",
 		Tags:        []string{"auth"},
 	}, OpMeta{Public: true}, func(ctx context.Context, in *loginInput) (*sessionOutput, error) {
 		username := strings.TrimSpace(in.Body.Username)

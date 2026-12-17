@@ -13,7 +13,7 @@ func TestAllowlistDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"192.168.178.20", "10.1.2.3", "::1", "::ffff:192.168.1.1"} {
+	for _, s := range []string{"192.168.1.20", "10.1.2.3", "::1", "::ffff:192.168.1.1"} {
 		if !a.Allowed(netip.MustParseAddr(s)) {
 			t.Errorf("%s should be allowed", s)
 		}

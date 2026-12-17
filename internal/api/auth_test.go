@@ -17,6 +17,36 @@ import (
 
 const loginHeader = "X-NPME-Request"
 
+// reqHdr returns the X-NPME-Request header that every state-changing browser request needs, also login and claim.
+func reqHdr() map[string]string { return map[string]string{loginHeader: "1"} }
+
+func TestPublicLoginNeedsRequestHeader(t *testing.T) {
+	f := newFixture(t)
+	rec := f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), nil, "")
+	if rec.Code != 403 || decode(t, rec)["code"] != "csrf_header_missing" {
+		t.Fatalf("without header: %d %s", rec.Code, rec.Body)
+	}
+	if rec.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("cookie set without header: %v", rec.Header())
+	}
+	// Rejected requests reserve no login attempt: after five wrong passwords without the header (five counted
+	// failures would block the address) the right password with the header still logs in.
+	for i := 0; i < 5; i++ {
+		if rec := f.do("POST", "/api/v1/auth/login", loginBody("admin", "wrong password!!", ""), nil, ""); rec.Code != 403 {
+			t.Fatalf("wrong password without header: %d %s", rec.Code, rec.Body)
+		}
+	}
+	rec = f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), reqHdr(), "")
+	if rec.Code != 200 {
+		t.Fatalf("with header: %d %s", rec.Code, rec.Body)
+	}
+	for _, path := range []string{"/api/v1/setup/claim", "/api/v1/auth/passkey-login/options", "/api/v1/auth/passkey-login"} {
+		if rec := f.do("POST", path, "{}", nil, ""); rec.Code != 403 || decode(t, rec)["code"] != "csrf_header_missing" {
+			t.Fatalf("%s without header: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+}
+
 func loginBody(user, pw, code string) string {
 	body := `{"username":"` + user + `","password":"` + pw + `"`
 	if code != "" {
@@ -27,8 +57,8 @@ func loginBody(user, pw, code string) string {
 
 func TestLoginUnknownUserSameAsWrongPassword(t *testing.T) {
 	f := newFixture(t)
-	unknown := f.do("POST", "/api/v1/auth/login", loginBody("nobody", testPassword, ""), nil, "")
-	wrong := f.do("POST", "/api/v1/auth/login", loginBody("admin", "wrong password!!", ""), nil, "")
+	unknown := f.do("POST", "/api/v1/auth/login", loginBody("nobody", testPassword, ""), reqHdr(), "")
+	wrong := f.do("POST", "/api/v1/auth/login", loginBody("admin", "wrong password!!", ""), reqHdr(), "")
 	if unknown.Code != 401 || wrong.Code != 401 {
 		t.Fatalf("status %d / %d", unknown.Code, wrong.Code)
 	}
@@ -47,7 +77,7 @@ func TestLoginUnknownUserSameAsWrongPassword(t *testing.T) {
 
 func TestLoginRejectsEmptyUsername(t *testing.T) {
 	f := newFixture(t)
-	rec := f.do("POST", "/api/v1/auth/login", loginBody("   ", testPassword, ""), nil, "")
+	rec := f.do("POST", "/api/v1/auth/login", loginBody("   ", testPassword, ""), reqHdr(), "")
 	if rec.Code != 422 || decode(t, rec)["code"] != "invalid_username" {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
@@ -55,7 +85,7 @@ func TestLoginRejectsEmptyUsername(t *testing.T) {
 
 func TestLoginWithTOTP(t *testing.T) {
 	f := newFixture(t)
-	login := f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), nil, "")
+	login := f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), reqHdr(), "")
 	if login.Code != 200 {
 		t.Fatalf("login: %d %s", login.Code, login.Body)
 	}
@@ -82,11 +112,11 @@ func TestLoginWithTOTP(t *testing.T) {
 		t.Fatalf("me: %v", me)
 	}
 
-	rec = f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), nil, "")
+	rec = f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), reqHdr(), "")
 	if rec.Code != 401 || decode(t, rec)["code"] != "totp_required" {
 		t.Fatalf("without code: %d %s", rec.Code, rec.Body)
 	}
-	rec = f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, "000000"), nil, "")
+	rec = f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, "000000"), reqHdr(), "")
 	if rec.Code != 401 || decode(t, rec)["code"] != "totp_invalid" {
 		t.Fatalf("wrong code: %d %s", rec.Code, rec.Body)
 	}
@@ -94,11 +124,11 @@ func TestLoginWithTOTP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec = f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, next), nil, "")
+	rec = f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, next), reqHdr(), "")
 	if rec.Code != 200 {
 		t.Fatalf("with code: %d %s", rec.Code, rec.Body)
 	}
-	rec = f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, next), nil, "")
+	rec = f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, next), reqHdr(), "")
 	if rec.Code != 401 || decode(t, rec)["code"] != "totp_invalid" {
 		t.Fatalf("replayed code: %d %s", rec.Code, rec.Body)
 	}
@@ -106,7 +136,7 @@ func TestLoginWithTOTP(t *testing.T) {
 
 func TestLogoutClearsCookieAndRevokesSession(t *testing.T) {
 	f := newFixture(t)
-	cookie := sessionCookieOf(t, f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), nil, ""))
+	cookie := sessionCookieOf(t, f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), reqHdr(), ""))
 	rec := f.do("POST", "/api/v1/auth/logout", "", map[string]string{loginHeader: "1"}, cookie)
 	if rec.Code != 204 || !strings.Contains(rec.Header().Get("Set-Cookie"), "Max-Age=0") {
 		t.Fatalf("logout: %d %v", rec.Code, rec.Header())
@@ -142,13 +172,13 @@ func TestAuditEntriesWritten(t *testing.T) {
 		t.Fatal(err)
 	}
 	const pw = "very-secret-password-1"
-	if rec := f.do("POST", "/api/v1/setup/claim", claimBody(code, "admin", pw), nil, ""); rec.Code != 201 {
+	if rec := f.do("POST", "/api/v1/setup/claim", claimBody(code, "admin", pw), reqHdr(), ""); rec.Code != 201 {
 		t.Fatalf("claim: %d %s", rec.Code, rec.Body)
 	}
-	if rec := f.do("POST", "/api/v1/auth/login", loginBody("admin", "not the password", ""), nil, ""); rec.Code != 401 {
+	if rec := f.do("POST", "/api/v1/auth/login", loginBody("admin", "not the password", ""), reqHdr(), ""); rec.Code != 401 {
 		t.Fatalf("failed login: %d", rec.Code)
 	}
-	if rec := f.do("POST", "/api/v1/auth/login", loginBody("admin", pw, ""), nil, ""); rec.Code != 200 {
+	if rec := f.do("POST", "/api/v1/auth/login", loginBody("admin", pw, ""), reqHdr(), ""); rec.Code != 200 {
 		t.Fatalf("login: %d %s", rec.Code, rec.Body)
 	}
 	entries, err := f.deps.Audit.List(ctx, 100, nil)
@@ -178,7 +208,7 @@ func TestParallelWrongPasswordsLimited(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			codes <- f.do("POST", "/api/v1/auth/login", loginBody("admin", "wrong password!!", ""), nil, "").Code
+			codes <- f.do("POST", "/api/v1/auth/login", loginBody("admin", "wrong password!!", ""), reqHdr(), "").Code
 		}()
 	}
 	wg.Wait()
@@ -194,7 +224,7 @@ func TestParallelWrongPasswordsLimited(t *testing.T) {
 
 func TestTOTPCodeGuessingRateLimitedPerIP(t *testing.T) {
 	f := newFixture(t)
-	cookie := sessionCookieOf(t, f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), nil, ""))
+	cookie := sessionCookieOf(t, f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), reqHdr(), ""))
 	hdr := map[string]string{loginHeader: "1"}
 	rec := f.do("POST", "/api/v1/auth/totp/enroll", "", hdr, cookie)
 	secret, _ := decode(t, rec)["secret"].(string)
@@ -234,7 +264,7 @@ func TestTOTPCodeGuessingRateLimitedPerIP(t *testing.T) {
 func TestChangePassword(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	cookie := sessionCookieOf(t, f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), nil, ""))
+	cookie := sessionCookieOf(t, f.do("POST", "/api/v1/auth/login", loginBody("admin", testPassword, ""), reqHdr(), ""))
 	other := f.sessionCookie(t)
 	hdr := map[string]string{loginHeader: "1"}
 	const newPW = "a brand new passphrase"
@@ -263,7 +293,7 @@ func TestChangePassword(t *testing.T) {
 	if rec := f.do("GET", "/api/v1/auth/me", "", nil, fresh); rec.Code != 200 {
 		t.Fatalf("new session: %d %s", rec.Code, rec.Body)
 	}
-	if rec := f.do("POST", "/api/v1/auth/login", loginBody("admin", newPW, ""), nil, ""); rec.Code != 200 {
+	if rec := f.do("POST", "/api/v1/auth/login", loginBody("admin", newPW, ""), reqHdr(), ""); rec.Code != 200 {
 		t.Fatalf("login with new password: %d %s", rec.Code, rec.Body)
 	}
 

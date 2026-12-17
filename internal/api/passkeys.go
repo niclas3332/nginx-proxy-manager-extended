@@ -177,7 +177,7 @@ func registerPasskeys(h huma.API, d Deps) {
 		Method:      http.MethodPost,
 		Path:        "/api/v1/auth/passkeys/registration",
 		Summary:     "Start adding a passkey",
-		Description: "Works only through the admin host. Pass the options to navigator.credentials.create and send the result to POST /api/v1/auth/passkeys.",
+		Description: "Works only through the admin host (else 409 passkeys_unavailable). Pass the options to navigator.credentials.create and send the result to POST /api/v1/auth/passkeys.",
 		Tags:        []string{"auth"},
 	}, OpMeta{SessionOnly: true}, func(ctx context.Context, _ *struct{}) (*passkeyCeremonyOutput, error) {
 		p, _ := authz.FromContext(ctx)
@@ -209,7 +209,7 @@ func registerPasskeys(h huma.API, d Deps) {
 		Method:        http.MethodPost,
 		Path:          "/api/v1/auth/passkeys",
 		Summary:       "Add a passkey",
-		Description:   "Verifies the response of navigator.credentials.create and stores the passkey for the admin domain of this request.",
+		Description:   "Verifies the response of navigator.credentials.create and stores the passkey for the admin domain of this request. Errors: 409 passkeys_unavailable (not through the admin host), 422 passkey_invalid (verification failed or the ceremony expired), 422 invalid_input (bad name).",
 		Tags:          []string{"auth"},
 		DefaultStatus: http.StatusCreated,
 	}, OpMeta{SessionOnly: true}, func(ctx context.Context, in *finishPasskeyRegistrationInput) (*passkeyOutput, error) {
@@ -269,6 +269,7 @@ func registerPasskeys(h huma.API, d Deps) {
 		Method:      http.MethodPut,
 		Path:        "/api/v1/auth/passkeys/{id}",
 		Summary:     "Rename a passkey",
+		Description: "Errors: 404 passkey_not_found, 422 invalid_input (bad name).",
 		Tags:        []string{"auth"},
 	}, OpMeta{SessionOnly: true}, func(ctx context.Context, in *renamePasskeyInput) (*passkeyOutput, error) {
 		p, _ := authz.FromContext(ctx)
@@ -294,6 +295,7 @@ func registerPasskeys(h huma.API, d Deps) {
 		Method:        http.MethodDelete,
 		Path:          "/api/v1/auth/passkeys/{id}",
 		Summary:       "Delete a passkey",
+		Description:   "Errors: 404 passkey_not_found.",
 		Tags:          []string{"auth"},
 		DefaultStatus: http.StatusNoContent,
 	}, OpMeta{SessionOnly: true}, func(ctx context.Context, in *passkeyIDInput) (*struct{}, error) {
@@ -318,7 +320,7 @@ func registerPasskeys(h huma.API, d Deps) {
 		Method:      http.MethodPost,
 		Path:        "/api/v1/auth/passkey-login/options",
 		Summary:     "Start a sign-in with a passkey",
-		Description: "Works only through the admin host. Pass the options to navigator.credentials.get and send the result to POST /api/v1/auth/passkey-login. At most 10 starts per minute per address (429 too_many_attempts).",
+		Description: "Works only through the admin host (else 409 passkeys_unavailable). Pass the options to navigator.credentials.get and send the result to POST /api/v1/auth/passkey-login. At most 10 starts per minute per address (429 too_many_attempts). Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).",
 		Tags:        []string{"auth"},
 	}, OpMeta{Public: true}, func(ctx context.Context, in *beginPasskeyLoginInput) (*passkeyCeremonyOutput, error) {
 		rp, err := d.passkeyRP(ctx)
@@ -347,7 +349,7 @@ func registerPasskeys(h huma.API, d Deps) {
 		Method:      http.MethodPost,
 		Path:        "/api/v1/auth/passkey-login",
 		Summary:     "Sign in with a passkey",
-		Description: "Verifies the response of navigator.credentials.get and returns a session cookie. A passkey sign-in needs no password and no TOTP code: the passkey checks possession and the PIN or biometric of the device.",
+		Description: "Verifies the response of navigator.credentials.get and returns a session cookie. A passkey sign-in needs no password and no TOTP code: the passkey checks possession and the PIN or biometric of the device. Errors: 409 passkeys_unavailable (not through the admin host), 401 passkey_invalid, 429 too_many_attempts. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).",
 		Tags:        []string{"auth"},
 	}, OpMeta{Public: true}, func(ctx context.Context, in *finishPasskeyLoginInput) (*sessionOutput, error) {
 		rp, err := d.passkeyRP(ctx)

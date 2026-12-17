@@ -170,6 +170,14 @@ func (p *statusProbe) Write(b []byte) (int, error) {
 func authMiddleware(d Deps) func(huma.Context, func(huma.Context)) {
 	return func(ctx huma.Context, next func(huma.Context)) {
 		meta := MetaOf(ctx.Operation())
+		// Public operations that change state (login, claim, passkey sign-in) need the header too, so a
+		// cross-site form cannot start them in the user's browser (login CSRF).
+		if meta.Public && isMutating(ctx.Method()) && ctx.Header(csrfHeader) != "1" {
+			writeProblem(ctx, Err(http.StatusForbidden, "csrf_header_missing",
+				"This request must carry the "+csrfHeader+" header.",
+				"Add the header \""+csrfHeader+": 1\". Scripts should use API tokens instead of a password login."))
+			return
+		}
 
 		p, fromCookie, err := resolvePrincipal(ctx, d)
 		if err != nil {
