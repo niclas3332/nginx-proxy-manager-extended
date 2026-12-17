@@ -53,6 +53,8 @@ type Service struct {
 	log  *slog.Logger
 	repo *Repo
 
+	started time.Time // New; no spike opens in the first 30 minutes after it
+
 	hosts      atomic.Pointer[hostIndex]
 	settings   atomic.Pointer[settingsState]
 	settingsMu sync.Mutex // serializes UpdateSettings
@@ -60,12 +62,12 @@ type Service struct {
 
 	kick chan struct{} // the buffer reached storeBatch rows
 
-	mu        sync.Mutex
-	held      []heldRow              // 5xx access rows waiting for their error line, oldest first
-	causes    map[connKey]*causeLine // classified http error lines by connection
-	causeQ    []*causeLine           // the same lines (and used ones) oldest first
-	buf       []analytics.ErrorRow   // rows waiting for the sink
-	incidents map[string]Incident    // open incidents by host ID
+	mu     sync.Mutex
+	held   []heldRow              // 5xx access rows waiting for their error line, oldest first
+	causes map[connKey]*causeLine // classified http error lines by connection
+	causeQ []*causeLine           // the same lines (and used ones) oldest first
+	buf    []analytics.ErrorRow   // rows waiting for the sink
+	series map[string]*hostSeries // spike state by host ID: hosts with requests or an open incident
 }
 
 type settingsState struct {
@@ -73,10 +75,11 @@ type settingsState struct {
 	invalid bool
 }
 
-// hostIndex maps host IDs to names and stream ports to host IDs.
+// hostIndex maps host IDs to names and stream ports to host IDs and holds the hosts that can spike.
 type hostIndex struct {
 	names map[string]string
 	ports map[int]string
+	spike map[string]bool // non-stream hosts
 }
 
 // New creates the service with the default settings; Load reads the stored ones.
@@ -93,8 +96,8 @@ func New(o Options) *Service {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	s := &Service{o: o, sink: o.Sink, m: o.Metrics, now: o.Now, log: o.Log, kick: make(chan struct{}, 1),
-		causes: map[connKey]*causeLine{}, incidents: map[string]Incident{}}
+	s := &Service{o: o, sink: o.Sink, m: o.Metrics, now: o.Now, log: o.Log, started: o.Now(), kick: make(chan struct{}, 1),
+		causes: map[connKey]*causeLine{}, series: map[string]*hostSeries{}}
 	if o.Store != nil {
 		s.repo = NewRepo(o.Store, o.Now)
 	}
@@ -109,7 +112,8 @@ func New(o Options) *Service {
 }
 
 // Load reads the settings (stored settings that do not parse or validate → defaults, Settings reports them
-// invalid) and the open incidents.
+// invalid) and puts the open incidents into the host series: they close by the usual rule without the warm-up and
+// without an event at Load.
 func (s *Service) Load(ctx context.Context) error {
 	if s.o.Store == nil {
 		return errors.New("errorlog: no config store")
@@ -126,23 +130,32 @@ func (s *Service) Load(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("load open error incidents: %w", err)
 	}
+	cur := s.now().UnixMilli() / minuteMS
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	clear(s.incidents)
+	for _, h := range s.series {
+		h.incident, h.quiet = nil, 0
+	}
 	for _, i := range open {
-		s.incidents[i.HostID] = i
+		h := s.seriesFor(i.HostID)
+		inc := i
+		h.incident, h.quiet, h.counted = &inc, 0, cur-1
 	}
 	return nil
 }
 
-// SetHosts takes the host names and the stream ports of the enabled stream hosts. A TCP and a UDP host may share
-// a port and the error line has no protocol, so a shared port maps to the host with protocol tcp or both. It does
-// not block: it is part of the proxy's onApplied hook.
+// SetHosts takes the host names, the stream ports of the enabled stream hosts and the hosts that can spike (every
+// non-stream host); the spike series of other hosts are dropped unless they have an open incident. A TCP and a UDP
+// host may share a port and the error line has no protocol, so a shared port maps to the host with protocol tcp or
+// both. It does not block: it is part of the proxy's onApplied hook.
 func (s *Service) SetHosts(st hosts.State) {
-	idx := &hostIndex{names: make(map[string]string, len(st.Hosts)), ports: map[int]string{}}
+	idx := &hostIndex{names: make(map[string]string, len(st.Hosts)), ports: map[int]string{}, spike: map[string]bool{}}
 	proto := map[int]string{}
 	for _, h := range st.Hosts {
 		idx.names[h.ID] = h.Name
+		if h.Kind != hosts.KindStream && h.ID != "" {
+			idx.spike[h.ID] = true
+		}
 		if h.Kind != hosts.KindStream || !h.Enabled || h.Stream == nil {
 			continue
 		}
@@ -151,7 +164,14 @@ func (s *Service) SetHosts(st hosts.State) {
 			proto[h.Stream.Port] = h.Stream.Protocol
 		}
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.hosts.Store(idx)
+	for id, h := range s.series {
+		if !idx.spike[id] && h.incident == nil {
+			delete(s.series, id)
+		}
+	}
 }
 
 // Serve reads error log datagrams from conn until ctx ends, then closes conn: 8 KiB per datagram, a queue of

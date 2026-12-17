@@ -42,22 +42,27 @@ type causeLine struct {
 	done           bool // used, replaced or dropped; the entry only waits in causeQ
 }
 
-// Observe holds a request with status 500 or higher for 2 s, so its error line can still arrive (Ruling 3). It
-// runs on the access log worker: one short mutex, no I/O. A full hold list finalizes its oldest row early
-// (held_full).
+// Observe counts the request for spike detection and holds a request with status 500 or higher for 2 s, so its
+// error line can still arrive (Ruling 3). It runs on the access log worker: one short mutex, no I/O. A full hold
+// list finalizes its oldest row early (held_full).
 func (s *Service) Observe(r *analytics.Request) {
+	now := s.now()
 	if r.Status < 500 {
+		s.mu.Lock()
+		s.count(r, now.UnixMilli())
+		s.mu.Unlock()
 		return
 	}
 	h := heldRow{
 		key:      connKey{pid: r.PID, conn: r.Conn},
-		deadline: s.now().Add(holdFor),
+		deadline: now.Add(holdFor),
 		row: analytics.ErrorRow{TS: r.TS, HostID: r.HostID, Source: "request", Domain: r.Domain, Method: r.Method,
 			Path: cut(r.Path, maxPath), Status: r.Status, UpstreamStatus: r.UpstreamStatus, UpstreamAddr: r.UpstreamAddr,
 			RequestID: r.RequestID, RequestMS: r.RequestMS},
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.count(r, now.UnixMilli())
 	if len(s.held) >= maxHeld {
 		s.join(s.popHeld())
 		s.m.ErrorDropped("held_full")
@@ -119,8 +124,8 @@ func (s *Service) finalize(now time.Time) []analytics.ErrorRow {
 	return out
 }
 
-// join gives h the cause of the error line of its connection (the line is used up) or the fallback cause and
-// emits the row. s.mu is held.
+// join gives h the cause of the error line of its connection (the line is used up) or the fallback cause, adds the
+// cause to the host's spike cause counts and emits the row. s.mu is held.
 func (s *Service) join(h heldRow) analytics.ErrorRow {
 	r := h.row
 	if c := s.causes[h.key]; c != nil && h.key.valid() {
@@ -130,6 +135,7 @@ func (s *Service) join(h heldRow) analytics.ErrorRow {
 	} else {
 		r.Cause = FallbackCause(r.Status, r.UpstreamStatus)
 	}
+	s.countCause(r)
 	s.emit(r)
 	return r
 }
