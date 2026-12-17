@@ -6,6 +6,7 @@ import {
   ChevronsUpDown,
   FileKey2,
   Globe,
+  HeartPulse,
   Import,
   KeyRound,
   LayoutDashboard,
@@ -48,6 +49,7 @@ const nav: { group: string; items: NavItem[] }[] = [
     items: [
       { to: "/", label: "Dashboard", icon: LayoutDashboard },
       { to: "/analytics", label: "Analytics", icon: Activity },
+      { to: "/uptime", label: "Uptime", icon: HeartPulse },
     ],
   },
   {

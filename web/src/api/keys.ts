@@ -37,5 +37,16 @@ export const qk = {
   notifySettings: ["notifications", "settings"] as const,
   webPush: ["notifications", "web-push"] as const,
   updateStatus: ["system", "update"] as const,
+  /** Prefix of every uptime query (monitors, results, history, incidents, overview). */
+  uptime: ["uptime"] as const,
+  uptimeMonitors: ["uptime", "monitors"] as const,
+  uptimeMonitor: (id: string) => ["uptime", "monitors", id] as const,
+  uptimeResults: (id: string, params: Record<string, string>) => ["uptime", "monitors", id, "results", params] as const,
+  uptimeHistory: (id: string, range: string) => ["uptime", "monitors", id, "history", range] as const,
+  uptimeIncidents: (params: Record<string, string>) => ["uptime", "incidents", params] as const,
+  uptimeOverview: ["uptime", "overview"] as const,
+  uptimeSettings: ["settings", "uptime"] as const,
+  statusPages: ["status-pages"] as const,
+  statusPage: (id: string) => ["status-pages", id] as const,
   npmImport: ["import", "npm"] as const,
 };
