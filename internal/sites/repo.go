@@ -225,11 +225,17 @@ func (r *Repo) AllVersions(ctx context.Context, q hosts.DBTX) ([]Version, error)
 	return r.queryVersions(ctx, q, "SELECT "+versionCols+" FROM site_versions ORDER BY site_id, number DESC")
 }
 
-// Version finds one version of a site by its ID or its decimal number.
+// Version finds one version of a site by its ID or its decimal number (1 to the int32 maximum). Any other ref
+// gives ErrVersionNotFound without a query (Postgres would fail on an out-of-range number, NUL or invalid UTF-8).
 func (r *Repo) Version(ctx context.Context, q hosts.DBTX, siteID, ref string) (Version, error) {
 	query, arg := "SELECT "+versionCols+" FROM site_versions WHERE site_id = ? AND id = ?", any(ref)
-	if n, err := strconv.Atoi(ref); err == nil {
+	if n, err := strconv.ParseInt(ref, 10, 32); err == nil {
+		if n < 1 {
+			return Version{}, ErrVersionNotFound
+		}
 		query, arg = "SELECT "+versionCols+" FROM site_versions WHERE site_id = ? AND number = ?", n
+	} else if _, err := uuid.Parse(ref); err != nil {
+		return Version{}, ErrVersionNotFound
 	}
 	v, err := scanVersion(q.QueryRowContext(ctx, r.s.Rebind(query), siteID, arg))
 	if errors.Is(err, sql.ErrNoRows) {

@@ -55,8 +55,10 @@ func TestSitesRepo(t *testing.T) {
 		if err != nil || byNum != byID || byID.SourceRef != "v2" || byID.Source != SourceRelease {
 			t.Fatalf("version lookup: %+v %+v %v", byNum, byID, err)
 		}
-		if _, err := r.Version(ctx, db, site.ID, "9"); !errors.Is(err, ErrVersionNotFound) {
-			t.Fatalf("missing version: %v", err)
+		for _, ref := range []string{"9", "0", "-1", "3000000000", "a\x00b", "\xff"} {
+			if _, err := r.Version(ctx, db, site.ID, ref); !errors.Is(err, ErrVersionNotFound) {
+				t.Fatalf("version %q: %v", ref, err)
+			}
 		}
 		list, err := r.Versions(ctx, db, site.ID)
 		if err != nil || len(list) != 2 || list[0].Number != 2 {

@@ -22,6 +22,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store/storetest"
 )
 
 // stubHosts serves hosts from memory; GuardSites runs fn in a real transaction.
@@ -339,6 +340,24 @@ func TestSitesService(t *testing.T) {
 		}
 		if es := actions("site.deleted"); len(es) != 1 {
 			t.Fatalf("audit: %+v", es)
+		}
+	})
+}
+
+func TestResolveRefs(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		svc := New(Options{Store: s, Dir: t.TempDir(), Now: func() time.Time { return testNow }})
+		if _, err := svc.Create(ctx, Actor{}, SiteInput{Name: "shop"}, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.Resolve(ctx, "shop"); err != nil {
+			t.Fatalf("resolve by name: %v", err)
+		}
+		for _, ref := range []string{"a\x00b", "\xff", "Shop", ""} {
+			if _, err := svc.Resolve(ctx, ref); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("resolve %q: %v", ref, err)
+			}
 		}
 	})
 }

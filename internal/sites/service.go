@@ -291,10 +291,14 @@ func (s *Service) syncSite(site Site, rows map[string]bool) {
 
 // ---- sites ----
 
-// Resolve finds a site by its ID or its name.
+// Resolve finds a site by its ID or its name. A ref that is neither gives ErrNotFound without a query (no NUL or
+// invalid UTF-8 reaches Postgres).
 func (s *Service) Resolve(ctx context.Context, ref string) (Site, error) {
 	if _, err := uuid.Parse(ref); err == nil {
 		return s.repo.Get(ctx, s.st.DB, ref)
+	}
+	if ValidateName(ref) != nil {
+		return Site{}, ErrNotFound
 	}
 	return s.repo.GetByName(ctx, s.st.DB, ref)
 }
