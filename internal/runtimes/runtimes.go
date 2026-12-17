@@ -84,7 +84,7 @@ type Available struct {
 type Options struct {
 	Dir         string
 	Store       *store.Store
-	HTTP        *http.Client // nil = own client without proxies from the environment
+	HTTP        *http.Client // nil = own client; it honours HTTP(S)_PROXY (Ruling 15)
 	NodeBaseURL string       // "" = DefaultNodeBaseURL
 	Catalog     []byte       // php_catalog.json; nil = DefaultCatalog
 	Arch        string       // runtime.GOARCH
@@ -141,7 +141,7 @@ func New(o Options) *Manager {
 		c = *o.HTTP
 	} else {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.Proxy = nil
+		tr.Proxy = http.ProxyFromEnvironment
 		c.Transport = tr
 	}
 	c.CheckRedirect = checkRedirect
