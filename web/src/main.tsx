@@ -7,6 +7,7 @@ import { queryClient } from "./api/queryClient";
 import { applyTheme } from "./components/ThemeToggle";
 import { Toaster } from "./components/ui/toast";
 import { TooltipProvider } from "./components/ui/tooltip";
+import { pushSupported, registerServiceWorker } from "./lib/webpush";
 import { router } from "./router";
 import "./styles.css";
 
@@ -26,3 +27,5 @@ createRoot(document.getElementById("root")!).render(
     </QueryClientProvider>
   </StrictMode>,
 );
+
+if (pushSupported()) void registerServiceWorker();

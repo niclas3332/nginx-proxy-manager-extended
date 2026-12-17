@@ -251,3 +251,46 @@ export function useUpdateStatus() {
     staleTime: 5 * 60_000,
   });
 }
+
+export type PushSubscriptionRow = components["schemas"]["NotificationSubscriptionBody"];
+
+/** available is true only on the admin domain; public_key is then the VAPID applicationServerKey. */
+export function useWebPushInfo(enabled: boolean) {
+  return useQuery({
+    queryKey: qk.webPush,
+    enabled,
+    queryFn: async () => unwrap(await api.GET("/api/v1/notifications/web-push")),
+  });
+}
+
+export async function addPushSubscription(
+  channelId: string,
+  sub: { endpoint: string; keys: { p256dh: string; auth: string } },
+): Promise<void> {
+  try {
+    unwrap(
+      await api.POST("/api/v1/notifications/channels/{id}/push-subscriptions", {
+        params: { path: { id: channelId } },
+        body: sub,
+      }),
+    );
+  } finally {
+    await invalidateChannels();
+  }
+}
+
+export async function deletePushSubscription(
+  channelId: string,
+  subscriptionId: string,
+): Promise<void> {
+  try {
+    unwrap(
+      await api.DELETE(
+        "/api/v1/notifications/channels/{id}/push-subscriptions/{subscription_id}",
+        { params: { path: { id: channelId, subscription_id: subscriptionId } } },
+      ),
+    );
+  } finally {
+    await invalidateChannels();
+  }
+}

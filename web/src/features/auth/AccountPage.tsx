@@ -19,6 +19,7 @@ import { toast } from "../../components/ui/toast";
 import { formatDateTime } from "../../lib/format";
 import { createPasskey, isCancelled, passkeysSupported } from "../../lib/passkeys";
 import { toProblem } from "../../lib/problem";
+import { useAdminDomain } from "./useAdminDomain";
 import { useMe } from "./useMe";
 
 function withHint(p: Problem): string {
@@ -383,13 +384,7 @@ function PasskeysCard() {
   });
   // Only needed to link to the admin domain when passkeys are unavailable on this address.
   const unavailable = list.data?.available === false;
-  const wizard = useQuery({
-    queryKey: qk.setupWizard,
-    enabled: unavailable,
-    queryFn: async () => unwrap(await api.GET("/api/v1/setup/wizard")),
-  });
-  const host = wizard.data?.admin_host;
-  const domain = host?.enabled ? host.domains?.find((d) => !d.includes("*")) : undefined;
+  const domain = useAdminDomain(unavailable);
   const passkeys = list.data?.passkeys ?? [];
   return (
     <Card>

@@ -27,6 +27,7 @@ import {
   type NotifyChannel,
 } from "./api";
 import { ChannelDialog } from "./ChannelDialog";
+import { WebPushDevices } from "./WebPushDevices";
 
 function Status({ c }: { c: NotifyChannel }) {
   return (
@@ -133,18 +134,14 @@ export function ChannelsTab() {
                         {typeName(c.type)}
                       </span>
                       {c.type === "webpush" && (
-                        <div className="mt-1 space-y-0.5 text-xs text-muted">
-                          <Badge>
+                        <>
+                          <Badge className="mt-1">
                             {(c.subscriptions ?? []).length === 1
                               ? "1 browser"
                               : `${(c.subscriptions ?? []).length} browsers`}
                           </Badge>
-                          {(c.subscriptions ?? []).map((s) => (
-                            <p key={s.id} className="truncate">
-                              {s.label} ({s.endpoint_host})
-                            </p>
-                          ))}
-                        </div>
+                          <WebPushDevices channel={c} write={write} />
+                        </>
                       )}
                     </TD>
                     <TD className="hidden sm:table-cell">{typeName(c.type)}</TD>

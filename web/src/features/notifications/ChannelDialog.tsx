@@ -328,7 +328,8 @@ function ChannelForm({
           {type.subscriptions && (
             <p className="text-[13px] text-muted">
               Browsers subscribe on your admin domain. Save the channel first,
-              then subscribe from the channel list.
+              then subscribe from the channel list. On iPhone and iPad, add
+              npme to the home screen first.
             </p>
           )}
           <div className="flex items-center justify-between gap-4">
