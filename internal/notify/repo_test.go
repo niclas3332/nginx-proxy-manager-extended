@@ -41,7 +41,7 @@ func TestRepo(t *testing.T) {
 		if sealed == "" || strings.Contains(sealed, "fake-bot-token") {
 			t.Fatalf("secrets not sealed: %q", sealed)
 		}
-		got, err := r.GetChannel(ctx, s.DB, ch.ID)
+		got, err := r.GetChannel(ctx, s.DB, ch.ID, true)
 		if err != nil || got.Secrets["bot_token"] != "123:fake-bot-token" || got.Config["chat_id"] != "42" {
 			t.Fatalf("channel: %+v %v", got, err)
 		}
@@ -71,7 +71,7 @@ func TestRepo(t *testing.T) {
 		if n, err := r.CountSubscriptions(ctx, s.DB, ch.ID); err != nil || n != 1 {
 			t.Fatalf("subscriptions: %d %v", n, err)
 		}
-		if subs, err := r.ListSubscriptions(ctx, s.DB, ch.ID); err != nil || len(subs) != 1 || subs[0].Auth != "a" {
+		if subs, _, err := r.ListSubscriptions(ctx, s.DB, ch.ID, true); err != nil || len(subs) != 1 || subs[0].Auth != "a" {
 			t.Fatalf("list subscriptions: %+v %v", subs, err)
 		}
 

@@ -129,7 +129,7 @@ func New(o Options) *Service {
 		queue: make(chan queued, queueSize), wake: make(chan struct{}, 1),
 	}
 	s.repo = NewRepo(o.Store, o.Box, o.Now)
-	s.env = &sendEnv{HTTP: newHTTPClient(), Now: o.Now, push: &pushEnv{keys: s.vapid, subject: s.pushSubject, repo: s.repo, db: o.Store.DB}}
+	s.env = &sendEnv{HTTP: newHTTPClient(), Now: o.Now, push: &pushEnv{keys: s.vapid, subject: s.pushSubject, repo: s.repo, db: o.Store.DB, log: o.Log}}
 	s.send = func(ctx context.Context, ch Channel, m Message) error {
 		f, ok := senders[ch.Type]
 		if !ok {
@@ -273,12 +273,23 @@ func channelDetails(c Channel) map[string]any {
 	return map[string]any{"name": c.Name, "type": c.Type, "enabled": c.Enabled, "config": c.Config, "secret_fields": fields}
 }
 
+// secretsUnreadableText is the delivery error of a channel whose secrets cannot be opened.
+const secretsUnreadableText = "cannot read channel secrets"
+
+func (s *Service) warnUnreadable(c Channel) {
+	if c.secretsUnreadable {
+		s.log.Warn("the secrets of a notification channel cannot be read; enter them again", "channel", c.ID, "name", c.Name)
+	}
+}
+
+// ListChannels returns every channel. A channel whose secrets cannot be read is listed without secret fields.
 func (s *Service) ListChannels(ctx context.Context) ([]Channel, error) {
-	list, err := s.repo.ListChannels(ctx, s.st.DB)
+	list, err := s.repo.ListChannels(ctx, s.st.DB, true)
 	if err != nil {
 		return nil, err
 	}
 	for i := range list {
+		s.warnUnreadable(list[i])
 		list[i] = redact(list[i])
 	}
 	return list, nil
@@ -286,10 +297,11 @@ func (s *Service) ListChannels(ctx context.Context) ([]Channel, error) {
 
 // GetChannel returns the channel and, for webpush, its subscriptions.
 func (s *Service) GetChannel(ctx context.Context, id string) (Channel, []Subscription, error) {
-	c, err := s.repo.GetChannel(ctx, s.st.DB, id)
+	c, err := s.repo.GetChannel(ctx, s.st.DB, id, true)
 	if err != nil {
 		return Channel{}, nil, err
 	}
+	s.warnUnreadable(c)
 	var subs []Subscription
 	if c.Type == "webpush" {
 		if subs, err = s.ListSubscriptions(ctx, id); err != nil {
@@ -330,9 +342,18 @@ func (s *Service) UpdateChannel(ctx context.Context, a proxy.Actor, id string, i
 	}
 	var before, c Channel
 	err = s.locked(func() error {
-		old, err := s.repo.GetChannel(ctx, s.st.DB, id)
+		old, err := s.repo.GetChannel(ctx, s.st.DB, id, true)
 		if err != nil {
 			return err
+		}
+		if old.Type == "webpush" && in.Type != old.Type {
+			n, err := s.repo.CountSubscriptions(ctx, s.st.DB, id)
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				return invalid("type", "remove the subscribed browsers first")
+			}
 		}
 		c = Channel{ID: id, Name: name, Type: in.Type, Enabled: in.Enabled, Config: maps.Clone(in.Config),
 			LastSuccessAt: old.LastSuccessAt, LastErrorAt: old.LastErrorAt, LastError: old.LastError}
@@ -340,6 +361,9 @@ func (s *Service) UpdateChannel(ctx context.Context, a proxy.Actor, id string, i
 		if keep {
 			if c.Type != old.Type {
 				return invalid("secrets", "must be entered again when the channel type changes")
+			}
+			if old.secretsUnreadable {
+				return invalid("secrets", "cannot be read; enter them again")
 			}
 			c.Secrets = maps.Clone(old.Secrets)
 		} else {
@@ -364,13 +388,14 @@ func (s *Service) UpdateChannel(ctx context.Context, a proxy.Actor, id string, i
 	return redact(c), nil
 }
 
-// DeleteChannel deletes the channel and its subscriptions. ErrInUse while a rule uses it.
+// DeleteChannel deletes the channel and its subscriptions. ErrInUse while a rule uses it. Unreadable secrets do
+// not block it (the audit entry then lists no secret fields).
 func (s *Service) DeleteChannel(ctx context.Context, a proxy.Actor, id string, dryRun bool) (Channel, error) {
 	var old Channel
 	err := s.locked(func() error {
 		return s.write(ctx, dryRun, func(tx *sql.Tx) error {
 			var err error
-			if old, err = s.repo.GetChannel(ctx, tx, id); err != nil {
+			if old, err = s.repo.GetChannel(ctx, tx, id, true); err != nil {
 				return err
 			}
 			return s.repo.DeleteChannel(ctx, tx, id)
@@ -401,9 +426,13 @@ func (s *Service) takeTestSlot() bool {
 // TestChannel sends a test message now, bypassing rules, deduplication and quiet hours (Ruling 22). The result
 // is stored as a notify.test event with one delivery. A failed send is a result with OK false, not an error.
 func (s *Service) TestChannel(ctx context.Context, a proxy.Actor, id string, dryRun bool) (TestResult, error) {
-	ch, err := s.repo.GetChannel(ctx, s.st.DB, id)
+	ch, err := s.repo.GetChannel(ctx, s.st.DB, id, true)
 	if err != nil {
 		return TestResult{}, err
+	}
+	if ch.secretsUnreadable {
+		s.warnUnreadable(ch)
+		return TestResult{}, invalid("secrets", "cannot be read; enter them again")
 	}
 	if err := validateChannel(&ch); err != nil {
 		return TestResult{}, err
@@ -469,16 +498,10 @@ func blankSubscription(sub Subscription) Subscription {
 	return sub
 }
 
-// ListSubscriptions returns the subscriptions of a channel without endpoints and keys.
+// ListSubscriptions returns the subscriptions of a channel without endpoints and keys (they are not opened).
 func (s *Service) ListSubscriptions(ctx context.Context, channelID string) ([]Subscription, error) {
-	list, err := s.repo.ListSubscriptions(ctx, s.st.DB, channelID)
-	if err != nil {
-		return nil, err
-	}
-	for i := range list {
-		list[i] = blankSubscription(list[i])
-	}
-	return list, nil
+	list, _, err := s.repo.ListSubscriptions(ctx, s.st.DB, channelID, false)
+	return list, err
 }
 
 func uaLabel(ua string) string {
@@ -525,29 +548,47 @@ func newSubscription(channelID string, in SubscriptionInput) (Subscription, erro
 }
 
 // AddSubscription stores a browser subscription of a webpush channel (at most 20 per channel). A browser that
-// subscribes again replaces its old subscription.
+// subscribes again replaces its old subscription; a browser belongs to one channel, so a subscription of the
+// same browser in another channel is deleted (and audited as deleted).
 func (s *Service) AddSubscription(ctx context.Context, a proxy.Actor, channelID string, in SubscriptionInput) (Subscription, error) {
 	sub, err := newSubscription(channelID, in)
 	if err != nil {
 		return Subscription{}, err
 	}
-	var chName string
+	var (
+		chName, movedFrom string
+		moved             Subscription
+	)
 	err = s.locked(func() error {
 		return s.write(ctx, false, func(tx *sql.Tx) error {
-			ch, err := s.repo.GetChannel(ctx, tx, channelID)
+			ch, err := s.repo.GetChannel(ctx, tx, channelID, false)
 			if err != nil {
 				return err
 			}
 			if ch.Type != "webpush" {
 				return invalid("channel_id", "is not a browser push channel")
 			}
-			list, err := s.repo.ListSubscriptions(ctx, tx, channelID)
+			list, _, err := s.repo.ListSubscriptions(ctx, tx, channelID, false)
 			if err != nil {
 				return err
 			}
-			replace := slices.ContainsFunc(list, func(x Subscription) bool { return x.Endpoint == sub.Endpoint })
+			hash := endpointHash(sub.Endpoint)
+			replace := slices.ContainsFunc(list, func(x Subscription) bool { return x.EndpointHash == hash })
 			if !replace && len(list) >= maxSubscriptions {
 				return invalid("endpoint", "a channel can have at most %d browsers; remove one first", maxSubscriptions)
+			}
+			if !replace {
+				prev, found, err := s.repo.SubscriptionByHash(ctx, tx, hash)
+				if err != nil {
+					return err
+				}
+				if found {
+					other, err := s.repo.GetChannel(ctx, tx, prev.ChannelID, false)
+					if err != nil && !errors.Is(err, hosts.ErrNotFound) {
+						return err
+					}
+					moved, movedFrom = prev, other.Name
+				}
 			}
 			chName = ch.Name
 			return s.repo.AddSubscription(ctx, tx, &sub)
@@ -555,6 +596,10 @@ func (s *Service) AddSubscription(ctx context.Context, a proxy.Actor, channelID 
 	})
 	if err != nil {
 		return Subscription{}, err
+	}
+	if moved.ID != "" {
+		s.auditLog(ctx, a, "notification_subscription.deleted", "notification_subscription", moved.ID,
+			map[string]any{"channel": movedFrom, "label": moved.Label, "endpoint_host": moved.EndpointHost})
 	}
 	s.auditLog(ctx, a, "notification_subscription.added", "notification_subscription", sub.ID,
 		map[string]any{"channel": chName, "label": sub.Label, "endpoint_host": sub.EndpointHost})
@@ -568,11 +613,11 @@ func (s *Service) DeleteSubscription(ctx context.Context, a proxy.Actor, channel
 	)
 	err := s.locked(func() error {
 		return s.write(ctx, false, func(tx *sql.Tx) error {
-			ch, err := s.repo.GetChannel(ctx, tx, channelID)
+			ch, err := s.repo.GetChannel(ctx, tx, channelID, false)
 			if err != nil {
 				return err
 			}
-			list, err := s.repo.ListSubscriptions(ctx, tx, channelID)
+			list, _, err := s.repo.ListSubscriptions(ctx, tx, channelID, false)
 			if err != nil {
 				return err
 			}
@@ -680,7 +725,7 @@ func (s *Service) validateRule(ctx context.Context, in Rule) (Rule, error) {
 
 func (s *Service) checkRuleChannels(ctx context.Context, tx *sql.Tx, ids []string) error {
 	for _, id := range ids {
-		if _, err := s.repo.GetChannel(ctx, tx, id); errors.Is(err, hosts.ErrNotFound) {
+		if _, err := s.repo.GetChannel(ctx, tx, id, false); errors.Is(err, hosts.ErrNotFound) {
 			return invalid("channel_ids", "channel %q does not exist", id)
 		} else if err != nil {
 			return err

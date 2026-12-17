@@ -19,6 +19,8 @@ type Channel struct {
 	LastError      string
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+
+	secretsUnreadable bool // the sealed secrets could not be opened (read with secrets only); Secrets is nil
 }
 
 type Subscription struct {

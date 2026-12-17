@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -198,7 +199,7 @@ func TestWebPushSend(t *testing.T) {
 		env := &sendEnv{HTTP: hc, Now: time.Now, push: &pushEnv{
 			keys:    func(context.Context) (vapidKeys, error) { return k1, nil },
 			subject: func(context.Context) string { return "" },
-			repo:    repo, db: s.DB,
+			repo:    repo, db: s.DB, log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		}}
 		msg := Message{Severity: events.Critical, Title: "Cert failed", Body: "b", Path: "/certs", Tag: "t"}
 
@@ -218,7 +219,7 @@ func TestWebPushSend(t *testing.T) {
 		if err := json.Unmarshal(decryptPush(t, got.body, uaPriv, auth), &p); err != nil || p.Title != "Cert failed" || p.Severity != "critical" {
 			t.Fatalf("payload: %+v %v", p, err)
 		}
-		subs, _ := repo.ListSubscriptions(ctx, s.DB, ch.ID)
+		subs, _, _ := repo.ListSubscriptions(ctx, s.DB, ch.ID, false)
 		if len(subs) != 1 || subs[0].ID != ok.ID || subs[0].LastSuccessAt.IsZero() {
 			t.Fatalf("subscriptions after send: %+v (gone %s)", subs, gone.ID)
 		}
@@ -243,7 +244,7 @@ func TestWebPushSend(t *testing.T) {
 		if !errors.As(err, &se) || se.Permanent {
 			t.Fatalf("expected transient error, got %v", err)
 		}
-		subs, _ = repo.ListSubscriptions(ctx, s.DB, ch.ID)
+		subs, _, _ = repo.ListSubscriptions(ctx, s.DB, ch.ID, false)
 		if len(subs) != 1 || subs[0].ID == gone2.ID {
 			t.Fatalf("expired subscription kept: %+v", subs)
 		}

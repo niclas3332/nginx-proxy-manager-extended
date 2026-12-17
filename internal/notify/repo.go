@@ -111,7 +111,9 @@ func jsonMap(v map[string]string) string {
 
 const channelCols = "id, name, type, enabled, config_json, secrets_sealed, last_success_at, last_error, last_error_at, created_at, updated_at"
 
-func (r *Repo) scanChannel(sc scanner) (Channel, error) {
+// scanChannel reads a channel row. withSecrets opens the sealed secrets; a blob that cannot be opened or decoded
+// leaves Secrets nil and sets secretsUnreadable, so one broken row never blocks reading, listing or deleting.
+func (r *Repo) scanChannel(sc scanner, withSecrets bool) (Channel, error) {
 	var (
 		c                         Channel
 		enabled                   int
@@ -124,13 +126,13 @@ func (r *Repo) scanChannel(sc scanner) (Channel, error) {
 	if err := json.Unmarshal([]byte(config), &c.Config); err != nil {
 		return Channel{}, fmt.Errorf("channel %s: decode config: %w", c.ID, err)
 	}
-	if sealed != "" {
+	if withSecrets && sealed != "" {
 		plain, err := r.box.Open(sealed, "notify_channel:"+c.ID)
-		if err != nil {
-			return Channel{}, fmt.Errorf("channel %s: open secrets: %w", c.ID, err)
+		if err == nil {
+			err = json.Unmarshal(plain, &c.Secrets)
 		}
-		if err := json.Unmarshal(plain, &c.Secrets); err != nil {
-			return Channel{}, fmt.Errorf("channel %s: decode secrets: %w", c.ID, err)
+		if err != nil {
+			c.Secrets, c.secretsUnreadable = nil, true
 		}
 	}
 	c.Enabled = enabled != 0
@@ -150,7 +152,8 @@ func (r *Repo) sealSecrets(c *Channel) (string, error) {
 	return r.box.Seal(b, "notify_channel:"+c.ID)
 }
 
-func (r *Repo) ListChannels(ctx context.Context, q hosts.DBTX) ([]Channel, error) {
+// ListChannels returns every channel; withSecrets opens their secrets (see scanChannel).
+func (r *Repo) ListChannels(ctx context.Context, q hosts.DBTX, withSecrets bool) ([]Channel, error) {
 	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT "+channelCols+" FROM notify_channels ORDER BY name, id"))
 	if err != nil {
 		return nil, err
@@ -158,7 +161,7 @@ func (r *Repo) ListChannels(ctx context.Context, q hosts.DBTX) ([]Channel, error
 	defer rows.Close()
 	var out []Channel
 	for rows.Next() {
-		c, err := r.scanChannel(rows)
+		c, err := r.scanChannel(rows, withSecrets)
 		if err != nil {
 			return nil, err
 		}
@@ -167,8 +170,9 @@ func (r *Repo) ListChannels(ctx context.Context, q hosts.DBTX) ([]Channel, error
 	return out, rows.Err()
 }
 
-func (r *Repo) GetChannel(ctx context.Context, q hosts.DBTX, id string) (Channel, error) {
-	c, err := r.scanChannel(q.QueryRowContext(ctx, r.s.Rebind("SELECT "+channelCols+" FROM notify_channels WHERE id = ?"), id))
+// GetChannel returns one channel; withSecrets opens its secrets (see scanChannel).
+func (r *Repo) GetChannel(ctx context.Context, q hosts.DBTX, id string, withSecrets bool) (Channel, error) {
+	c, err := r.scanChannel(q.QueryRowContext(ctx, r.s.Rebind("SELECT "+channelCols+" FROM notify_channels WHERE id = ?"), id), withSecrets)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Channel{}, hosts.ErrNotFound
 	}
@@ -277,13 +281,14 @@ func endpointHash(endpoint string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (r *Repo) ListSubscriptions(ctx context.Context, q hosts.DBTX, channelID string) ([]Subscription, error) {
+// ListSubscriptions returns the subscriptions of a channel. Without withKeys, Endpoint, P256DH and Auth stay empty.
+// withKeys opens them; a row that cannot be opened is left out and its ID returned in unreadable.
+func (r *Repo) ListSubscriptions(ctx context.Context, q hosts.DBTX, channelID string, withKeys bool) (subs []Subscription, unreadable []string, err error) {
 	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT "+subCols+" FROM notify_push_subscriptions WHERE channel_id = ? ORDER BY created_at, id"), channelID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
-	var out []Subscription
 	for rows.Next() {
 		var (
 			s      Subscription
@@ -291,21 +296,43 @@ func (r *Repo) ListSubscriptions(ctx context.Context, q hosts.DBTX, channelID st
 			cr, ok int64
 		)
 		if err := rows.Scan(&s.ID, &s.ChannelID, &s.Label, &s.EndpointHost, &s.EndpointHash, &sealed, &cr, &ok); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		plain, err := r.box.Open(sealed, "notify_push:"+s.ID)
-		if err != nil {
-			return nil, fmt.Errorf("subscription %s: open: %w", s.ID, err)
+		if withKeys {
+			var p pushSecret
+			plain, err := r.box.Open(sealed, "notify_push:"+s.ID)
+			if err == nil {
+				err = json.Unmarshal(plain, &p)
+			}
+			if err != nil {
+				unreadable = append(unreadable, s.ID)
+				continue
+			}
+			s.Endpoint, s.P256DH, s.Auth = p.Endpoint, p.P256DH, p.Auth
 		}
-		var p pushSecret
-		if err := json.Unmarshal(plain, &p); err != nil {
-			return nil, fmt.Errorf("subscription %s: decode: %w", s.ID, err)
-		}
-		s.Endpoint, s.P256DH, s.Auth = p.Endpoint, p.P256DH, p.Auth
 		s.CreatedAt, s.LastSuccessAt = fromMillis(cr), fromMillis(ok)
-		out = append(out, s)
+		subs = append(subs, s)
 	}
-	return out, rows.Err()
+	return subs, unreadable, rows.Err()
+}
+
+// SubscriptionByHash returns the subscription with the endpoint hash (any channel) without its keys.
+func (r *Repo) SubscriptionByHash(ctx context.Context, q hosts.DBTX, hash string) (Subscription, bool, error) {
+	var (
+		s      Subscription
+		sealed string
+		cr, ok int64
+	)
+	err := q.QueryRowContext(ctx, r.s.Rebind("SELECT "+subCols+" FROM notify_push_subscriptions WHERE endpoint_hash = ?"), hash).
+		Scan(&s.ID, &s.ChannelID, &s.Label, &s.EndpointHost, &s.EndpointHash, &sealed, &cr, &ok)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Subscription{}, false, nil
+	}
+	if err != nil {
+		return Subscription{}, false, err
+	}
+	s.CreatedAt, s.LastSuccessAt = fromMillis(cr), fromMillis(ok)
+	return s, true, nil
 }
 
 // AddSubscription deletes a subscription with the same endpoint first, then inserts s (sets ID and CreatedAt).

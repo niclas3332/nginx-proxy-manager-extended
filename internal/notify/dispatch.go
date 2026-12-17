@@ -306,7 +306,7 @@ func (s *Service) handle(ctx context.Context, op queued) error {
 		if err != nil {
 			return err
 		}
-		chans, err := s.repo.ListChannels(ctx, tx)
+		chans, err := s.repo.ListChannels(ctx, tx, false) // fan-out needs no secrets
 		if err != nil {
 			return err
 		}
@@ -481,6 +481,9 @@ func (s *Service) deliverDue(ctx context.Context) error {
 		}
 		b := batch{hi: s.hostInfo(ctx), chans: map[string]*Channel{}, events: map[string]EventRecord{}}
 		for _, d := range list {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			if err := s.deliver(ctx, &b, d); err != nil {
 				return err
 			}
@@ -504,13 +507,14 @@ func (s *Service) deliver(ctx context.Context, b *batch, d Delivery) error {
 	}
 	ch, ok := b.chans[d.ChannelID]
 	if !ok {
-		c, err := s.repo.GetChannel(ctx, s.st.DB, d.ChannelID)
+		c, err := s.repo.GetChannel(ctx, s.st.DB, d.ChannelID, true)
 		switch {
 		case errors.Is(err, hosts.ErrNotFound):
 		case err != nil:
 			return err
 		default:
 			ch = &c
+			s.warnUnreadable(c)
 		}
 		b.chans[d.ChannelID] = ch
 	}
@@ -519,6 +523,11 @@ func (s *Service) deliver(ctx context.Context, b *batch, d Delivery) error {
 	}
 	if !ch.Enabled {
 		return s.finish(ctx, d, "suppressed", "channel_disabled")
+	}
+	if ch.secretsUnreadable {
+		d.LastError = secretsUnreadableText
+		s.channelResult(ctx, ch.ID, s.stamp(), secretsUnreadableText)
+		return s.finish(ctx, d, "failed", "permanent_error")
 	}
 	ev, ok := b.events[d.EventID]
 	if !ok {

@@ -187,6 +187,7 @@ type pushEnv struct {
 	subject func(ctx context.Context) string
 	repo    *Repo
 	db      *sql.DB
+	log     *slog.Logger
 }
 
 type pushPayload struct {
@@ -237,9 +238,12 @@ func sendWebPush(ctx context.Context, env *sendEnv, ch Channel, m Message) error
 	if pe == nil {
 		return &SendError{Text: "web push is not available", Permanent: true}
 	}
-	subs, err := pe.repo.ListSubscriptions(ctx, pe.db, ch.ID)
+	subs, unreadable, err := pe.repo.ListSubscriptions(ctx, pe.db, ch.ID, true)
 	if err != nil {
 		return &SendError{Text: "cannot read subscriptions"}
+	}
+	for _, id := range unreadable {
+		pe.log.Warn("web push: a subscription cannot be read and is skipped; remove the browser and subscribe it again", "subscription", id)
 	}
 	if len(subs) == 0 {
 		return &SendError{Text: "no browser is subscribed", Permanent: true}
@@ -274,13 +278,13 @@ func sendWebPush(ctx context.Context, env *sendEnv, ch Channel, m Message) error
 		case status == http.StatusOK || status == http.StatusCreated || status == http.StatusAccepted:
 			accepted++
 			if err := pe.repo.TouchSubscription(ctx, pe.db, sub.ID, now); err != nil {
-				slog.Warn("web push: cannot update subscription", "subscription", sub.ID, "err", err)
+				pe.log.Warn("web push: cannot update subscription", "subscription", sub.ID, "error", err)
 			}
 		case status == http.StatusNotFound || status == http.StatusGone:
 			if err := pe.repo.DeleteSubscription(ctx, pe.db, ch.ID, sub.ID); err != nil {
-				slog.Warn("web push: cannot delete subscription", "subscription", sub.ID, "err", err)
+				pe.log.Warn("web push: cannot delete subscription", "subscription", sub.ID, "error", err)
 			} else {
-				slog.Info("web push: subscription expired and removed", "subscription", sub.ID)
+				pe.log.Info("web push: subscription expired and removed", "subscription", sub.ID)
 			}
 			fail(&SendError{Text: "HTTP " + strconv.Itoa(status), Permanent: true})
 		default:

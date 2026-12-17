@@ -353,3 +353,74 @@ func TestDispatch(t *testing.T) {
 		}
 	})
 }
+
+// A channel whose sealed secrets cannot be opened blocks nothing: events are stored, other channels deliver,
+// its own delivery fails, and it can be listed and deleted.
+func TestUnreadableChannelSecrets(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		box, err := secretbox.New([]byte("0123456789abcdef0123456789abcdef"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		clk := &testClock{t: time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)}
+		rec := &sendRecorder{}
+		svc := New(Options{Store: s, Box: box, Audit: audit.NewLogger(s, clk.now), Location: time.UTC, Now: clk.now,
+			Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		svc.send = rec.send
+		var chans []Channel
+		for _, name := range []string{"good", "bad"} {
+			c, err := svc.CreateChannel(ctx, dispatchActor, Channel{Name: name, Type: "webhook", Enabled: true,
+				Config: map[string]string{"format": "json"}, Secrets: map[string]string{"url": "https://hooks.example.test/" + name}}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			chans = append(chans, c)
+		}
+		good, bad := chans[0], chans[1]
+		r, err := svc.CreateRule(ctx, dispatchActor, Rule{Name: "all", Enabled: true, EventTypes: []string{"*"}, ChannelIDs: []string{good.ID, bad.ID}}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.DB.ExecContext(ctx, s.Rebind("UPDATE notify_channels SET secrets_sealed = ? WHERE id = ?"), "garbage", bad.ID); err != nil {
+			t.Fatal(err)
+		}
+
+		svc.Publish(events.Event{Type: events.NginxReloadFailed, Key: "nginx", Title: "nginx failed"})
+		if err := svc.handle(ctx, <-svc.queue); err != nil {
+			t.Fatalf("event not stored: %v", err)
+		}
+		if err := svc.deliverDue(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if rec.count() != 1 {
+			t.Fatalf("sends: %d, want 1 (good channel)", rec.count())
+		}
+		evs, err := svc.ListEvents(ctx, 1, nil, "")
+		if err != nil || len(evs) != 1 || len(evs[0].Deliveries) != 2 {
+			t.Fatalf("events: %+v %v", evs, err)
+		}
+		for _, d := range evs[0].Deliveries {
+			switch d.ChannelID {
+			case good.ID:
+				if d.Status != "sent" {
+					t.Fatalf("good delivery: %+v", d)
+				}
+			case bad.ID:
+				if d.Status != "failed" || d.Reason != "permanent_error" || d.LastError != "cannot read channel secrets" {
+					t.Fatalf("bad delivery: %+v", d)
+				}
+			}
+		}
+
+		if list, err := svc.ListChannels(ctx); err != nil || len(list) != 2 {
+			t.Fatalf("list channels: %+v %v", list, err)
+		}
+		if _, err := svc.DeleteRule(ctx, dispatchActor, r.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.DeleteChannel(ctx, dispatchActor, bad.ID, false); err != nil {
+			t.Fatalf("delete channel: %v", err)
+		}
+	})
+}
