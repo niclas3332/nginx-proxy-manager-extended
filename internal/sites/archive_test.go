@@ -137,6 +137,8 @@ func TestExtract(t *testing.T) {
 		{name: "mac files skipped", data: zipOf(t, idx, zent{name: "__MACOSX/._index.html", body: "m"}, zent{name: ".DS_Store", body: "d"},
 			zent{name: "assets/.DS_Store", body: "d"}, zent{name: ".well-known/security.txt", body: "s"}),
 			want: map[string]string{"index.html": "<h1>hi</h1>", ".well-known/security.txt": "s"}},
+		{name: "apple double skipped", data: tarOf(t, true, tfile("._dist", "m"), tdir("dist/"), tfile("dist/index.html", "i"), tfile("dist/._index.html", "m")),
+			want: map[string]string{"index.html": "i"}},
 
 		{name: "dot dot", data: zipOf(t, idx, zent{name: "../evil", body: "x"}), reason: `"../evil"`},
 		{name: "absolute", data: zipOf(t, idx, zent{name: "/abs", body: "x"}), reason: `"/abs"`},

@@ -243,6 +243,7 @@ func cleanName(name string, isDir bool) (clean string, skip bool, err error) {
 	if len(segs) > maxDepth {
 		return "", false, archiveErr("entry %s is more than %d levels deep", quote(name), maxDepth)
 	}
+	appleDouble := false // macOS metadata ("._<name>"), written by bsdtar next to files with extended attributes
 	for _, s := range segs {
 		switch {
 		case s == "":
@@ -252,8 +253,11 @@ func cleanName(name string, isDir bool) (clean string, skip bool, err error) {
 		case len(s) > maxSegmentBytes:
 			return "", false, archiveErr("entry name %s has a segment longer than %d bytes", quote(name), maxSegmentBytes)
 		}
+		if strings.HasPrefix(s, "._") {
+			appleDouble = true
+		}
 	}
-	if segs[0] == "__MACOSX" || segs[len(segs)-1] == ".DS_Store" {
+	if segs[0] == "__MACOSX" || segs[len(segs)-1] == ".DS_Store" || appleDouble {
 		return "", true, nil
 	}
 	return p, false, nil
