@@ -4353,7 +4353,7 @@ components:
           format: date-time
           type: string
         released_by:
-          description: expired, or the user or token that unblocked the address; empty while not released
+          description: "expired, allow_list (the address became never-blocked: allow list, private networks or a trusted proxy), or the user or token that unblocked the address; empty while not released"
           type: string
       required:
         - id

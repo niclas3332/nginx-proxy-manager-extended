@@ -35,7 +35,7 @@ type Block struct {
 	CreatedBy         string    // "auto" or the principal label
 	ExpiresAt         time.Time // zero = until unblocked
 	ReleasedAt        time.Time
-	ReleasedBy        string // "expired" | principal label
+	ReleasedBy        string // "expired" | "allow_list" | principal label
 }
 
 // Active reports whether the block is not released and not expired at now.

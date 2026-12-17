@@ -4180,7 +4180,7 @@ export interface components {
              * @description Absent while the block is not released
              */
             released_at?: string;
-            /** @description expired, or the user or token that unblocked the address; empty while not released */
+            /** @description expired, allow_list (the address became never-blocked: allow list, private networks or a trusted proxy), or the user or token that unblocked the address; empty while not released */
             released_by: string;
         };
         ScannerSettingsBody: {

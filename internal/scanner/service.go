@@ -41,6 +41,9 @@ const (
 	syncEvery        = time.Minute
 	pruneEvery       = 24 * time.Hour
 	blockedPath      = "/blocked-ips"
+
+	// releasedByAllowList is released_by of a block released because the never-block set grew to contain its address.
+	releasedByAllowList = "allow_list"
 )
 
 // ErrNotBlockable is returned by Block for an address that is never blocked (Ruling 15).
@@ -94,6 +97,8 @@ type Service struct {
 	opMu sync.Mutex
 
 	queue chan Suspect
+	// recheck (capacity 1) tells Run that the never-block set changed: SetHosts and UpdateSettings send without waiting.
+	recheck chan struct{}
 
 	mu      sync.Mutex // the hot state below; held only for short in-memory work
 	tr      tracker
@@ -122,7 +127,7 @@ func New(o Options) *Service {
 		o.Log = slog.Default()
 	}
 	s := &Service{o: o, m: o.Metrics, now: o.Now, log: o.Log, queue: make(chan Suspect, queueSize),
-		active: map[netip.Addr]activeBlock{}, queued: map[netip.Addr]struct{}{}}
+		recheck: make(chan struct{}, 1), active: map[netip.Addr]activeBlock{}, queued: map[netip.Addr]struct{}{}}
 	if o.Store != nil {
 		s.repo = NewRepo(o.Store, o.Now)
 	}
@@ -139,8 +144,8 @@ func buildConfig(set Settings, invalid bool, st hosts.State) *config {
 	return &config{set: set, invalid: invalid, match: compile(patterns), allow: newAllowSet(st, set)}
 }
 
-// Load reads the settings and the active blocks, releases expired blocks and syncs the block directory (created
-// with mode 0700). Call it before nginx starts.
+// Load reads the settings and the active blocks, releases expired blocks and blocks of addresses the never-block
+// set contains, and syncs the block directory (created with mode 0700). Call it before nginx starts.
 func (s *Service) Load(ctx context.Context) error {
 	if s.repo == nil {
 		return errors.New("scanner: no config store")
@@ -156,7 +161,8 @@ func (s *Service) Load(ctx context.Context) error {
 		s.log.Error("scanner: stored scanner settings are invalid; the blocker is off until the scanner settings are saved again")
 	}
 	s.cfgMu.Lock()
-	s.cfg.Store(buildConfig(set, invalid, s.state))
+	c := buildConfig(set, invalid, s.state)
+	s.cfg.Store(c)
 	s.cfgMu.Unlock()
 
 	s.opMu.Lock()
@@ -171,6 +177,12 @@ func (s *Service) Load(ctx context.Context) error {
 		if !b.Active(now) {
 			if err := s.repo.Release(ctx, s.o.Store.DB, b.ID, now, "expired"); err != nil && !errors.Is(err, hosts.ErrNotFound) {
 				return fmt.Errorf("release expired scanner block: %w", err)
+			}
+			continue
+		}
+		if c.allow.contains(b.IP) {
+			if err := s.repo.Release(ctx, s.o.Store.DB, b.ID, now, releasedByAllowList); err != nil && !errors.Is(err, hosts.ErrNotFound) {
+				return fmt.Errorf("release never-blocked scanner block: %w", err)
 			}
 			continue
 		}
@@ -195,14 +207,23 @@ func (s *Service) activeAddrs() []netip.Addr {
 	return out
 }
 
-// SetHosts rebuilds the never-block set from the enabled proxy profiles. It does not block: it is part of the
-// proxy's onApplied hook.
+// SetHosts rebuilds the never-block set from the enabled proxy profiles and tells Run to release blocks inside
+// it. It does not block: it is part of the proxy's onApplied hook.
 func (s *Service) SetHosts(st hosts.State) {
 	s.cfgMu.Lock()
-	defer s.cfgMu.Unlock()
 	s.state = st
 	c := s.cfg.Load()
 	s.cfg.Store(&config{set: c.set, invalid: c.invalid, match: c.match, allow: newAllowSet(st, c.set)})
+	s.cfgMu.Unlock()
+	s.signalRecheck()
+}
+
+// signalRecheck tells Run to release the active blocks inside the never-block set. It never waits.
+func (s *Service) signalRecheck() {
+	select {
+	case s.recheck <- struct{}{}:
+	default: // a recheck is already pending
+	}
 }
 
 // Observe scores one request (Rulings 13–15). It runs on the analytics pipeline worker: it takes the short
@@ -286,6 +307,7 @@ func (s *Service) Run(ctx context.Context) {
 	resync := time.NewTicker(syncEvery)
 	defer resync.Stop()
 	var lastPrune time.Time
+	retry := false // a release of releaseAllowed failed: try again at the next resync
 	for {
 		if ctx.Err() != nil {
 			return
@@ -301,12 +323,17 @@ func (s *Service) Run(ctx context.Context) {
 			return
 		case sus := <-s.queue:
 			s.autoBlock(ctx, sus)
+		case <-s.recheck:
+			retry = !s.releaseAllowed(ctx)
 		case <-expiry.C:
 			s.sweep(ctx)
 			s.flushAggregate(ctx)
 		case <-resync.C:
 			s.syncNow()
 			s.sweepTracker()
+			if retry {
+				retry = !s.releaseAllowed(ctx)
+			}
 		}
 	}
 }
@@ -494,6 +521,49 @@ func (s *Service) sweep(ctx context.Context) {
 	}
 }
 
+// releaseAllowed releases the active blocks of addresses the never-block set contains (released_by "allow_list")
+// and removes their files: never_block_private, allow_cidrs or a proxy profile can widen the set after a block.
+// It reports false when a release failed.
+func (s *Service) releaseAllowed(ctx context.Context) bool {
+	if s.repo == nil {
+		return true
+	}
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	allow := s.cfg.Load().allow
+	type rel struct {
+		ip netip.Addr
+		id string
+	}
+	var due []rel
+	s.mu.Lock()
+	for ip, a := range s.active {
+		if allow.contains(ip) {
+			due = append(due, rel{ip, a.id})
+		}
+	}
+	s.mu.Unlock()
+	now, ok, n := s.now(), true, 0
+	for _, d := range due {
+		if err := s.repo.Release(ctx, s.o.Store.DB, d.id, now, releasedByAllowList); err != nil && !errors.Is(err, hosts.ErrNotFound) {
+			s.logError("scanner: releasing a block inside the never-block set failed", err)
+			ok = false
+			continue
+		}
+		s.mu.Lock()
+		delete(s.active, d.ip)
+		s.mu.Unlock()
+		if err := removeFiles(s.o.BlockDir, d.ip); err != nil {
+			s.logError("scanner: removing block files failed", err)
+		}
+		n++
+	}
+	if n > 0 {
+		s.log.Info("scanner: released blocks of addresses that are never blocked", "count", n)
+	}
+	return ok
+}
+
 // syncNow makes the block directory match the active blocks.
 func (s *Service) syncNow() {
 	s.opMu.Lock()
@@ -527,7 +597,7 @@ func (s *Service) Settings() (Settings, bool) {
 }
 
 // UpdateSettings validates and stores in, records the audit entry settings.scanner_updated and applies the
-// settings at once (patterns and never-block set). Validation errors are *hosts.ValidationError. With dryRun it
+// settings at once (patterns and never-block set; Run releases blocks inside the new set). Validation errors are *hosts.ValidationError. With dryRun it
 // only validates and returns the normalized settings.
 func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip string, in Settings, dryRun bool) (Settings, error) {
 	if err := in.Normalize(); err != nil {
@@ -547,6 +617,7 @@ func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip 
 	}
 	s.cfg.Store(buildConfig(in, false, s.state))
 	s.cfgMu.Unlock()
+	s.signalRecheck()
 	if s.o.Audit != nil {
 		if err := s.o.Audit.Record(context.WithoutCancel(ctx), actor, ip, "settings.scanner_updated", "scanner_settings", "",
 			map[string]any{"before": before, "after": in}); err != nil {

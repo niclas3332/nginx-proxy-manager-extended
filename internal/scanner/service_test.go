@@ -310,6 +310,67 @@ func TestScannerService(t *testing.T) {
 		})
 	})
 
+	t.Run("wider allow set releases blocks", func(t *testing.T) {
+		storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+			ctx := context.Background()
+			now := func() time.Time { return t0 }
+			dir := filepath.Join(t.TempDir(), "blocks")
+			s := New(Options{Store: st, BlockDir: dir, Now: now})
+			if err := s.Load(ctx); err != nil {
+				t.Fatal(err)
+			}
+			b1, _, err := s.Block(ctx, admin, "192.0.2.1", BlockInput{IP: "203.0.113.40"}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := s.Block(ctx, admin, "192.0.2.1", BlockInput{IP: "203.0.113.41"}, false); err != nil {
+				t.Fatal(err)
+			}
+			recheck := func() {
+				t.Helper()
+				select {
+				case <-s.recheck:
+				default:
+					t.Fatal("no recheck signal")
+				}
+				s.releaseAllowed(ctx)
+			}
+
+			// An allow_cidrs entry releases the block inside it.
+			set := DefaultSettings()
+			set.AllowCIDRs = []string{"203.0.113.40"}
+			if _, err := s.UpdateSettings(ctx, admin, "192.0.2.1", set, false); err != nil {
+				t.Fatal(err)
+			}
+			recheck()
+			got, err := s.repo.Get(ctx, st.DB, b1.ID)
+			if err != nil || got.ReleasedBy != "allow_list" || got.ReleasedAt.IsZero() || !noFiles(t, dir, "203.0.113.40") ||
+				!hasFiles(t, dir, "203.0.113.41") || s.ActiveCount() != 1 {
+				t.Fatalf("after allow_cidrs: %+v %v, files %v", got, err, files(t, dir))
+			}
+
+			// A proxy profile added through SetHosts releases the other one.
+			s.SetHosts(hosts.State{Profiles: []hosts.ProxyProfile{{ID: "p1", CIDRs: []string{"203.0.113.41/32"}, Enabled: true}}})
+			recheck()
+			if !noFiles(t, dir, "203.0.113.41") || s.ActiveCount() != 0 {
+				t.Fatalf("after proxy profile: %d active, files %v", s.ActiveCount(), files(t, dir))
+			}
+
+			// Load releases an active row inside the stored allow set.
+			b3 := &Block{IP: netip.MustParseAddr("203.0.113.40"), Reason: "manual", CreatedAt: t0, CreatedBy: "admin"}
+			if err := s.repo.Insert(ctx, st.DB, b3); err != nil {
+				t.Fatal(err)
+			}
+			s2 := New(Options{Store: st, BlockDir: dir, Now: now})
+			if err := s2.Load(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := s.repo.Get(ctx, st.DB, b3.ID); err != nil || got.ReleasedBy != "allow_list" || s2.ActiveCount() != 0 {
+				t.Fatalf("after Load: %+v %v, %d active", got, err, s2.ActiveCount())
+			}
+		})
+	})
+
 	t.Run("restart", func(t *testing.T) {
 		storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
 			ctx := context.Background()

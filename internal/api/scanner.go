@@ -27,7 +27,7 @@ type scannerBlockBody struct {
 	CreatedBy  string    `json:"created_by" doc:"auto, or the user or token that blocked the address"`
 	ExpiresAt  time.Time `json:"expires_at,omitzero" doc:"Absent: blocked until unblocked"`
 	ReleasedAt time.Time `json:"released_at,omitzero" doc:"Absent while the block is not released"`
-	ReleasedBy string    `json:"released_by" doc:"expired, or the user or token that unblocked the address; empty while not released"`
+	ReleasedBy string    `json:"released_by" doc:"expired, allow_list (the address became never-blocked: allow list, private networks or a trusted proxy), or the user or token that unblocked the address; empty while not released"`
 	Active     bool      `json:"active" doc:"Not released and not expired"`
 }
 
