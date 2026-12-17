@@ -82,13 +82,16 @@ func scanPack(r io.Reader, max int64) error {
 			return err
 		}
 		size := h.Length
+		if size > max { // for a delta: its inflated instruction stream, which go-git also buffers whole
+			return fmt.Errorf("%w: an object of %d bytes (limit %d)", ErrTooLarge, size, max)
+		}
 		if h.Type.IsDelta() {
 			var hw headWriter
 			if _, _, err := s.NextObject(&hw); err != nil {
 				return err
 			}
 			size = deltaTargetSize(hw.b)
-		} else if size <= max {
+		} else {
 			if _, _, err := s.NextObject(io.Discard); err != nil {
 				return err
 			}
