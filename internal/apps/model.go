@@ -156,6 +156,7 @@ var (
 	ErrNameTaken       = errors.New("app name already in use")
 	ErrInUse           = errors.New("app is in use")
 	ErrBusy            = errors.New("another operation is running for this app")
+	ErrRunning         = errors.New("the runtime of a running app cannot change") // 409 app_busy
 	ErrVersionActive   = errors.New("version is active")
 	ErrNoPrevious      = errors.New("no previous version")
 	ErrNotReady        = errors.New("version is not ready")

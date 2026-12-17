@@ -647,6 +647,11 @@ func (s *Service) sweepIfAlone(appID string, uid int) {
 	if !ok {
 		return
 	}
+	// The app lock is held across the check and the sweep: no instance start, build or extraction of the app begins
+	// in between (launch and runMode take it before they spawn).
+	l := s.appLock(appID)
+	l.Lock()
+	defer l.Unlock()
 	s.mu.Lock()
 	alone := s.aloneLocked(appID, 0)
 	s.mu.Unlock()
@@ -667,28 +672,34 @@ func (s *Service) sweepOthers(appID string, uid int) {
 		return
 	}
 	var keep []int
+	l := s.appLock(appID)
+	l.Lock()
 	s.mu.Lock()
 	if s.modes[appID] > 0 {
 		s.mu.Unlock()
+		l.Unlock()
 		return
 	}
-	for _, l := range s.live {
-		if l.appID != appID {
+	for _, li := range s.live {
+		if li.appID != appID {
 			continue
 		}
-		if l.inst == nil {
+		if li.inst == nil {
 			s.mu.Unlock()
+			l.Unlock()
 			return
 		}
-		if !l.inst.Exited() {
-			keep = append(keep, l.inst.PID)
+		if !li.inst.Exited() {
+			keep = append(keep, li.inst.PID)
 		}
 	}
 	s.mu.Unlock()
 	if len(keep) == 0 {
+		l.Unlock()
 		s.sweepIfAlone(appID, uid)
 		return
 	}
+	defer l.Unlock()
 	if n, err := sw.SweepUIDExcept(uid, keep); err != nil || n > 0 {
 		s.log.Info("leftover processes of an old app instance ended", "app_id", appID, "killed", n, "error", err)
 	}
@@ -802,11 +813,15 @@ func (s *Service) linger(a App, old *Instance) {
 		return
 	}
 	prev := s.lingering[a.ID]
+	if prev != nil && prev != old && !prev.Exited() {
+		// A second switch whose reload failed: the running nginx config still routes to prev (no reload succeeded
+		// since it lingers), so prev stays and old, which never served, stops.
+		s.mu.Unlock()
+		go old.Stop(stopTimeoutOf(a))
+		return
+	}
 	s.lingering[a.ID] = old
 	s.mu.Unlock()
-	if prev != nil && prev != old {
-		go prev.Stop(stopTimeoutOf(a))
-	}
 }
 
 // endLinger stops the old instance kept by linger (nginx now routes to the current one).
@@ -1103,7 +1118,27 @@ func (s *Service) Update(ctx context.Context, actor Actor, ref string, in AppInp
 	}
 	s.mu.Lock() // the read-modify-write of the row (PutEnv writes the same row)
 	old, a, err := s.updated(ctx, ref, in)
-	if err == nil {
+	if err == nil && a.Runtime != old.Runtime && !s.idleLocked(a.ID) {
+		err = ErrRunning
+	}
+	switch {
+	case err != nil:
+	case nginxChange(old, a):
+		// nginx renders app hosts from the runtime kind, php.document_root and php.upload_max_mb: store them through
+		// ChangeApps, so nginx follows at once (lock order s.mu → proxy).
+		err = s.hosts.ChangeApps(ctx, "app "+a.Name+" update", func(ctx context.Context, tx *sql.Tx, _ hosts.State) error {
+			if err := s.repo.Update(ctx, tx, a); err != nil {
+				return err
+			}
+			if dryRun {
+				return errDryRun
+			}
+			return nil
+		})
+		if errors.Is(err, errDryRun) {
+			err = nil
+		}
+	default:
 		err = s.write(ctx, dryRun, func(tx *sql.Tx) error { return s.repo.Update(ctx, tx, a) })
 	}
 	s.mu.Unlock()
@@ -1163,6 +1198,31 @@ func (s *Service) updated(ctx context.Context, ref string, in AppInput) (old, a 
 		return App{}, App{}, err
 	}
 	return old, a, nil
+}
+
+// nginxChange reports whether the change from old to a changes the nginx config of the app's hosts.
+func nginxChange(old, a App) bool {
+	return old.Runtime != a.Runtime || old.Config.PHP.DocumentRoot != a.Config.PHP.DocumentRoot ||
+		old.Config.PHP.UploadMaxMB != a.Config.PHP.UploadMaxMB
+}
+
+// idleLocked reports whether no instance of the app runs, starts or lingers (supervisor stopped or crashed). s.mu is
+// held; the supervisor's Snapshot takes only its own mutex.
+func (s *Service) idleLocked(appID string) bool {
+	if s.lingering[appID] != nil {
+		return false
+	}
+	for _, l := range s.live {
+		if l.appID == appID && (l.inst == nil || !l.inst.Exited()) {
+			return false
+		}
+	}
+	r := s.runs[appID]
+	if r == nil {
+		return true
+	}
+	snap := r.sup.Snapshot()
+	return snap.PID == 0 && (snap.State == StateStopped || snap.State == StateCrashed)
 }
 
 // needsRestart reports whether a running instance must restart to apply the change from old to a.

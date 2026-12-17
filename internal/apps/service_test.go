@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -247,15 +248,31 @@ func TestAppsService(t *testing.T) {
 		"node", "24.11.0", runtime.GOARCH, runtimes.StatusInstalled, time.Now().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := st.DB.ExecContext(ctx, st.Rebind("INSERT INTO runtimes (kind, version, arch, status, error, size_bytes, sha256, source_url, installed_at) VALUES (?, ?, ?, ?, '', 0, '', '', ?)"),
+		"php", "8.4.23", runtime.GOARCH, runtimes.StatusInstalled, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
 	rts := runtimes.New(runtimes.Options{Dir: rtDir, Store: st, Arch: runtime.GOARCH})
 	j := &journal{}
 	hs := &fakeHosts{st: st, j: j}
 	pub := &recPub{}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	layout := apps.Layout{AppsDir: filepath.Join(data, "apps"), RunDir: filepath.Join(data, "run"), RuntimesDir: rtDir, GID: os.Getgid(), Chown: appstest.Chown}
+	// holdOld and holdNew make the instances of the versions labelled race-old and race-new unhealthy (500).
+	var holdOld, holdNew atomic.Bool
 	handler := func(_ apps.App, v apps.Version) http.Handler {
-		if v.Label == "broken" {
+		hold := map[string]*atomic.Bool{"race-old": &holdOld, "race-new": &holdNew}[v.Label]
+		switch {
+		case v.Label == "broken":
 			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+		case hold != nil:
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if hold.Load() {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				_, _ = io.WriteString(w, v.Label)
+			})
 		}
 		return nil
 	}
@@ -351,6 +368,10 @@ func TestAppsService(t *testing.T) {
 	if pub.find(events.AppDeployed, "version_id", v1.ID) == nil {
 		t.Fatal("no app.deployed for v1")
 	}
+	// The runtime of a running app cannot change: nginx would switch to FastCGI while the Node.js instance serves.
+	if _, err := svc.Update(ctx, actor, "shop", apps.AppInput{Runtime: apps.RuntimePHP, RuntimeVersion: "8.4.23"}, false); !errors.Is(err, apps.ErrRunning) {
+		t.Fatalf("runtime change while running: %v", err)
+	}
 
 	// Zero-downtime deploy of v2: start B → healthy → ChangeApps → stop A.
 	mark := len(j.all())
@@ -424,6 +445,53 @@ func TestAppsService(t *testing.T) {
 		t.Fatalf("v3 after failed deploy: %+v %v", vs, err)
 	}
 
+	// A start that read the app row before a zero-downtime switch was stored must not keep serving the old version on
+	// a port nginx no longer routes to: the deploy restarts the app from the stored row.
+	if _, err := svc.Create(ctx, actor, apps.AppInput{Name: "race", Runtime: apps.RuntimeNode, RuntimeVersion: "24.11.0"}, false); err != nil {
+		t.Fatal(err)
+	}
+	r1, err := upload("race", "race-old", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raceID := r1.AppID
+	if d := wait(raceID, r1.ID); d.Stage != apps.DeployDone {
+		t.Fatalf("race v1 deploy: %+v", d)
+	}
+	holdNew.Store(true)
+	r2, err := upload("race", "race-new", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "race deploy in health", func() bool { d := get("race").Deploy; return d != nil && d.Stage == apps.DeployHealth })
+	holdOld.Store(true)
+	if _, err := svc.Stop(ctx, actor, "race", false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "race stopped", func() bool { return get("race").State.State == apps.StateStopped })
+	if _, err := svc.Start(ctx, actor, "race", false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "race starting", func() bool { s := get("race").State; return s.State == apps.StateStarting && s.PID != 0 })
+	holdNew.Store(false)
+	if d := wait(raceID, r2.ID); d.Stage != apps.DeployDone {
+		t.Fatalf("race v2 deploy: %+v", d)
+	}
+	holdOld.Store(false)
+	serves := func(port int) string {
+		res, err := http.Get("http://127.0.0.1:" + strconv.Itoa(port) + "/")
+		if err != nil {
+			return err.Error()
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return string(b)
+	}
+	eventually(t, "race serves the stored version on the stored port", func() bool {
+		v := get("race")
+		return v.State.State == apps.StateRunning && v.State.InstancePort == v.Port && serves(v.Port) == "race-new"
+	})
+
 	// Builds: a failing build, ErrBusy while it runs.
 	cfg := view.Config
 	cfg.BuildCommand = "sleep 1; false"
@@ -449,6 +517,17 @@ func TestAppsService(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if j.index(fmt.Sprintf("sweep %d", shop.UID), mark) >= 0 {
 		t.Fatalf("app uid swept during a build: %v", j.all()[mark:])
+	}
+	// A runtime change of a stopped app is stored through ChangeApps, so nginx renders the new kind at once.
+	mark = len(j.all())
+	if a, err := svc.Update(ctx, actor, "shop", apps.AppInput{Runtime: apps.RuntimePHP, RuntimeVersion: "8.4.23"}, false); err != nil || a.Runtime != apps.RuntimePHP {
+		t.Fatalf("runtime change while stopped: %+v %v", a, err)
+	}
+	if j.index("change "+strconv.Itoa(p3), mark) < 0 {
+		t.Fatalf("runtime change not stored through ChangeApps: %v", j.all()[mark:])
+	}
+	if _, err := svc.Update(ctx, actor, "shop", apps.AppInput{Runtime: apps.RuntimeNode, RuntimeVersion: "24.11.0", Config: cfg}, false); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := svc.Start(ctx, actor, "shop", false); err != nil {
 		t.Fatal(err)

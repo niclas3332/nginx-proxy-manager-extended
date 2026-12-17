@@ -110,6 +110,9 @@ func appsError(ctx context.Context, d Deps, err error) error {
 	case errors.Is(err, apps.ErrInUse), errors.Is(err, hosts.ErrInUse):
 		return Err(http.StatusConflict, "in_use", "A host serves this app.",
 			"Delete the hosts of kind app that serve it, or point them at another app, first.")
+	case errors.Is(err, apps.ErrRunning):
+		return Err(http.StatusConflict, "app_busy", "The runtime of an app cannot change while an instance of it runs or starts.",
+			"Stop the app (stop-app), change the runtime, then start it again (start-app).")
 	case errors.Is(err, apps.ErrBusy):
 		return Err(http.StatusConflict, "app_busy", "Another operation of this app is running (upload, build, deploy, restart or delete).",
 			"Wait until it has finished (deploy in get-app shows the progress) and try again.")

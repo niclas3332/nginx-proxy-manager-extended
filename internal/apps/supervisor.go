@@ -613,6 +613,8 @@ func (s *Supervisor) shutdown() {
 			}
 		case msgStop:
 			s.waiters = append(s.waiters, m.done)
+		case msgAdopt:
+			m.reply <- adoptReply{} // the caller stops its instance
 		}
 	}
 	s.markDown()

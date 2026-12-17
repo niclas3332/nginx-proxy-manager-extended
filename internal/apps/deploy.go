@@ -295,10 +295,17 @@ func (s *Service) switchLive(ctx context.Context, a App, v Version, kind switchK
 	}
 	old, ok := r.sup.Adopt(b)
 	if !ok {
-		// The app stopped, crashed or is restarting meanwhile: the switch is stored; the supervisor starts the new
-		// version on the stored port when the app should run.
+		// The app stopped, crashed or is (re)starting meanwhile, and the switch is stored. A start that began before
+		// the switch was stored runs the old version on a port nginx no longer routes to: restart cold, so the instance
+		// that serves is started from the stored row (unless the app should not run, also after a memory guard stop).
 		b.Stop(stopTimeoutOf(a))
-		if cur, err := s.repo.Get(context.WithoutCancel(ctx), s.st.DB, a.ID); err == nil && cur.DesiredState == DesiredRunning && !s.isClosed() {
+		if cur, err := s.repo.Get(context.WithoutCancel(ctx), s.st.DB, a.ID); err == nil && cur.DesiredState == DesiredRunning &&
+			cur.StopReason == "" && !s.isClosed() {
+			select {
+			case <-r.sup.Stop(0):
+			case <-ctx.Done():
+				return nil
+			}
 			r.sup.Start()
 		}
 		return nil
