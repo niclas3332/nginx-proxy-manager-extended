@@ -23,8 +23,9 @@ LABEL org.opencontainers.image.source="https://github.com/niclas3332/nginx-proxy
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.title="nginx-proxy-manager-extended" \
       org.opencontainers.image.description="Reverse proxy manager with nginx, Let's Encrypt, request analytics and an MCP server"
+# libatomic1: the official Node.js builds for arm64 need it (app runtimes).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates nginx libnginx-mod-stream tini \
+    && apt-get install -y --no-install-recommends ca-certificates nginx libnginx-mod-stream tini libatomic1 \
     && rm -rf /var/lib/apt/lists/* /etc/nginx/sites-enabled/default \
     && groupadd --gid 10001 npme \
     && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin npme \
