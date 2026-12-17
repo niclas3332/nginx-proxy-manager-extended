@@ -36,6 +36,7 @@ const (
 	notePoll     = "ACME certificates are ordered in the background: poll get_certificate until status is valid or failed."
 	noteLongList = "The list is long (180+ providers). Use get_dns_provider with a code when you know the provider."
 	noteRows     = "Rows are large: use a small limit such as 20 and page with cursor."
+	noteResults  = "Returns up to limit rows (default 500): use a small limit such as 20, and page back by setting to to the time of the oldest row."
 
 	dryRunLine = "\nSet dry_run=true to validate the change and preview it without saving it (hosts, access lists, networks and proxy profiles return the nginx config diff)."
 
@@ -125,7 +126,7 @@ var catalog = []catalogEntry{
 	{op: "pause-uptime-monitor"},
 	{op: "resume-uptime-monitor"},
 	{op: "check-uptime-monitor"},
-	{op: "list-uptime-results", notes: []string{noteRows}},
+	{op: "list-uptime-results", notes: []string{noteResults}},
 	{op: "get-uptime-history"},
 	{op: "list-uptime-incidents"},
 	{op: "get-uptime-overview"},

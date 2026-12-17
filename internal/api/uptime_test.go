@@ -127,6 +127,8 @@ func TestUptimeEndpoints(t *testing.T) {
 
 	from := url.QueryEscape(time.Now().Add(-30 * 24 * time.Hour).UTC().Format(time.RFC3339))
 	expect("GET", "/api/v1/uptime/monitors/"+shopID+"/results?from="+from, "", csrf, cookie, 422, "range_outside_raw_retention")
+	call("PUT", "/api/v1/settings/uptime", `{"default_checks":true,"default_passive":true,"results_days":1}`, 200)
+	call("GET", "/api/v1/uptime/monitors/"+shopID+"/results", "", 200) // default range with a 1-day retention
 
 	m := call("POST", "/api/v1/uptime/monitors/"+shopID+"/check?dry_run=true", "", 200)
 	if _, ok := m["result"]; ok || m["dry_run"] != true {

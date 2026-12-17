@@ -9629,12 +9629,12 @@ paths:
           required: true
           schema:
             type: string
-        - description: "Start (inclusive), RFC 3339 or unix ms. Default: to minus 24 h. Must be inside the raw retention (results_days)."
+        - description: "Start (inclusive), RFC 3339 or unix ms. Default: to minus 24 h, but not before the raw retention (results_days). An earlier from answers 422 range_outside_raw_retention."
           explode: false
           in: query
           name: from
           schema:
-            description: "Start (inclusive), RFC 3339 or unix ms. Default: to minus 24 h. Must be inside the raw retention (results_days)."
+            description: "Start (inclusive), RFC 3339 or unix ms. Default: to minus 24 h, but not before the raw retention (results_days). An earlier from answers 422 range_outside_raw_retention."
             examples:
               - "2026-12-16T00:00:00Z"
             type: string

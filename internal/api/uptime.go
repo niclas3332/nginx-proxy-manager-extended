@@ -316,7 +316,7 @@ type checkUptimeMonitorOutput struct {
 
 type listUptimeResultsInput struct {
 	ID    string `path:"id"`
-	From  string `query:"from" example:"2026-12-16T00:00:00Z" doc:"Start (inclusive), RFC 3339 or unix ms. Default: to minus 24 h. Must be inside the raw retention (results_days)."`
+	From  string `query:"from" example:"2026-12-16T00:00:00Z" doc:"Start (inclusive), RFC 3339 or unix ms. Default: to minus 24 h, but not before the raw retention (results_days). An earlier from answers 422 range_outside_raw_retention."`
 	To    string `query:"to" example:"2026-12-17T00:00:00Z" doc:"End (exclusive), RFC 3339 or unix ms. Default: now."`
 	Limit int    `query:"limit" default:"500" minimum:"1" maximum:"5000" doc:"Maximum number of results"`
 }
@@ -697,7 +697,7 @@ func registerUptime(h huma.API, d Deps) {
 			}
 			to = t
 		}
-		from := to.Add(-24 * time.Hour)
+		var from time.Time // zero: the service uses to minus 24 h, but not before the raw retention
 		if in.From != "" {
 			t, err := parseAnalyticsTime("from", in.From)
 			if err != nil {

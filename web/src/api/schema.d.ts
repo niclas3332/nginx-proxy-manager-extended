@@ -8419,7 +8419,7 @@ export interface operations {
     "list-uptime-results": {
         parameters: {
             query?: {
-                /** @description Start (inclusive), RFC 3339 or unix ms. Default: to minus 24 h. Must be inside the raw retention (results_days). */
+                /** @description Start (inclusive), RFC 3339 or unix ms. Default: to minus 24 h, but not before the raw retention (results_days). An earlier from answers 422 range_outside_raw_retention. */
                 from?: string;
                 /** @description End (exclusive), RFC 3339 or unix ms. Default: now. */
                 to?: string;

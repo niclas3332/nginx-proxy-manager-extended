@@ -739,20 +739,30 @@ func (s *Service) CheckNow(ctx context.Context, _ proxy.Actor, id string, dryRun
 	return res, err
 }
 
-// Results returns the stored checks of a monitor in [from, to), newest first. A range that starts before the raw
-// retention (results_days) is ErrOutsideRetention.
+// Results returns the stored checks of a monitor in [from, to), newest first. A zero from is to minus 24 hours,
+// but not before the start of the raw retention (results_days). A from before that start is ErrOutsideRetention.
 func (s *Service) Results(ctx context.Context, id string, from, to time.Time, limit int) ([]Result, error) {
 	if _, err := s.repo.GetMonitor(ctx, s.st.DB, id); err != nil {
 		return nil, err
-	}
-	if !to.After(from) {
-		return nil, invalid("to", "must be after from")
 	}
 	set, err := s.repo.LoadSettings(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if from.Before(s.now().Add(-time.Duration(set.ResultsDays) * 24 * time.Hour)) {
+	start := s.now().Add(-time.Duration(set.ResultsDays) * 24 * time.Hour)
+	if from.IsZero() {
+		if !to.After(start) {
+			return nil, ErrOutsideRetention
+		}
+		from = to.Add(-24 * time.Hour)
+		if from.Before(start) {
+			from = start
+		}
+	}
+	if !to.After(from) {
+		return nil, invalid("to", "must be after from")
+	}
+	if from.Before(start) {
 		return nil, ErrOutsideRetention
 	}
 	return s.repo.Results(ctx, s.st.DB, id, from, to, limit)
