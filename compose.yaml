@@ -18,7 +18,10 @@ services:
     ports:
       - "80:8080" # HTTP of your sites
       - "443:8443" # HTTPS of your sites
-      - "8081:8081" # admin UI (self-signed certificate); remove after the setup wizard if you like
+      # Admin UI (self-signed certificate); remove after the setup wizard if you like. On a server reachable from
+      # the internet use "127.0.0.1:8081:8081" or a LAN/VPN IP ("192.0.2.10:8081:8081"): over IPv6 Docker can show
+      # clients with an internal 172.x address, which the default NPME_ADMIN_ALLOW accepts.
+      - "8081:8081"
     volumes:
       - npme-data:/data
       # Optional, for the NPM importer: your Nginx Proxy Manager folder, read-only.

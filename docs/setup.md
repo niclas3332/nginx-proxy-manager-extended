@@ -87,6 +87,8 @@ On Unraid, the container is called `nginx-proxy-manager-extended`. Where this gu
 
 4. On your router, forward port 80 and port 443 to the server (`192.0.2.10`). Ports 80 and 443 on the server must be free: stop any other web server or proxy that uses them, for example an old Nginx Proxy Manager.
 
+The Compose files publish port 8081 on all addresses of the server (`"8081:8081"`). On a server that is reachable from the internet, use `"127.0.0.1:8081:8081"` or a LAN/VPN IP of the server (for example `"192.0.2.10:8081:8081"`) instead. Why: over IPv6, Docker can show clients to npme with an internal `172.x` address, which the default allowlist accepts.
+
 [`compose.yaml`](../compose.yaml) stores everything in SQLite in the volume `npme-data`. That works well up to about 20 requests per second on average. For more traffic, use PostgreSQL with [`compose.postgres.yaml`](../compose.postgres.yaml):
 
 ```sh
@@ -97,7 +99,7 @@ echo "postgres://npme:$(cat secrets/postgres_password)@db:5432/npme?sslmode=disa
 docker compose -f compose.postgres.yaml up -d
 ```
 
-Both files run npme with a read-only system, without extra privileges, with a larger queue for request logs (`net.unix.max_dgram_qlen`, so the analytics keep every request during bursts) and with 30 seconds to stop (so npme can store the last requests). To use the NPM importer with a folder, add your Nginx Proxy Manager folder as a read-only volume (the commented line `/path/to/npm:/import:ro` in the file).
+Both files run npme with a read-only system, without extra privileges, with a larger queue for request logs (`net.unix.max_dgram_qlen`, so the analytics keep every request during bursts) and with 30 seconds to stop (so npme can store the last requests). The nginx cache lives in RAM (`/tmp`); set `NPME_RUN_DIR=/data/run` for a cache on disk. To use the NPM importer with a folder, add your Nginx Proxy Manager folder as a read-only volume (the commented line `/path/to/npm:/import:ro` in the file).
 
 ## 3. Get the setup code
 
@@ -193,7 +195,7 @@ If the test passes but the domain does not open in your browser, your router pro
 
 ## 10. Step 6: Admin port
 
-On the domain, the wizard first offers **Add a passkey (optional)**: sign in with the fingerprint, face or PIN of your device instead of a password. See [Passkeys](#passkeys).
+If you skipped two-factor login, the wizard offers it again first. On the domain, the wizard first offers **Add a passkey (optional)**: sign in with the fingerprint, face or PIN of your device instead of a password. See [Passkeys](#passkeys).
 
 Then choose who may still use port 8081:
 
@@ -236,7 +238,7 @@ The Docker health check keeps working, because it runs inside the container. Wit
 
 ### Updates
 
-Docker Compose: `docker compose pull && docker compose up -d`. Unraid: **Docker** tab → **Check for Updates**, then **apply update**. Read the [CHANGELOG](../CHANGELOG.md) before you update: it lists what changed and what to do.
+Docker Compose: `docker compose pull && docker compose up -d` (PostgreSQL: `docker compose -f compose.postgres.yaml pull && docker compose -f compose.postgres.yaml up -d`). Unraid: **Docker** tab → **Check for Updates**, then **apply update**. Read the [CHANGELOG](../CHANGELOG.md) before you update: it lists what changed and what to do.
 
 ### Next steps
 
@@ -273,7 +275,7 @@ npme retries a failed order by itself (after 1 hour, then 2, 4 and up to 24 hour
 ### I cannot reach port 8081
 
 - **The page does not load at all**: check that port 8081 is published (Compose: `- "8081:8081"`; Unraid: Admin port) and that you use `https://`.
-- **`admin_network_denied` with "This address is not allowed to use the admin port"**: your address is not in the allowlist. By default only private addresses may connect (home network, not the internet or a VPN with public addresses). Add your network to `NPME_ADMIN_ALLOW`, for example `NPME_ADMIN_ALLOW=192.0.2.0/24`. Docker can show your browser to npme with the address of its own network gateway (for example `172.17.0.1`), especially over IPv6 or with Docker Desktop; the default allowlist includes these addresses, a custom one must too.
+- **`admin_network_denied` with "This address is not allowed to use the admin port"**: your address is not in the allowlist. By default only private addresses may connect (home network, not the internet or a VPN with public addresses). Add your network to `NPME_ADMIN_ALLOW`, for example `NPME_ADMIN_ALLOW=192.0.2.0/24` (Compose: a line `NPME_ADMIN_ALLOW: 192.0.2.0/24` under `environment:`, then `docker compose up -d`; Unraid: the `NPME_ADMIN_ALLOW` variable in the container settings). Docker can show your browser to npme with the address of its own network gateway (for example `172.17.0.1`), especially over IPv6 or with Docker Desktop; the default allowlist includes these addresses, a custom one must too.
 - **`admin_network_denied` with "The admin port is limited to this machine"**: you chose **Only this machine** in Step 6. Use your domain, or open port 8081 for your network again:
 
   ```sh
@@ -281,6 +283,10 @@ npme retries a failed order by itself (after 1 hour, then 2, 4 and up to 24 hour
   ```
 
   Port 8081 accepts your network again within 30 seconds, without a restart. On Unraid: **Docker** tab → npme icon → **Console**, then run `npme reset-admin --admin-port-only`.
+
+### I created the admin host with a mistyped domain
+
+Click **Skip the wizard**, open the **Hosts** page and edit the admin host: fix the domain there. Then start the wizard again under **Settings → Run the setup wizard again**.
 
 ### I forgot my password, lost my phone (two-factor login) or my passkey
 
@@ -303,7 +309,7 @@ Why this is safe: only someone with access to the server (Docker) can run the co
 
 The master key cannot be recovered. Without it, npme cannot decrypt the stored passwords, DNS logins and certificate keys, and it does not start (the log says `master key does not match this database`).
 
-Start fresh: stop npme, delete its data (Docker Compose: `docker compose down -v` deletes the volume `npme-data`; Unraid: delete the app data folder; with PostgreSQL also delete the database volume `npme-pg`), create a new master key and start again. If you came from Nginx Proxy Manager, import your hosts again on the **Import from NPM** page.
+Start fresh: stop npme, delete its data (Docker Compose: `docker compose down -v` deletes the volume `npme-data`, with PostgreSQL `docker compose -f compose.postgres.yaml down -v` also deletes `npme-pg`; Unraid: delete the app data folder; with PostgreSQL also delete the database volume `npme-pg`), create a new master key and start again. If you came from Nginx Proxy Manager, import your hosts again on the **Import from NPM** page.
 
 ### The container does not start with a read-only system
 

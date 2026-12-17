@@ -38,7 +38,7 @@ docker run -d --name npme \
 
 Values passed with `-e` are visible in `docker inspect`. To avoid this, put the key in a file (a Docker secret or a mounted file) and set `NPME_MASTER_KEY_FILE` to its path instead, for example `-e NPME_MASTER_KEY_FILE=/run/secrets/npme_master_key`.
 
-The container runs as uid 10001. If you use a bind mount instead of a named volume (for example `/mnt/user/appdata/npme` on Unraid), the directory must be writable for this user: `chown -R 10001:10001 <dir>`.
+The container runs as uid 10001. If you use a bind mount instead of a named volume, the directory must be writable for this user: `chown -R 10001:10001 <dir>`. (The Unraid template runs the container as 99:100 with `/mnt/user/appdata/nginx-proxy-manager-extended`, which already fits.)
 
 On first start, `npme` prints a one-time setup code. Read it with:
 
@@ -435,7 +435,7 @@ Before the instance is claimed, there is nothing to reset: restart the container
 
 - Hardened container: npme writes only to `/data` and `/tmp`, so it runs with `--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges` (Docker 20.10 or newer; ports below 1024 in macvlan mode need no capability). The Compose files and the Unraid template use these flags, and the CI end-to-end tests run the image this way. The nginx proxy cache lives in `NPME_RUN_DIR` (`/tmp/npme`), which is RAM with `--tmpfs /tmp`; set `NPME_RUN_DIR=/data/run` for a cache on disk.
 - Admin port access: once an admin host with a valid certificate works, limit port 8081 to this machine (setup wizard step 6, Settings → Admin port 8081, or `PUT /api/v1/settings/admin-port` with `{"access":"loopback"}`; needs `settings:write` and a login session). Inside Docker, "this machine" means the inside of the container (Docker health check, `docker exec`): the Docker host is blocked too, because Docker changes the source address of published ports, and Prometheus can no longer scrape `/metrics` on port 8081 (scrape through the admin domain with a token). The switch to `loopback` works only from the admin domain or from the container itself, else 409 `admin_host_required`. npme re-reads the setting every 30 seconds; `npme reset-admin --admin-port-only` sets it back to `network` (see [Recovery](#recovery)). To close the port completely, also remove the port mapping.
-- Password login (`POST /api/v1/auth/login`) and the claim (`POST /api/v1/setup/claim`) need the header `X-NPME-Request: 1`, like every other request with the session cookie that changes something. The web UI sends it. Scripts should use API tokens (`Authorization: Bearer ...`) instead of a password login.
+- Password login (`POST /api/v1/auth/login`), the claim (`POST /api/v1/setup/claim`) and the passkey sign-in (`/api/v1/auth/passkey-login/options`, `/api/v1/auth/passkey-login`) need the header `X-NPME-Request: 1` (else 403 `csrf_header_missing`), like every other request with the session cookie that changes something. The web UI sends it. Scripts should use API tokens (`Authorization: Bearer ...`) instead of a password login.
 - Passkeys work only on the admin domain (HTTPS through the admin host), never on the admin port. A passkey belongs to the domain it was created for; the browser origin may include a port (for example `https://npme.example.com:18443`).
 - With `-p 8081:8081`, Docker may present clients (especially over IPv6, or with Docker Desktop or rootless Docker) with an internal address inside `172.16.0.0/12`, which the default allowlist accepts. On a server that is reachable from the internet, bind the port to a LAN or VPN IP or to 127.0.0.1 (`-p 192.168.1.10:8081:8081` / `-p 127.0.0.1:8081:8081`) and set `NPME_ADMIN_ALLOW`. The active allowlist is logged at startup.
 - A token created with an API token must have an expiry, and it can't expire later than the token that created it. Revoking a token does not revoke tokens it created; they expire no later than it.
@@ -445,7 +445,7 @@ Before the instance is claimed, there is nothing to reset: restart the container
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `NPME_MASTER_KEY` | none | Master key, at least 32 characters. Set this or `NPME_MASTER_KEY_FILE`. |
+| `NPME_MASTER_KEY` | none | Master key, at least 32 characters. Set this or `NPME_MASTER_KEY_FILE`; if both are set, `NPME_MASTER_KEY` wins. |
 | `NPME_MASTER_KEY_FILE` | none | Path to a file that contains the master key, for example a Docker secret. |
 | `NPME_DATA_DIR` | `/data` | Directory for the SQLite file and other data. |
 | `NPME_DB_DRIVER` | `sqlite` | `sqlite` or `postgres`. |
@@ -512,7 +512,7 @@ Releases are git tags `vX.Y.Z` ([semantic versioning](https://semver.org)). Each
 
 [CHANGELOG.md](CHANGELOG.md) lists the changes and the upgrade notes of every release; read it before you update. Every [GitHub release](https://github.com/niclas3332/nginx-proxy-manager-extended/releases) has the OpenAPI spec (`openapi.yaml`) of that version attached.
 
-Update with Compose: `docker compose pull && docker compose up -d`.
+Update with Compose: `docker compose pull && docker compose up -d` (PostgreSQL variant: `docker compose -f compose.postgres.yaml pull && docker compose -f compose.postgres.yaml up -d`).
 
 ## Roadmap
 

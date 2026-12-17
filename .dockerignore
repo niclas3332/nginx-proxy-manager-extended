@@ -6,6 +6,7 @@ bin
 dist
 *.db*
 .env*
+secrets
 node_modules
 .claude
 AGENTS.md
