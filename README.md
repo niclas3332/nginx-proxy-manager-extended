@@ -600,7 +600,7 @@ A request is a **hit** when its status is 401, 403 or 404 and its path (lowercas
 | `never_block_private` | on | |
 | `allow_cidrs` | none | up to 100 addresses or CIDRs |
 
-Change them in **Settings → Scanner blocker** or with `PUT /api/v1/settings/scanner` (`settings:write`). If the stored settings cannot be read, the blocker stays off (`stored_invalid`) until you save the settings again, so a broken allow list never starts blocking.
+Change them in **Settings → Scanner blocker** or with `PUT /api/v1/settings/scanner` (`settings:write`). If the stored settings cannot be read, the blocker stays off (`stored_invalid`) and the form shows the defaults with the blocker switched off, until you switch it on and save, so a broken allow list never starts blocking.
 
 ### What is never blocked
 

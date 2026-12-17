@@ -156,8 +156,8 @@ function SettingsForm({ saved, readOnly }: { saved: ScannerSettings; readOnly: b
         <div role="alert" className="flex gap-3 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-3 text-sm">
           <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
           <div>
-            <p className="font-medium">Stored settings were unreadable. The scanner blocker is off until you save.</p>
-            <p className="mt-0.5 text-[13px] text-muted">The form shows the defaults. Check them and save.</p>
+            <p className="font-medium">Stored settings were unreadable. The scanner blocker is off.</p>
+            <p className="mt-0.5 text-[13px] text-muted">The form shows the defaults with the blocker switched off. Check them, switch it on and save.</p>
           </div>
         </div>
       )}
