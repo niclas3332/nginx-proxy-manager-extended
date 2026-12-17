@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/webui"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/wizard"
@@ -148,6 +150,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		return fmt.Errorf("NPME_RUN_DIR: %w", err)
 	}
 	adminSocket := filepath.Join(runDir, "admin", "admin.sock")
+	statusSocket := filepath.Join(runDir, "status", "status.sock")
 	accessLogSocket := filepath.Join(runDir, "log", "access.sock")
 
 	repo := hosts.NewRepo(st, now)
@@ -174,7 +177,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	opts := nginx.Options{
 		RunDir: runDir, HTTPPort: cfg.HTTPPort, HTTPSPort: cfg.HTTPSPort, IPv6: ipv6, Resolver: cfg.Resolver, StreamModule: cfg.StreamModule,
-		CertsDir: certsDir, ACMEWebroot: acmeDir, AdminSocket: adminSocket,
+		CertsDir: certsDir, ACMEWebroot: acmeDir, AdminSocket: adminSocket, StatusSocket: statusSocket,
 	}
 	if cfg.Nginx {
 		opts.AccessLogSocket = accessLogSocket // streams are not tracked; the ingest runs only with nginx
@@ -204,7 +207,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	svc.SetAdminPort(adminPort)
 
 	// Analytics: the database closes after the analytics service has stored its last rows (this defer runs after
-	// the background defer below). The hook is set before the first Apply (startNginx).
+	// the background defer below). The hooks are set before the first Apply (startNginx).
 	m := metrics.New()
 	an, adb := openAnalytics(ctx, cfg, dataDir, st, auditLog, m, log)
 	if adb != nil {
@@ -214,7 +217,6 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 			}
 		}()
 	}
-	svc.SetOnApplied(an.SetHosts)
 	if state, err := repo.LoadState(ctx, st.DB); err != nil {
 		log.Error("analytics: load hosts", "error", err)
 	} else {
@@ -238,6 +240,20 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	})
 	svc.SetEvents(notifySvc)
 	certsSvc.SetEvents(notifySvc)
+	// Uptime: the hook gets every applied host state (under the proxy mutex), so the service reads hosts through
+	// the repo on st.DB, never through the proxy service. SetOnApplied keeps one function: analytics and uptime.
+	up := uptime.New(uptime.Options{
+		Store: st, Audit: auditLog, Events: notifySvc, Metrics: m,
+		Hosts:   func(ctx context.Context) (hosts.State, error) { return repo.LoadState(ctx, st.DB) },
+		Version: version.Version, Now: now, Log: log,
+	})
+	svc.SetOnApplied(func(state hosts.State) {
+		an.SetHosts(state)
+		up.SetHosts(state)
+	})
+	an.Pipeline().SetUpstreamObserver(up.Tracker())
+	m.RegisterUptime(up.MetricsStates)
+	logUptimeReady(ctx, up, log)
 	log.Info("notifications ready", "time_zone", time.Now().Format("MST -07:00"), "tz", os.Getenv("TZ"))
 	if !cfg.UpdateCheck {
 		log.Info("update check is off (NPME_UPDATE_CHECK=off)")
@@ -248,17 +264,21 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 
 	// nginx, the Cloudflare refresh, the certificate worker and the session sweeper stop after the admin server
-	// has shut down (deferred, before st.Close). Then the notification service stores its queued events (the
+	// has shut down (deferred, before st.Close). Then the uptime service stops its checks and its writer stores the
+	// queued records and publishes their events, then the notification service stores its queued events (the
 	// producers have stopped), then the access log reader stops (nginx sends no more lines), then the analytics
 	// service, whose writer stores the queued rows before the analytics database closes.
 	bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
+	upCtx, upCancel := context.WithCancel(context.WithoutCancel(ctx))
 	serveCtx, serveCancel := context.WithCancel(context.WithoutCancel(ctx))
 	notifyCtx, notifyCancel := context.WithCancel(context.WithoutCancel(ctx))
 	anCtx, anCancel := context.WithCancel(context.WithoutCancel(ctx))
-	var bg, notifyWG, serveWG, anWG sync.WaitGroup
+	var bg, upWG, notifyWG, serveWG, anWG sync.WaitGroup
 	defer func() {
 		bgCancel()
 		bg.Wait()
+		upCancel()
+		upWG.Wait()
 		notifyCancel()
 		notifyWG.Wait()
 		serveCancel()
@@ -299,6 +319,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		bg.Go(func() { certsSvc.Run(bgCtx) })
 	} else if !cfg.Nginx {
 		log.Warn("NPME_NGINX=off: nginx is not started, only the admin API runs; certificates are not ordered or renewed")
+	}
+	if ctx.Err() == nil { // also with NPME_NGINX=off: the checks do not need nginx
+		upWG.Go(func() { up.Run(upCtx) })
 	}
 
 	registerMetrics(m, cfg, st, adb, certsSvc, ctl)
@@ -403,6 +426,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// the IP allowlist does not apply here; the admin host's network policy and access list do. The socket also
 	// listens with NPME_NGINX=off: nothing connects to it then.
 	sockSrv := newHTTPServer(securityHeaders(rejectProxied(socketClientIP(adminRequest(newMux(false))))))
+	// Status hosts in nginx proxy to this socket: it serves only the public status pages.
+	statusSrv := newHTTPServer(securityHeaders(up.StatusHandler()))
 	// Shutdown does not cancel running requests: end the live streams, so the shutdown is not stuck on them.
 	if l := an.Live(); l != nil {
 		srv.RegisterOnShutdown(l.Close)
@@ -412,16 +437,22 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.AdminListen, err)
 	}
-	sockLn, err := listenAdminSocket(adminSocket)
+	sockLn, err := listenUnixSocket(adminSocket)
 	if err != nil {
 		_ = ln.Close()
 		return fmt.Errorf("admin socket %s (check NPME_RUN_DIR): %w", adminSocket, err)
 	}
 	log.Info("admin server listening", "addr", ln.Addr().String(), "socket", adminSocket)
 
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 3)
 	go func() { errCh <- srv.ServeTLS(ln, "", "") }()
 	go func() { errCh <- sockSrv.Serve(sockLn) }()
+	// Without the status socket npme runs on; status hosts then answer 502.
+	if statusLn, err := listenUnixSocket(statusSocket); err != nil {
+		log.Error("status socket: status pages are unavailable (check NPME_RUN_DIR)", "socket", statusSocket, "error", err)
+	} else {
+		go func() { errCh <- statusSrv.Serve(statusLn) }()
+	}
 	if ready != nil {
 		select {
 		case ready <- ln.Addr().String():
@@ -437,7 +468,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	var errs []error
-	for _, s := range []*http.Server{srv, sockSrv} {
+	for _, s := range []*http.Server{srv, sockSrv, statusSrv} {
 		if err := s.Shutdown(sctx); err != nil {
 			_ = s.Close()
 			errs = append(errs, fmt.Errorf("shutdown: %w", err))
@@ -461,9 +492,9 @@ func newHTTPServer(h http.Handler) *http.Server {
 	}
 }
 
-// listenAdminSocket prepares the socket directory, removes a stale socket file and listens on path with mode 0600.
+// listenUnixSocket prepares the socket directory, removes a stale socket file and listens on path with mode 0600.
 // Closing the listener removes the file.
-func listenAdminSocket(path string) (net.Listener, error) {
+func listenUnixSocket(path string) (net.Listener, error) {
 	if err := ensureSocketDir(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
@@ -525,6 +556,21 @@ func warnDgramQueue(log *slog.Logger) {
 	log.Warn("the kernel queues only a few access log lines: nginx drops lines during request bursts, so they are "+
 		"neither counted nor stored. Start the container with --sysctl net.unix.max_dgram_qlen=512 (see README)",
 		"net.unix.max_dgram_qlen", n)
+}
+
+// logUptimeReady logs the stored monitors and whether ping checks can run; it warns when ping monitors exist
+// that cannot run (Ruling 9: unprivileged ping sockets only).
+func logUptimeReady(ctx context.Context, up *uptime.Service, log *slog.Logger) {
+	icmp, _ := up.ICMP()
+	list, err := up.ListMonitors(ctx, uptime.MonitorFilter{})
+	if err != nil {
+		log.Error("uptime: load monitors", "error", err)
+		return
+	}
+	log.Info("uptime ready", "monitors", len(list), "icmp", icmp)
+	if !icmp && slices.ContainsFunc(list, func(v uptime.MonitorView) bool { return v.Type == uptime.TypePing }) {
+		log.Warn(`ping monitors cannot run: start the container with --sysctl net.ipv4.ping_group_range="0 2147483647" (see README)`)
+	}
 }
 
 // headWithoutBody answers HEAD with 200 and no body. promhttp would encode every metric family and log one
