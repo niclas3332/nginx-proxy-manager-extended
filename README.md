@@ -611,6 +611,8 @@ An address is never blocked, neither automatically nor by hand (a manual block a
 - your `allow_cidrs`,
 - while **Never block private addresses** (`never_block_private`) is on: the private ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`), link-local addresses (`169.254.0.0/16`, `fe80::/10`) and the carrier-grade NAT range `100.64.0.0/10` (Tailscale).
 
+When this set grows (a new `allow_cidrs` entry, a new or enabled proxy profile, or `never_block_private` switched back on), npme releases the active blocks of the addresses inside it at once (`released_by` `allow_list`); a restart does the same.
+
 The **admin host** never has the block check, so you can always reach the UI to unblock an address, also when your own address is blocked. Port 8081 is not behind nginx and is not affected either.
 
 Turn **Never block private addresses** off only when you know what it does. Then a scanner or a faulty device in your own LAN can be blocked, and so can every client that reaches npme through one private address: with Docker Desktop, the Docker userland proxy, or a reverse proxy in front of npme that is not set up as a trusted [proxy profile](#proxy-hosts), all visitors have the same private source address, and one scanner would block them all. The help text of the setting in the web UI describes this risk.
@@ -666,7 +668,7 @@ Not available through MCP: tokens, login and sessions, the live view, CSV export
 
 ### Token
 
-Create a token on the Tokens page with the preset "AI agent". It has no sensitive scopes. Grant sensitive scopes (for example `hosts:delete`, `certs:delete`, `hosts:snippets` or `settings:write`) only on purpose. `get_me` shows what the token may do.
+Create a token on the Tokens page with the preset "AI agent". It has no sensitive scopes. It does include `scanner:write`, so the agent can block and unblock IP addresses, and `logs:read`, so it can read errors, error incidents and the scanner state. Grant sensitive scopes (for example `hosts:delete`, `certs:delete`, `hosts:snippets` or `settings:write`) only on purpose. `get_me` shows what the token may do.
 
 ### URL
 
