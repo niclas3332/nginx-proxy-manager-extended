@@ -34,11 +34,13 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/mcpserver"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/webui"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/wizard"
 )
@@ -226,28 +228,47 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if u, err := url.Parse(cfg.ACMECAURL); err == nil && cfg.ACMECAURL != "" {
 		log.Info("NPME_ACME_CA_URL replaces Let's Encrypt for all certificates", "url", u.Redacted())
 	}
+	// Notifications: producers publish into the service, Run (below) stores and sends. The publishers are set
+	// before the first Apply (startNginx).
+	notifySvc := notify.New(notify.Options{
+		Store: st, Box: box, Audit: auditLog, Metrics: m, Hosts: svc, Certs: certsSvc,
+		Release: &notify.ReleaseChecker{BaseURL: "https://api.github.com", Repo: "niclas3332/nginx-proxy-manager-extended",
+			Current: version.Version, ForcedOff: !cfg.UpdateCheck},
+		Version: version.Version, Now: now, Log: log,
+	})
+	svc.SetEvents(notifySvc)
+	certsSvc.SetEvents(notifySvc)
+	log.Info("notifications ready", "time_zone", time.Local.String())
+	if !cfg.UpdateCheck {
+		log.Info("update check is off (NPME_UPDATE_CHECK=off)")
+	}
 	// nginx loads the certificate files of every ready certificate: write them before nginx starts.
 	if err := certsSvc.Sync(ctx); err != nil {
 		return fmt.Errorf("write certificate files to %s: %w", certsDir, err)
 	}
 
 	// nginx, the Cloudflare refresh, the certificate worker and the session sweeper stop after the admin server
-	// has shut down (deferred, before st.Close). Then the access log reader stops (nginx sends no more lines),
-	// then the analytics service, whose writer stores the queued rows before the analytics database closes.
+	// has shut down (deferred, before st.Close). Then the notification service stores its queued events (the
+	// producers have stopped), then the access log reader stops (nginx sends no more lines), then the analytics service, whose writer stores the queued rows before the analytics database closes.
 	bgCtx, bgCancel := context.WithCancel(context.WithoutCancel(ctx))
 	serveCtx, serveCancel := context.WithCancel(context.WithoutCancel(ctx))
+	notifyCtx, notifyCancel := context.WithCancel(context.WithoutCancel(ctx))
 	anCtx, anCancel := context.WithCancel(context.WithoutCancel(ctx))
-	var bg, serveWG, anWG sync.WaitGroup
+	var bg, notifyWG, serveWG, anWG sync.WaitGroup
 	defer func() {
 		bgCancel()
 		bg.Wait()
+		notifyCancel()
+		notifyWG.Wait()
 		serveCancel()
 		serveWG.Wait()
 		anCancel()
 		anWG.Wait()
 	}()
 	sessions := auth.NewSessions(st, now)
-	bg.Go(func() { sweepSessions(bgCtx, sessions, log) })
+	loginIPs := auth.NewLoginIPs(st, now)
+	notifyWG.Go(func() { notifySvc.Run(notifyCtx) })
+	bg.Go(func() { sweepSessions(bgCtx, sessions, loginIPs, now, log) })
 	bg.Go(func() { refreshAdminAccess(bgCtx, st, gate, log) })
 	anWG.Go(func() { an.Run(anCtx) })
 	if cfg.Nginx {
@@ -299,6 +320,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Certs:    certsSvc,
 		Nginx:    ctl,
 		Import:   importSvc,
+		Events:   notifySvc,
+		LoginIPs: loginIPs,
 		Now:      now,
 		Log:      log,
 
@@ -667,8 +690,8 @@ func refreshAdminAccess(ctx context.Context, st *store.Store, gate *adminnet.Gat
 	}
 }
 
-// sweepSessions deletes expired and idle sessions at start and then every hour until ctx ends.
-func sweepSessions(ctx context.Context, sessions *auth.Sessions, log *slog.Logger) {
+// sweepSessions deletes expired and idle sessions and login addresses unseen for 365 days at start and then every hour until ctx ends.
+func sweepSessions(ctx context.Context, sessions *auth.Sessions, loginIPs *auth.LoginIPs, now func() time.Time, log *slog.Logger) {
 	t := time.NewTicker(sessionSweepInterval)
 	defer t.Stop()
 	for {
@@ -678,6 +701,13 @@ func sweepSessions(ctx context.Context, sessions *auth.Sessions, log *slog.Logge
 			}
 		} else if n > 0 {
 			log.Debug("deleted expired sessions", "count", n)
+		}
+		if n, err := loginIPs.Prune(ctx, now().AddDate(0, 0, -365)); err != nil {
+			if ctx.Err() == nil {
+				log.Error("prune login addresses", "error", err)
+			}
+		} else if n > 0 {
+			log.Debug("pruned login addresses", "count", n)
 		}
 		select {
 		case <-ctx.Done():

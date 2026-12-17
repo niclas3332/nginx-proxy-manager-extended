@@ -131,3 +131,17 @@ func TestLoadSecretFiles(t *testing.T) {
 		t.Fatalf("missing file: %v", err)
 	}
 }
+
+func TestLoadUpdateCheck(t *testing.T) {
+	cfg, err := Load(env(nil))
+	if err != nil || !cfg.UpdateCheck {
+		t.Errorf("unset: UpdateCheck = %v, err = %v", cfg.UpdateCheck, err)
+	}
+	cfg, err = Load(env(map[string]string{"NPME_UPDATE_CHECK": "off"}))
+	if err != nil || cfg.UpdateCheck {
+		t.Errorf("off: UpdateCheck = %v, err = %v", cfg.UpdateCheck, err)
+	}
+	if _, err = Load(env(map[string]string{"NPME_UPDATE_CHECK": "maybe"})); err == nil {
+		t.Error("maybe: Load succeeded, want an error")
+	}
+}

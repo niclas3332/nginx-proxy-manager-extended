@@ -47,8 +47,9 @@ type Options struct {
 	Audit    *audit.Logger
 	Metrics  *metrics.Metrics // nil in tests
 	Hosts    HostLister
-	Certs    CertLister     // nil: no expiry watcher
-	Location *time.Location // quiet hours; nil = time.Local
+	Certs    CertLister      // nil: no expiry watcher
+	Release  *ReleaseChecker // nil: no update check
+	Location *time.Location  // quiet hours; nil = time.Local
 	Version  string
 	Now      func() time.Time
 	Log      *slog.Logger
@@ -89,6 +90,7 @@ type Service struct {
 	metrics *metrics.Metrics
 	hosts   HostLister
 	certs   CertLister
+	release *ReleaseChecker
 	loc     *time.Location
 	version string
 	now     func() time.Time
@@ -122,7 +124,7 @@ func New(o Options) *Service {
 		o.Location = time.Local
 	}
 	s := &Service{
-		st: o.Store, box: o.Box, audit: o.Audit, metrics: o.Metrics, hosts: o.Hosts, certs: o.Certs,
+		st: o.Store, box: o.Box, audit: o.Audit, metrics: o.Metrics, hosts: o.Hosts, certs: o.Certs, release: o.Release,
 		loc: o.Location, version: o.Version, now: o.Now, log: o.Log,
 		queue: make(chan queued, queueSize), wake: make(chan struct{}, 1),
 	}

@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+	_ "time/tzdata" // the slim image has no zone database: TZ (quiet hours) still works
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/adminnet"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/api"

@@ -45,6 +45,8 @@ type Config struct {
 	MaxMindLicenseKey string // secret: never log it
 	MetricsPublic     bool   // NPME_METRICS_PUBLIC=1: /metrics without authentication
 
+	UpdateCheck bool // false (NPME_UPDATE_CHECK=off): no daily request to GitHub, wins over the stored setting
+
 	ImportPath string // NPME_IMPORT_PATH: folder with NPM's data for the NPM importer (mounted read-only)
 }
 
@@ -106,6 +108,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.GeoIP, err = loadSwitch(getenv, "NPME_GEOIP"); err != nil {
+		return Config{}, err
+	}
+	if cfg.UpdateCheck, err = loadSwitch(getenv, "NPME_UPDATE_CHECK"); err != nil {
 		return Config{}, err
 	}
 	cfg.MaxMindAccountID = strings.TrimSpace(getenv("NPME_MAXMIND_ACCOUNT_ID"))

@@ -103,6 +103,7 @@ func (s *Service) Run(ctx context.Context) {
 	wg.Go(func() { s.worker(ctx) })
 	wg.Go(func() { s.pruneLoop(ctx) })
 	wg.Go(func() { s.expiryLoop(ctx) })
+	wg.Go(func() { s.releaseLoop(ctx) })
 	s.dispatch(ctx)
 	wg.Wait()
 }
