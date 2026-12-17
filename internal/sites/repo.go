@@ -173,7 +173,7 @@ func scanVersion(sc scanner) (Version, error) {
 }
 
 // InsertVersion takes the site's next number (and increments it) in the caller's transaction.
-// It sets ID, Number and CreatedAt.
+// It sets Number and CreatedAt, and ID when it is empty (a deploy names the version directory before the insert).
 func (r *Repo) InsertVersion(ctx context.Context, q hosts.DBTX, v *Version) error {
 	var number int
 	err := q.QueryRowContext(ctx, r.s.Rebind("SELECT next_number FROM sites WHERE id = ?"), v.SiteID).Scan(&number)
@@ -183,12 +183,13 @@ func (r *Repo) InsertVersion(ctx context.Context, q hosts.DBTX, v *Version) erro
 	if err != nil {
 		return err
 	}
-	id, err := newID()
-	if err != nil {
-		return err
+	if v.ID == "" {
+		if v.ID, err = newID(); err != nil {
+			return err
+		}
 	}
 	now := r.stamp()
-	v.ID, v.Number, v.CreatedAt = id, number, now
+	v.Number, v.CreatedAt = number, now
 	if _, err := r.exec(ctx, q, "INSERT INTO site_versions ("+versionCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		v.ID, v.SiteID, v.Number, string(v.Source), v.SourceRef, v.Label, v.Files, v.SizeBytes, v.SHA256, v.CreatedBy, now.UnixMilli(), toMillis(v.ActivatedAt)); err != nil {
 		return err

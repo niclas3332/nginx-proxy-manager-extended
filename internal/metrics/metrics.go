@@ -51,6 +51,9 @@ type Metrics struct {
 	scannerBlocks  *prometheus.CounterVec
 	scannerBlocked prometheus.Counter
 
+	siteDeploys       *prometheus.CounterVec
+	siteReleaseChecks *prometheus.CounterVec
+
 	mu    sync.Mutex
 	seen  map[string]struct{} // host IDs that may have per-host series
 	names map[string]string   // host ID → name, as last set by SetHosts
@@ -145,8 +148,24 @@ func New() *Metrics {
 			Name: "npme_scanner_blocked_requests_total",
 			Help: "Requests from blocked addresses that nginx closed with status 444.",
 		}),
+		siteDeploys: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_site_deploys_total",
+			Help: "Site deploys by source (upload, upload_url, push, release) and result (ok, failed).",
+		}, []string{"source", "result"}),
+		siteReleaseChecks: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_site_release_checks_total",
+			Help: "GitHub release checks of sites, by result (not_modified, unchanged, deployed, failed, rate_limited, skipped).",
+		}, []string{"result"}),
 		seen:  map[string]struct{}{},
 		names: map[string]string{},
+	}
+	for _, src := range []string{"upload", "upload_url", "push", "release"} {
+		for _, r := range []string{"ok", "failed"} {
+			m.siteDeploys.WithLabelValues(src, r)
+		}
+	}
+	for _, r := range []string{"not_modified", "unchanged", "deployed", "failed", "rate_limited", "skipped"} {
+		m.siteReleaseChecks.WithLabelValues(r)
 	}
 	for _, r := range []string{"classified", "ignored", "invalid"} {
 		m.errorLogLines.WithLabelValues(r)
@@ -178,6 +197,7 @@ func New() *Metrics {
 		m.notifyEvents, m.notifyDropped, m.notifyDeliveries, m.uptimeChecks, m.uptimeDropped,
 		m.errorLogLines, m.errorCauses, m.errorsDropped,
 		m.scannerHits, m.scannerBlocks, m.scannerBlocked,
+		m.siteDeploys, m.siteReleaseChecks,
 	)
 	return m
 }
@@ -324,6 +344,34 @@ func (m *Metrics) RegisterScannerBlocked(count func() int) {
 			}
 		}()
 		return float64(count())
+	}))
+}
+
+// SiteDeploy counts one site deploy: result is ok or failed.
+func (m *Metrics) SiteDeploy(source, result string) {
+	m.siteDeploys.WithLabelValues(source, result).Inc()
+}
+
+// SiteReleaseCheck counts one GitHub release check of a site.
+func (m *Metrics) SiteReleaseCheck(result string) { m.siteReleaseChecks.WithLabelValues(result).Inc() }
+
+// RegisterSiteStorage adds npme_site_storage_bytes (the size of all stored site versions). A nil bytes registers
+// nothing. Call it at most once.
+func (m *Metrics) RegisterSiteStorage(bytes func() int64) {
+	if bytes == nil {
+		return
+	}
+	m.reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "npme_site_storage_bytes",
+		Help: "Extracted size of all stored site versions.",
+	}, func() (v float64) {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("metrics: site storage size panicked", "panic", r)
+				v = 0
+			}
+		}()
+		return float64(bytes())
 	}))
 }
 

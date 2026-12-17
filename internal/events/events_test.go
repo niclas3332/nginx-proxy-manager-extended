@@ -20,8 +20,14 @@ func TestRegistry(t *testing.T) {
 	if ty, ok := Lookup(ScannerBlocked); !ok || ty.Severity != Info {
 		t.Fatalf("lookup scanner blocked: %+v %v", ty, ok)
 	}
+	if ty, ok := Lookup(SiteDeployed); !ok || ty.Severity != Info || !ty.HostScoped {
+		t.Fatalf("lookup site deployed: %+v %v", ty, ok)
+	}
+	if ty, ok := Lookup(SiteDeployFailed); !ok || ty.Severity != Warning {
+		t.Fatalf("lookup site deploy failed: %+v %v", ty, ok)
+	}
 	all := All()
-	if len(all) != 11 || !sort.SliceIsSorted(all, func(i, j int) bool { return all[i].ID < all[j].ID }) {
+	if len(all) != 13 || !sort.SliceIsSorted(all, func(i, j int) bool { return all[i].ID < all[j].ID }) {
 		t.Fatalf("all: %+v", all)
 	}
 	mustPanic := func(name string, ty Type) {
