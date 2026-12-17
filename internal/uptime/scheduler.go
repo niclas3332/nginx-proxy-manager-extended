@@ -91,14 +91,24 @@ func (s *scheduler) firstRun(now time.Time, interval time.Duration) time.Time {
 }
 
 // load adds every stored monitor with its stored state and open incident. Monitors added by upsert before load
-// are kept. Open incidents left by failed or interrupted writes are closed here, before the writer runs: all of a
-// monitor that is not down, and all but the newest of a monitor that is down.
+// are kept and their incidents are left alone (a retried load runs while the writer stores their records). Open
+// incidents left by failed or interrupted writes are closed here: all of a monitor that is not down, and all but
+// the newest of a monitor that is down. A row with an interval of 0 or less is skipped (logged).
 func (s *scheduler) load(ctx context.Context) error {
 	db := s.w.s.DB
 	list, err := s.w.repo.ListMonitors(ctx, db)
 	if err != nil {
 		return err
 	}
+	s.mu.Lock()
+	list = slices.DeleteFunc(list, func(m Monitor) bool {
+		if m.Interval <= 0 {
+			s.log.Error("uptime monitor skipped: its stored interval is not valid", "monitor", m.ID, "interval", m.Interval)
+			return true
+		}
+		return s.states[m.ID] != nil
+	})
+	s.mu.Unlock()
 	open := map[string][]Incident{} // newest first
 	f := IncidentFilter{OpenOnly: true, Limit: maxListLimit}
 	for {
@@ -142,7 +152,7 @@ func (s *scheduler) load(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, m := range list {
-		if s.states[m.ID] != nil {
+		if s.states[m.ID] != nil { // added by upsert meanwhile
 			continue
 		}
 		e := &entry{m: m, st: monitorState{State: m.State, Since: m.StateSince, Failures: m.Failures}, next: s.firstRun(now, m.Interval)}

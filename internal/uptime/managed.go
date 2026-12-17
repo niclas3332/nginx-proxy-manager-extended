@@ -135,6 +135,12 @@ func createAllowed(managed string, set Settings) bool {
 func (s *Service) reconcile(ctx context.Context, st hosts.State) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.reconcileLocked(ctx, st)
+}
+
+// reconcileLocked is reconcile with s.mu held. The tracker gets the host IDs first, also when the reconcile fails.
+func (s *Service) reconcileLocked(ctx context.Context, st hosts.State) error {
+	s.tracker.SetHosts(hostIDs(st))
 	set, err := s.repo.LoadSettings(ctx)
 	if err != nil {
 		s.log.Warn("uptime settings are unreadable: no new default checks until they are saved again", "error", err)

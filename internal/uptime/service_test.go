@@ -6,6 +6,8 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -190,5 +192,62 @@ func TestReconcile(t *testing.T) {
 	reconcile(h1, s1, r1, u1, h2)
 	if p, err := svc.GetStatusPage(ctx, p.ID); err != nil || p.HostID != "" {
 		t.Fatalf("page after host delete: %q %v", p.HostID, err)
+	}
+}
+
+// lockedBuffer is a log output that the test reads while the service writes to it.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// A reconcile of a hook state that fails is tried again with the same state and then applies.
+func TestReconcileRetry(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	st, err := store.Open(ctx, config.DriverSQLite, filepath.Join(t.TempDir(), "npme.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	logs := &lockedBuffer{}
+	svc := New(Options{Store: st, Log: slog.New(slog.NewTextHandler(logs, nil))})
+	svc.retryDelay = 20 * time.Millisecond
+
+	// The reconcile fails while the monitor table is missing.
+	if _, err := st.DB.ExecContext(ctx, "ALTER TABLE uptime_monitors RENAME TO uptime_monitors_off"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { svc.reconcileLoop(ctx); close(done) }()
+	t.Cleanup(func() { cancel(); <-done })
+	h1 := hosts.Host{ID: "h1", Name: "Shop", Kind: hosts.KindProxy, Enabled: true, Domains: []string{"shop.example.test"},
+		Proxy: &hosts.ProxyConfig{Scheme: "http", Host: "192.0.2.10", Port: 8080}}
+	svc.SetHosts(hosts.State{Hosts: []hosts.Host{h1}})
+
+	waitUntil(t, func() bool { return strings.Contains(logs.String(), "updating the default uptime checks failed") })
+	if _, err := st.DB.ExecContext(ctx, "ALTER TABLE uptime_monitors_off RENAME TO uptime_monitors"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool { _, ok := managedOf(t, svc, "h1", "http"); return ok })
+}
+
+func waitUntil(t *testing.T, cond func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not met within 5 s")
+		}
 	}
 }

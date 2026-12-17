@@ -25,6 +25,7 @@ const (
 	pruneEvery    = time.Hour
 	keepRollups   = 400 * 24 * time.Hour // hourly rows and closed incidents
 	maxResultDays = 90
+	retryAfterErr = 30 * time.Second // next try of a failed reconcile or monitor load
 )
 
 var (
@@ -84,7 +85,9 @@ type Service struct {
 
 	hostsMu      sync.Mutex
 	pendingHosts *hosts.State
+	reloadHosts  bool // a reconcile with the hosts of Options.Hosts failed: load them again
 	hostsSignal  chan struct{}
+	retryDelay   time.Duration // retryAfterErr; tests shorten it
 
 	checkMu sync.Mutex
 	checks  []time.Time // times of the manual checks of the last minute
@@ -111,24 +114,28 @@ func New(o Options) *Service {
 	return &Service{
 		st: o.Store, repo: repo, audit: o.Audit, hosts: o.Hosts, now: o.Now, log: o.Log,
 		tracker: tracker, w: w, sched: newScheduler(p, w, o.Metrics, o.Now, o.Log),
-		hostsSignal: make(chan struct{}, 1),
+		hostsSignal: make(chan struct{}, 1), retryDelay: retryAfterErr,
 	}
 }
 
 // Run loads the monitors, starts the writer, reconciles the default checks with the stored hosts and runs the
-// scheduler, the reconciler and the hourly prune until ctx ends. It returns after the writer stored the queued
-// records (Ruling 21).
+// scheduler, the reconciler and the hourly prune until ctx ends. A failed load or reconcile is tried again every
+// 30 s. It returns after the writer stored the queued records (Ruling 21).
 func (s *Service) Run(ctx context.Context) {
-	if err := s.sched.load(ctx); err != nil {
-		s.log.Error("loading the uptime monitors failed", "error", err)
+	var wg sync.WaitGroup
+	if err := s.sched.load(ctx); err != nil && ctx.Err() == nil {
+		s.log.Error("loading the uptime monitors failed, trying again in 30 s", "error", err)
+		wg.Go(func() { s.loadLoop(ctx) })
 	}
 	wctx, wcancel := context.WithCancel(context.WithoutCancel(ctx))
 	var writer sync.WaitGroup
 	writer.Go(func() { s.w.run(wctx) })
 	if err := s.ReconcileNow(ctx); err != nil && ctx.Err() == nil {
-		s.log.Error("updating the default uptime checks failed", "error", err)
+		s.log.Error("updating the default uptime checks failed, trying again in 30 s", "error", err)
+		s.hostsMu.Lock()
+		s.reloadHosts = true
+		s.hostsMu.Unlock()
 	}
-	var wg sync.WaitGroup
 	wg.Go(func() { s.sched.run(ctx) })
 	wg.Go(func() { s.reconcileLoop(ctx) })
 	wg.Go(func() { s.pruneLoop(ctx) })
@@ -137,23 +144,71 @@ func (s *Service) Run(ctx context.Context) {
 	writer.Wait()
 }
 
+// loadLoop tries the failed start-up load of the monitors again every 30 s until it works. Until then only the
+// monitors that reconcile or the API add are checked.
+func (s *Service) loadLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(s.retryDelay):
+		}
+		err := s.sched.load(ctx)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			s.log.Error("loading the uptime monitors failed, trying again in 30 s", "error", err)
+		default:
+			s.log.Info("uptime monitors loaded")
+			return
+		}
+	}
+}
+
+// reconcileLoop reconciles the newest host state of the hook. A failed reconcile is tried again after 30 s, with
+// the newest state at that time: the failed one unless a newer one arrived meanwhile.
 func (s *Service) reconcileLoop(ctx context.Context) {
+	var retry <-chan time.Time
+	s.hostsMu.Lock()
+	if s.reloadHosts { // the start-up reconcile failed
+		retry = time.After(s.retryDelay)
+	}
+	s.hostsMu.Unlock()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-s.hostsSignal:
+		case <-retry:
 		}
 		s.hostsMu.Lock()
-		st := s.pendingHosts
-		s.pendingHosts = nil
+		st, reload := s.pendingHosts, s.reloadHosts
+		s.pendingHosts, s.reloadHosts = nil, false
 		s.hostsMu.Unlock()
-		if st == nil {
+		var err error
+		switch {
+		case st != nil: // the hook state is at least as new as the stored hosts
+			err = s.reconcile(ctx, *st)
+		case reload:
+			err = s.ReconcileNow(ctx)
+		default:
 			continue
 		}
-		if err := s.reconcile(ctx, *st); err != nil && ctx.Err() == nil {
-			s.log.Error("updating the default uptime checks failed", "error", err)
+		if ctx.Err() != nil {
+			return
 		}
+		if err == nil {
+			retry = nil
+			continue
+		}
+		s.log.Error("updating the default uptime checks failed, trying again in 30 s", "error", err)
+		s.hostsMu.Lock()
+		if s.pendingHosts == nil && !s.reloadHosts {
+			s.pendingHosts, s.reloadHosts = st, st == nil
+		}
+		s.hostsMu.Unlock()
+		retry = time.After(s.retryDelay)
 	}
 }
 
@@ -197,10 +252,9 @@ func hostIDs(st hosts.State) map[string]bool {
 	return ids
 }
 
-// SetHosts is the proxy hook (called under the proxy mutex): it passes the host IDs to the tracker, stores the
-// state and signals the reconciler. It never blocks and never touches the database.
+// SetHosts is the proxy hook (called under the proxy mutex): it stores the state and signals the reconciler, which
+// also passes the host IDs to the tracker. It never blocks and never touches the database.
 func (s *Service) SetHosts(st hosts.State) {
-	s.tracker.SetHosts(hostIDs(st))
 	s.hostsMu.Lock()
 	s.pendingHosts = &st
 	s.hostsMu.Unlock()
@@ -210,17 +264,19 @@ func (s *Service) SetHosts(st hosts.State) {
 	}
 }
 
-// ReconcileNow reconciles the default checks with the hosts from Options.Hosts (nothing without it).
+// ReconcileNow reconciles the default checks with the hosts from Options.Hosts (nothing without it). The hosts are
+// loaded under s.mu, so a reconcile of an older hook state can never run after it.
 func (s *Service) ReconcileNow(ctx context.Context) error {
 	if s.hosts == nil {
 		return nil
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	st, err := s.hosts(ctx)
 	if err != nil {
 		return err
 	}
-	s.tracker.SetHosts(hostIDs(st))
-	return s.reconcile(ctx, st)
+	return s.reconcileLocked(ctx, st)
 }
 
 // Tracker is the upstream observer of the analytics pipeline (passive checks).
@@ -844,8 +900,15 @@ func (s *Service) UpdateSettings(ctx context.Context, a proxy.Actor, in Settings
 		return Settings{}, err
 	}
 	s.auditLog(ctx, a, "settings.uptime_updated", "uptime_settings", "", map[string]any{"before": before, "after": in})
-	if err := s.ReconcileNow(ctx); err != nil {
-		s.log.Error("updating the default uptime checks failed", "error", err)
+	if err := s.ReconcileNow(context.WithoutCancel(ctx)); err != nil {
+		s.log.Error("updating the default uptime checks failed, trying again", "error", err)
+		s.hostsMu.Lock()
+		s.reloadHosts = true
+		s.hostsMu.Unlock()
+		select {
+		case s.hostsSignal <- struct{}{}:
+		default:
+		}
 	}
 	return in, nil
 }
