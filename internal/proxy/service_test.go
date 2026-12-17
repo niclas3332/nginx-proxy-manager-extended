@@ -308,6 +308,50 @@ func TestStreamPortChecks(t *testing.T) {
 	})
 }
 
+func TestServiceSiteHost(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		svc, _, _ := setup(t, s)
+		h := hosts.Host{Name: "www", Kind: hosts.KindSite, Enabled: true, Domains: []string{"www.example.test"},
+			Site: &hosts.SiteConfig{SiteID: "site1", CacheAssets: true}, Network: hosts.NetworkPolicy{Mode: "everyone"}}
+
+		var ve *hosts.ValidationError
+		if _, err := svc.CreateHost(ctx, actor, h, false); !errors.As(err, &ve) || ve.Field != "site.site_id" {
+			t.Fatalf("missing site: err = %v, want ValidationError on site.site_id", err)
+		}
+		if _, err := s.DB.ExecContext(ctx, s.Rebind("INSERT INTO sites (id, name, keep_versions, active_version_id, previous_version_id, next_number, created_at, updated_at) VALUES (?, ?, 5, '', '', 1, 0, 0)"),
+			"site1", "www"); err != nil {
+			t.Fatal(err)
+		}
+		res, err := svc.CreateHost(ctx, actor, h, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := svc.repo.LoadState(ctx, s.DB)
+		if err != nil || len(st.Hosts) != 1 || st.Hosts[0].Site == nil || st.Hosts[0].Site.SiteID != "site1" {
+			t.Fatalf("state = %+v, err %v", st.Hosts, err)
+		}
+
+		err = svc.GuardSites(ctx, func(ctx context.Context, tx *sql.Tx, st hosts.State) error {
+			if _, err := tx.ExecContext(ctx, s.Rebind("DELETE FROM sites WHERE id = ?"), "site1"); err != nil {
+				return err
+			}
+			for _, sh := range st.Hosts {
+				if sh.ID == res.Item.ID && sh.Site != nil && sh.Site.SiteID == "site1" {
+					return hosts.ErrInUse
+				}
+			}
+			return nil
+		})
+		if !errors.Is(err, hosts.ErrInUse) {
+			t.Fatalf("GuardSites: err = %v, want ErrInUse", err)
+		}
+		if ok, err := svc.repo.SiteExists(ctx, s.DB, "site1"); err != nil || !ok {
+			t.Fatalf("site after a failed guard: exists %v, err %v", ok, err)
+		}
+	})
+}
+
 func TestImportBatch(t *testing.T) {
 	newID := func() string { return uuid.Must(uuid.NewV7()).String() }
 	withID := func(h hosts.Host) hosts.Host { h.ID = newID(); return h }

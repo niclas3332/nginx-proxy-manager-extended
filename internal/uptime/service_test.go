@@ -57,7 +57,9 @@ func TestReconcile(t *testing.T) {
 	r1 := hosts.Host{ID: "r1", Name: "Old", Kind: hosts.KindRedirect, Enabled: true, Domains: []string{"old.example.test"},
 		Redirect: &hosts.RedirectConfig{Scheme: "auto", Domain: "shop.example.test", Code: 301}}
 	u1 := hosts.Host{ID: "u1", Name: "DNS", Kind: hosts.KindStream, Enabled: true, Stream: &hosts.StreamConfig{Port: 5353, Protocol: "udp", Host: "dns", ForwardPort: 53}}
-	cur := hosts.State{Hosts: []hosts.Host{h1, s1, r1, u1}}
+	w1 := hosts.Host{ID: "w1", Name: "Site", Kind: hosts.KindSite, Enabled: true, Domains: []string{"www.example.test"},
+		Site: &hosts.SiteConfig{SiteID: "site1"}}
+	cur := hosts.State{Hosts: []hosts.Host{h1, s1, r1, u1, w1}}
 
 	svc := New(Options{
 		Store: st, Audit: audit.NewLogger(st, clock.now),
@@ -74,10 +76,13 @@ func TestReconcile(t *testing.T) {
 		}
 	}
 
-	reconcile(h1, s1, r1, u1)
+	reconcile(h1, s1, r1, u1, w1)
 	all, err := svc.ListMonitors(ctx, MonitorFilter{})
 	if err != nil || len(all) != 3 {
 		t.Fatalf("monitors: %d %v", len(all), err)
+	}
+	if list, _ := svc.ListMonitors(ctx, MonitorFilter{HostID: "w1"}); len(list) != 0 {
+		t.Fatalf("site host got %d managed monitors, want none", len(list))
 	}
 	web, ok := managedOf(t, svc, "h1", "http")
 	if !ok || web.Name != "Shop" || web.Type != TypeHTTP || web.HTTP.URL != "http://app:8080/" || web.HTTP.HostHeader != "shop.example.test" ||

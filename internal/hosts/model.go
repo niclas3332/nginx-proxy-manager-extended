@@ -23,19 +23,24 @@ const (
 	KindAdmin Kind = "admin"
 	// KindStatus serves a public uptime status page through nginx.
 	KindStatus Kind = "status"
+	// KindSite serves the active version of a static site.
+	KindSite Kind = "site"
 )
 
-// Host is one nginx host. Exactly one of Proxy, Redirect, Stream is set, matching Kind (none for KindDead, KindAdmin
-// and KindStatus).
+// Host is one nginx host. Exactly one of Proxy, Redirect, Stream, Site is set, matching Kind (none for KindDead,
+// KindAdmin and KindStatus).
 type Host struct {
 	ID, Name string
 	Kind     Kind
 	Enabled  bool
-	// Domains: proxy, redirect, dead, admin, status: 1..100; stream: none.
+	// Domains: proxy, redirect, dead, admin, status, site: 1..100; stream: none.
 	Domains  []string
 	Proxy    *ProxyConfig
 	Redirect *RedirectConfig
 	Stream   *StreamConfig
+	Site     *SiteConfig
+	// DeployEndpoint serves POST /api/deploy of this host (kinds proxy, site and dead; needs a CertificateID).
+	DeployEndpoint bool
 	// Snippet is raw nginx text inside the server block, at most 64 KiB.
 	Snippet string
 	// AccessListID is "" for none; not allowed for stream.
@@ -95,6 +100,14 @@ type StreamConfig struct {
 	Protocol    string
 	Host        string
 	ForwardPort int
+}
+
+// SiteConfig serves the static site SiteID. SPA answers unknown paths with index.html; CacheAssets lets browsers
+// cache hashed assets for a year. The JSON tags are the stored form inside hosts.config_json (key "Site").
+type SiteConfig struct {
+	SiteID      string `json:"site_id"`
+	SPA         bool   `json:"spa,omitempty"`
+	CacheAssets bool   `json:"cache_assets"`
 }
 
 // NetworkPolicy says who may reach a host. Mode is everyone, local, vpn or custom; Deny is 403, 404 or close.

@@ -102,10 +102,12 @@ func (r *Repo) exec(ctx context.Context, q DBTX, query string, args ...any) (int
 // ---- hosts ----
 
 type hostConfig struct {
-	Domains  []string
-	Proxy    *ProxyConfig
-	Redirect *RedirectConfig
-	Stream   *StreamConfig
+	Domains        []string
+	Proxy          *ProxyConfig
+	Redirect       *RedirectConfig
+	Stream         *StreamConfig
+	Site           *SiteConfig
+	DeployEndpoint bool `json:",omitempty"`
 }
 
 const hostCols = "id, kind, name, enabled, config_json, snippet, access_list_id, network_json, proxy_profiles_json, certificate_id, tls_json, privacy, created_at, updated_at"
@@ -139,6 +141,7 @@ func scanHost(sc scanner) (Host, error) {
 	}
 	h.Kind, h.Enabled = Kind(kind), enabled != 0
 	h.Domains, h.Proxy, h.Redirect, h.Stream = cfg.Domains, cfg.Proxy, cfg.Redirect, cfg.Stream
+	h.Site, h.DeployEndpoint = cfg.Site, cfg.DeployEndpoint
 	h.CreatedAt, h.UpdatedAt = fromMillis(created), fromMillis(updated)
 	return h, nil
 }
@@ -230,7 +233,8 @@ func (r *Repo) claimDomains(ctx context.Context, q DBTX, h *Host) error {
 }
 
 func hostJSON(h *Host) (cfg, netw, profiles, tls string, err error) {
-	if cfg, err = toJSON(hostConfig{Domains: h.Domains, Proxy: h.Proxy, Redirect: h.Redirect, Stream: h.Stream}); err != nil {
+	if cfg, err = toJSON(hostConfig{Domains: h.Domains, Proxy: h.Proxy, Redirect: h.Redirect, Stream: h.Stream,
+		Site: h.Site, DeployEndpoint: h.DeployEndpoint}); err != nil {
 		return
 	}
 	if netw, err = toJSON(h.Network); err != nil {
@@ -707,6 +711,16 @@ func (r *Repo) readyCerts(ctx context.Context, q DBTX) (map[string]bool, error) 
 func (r *Repo) CertificateExists(ctx context.Context, q DBTX, id string) (bool, error) {
 	var found string
 	err := q.QueryRowContext(ctx, r.s.Rebind("SELECT id FROM certificates WHERE id = ?"), id).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// SiteExists reports whether a static site with the ID exists.
+func (r *Repo) SiteExists(ctx context.Context, q DBTX, id string) (bool, error) {
+	var found string
+	err := q.QueryRowContext(ctx, r.s.Rebind("SELECT id FROM sites WHERE id = ?"), id).Scan(&found)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

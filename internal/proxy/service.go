@@ -417,6 +417,44 @@ func (s *Service) checkCertificate(ctx context.Context, tx *sql.Tx, h *hosts.Hos
 	return nil
 }
 
+// checkSite rejects a site host whose site does not exist. It reads through tx, under the service mutex, so a host
+// can never reference a site that GuardSites deletes.
+func (s *Service) checkSite(ctx context.Context, tx *sql.Tx, h *hosts.Host) error {
+	if h.Kind != hosts.KindSite || h.Site == nil {
+		return nil
+	}
+	ok, err := s.repo.SiteExists(ctx, tx, h.Site.SiteID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return &hosts.ValidationError{Field: "site.site_id", Reason: "site not found"}
+	}
+	return nil
+}
+
+// GuardSites runs fn under the service mutex in a transaction, with the stored state loaded in that transaction,
+// and commits when fn returns nil. Deleting a site runs in fn: host create and update check the site under the same
+// mutex, so no host can start to reference a site while it is deleted. fn may only use tx; nothing is rendered.
+func (s *Service) GuardSites(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx, st hosts.State) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
+	st, err := s.repo.LoadState(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := fn(ctx, tx, st); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Service) CreateHost(ctx context.Context, a Actor, h hosts.Host, dryRun bool) (Result[hosts.Host], error) {
 	h.ID = ""
 	if err := h.Normalize(); err != nil {
@@ -427,6 +465,9 @@ func (s *Service) CreateHost(ctx context.Context, a Actor, h hosts.Host, dryRun 
 	}
 	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
 		if err := s.checkCertificate(ctx, tx, &h); err != nil {
+			return change{}, err
+		}
+		if err := s.checkSite(ctx, tx, &h); err != nil {
 			return change{}, err
 		}
 		if err := s.repo.CreateHost(ctx, tx, &h); err != nil {
@@ -451,6 +492,9 @@ func (s *Service) UpdateHost(ctx context.Context, a Actor, id string, h hosts.Ho
 			return change{}, err
 		}
 		if err := s.checkCertificate(ctx, tx, &h); err != nil {
+			return change{}, err
+		}
+		if err := s.checkSite(ctx, tx, &h); err != nil {
 			return change{}, err
 		}
 		if err := s.repo.UpdateHost(ctx, tx, &h); err != nil {
@@ -915,6 +959,9 @@ func (s *Service) ImportBatch(ctx context.Context, a Actor, b Batch, dryRun bool
 		for i := range hs {
 			h := &hs[i]
 			if err := s.checkCertificate(ctx, tx, h); err != nil {
+				return nil, &ItemError{Kind: "host", Index: i, Err: err}
+			}
+			if err := s.checkSite(ctx, tx, h); err != nil {
 				return nil, &ItemError{Kind: "host", Index: i, Err: err}
 			}
 			if err := s.repo.CreateHost(ctx, tx, h); err != nil {

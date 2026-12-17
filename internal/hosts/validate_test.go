@@ -202,3 +202,41 @@ func TestValidateStatusHost(t *testing.T) {
 		t.Fatalf("status host with proxy: err = %v, want ValidationError on proxy", err)
 	}
 }
+
+func TestValidateSiteHost(t *testing.T) {
+	site := func() *Host {
+		return &Host{Name: "www", Kind: KindSite, Domains: []string{"www.example.test"},
+			Site: &SiteConfig{SiteID: "s1", CacheAssets: true}, Network: NetworkPolicy{Mode: "everyone"}}
+	}
+	if err := site().Normalize(); err != nil {
+		t.Fatalf("site host: %v", err)
+	}
+	tests := []struct {
+		name, field string
+		h           func() *Host
+	}{
+		{"site with proxy", "proxy", func() *Host {
+			h := site()
+			h.Proxy = &ProxyConfig{Scheme: "http", Host: "web", Port: 80}
+			return h
+		}},
+		{"site without site", "site", func() *Host { h := site(); h.Site = nil; return h }},
+		{"deploy endpoint on redirect", "deploy_endpoint", func() *Host {
+			return &Host{Name: "r", Kind: KindRedirect, Domains: []string{"r.example.test"}, CertificateID: "c1", DeployEndpoint: true,
+				Redirect: &RedirectConfig{Scheme: "auto", Domain: "example.test", Code: 301}, Network: NetworkPolicy{Mode: "everyone"}}
+		}},
+		{"deploy endpoint without certificate", "deploy_endpoint", func() *Host { h := site(); h.DeployEndpoint = true; return h }},
+		{"proxy location is the deploy endpoint", "proxy.locations[0].path", func() *Host {
+			h := validProxy()
+			h.CertificateID, h.DeployEndpoint = "c1", true
+			h.Proxy.Locations[0].Path = "/api/deploy"
+			return h
+		}},
+	}
+	for _, tc := range tests {
+		var ve *ValidationError
+		if err := tc.h().Normalize(); !errors.As(err, &ve) || ve.Field != tc.field {
+			t.Errorf("%s: err = %v, want ValidationError on %s", tc.name, err, tc.field)
+		}
+	}
+}
