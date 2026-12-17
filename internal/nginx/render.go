@@ -190,15 +190,6 @@ type serverView struct {
 	DeploySocket  string // set for a host with a deploy endpoint: renders location = /api/deploy
 }
 
-// HSTS is the HSTS header value of a host with a ready certificate ("" = none). Locations with their own add_header
-// repeat it, because nginx drops the server-level add_header lines in such a location.
-func (v serverView) HSTS() string {
-	if v.TLS == nil {
-		return ""
-	}
-	return v.TLS.HSTS
-}
-
 // adminView is the server block of the admin host. Socket is set only with a ready certificate.
 type adminView struct {
 	serverView

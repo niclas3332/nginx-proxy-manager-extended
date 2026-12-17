@@ -737,15 +737,19 @@ func TestSiteServing(t *testing.T) {
 		t.Fatal(err)
 	}
 	// a certificate without PEM (before issuance): the host renders HTTP-only, the deploy location is still there
-	if _, err := n.store.DB.ExecContext(ctx,
-		`INSERT INTO certificates (id, name, source, domains_json, challenge, dns_credential_id, email, staging, key_type, status, cert_pem, key_sealed, not_before, not_after, last_error, failures, next_attempt_at, created_at, updated_at)
-		 VALUES ('cert-1', 'c', 'acme', '[]', 'http', '', '', 0, 'ec256', 'pending', '', '', 0, 0, '', 0, 0, 0, 0)`); err != nil {
+	box, err := secretbox.New([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := certs.Certificate{Name: "c", Source: certs.SourceACME, Domains: []string{"site.example.test"}, Challenge: "http", KeyType: "ec256", Status: "pending"}
+	if err := certs.NewRepo(n.store, box, time.Now).CreateCertificate(ctx, n.store.DB, &cert); err != nil {
 		t.Fatal(err)
 	}
 	const domain = "site.example.test"
 	n.createHost(t, hosts.Host{
-		Name: "site", Kind: hosts.KindSite, Enabled: true, Domains: []string{domain}, CertificateID: "cert-1", DeployEndpoint: true,
+		Name: "site", Kind: hosts.KindSite, Enabled: true, Domains: []string{domain}, CertificateID: cert.ID, DeployEndpoint: true,
 		Site: &hosts.SiteConfig{SiteID: site.ID, SPA: true, CacheAssets: true}, Network: hosts.NetworkPolicy{Mode: "everyone"},
+		Snippet: `add_header X-Frame-Options "DENY";`, // a server-level header must reach every content response
 	})
 
 	// the deploy location answers 403 over plain HTTP (the default server would answer 404); nothing reaches the socket
@@ -793,7 +797,7 @@ func TestSiteServing(t *testing.T) {
 	}
 	for rel, content := range map[string]string{
 		"index.html": "one", "assets/app-BXk2a9Zq.js": "js", "about/index.html": "about", "docs.html": "docs",
-		"app.wasm": "\x00asm", ".env": "SECRET=1",
+		"app.wasm": "\x00asm", ".env": "SECRET=1", "_next/static/.env": "SECRET=1",
 	} {
 		write("versions/v1/"+rel, content)
 	}
@@ -803,14 +807,16 @@ func TestSiteServing(t *testing.T) {
 		t.Helper()
 		return n.do(t, "http", domain, path, nil)
 	}
-	if a := get("/"); a.status != http.StatusOK || a.body != "one" || a.header.Get("Cache-Control") != "no-cache" {
-		t.Errorf("/: %d %q Cache-Control %q, want 200 \"one\" no-cache", a.status, a.body, a.header.Get("Cache-Control"))
-	}
-	if a := get("/deep/link"); a.status != http.StatusOK || a.body != "one" {
-		t.Errorf("/deep/link: %d %q, want the SPA index", a.status, a.body)
-	}
-	if a := get("/assets/app-BXk2a9Zq.js"); a.status != http.StatusOK || !strings.Contains(a.header.Get("Cache-Control"), "immutable") {
-		t.Errorf("hashed asset: %d Cache-Control %q, want 200 immutable", a.status, a.header.Get("Cache-Control"))
+	for path, want := range map[string]struct{ body, cache string }{
+		"/":                       {"one", "no-cache"},
+		"/deep/link":              {"one", "no-cache"}, // SPA index
+		"/assets/app-BXk2a9Zq.js": {"js", "public, max-age=31536000, immutable"},
+	} {
+		a := get(path)
+		if a.status != http.StatusOK || a.body != want.body || a.header.Get("Cache-Control") != want.cache || a.header.Get("X-Frame-Options") != "DENY" {
+			t.Errorf("%s: %d %q Cache-Control %q X-Frame-Options %q, want 200 %q %q DENY",
+				path, a.status, a.body, a.header.Get("Cache-Control"), a.header.Get("X-Frame-Options"), want.body, want.cache)
+		}
 	}
 	if a := get("/assets/missing-AAAAAAA1.js"); a.status != http.StatusNotFound || a.body == "one" {
 		t.Errorf("missing hashed asset: %d %q, want 404 without the index", a.status, a.body)
@@ -821,11 +827,13 @@ func TestSiteServing(t *testing.T) {
 	if a := get("/about"); !(a.status == http.StatusOK && a.body == "about") && !(a.status == http.StatusMovedPermanently && a.location == "/about/") {
 		t.Errorf("/about: %d %q Location %q, want 200 about/index.html or 301 to /about/", a.status, a.body, a.location)
 	}
-	if a := get("/app.wasm"); a.header.Get("Content-Type") != "application/wasm" {
+	if a := get("/app.wasm"); a.status != http.StatusOK || a.header.Get("Content-Type") != "application/wasm" {
 		t.Errorf("/app.wasm: %d Content-Type %q", a.status, a.header.Get("Content-Type"))
 	}
-	if a := get("/.env"); a.status != http.StatusNotFound {
-		t.Errorf("/.env: %d %q, want 404", a.status, a.body)
+	for _, path := range []string{"/.env", "/_next/static/.env"} {
+		if a := get(path); a.status != http.StatusNotFound {
+			t.Errorf("%s: %d %q, want 404", path, a.status, a.body)
+		}
 	}
 
 	// a new version goes live with the symlink swap, without a reload

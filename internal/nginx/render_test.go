@@ -416,7 +416,7 @@ func TestRenderSiteHost(t *testing.T) {
 		ID: idA, Name: "www", Kind: hosts.KindSite, Enabled: true, Domains: []string{"www.example.test"},
 		Site:          &hosts.SiteConfig{SiteID: siteID, SPA: true, CacheAssets: true},
 		CertificateID: "cert-1", TLS: hosts.TLSOptions{HSTS: true}, DeployEndpoint: true,
-		Network: hosts.NetworkPolicy{Mode: "everyone", Deny: "403"},
+		Network: hosts.NetworkPolicy{Mode: "everyone", Deny: "403"}, Snippet: `add_header X-Frame-Options "DENY";`,
 	}
 	o := opts()
 	o.SitesDir, o.DeploySocket, o.BlockDir = "/data/sites", "/run/npme/deploy/deploy.sock", "/run/npme/blocks"
@@ -424,19 +424,39 @@ func TestRenderSiteHost(t *testing.T) {
 	f := mustRender(t, st, o)
 	text := string(f["http/"+idA+".conf"])
 	mustContain(t, "spa site", text, "root /data/sites/"+siteID+"/current;", "disable_symlinks on from=$document_root;",
-		"absolute_redirect off;", "try_files $uri $uri.html $uri/ /index.html;", "location = /index.html",
-		"if (-f /run/npme/blocks/$remote_addr)", "location ^~ /_next/static/",
-		`location ~ "^/(?:assets|static|_astro)/(?:.+/)?[^/]*[.-](?=[a-z_-]*[0-9A-Z])[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9]+)+$"`,
-		"immutable", "no-cache", `location ~ /\.(?!well-known/)`, "location = /api/deploy", `if ($npme_proto != "https") { return 403; }`,
-		"proxy_pass http://unix:/run/npme/deploy/deploy.sock:;", "auth_basic off;", "gzip_static on;")
-	blocks := locationBlocks(text)
-	if len(blocks) < 6 {
-		t.Fatalf("found %d location blocks:\n%s", len(blocks), text)
-	}
-	for _, b := range blocks {
-		if strings.Contains(b, "add_header") && !strings.Contains(b, "Strict-Transport-Security") {
-			t.Errorf("location with add_header but without HSTS:\n%s", b)
+		"absolute_redirect off;", "try_files $uri $uri.html $uri/ /index.html;", "if (-f /run/npme/blocks/$remote_addr)",
+		"gzip_static on;", `add_header Strict-Transport-Security "max-age=63072000" always;`,
+		"add_header Cache-Control $npme_site_cache;", `add_header X-Frame-Options "DENY";`)
+
+	// headers are added at server level only (an add_header in a location drops the server-level ones, e.g. the
+	// snippet's); each location sets the Cache-Control value
+	block := func(text, first string) string {
+		t.Helper()
+		for _, b := range locationBlocks(text) {
+			if strings.HasPrefix(b, "    location "+first+" {") {
+				if strings.Contains(b, "add_header") {
+					t.Errorf("location with add_header:\n%s", b)
+				}
+				return b
+			}
 		}
+		t.Errorf("no location %s in:\n%s", first, text)
+		return ""
+	}
+	const immutable, noCache = `set $npme_site_cache "public, max-age=31536000, immutable";`, `set $npme_site_cache "no-cache";`
+	assetRe := `~ "^/(?:assets|static|_astro)/(?:.+/)?[^/]*[.-](?=[a-z_-]*[0-9A-Z])[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9]+)+$"`
+	for first, want := range map[string][]string{
+		"^~ /_next/static/":    {immutable, "try_files $uri =404;", `location ~ /\. {`},
+		"^~ /_app/immutable/":  {immutable, "try_files $uri =404;", `location ~ /\. {`},
+		assetRe:                {immutable, "try_files $uri =404;"},
+		"= /index.html":        {noCache, "try_files $uri =404;"},
+		"/":                    {noCache},
+		`~ /\.(?!well-known/)`: {"return 404;"},
+		"= /api/deploy": {`if ($npme_proto != "https") { return 403; }`, "limit_except POST { deny all; }", "auth_basic off;",
+			"client_max_body_size 256m;", "proxy_request_buffering off;", `proxy_set_header X-NPME-Proxied "";`,
+			"proxy_pass http://unix:/run/npme/deploy/deploy.sock:;"},
+	} {
+		mustContain(t, "location "+first, block(text, first), want...)
 	}
 
 	h.Site = &hosts.SiteConfig{SiteID: siteID, CacheAssets: true}
