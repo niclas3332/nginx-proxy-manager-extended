@@ -189,3 +189,16 @@ func TestHostTLSValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateStatusHost(t *testing.T) {
+	h := &Host{Name: "status", Kind: KindStatus, Domains: []string{"status.example.com"}, CertificateID: "c1",
+		TLS: TLSOptions{ForceHTTPS: true}, Snippet: "add_header X-Test 1;", Privacy: "anonymous", Network: NetworkPolicy{Mode: "everyone"}}
+	if err := h.Normalize(); err != nil {
+		t.Fatalf("status host: %v", err)
+	}
+	h.Proxy = &ProxyConfig{Scheme: "http", Host: "web", Port: 80}
+	var ve *ValidationError
+	if err := h.Normalize(); !errors.As(err, &ve) || ve.Field != "proxy" {
+		t.Fatalf("status host with proxy: err = %v, want ValidationError on proxy", err)
+	}
+}

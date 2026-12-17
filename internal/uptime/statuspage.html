@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="60">
+<meta name="color-scheme" content="light dark">
+<title>{{.Title}}</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--text:#1a1d21;--muted:#5b626b;--border:#e1e4e8;--up:#2da562;--down:#e5484d;--none:#cdd2d8;--up-text:#14743a;--down-text:#c0262d;--other-text:#5b626b}
+@media (prefers-color-scheme:dark){:root{--bg:#111315;--card:#1a1d20;--text:#e8eaed;--muted:#9ba2aa;--border:#2c3035;--up:#30b46b;--down:#f05a5e;--none:#3b4047;--up-text:#5bd08d;--down-text:#ff7a7d;--other-text:#9ba2aa}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+main{max-width:760px;margin:0 auto;padding:40px 20px}
+h1{font-size:28px;line-height:1.2;margin:0 0 8px;overflow-wrap:anywhere}
+h2{font-size:17px;margin:32px 0 12px}
+p{margin:0}
+.description{color:var(--muted);white-space:pre-line;overflow-wrap:anywhere}
+.overall{margin-top:24px;padding:16px 20px;border-radius:10px;font-size:17px;font-weight:600;color:#fff}
+.overall.operational{background:#18794e}
+.overall.degraded{background:#a15c07}
+.overall.down{background:#c0262d}
+.list{list-style:none;margin:0;padding:0;background:var(--card);border:1px solid var(--border);border-radius:10px}
+.list>li{padding:16px 20px;border-top:1px solid var(--border)}
+.list>li:first-child{border-top:0}
+.row{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+.name{font-weight:600;overflow-wrap:anywhere}
+.state{font-size:14px;font-weight:600;color:var(--other-text)}
+.state.up{color:var(--up-text)}
+.state.down{color:var(--down-text)}
+.bars{display:flex;gap:2px;height:32px;margin:12px 0 6px}
+.bars span{flex:1;min-width:1px;border-radius:2px;background:var(--none)}
+.bars .up{background:var(--up)}
+.bars .down{background:var(--down)}
+.legend{display:flex;justify-content:space-between;gap:12px;font-size:12px;color:var(--muted)}
+.muted{color:var(--muted);font-size:14px}
+footer{margin-top:32px;color:var(--muted);font-size:13px}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>{{.Title}}</h1>
+{{- if .Description}}
+<p class="description">{{.Description}}</p>
+{{- end}}
+</header>
+<p class="overall {{.Overall}}" role="status">{{.OverallText}}</p>
+<h2>Services</h2>
+<ul class="list">
+{{- range .Monitors}}
+<li>
+<div class="row"><span class="name">{{.Label}}</span><span class="state {{.State}}">{{.StateText}}</span></div>
+<div class="bars">
+{{- range .Bars}}<span class="{{.Class}}" role="img" title="{{.Text}}" aria-label="{{.Text}}"></span>{{end -}}
+</div>
+<div class="legend"><span>{{$.HistoryDays}} days ago</span><span>{{.UptimeText}}</span><span>Today</span></div>
+</li>
+{{- end}}
+</ul>
+<h2>Incidents in the last 14 days</h2>
+{{- if .Incidents}}
+<ul class="list">
+{{- range .Incidents}}
+<li>
+<div class="row"><span class="name">{{.Label}}</span><span class="muted">{{.Duration}}</span></div>
+<p class="muted">{{.When}}</p>
+</li>
+{{- end}}
+</ul>
+{{- else}}
+<p class="muted">No incidents.</p>
+{{- end}}
+<footer>Updated {{.Updated}}. This page refreshes every minute.</footer>
+</main>
+</body>
+</html>

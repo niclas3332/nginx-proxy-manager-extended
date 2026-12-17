@@ -19,7 +19,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
-// TestRenderedTLSConfigPasses runs "nginx -t" on a rendered config with TLS hosts (and the admin host) and the access log
+// TestRenderedTLSConfigPasses runs "nginx -t" on a rendered config with TLS hosts (and the admin and status hosts) and the access log
 // socket set to a path that does not exist yet. It skips when nginx is not on PATH, unless NPME_TEST_NGINX=1 (then it fails).
 func TestRenderedTLSConfigPasses(t *testing.T) {
 	bin, err := exec.LookPath("nginx")
@@ -60,7 +60,7 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 	o := Options{
 		GenDir: filepath.Join(dir, "gen"), RunDir: filepath.Join(dir, "run"), HTTPPort: 8080, HTTPSPort: 8443, IPv6: true,
 		CertsDir: filepath.Join(dir, "certs"), ACMEWebroot: filepath.Join(dir, "acme"), AdminSocket: filepath.Join(dir, "run", "admin.sock"),
-		AccessLogSocket: filepath.Join(dir, "run", "log", "access.sock"), // does not exist
+		StatusSocket: filepath.Join(dir, "run", "status", "status.sock"), AccessLogSocket: filepath.Join(dir, "run", "log", "access.sock"), // does not exist
 	}
 	proxy := proxyHost(idA, "10.0.0.5")
 	proxy.CertificateID = "cert-1"
@@ -77,8 +77,11 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 	dead.TLS = hosts.TLSOptions{HTTP2: true}
 	admin := proxyHost("0190ab12-0000-7000-8000-00000000000d", "")
 	admin.Kind, admin.Proxy, admin.Domains, admin.CertificateID = hosts.KindAdmin, nil, []string{"npme.example.com"}, "cert-1"
+	status := proxyHost("0190ab12-0000-7000-8000-00000000000e", "")
+	status.Kind, status.Proxy, status.Domains, status.CertificateID = hosts.KindStatus, nil, []string{"status.example.com"}, "cert-1"
+	status.TLS = hosts.TLSOptions{ForceHTTPS: true, HTTP2: true}
 	st := hosts.State{
-		Hosts:      []hosts.Host{proxy, redirect, dead, admin},
+		Hosts:      []hosts.Host{proxy, redirect, dead, admin, status},
 		Profiles:   []hosts.ProxyProfile{{ID: "p1", Name: "p1", Kind: "custom", Header: "X-Forwarded-For", CIDRs: []string{"10.1.0.0/16", "fd00::/8"}, Enabled: true}},
 		ReadyCerts: map[string]bool{"cert-1": true},
 	}

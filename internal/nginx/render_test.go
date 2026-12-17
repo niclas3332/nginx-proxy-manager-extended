@@ -270,6 +270,25 @@ func TestRenderAdminHost(t *testing.T) {
 	}
 }
 
+func TestRenderStatusHost(t *testing.T) {
+	h := hosts.Host{
+		ID: idA, Name: "status", Kind: hosts.KindStatus, Enabled: true, Domains: []string{"status.example.com"},
+		Network: hosts.NetworkPolicy{Mode: "everyone", Deny: "403"},
+	}
+	o := opts()
+	o.StatusSocket = "/run/npme/status/status.sock"
+	st := hosts.State{Hosts: []hosts.Host{h}}
+	text := string(mustRender(t, st, o)["http/"+idA+".conf"])
+	mustContain(t, "status host", text, "proxy_pass http://unix:/run/npme/status/status.sock:;", `proxy_set_header X-NPME-Status-Host "`+idA+`";`,
+		"limit_except GET HEAD { deny all; }", `proxy_set_header Authorization "";`, `set $npme_host "`+idA+`";`,
+		"location ^~ /.well-known/acme-challenge/ {")
+
+	o.StatusSocket = ""
+	if _, err := Render(st, o); err == nil || !strings.Contains(err.Error(), "StatusSocket is required") {
+		t.Fatalf("Render without StatusSocket: err = %v", err)
+	}
+}
+
 func TestRenderAccessLog(t *testing.T) {
 	px := proxyHost(idA, "10.0.0.5")
 	rd := proxyHost(idB, "")

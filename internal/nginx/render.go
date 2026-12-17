@@ -37,6 +37,7 @@ type Options struct {
 	StreamModule string // path to ngx_stream_module.so; "" = stream unsupported
 	MimeTypes    string // path; "" = minimal inline types
 	AdminSocket  string // absolute path of the admin API unix socket; needed once an admin host has a ready certificate
+	StatusSocket string // absolute path of the status page unix socket; needed for a status host
 	// AccessLogSocket is the absolute path of the unix datagram socket the JSON access log is sent to (syslog);
 	// "" = access_log off. nginx -t and nginx itself do not need the socket to exist.
 	AccessLogSocket string
@@ -64,7 +65,7 @@ var (
 
 // Validate checks the options as Render does. GenDir must be set (any absolute path of a generation).
 func (o Options) Validate() error {
-	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "AccessLogSocket": o.AccessLogSocket} {
+	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "AccessLogSocket": o.AccessLogSocket} {
 		if p != "" && !pathOptRe.MatchString(p) {
 			return fmt.Errorf("nginx options: %s contains characters that are not allowed in a config path", name)
 		}
@@ -74,6 +75,9 @@ func (o Options) Validate() error {
 	}
 	if o.AdminSocket != "" && !filepath.IsAbs(o.AdminSocket) {
 		return errors.New("nginx options: AdminSocket must be an absolute path")
+	}
+	if o.StatusSocket != "" && !filepath.IsAbs(o.StatusSocket) {
+		return errors.New("nginx options: StatusSocket must be an absolute path")
 	}
 	if o.AccessLogSocket != "" && !filepath.IsAbs(o.AccessLogSocket) {
 		return errors.New("nginx options: AccessLogSocket must be an absolute path")
@@ -169,6 +173,12 @@ type adminView struct {
 	serverView
 	Socket    string
 	ClearAuth bool
+}
+
+// statusView is the server block of a status host: its only location proxies to the status page socket.
+type statusView struct {
+	serverView
+	Socket string
 }
 
 type streamView struct {
@@ -411,6 +421,11 @@ func (r *renderer) renderHost(h hosts.Host) error {
 			av.Socket = r.o.AdminSocket
 		}
 		return r.execute("admin.conf.tmpl", "http/"+h.ID+".conf", av)
+	case hosts.KindStatus:
+		if r.o.StatusSocket == "" {
+			return errors.New("nginx options: StatusSocket is required for a status host")
+		}
+		return r.execute("status.conf.tmpl", "http/"+h.ID+".conf", statusView{serverView: v, Socket: r.o.StatusSocket})
 	default: // dead
 		return r.execute("dead.conf.tmpl", "http/"+h.ID+".conf", v)
 	}

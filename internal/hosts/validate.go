@@ -268,8 +268,8 @@ func (h *Host) Validate() error {
 	if err := validName(h.Name); err != nil {
 		return err
 	}
-	if !inList(string(h.Kind), "proxy", "redirect", "stream", "dead", "admin") {
-		return invalid("kind", "must be proxy, redirect, stream, dead or admin")
+	if !inList(string(h.Kind), "proxy", "redirect", "stream", "dead", "admin", "status") {
+		return invalid("kind", "must be proxy, redirect, stream, dead, admin or status")
 	}
 	if err := validSnippet("snippet", h.Snippet); err != nil {
 		return err

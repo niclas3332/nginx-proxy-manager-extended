@@ -25,12 +25,13 @@ const (
 	KindStatus Kind = "status"
 )
 
-// Host is one nginx host. Exactly one of Proxy, Redirect, Stream is set, matching Kind (none for KindDead and KindAdmin).
+// Host is one nginx host. Exactly one of Proxy, Redirect, Stream is set, matching Kind (none for KindDead, KindAdmin
+// and KindStatus).
 type Host struct {
 	ID, Name string
 	Kind     Kind
 	Enabled  bool
-	// Domains: proxy, redirect, dead, admin: 1..100; stream: none.
+	// Domains: proxy, redirect, dead, admin, status: 1..100; stream: none.
 	Domains  []string
 	Proxy    *ProxyConfig
 	Redirect *RedirectConfig
