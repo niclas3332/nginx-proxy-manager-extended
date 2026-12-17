@@ -32,10 +32,22 @@ const MaxUploadBytes = 256 << 20
 type Limits struct {
 	MaxFiles int
 	MaxBytes int64
+	// RootFile marks the root of the content: it must exist at the top or in the only top-level folder.
+	// "" = no marker: one top-level folder is stripped only when it is the only entry at the root.
+	RootFile string
+	// Symlinks allows symlink entries with a relative target that stays inside the root (a leading "../"
+	// run is allowed, "." and ".." in the middle are not, so a chain of links cannot leave the root).
+	// An entry below a symlink rejects the archive. Hard links, devices and FIFOs stay rejected.
+	Symlinks bool
+	// KeepExec gives regular files with any x bit in the tar header / zip attributes mode 0755, others 0644.
+	KeepExec bool
 }
 
-// DefaultLimits are the limits of every deploy.
-var DefaultLimits = Limits{MaxFiles: 20000, MaxBytes: 1 << 30}
+// DefaultLimits are the limits of every site deploy.
+var DefaultLimits = Limits{MaxFiles: 20000, MaxBytes: 1 << 30, RootFile: "index.html"}
+
+// AppLimits are the limits of app and runtime archives (the caller sets RootFile).
+var AppLimits = Limits{MaxFiles: 200000, MaxBytes: 2 << 30, Symlinks: true, KeepExec: true}
 
 // Stats describes an extracted site root.
 type Stats struct {
@@ -158,7 +170,7 @@ func Extract(ctx context.Context, src *os.File, size int64, dst string, lim Limi
 	if err != nil {
 		return Stats{}, fmt.Errorf("sites: open %s: %w", dst, err)
 	}
-	x := &extractor{ctx: ctx, root: root, lim: lim, entries: map[string]entryKind{}}
+	x := &extractor{ctx: ctx, root: root, lim: lim, entries: map[string]entryKind{}, links: map[string]string{}}
 	switch kind {
 	case formatZip:
 		err = x.zip(sr, size)
@@ -181,11 +193,17 @@ func Extract(ctx context.Context, src *os.File, size int64, dst string, lim Limi
 		return Stats{}, err
 	}
 	if top != "" {
+		// a link target was checked against the whole archive; the folder that is stripped is the new root
+		for p, target := range x.links {
+			if err := checkLinkTarget(strings.TrimPrefix(p, top+"/"), target); err != nil {
+				return Stats{}, err
+			}
+		}
 		if err := stripTop(dst, top); err != nil {
 			return Stats{}, err
 		}
 	}
-	if err := normalize(dst, now); err != nil {
+	if err := normalize(dst, now, lim); err != nil {
 		return Stats{}, err
 	}
 	return Stats{Files: x.files, Bytes: x.bytes}, nil
@@ -197,6 +215,7 @@ const (
 	kindFile entryKind = iota + 1
 	kindDir
 	kindImplicitDir // a parent of an entry, not listed itself
+	kindSymlink
 )
 
 type extractor struct {
@@ -204,6 +223,7 @@ type extractor struct {
 	root    *os.Root
 	lim     Limits
 	entries map[string]entryKind
+	links   map[string]string // symlink path -> target
 	files   int
 	dirs    int
 	bytes   int64
@@ -267,8 +287,8 @@ func cleanName(name string, isDir bool) (clean string, skip bool, err error) {
 // and creates listed folders (parents of files are created by writeFile).
 func (x *extractor) add(p, name string, kind entryKind) error {
 	if prev, ok := x.entries[p]; ok {
-		if prev == kindFile || kind == kindFile {
-			if prev == kindFile && kind == kindFile {
+		if prev == kindFile || prev == kindSymlink || kind == kindFile || kind == kindSymlink {
+			if (prev == kindFile || prev == kindSymlink) && (kind == kindFile || kind == kindSymlink) {
 				return archiveErr("duplicate entry %s", quote(name))
 			}
 			return archiveErr("entry %s is both a file and a folder", quote(name))
@@ -283,6 +303,9 @@ func (x *extractor) add(p, name string, kind entryKind) error {
 		if prev == kindFile {
 			return archiveErr("entry %s is inside a file", quote(name))
 		}
+		if prev == kindSymlink {
+			return archiveErr("entry %s is written through a symlink", quote(name))
+		}
 		if ok {
 			break // its parents were recorded with it
 		}
@@ -290,12 +313,12 @@ func (x *extractor) add(p, name string, kind entryKind) error {
 			return err
 		}
 	}
-	if kind == kindFile {
+	if kind == kindFile || kind == kindSymlink {
 		x.files++
 		if x.files > x.lim.MaxFiles {
 			return archiveErr("the archive has more than %d files", x.lim.MaxFiles)
 		}
-		x.entries[p] = kindFile
+		x.entries[p] = kind
 		return nil
 	}
 	if _, ok := x.entries[p]; ok { // implicit before, now listed
@@ -319,7 +342,8 @@ func (x *extractor) newDir(p string, kind entryKind) error {
 }
 
 // writeFile creates p (parents included) and copies r into it, counting the bytes while writing.
-func (x *extractor) writeFile(p, name string, r io.Reader, wantCRC uint32, checkCRC bool) error {
+// With KeepExec and exec set the file gets mode 0755.
+func (x *extractor) writeFile(p, name string, r io.Reader, wantCRC uint32, checkCRC, exec bool) error {
 	if i := strings.LastIndexByte(p, '/'); i > 0 {
 		if err := x.root.MkdirAll(p[:i], 0o755); err != nil {
 			return x.fsErr(err, name)
@@ -328,6 +352,12 @@ func (x *extractor) writeFile(p, name string, r io.Reader, wantCRC uint32, check
 	f, err := x.root.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return x.fsErr(err, name)
+	}
+	if exec && x.lim.KeepExec {
+		if err := f.Chmod(0o755); err != nil {
+			f.Close()
+			return storageErr(fmt.Errorf("sites: write %s: %w", p, err))
+		}
 	}
 	crc := crc32.NewIEEE()
 	buf := make([]byte, 32<<10)
@@ -414,7 +444,8 @@ func (x *extractor) zip(r io.ReaderAt, size int64) error {
 		}
 		mode := zf.Mode()
 		isDir := mode.IsDir()
-		if !isDir && !mode.IsRegular() {
+		isLink := x.lim.Symlinks && mode.Type() == fs.ModeSymlink
+		if !isDir && !isLink && !mode.IsRegular() {
 			return archiveErr("entry %s is not a regular file or folder (symlinks, links and devices are not allowed)", quote(zf.Name))
 		}
 		if zf.Flags&0x41 != 0 {
@@ -436,9 +467,6 @@ func (x *extractor) zip(r io.ReaderAt, size int64) error {
 			}
 			continue
 		}
-		if err := x.add(p, zf.Name, kindFile); err != nil {
-			return err
-		}
 		raw, err := zf.OpenRaw()
 		if err != nil {
 			return archiveErr("entry %s is corrupt", quote(zf.Name))
@@ -447,7 +475,22 @@ func (x *extractor) zip(r io.ReaderAt, size int64) error {
 		if zf.Method == zip.Deflate {
 			data = flate.NewReader(raw)
 		}
-		err = x.writeFile(p, zf.Name, data, zf.CRC32, zf.CRC32 != 0)
+		if isLink {
+			target, rerr := io.ReadAll(io.LimitReader(data, maxPathBytes+1))
+			data.Close()
+			if rerr != nil {
+				return archiveErr("entry %s is corrupt", quote(zf.Name))
+			}
+			if err := x.symlink(p, zf.Name, string(target)); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := x.add(p, zf.Name, kindFile); err != nil {
+			data.Close()
+			return err
+		}
+		err = x.writeFile(p, zf.Name, data, zf.CRC32, zf.CRC32 != 0, mode&0o111 != 0)
 		data.Close()
 		if err != nil {
 			return err
@@ -481,6 +524,21 @@ func (x *extractor) tar(r io.Reader) error {
 			isDir = true
 		case tar.TypeXGlobalHeader:
 			continue // metadata only (git archive writes one)
+		case tar.TypeSymlink:
+			if !x.lim.Symlinks {
+				return archiveErr("entry %s is not a regular file or folder (symlinks, links and devices are not allowed)", quote(h.Name))
+			}
+			p, skip, err := cleanName(h.Name, false)
+			if err != nil {
+				return err
+			}
+			if skip {
+				continue
+			}
+			if err := x.symlink(p, h.Name, h.Linkname); err != nil {
+				return err
+			}
+			continue
 		default:
 			return archiveErr("entry %s is not a regular file or folder (symlinks, links and devices are not allowed)", quote(h.Name))
 		}
@@ -505,16 +563,17 @@ func (x *extractor) tar(r io.Reader) error {
 		if err := x.add(p, h.Name, kindFile); err != nil {
 			return err
 		}
-		if err := x.writeFile(p, h.Name, tr, 0, false); err != nil {
+		if err := x.writeFile(p, h.Name, tr, 0, false, h.FileInfo().Mode()&0o111 != 0); err != nil {
 			return err
 		}
 	}
 }
 
-// siteRoot applies Ruling 6: "" when index.html is at the top, else the single top-level
-// folder that holds index.html.
+// siteRoot applies Ruling 6: "" when the root file is at the top, else the single top-level
+// folder that holds it. Without a RootFile it is the only top-level entry, when that is a folder.
 func (x *extractor) siteRoot() (string, error) {
-	if x.entries["index.html"] == kindFile {
+	rf := x.lim.RootFile
+	if rf != "" && x.entries[rf] == kindFile {
 		return "", nil
 	}
 	var top string
@@ -526,10 +585,72 @@ func (x *extractor) siteRoot() (string, error) {
 		}
 		top = first
 	}
-	if top != "" && x.entries[top] != kindFile && x.entries[top+"/index.html"] == kindFile {
+	if rf == "" {
+		if top != "" && x.entries[top] != kindFile && x.entries[top] != kindSymlink {
+			return top, nil
+		}
+		return "", nil
+	}
+	if top != "" && x.entries[top] != kindFile && x.entries[top+"/"+rf] == kindFile {
 		return top, nil
 	}
-	return "", archiveErr("index.html is missing at the top level")
+	return "", archiveErr("%s is missing at the top level", rf)
+}
+
+// symlink records and creates the symlink p -> target (Limits.Symlinks).
+func (x *extractor) symlink(p, name, target string) error {
+	if err := checkLinkTarget(p, target); err != nil {
+		return err
+	}
+	if err := x.add(p, name, kindSymlink); err != nil {
+		return err
+	}
+	if i := strings.LastIndexByte(p, '/'); i > 0 {
+		if err := x.root.MkdirAll(p[:i], 0o755); err != nil {
+			return x.fsErr(err, name)
+		}
+	}
+	if err := x.root.Symlink(target, p); err != nil {
+		return x.fsErr(err, name)
+	}
+	x.links[p] = target
+	return nil
+}
+
+// checkLinkTarget accepts a relative target that stays inside the root when resolved from the folder of the
+// link p: a run of leading "../" (at most as many as p has folders) followed by plain names. "." and ".."
+// after the first name are rejected, so a path through another link cannot climb out of the root.
+func checkLinkTarget(p, target string) error {
+	bad := func(why string) error {
+		return archiveErr("symlink %s points to %s (%s)", quote(p), quote(target), why)
+	}
+	switch {
+	case target == "" || len(target) > maxPathBytes:
+		return bad("empty or too long")
+	case !utf8.ValidString(target) || strings.Contains(target, `\`) || strings.IndexFunc(target, unicode.IsControl) >= 0:
+		return bad("invalid characters")
+	case strings.HasPrefix(target, "/"):
+		return bad("absolute targets are not allowed")
+	}
+	up := strings.Count(p, "/")
+	names := 0
+	for _, seg := range strings.Split(strings.TrimSuffix(target, "/"), "/") {
+		switch seg {
+		case "", ".":
+			return bad("empty or . segment")
+		case "..":
+			if names > 0 {
+				return bad(".. after a name")
+			}
+			up--
+			if up < 0 {
+				return bad("leaves the root")
+			}
+		default:
+			names++
+		}
+	}
+	return nil
 }
 
 // stripTop makes dst/<top> the new dst: dst/<top> is renamed to a sibling, the now empty dst is
@@ -561,7 +682,7 @@ func stripTop(dst, top string) (err error) {
 
 // normalize sets folders to 0755, files to 0644 and every mtime to now, so nginx can read the
 // files and its ETag/Last-Modified change with every version.
-func normalize(dst string, now time.Time) error {
+func normalize(dst string, now time.Time, lim Limits) error {
 	root, err := os.OpenRoot(dst)
 	if err != nil {
 		return fmt.Errorf("sites: normalize: %w", err)
@@ -575,8 +696,19 @@ func normalize(dst string, now time.Time) error {
 		switch {
 		case d.IsDir():
 			mode = 0o755
+		case d.Type() == fs.ModeSymlink && lim.Symlinks:
+			return nil // Chmod and Chtimes would follow the link
 		case !d.Type().IsRegular():
 			return fmt.Errorf("sites: normalize: unexpected file type at %s", p)
+		case lim.KeepExec:
+			// the x bits were set from the tar header / zip attributes while writing
+			info, err := d.Info()
+			if err != nil {
+				return fmt.Errorf("sites: normalize: %w", err)
+			}
+			if info.Mode()&0o111 != 0 {
+				mode = 0o755
+			}
 		}
 		if err := root.Chmod(p, mode); err != nil {
 			return fmt.Errorf("sites: normalize: %w", err)

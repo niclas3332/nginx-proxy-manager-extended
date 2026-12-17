@@ -14,6 +14,12 @@ func TestUploadURLs(t *testing.T) {
 	u := NewUploadURLs(func() time.Time { return now })
 	g := UploadGrant{SiteID: "site-a", Principal: authz.Principal{Kind: authz.PrincipalToken, TokenID: "t1"}, Activate: true, Label: "abc"}
 
+	if _, err := u.Create(UploadGrant{SiteID: "s", AppID: "a"}); err == nil {
+		t.Fatal("grant with both IDs accepted")
+	}
+	if _, err := u.Create(UploadGrant{}); err == nil {
+		t.Fatal("grant without an ID accepted")
+	}
 	secret, err := u.Create(g)
 	if err != nil {
 		t.Fatal(err)

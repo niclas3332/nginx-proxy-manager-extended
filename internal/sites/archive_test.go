@@ -267,3 +267,136 @@ func TestExtract(t *testing.T) {
 		}
 	})
 }
+
+func TestExtractApps(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	lnk := func(name, target string) tent {
+		return tent{tar.Header{Name: name, Typeflag: tar.TypeSymlink, Linkname: target}, ""}
+	}
+	exe := tfile("bin/run", "#!/bin/sh\n")
+	exe.hdr.Mode = 0o755
+	app := AppLimits
+	app.RootFile = "package.json"
+	pkg := tfile("package.json", "{}")
+
+	extract := func(t *testing.T, data []byte, lim Limits) (string, error) {
+		tmp := t.TempDir()
+		src := filepath.Join(tmp, "upload")
+		if err := os.WriteFile(src, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		dst := filepath.Join(tmp, "out")
+		_, err = Extract(context.Background(), f, int64(len(data)), dst, lim, now)
+		return dst, err
+	}
+
+	t.Run("symlink and exec kept", func(t *testing.T) {
+		dst, err := extract(t, tarOf(t, true, pkg, exe, tfile("node_modules/next/dist/bin/next", "x"),
+			lnk("node_modules/.bin/next", "../next/dist/bin/next")), app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.Readlink(filepath.Join(dst, "node_modules/.bin/next")); err != nil || got != "../next/dist/bin/next" {
+			t.Fatalf("symlink: %q %v", got, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(dst, "node_modules/.bin/next")); err != nil || string(b) != "x" {
+			t.Fatalf("through symlink: %q %v", b, err)
+		}
+		for name, want := range map[string]fs.FileMode{"bin/run": 0o755, "package.json": 0o644} {
+			if info, err := os.Stat(filepath.Join(dst, name)); err != nil || info.Mode() != want || !info.ModTime().Equal(now) {
+				t.Fatalf("%s: %v %v", name, info, err)
+			}
+		}
+	})
+	t.Run("zip symlink and exec", func(t *testing.T) {
+		dst, err := extract(t, zipOf(t, zent{name: "package.json", body: "{}"}, zent{name: "bin/run", body: "x", mode: 0o755},
+			zent{name: "l", body: "bin/run", mode: os.ModeSymlink | 0o777}), app)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Stat(filepath.Join(dst, "bin/run")); err != nil || info.Mode() != 0o755 {
+			t.Fatalf("bin/run: %v %v", info, err)
+		}
+		if got, err := os.Readlink(filepath.Join(dst, "l")); err != nil || got != "bin/run" {
+			t.Fatalf("symlink: %q %v", got, err)
+		}
+	})
+	t.Run("exec bits dropped without KeepExec", func(t *testing.T) {
+		lim := app
+		lim.KeepExec = false
+		dst, err := extract(t, tarOf(t, true, pkg, exe), lim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Stat(filepath.Join(dst, "bin/run")); err != nil || info.Mode() != 0o644 {
+			t.Fatalf("bin/run: %v %v", info, err)
+		}
+	})
+	t.Run("top folder stripped, links re-checked", func(t *testing.T) {
+		dst, err := extract(t, tarOf(t, true, tdir("node-v26.15.0-linux-x64/"), tfile("node-v26.15.0-linux-x64/bin/node", "n"),
+			lnk("node-v26.15.0-linux-x64/bin/nodejs", "node")), Limits{MaxFiles: 100, MaxBytes: 1 << 20, Symlinks: true, KeepExec: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.Readlink(filepath.Join(dst, "bin/nodejs")); err != nil || got != "node" {
+			t.Fatalf("symlink: %q %v", got, err)
+		}
+		// ".." stays inside the archive but leaves the folder that becomes the root
+		_, err = extract(t, tarOf(t, true, tfile("top/x", "x"), lnk("top/l", "../top/x")), Limits{MaxFiles: 100, MaxBytes: 1 << 20, Symlinks: true})
+		var ae *ArchiveError
+		if !errors.As(err, &ae) {
+			t.Fatalf("link out of the stripped folder: %v", err)
+		}
+	})
+	t.Run("two top entries not stripped", func(t *testing.T) {
+		dst, err := extract(t, tarOf(t, true, tfile("a/x", "1"), tfile("b/x", "2")), Limits{MaxFiles: 100, MaxBytes: 1 << 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(dst, "a/x")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("site limits reject symlinks", func(t *testing.T) {
+		if _, err := extract(t, tarOf(t, true, tfile("index.html", "x"), lnk("l", "index.html")), DefaultLimits); err == nil {
+			t.Fatal("symlink accepted with DefaultLimits")
+		}
+	})
+
+	bad := []struct {
+		name string
+		ents []tent
+		want string
+	}{
+		{"absolute target", []tent{pkg, lnk("link", "/etc/passwd")}, "absolute"},
+		{"escaping target", []tent{pkg, lnk("a/link", "../../x")}, "leaves the root"},
+		{"escape at the top", []tent{pkg, lnk("link", "../x")}, "leaves the root"},
+		{"escape through a link", []tent{pkg, lnk("a/l1", ".."), lnk("l2", "a/l1/..")}, ".. after a name"},
+		{"dot dot in the middle", []tent{pkg, lnk("l", "a/../b")}, ".. after a name"},
+		{"empty target", []tent{pkg, lnk("l", "")}, "empty"},
+		{"written through a link", []tent{pkg, tdir("sub/"), lnk("link", "sub"), tfile("link/f", "x")}, "through a symlink"},
+		{"folder over a link", []tent{pkg, tdir("sub/"), lnk("link", "sub"), tdir("link/")}, "link"},
+		{"link over a file", []tent{pkg, tfile("f", "x"), lnk("f", "pkg")}, "duplicate"},
+		{"hard link", []tent{pkg, {tar.Header{Name: "h", Typeflag: tar.TypeLink, Linkname: "package.json"}, ""}}, `"h"`},
+		{"char device", []tent{pkg, {tar.Header{Name: "null", Typeflag: tar.TypeChar}, ""}}, `"null"`},
+		{"fifo", []tent{pkg, {tar.Header{Name: "pipe", Typeflag: tar.TypeFifo}, ""}}, `"pipe"`},
+		{"root file missing", []tent{tfile("x", "x")}, "package.json is missing"},
+	}
+	for _, c := range bad {
+		t.Run(c.name, func(t *testing.T) {
+			dst, err := extract(t, tarOf(t, true, c.ents...), app)
+			var ae *ArchiveError
+			if !errors.As(err, &ae) || !strings.Contains(ae.Reason, c.want) {
+				t.Fatalf("want ArchiveError with %q, got %v", c.want, err)
+			}
+			if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("dst left behind: %v", err)
+			}
+		})
+	}
+}

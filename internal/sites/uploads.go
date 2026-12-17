@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"sync"
 	"time"
 
@@ -19,9 +20,10 @@ const (
 	uploadSecretLen = 43
 )
 
-// UploadGrant is what a one-time upload URL allows: one upload into SiteID as Principal.
+// UploadGrant is what a one-time upload URL allows: one upload into SiteID or AppID (exactly one is set) as Principal.
 type UploadGrant struct {
 	SiteID    string
+	AppID     string
 	Principal authz.Principal
 	Activate  bool
 	Label     string
@@ -46,6 +48,9 @@ func NewUploadURLs(now func() time.Time) *UploadURLs {
 // Create stores g and returns its secret. ExpiresAt is set to now + UploadURLTTL when it is zero or later.
 // Beyond maxUploadURLs outstanding URLs it gives ErrRateLimited.
 func (u *UploadURLs) Create(g UploadGrant) (string, error) {
+	if (g.SiteID == "") == (g.AppID == "") {
+		return "", errors.New("sites: an upload grant needs exactly one of SiteID and AppID")
+	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return "", err
