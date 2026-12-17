@@ -24,7 +24,7 @@ func init() {
 	Register(Type{
 		ID: NginxReloadFailed, Name: "nginx reload failed", Severity: Critical, HostScoped: true,
 		Description: "nginx could not load a new configuration.",
-		Fields:      []string{"action"},
+		Fields:      []string{"action", "stage"},
 	})
 	Register(Type{
 		ID: NotifyTest, Name: "Test notification", Severity: Info, Internal: true,

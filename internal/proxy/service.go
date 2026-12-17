@@ -119,16 +119,17 @@ func (s *Service) SetLogger(l *slog.Logger) { s.log = l }
 // SetEvents sets the publisher of nginx.reload_failed events (default events.Nop). Call it before the service is used.
 func (s *Service) SetEvents(p events.Publisher) { s.ev = p }
 
-// reloadFailed raises nginx.reload_failed for a change (action) that nginx did not load. The text carries no
-// nginx output: an error line can quote snippet text and notifications leave the instance.
-func (s *Service) reloadFailed(action string, hostIDs []string) {
+// reloadFailed raises nginx.reload_failed for a change (action) that nginx did not load; stage is config_test
+// (nginx -t rejected the config) or reload (the activation failed). The text carries no nginx output: an error
+// line can quote snippet text and notifications leave the instance.
+func (s *Service) reloadFailed(action, stage string, hostIDs []string) {
 	s.ev.Publish(events.Event{
 		Type:    events.NginxReloadFailed,
 		Key:     "nginx",
 		Title:   "nginx did not load the configuration",
 		Message: "nginx did not load the new configuration (" + action + "). Open Settings \u2192 nginx for the error.",
 		HostIDs: hostIDs,
-		Fields:  map[string]string{"action": action},
+		Fields:  map[string]string{"action": action, "stage": stage},
 		Path:    "/settings",
 	})
 }
@@ -240,7 +241,7 @@ func (s *Service) runMany(ctx context.Context, a Actor, dryRun bool, fn func(tx 
 				ids = append(ids, ch.id)
 			}
 		}
-		s.reloadFailed(action, ids)
+		s.reloadFailed(action, "reload", ids)
 	} else {
 		s.listening = streamListens(st.Hosts)
 		s.ev.Resolve(events.NginxReloadFailed, "nginx")
@@ -279,7 +280,7 @@ func (s *Service) Apply(ctx context.Context) error {
 	if err != nil {
 		// Apply runs in the background (startup, certificate reloads): nginx keeps its old config and nobody sees the error.
 		if ctx.Err() == nil {
-			s.reloadFailed("apply", nil)
+			s.reloadFailed("apply", "config_test", nil)
 		}
 		return err
 	}
@@ -287,7 +288,7 @@ func (s *Service) Apply(ctx context.Context) error {
 		p.Discard()
 		s.applied(st)
 		if ctx.Err() == nil {
-			s.reloadFailed("apply", nil)
+			s.reloadFailed("apply", "reload", nil)
 		}
 		return fmt.Errorf("%w: %w", ErrActivateFailed, err)
 	}

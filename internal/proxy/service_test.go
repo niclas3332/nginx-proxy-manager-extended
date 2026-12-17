@@ -116,7 +116,8 @@ func TestReloadEvents(t *testing.T) {
 			t.Fatalf("published %d, resolved %d; want 1, 0", len(rec.published), len(rec.resolved))
 		}
 		e := rec.published[0]
-		if e.Type != events.NginxReloadFailed || e.Key != "nginx" || len(e.HostIDs) != 1 || e.HostIDs[0] != h.Item.ID {
+		if e.Type != events.NginxReloadFailed || e.Key != "nginx" || len(e.HostIDs) != 1 || e.HostIDs[0] != h.Item.ID ||
+			e.Fields["stage"] != "reload" {
 			t.Fatalf("event = %+v", e)
 		}
 
@@ -133,7 +134,7 @@ func TestReloadEvents(t *testing.T) {
 		if err := svc.Apply(ctx); err == nil {
 			t.Fatal("Apply with a failing test succeeded")
 		}
-		if len(rec.published) != 2 || rec.published[1].Fields["action"] != "apply" {
+		if len(rec.published) != 2 || rec.published[1].Fields["action"] != "apply" || rec.published[1].Fields["stage"] != "config_test" {
 			t.Fatalf("published = %+v", rec.published)
 		}
 	})

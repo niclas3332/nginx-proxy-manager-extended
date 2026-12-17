@@ -43,6 +43,10 @@ type Metrics struct {
 	uptimeChecks  *prometheus.CounterVec
 	uptimeDropped prometheus.Counter
 
+	errorLogLines *prometheus.CounterVec
+	errorCauses   *prometheus.CounterVec
+	errorsDropped *prometheus.CounterVec
+
 	mu    sync.Mutex
 	seen  map[string]struct{} // host IDs that may have per-host series
 	names map[string]string   // host ID → name, as last set by SetHosts
@@ -113,8 +117,26 @@ func New() *Metrics {
 			Name: "npme_uptime_records_dropped_total",
 			Help: "Uptime check records not stored because their write failed repeatedly.",
 		}),
+		errorLogLines: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_error_log_lines_total",
+			Help: "nginx error log lines received, by result (classified, ignored, invalid).",
+		}, []string{"result"}),
+		errorCauses: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_errors_total",
+			Help: "Errors (5xx requests, stream errors, system failures), by cause.",
+		}, []string{"cause"}),
+		errorsDropped: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_errors_dropped_total",
+			Help: "Error log lines or error rows lost or finalized early, by reason (queue_full, shutdown, held_full, buffer_full, store_failed).",
+		}, []string{"reason"}),
 		seen:  map[string]struct{}{},
 		names: map[string]string{},
+	}
+	for _, r := range []string{"classified", "ignored", "invalid"} {
+		m.errorLogLines.WithLabelValues(r)
+	}
+	for _, r := range []string{"queue_full", "shutdown", "held_full", "buffer_full", "store_failed"} {
+		m.errorsDropped.WithLabelValues(r)
 	}
 	for _, r := range []string{"queue_full", "parse", "write", "shutdown"} {
 		m.ingestDropped.WithLabelValues(r)
@@ -135,6 +157,7 @@ func New() *Metrics {
 		m.requests, m.duration, m.respBytes, m.reqBytes, m.upstreamErrs, m.hostInfo,
 		m.ingestLines, m.ingestDropped, m.ingestLag, m.mcpToolCalls,
 		m.notifyEvents, m.notifyDropped, m.notifyDeliveries, m.uptimeChecks, m.uptimeDropped,
+		m.errorLogLines, m.errorCauses, m.errorsDropped,
 	)
 	return m
 }
@@ -217,6 +240,43 @@ func (m *Metrics) UptimeCheck(monitorType, result string) {
 
 // UptimeRecordsDropped counts uptime records dropped after their write failed repeatedly.
 func (m *Metrics) UptimeRecordsDropped(n int) { m.uptimeDropped.Add(float64(n)) }
+
+// ErrorLogLine counts one nginx error log line: result is classified, ignored or invalid.
+func (m *Metrics) ErrorLogLine(result string) { m.errorLogLines.WithLabelValues(result).Inc() }
+
+// ErrorCause counts one error with the given cause code.
+func (m *Metrics) ErrorCause(cause string) { m.errorCauses.WithLabelValues(cause).Inc() }
+
+// PrecreateErrorCauses creates the npme_errors_total series of the given cause codes with 0.
+func (m *Metrics) PrecreateErrorCauses(codes []string) {
+	for _, c := range codes {
+		m.errorCauses.WithLabelValues(c)
+	}
+}
+
+// ErrorDropped counts one error log line or error row that was lost or finalized early: reason is queue_full,
+// shutdown, held_full, buffer_full or store_failed.
+func (m *Metrics) ErrorDropped(reason string) { m.errorsDropped.WithLabelValues(reason).Inc() }
+
+// RegisterErrorSpikes adds npme_error_spikes_open (the number of open error spikes). A nil open registers
+// nothing. Call it at most once.
+func (m *Metrics) RegisterErrorSpikes(open func() int) {
+	if open == nil {
+		return
+	}
+	m.reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "npme_error_spikes_open",
+		Help: "Open error spikes.",
+	}, func() (v float64) {
+		defer func() {
+			if r := recover(); r != nil {
+				slog.Error("metrics: error spike count panicked", "panic", r)
+				v = 0
+			}
+		}()
+		return float64(open())
+	}))
+}
 
 // SetHosts sets npme_host_info to the given hosts (ID → name) and deletes all
 // series of hosts that are not listed. The default host "_" always stays.

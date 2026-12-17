@@ -1,0 +1,318 @@
+package errorlog
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+)
+
+// Error log socket reader limits (Ruling 1).
+const (
+	readBuffer     = 8 << 10
+	readQueueSize  = 4096
+	readQueueBytes = 16 << 20
+)
+
+// Sink is where error rows go; *analytics.Service implements it.
+type Sink interface {
+	StoreErrors(ctx context.Context, rows []analytics.ErrorRow) error
+	StoresRequests(hostID string) bool
+}
+
+type Options struct {
+	Store   *store.Store     // config DB: settings, incidents
+	Sink    Sink             // nil: rows are not stored (analytics storage off)
+	Audit   *audit.Logger    // nil: settings updates are not audited
+	Events  events.Publisher // spike events; nil = events.Nop{}
+	Metrics *metrics.Metrics // nil in tests
+	Now     func() time.Time
+	Log     *slog.Logger
+}
+
+// Service turns 5xx requests, nginx error log lines and system failures into error rows and stores them
+// through the Sink.
+type Service struct {
+	o    Options
+	sink Sink
+	m    *metrics.Metrics
+	now  func() time.Time
+	log  *slog.Logger
+	repo *Repo
+
+	hosts      atomic.Pointer[hostIndex]
+	settings   atomic.Pointer[settingsState]
+	settingsMu sync.Mutex // serializes UpdateSettings
+	lastLog    atomic.Int64
+
+	kick chan struct{} // the buffer reached storeBatch rows
+
+	mu        sync.Mutex
+	held      []heldRow              // 5xx access rows waiting for their error line, oldest first
+	causes    map[connKey]*causeLine // classified http error lines by connection
+	causeQ    []*causeLine           // the same lines (and used ones) oldest first
+	buf       []analytics.ErrorRow   // rows waiting for the sink
+	incidents map[string]Incident    // open incidents by host ID
+}
+
+type settingsState struct {
+	s       Settings
+	invalid bool
+}
+
+// hostIndex maps host IDs to names and stream ports to host IDs.
+type hostIndex struct {
+	names map[string]string
+	ports map[int]string
+}
+
+// New creates the service with the default settings; Load reads the stored ones.
+func New(o Options) *Service {
+	if o.Events == nil {
+		o.Events = events.Nop{}
+	}
+	if o.Metrics == nil {
+		o.Metrics = metrics.New()
+	}
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	s := &Service{o: o, sink: o.Sink, m: o.Metrics, now: o.Now, log: o.Log, kick: make(chan struct{}, 1),
+		causes: map[connKey]*causeLine{}, incidents: map[string]Incident{}}
+	if o.Store != nil {
+		s.repo = NewRepo(o.Store, o.Now)
+	}
+	codes := make([]string, len(causes))
+	for i, c := range causes {
+		codes[i] = c.Code
+	}
+	s.m.PrecreateErrorCauses(codes)
+	s.settings.Store(&settingsState{s: DefaultSettings()})
+	s.hosts.Store(&hostIndex{})
+	return s
+}
+
+// Load reads the settings (stored settings that do not parse or validate → defaults, Settings reports them
+// invalid) and the open incidents.
+func (s *Service) Load(ctx context.Context) error {
+	if s.o.Store == nil {
+		return errors.New("errorlog: no config store")
+	}
+	set, invalid, err := LoadSettings(ctx, s.o.Store)
+	if err != nil {
+		return err
+	}
+	if invalid {
+		s.log.Error("errorlog: stored error settings are invalid; the defaults are used until the error settings are saved again")
+	}
+	s.settings.Store(&settingsState{s: set, invalid: invalid})
+	open, err := s.repo.Open(ctx, s.o.Store.DB)
+	if err != nil {
+		return fmt.Errorf("load open error incidents: %w", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clear(s.incidents)
+	for _, i := range open {
+		s.incidents[i.HostID] = i
+	}
+	return nil
+}
+
+// SetHosts takes the host names and the stream ports of the enabled stream hosts. A TCP and a UDP host may share
+// a port and the error line has no protocol, so a shared port maps to the host with protocol tcp or both. It does
+// not block: it is part of the proxy's onApplied hook.
+func (s *Service) SetHosts(st hosts.State) {
+	idx := &hostIndex{names: make(map[string]string, len(st.Hosts)), ports: map[int]string{}}
+	proto := map[int]string{}
+	for _, h := range st.Hosts {
+		idx.names[h.ID] = h.Name
+		if h.Kind != hosts.KindStream || !h.Enabled || h.Stream == nil {
+			continue
+		}
+		if _, ok := idx.ports[h.Stream.Port]; !ok || proto[h.Stream.Port] == "udp" {
+			idx.ports[h.Stream.Port] = h.ID
+			proto[h.Stream.Port] = h.Stream.Protocol
+		}
+	}
+	s.hosts.Store(idx)
+}
+
+// Serve reads error log datagrams from conn until ctx ends, then closes conn: 8 KiB per datagram, a queue of
+// 4096 datagrams and at most 16 MiB.
+func (s *Service) Serve(ctx context.Context, conn *net.UnixConn) {
+	analytics.ServeDatagrams(ctx, conn, analytics.DatagramOptions{
+		BufferSize: readBuffer,
+		QueueSize:  readQueueSize,
+		QueueBytes: readQueueBytes,
+		Handle:     s.HandleDatagram,
+		Dropped:    s.m.ErrorDropped,
+		LogError:   func(_ string, err error) { s.logError("errorlog: read error log socket", err) },
+	})
+}
+
+// Publish turns nginx.reload_failed, cert.order_failed and cert.expiring into one system row per host ID (none →
+// one row without host); other types are ignored. It keeps the publisher contract: it is called under the proxy
+// and certificate mutexes, so it only appends to the buffer under the service's own mutex and never blocks.
+func (s *Service) Publish(e events.Event) {
+	var cause string
+	switch e.Type {
+	case events.NginxReloadFailed:
+		cause = "reload_failed"
+		if e.Fields["stage"] == "config_test" {
+			cause = "config_test_failed"
+		}
+	case events.CertOrderFailed:
+		cause = "certificate_failed"
+	case events.CertExpiring:
+		cause = "certificate_expiring"
+	default:
+		return
+	}
+	ts := e.Time
+	if ts.IsZero() {
+		ts = s.now()
+	}
+	ids := e.HostIDs
+	if len(ids) == 0 {
+		ids = []string{""}
+	}
+	msg := cleanMessage(e.Message)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range ids {
+		s.emit(analytics.ErrorRow{TS: ts.UnixMilli(), HostID: id, Source: "system", Cause: cause, Message: msg})
+	}
+}
+
+// Resolve does nothing: error rows are never resolved.
+func (s *Service) Resolve(string, string) {}
+
+// Settings returns the current settings and whether the stored settings were invalid at Load (until a save).
+func (s *Service) Settings() (Settings, bool) {
+	st := s.settings.Load()
+	return st.s, st.invalid
+}
+
+// UpdateSettings validates and stores in, records the audit entry settings.errors_updated and applies the settings
+// at once. Validation errors are *hosts.ValidationError. With dryRun it only validates and returns in.
+func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip string, in Settings, dryRun bool) (Settings, error) {
+	if err := in.Validate(); err != nil {
+		return Settings{}, err
+	}
+	if dryRun {
+		return in, nil
+	}
+	if s.o.Store == nil {
+		return Settings{}, errors.New("errorlog: no config store")
+	}
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	before, _ := s.Settings()
+	if err := SaveSettings(ctx, s.o.Store, in); err != nil {
+		return Settings{}, err
+	}
+	s.settings.Store(&settingsState{s: in})
+	if s.o.Audit != nil {
+		if err := s.o.Audit.Record(context.WithoutCancel(ctx), actor, ip, "settings.errors_updated", "error_settings", "",
+			map[string]any{"before": before, "after": in}); err != nil {
+			s.log.Error("writing audit entry failed", "action", "settings.errors_updated", "error", err)
+		}
+	}
+	return in, nil
+}
+
+// RunStore finalizes held rows every second and stores the buffer every 2 s or when it reaches 500 rows. When ctx
+// ends it finalizes every held row and stores the buffer within 5 s.
+func (s *Service) RunStore(ctx context.Context) {
+	fin := time.NewTicker(finalizeEvery)
+	defer fin.Stop()
+	st := time.NewTicker(storeEvery)
+	defer st.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			s.finalize(time.Time{})
+			fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finalStoreTimeout)
+			s.flush(fctx, false)
+			cancel()
+			return
+		case <-fin.C:
+			s.finalize(s.now())
+		case <-st.C:
+			s.flush(ctx, true)
+		case <-s.kick:
+			s.flush(ctx, true)
+		}
+	}
+}
+
+// flush hands the buffer to the sink in chunks of storeBatch rows. A chunk that fails because ctx ended goes
+// back into the buffer with the rest when requeue is set (the final store tries again); other failures drop the
+// chunk (store_failed).
+func (s *Service) flush(ctx context.Context, requeue bool) {
+	s.mu.Lock()
+	rows := s.buf
+	s.buf = nil
+	s.mu.Unlock()
+	if s.sink == nil {
+		return
+	}
+	for len(rows) > 0 {
+		n := min(len(rows), storeBatch)
+		err := s.sink.StoreErrors(ctx, rows[:n])
+		if err == nil {
+			rows = rows[n:]
+			continue
+		}
+		if requeue && ctx.Err() != nil {
+			s.requeue(rows)
+			return
+		}
+		for range n {
+			s.m.ErrorDropped("store_failed")
+		}
+		s.logError("errorlog: store error rows", err)
+		rows = rows[n:]
+	}
+}
+
+// requeue puts rows back in front of the buffer; rows beyond maxBuffer are dropped (buffer_full).
+func (s *Service) requeue(rows []analytics.ErrorRow) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	all := slices.Concat(rows, s.buf)
+	if len(all) > maxBuffer {
+		for range len(all) - maxBuffer {
+			s.m.ErrorDropped("buffer_full")
+		}
+		all = all[:maxBuffer]
+	}
+	s.buf = all
+}
+
+// logError logs at most once per minute.
+func (s *Service) logError(msg string, err error) {
+	now := s.now().UnixMilli()
+	last := s.lastLog.Load()
+	if now-last < 60000 || !s.lastLog.CompareAndSwap(last, now) {
+		return
+	}
+	s.log.Error(msg, "error", err)
+}
