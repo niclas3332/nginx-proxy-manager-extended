@@ -26,9 +26,11 @@ async function probe(path: string): Promise<{ status: number; state?: string }> 
 /**
  * The restore was confirmed (202). npme makes a backup of the current state, then restarts. Step 1 polls the restore
  * status until the API stops answering (or answers as the new process: no restore, or 401); step 2 waits until
- * /auth/me answers 200 or 401. Then the user logs in again with an account from the backup.
+ * /auth/me answers 200 or 401. A restored configuration always ends every session, so 401 means the restore was
+ * applied: the user logs in again with an account from the backup. A session that still works (200) means npme
+ * runs with the data from before: onNotApplied, the Backups page shows the result.
  */
-export function RestartWait({ onFailed }: { onFailed: (message: string) => void }) {
+export function RestartWait({ onFailed, onNotApplied }: { onFailed: (message: string) => void; onNotApplied: () => void }) {
   const navigate = useNavigate();
   const [phase, setPhase] = useState<"going-down" | "coming-up">("going-down");
   const [timedOut, setTimedOut] = useState(false);
@@ -37,9 +39,14 @@ export function RestartWait({ onFailed }: { onFailed: (message: string) => void 
   useEffect(() => {
     let stop = false;
     let down = false;
-    const finish = () => {
-      queryClient.clear();
-      void navigate("/login?restored=1", { replace: true });
+    const finish = (applied: boolean) => {
+      if (applied) {
+        queryClient.clear();
+        void navigate("/login?restored=1", { replace: true });
+        return;
+      }
+      void queryClient.invalidateQueries();
+      onNotApplied();
     };
     const tick = async () => {
       if (stop) return;
@@ -59,14 +66,14 @@ export function RestartWait({ onFailed }: { onFailed: (message: string) => void 
           down = true;
           setPhase("coming-up");
         } else if ((r.status === 200 && r.state === "none") || r.status === 401) {
-          finish();
+          finish(r.status === 401);
           return;
         }
       } else {
         const r = await probe("/api/v1/auth/me");
         if (stop) return;
         if (r.status === 200 || r.status === 401) {
-          finish();
+          finish(r.status === 401);
           return;
         }
       }
@@ -77,17 +84,17 @@ export function RestartWait({ onFailed }: { onFailed: (message: string) => void 
       stop = true;
       clearTimeout(t);
     };
-  }, [navigate, onFailed, startedAt]);
+  }, [navigate, onFailed, onNotApplied, startedAt]);
 
   if (timedOut) {
     return (
       <div role="alert" className="space-y-3 text-sm">
         <p className="font-medium">npme did not come back within 15 minutes.</p>
         <p className="text-[13px] text-muted">
-          Check the container logs. If npme is running again, open the login page. A backup of the state before the restore is in the backups folder.
+          Check the container logs. If npme is running again, open the login page; the Backups page shows the result of the restore. A backup of the state before the restore is in the backups folder.
         </p>
         <Button asChild variant="secondary">
-          <a href="/login?restored=1">Go to the login</a>
+          <a href="/login">Go to the login</a>
         </Button>
       </div>
     );

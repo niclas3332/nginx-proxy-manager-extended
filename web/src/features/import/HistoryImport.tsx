@@ -26,6 +26,8 @@ import {
 const skip = "skip";
 const day = (iso: string) => new Date(iso).toISOString().slice(0, 10);
 const dayBefore = (iso: string) => new Date(new Date(iso).getTime() - 24 * 3600 * 1000).toISOString().slice(0, 10);
+/** The API's `to` is exclusive: the last selected day ends at the next midnight (UTC). */
+const endOfDay = (d: string) => new Date(Date.parse(`${d}T00:00:00Z`) + 24 * 3600 * 1000).toISOString();
 
 // ---------------------------------------------------------------- Step 1: URL
 
@@ -93,7 +95,7 @@ function MappingStep({ session }: { session: AccesslogSession }) {
     setPending(true);
     setProblem(null);
     try {
-      await runAccesslogImport({ session_id: session.id, mappings, from: `${from}T00:00:00Z`, to: `${to}T00:00:00Z` });
+      await runAccesslogImport({ session_id: session.id, mappings, from: `${from}T00:00:00Z`, to: endOfDay(to) });
     } catch (e) {
       if (problemCode(e) === "import_session_missing") {
         toast({ tone: "danger", title: "The session has ended", description: "Sessions end after one hour. Read the collector again." });
@@ -147,6 +149,10 @@ function MappingStep({ session }: { session: AccesslogSession }) {
               </TBody>
             </Table>
           </div>
+          <p className="text-[13px] text-muted">
+            Collector hosts set to Skip are not imported, and their requests on the imported days cannot be imported later: npme never imports a day
+            twice.
+          </p>
           {(session.notes ?? []).map((n, i) => (
             <p key={i} className="text-[13px] text-muted">
               {n}

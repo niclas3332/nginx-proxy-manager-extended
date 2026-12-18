@@ -1810,6 +1810,13 @@ components:
     BackupResultBody:
       additionalProperties: false
       properties:
+        apps_moved_aside:
+          description: "Apps the backup does not have: their folders were moved to path instead of being deleted. Delete the folder when you do not need it."
+          items:
+            $ref: "#/components/schemas/RestoreAppBody"
+          type:
+            - array
+            - "null"
         at:
           format: date-time
           type: string
@@ -1829,6 +1836,12 @@ components:
             - partial
             - failed
           type: string
+        warning:
+          description: nginx_config_invalid or nginx_reload_failed when nginx did not load the restored configuration at the first start after the restore; nginx then runs with its last working configuration
+          type: string
+        warning_detail:
+          description: nginx's output for the warning; empty without the hosts:snippets permission (it can quote snippets)
+          type: string
       required:
         - status
         - backup
@@ -1836,6 +1849,9 @@ components:
         - error
         - at
         - include_analytics
+        - apps_moved_aside
+        - warning
+        - warning_detail
       type: object
     BackupRunningBody:
       additionalProperties: false
@@ -7526,6 +7542,20 @@ components:
       required:
         - name
       type: object
+    RestoreAppBody:
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        path:
+          description: Where the restore moved the app's folder (with its data); empty when the app has no folder
+          type: string
+      required:
+        - id
+        - name
+      type: object
     RestoreStatusBody:
       additionalProperties: false
       properties:
@@ -7570,6 +7600,13 @@ components:
         analytics_rows:
           format: int64
           type: integer
+        apps_moved_aside:
+          description: "Apps of this instance that the backup does not have: the restore moves their folders (with their data) to <data>/restore/orphaned-apps-<time> instead of deleting them"
+          items:
+            $ref: "#/components/schemas/RestoreAppBody"
+          type:
+            - array
+            - "null"
         backup:
           type: string
         config_schema:
@@ -7605,6 +7642,7 @@ components:
         - sites_bytes
         - has_analytics
         - analytics_rows
+        - apps_moved_aside
       type: object
     RotateGitKeyOutputBody:
       additionalProperties: false
@@ -7678,7 +7716,7 @@ components:
         session_id:
           type: string
         to:
-          description: "Cut to the end of its UTC day and to native_start; default: native_start"
+          description: "End of the range, exclusive: a time inside a day counts to the end of that day, a midnight is the end itself; the same day as from imports that one day. Capped at native_start; default: native_start"
           format: date-time
           type: string
       required:

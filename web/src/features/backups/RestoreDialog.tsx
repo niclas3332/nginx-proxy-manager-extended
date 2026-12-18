@@ -59,6 +59,22 @@ function Summary({ s }: { s: RestoreSummary }) {
             ))}
         </tbody>
       </table>
+      {s.apps_moved_aside && s.apps_moved_aside.length > 0 && (
+        <div role="note" className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-2.5 text-[13px]">
+          <p className="font-medium">These apps are not in the backup:</p>
+          <ul className="my-1 list-disc pl-5">
+            {s.apps_moved_aside.map((a) => (
+              <li key={a.id}>
+                {a.name} <span className="font-mono text-xs text-muted">{a.id}</span>
+              </li>
+            ))}
+          </ul>
+          <p>
+            The restore removes them. Their folders, with the app data, are moved to <span className="font-mono">restore/orphaned-apps-…</span> in the data
+            folder instead of being deleted.
+          </p>
+        </div>
+      )}
     </div>
   );
 }
@@ -77,6 +93,7 @@ export function RestoreDialog({ name, onClose }: { name: string; onClose: () => 
   const [confirmProblem, setConfirmProblem] = useState<Problem | null>(null);
   const [restarting, setRestarting] = useState(false);
   const [restartFailed, setRestartFailed] = useState<string | null>(null);
+  const [notApplied, setNotApplied] = useState(false);
   const ran = useRef(false);
 
   useEffect(() => {
@@ -88,10 +105,11 @@ export function RestoreDialog({ name, onClose }: { name: string; onClose: () => 
   }, [name]);
 
   const onFailed = useCallback((m: string) => setRestartFailed(m), []);
+  const onNotApplied = useCallback(() => setNotApplied(true), []);
 
   const s = status.data;
   const step = restarting ? "restart" : restoreStep(s);
-  const busyRestarting = step === "restart" && !restartFailed;
+  const busyRestarting = step === "restart" && !restartFailed && !notApplied;
 
   const close = () => {
     if (busyRestarting) return;
@@ -155,7 +173,17 @@ export function RestoreDialog({ name, onClose }: { name: string; onClose: () => 
             <ProblemAlert problem={confirmProblem} />
           </div>
         )}
-        {step === "restart" && (restartFailed ? <ProblemAlert problem={{ status: 500, code: "restore_failed", detail: restartFailed }} /> : <RestartWait onFailed={onFailed} />)}
+        {step === "restart" &&
+          (restartFailed ? (
+            <ProblemAlert problem={{ status: 500, code: "restore_failed", detail: restartFailed }} />
+          ) : notApplied ? (
+            <p role="status" className="text-sm">
+              npme restarted, but your session from before the restore still works, so the restore did not replace the data. Close this dialog: the result
+              is shown under “Last restore” on this page.
+            </p>
+          ) : (
+            <RestartWait onFailed={onFailed} onNotApplied={onNotApplied} />
+          ))}
         {!busyRestarting && (
           <DialogFooter>
             <Button variant="secondary" onClick={close}>

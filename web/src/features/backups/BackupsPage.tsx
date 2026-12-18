@@ -1,6 +1,7 @@
 import { Download, LoaderCircle, RotateCcw, Trash2, Upload } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import type { Problem } from "../../api/client";
+import { CodeBlock } from "../../components/CodeBlock";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
@@ -25,6 +26,7 @@ import {
   useDeleteBackup,
   type Backup,
   type BackupList,
+  type BackupSettingsOutput,
 } from "./api";
 import { BackupSettingsForm } from "./BackupSettingsForm";
 import { canDownload } from "./model";
@@ -210,6 +212,69 @@ function BackupsTable({ list, onRestore, download }: { list: BackupList; onResto
   );
 }
 
+type LastRestore = NonNullable<BackupSettingsOutput["last_restore"]>;
+
+const nginxWarnings: Record<string, string> = {
+  nginx_config_invalid: "nginx rejected the restored configuration at the first start after the restore.",
+  nginx_reload_failed: "nginx did not load the restored configuration at the first start after the restore.",
+};
+
+/**
+ * The result of the last restore when it needs attention: a failure, analytics not restored, nginx not running the
+ * restored configuration, or app folders that were moved aside.
+ */
+function LastRestoreNotice({ lr }: { lr: LastRestore }) {
+  const apps = lr.apps_moved_aside ?? [];
+  if (lr.status === "ok" && !lr.warning && apps.length === 0) return null;
+  const failed = lr.status === "failed";
+  return (
+    <div
+      role={failed ? "alert" : "status"}
+      className={`space-y-2 rounded-lg border px-3.5 py-3 text-sm ${failed ? "border-danger/40 bg-danger-soft" : "border-warn/40 bg-warn-soft"}`}
+    >
+      <p className="font-medium">
+        Last restore ({formatDateTime(lr.at)}, <span className="font-mono text-xs break-all">{lr.backup}</span>):{" "}
+        {failed ? "failed" : lr.status === "partial" ? "configuration restored, analytics not" : "restored"}
+      </p>
+      {failed && (
+        <p>
+          npme runs with the data it had before the restore.{lr.error && <span className="break-words"> Error: {lr.error}</span>}
+        </p>
+      )}
+      {lr.status === "partial" && lr.error && <p className="break-words">{lr.error}</p>}
+      {lr.warning && (
+        <div className="space-y-1.5">
+          <p>
+            {nginxWarnings[lr.warning] ?? lr.warning} nginx runs with its last working configuration, which can lack certificates created after the
+            backup. Fix the hosts, or restore the backup of the state before the restore
+            {lr.pre_restore && (
+              <>
+                {" "}
+                (<span className="font-mono text-xs break-all">{lr.pre_restore}</span>)
+              </>
+            )}
+            .
+          </p>
+          {lr.warning_detail && <CodeBlock text={lr.warning_detail} />}
+        </div>
+      )}
+      {apps.length > 0 && (
+        <div>
+          <p>These apps were not in the backup. Their folders, with the app data, were moved aside instead of being deleted:</p>
+          <ul className="my-1 list-disc pl-5">
+            {apps.map((a) => (
+              <li key={a.id}>
+                {a.name}: <span className="font-mono text-xs break-all">{a.path}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-[13px] text-muted">Delete a folder when you do not need its data any more (see the README, Restore).</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** /backups: create, schedule, download, upload, delete and restore backups of the whole instance. */
 export function BackupsPage() {
   const backups = useBackups();
@@ -220,6 +285,7 @@ export function BackupsPage() {
     <>
       <PageHeader title="Backups" description="Copies of the whole instance: configuration, users, tokens, secrets, site files and optionally analytics." />
       <div className="space-y-6">
+        {settings.data?.last_restore && <LastRestoreNotice lr={settings.data.last_restore} />}
         <QueryState query={backups} loading={<Skeleton className="h-40" />}>
           {(list) => (
             <>

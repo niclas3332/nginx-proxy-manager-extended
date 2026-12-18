@@ -142,7 +142,7 @@ export function LoginPage() {
       )}
       {params.get("restored") === "1" && (
         <p role="status" className="mb-4 rounded-lg border border-ok/30 bg-ok-soft px-3.5 py-2.5 text-sm">
-          Restore finished. Log in with an account from the backup.
+          Restore finished. Log in with an account from the backup. The Backups page shows the details of the restore.
         </p>
       )}
       <form onSubmit={handleSubmit((v) => login.mutate(v))} className="space-y-4" noValidate>

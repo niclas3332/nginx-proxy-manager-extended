@@ -4320,6 +4320,8 @@ export interface components {
             valid: boolean;
         };
         BackupResultBody: {
+            /** @description Apps the backup does not have: their folders were moved to path instead of being deleted. Delete the folder when you do not need it. */
+            apps_moved_aside: components["schemas"]["RestoreAppBody"][] | null;
             /** Format: date-time */
             at: string;
             backup: string;
@@ -4332,6 +4334,10 @@ export interface components {
              * @enum {string}
              */
             status: "ok" | "partial" | "failed";
+            /** @description nginx_config_invalid or nginx_reload_failed when nginx did not load the restored configuration at the first start after the restore; nginx then runs with its last working configuration */
+            warning: string;
+            /** @description nginx's output for the warning; empty without the hosts:snippets permission (it can quote snippets) */
+            warning_detail: string;
         };
         BackupRunningBody: {
             kind: string;
@@ -7350,6 +7356,12 @@ export interface components {
             /** @example Phone */
             name: string;
         };
+        RestoreAppBody: {
+            id: string;
+            name: string;
+            /** @description Where the restore moved the app's folder (with its data); empty when the app has no folder */
+            path?: string;
+        };
         RestoreStatusBody: {
             /**
              * Format: uri
@@ -7372,6 +7384,8 @@ export interface components {
         RestoreSummaryBody: {
             /** Format: int64 */
             analytics_rows: number;
+            /** @description Apps of this instance that the backup does not have: the restore moves their folders (with their data) to <data>/restore/orphaned-apps-<time> instead of deleting them */
+            apps_moved_aside: components["schemas"]["RestoreAppBody"][] | null;
             backup: string;
             /** Format: int64 */
             config_schema: number;
@@ -7431,7 +7445,7 @@ export interface components {
             session_id: string;
             /**
              * Format: date-time
-             * @description Cut to the end of its UTC day and to native_start; default: native_start
+             * @description End of the range, exclusive: a time inside a day counts to the end of that day, a midnight is the end itself; the same day as from imports that one day. Capped at native_start; default: native_start
              */
             to?: string;
         };
