@@ -117,7 +117,7 @@ type importCheckBody struct {
 
 type importSessionBody struct {
 	ID               string            `json:"id"`
-	Source           string            `json:"source" doc:"upload, path or database"`
+	Source           string            `json:"source" doc:"upload, path, database or api"`
 	CreatedAt        time.Time         `json:"created_at"`
 	ExpiresAt        time.Time         `json:"expires_at"`
 	Found            importFoundBody   `json:"found"`
@@ -192,6 +192,24 @@ type openNPMImportDatabaseInput struct {
 
 // Resolve keeps the ResponseWriter for the write deadline.
 func (in *openNPMImportDatabaseInput) Resolve(ctx huma.Context) []error {
+	in.clientInfo.Resolve(ctx)
+	_, in.w = humago.Unwrap(ctx)
+	return nil
+}
+
+type openNPMImportAPIInput struct {
+	clientInfo
+	w    http.ResponseWriter
+	Body struct {
+		URL      string `json:"url" minLength:"1" maxLength:"2048" example:"http://npm.example.test:81" doc:"Address of the NPM admin interface (usually port 81)"`
+		Email    string `json:"email" minLength:"1" maxLength:"254" doc:"Email of an NPM administrator"`
+		Password string `json:"password" minLength:"1" maxLength:"1024" writeOnly:"true" doc:"Used for this call only; never stored or returned"`
+		TOTPCode string `json:"totp_code,omitempty" maxLength:"8" writeOnly:"true" doc:"Current two-factor code, when the NPM account has 2FA"`
+	}
+}
+
+// Resolve keeps the ResponseWriter for the write deadline.
+func (in *openNPMImportAPIInput) Resolve(ctx huma.Context) []error {
 	in.clientInfo.Resolve(ctx)
 	_, in.w = humago.Unwrap(ctx)
 	return nil
@@ -274,6 +292,15 @@ func importError(ctx context.Context, log *slog.Logger, err error) error {
 		return Err(http.StatusUnprocessableEntity, "import_path_unavailable", err.Error(),
 			"Mount NPM's folder read-only at NPME_IMPORT_PATH (default /import), for example -v /path/to/npm:/import:ro, "+
 				"and give a folder inside it.")
+	case errors.Is(err, npmimport.ErrAPIUnreachable):
+		return Err(http.StatusUnprocessableEntity, "npm_api_unreachable", err.Error(),
+			"Check the URL of the NPM admin interface (usually http://<host>:81).")
+	case errors.Is(err, npmimport.ErrAPILogin):
+		return Err(http.StatusUnprocessableEntity, "npm_api_login_failed", err.Error(),
+			"Check the email and password of an NPM administrator.")
+	case errors.Is(err, npmimport.ErrAPI2FA):
+		return Err(http.StatusUnprocessableEntity, "npm_api_2fa_required", err.Error(),
+			"Enter the current code of NPM's two-factor authentication.")
 	case errors.Is(err, npmimport.ErrDatabase):
 		return Err(http.StatusUnprocessableEntity, "npm_database_unreadable", err.Error(),
 			"Check host, port, user, password and database name, or upload NPM's data folder with database.sqlite.")
@@ -490,6 +517,24 @@ func registerNPMImport(h huma.API, d Deps) {
 		sess, err := d.Import.OpenDatabase(ctx, actorOf(ctx, in.ip), npmimport.DBConn{
 			Engine: b.Engine, Host: b.Host, Port: b.Port, User: b.User, Password: b.Password, Name: b.Name,
 		})
+		return opened(ctx, sess, err)
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "open-npm-import-api", Method: http.MethodPost, Path: "/api/v1/import/npm/api",
+		Summary: "Open a running NPM through its API",
+		Description: "Logs in to the admin interface of a running Nginx Proxy Manager 2 and reads its hosts, access lists and certificates. " +
+			"Let's Encrypt certificates come with their key; NPM's API does not return the keys of uploaded certificates, DNS credentials or access list passwords. " +
+			"Replaces the current session. The password and the 2FA code are used for this call only.",
+		Tags:          []string{tag},
+		DefaultStatus: http.StatusCreated,
+	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *openNPMImportAPIInput) (*importSessionOutput, error) {
+		if err := importScope(ctx); err != nil {
+			return nil, err
+		}
+		extendWriteDeadline(in.w)
+		b := in.Body
+		sess, err := d.Import.OpenAPI(ctx, actorOf(ctx, in.ip), npmimport.APIConn{URL: b.URL, Email: b.Email, Password: b.Password, TOTPCode: b.TOTPCode})
 		return opened(ctx, sess, err)
 	})
 

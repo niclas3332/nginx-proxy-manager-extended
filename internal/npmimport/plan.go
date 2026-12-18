@@ -567,13 +567,16 @@ func (p *planner) certificate(ci *certInfo) *Item {
 	}
 	it := &Item{Key: ci.key, Kind: kindCertificate, NPMID: c.ID, Name: ci.name, Enabled: true}
 	ci.item = it
-	if ci.pem == nil && ci.pemErr != nil {
+	if ci.pem == nil && ci.pemErr != nil && !(p.files.FromAPI && c.Provider != "letsencrypt") {
 		it.add(SeverityWarning, "cert_files_invalid", "The certificate files are not usable (%s); they are ignored.", reason(ci.pemErr))
 	}
 	out := certs.Certificate{ID: p.newID(), Name: ci.name}
 
 	if c.Provider != "letsencrypt" {
-		if ci.pem == nil {
+		if ci.pem == nil && p.files.FromAPI {
+			it.add(SeverityBlocking, "certificate_unavailable",
+				"NPM's API does not return the private key of uploaded certificates: upload the certificate in npme after the import, or use the database or folder source.")
+		} else if ci.pem == nil {
 			it.add(SeverityBlocking, "certificate_unavailable",
 				"No usable certificate and key (NPM database or custom_ssl/npm-%d): the certificate cannot be imported.", c.ID)
 		} else {
@@ -585,6 +588,14 @@ func (p *planner) certificate(ci *certInfo) *Item {
 		var cred *Item
 		if c.DNSChallenge {
 			switch {
+			case ci.cred == nil && p.files.FromAPI:
+				msg := "NPM's API does not return DNS credentials. The certificate is imported as uploaded"
+				if ci.pem != nil {
+					msg += " (expires on " + ci.pem.NotAfter.Format("2006-01-02") + ")"
+				}
+				it.add(SeverityWarning, "dns_credentials_not_exported",
+					"%s; create a DNS credential for %s in npme and switch the certificate to DNS validation before then.", msg, cut(c.DNSProvider, 64))
+				fallback = "NPM's API does not return its DNS credentials"
 			case ci.cred == nil:
 				it.add(SeverityWarning, "dns_provider_unmapped",
 					"npme has no DNS provider for NPM's DNS plugin %q, or its credentials are empty; npme cannot renew this certificate with DNS validation.",
@@ -631,6 +642,11 @@ func (p *planner) certificate(ci *certInfo) *Item {
 				it.add(SeverityWarning, "files_unreadable",
 					"%d files in the mounted folder could not be read (permission denied). Give npme read access to NPM's letsencrypt folder, or upload an archive instead.",
 					p.files.Unreadable)
+			}
+			if p.files.FromAPI && c.DNSChallenge && !dnsReady {
+				it.add(SeverityBlocking, "certificate_unavailable",
+					"NPM's API does not return DNS credentials and the certificate files could not be downloaded: create a DNS credential and order the certificate in npme after the import, or use the database or folder source.")
+				break
 			}
 			if wildcard && !dnsReady {
 				it.add(SeverityBlocking, "certificate_unavailable",
@@ -707,6 +723,10 @@ func (p *planner) accessList(a AccessList) *Item {
 		al.Satisfy = "any"
 	}
 	for _, u := range a.Users {
+		if p.files.FromAPI {
+			it.add(SeverityWarning, "user_skipped", "NPM's API hides access list passwords: set the password for %s in npme.", cut(u.Username, 64))
+			continue
+		}
 		try := append(slices.Clone(al.Users), hosts.BasicUser{Username: u.Username, Password: u.Password})
 		if _, err := proxy.CheckAccessList(hosts.AccessList{Name: "check", Satisfy: "all", Users: try}); err != nil {
 			it.add(SeverityWarning, "user_skipped", "User %q skipped: %s.", cut(u.Username, 64), reason(err))

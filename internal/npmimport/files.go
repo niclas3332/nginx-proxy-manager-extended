@@ -43,6 +43,7 @@ type Files struct {
 	CustomSSL                        map[int]PEMPair
 	FoundLetsEncrypt, FoundCustomSSL bool // a letsencrypt/ (live/ or archive/) or custom_ssl/ directory was seen
 	Unreadable                       int  // ReadDir only: entries skipped because of missing permissions
+	FromAPI                          bool // read through NPM's API: it hides keys, DNS credentials and access list passwords
 
 	dir string // <workDir>/<random>, removed by Cleanup
 }

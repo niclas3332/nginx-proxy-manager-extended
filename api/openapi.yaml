@@ -4782,7 +4782,7 @@ components:
           description: "The source had no database.sqlite: open NPM's MySQL/MariaDB or PostgreSQL database next"
           type: boolean
         source:
-          description: upload, path or database
+          description: upload, path, database or api
           type: string
         summary:
           $ref: "#/components/schemas/ImportSummaryBody"
@@ -6370,6 +6370,44 @@ components:
         - endpoint_host
         - endpoint_hash
         - created_at
+      type: object
+    OpenNPMImportAPIInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/OpenNPMImportAPIInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        email:
+          description: Email of an NPM administrator
+          maxLength: 254
+          minLength: 1
+          type: string
+        password:
+          description: Used for this call only; never stored or returned
+          maxLength: 1024
+          minLength: 1
+          type: string
+          writeOnly: true
+        totp_code:
+          description: Current two-factor code, when the NPM account has 2FA
+          maxLength: 8
+          type: string
+          writeOnly: true
+        url:
+          description: Address of the NPM admin interface (usually port 81)
+          examples:
+            - http://npm.example.test:81
+          maxLength: 2048
+          minLength: 1
+          type: string
+      required:
+        - url
+        - email
+        - password
       type: object
     OpenNPMImportDatabaseInputBody:
       additionalProperties: false
@@ -15137,6 +15175,35 @@ paths:
         - bearer: []
         - session: []
       summary: Get the NPM import session
+      tags:
+        - import
+  /api/v1/import/npm/api:
+    post:
+      description: Logs in to the admin interface of a running Nginx Proxy Manager 2 and reads its hosts, access lists and certificates. Let's Encrypt certificates come with their key; NPM's API does not return the keys of uploaded certificates, DNS credentials or access list passwords. Replaces the current session. The password and the 2FA code are used for this call only.
+      operationId: open-npm-import-api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OpenNPMImportAPIInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportSessionOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Open a running NPM through its API
       tags:
         - import
   /api/v1/import/npm/database:

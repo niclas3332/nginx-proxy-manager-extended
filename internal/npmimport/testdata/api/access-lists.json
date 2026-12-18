@@ -1,0 +1,5 @@
+[
+  {"id": 1, "name": "Office", "satisfy_any": true, "pass_auth": false,
+   "items": [{"id": 1, "username": "alice", "password": "", "hint": "x****"}, {"id": 2, "username": "bob", "password": "", "hint": "x****"}],
+   "clients": [{"id": 1, "address": "192.0.2.0/24", "directive": "allow"}, {"id": 2, "address": "198.51.100.7", "directive": "deny"}]}
+]

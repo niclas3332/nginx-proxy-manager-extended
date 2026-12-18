@@ -1,0 +1,5 @@
+[
+  {"id": 1, "domain_names": ["old.example.test"], "forward_scheme": "$scheme", "forward_domain_name": "new.example.test",
+   "forward_http_code": 301, "certificate_id": 0, "preserve_path": true, "ssl_forced": false, "block_exploits": false,
+   "http2_support": false, "hsts_enabled": false, "hsts_subdomains": false, "enabled": true, "advanced_config": ""}
+]

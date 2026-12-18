@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -162,5 +164,74 @@ func TestNPMImportEndToEnd(t *testing.T) {
 	rec = f.do("POST", "/api/v1/import/npm/path", `{"path":"../etc"}`, csrf, cookie)
 	if rec.Code != 422 || decode(t, rec)["code"] != "import_path_unavailable" {
 		t.Errorf("../etc: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestNPMImportAPIEndpoint(t *testing.T) {
+	f := newFixture(t)
+	cookie := f.sessionCookie(t)
+	csrf := map[string]string{"X-NPME-Request": "1"}
+
+	lists := map[string]string{
+		"/api/nginx/proxy-hosts": `[{"id":1,"domain_names":["a.example.test"],"forward_scheme":"http","forward_host":"192.0.2.10","forward_port":8080,
+			"access_list_id":0,"certificate_id":0,"enabled":true,"locations":[]}]`,
+	}
+	npm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/":
+			w.Write([]byte(`{"status":"OK","version":{"major":2,"minor":17,"revision":1}}`))
+		case "/api/tokens":
+			var in struct{ Identity, Secret string }
+			json.NewDecoder(r.Body).Decode(&in)
+			if in.Secret != "fake-secret-value-123" {
+				w.WriteHeader(400)
+				return
+			}
+			w.Write([]byte(`{"token":"fake-npm-token-123"}`))
+		default:
+			if body, ok := lists[r.URL.Path]; ok {
+				w.Write([]byte(body))
+				return
+			}
+			w.Write([]byte(`[]`))
+		}
+	}))
+	defer npm.Close()
+	body := func(password string) string {
+		b, _ := json.Marshal(map[string]string{"url": npm.URL, "email": "admin@example.test", "password": password})
+		return string(b)
+	}
+
+	tok := tokenWith(t, f, authz.Grant{Scope: authz.ScopeSettingsWrite, Kind: authz.KindAll, ID: "*"})
+	if rec := f.do("POST", "/api/v1/import/npm/api", body("fake-secret-value-123"), tok, ""); rec.Code != 403 || decode(t, rec)["code"] != "missing_scope" {
+		t.Fatalf("settings:write only: %d %s", rec.Code, rec.Body)
+	}
+
+	rec := f.do("POST", "/api/v1/import/npm/api", body("fake-secret-value-123"), csrf, cookie)
+	if rec.Code != 201 {
+		t.Fatalf("open: %d %s", rec.Code, rec.Body)
+	}
+	var out struct {
+		Session struct {
+			Source string `json:"source"`
+			Items  []struct {
+				Key string `json:"key"`
+			} `json:"items"`
+		} `json:"session"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Session.Source != "api" || len(out.Session.Items) != 1 || out.Session.Items[0].Key != "proxy_host:1" {
+		t.Errorf("session: %s", rec.Body)
+	}
+
+	rec = f.do("POST", "/api/v1/import/npm/api", body("fake-wrong-password"), csrf, cookie)
+	if m := decode(t, rec); rec.Code != 422 || m["code"] != "npm_api_login_failed" || strings.Contains(rec.Body.String(), "fake-wrong-password") {
+		t.Errorf("wrong password: %d %s", rec.Code, rec.Body)
+	}
+	if strings.Contains(f.logs.String(), "fake-secret-value-123") {
+		t.Errorf("log contains the password")
 	}
 }

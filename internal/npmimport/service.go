@@ -36,6 +36,7 @@ const (
 	SourceUpload   = "upload"
 	SourcePath     = "path"
 	SourceDatabase = "database"
+	SourceAPI      = "api"
 )
 
 // Deps are the services the importer writes through.
@@ -66,7 +67,7 @@ type Check struct {
 // keys, DNS values): callers copy only the item fields listed in Task 7's importItemBody, never the objects.
 type Session struct {
 	ID                   string
-	Source               string // upload | path | database
+	Source               string // upload | path | database | api
 	CreatedAt, ExpiresAt time.Time
 	Found                Found
 	NeedsDatabase        bool
@@ -200,7 +201,7 @@ func (s *Service) OpenUpload(ctx context.Context, a proxy.Actor, r io.Reader) (S
 		return Session{}, err
 	}
 	defer files.Cleanup()
-	return s.open(ctx, a, SourceUpload, files, nil)
+	return s.open(ctx, a, SourceUpload, files, nil, nil)
 }
 
 // OpenPath reads a folder below ImportPath (rel "" = ImportPath itself) and builds a new session.
@@ -218,7 +219,7 @@ func (s *Service) OpenPath(ctx context.Context, a proxy.Actor, rel string) (Sess
 		return Session{}, err
 	}
 	defer files.Cleanup()
-	return s.open(ctx, a, SourcePath, files, nil)
+	return s.open(ctx, a, SourcePath, files, nil, nil)
 }
 
 // resolvePath returns the real directory of rel, which must stay inside the real ImportPath.
@@ -278,16 +279,33 @@ func (s *Service) OpenDatabase(ctx context.Context, a proxy.Actor, c DBConn) (Se
 		files = s.files
 		s.mu.Unlock()
 	}
-	return s.open(ctx, a, SourceDatabase, files, &c)
+	return s.open(ctx, a, SourceDatabase, files, &c, nil)
 }
 
-// open reads the database (files.DBPath, else conn), builds the plan, runs the check loop and installs the
-// session. The caller holds s.busy and removes the files' temporary copy.
-func (s *Service) open(ctx context.Context, a proxy.Actor, source string, files Files, conn *DBConn) (Session, error) {
+// OpenAPI reads a running NPM through its HTTP API. The password and the 2FA code are used for this call only.
+func (s *Service) OpenAPI(ctx context.Context, a proxy.Actor, c APIConn) (Session, error) {
+	if !s.busy.TryLock() {
+		return Session{}, ErrBusy
+	}
+	defer s.busy.Unlock()
+	rctx, cancel := context.WithTimeout(ctx, apiOpenTimeout)
+	defer cancel()
+	snap, files, err := ReadAPI(rctx, newAPIClient(), c)
+	c.Password, c.TOTPCode = "", ""
+	if err != nil {
+		return Session{}, err
+	}
+	return s.open(ctx, a, SourceAPI, files, nil, &snap)
+}
+
+// open reads the database (files.DBPath, else conn) or takes snap (the API source), builds the plan, runs the
+// check loop and installs the session. The caller holds s.busy and removes the files' temporary copy.
+func (s *Service) open(ctx context.Context, a proxy.Actor, source string, files Files, conn *DBConn, snap *Snapshot) (Session, error) {
 	found := Found{LetsEncrypt: files.FoundLetsEncrypt, CustomSSL: files.FoundCustomSSL}
 	var db *sql.DB
 	var err error
 	switch {
+	case snap != nil:
 	case files.DBPath != "":
 		found.Database = "sqlite"
 		db, err = OpenSQLite(files.DBPath)
@@ -300,9 +318,9 @@ func (s *Service) open(ctx context.Context, a proxy.Actor, source string, files 
 		return Session{}, err
 	}
 
-	sess := Session{Source: source, Found: found, NeedsDatabase: db == nil, Check: Check{OK: true}}
+	sess := Session{Source: source, Found: found, NeedsDatabase: db == nil && snap == nil, Check: Check{OK: true}}
 	if db != nil {
-		snap, err := func() (Snapshot, error) {
+		read, err := func() (Snapshot, error) {
 			defer db.Close()
 			rctx, cancel := context.WithTimeout(ctx, dbReadTimeout)
 			defer cancel()
@@ -311,7 +329,11 @@ func (s *Service) open(ctx context.Context, a proxy.Actor, source string, files 
 		if err != nil {
 			return Session{}, err
 		}
-		if sess.Plan, err = s.buildPlan(ctx, snap, files); err != nil {
+		snap = &read
+	}
+	if snap != nil {
+		var err error
+		if sess.Plan, err = s.buildPlan(ctx, *snap, files); err != nil {
 			return Session{}, err
 		}
 		sess.Check = s.check(ctx, a, &sess.Plan)
@@ -325,7 +347,7 @@ func (s *Service) open(ctx context.Context, a proxy.Actor, source string, files 
 	sess.CreatedAt = s.now().UTC()
 	sess.ExpiresAt = sess.CreatedAt.Add(sessionTTL)
 	kept := Files{LetsEncrypt: files.LetsEncrypt, CustomSSL: files.CustomSSL,
-		FoundLetsEncrypt: files.FoundLetsEncrypt, FoundCustomSSL: files.FoundCustomSSL, Unreadable: files.Unreadable}
+		FoundLetsEncrypt: files.FoundLetsEncrypt, FoundCustomSSL: files.FoundCustomSSL, Unreadable: files.Unreadable, FromAPI: files.FromAPI}
 
 	s.mu.Lock()
 	s.dropLocked()

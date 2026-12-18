@@ -232,11 +232,23 @@ func decodeJSON(table string, r row, col string, dst any) error {
 	if !ok || v == nil {
 		return nil
 	}
-	s := strings.TrimSpace(asString(v))
-	if s == "" || s == "null" {
+	var raw []byte
+	switch x := v.(type) {
+	case string:
+		raw = []byte(strings.TrimSpace(x))
+	case []byte:
+		raw = []byte(strings.TrimSpace(string(x)))
+	default: // already decoded (NPM API)
+		b, err := json.Marshal(v)
+		if err != nil {
+			return dbErr("invalid JSON in %s.%s (id %d)", table, col, asInt(r["id"]))
+		}
+		raw = b
+	}
+	if len(raw) == 0 || string(raw) == "null" {
 		return nil
 	}
-	if err := json.Unmarshal([]byte(s), dst); err != nil {
+	if err := json.Unmarshal(raw, dst); err != nil {
 		return dbErr("invalid JSON in %s.%s (id %d)", table, col, asInt(r["id"]))
 	}
 	return nil
@@ -273,7 +285,6 @@ type rawLocation struct {
 
 // ReadDB reads all NPM tables into a snapshot. Soft-deleted rows are skipped.
 func ReadDB(ctx context.Context, db *sql.DB, engine string) (Snapshot, error) {
-	snap := Snapshot{Engine: engine}
 	tables := map[string][]row{}
 	for _, t := range []string{"proxy_host", "redirection_host", "dead_host", "stream", "access_list", "access_list_auth", "access_list_client", "certificate"} {
 		rows, err := readTable(ctx, db, t, t == "proxy_host")
@@ -282,6 +293,12 @@ func ReadDB(ctx context.Context, db *sql.DB, engine string) (Snapshot, error) {
 		}
 		tables[t] = rows
 	}
+	return snapshotFromTables(engine, tables)
+}
+
+// snapshotFromTables converts the rows of the eight NPM tables (database or API) into a snapshot.
+func snapshotFromTables(engine string, tables map[string][]row) (Snapshot, error) {
+	snap := Snapshot{Engine: engine}
 
 	for _, r := range live(tables["proxy_host"]) {
 		d, err := domains("proxy_host", r)

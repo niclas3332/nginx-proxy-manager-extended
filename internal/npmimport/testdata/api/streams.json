@@ -1,0 +1,4 @@
+[
+  {"id": 1, "incoming_port": 5353, "forwarding_host": "192.0.2.20", "forwarding_port": 53, "tcp_forwarding": true,
+   "udp_forwarding": true, "enabled": true, "certificate_id": 0, "meta": {}}
+]

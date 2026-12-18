@@ -1621,6 +1621,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/import/npm/api": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open a running NPM through its API
+         * @description Logs in to the admin interface of a running Nginx Proxy Manager 2 and reads its hosts, access lists and certificates. Let's Encrypt certificates come with their key; NPM's API does not return the keys of uploaded certificates, DNS credentials or access list passwords. Replaces the current session. The password and the 2FA code are used for this call only.
+         */
+        post: operations["open-npm-import-api"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/import/npm/database": {
         parameters: {
             query?: never;
@@ -5878,7 +5898,7 @@ export interface components {
             items: components["schemas"]["ImportItemBody"][] | null;
             /** @description The source had no database.sqlite: open NPM's MySQL/MariaDB or PostgreSQL database next */
             needs_database: boolean;
-            /** @description upload, path or database */
+            /** @description upload, path, database or api */
             source: string;
             summary: components["schemas"]["ImportSummaryBody"];
         };
@@ -6667,6 +6687,25 @@ export interface components {
             label: string;
             /** Format: date-time */
             last_success_at?: string;
+        };
+        OpenNPMImportAPIInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/OpenNPMImportAPIInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Email of an NPM administrator */
+            email: string;
+            /** @description Used for this call only; never stored or returned */
+            password: string;
+            /** @description Current two-factor code, when the NPM account has 2FA */
+            totp_code?: string;
+            /**
+             * @description Address of the NPM admin interface (usually port 81)
+             * @example http://npm.example.test:81
+             */
+            url: string;
         };
         OpenNPMImportDatabaseInputBody: {
             /**
@@ -12670,6 +12709,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "open-npm-import-api": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenNPMImportAPIInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportSessionOutputBody"];
+                };
             };
             /** @description Error */
             default: {

@@ -1,0 +1,7 @@
+[
+  {"id": 1, "provider": "letsencrypt", "nice_name": "a.example.test", "domain_names": ["a.example.test", "www.a.example.test"],
+   "expires_on": "2027-03-01 00:00:00", "meta": {"letsencrypt_email": "admin@example.test", "dns_challenge": false}},
+  {"id": 2, "provider": "letsencrypt", "nice_name": "dns.example.test", "domain_names": ["dns.example.test"],
+   "meta": {"letsencrypt_email": "admin@example.test", "dns_challenge": true, "dns_provider": "cloudflare"}},
+  {"id": 3, "provider": "other", "nice_name": "Own certificate", "domain_names": ["own.example.test"], "meta": {}}
+]

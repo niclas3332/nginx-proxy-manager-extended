@@ -1,0 +1,4 @@
+[
+  {"id": 1, "domain_names": ["gone.example.test"], "certificate_id": 0, "ssl_forced": false, "http2_support": false,
+   "hsts_enabled": false, "hsts_subdomains": false, "enabled": true, "advanced_config": ""}
+]
