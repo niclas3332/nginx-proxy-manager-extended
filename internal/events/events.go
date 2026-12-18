@@ -72,10 +72,10 @@ func (Nop) Resolve(string, string) {}
 var (
 	mu    sync.RWMutex
 	types = map[string]Type{}
-	idRe  = regexp.MustCompile(`^[a-z]+(\.[a-z_]+)+$`)
+	idRe  = regexp.MustCompile(`^[a-z][a-z_]*(\.[a-z_]+)+$`)
 )
 
-// Register adds t. It panics on an ID that does not match ^[a-z]+(\.[a-z_]+)+$ or on a duplicate.
+// Register adds t. It panics on an ID that does not match ^[a-z][a-z_]*(\.[a-z_]+)+$ or on a duplicate.
 func Register(t Type) {
 	if !idRe.MatchString(t.ID) {
 		panic(fmt.Sprintf("events: invalid type ID %q", t.ID))

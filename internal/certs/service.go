@@ -40,6 +40,8 @@ var (
 	ErrNginxRejected = errors.New("nginx rejected the new certificate, nothing was saved")
 	// ErrReloadFailed is wrapped when a change is saved but reloading nginx failed.
 	ErrReloadFailed = errors.New("certificate saved, but reloading nginx failed")
+	// ErrRateLimited: more than 10 DNS credential tests in the last minute.
+	ErrRateLimited = errors.New("too many DNS credential tests, wait a minute")
 )
 
 const (
@@ -48,8 +50,18 @@ const (
 	backoffMax     = 24 * time.Hour
 	minScrubLen    = 4
 	maxLastError   = 4 << 10
-	// checkDNSTimeout bounds the wait for the ACME lock on a credential save (the request ctx has no deadline).
+	// checkDNSTimeout bounds the wait for the ACME lock on a credential save or test (the request ctx has no deadline).
 	checkDNSTimeout = 20 * time.Second
+	// maxCheckError is the longest stored error of a credential test, in bytes.
+	maxCheckError = 300
+	// checkEvery is how often a credential that an ACME certificate uses is tested by the worker.
+	checkEvery = 24 * time.Hour
+	// bgLockWait bounds the wait for the ACME lock of a background test; a running order can take minutes.
+	bgLockWait = 10 * time.Minute
+	testLimit  = 10
+	testWindow = time.Minute
+	// noDomainReason is the error of an untested check when no domain is known.
+	noDomainReason = "No certificate uses this credential yet; give a domain to test."
 )
 
 // systemActor is the actor of background work (issuance and renewal).
@@ -84,15 +96,22 @@ type Service struct {
 	ev    events.Publisher
 	// checkDNS constructs the lego DNS provider from values (CheckDNSProvider); tests replace it.
 	checkDNS func(ctx context.Context, provider string, values map[string]string) error
+	// testDNS creates and removes a TXT record with the values (TestDNSProvider); tests replace it.
+	testDNS func(ctx context.Context, lockWait time.Duration, provider string, values map[string]string, domain string) error
 	// mu serialises all writes. It is never held during an ACME order or a DNS provider check.
 	mu   sync.Mutex
 	kick chan struct{}
+	// checks queues credential IDs for a background test (after a save with values or an import).
+	checks chan string
+	testMu sync.Mutex
+	tests  []time.Time // manual tests of the last minute
 }
 
 func NewService(s *store.Store, repo *Repo, iss Issuer, certsDir string, rl Reloader, a *audit.Logger, now func() time.Time) *Service {
 	return &Service{
 		s: s, repo: repo, iss: iss, dir: certsDir, rl: rl, audit: a, now: now,
-		log: slog.Default(), ev: events.Nop{}, checkDNS: CheckDNSProvider, kick: make(chan struct{}, 1),
+		log: slog.Default(), ev: events.Nop{}, checkDNS: CheckDNSProvider, testDNS: TestDNSProvider,
+		kick: make(chan struct{}, 1), checks: make(chan string, 64),
 	}
 }
 
@@ -440,17 +459,34 @@ func (s *Service) reapply(ctx context.Context) {
 	}
 }
 
-// DeleteCertificate deletes the certificate and its files. ErrInUse while a host references it.
+// HostGuard runs fn in a transaction under the mutex of the host writes and commits when fn returns nil
+// (*proxy.Service.GuardSites). A Reloader that is also a HostGuard makes the in-use check of a certificate delete
+// atomic with host saves.
+type HostGuard interface {
+	GuardSites(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx, st hosts.State) error) error
+}
+
+var _ HostGuard = (*proxy.Service)(nil)
+
+// DeleteCertificate deletes the certificate and its files. ErrInUse while a host references it. The delete runs
+// under the proxy service mutex (lock order certs.mu → proxy mutex), so no host save can start to reference the
+// certificate between the in-use check and the delete.
 func (s *Service) DeleteCertificate(ctx context.Context, a proxy.Actor, id string, dryRun bool) (Certificate, error) {
 	var old Certificate
 	err := s.locked(func() error {
-		err := s.write(ctx, dryRun, func(tx *sql.Tx) error {
+		del := func(tx *sql.Tx) error {
 			var err error
 			if old, err = s.repo.GetCertificate(ctx, tx, id); err != nil {
 				return err
 			}
 			return s.repo.DeleteCertificate(ctx, tx, id)
-		})
+		}
+		var err error
+		if g, ok := s.rl.(HostGuard); ok && !dryRun {
+			err = g.GuardSites(ctx, func(_ context.Context, tx *sql.Tx, _ hosts.State) error { return del(tx) })
+		} else {
+			err = s.write(ctx, dryRun, del)
+		}
 		if err == nil && !dryRun {
 			s.removeFiles(id)
 		}
@@ -545,12 +581,18 @@ func (s *Service) Kick() {
 	}
 }
 
-// Run is the worker: a pass at start, every hour and after Kick, until ctx ends.
+// Run is the worker: a pass at start, every hour and after Kick, until ctx ends. After each pass it tests the DNS
+// credentials that ACME certificates use and were not tested for a day. Background tests queued by saves and
+// imports run in a second goroutine that ends with ctx.
 func (s *Service) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	wg.Go(func() { s.checkLoop(ctx) })
+	defer wg.Wait()
 	t := time.NewTicker(workerInterval)
 	defer t.Stop()
 	for {
 		s.runOnce(ctx)
+		s.dailyChecks(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -610,6 +652,9 @@ func (s *Service) order(ctx context.Context, c Certificate) {
 	var res Issued
 	if err == nil {
 		res, err = s.iss.Issue(ctx, req)
+		if c.Challenge == ChallengeDNS {
+			s.orderCheck(ctx, c, req, err)
+		}
 	}
 	if err != nil && ctx.Err() != nil {
 		return // shutting down: not a failure of the certificate
@@ -770,6 +815,7 @@ func (s *Service) CreateDNSCredential(ctx context.Context, a proxy.Actor, d DNSC
 	}
 	if !dryRun {
 		s.record(ctx, a, "dns_credential.created", "dns_credential", d.ID, credDetails(d))
+		s.QueueCheck(d.ID)
 	}
 	return redact(d), nil
 }
@@ -798,10 +844,11 @@ func (s *Service) UpdateDNSCredential(ctx context.Context, a proxy.Actor, id str
 	if err := s.verifyCredential(ctx, d); err != nil {
 		return DNSCredential{}, err
 	}
+	var cur DNSCredential
 	err = s.locked(func() error {
 		return s.write(ctx, dryRun, func(tx *sql.Tx) error {
-			cur, err := s.repo.GetDNSCredential(ctx, tx, id)
-			if err != nil {
+			var err error
+			if cur, err = s.repo.GetDNSCredential(ctx, tx, id); err != nil {
 				return err
 			}
 			if cur.Name != old.Name || cur.Provider != old.Provider || !maps.Equal(cur.Values, old.Values) {
@@ -815,8 +862,21 @@ func (s *Service) UpdateDNSCredential(ctx context.Context, a proxy.Actor, id str
 	}
 	if !dryRun {
 		s.record(ctx, a, "dns_credential.updated", "dns_credential", id, map[string]any{"before": credDetails(old), "after": credDetails(d)})
+		s.valuesChanged(cur, d)
 	}
 	return redact(d), nil
+}
+
+// valuesChanged runs after a committed save that may have changed the values of a credential: when they changed, an
+// open dns_credential.invalid is resolved (it was about the old values) and a background test is queued.
+func (s *Service) valuesChanged(before, after DNSCredential) {
+	if before.Provider == after.Provider && maps.Equal(before.Values, after.Values) {
+		return
+	}
+	if before.Check.State == CheckInvalid {
+		s.ev.Resolve(events.DNSCredentialInvalid, after.ID)
+	}
+	s.QueueCheck(after.ID)
 }
 
 // DeleteDNSCredential deletes the credential. ErrInUse while a certificate references it.
@@ -1059,9 +1119,11 @@ func (s *Service) Import(ctx context.Context, a proxy.Actor, set ImportSet, dryR
 	}
 	for _, d := range creds {
 		s.record(ctx, a, "dns_credential.created", "dns_credential", d.ID, credDetails(d))
+		s.QueueCheck(d.ID)
 	}
 	for i, d := range updates {
 		s.record(ctx, a, "dns_credential.updated", "dns_credential", d.ID, map[string]any{"before": credDetails(before[i]), "after": credDetails(d)})
+		s.valuesChanged(before[i], d)
 	}
 	for _, c := range list {
 		s.record(ctx, a, "certificate.created", "certificate", c.ID, map[string]any{"after": certDetails(c)})

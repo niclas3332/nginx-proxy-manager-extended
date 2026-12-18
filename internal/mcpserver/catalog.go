@@ -97,6 +97,7 @@ var catalog = []catalogEntry{
 	{op: "create-dns-credential"},
 	{op: "update-dns-credential", notes: []string{noteReplace}},
 	{op: "delete-dns-credential", notes: []string{noteDelete}},
+	{op: "test-dns-credential"},
 
 	{op: "get-analytics-summary"},
 	{op: "get-analytics-timeseries"},
@@ -261,6 +262,7 @@ var openWorld = map[string]bool{
 	"renew-certificate":         true,
 	"create-dns-credential":     true,
 	"update-dns-credential":     true,
+	"test-dns-credential":       true,
 	"test-notification-channel": true,
 	"check-uptime-monitor":      true,
 	"check-site-release":        true,

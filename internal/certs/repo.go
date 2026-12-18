@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"time"
 
 	"github.com/google/uuid"
@@ -241,15 +242,19 @@ func (r *Repo) DeleteCertificate(ctx context.Context, q hosts.DBTX, id string) e
 
 const credCols = "id, name, provider, values_sealed, created_at, updated_at"
 
+const credSelect = credCols + ", check_state, checked_at, check_error, check_domain"
+
 func (r *Repo) scanCred(sc scanner) (DNSCredential, error) {
 	var (
-		d       DNSCredential
-		sealed  string
-		cr, upd int64
+		d                DNSCredential
+		sealed           string
+		cr, upd, checked int64
 	)
-	if err := sc.Scan(&d.ID, &d.Name, &d.Provider, &sealed, &cr, &upd); err != nil {
+	if err := sc.Scan(&d.ID, &d.Name, &d.Provider, &sealed, &cr, &upd,
+		&d.Check.State, &checked, &d.Check.Error, &d.Check.Domain); err != nil {
 		return DNSCredential{}, err
 	}
+	d.Check.CheckedAt = fromMillis(checked)
 	plain, err := r.box.Open(sealed, "dns_credential:"+d.ID)
 	if err != nil {
 		return DNSCredential{}, fmt.Errorf("dns credential %s: open values: %w", d.ID, err)
@@ -270,7 +275,7 @@ func (r *Repo) sealValues(d *DNSCredential) (string, error) {
 }
 
 func (r *Repo) ListDNSCredentials(ctx context.Context, q hosts.DBTX) ([]DNSCredential, error) {
-	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT "+credCols+" FROM dns_credentials ORDER BY name, id"))
+	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT "+credSelect+" FROM dns_credentials ORDER BY name, id"))
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +292,7 @@ func (r *Repo) ListDNSCredentials(ctx context.Context, q hosts.DBTX) ([]DNSCrede
 }
 
 func (r *Repo) GetDNSCredential(ctx context.Context, q hosts.DBTX, id string) (DNSCredential, error) {
-	d, err := r.scanCred(q.QueryRowContext(ctx, r.s.Rebind("SELECT "+credCols+" FROM dns_credentials WHERE id = ?"), id))
+	d, err := r.scanCred(q.QueryRowContext(ctx, r.s.Rebind("SELECT "+credSelect+" FROM dns_credentials WHERE id = ?"), id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return DNSCredential{}, hosts.ErrNotFound
 	}
@@ -312,15 +317,13 @@ func (r *Repo) CreateDNSCredential(ctx context.Context, q hosts.DBTX, d *DNSCred
 		return err
 	}
 	d.CreatedAt, d.UpdatedAt = now, now
+	d.Check = CredentialCheck{State: CheckUntested}
 	return nil
 }
 
+// UpdateDNSCredential replaces name, provider and values. Changed values reset the check to untested.
 func (r *Repo) UpdateDNSCredential(ctx context.Context, q hosts.DBTX, d *DNSCredential) error {
-	var created int64
-	err := q.QueryRowContext(ctx, r.s.Rebind("SELECT created_at FROM dns_credentials WHERE id = ?"), d.ID).Scan(&created)
-	if errors.Is(err, sql.ErrNoRows) {
-		return hosts.ErrNotFound
-	}
+	old, err := r.GetDNSCredential(ctx, q, d.ID)
 	if err != nil {
 		return err
 	}
@@ -328,15 +331,32 @@ func (r *Repo) UpdateDNSCredential(ctx context.Context, q hosts.DBTX, d *DNSCred
 	if err != nil {
 		return err
 	}
+	check := old.Check
+	if old.Provider != d.Provider || !maps.Equal(old.Values, d.Values) {
+		check = CredentialCheck{State: CheckUntested}
+	}
 	now := r.stamp()
-	if _, err := r.exec(ctx, q, "UPDATE dns_credentials SET name = ?, provider = ?, values_sealed = ?, updated_at = ? WHERE id = ?",
-		d.Name, d.Provider, sealed, now.UnixMilli(), d.ID); err != nil {
+	if _, err := r.exec(ctx, q, "UPDATE dns_credentials SET name = ?, provider = ?, values_sealed = ?, updated_at = ?, check_state = ?, checked_at = ?, check_error = ?, check_domain = ? WHERE id = ?",
+		d.Name, d.Provider, sealed, now.UnixMilli(), check.State, toMillis(check.CheckedAt), check.Error, check.Domain, d.ID); err != nil {
 		if store.IsUniqueViolation(err) {
 			return hosts.ErrNameTaken
 		}
 		return err
 	}
-	d.CreatedAt, d.UpdatedAt = fromMillis(created), now
+	d.CreatedAt, d.UpdatedAt, d.Check = old.CreatedAt, now, check
+	return nil
+}
+
+// SetCredentialCheck stores the result of a test of the credential. hosts.ErrNotFound when it is gone.
+func (r *Repo) SetCredentialCheck(ctx context.Context, q hosts.DBTX, id string, c CredentialCheck) error {
+	n, err := r.exec(ctx, q, "UPDATE dns_credentials SET check_state = ?, checked_at = ?, check_error = ?, check_domain = ? WHERE id = ?",
+		c.State, toMillis(c.CheckedAt), c.Error, c.Domain, id)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return hosts.ErrNotFound
+	}
 	return nil
 }
 

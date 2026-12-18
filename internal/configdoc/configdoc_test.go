@@ -239,7 +239,7 @@ func TestDocCoversModel(t *testing.T) {
 		"AccessList.ID": true, "AccessList.CreatedAt": true, "AccessList.UpdatedAt": true,
 		"Network.ID": true, "Network.CreatedAt": true, "Network.UpdatedAt": true,
 		"ProxyProfile.ID": true, "ProxyProfile.CreatedAt": true, "ProxyProfile.UpdatedAt": true,
-		"DNSCredential.ID": true, "DNSCredential.CreatedAt": true, "DNSCredential.UpdatedAt": true,
+		"DNSCredential.ID": true, "DNSCredential.CreatedAt": true, "DNSCredential.UpdatedAt": true, "DNSCredential.Check": true,
 		// status and runtime fields of certificates
 		"Certificate.ID": true, "Certificate.Status": true, "Certificate.NotBefore": true, "Certificate.LastError": true,
 		"Certificate.Failures": true, "Certificate.NextAttemptAt": true, "Certificate.CreatedAt": true, "Certificate.UpdatedAt": true,

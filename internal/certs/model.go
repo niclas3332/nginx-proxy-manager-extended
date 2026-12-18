@@ -66,7 +66,24 @@ func (c Certificate) Due(now time.Time) bool {
 type DNSCredential struct {
 	ID, Name, Provider   string
 	Values               map[string]string
+	Check                CredentialCheck // result of the last test; the repo writes it only through SetCredentialCheck
 	CreatedAt, UpdatedAt time.Time
+}
+
+// Check states of a DNS credential.
+const (
+	CheckOK       = "ok"
+	CheckInvalid  = "invalid"
+	CheckUntested = "untested"
+)
+
+// CredentialCheck is the result of the last real test of a DNS credential: a TXT record created and removed with the
+// provider (manual test, background test, or an order of a certificate that uses it). Error is scrubbed of the values.
+type CredentialCheck struct {
+	State     string // ok, invalid or untested
+	CheckedAt time.Time
+	Error     string
+	Domain    string
 }
 
 // Account is an ACME account at one CA. KeyPEM is sealed in the database.

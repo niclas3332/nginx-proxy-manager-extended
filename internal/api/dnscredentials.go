@@ -62,6 +62,11 @@ func certsError(ctx context.Context, log *slog.Logger, err error) error {
 	case errors.Is(err, certs.ErrIssuanceBusy):
 		return Err(http.StatusServiceUnavailable, "issuance_busy", err.Error(),
 			"A certificate order is running. Try again in a minute.")
+	case errors.Is(err, certs.ErrRateLimited):
+		return huma.ErrorWithHeaders(
+			Err(http.StatusTooManyRequests, "rate_limited", "Too many DNS credential tests: at most 10 per minute.",
+				"Wait a minute and test again."),
+			http.Header{"Retry-After": {"60"}})
 	}
 	if p, ok := contextProblem(log, "certs service", err); ok {
 		return p
@@ -76,13 +81,44 @@ type dnsCredentialInputBody struct {
 	Values   map[string]string `json:"values,omitempty" doc:"Settings by environment variable name; empty values are ignored. Required on create. Values are stored encrypted and never returned. On update: values replace all stored values (send every setting again, also to change one); omit values or send an empty object to keep the stored ones (rename only). Changing the provider needs values."`
 }
 
+type dnsCredentialCheckBody struct {
+	State     string    `json:"state" enum:"ok,invalid,untested" doc:"ok: a test record was created and removed; invalid: the provider refused (see error); untested: no test yet, or no domain to test with"`
+	CheckedAt time.Time `json:"checked_at,omitzero" doc:"When the last test or certificate order ran"`
+	Error     string    `json:"error,omitempty" doc:"Error of the provider (state invalid) or why nothing was tested (state untested), without credential values"`
+	Domain    string    `json:"domain,omitempty" doc:"Domain of the test record (_acme-challenge.<domain>)"`
+}
+
 type dnsCredentialBody struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Provider  string    `json:"provider"`
-	Fields    []string  `json:"fields" doc:"Names of the settings that are set; the values are never returned"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID        string                 `json:"id"`
+	Name      string                 `json:"name"`
+	Provider  string                 `json:"provider"`
+	Fields    []string               `json:"fields" doc:"Names of the settings that are set; the values are never returned"`
+	Check     dnsCredentialCheckBody `json:"check" doc:"Result of the last real test: a manual test, the background test after a save, the daily test, or a certificate order with this credential"`
+	CreatedAt time.Time              `json:"created_at"`
+	UpdatedAt time.Time              `json:"updated_at"`
+}
+
+type testDNSCredentialInput struct {
+	clientInfo
+	ID     string `path:"id"`
+	DryRun bool   `query:"dry_run" doc:"Check the request and return the stored check without testing"`
+	Body   *struct {
+		Domain string `json:"domain,omitempty" maxLength:"253" example:"example.com" doc:"Domain to create the test record for; a leading *. is dropped. Default: the first domain of a certificate that uses the credential"`
+	}
+}
+
+type testDNSCredentialOutput struct {
+	Body struct {
+		Check dnsCredentialCheckBody `json:"check"`
+	}
+}
+
+func dnsCredentialCheckResponse(c certs.CredentialCheck) dnsCredentialCheckBody {
+	state := c.State
+	if state == "" {
+		state = certs.CheckUntested
+	}
+	return dnsCredentialCheckBody{State: state, CheckedAt: c.CheckedAt, Error: c.Error, Domain: c.Domain}
 }
 
 type dnsCredentialChangeOutput struct {
@@ -121,7 +157,7 @@ type updateDNSCredentialInput struct {
 func dnsCredentialResponse(d certs.DNSCredential) dnsCredentialBody {
 	return dnsCredentialBody{
 		ID: d.ID, Name: d.Name, Provider: d.Provider, Fields: slices.Sorted(maps.Keys(d.Values)),
-		CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
+		Check: dnsCredentialCheckResponse(d.Check), CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt,
 	}
 }
 
@@ -203,6 +239,30 @@ func registerDNSCredentials(h huma.API, d Deps) {
 			return nil, certsError(ctx, d.Log, err)
 		}
 		return dnsCredentialChange(http.StatusOK, c, in.DryRun), nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "test-dns-credential", Method: http.MethodPost, Path: "/api/v1/dns-credentials/{id}/test",
+		Summary: "Test a DNS credential",
+		Description: "Creates the TXT record _acme-challenge.<domain> with the stored values and removes it again (no propagation wait, at most 60 s). " +
+			"The result is stored and returned; a refused value is state invalid with the error, not an error answer. Without a domain and without a certificate that uses the credential the state is untested. " +
+			"At most 10 tests per minute (429 rate_limited); 503 issuance_busy while a certificate order holds the ACME lock.",
+		Tags: []string{tag},
+	}, OpMeta{Scope: authz.ScopeCertsWrite}, func(ctx context.Context, in *testDNSCredentialInput) (*testDNSCredentialOutput, error) {
+		if err := requireGlobal(ctx, authz.ScopeCertsWrite); err != nil {
+			return nil, err
+		}
+		domain := ""
+		if in.Body != nil {
+			domain = in.Body.Domain
+		}
+		c, err := d.Certs.TestDNSCredential(ctx, actorOf(ctx, in.ip), in.ID, domain, in.DryRun)
+		if err != nil {
+			return nil, certsError(ctx, d.Log, err)
+		}
+		out := &testDNSCredentialOutput{}
+		out.Body.Check = dnsCredentialCheckResponse(c)
+		return out, nil
 	})
 
 	Register(h, huma.Operation{
