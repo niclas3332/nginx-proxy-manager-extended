@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +29,25 @@ import (
 
 // bcryptCost is low on purpose: nginx checks the hash on every request with basic auth, inside its event loop.
 const bcryptCost = 5
+
+// MaxHashCost is the highest bcrypt cost of a password hash that an import may store: the cost npme uses itself.
+// A higher cost would block an nginx worker on every request with basic auth.
+const MaxHashCost = bcryptCost
+
+var bcryptHashRe = regexp.MustCompile(`^\$2[aby]\$[0-9]{2}\$[./A-Za-z0-9]{53}$`)
+
+// CheckHash checks an imported bcrypt hash: well-formed and a cost of at most MaxHashCost. The error text never
+// contains the hash.
+func CheckHash(h string) error {
+	cost, err := bcrypt.Cost([]byte(h))
+	if err != nil || !bcryptHashRe.MatchString(h) {
+		return errors.New("is not a bcrypt hash")
+	}
+	if cost > MaxHashCost {
+		return fmt.Errorf("has bcrypt cost %d; npme accepts at most %d, because nginx checks the hash on every request", cost, MaxHashCost)
+	}
+	return nil
+}
 
 // ErrActivateFailed is wrapped when the change is committed but activating the new config failed.
 // The database is then ahead of nginx; the next successful apply catches up.
@@ -1037,8 +1057,8 @@ func batchList(al hosts.AccessList, keep bool) (hosts.AccessList, error) {
 			if u.Password != "" || u.PasswordHash == "" {
 				continue
 			}
-			if _, err := bcrypt.Cost([]byte(u.PasswordHash)); err != nil {
-				return hosts.AccessList{}, &hosts.ValidationError{Field: fmt.Sprintf("access_list.users[%d].password_hash", i), Reason: "not a bcrypt hash"}
+			if err := CheckHash(u.PasswordHash); err != nil {
+				return hosts.AccessList{}, &hosts.ValidationError{Field: fmt.Sprintf("access_list.users[%d].password_hash", i), Reason: err.Error()}
 			}
 			kept[i] = u.PasswordHash
 		}

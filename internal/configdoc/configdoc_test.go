@@ -365,14 +365,15 @@ func TestBuildPlan(t *testing.T) {
 	d := Doc{
 		APIVersion: APIVersion, Kind: KindConfig,
 		Networks: []Network{
-			{Name: "office", CIDRs: []string{"192.0.2.0/24"}}, // identical
-			{Name: "lab", CIDRs: []string{"198.51.100.0/25"}}, // changed, used by the admin host
+			{Name: "office", CIDRs: []string{"192.0.2.77/24"}}, // the same prefix, written another way
+			{Name: "lab", CIDRs: []string{"198.51.100.0/25"}},  // changed, used by the admin host
 			{Name: "branch", CIDRs: []string{"203.0.113.0/26"}},
 		},
 		AccessLists: []AccessList{
 			{Name: "staff", Satisfy: "any", PassAuth: true, Users: []AccessUser{{Username: "alice"}, {Username: "bob"}},
 				Rules: []IPRule{{Action: "deny", CIDR: "192.0.2.0/24"}}}, // changed client rule
-			{Name: "guests", Satisfy: "all", Users: []AccessUser{{Username: "dave"}}}, // new user without password
+			{Name: "guests", Satisfy: "all", Users: []AccessUser{{Username: "dave"}}},                                                  // new user without password
+			{Name: "slow", Satisfy: "all", Users: []AccessUser{{Username: "erin", PasswordHash: "$2a$10$" + strings.Repeat("a", 53)}}}, // cost above npme's
 		},
 		Certificates: []Certificate{
 			{Name: "uploaded", Source: certs.SourceCustom, Domains: []string{"up.example.com"}, PEMOmitted: true},
@@ -407,6 +408,7 @@ func TestBuildPlan(t *testing.T) {
 		"network/branch":         {StatusNew, ""},
 		"access_list/staff":      {StatusUpdate, ""},
 		"access_list/guests":     {StatusBlocked, "access_list_password_missing"},
+		"access_list/slow":       {StatusBlocked, "invalid"},
 		"certificate/uploaded":   {StatusBlocked, "certificate_unavailable"},
 		"certificate/fresh-cert": {StatusNew, "cert_reissue"},
 		"host/shop":              {StatusUpdate, ""},
@@ -434,7 +436,7 @@ func TestBuildPlan(t *testing.T) {
 			t.Errorf("%s %q: status %s codes %v, want %s %s", it.Kind, it.Name, it.Status, codes, w.status, w.code)
 		}
 	}
-	if !plan.Blocked || plan.Counts[StatusBlocked] != 7 || plan.Counts[StatusNew] != 3 || plan.Counts[StatusUpdate] != 3 {
+	if !plan.Blocked || plan.Counts[StatusBlocked] != 8 || plan.Counts[StatusNew] != 3 || plan.Counts[StatusUpdate] != 3 {
 		t.Errorf("blocked %v counts %v", plan.Blocked, plan.Counts)
 	}
 

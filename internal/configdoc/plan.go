@@ -3,6 +3,7 @@ package configdoc
 import (
 	"fmt"
 	"maps"
+	"net/netip"
 	"reflect"
 	"slices"
 	"strconv"
@@ -293,6 +294,23 @@ func find[T any](list []T, match func(T) bool) (T, bool) {
 
 // ---- networks, proxy profiles, access lists ----
 
+// sameCIDRs compares two CIDR lists as sets of canonical prefixes (netip.ParsePrefix + Masked), so another spelling,
+// order or a duplicate is no change. A text that does not parse is compared as it is.
+func sameCIDRs(a, b []string) bool {
+	norm := func(in []string) []string {
+		out := make([]string, 0, len(in))
+		for _, c := range in {
+			if p, err := netip.ParsePrefix(c); err == nil {
+				c = p.Masked().String()
+			}
+			out = append(out, c)
+		}
+		slices.Sort(out)
+		return slices.Compact(out)
+	}
+	return slices.Equal(norm(a), norm(b))
+}
+
 func (p *planner) network(dn Network) {
 	n := hosts.Network{Name: dn.Name, CIDRs: slices.Clone(dn.CIDRs)}
 	verr := n.Validate()
@@ -303,7 +321,7 @@ func (p *planner) network(dn Network) {
 	status := StatusNew
 	if old, ok := find(p.cur.Networks, func(x hosts.Network) bool { return x.Name == n.Name }); ok {
 		n.ID, it.ExistingID, status = old.ID, old.ID, StatusUnchanged
-		if !slices.Equal(old.CIDRs, n.CIDRs) {
+		if !sameCIDRs(old.CIDRs, n.CIDRs) {
 			status = StatusUpdate
 			p.adminCheck(it, old.ID)
 		}
@@ -332,7 +350,7 @@ func (p *planner) profile(dp ProxyProfile) {
 	status := StatusNew
 	if old, ok := find(p.cur.ProxyProfiles, func(x hosts.ProxyProfile) bool { return x.Name == pp.Name }); ok {
 		pp.ID, it.ExistingID, status = old.ID, old.ID, StatusUnchanged
-		if old.Kind != pp.Kind || old.Header != pp.Header || !slices.Equal(old.CIDRs, pp.CIDRs) ||
+		if old.Kind != pp.Kind || old.Header != pp.Header || !sameCIDRs(old.CIDRs, pp.CIDRs) ||
 			old.Enabled != pp.Enabled || old.AutoUpdate != pp.AutoUpdate {
 			status = StatusUpdate
 		}
@@ -371,8 +389,8 @@ func (p *planner) accessList(da AccessList) {
 		switch {
 		case u.Password != "":
 		case u.PasswordHash != "":
-			if _, err := bcrypt.Cost([]byte(u.PasswordHash)); err != nil {
-				it.add(SeverityBlocking, "invalid", "User %q: password_hash is not a bcrypt hash.", u.Username)
+			if err := proxy.CheckHash(u.PasswordHash); err != nil {
+				it.add(SeverityBlocking, "invalid", "User %q: password_hash %s.", u.Username, err)
 			}
 		case hashes[u.Username] != "":
 			u.PasswordHash = hashes[u.Username]
