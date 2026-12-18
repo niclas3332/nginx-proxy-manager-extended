@@ -74,8 +74,8 @@ type Target struct {
 // Handoff stores the packed output as a version of the target (Ruling 11). The tar must be read to its end, or the
 // call must return (the pipeline then fails the writer). An error for which the target service published its
 // *.deploy_failed already is marked with apps.MarkEventSent (the builds service then publishes none). lockfiles are
-// the lockfiles of the commit tree for the security scan (P15): non-nil (also empty) for production builds, nil for
-// preview builds.
+// the lockfiles of the commit tree for the security scan (P15); nil for preview builds and when the tree has none
+// (the version's own files are read then, e.g. node_modules/.package-lock.json of an app).
 type Handoff interface {
 	DeploySite(ctx context.Context, b Build, siteID string, tar io.Reader, activate bool, lockfiles []lockfile.File) (versionID string, err error)
 	// DeployApp uploads a prebuilt version and waits for the switch (WaitDeploy) when activate is set.
@@ -165,7 +165,7 @@ type run struct {
 	ws              Workspace
 	wsReady         bool
 	nodeDir, phpDir string
-	lockfiles       []lockfile.File // of the commit tree; nil for preview builds
+	lockfiles       []lockfile.File // of the commit tree; nil for preview builds and when the tree has none
 
 	errTimeout, errDisk error
 }
@@ -352,7 +352,8 @@ func (r *run) execute(ctx context.Context, remote gitsrc.Remote) (Stage, error) 
 
 // readLockfiles reads the lockfiles of the commit tree in the plan's root and install folders for the security scan
 // (P15 Ruling 2b): the build source is deleted after the build and a static output has none. A problem is one npme
-// log line and never fails the build.
+// log line and never fails the build. No lockfile in the tree leaves r.lockfiles nil, so the version's own files are
+// scanned (an app's install writes node_modules/.package-lock.json).
 func (r *run) readLockfiles(fsys fs.FS, plan Plan) {
 	files, infos, err := lockfile.FindFS(fsys, plan.RootDir, plan.InstallDir)
 	if err != nil {
@@ -363,7 +364,9 @@ func (r *run) readLockfiles(fsys fs.FS, plan Plan) {
 			r.log.Note(StageFetch, "lockfiles: %s: %s", in.Path, in.Error)
 		}
 	}
-	r.lockfiles = files
+	if len(files) > 0 {
+		r.lockfiles = files
+	}
 }
 
 // checkRuntimeKind fails an app build whose plan needs the other runtime (Ruling 8).

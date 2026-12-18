@@ -397,6 +397,9 @@ func TestScan(t *testing.T) {
 		if st := e.state(t); err != nil || !ok || inv.Origin != originBuild || st.Status != StatusOK || st.VersionID != "v3" || len(e.findings(t, "open")) != 3 {
 			t.Fatalf("git version: %+v %v %v, state %+v", inv, ok, err, st)
 		}
+		if len(inv.Lockfiles) != 1 || inv.Lockfiles[0].Note != "" {
+			t.Fatalf("build lockfile at the repository root got a note: %+v", inv.Lockfiles)
+		}
 	})
 
 	t.Run("delete", func(t *testing.T) {

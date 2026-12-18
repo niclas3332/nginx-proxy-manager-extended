@@ -60,12 +60,13 @@ func (s *Service) handleHook(ctx context.Context, op hookOp) error {
 }
 
 // recordInventory stores the inventory of a new version: from the build's lockfiles (origin build) or from the
-// version files (origin files). A build inventory is never replaced by a files one (preflight R21).
+// version files (origin files). A build inventory is never replaced by a files one (preflight R21). Build lockfiles
+// come from the commit tree, not from the served version, so they never get the "served publicly" note.
 func (s *Service) recordInventory(ctx context.Context, v lockfile.VersionInfo) error {
 	origin := originBuild
 	var inv lockfile.Inventory
 	if v.Files != nil {
-		inv = lockfile.BuildInventory(v.Files, nil, v.TargetKind == lockfile.KindSite)
+		inv = lockfile.BuildInventory(v.Files, nil, false)
 	} else {
 		old, ok, err := s.repo.Inventory(ctx, s.st.DB, v.TargetKind, v.VersionID)
 		if err != nil {

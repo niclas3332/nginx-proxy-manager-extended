@@ -478,10 +478,17 @@ func TestPipeline(t *testing.T) {
 			t.Fatalf("preview: result %+v, lockfiles %+v", res, e.h.lockfiles)
 		}
 
+		// No lockfile in the tree: nil, so the version's own files are read (site and app alike).
 		e = newPipeEnv(t, files("index.html", "<h1>hi</h1>"))
 		res = e.run(ctx, "b-lock-none")
-		if res.Status != StatusSucceeded || e.h.lockfiles == nil || len(e.h.lockfiles) != 0 {
+		if res.Status != StatusSucceeded || e.h.calls != 1 || e.h.lockfiles != nil {
 			t.Fatalf("no lockfile: result %+v, lockfiles %#v", res, e.h.lockfiles)
+		}
+		e = newPipeEnv(t, files("package.json", `{"scripts":{"start":"node server.js"}}`, "server.js", "//"))
+		e.t = Target{Kind: TargetApp, ID: "app1", UID: 200001, RuntimeKind: "node", RuntimeVersion: "24.11.1", SandboxAvailable: true}
+		res = e.run(ctx, "b-lock-app")
+		if res.Status != StatusSucceeded || e.h.kind != TargetApp || e.h.lockfiles != nil {
+			t.Fatalf("app without lockfile: result %+v, lockfiles %#v\n%s", res, e.h.lockfiles, e.log(t, "b-lock-app"))
 		}
 	})
 
