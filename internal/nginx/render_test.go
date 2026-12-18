@@ -221,9 +221,11 @@ func TestRenderHTTP3(t *testing.T) {
 	b.Domains, b.CertificateID, b.TLS = []string{"b.example.com"}, "cert-1", hosts.TLSOptions{HTTP2: true}
 	off := proxyHost("0190ab12-0000-7000-8000-00000000000c", "10.0.0.7")
 	off.Domains, off.CertificateID = []string{"off.example.com"}, "cert-1" // HTTP/2 off
-	st := hosts.State{Hosts: []hosts.Host{a, b, off}, ReadyCerts: map[string]bool{"cert-1": true}}
+	admin := proxyHost("0190ab12-0000-7000-8000-00000000000d", "")
+	admin.Kind, admin.Proxy, admin.Domains, admin.CertificateID = hosts.KindAdmin, nil, []string{"npme.example.com"}, "cert-1"
+	st := hosts.State{Hosts: []hosts.Host{a, b, off, admin}, ReadyCerts: map[string]bool{"cert-1": true}}
 	o := opts()
-	o.HTTP3 = true
+	o.HTTP3, o.AdminSocket = true, "/run/npme/admin/admin.sock"
 	f := mustRender(t, st, o)
 
 	text := all(f)
@@ -245,8 +247,13 @@ func TestRenderHTTP3(t *testing.T) {
 	if h := string(f["http/"+off.ID+".conf"]); strings.Contains(h, "quic") || strings.Contains(h, "Alt-Svc") {
 		t.Errorf("host with HTTP/2 off has HTTP/3:\n%s", h)
 	}
+	// the admin host keeps its HTTP/2 but never gets HTTP/3 (no Host header over HTTP/3, so no port in its origin)
+	if h := string(f["http/"+admin.ID+".conf"]); !strings.Contains(h, "http2 on;") || strings.Contains(h, "quic") || strings.Contains(h, "Alt-Svc") {
+		t.Errorf("admin host with HTTP/3:\n%s", h)
+	}
 
-	text = all(mustRender(t, st, opts())) // nginx without the HTTP/3 module
+	o.HTTP3 = false // nginx without the HTTP/3 module
+	text = all(mustRender(t, st, o))
 	for _, bad := range []string{"quic", "Alt-Svc", "npme_h3_port"} {
 		if strings.Contains(text, bad) {
 			t.Errorf("HTTP3=false renders %q", bad)

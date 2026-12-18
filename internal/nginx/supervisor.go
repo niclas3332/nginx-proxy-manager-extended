@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -33,14 +35,14 @@ type Supervisor struct {
 	log         *slog.Logger
 
 	// timing, shortened by tests
-	minBackoff, maxBackoff, healthyAfter, stopTimeout, reloadWatch time.Duration
+	minBackoff, maxBackoff, healthyAfter, stopTimeout, reloadWatch, readyTimeout time.Duration
 
 	reloadMu sync.Mutex // one Reload at a time
 	mu       sync.Mutex
 	active   bool
 	starting bool // nginx is being started: proc is not set yet
 	// pendingReload is a Reload that came while starting: the new nginx may have read the old config, so it gets
-	// a SIGHUP once proc is set.
+	// a reload once it is ready (reloadWhenReady).
 	pendingReload bool
 	proc          *os.Process
 	status        Status
@@ -51,7 +53,7 @@ func NewSupervisor(bin, runDir string, conf func() string, log *slog.Logger) *Su
 	return &Supervisor{
 		bin: bin, runDir: runDir, conf: conf, log: log.With("component", "nginx"),
 		minBackoff: time.Second, maxBackoff: 30 * time.Second, healthyAfter: 60 * time.Second, stopTimeout: 10 * time.Second,
-		reloadWatch: 2 * time.Second,
+		reloadWatch: 2 * time.Second, readyTimeout: 60 * time.Second,
 	}
 }
 
@@ -167,15 +169,16 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 	if err := ensureRuntimeDir(s.runDir); err != nil {
 		return err
 	}
+	// starting is set before the config path is read: a Reload from then on is pending and sent once nginx runs.
+	s.mu.Lock()
+	s.starting, s.pendingReload = true, false
+	s.mu.Unlock()
 	cmd := exec.Command(s.bin, "-e", "stderr", "-p", s.runDir+"/", "-c", s.conf(), "-g", "daemon off;")
 	cmd.Env = minimalEnv()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Stdout = &lineLogger{log: s.log}
 	cmd.Stderr = &lineLogger{log: s.log, onLine: s.watchLine}
 	cmd.WaitDelay = 200 * time.Millisecond
-	s.mu.Lock()
-	s.starting, s.pendingReload = true, false
-	s.mu.Unlock()
 	if err := cmd.Start(); err != nil {
 		s.mu.Lock()
 		s.starting, s.pendingReload = false, false
@@ -189,12 +192,10 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 	s.starting, s.pendingReload = false, false
 	s.mu.Unlock()
 	s.log.Info("nginx started", "pid", cmd.Process.Pid)
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
 	if pending {
-		// a config activated while nginx started; a SIGHUP before nginx set its handlers ends it, and the restart
-		// reads the new config as well
-		if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
-			s.log.Warn("reload nginx after start", "error", err)
-		}
+		go s.reloadWhenReady(cmd.Process.Pid, stopWatch)
 	}
 
 	done := make(chan error, 1)
@@ -232,6 +233,33 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 	s.status.Running, s.status.PID = false, 0
 	s.mu.Unlock()
 	return err
+}
+
+// reloadWhenReady sends the Reload that came while nginx started (it may have read the old config) once nginx
+// wrote its pid file (nginx.conf: pid <RunDir>/nginx.pid). nginx sets its signal handlers before it writes the
+// file; a SIGHUP before that would end nginx. It gives up when nginx exits or the file does not appear in time.
+func (s *Supervisor) reloadWhenReady(pid int, stop <-chan struct{}) {
+	want := strconv.Itoa(pid)
+	deadline := time.NewTimer(s.readyTimeout)
+	defer deadline.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if b, err := os.ReadFile(filepath.Join(s.runDir, "nginx.pid")); err == nil && strings.TrimSpace(string(b)) == want {
+			break
+		}
+		select {
+		case <-stop:
+			return
+		case <-deadline.C:
+			s.log.Warn("nginx did not write its pid file in time; a config activated while it started is loaded with the next change")
+			return
+		case <-tick.C:
+		}
+	}
+	if err := s.Reload(); err != nil && !errors.Is(err, ErrNotRunning) {
+		s.log.Warn("reload nginx after start", "error", err)
+	}
 }
 
 // lineLogger logs every complete line written to it at INFO and passes it to onLine (if set).

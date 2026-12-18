@@ -56,7 +56,7 @@ type Options struct {
 	// same server blocks (P16b Ruling 25). "" = no CrowdSec check.
 	CrowdSecBlockDir string
 	// HTTP3: nginx has the HTTP/3 module (nginx -V lists --with-http_v3_module). Every TLS server of a host with HTTP/2
-	// on (the admin host always) then also listens for QUIC on the HTTPS port and advertises it with Alt-Svc.
+	// on (never the admin host) then also listens for QUIC on the HTTPS port and advertises it with Alt-Svc.
 	HTTP3 bool
 	// RedactSnippets renders every custom snippet as a "# snippet hidden" comment. For diffs shown to callers
 	// without hosts:snippets; never for a config that nginx loads.
@@ -469,7 +469,9 @@ func (r *renderer) renderHost(h hosts.Host) error {
 				v.TLS.HSTS += "; includeSubDomains"
 			}
 		}
-		v.TLS.HTTP3 = r.o.HTTP3 && v.TLS.HTTP2
+		// Never on the admin host: an HTTP/3 request has no Host header in nginx, so X-Forwarded-Host would lose the
+		// published port and the admin origin (passkeys, OIDC, OAuth) would break on a port other than 443.
+		v.TLS.HTTP3 = r.o.HTTP3 && v.TLS.HTTP2 && h.Kind != hosts.KindAdmin
 		addrs := []string{strconv.Itoa(r.o.HTTPSPort)}
 		if r.o.IPv6 {
 			addrs = append(addrs, "[::]:"+strconv.Itoa(r.o.HTTPSPort))

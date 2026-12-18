@@ -113,3 +113,45 @@ func childPID(base string, pid int) int {
 	n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
 	return n
 }
+
+// A Reload while nginx starts (here: while the config path is read) is sent once nginx wrote its pid file, never
+// before its signal handlers are set (a SIGHUP then would end nginx).
+func TestSupervisorPendingReload(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs POSIX signals")
+	}
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Skip("/bin/sh missing")
+	}
+	tmp := t.TempDir()
+	run, marker, bin := filepath.Join(tmp, "run"), filepath.Join(tmp, "reloaded"), filepath.Join(tmp, "fake-nginx")
+	// like nginx: the config is read and the handlers are set before the pid file is written
+	script := fmt.Sprintf("#!/bin/sh\nsleep 0.3\ntrap 'touch %q' HUP\ntrap 'exit 0' QUIT\necho $$ > %q\nwhile true; do sleep 0.05; done\n",
+		marker, filepath.Join(run, "nginx.pid"))
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var s *Supervisor
+	first := true
+	s = NewSupervisor(bin, run, func() string {
+		if first { // a config activated while nginx starts
+			first = false
+			if err := s.Reload(); err != ErrNotRunning {
+				t.Errorf("Reload while starting = %v", err)
+			}
+		}
+		return "/nonexistent/nginx.conf"
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s.minBackoff, s.maxBackoff, s.healthyAfter, s.stopTimeout = 10*time.Millisecond, 50*time.Millisecond, time.Minute, 2*time.Second
+	s.reloadWatch = 50 * time.Millisecond
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	waitFor(t, "reload after start", 5*time.Second, func() bool { _, err := os.Stat(marker); return err == nil })
+	if st := s.Status(); st.Restarts != 0 || !st.Running {
+		t.Errorf("status %+v: the pending reload ended nginx", st)
+	}
+	cancel()
+	<-done
+}

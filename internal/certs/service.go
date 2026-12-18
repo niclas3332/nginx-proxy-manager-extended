@@ -632,11 +632,19 @@ func (s *Service) order(ctx context.Context, c Certificate) {
 		next.CertPEM, next.KeyPEM, next.NotBefore, next.NotAfter = res.CertPEM, res.KeyPEM, res.NotBefore, res.NotAfter
 		next.Status, next.Failures, next.LastError, next.NextAttemptAt = StatusValid, 0, "", time.Time{}
 		if err = WriteFiles(s.dir, next); err == nil {
-			// a chain nginx rejects would block every later config change: test it before the row is saved
-			if terr := s.testWithNginx(ctx, c.ID); terr != nil {
-				s.log.Error("nginx rejected the ordered certificate", "certificate", c.ID, "error", terr)
-				err = errors.New(errNginxRejectedOrder)
-			} else {
+			// a chain nginx rejects would block every later config change: test it before the row is saved. Only a
+			// certificate a host uses is rendered, so only then does the test say anything about the new chain.
+			used, uerr := s.repo.exists(ctx, s.s.DB, "SELECT id FROM hosts WHERE certificate_id = ?", c.ID)
+			switch {
+			case uerr != nil:
+				err = fmt.Errorf("check the hosts of the certificate: %w", uerr)
+			case used:
+				if terr := s.testWithNginx(ctx, c.ID); terr != nil {
+					s.log.Error("nginx rejected the ordered certificate", "certificate", c.ID, "error", terr)
+					err = errors.New(errNginxRejectedOrder)
+				}
+			}
+			if err == nil {
 				err = s.repo.UpdateCertificate(ctx, s.s.DB, &next)
 			}
 		}

@@ -534,5 +534,20 @@ func TestRenewTestsWithNginx(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(ts.dir, p.ID, "fullchain.pem")); !os.IsNotExist(err) {
 			t.Fatalf("files of the rejected upload stay: %v", err)
 		}
+
+		// a certificate no host uses is not rendered: it is stored without the nginx test
+		u, err := ts.svc.CreateCertificate(ctx, testActor, acmeCert("unused", "unused.example.com"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts.svc.runOnce(ctx)
+		if got, err := ts.svc.repo.GetCertificate(ctx, s.DB, u.ID); err != nil || got.Status != StatusValid || got.CertPEM == "" {
+			t.Fatalf("unused certificate: %+v %v", got, err)
+		}
+		for _, id := range rl.tested {
+			if id == u.ID {
+				t.Fatal("an unused certificate was tested with nginx")
+			}
+		}
 	})
 }
