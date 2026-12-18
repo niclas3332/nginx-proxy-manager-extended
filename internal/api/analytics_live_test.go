@@ -120,6 +120,7 @@ func TestLiveStream(t *testing.T) {
 	}
 
 	resp := get(tokenWith(t, f, authz.Grant{Scope: authz.ScopeAnalyticsRead, Kind: authz.KindHost, ID: ids[0]}), "")
+	opened := time.Now()
 	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("stream: %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
@@ -190,8 +191,25 @@ func TestLiveStream(t *testing.T) {
 		break
 	}
 
-	// The stream outlives the server's WriteTimeout (1 s) and never sends host B's row.
-	pings, requests := 0, 0
+	// The stream outlives the server's WriteTimeout (1 s): a ping arrives after it. It never sends host B's row.
+	// Every heartbeat checks the credentials again (3 reads and 1 write on the single SQLite connection) while 6 more
+	// streams do the same every 100 ms, so how many beats fit into 2 s depends on the machine (CI under -race: about
+	// one per 750 ms). Lines read before (buffered since the stream opened) are only checked for host B's row.
+	pings, late, requests := 0, 0, 0
+buffered:
+	for {
+		select {
+		case l, ok := <-first:
+			if !ok {
+				t.Fatal("stream ended before the WriteTimeout check")
+			}
+			if l == "event: request" {
+				requests++
+			}
+		default:
+			break buffered
+		}
+	}
 	deadline := time.After(2 * time.Second)
 collect:
 	for {
@@ -203,6 +221,9 @@ collect:
 			switch l {
 			case ": ping":
 				pings++
+				if time.Since(opened) > 1200*time.Millisecond {
+					late++
+				}
 			case "event: request":
 				requests++
 			}
@@ -210,8 +231,8 @@ collect:
 			break collect
 		}
 	}
-	if pings < 10 || requests != 0 {
-		t.Fatalf("after 2 s: %d pings, %d request events", pings, requests)
+	if late < 1 || requests != 0 {
+		t.Fatalf("after 2 s: %d pings (%d after the WriteTimeout), %d request events", pings, late, requests)
 	}
 
 	svc.Live().Close()
