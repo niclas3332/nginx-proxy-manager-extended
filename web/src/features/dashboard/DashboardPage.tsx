@@ -716,7 +716,7 @@ export function DashboardPage() {
             <AttentionCard canCerts={can("certs:read")} canHosts={canHosts} canLogs={can("logs:read", "*")} />
             {can("uptime:read", "*") && <UptimeCard />}
             {can("apps:read", "app", "*") && <AppsCard />}
-            {(can("sites:read") || can("apps:read")) && <SecurityCard />}
+            {(can("sites:read", "site", "*") || can("apps:read", "app", "*")) && <SecurityCard />}
             {canAnalytics && <TopDomainsCard />}
           </div>
           {canHosts && (

@@ -111,7 +111,7 @@ export function SecurityPage() {
     fastUntil,
   );
 
-  const canScan = can("sites:deploy") || can("apps:deploy");
+  const canScan = can("sites:deploy", "site", "*") || can("apps:deploy", "app", "*");
   const o = overview.data;
   const scanDisabled = !o || o.forced_off || !o.enabled || (o.targets ?? []).length === 0;
   const onScan = () =>
