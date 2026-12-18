@@ -402,7 +402,16 @@ func (s *Service) SaveSettings(ctx context.Context, v Settings, key *string, che
 	if after.Enabled && s.st.State == "off" {
 		s.st.State = "starting"
 	}
+	// A new key or Local API: the old outage (and its open event, maybe "key rejected") is about the old settings.
+	resolve := false
+	if keyChanged || before.LAPIURL != after.LAPIURL {
+		resolve = s.published
+		s.failSince, s.published = time.Time{}, false
+	}
 	s.mu.Unlock()
+	if resolve {
+		s.ev.Resolve(events.CrowdSecLAPIUnreachable, "lapi")
+	}
 	s.signal()
 	return before, after, keyChanged, nil
 }
@@ -432,6 +441,10 @@ func setOrDelete(ctx context.Context, st *store.Store, tx *sql.Tx, sealed string
 	}
 	return st.KVSetTx(ctx, tx, keyKey, sealed)
 }
+
+// Nudge asks Run for a step now, without waiting: the scanner's never-block set changed, so the files of
+// addresses that became protected go away at once instead of at the next poll.
+func (s *Service) Nudge() { s.signal() }
 
 func (s *Service) signal() {
 	select {

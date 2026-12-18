@@ -1448,12 +1448,13 @@ npme can act as a CrowdSec bouncer: it takes the ban decisions of a CrowdSec ins
 
 Setup:
 
-1. Run CrowdSec where npme can reach its Local API (LAPI), for example in the same Compose network:
+1. Run CrowdSec where npme can reach its Local API (LAPI): put it in the same Compose file as npme (or in the same Docker network), because the name `crowdsec` in `http://crowdsec:8080` resolves only there:
 
 ```yaml
 services:
   crowdsec:
     image: crowdsecurity/crowdsec:latest
+    container_name: crowdsec
     restart: unless-stopped
     volumes:
       - crowdsec-data:/var/lib/crowdsec/data
@@ -1463,7 +1464,7 @@ volumes:
   crowdsec-config:
 ```
 
-2. Create a key for npme: `docker exec crowdsec cscli bouncers add npme`. The key is shown once.
+2. Create a key for npme: `docker exec crowdsec cscli bouncers add npme` (if your CrowdSec container has another name, use that name). The key is shown once.
 3. Settings → **CrowdSec**: turn on **Block addresses from CrowdSec**, enter the Local API URL (`http://crowdsec:8080`) and the bouncer key, and press **Save**. Saving checks the Local API with the key before CrowdSec turns on. The key is stored encrypted and never shown again. A warning appears when an `http` address points to a public host name or address: then the key crosses the network in plain text.
 
 Settings: **Seconds between syncs** (10 to 300, default 10) and **Decision origins** (`crowdsec`, `cscli`, `CAPI`, `lists`, `console`; none ticked = all). The card shows the state (`ok`, `failing`), how many addresses are blocked from how many decisions, the last success and the skipped decisions, and has **Sync now** (6 times per minute at most) and the list of the current decisions.
@@ -1483,6 +1484,7 @@ Troubleshooting:
 - **Saving says the key was rejected (403)**: create the key again with `cscli bouncers add npme` (or `cscli bouncers delete npme` first) and enter it with **Replace**.
 - **The Local API is not reachable**: check the URL and that both containers are in the same Docker network. Use the container name, not `localhost`.
 - **An address is not blocked**: look at the skipped list in the card (`protected`, `range_too_large`, `limit`) and at Settings → CrowdSec → decisions.
+- **An address is blocked that should not be**: CrowdSec blocks are not listed on the Blocked IPs page (it shows only their number). Open Settings → CrowdSec → **Decisions** and filter by the address to see the scenario and origin. Remove the decision at CrowdSec with `docker exec crowdsec cscli decisions delete --ip <address>` (npme lifts the block at its next sync), or add the address to the scanner allow list (Settings → Scanner blocker, `allow_cidrs`): saving the scanner settings lifts the CrowdSec block at once, and the decision is then counted as skipped (`protected`). **Unblock** on the Blocked IPs page only ends a scanner block.
 
 Metrics: `npme_crowdsec_*` (see [Metrics](#metrics)). The audit log records `settings.crowdsec_updated` and `crowdsec.sync_requested`. The MCP tools are `get_crowdsec_status`, `get_crowdsec_settings`, `update_crowdsec_settings`, `sync_crowdsec` and `list_crowdsec_decisions`; they need `logs:read` (read), `settings:write` (settings) and `scanner:write` (sync).
 

@@ -96,6 +96,10 @@ type Service struct {
 	// opMu serializes every change of a block (database row, in-memory entry and marker files) and the file sync.
 	opMu sync.Mutex
 
+	// onSettings is called after a stored settings change (never under a lock; it must not block). Set once
+	// before Run and the API start (SetOnSettingsSaved).
+	onSettings func()
+
 	queue chan Suspect
 	// recheck (capacity 1) tells Run that the never-block set changed: SetHosts and UpdateSettings send without waiting.
 	recheck chan struct{}
@@ -217,6 +221,10 @@ func (s *Service) SetHosts(st hosts.State) {
 	s.cfgMu.Unlock()
 	s.signalRecheck()
 }
+
+// SetOnSettingsSaved sets f, called after every stored settings change without a lock held (CrowdSec re-applies
+// the never-block set with it). f must not block. Call it before Run and before the API serves requests.
+func (s *Service) SetOnSettingsSaved(f func()) { s.onSettings = f }
 
 // signalRecheck tells Run to release the active blocks inside the never-block set. It never waits.
 func (s *Service) signalRecheck() {
@@ -618,6 +626,9 @@ func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip 
 	s.cfg.Store(buildConfig(in, false, s.state))
 	s.cfgMu.Unlock()
 	s.signalRecheck()
+	if s.onSettings != nil {
+		s.onSettings()
+	}
 	if s.o.Audit != nil {
 		if err := s.o.Audit.Record(context.WithoutCancel(ctx), actor, ip, "settings.scanner_updated", "scanner_settings", "",
 			map[string]any{"before": before, "after": in}); err != nil {

@@ -280,7 +280,7 @@ The client must be able to reach your admin domain: a connector in a cloud servi
 
 ### Block addresses with CrowdSec (optional)
 
-If you run CrowdSec, npme can close the connection of addresses that CrowdSec bans. Create a key with `docker exec crowdsec cscli bouncers add npme`, then enter the Local API address (for example `http://crowdsec:8080`) and the key in **Settings → CrowdSec**. npme only reads the decisions. Details are in the [README](../README.md#crowdsec).
+If you run CrowdSec, npme can close the connection of addresses that CrowdSec bans. CrowdSec must run in the same Compose file or Docker network as npme, with the container name `crowdsec` (the [README](../README.md#crowdsec) has a Compose example; with another name, use that name in the commands). Create a key with `docker exec crowdsec cscli bouncers add npme`, then enter the Local API address (for example `http://crowdsec:8080`) and the key in **Settings → CrowdSec**. npme only reads the decisions. Details are in the [README](../README.md#crowdsec).
 
 ### Put a website online
 

@@ -324,6 +324,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	} else if err := csSvc.Load(ctx); err != nil {
 		log.Error("crowdsec: the block directory cannot be prepared", "dir", csBlockDir, "error", err)
 	}
+	scan.SetOnSettingsSaved(csSvc.Nudge) // an allow-list change lifts CrowdSec blocks at once (non-blocking send)
 	// P16b Ruling 32: the identity services come after the scanner and the token store.
 	tokens := authz.NewTokens(st, now)
 	ssoSvc := sso.New(sso.Options{Store: st, Box: box, Now: now, Log: log})

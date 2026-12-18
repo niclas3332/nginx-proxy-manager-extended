@@ -354,13 +354,18 @@ func TestScannerService(t *testing.T) {
 				s.releaseAllowed(ctx)
 			}
 
-			// An allow_cidrs entry releases the block inside it.
+			// An allow_cidrs entry releases the block inside it (and tells CrowdSec through the hook).
+			nudged := 0
+			s.SetOnSettingsSaved(func() { nudged++ })
 			set := DefaultSettings()
 			set.AllowCIDRs = []string{"203.0.113.40"}
 			if _, err := s.UpdateSettings(ctx, admin, "192.0.2.1", set, false); err != nil {
 				t.Fatal(err)
 			}
 			recheck()
+			if nudged != 1 {
+				t.Fatalf("settings hook called %d times", nudged)
+			}
 			got, err := s.repo.Get(ctx, st.DB, b1.ID)
 			if err != nil || got.ReleasedBy != "allow_list" || got.ReleasedAt.IsZero() || !noFiles(t, dir, "203.0.113.40") ||
 				!hasFiles(t, dir, "203.0.113.41") || s.ActiveCount() != 1 {

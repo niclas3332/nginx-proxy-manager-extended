@@ -324,6 +324,55 @@ func TestSync(t *testing.T) {
 		}
 	})
 
+	t.Run("protected changes between syncs", func(t *testing.T) {
+		f := newFixture(t, sqliteStore(t), filepath.Join(t.TempDir(), "blocks-cs"))
+		p := protector{}
+		f.svc.o.Blocker = p
+		f.enable(t, testKey)
+		f.lapi.set(0, stream([]string{dec(1, "Ip", "ban", "203.0.113.70", "4h"), dec(2, "Ip", "ban", "203.0.113.71", "4h")}, nil), stream(nil, nil))
+		f.svc.step(ctx)
+		if got := names(t, f.dir); len(got) != 4 {
+			t.Fatalf("files %v", got)
+		}
+		p["203.0.113.70"] = true // allow list grew; the next step drops the files without a new decision
+		f.svc.step(ctx)
+		if got := names(t, f.dir); !slices.Equal(got, []string{"203.0.113.71", "::ffff:203.0.113.71"}) || f.svc.Status().Skipped["protected"] != 1 {
+			t.Fatalf("after the allow list change: %v %+v", got, f.svc.Status())
+		}
+		p["203.0.113.71"] = true // also while the Local API fails
+		f.lapi.set(500, "", "")
+		f.svc.step(ctx)
+		if got := names(t, f.dir); len(got) != 0 {
+			t.Fatalf("while failing: %v", got)
+		}
+	})
+
+	t.Run("new key resolves the open event", func(t *testing.T) {
+		f := newFixture(t, sqliteStore(t), filepath.Join(t.TempDir(), "blocks-cs"))
+		f.enable(t, testKey)
+		f.lapi.set(403, "", "")
+		f.svc.step(ctx)
+		if len(f.pub.published) != 1 {
+			t.Fatalf("events %+v", f.pub.published)
+		}
+		f.lapi.set(500, "", "")
+		f.enable(t, "another-fake-key-42") // the Local API still fails, with another cause
+		if !slices.Equal(f.pub.resolved, []string{events.CrowdSecLAPIUnreachable + "/lapi"}) {
+			t.Fatalf("resolved %v", f.pub.resolved)
+		}
+		f.svc.step(ctx)
+		f.clk.t = f.clk.t.Add(4 * time.Minute)
+		f.svc.step(ctx)
+		if len(f.pub.published) != 1 {
+			t.Fatal("a new outage was announced before 5 minutes")
+		}
+		f.clk.t = f.clk.t.Add(time.Minute)
+		f.svc.step(ctx)
+		if len(f.pub.published) != 2 || f.pub.published[1].Fields["error"] != "HTTP 500" {
+			t.Fatalf("new outage: %+v", f.pub.published)
+		}
+	})
+
 	t.Run("limit", func(t *testing.T) {
 		f := newFixture(t, sqliteStore(t), filepath.Join(t.TempDir(), "blocks-cs"))
 		f.enable(t, testKey)

@@ -17,6 +17,7 @@ import { toast } from "../../components/ui/toast";
 import { formatDateTime, formatNumber, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { useCrowdSecStatus } from "../settings/crowdsec";
 import { useHostNames } from "../uptime/api";
 import { useScannerBlocks, useScannerSettings, useScannerStatus, useUnblockIP, type ScannerBlock, type ScannerStatus, type ScannerSuspect } from "./api";
 import { BlockDialog } from "./BlockDialog";
@@ -100,7 +101,20 @@ function Ends({ b, state }: { b: ScannerBlock; state: State }) {
   return b.expires_at ? <span title={formatDateTime(b.expires_at)}>{formatRelative(b.expires_at)}</span> : <span className="text-muted">until unblocked</span>;
 }
 
-function UnblockButton({ b }: { b: ScannerBlock }) {
+/** Shown while CrowdSec is on: its blocks are separate and not listed on this page. */
+function CrowdSecNote({ addresses }: { addresses: number }) {
+  return (
+    <p role="note" className="text-[13px] text-muted">
+      CrowdSec blocks {formatNumber(addresses)} more {addresses === 1 ? "address" : "addresses"}, separately from this list. See{" "}
+      <Link to="/settings#crowdsec" className="font-medium text-accent hover:underline">
+        Settings → CrowdSec → Decisions
+      </Link>
+      .
+    </p>
+  );
+}
+
+function UnblockButton({ b, crowdsec }: { b: ScannerBlock; crowdsec: boolean }) {
   const unblock = useUnblockIP();
   return (
     <ConfirmDialog
@@ -110,7 +124,11 @@ function UnblockButton({ b }: { b: ScannerBlock }) {
         </Button>
       }
       title={`Unblock ${b.ip}?`}
-      description="nginx answers this address again from its next request on, and its scanner score starts from zero."
+      description={
+        crowdsec
+          ? "The scanner blocker releases this address from its next request on, and its scanner score starts from zero. If CrowdSec also bans it, it stays blocked; check Settings → CrowdSec → Decisions."
+          : "nginx answers this address again from its next request on, and its scanner score starts from zero."
+      }
       confirmLabel="Unblock"
       onConfirm={() => unblock.mutateAsync(b.id).then(() => toast({ title: "Address unblocked", description: b.ip }))}
       pending={unblock.isPending}
@@ -119,7 +137,19 @@ function UnblockButton({ b }: { b: ScannerBlock }) {
   );
 }
 
-function BlocksTable({ blocks, state, canWrite, hostNames }: { blocks: ScannerBlock[]; state: State; canWrite: boolean; hostNames: Map<string, string> | null }) {
+function BlocksTable({
+  blocks,
+  state,
+  canWrite,
+  hostNames,
+  crowdsec,
+}: {
+  blocks: ScannerBlock[];
+  state: State;
+  canWrite: boolean;
+  hostNames: Map<string, string> | null;
+  crowdsec: boolean;
+}) {
   const actions = state === "active" && canWrite;
   return (
     <Table>
@@ -175,7 +205,7 @@ function BlocksTable({ blocks, state, canWrite, hostNames }: { blocks: ScannerBl
             </TD>
             {actions && (
               <TD className="text-right">
-                <UnblockButton b={b} />
+                <UnblockButton b={b} crowdsec={crowdsec} />
               </TD>
             )}
           </TR>
@@ -185,7 +215,7 @@ function BlocksTable({ blocks, state, canWrite, hostNames }: { blocks: ScannerBl
   );
 }
 
-function BlockList({ state, canWrite, hostNames }: { state: State; canWrite: boolean; hostNames: Map<string, string> | null }) {
+function BlockList({ state, canWrite, hostNames, crowdsec }: { state: State; canWrite: boolean; hostNames: Map<string, string> | null; crowdsec: boolean }) {
   const blocks = useScannerBlocks(state);
   const list = blocks.data?.pages.flatMap((p) => p.blocks) ?? [];
   if (blocks.isPending) return <SkeletonRows rows={4} />;
@@ -213,7 +243,7 @@ function BlockList({ state, canWrite, hostNames }: { state: State; canWrite: boo
   }
   return (
     <>
-      <BlocksTable blocks={list} state={state} canWrite={canWrite} hostNames={hostNames} />
+      <BlocksTable blocks={list} state={state} canWrite={canWrite} hostNames={hostNames} crowdsec={crowdsec} />
       <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
         <span>
           {formatNumber(list.length)} {list.length === 1 ? "block" : "blocks"}
@@ -329,6 +359,8 @@ export function BlockedIPsPage() {
   const state: State = sp.get("state") === "released" ? "released" : "active";
   const status = useScannerStatus(allowed);
   const settings = useScannerSettings(allowed);
+  const crowdsec = useCrowdSecStatus(allowed);
+  const crowdsecOn = crowdsec.data !== undefined && crowdsec.data.state !== "off";
   const hostNames = useHostNames();
   const [blocking, setBlocking] = useState<{ ip: string } | null>(null);
   const qc = useQueryClient();
@@ -370,6 +402,7 @@ export function BlockedIPsPage() {
             <Tiles status={status.data} />
           </>
         )}
+        {crowdsecOn && <CrowdSecNote addresses={crowdsec.data?.addresses ?? 0} />}
         <section aria-label="Blocks">
           <div className="mb-4 flex items-center gap-2">
             <Tabs value={state} onValueChange={(v) => setSp(v === "released" ? { state: v } : {}, { replace: true })}>
@@ -392,7 +425,7 @@ export function BlockedIPsPage() {
               <RotateCw className={fetching ? "animate-spin" : undefined} aria-hidden />
             </Button>
           </div>
-          <BlockList key={state} state={state} canWrite={canWrite} hostNames={hostNames} />
+          <BlockList key={state} state={state} canWrite={canWrite} hostNames={hostNames} crowdsec={crowdsecOn} />
         </section>
         {status.data && (
           <Watching
