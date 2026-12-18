@@ -207,7 +207,7 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 // evaluateAll runs one evaluation of every host (Ruling 8): it opens incidents (not in the first 30 minutes after
-// New), updates open ones and closes them after 10 evaluations without the spike condition. The decisions are made
+// New unless Load seeded the series from analytics), updates open ones and closes them after 10 evaluations without the spike condition. The decisions are made
 // under s.mu; the database writes and events follow without it. With spike detection off nothing happens and open
 // incidents stay as they are. While the open incidents are not loaded (Load failed) it loads them first and does
 // nothing when that fails.
@@ -224,7 +224,7 @@ func (s *Service) evaluateAll(ctx context.Context) {
 	}
 	now := s.now()
 	minute := now.UnixMilli() / minuteMS
-	canOpen := now.Sub(s.started) >= warmUp
+	canOpen := s.seeded.Load() || now.Sub(s.started) >= warmUp
 	var steps []spikeStep
 
 	s.mu.Lock()

@@ -39,6 +39,9 @@ type Options struct {
 	Audit   *audit.Logger    // nil: settings updates are not audited
 	Events  events.Publisher // spike events; nil = events.Nop{}
 	Metrics *metrics.Metrics // nil in tests
+	// History returns the hourly requests and 5xx responses per host from the analytics rollups (Query.HostHours of
+	// every host); nil when analytics storage is off. Load seeds the spike baselines from it.
+	History func(ctx context.Context, from, to time.Time) ([]analytics.HostHour, error)
 	Now     func() time.Time
 	Log     *slog.Logger
 }
@@ -53,7 +56,9 @@ type Service struct {
 	log  *slog.Logger
 	repo *Repo
 
-	started time.Time // New; no spike opens in the first 30 minutes after it
+	started time.Time // New; no spike opens in the first 30 minutes after it unless seeded
+	// seeded is set once Load filled the series of the last 24 h from the analytics rollups: spikes may open at once.
+	seeded atomic.Bool
 
 	hosts      atomic.Pointer[hostIndex]
 	settings   atomic.Pointer[settingsState]
@@ -129,8 +134,74 @@ func (s *Service) Load(ctx context.Context) error {
 		s.log.Error("errorlog: stored error settings are invalid; the defaults are used until the error settings are saved again")
 	}
 	s.settings.Store(&settingsState{s: set, invalid: invalid})
-	return s.loadOpen(ctx)
+	if err := s.loadOpen(ctx); err != nil {
+		return err
+	}
+	s.seed(ctx)
+	return nil
 }
+
+// seed fills the minute buckets of the last 24 h before now from the hourly analytics rollups: each hour's requests
+// and 5xx responses spread evenly over its minutes (the current hour over its minutes up to now). Minutes after the
+// start of an open incident are marked as incident minutes. On success spike detection needs no warm-up; without
+// History or when the query fails the 30-minute warm-up stays.
+func (s *Service) seed(ctx context.Context) {
+	if s.o.History == nil {
+		return
+	}
+	now := s.now()
+	cur := now.UnixMilli() / minuteMS
+	first := cur - seriesMinutes + 1
+	from := time.UnixMilli(first * minuteMS).UTC().Truncate(time.Hour)
+	rows, err := s.o.History(ctx, from, now)
+	if err != nil {
+		s.log.Warn("errorlog: reading the traffic of the last 24 hours failed; spike detection starts after 30 minutes", "error", err)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range rows {
+		if r.HostID == "" || r.Requests <= 0 {
+			continue
+		}
+		start := r.Hour / minuteMS
+		end := min(start+60, cur)
+		n := end - start
+		if n <= 0 {
+			continue
+		}
+		h := s.seriesFor(r.HostID)
+		for i := range n {
+			m := start + i
+			if m < first {
+				continue
+			}
+			b := &h.buckets[m%seriesMinutes]
+			if b.minute != m {
+				*b = bucket{minute: m}
+			}
+			b.requests = addCapped(b.requests, share(r.Requests, n, i))
+			b.errors = addCapped(b.errors, share(r.Errors, n, i))
+		}
+	}
+	for _, h := range s.series {
+		if h.incident != nil {
+			mark(h, h.incident.StartedAt.UnixMilli()/minuteMS, cur-1)
+		}
+	}
+	s.seeded.Store(true)
+}
+
+// share is minute i's part of total spread over n minutes; the parts add up to total.
+func share(total, n, i int64) int64 {
+	p := total / n
+	if i < total%n {
+		p++
+	}
+	return p
+}
+
+func addCapped(a uint32, b int64) uint32 { return uint32(min(int64(a)+max(b, 0), int64(^uint32(0)))) }
 
 // loadOpen puts the open incidents into the host series and sets openLoaded.
 func (s *Service) loadOpen(ctx context.Context) error {

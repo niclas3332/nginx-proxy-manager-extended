@@ -291,4 +291,40 @@ func TestSpike(t *testing.T) {
 			t.Fatalf("calls %v", calls)
 		}
 	})
+
+	t.Run("seeded from analytics", func(t *testing.T) {
+		// A restart with analytics: the last 24 h come from the hourly rollups (h1 at 1 %), so a burst right after
+		// the start opens an incident without the 30-minute warm-up.
+		start := time.UnixMilli(m0 * 60000).UTC()
+		lst := openStore(t)
+		clk, pub := &fakeClock{t: start}, &recPub{}
+		var asked [2]time.Time
+		hist := func(_ context.Context, from, to time.Time) ([]analytics.HostHour, error) {
+			asked = [2]time.Time{from, to}
+			var out []analytics.HostHour
+			for h := from; h.Before(to); h = h.Add(time.Hour) {
+				out = append(out, analytics.HostHour{HostID: "h1", Hour: h.UnixMilli(), Requests: 6000, Errors: 60},
+					analytics.HostHour{HostID: "", Hour: h.UnixMilli(), Requests: 6000, Errors: 6000})
+			}
+			return out, nil
+		}
+		sd := &spikeEnv{t: t, s: New(Options{Store: lst, Events: pub, Now: clk.now, History: hist}), clk: clk, pub: pub, st: lst}
+		if err := sd.s.Load(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if !asked[1].Equal(start) || start.Sub(asked[0]) < 24*time.Hour-time.Minute {
+			t.Fatalf("history range = %v", asked)
+		}
+		sd.s.SetHosts(hosts.State{Hosts: []hosts.Host{{ID: "h1", Name: "shop.example.test", Kind: hosts.KindProxy, Enabled: true}}})
+		for m := m0; m < m0+5; m++ {
+			sd.traffic(m, "h1", 100, 30, true)
+		}
+		sd.eval(m0 + 5)
+		if calls, _ := sd.pub.take(); !slices.Equal(calls, []string{"resolve errors.spike_ended h1", "publish errors.spike"}) {
+			t.Fatalf("calls %v", calls)
+		}
+		if inc := sd.open(); len(inc) != 1 || inc[0].BaselineBP != 100 {
+			t.Fatalf("incidents = %+v", inc)
+		}
+	})
 }

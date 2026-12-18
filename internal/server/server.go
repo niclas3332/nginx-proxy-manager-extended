@@ -309,11 +309,21 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	})
 	// Error reporting: without analytics storage the sink stays a plain nil (a typed nil *analytics.Service would
 	// be called). Unreadable settings → the defaults.
-	var sink errorlog.Sink
+	var (
+		sink    errorlog.Sink
+		history func(ctx context.Context, from, to time.Time) ([]analytics.HostHour, error)
+	)
 	if adb != nil {
 		sink = an
+		if q := an.Query(); q != nil {
+			// the spike baselines start from the rollups of the last 24 h, so no warm-up after a restart
+			history = func(ctx context.Context, from, to time.Time) ([]analytics.HostHour, error) {
+				return q.HostHours(ctx, "", from, to)
+			}
+		}
 	}
-	errs := errorlog.New(errorlog.Options{Store: st, Sink: sink, Audit: auditLog, Events: notifySvc, Metrics: m, Now: now, Log: log})
+	errs := errorlog.New(errorlog.Options{Store: st, Sink: sink, Audit: auditLog, Events: notifySvc, Metrics: m,
+		History: history, Now: now, Log: log})
 	if err := errs.Load(ctx); err != nil {
 		log.Error("error reporting: load settings and open incidents", "error", err)
 	}
