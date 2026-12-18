@@ -340,7 +340,7 @@ func (r *Repo) SetActive(ctx context.Context, q hosts.DBTX, id, active, previous
 // ---- versions ----
 
 const versionCols = "id, app_id, number, source, source_ref, label, status, stage, error, files, size_bytes, archive_sha256, " +
-	"build_started_at, build_finished_at, created_by, created_at, activated_at"
+	"build_started_at, build_finished_at, created_by, created_at, activated_at, preview_slug"
 
 func scanVersion(sc scanner) (Version, error) {
 	var (
@@ -349,7 +349,7 @@ func scanVersion(sc scanner) (Version, error) {
 		bStart, bEnd, cre, act int64
 	)
 	if err := sc.Scan(&v.ID, &v.AppID, &v.Number, &src, &v.SourceRef, &v.Label, &v.Status, &v.Stage, &v.Error, &v.Files, &v.SizeBytes, &v.SHA256,
-		&bStart, &bEnd, &v.CreatedBy, &cre, &act); err != nil {
+		&bStart, &bEnd, &v.CreatedBy, &cre, &act, &v.PreviewSlug); err != nil {
 		return Version{}, err
 	}
 	v.Source = sites.Source(src)
@@ -375,9 +375,9 @@ func (r *Repo) InsertVersion(ctx context.Context, q hosts.DBTX, v *Version) erro
 	}
 	now := r.stamp()
 	v.Number, v.CreatedAt = number, now
-	if _, err := r.exec(ctx, q, "INSERT INTO app_versions ("+versionCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	if _, err := r.exec(ctx, q, "INSERT INTO app_versions ("+versionCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		v.ID, v.AppID, v.Number, string(v.Source), v.SourceRef, v.Label, v.Status, v.Stage, v.Error, v.Files, v.SizeBytes, v.SHA256,
-		toMillis(v.BuildStartedAt), toMillis(v.BuildFinishedAt), v.CreatedBy, now.UnixMilli(), toMillis(v.ActivatedAt)); err != nil {
+		toMillis(v.BuildStartedAt), toMillis(v.BuildFinishedAt), v.CreatedBy, now.UnixMilli(), toMillis(v.ActivatedAt), v.PreviewSlug); err != nil {
 		return err
 	}
 	_, err = r.exec(ctx, q, "UPDATE apps SET next_number = ?, updated_at = ? WHERE id = ?", number+1, now.UnixMilli(), v.AppID)
@@ -434,6 +434,12 @@ func (r *Repo) Version(ctx context.Context, q hosts.DBTX, appID, ref string) (Ve
 		return Version{}, ErrVersionNotFound
 	}
 	return v, err
+}
+
+// ClearPreviewSlug turns a preview version into a regular one (it was activated: keep-N counts it from now on).
+func (r *Repo) ClearPreviewSlug(ctx context.Context, q hosts.DBTX, versionID string) error {
+	_, err := r.exec(ctx, q, "UPDATE app_versions SET preview_slug = '' WHERE id = ?", versionID)
+	return err
 }
 
 func (r *Repo) DeleteVersion(ctx context.Context, q hosts.DBTX, id string) error {
@@ -561,7 +567,16 @@ func (r *Repo) PutPreview(ctx context.Context, q hosts.DBTX, p *Preview) error {
 
 // Previews lists the previews of an app by slug.
 func (r *Repo) Previews(ctx context.Context, q hosts.DBTX, appID string) ([]Preview, error) {
-	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT "+previewCols+" FROM app_previews WHERE app_id = ? ORDER BY slug"), appID)
+	return r.previews(ctx, q, "SELECT "+previewCols+" FROM app_previews WHERE app_id = ? ORDER BY slug", appID)
+}
+
+// AllPreviews lists the previews of every app by app ID and slug.
+func (r *Repo) AllPreviews(ctx context.Context, q hosts.DBTX) ([]Preview, error) {
+	return r.previews(ctx, q, "SELECT "+previewCols+" FROM app_previews ORDER BY app_id, slug")
+}
+
+func (r *Repo) previews(ctx context.Context, q hosts.DBTX, query string, args ...any) ([]Preview, error) {
+	rows, err := q.QueryContext(ctx, r.s.Rebind(query), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -579,6 +594,18 @@ func (r *Repo) Previews(ctx context.Context, q hosts.DBTX, appID string) ([]Prev
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// SetPreviewPort stores the port of a preview instance (nginx routes there).
+func (r *Repo) SetPreviewPort(ctx context.Context, q hosts.DBTX, appID, slug string, port int) error {
+	n, err := r.exec(ctx, q, "UPDATE app_previews SET port = ? WHERE app_id = ? AND slug = ?", port, appID, slug)
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrPreviewNotFound
+	}
+	return nil
 }
 
 // DeletePreview removes the preview row; its uid slot is free again. A missing row gives ErrPreviewNotFound.

@@ -10,18 +10,18 @@ import (
 // phpFPMConfig returns the php-fpm config of one instance of PHP app a (Ruling 22): one ondemand pool on
 // 127.0.0.1:port with the ping path of the health check, the process environment env (NAME=value) as env[] lines
 // (clear_env keeps everything else away from the workers) and the app's PHP limits; open_basedir is the version's app
-// folder, <app>/data and <app>/tmp. appDir is <data>/apps/<id>, vid the version to run.
+// folder, the instance's data and tmp folders (dirs).
 //
 // php-fpm reads the file with PHP's INI parser: inside double quotes it expands ${NAME}, and a backslash before '\',
 // '$' or '"' (also before the closing quote) is dropped. A value the parser would change (iniSafe) is refused, never
 // written.
-func phpFPMConfig(a App, vid, appDir string, port int, env []string) (string, error) {
-	tmp := filepath.Join(appDir, "tmp")
+func phpFPMConfig(a App, dirs InstanceDirs, port int, env []string) (string, error) {
+	tmp := dirs.Tmp
 	if err := checkINIValue("the data folder", tmp); err != nil {
 		return "", err
 	}
-	data := filepath.Join(appDir, "data")
-	root := filepath.Join(appDir, "versions", vid, "app")
+	data := dirs.Data
+	root := filepath.Join(dirs.Version, "app")
 	p := a.Config.PHP
 
 	var b strings.Builder

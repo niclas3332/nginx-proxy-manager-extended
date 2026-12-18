@@ -154,7 +154,7 @@ func TestStopApp(t *testing.T) {
 		t.Fatalf("extract: %+v, %v, output %q", exit, err, out.String())
 	}
 
-	inst, err := r.Start(ctx, a, Version{ID: "v1", AppID: a.ID}, runtimeDir, 20001, []string{"NPME_TEST_ACTION=stop-tree"})
+	inst, err := r.Start(ctx, a, Version{ID: "v1", AppID: a.ID}, runtimeDir, 20001, []string{"NPME_TEST_ACTION=stop-tree"}, l.Dirs(a, "v1"))
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestStopApp(t *testing.T) {
 
 	// A child in its own session (setsid) while the instance runs: a zero-downtime deploy stops only the old
 	// instance (no uid sweep), so Stop itself must end it, also when everything ends on SIGTERM.
-	inst, err = r.Start(ctx, a, Version{ID: "v1", AppID: a.ID}, runtimeDir, 20001, []string{"NPME_TEST_ACTION=setsid-child"})
+	inst, err = r.Start(ctx, a, Version{ID: "v1", AppID: a.ID}, runtimeDir, 20001, []string{"NPME_TEST_ACTION=setsid-child"}, l.Dirs(a, "v1"))
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

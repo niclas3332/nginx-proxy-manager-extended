@@ -49,7 +49,7 @@ func (e *Exec) record(kind string, a apps.App, port int) {
 
 // Start serves the handler of version v on 127.0.0.1:port. Stop shuts the server down and reports SIGTERM; a server
 // that fails on its own reports exit code 1.
-func (e *Exec) Start(_ context.Context, a apps.App, v apps.Version, _ string, port int, _ []string) (*apps.Instance, error) {
+func (e *Exec) Start(_ context.Context, a apps.App, v apps.Version, _ string, port int, _ []string, _ apps.InstanceDirs) (*apps.Instance, error) {
 	ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
 	if err != nil {
 		return nil, err

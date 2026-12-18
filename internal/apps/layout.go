@@ -38,6 +38,40 @@ func (l Layout) LogsDir(id string) string { return filepath.Join(l.AppDir(id), "
 // MarkerPath is <RunDir>/apps/<id>.up: nginx routes to the app only while it exists.
 func (l Layout) MarkerPath(id string) string { return filepath.Join(l.RunDir, "apps", id+".up") }
 
+// InstanceDirs are the folders of one instance: Version is the version folder (the code is in its folder "app"),
+// Data, Home and Tmp are writable, Marker is the health marker (nginx routes to the instance only while it exists).
+type InstanceDirs struct{ Version, Data, Home, Tmp, Marker string }
+
+// Dirs are the folders of a production instance of version vid of app a: <app>/versions/<vid>, <app>/{data,home,tmp}
+// and <RunDir>/apps/<id>.up.
+func (l Layout) Dirs(a App, vid string) InstanceDirs {
+	dir := l.AppDir(a.ID)
+	return InstanceDirs{
+		Version: l.VersionDir(a.ID, vid), Data: filepath.Join(dir, "data"), Home: filepath.Join(dir, "home"),
+		Tmp: filepath.Join(dir, "tmp"), Marker: l.MarkerPath(a.ID),
+	}
+}
+
+// PreviewDir is <data>/apps/<app id>/previews/<slug> (P14).
+func (l Layout) PreviewDir(appID, slug string) string {
+	return filepath.Join(l.AppDir(appID), "previews", slug)
+}
+
+// PreviewMarkerPath is <RunDir>/apps/<app id>~<slug>.up.
+func (l Layout) PreviewMarkerPath(appID, slug string) string {
+	return filepath.Join(l.RunDir, "apps", appID+"~"+slug+".up")
+}
+
+// PreviewDirs are the folders of the preview slug of app appID running version vid: its own copy of the version in
+// <preview>/versions/<vid> (extracted as the preview uid), <preview>/{data,home,tmp} and the marker <id>~<slug>.up.
+func (l Layout) PreviewDirs(appID, slug, vid string) InstanceDirs {
+	dir := l.PreviewDir(appID, slug)
+	return InstanceDirs{
+		Version: filepath.Join(dir, "versions", vid), Data: filepath.Join(dir, "data"), Home: filepath.Join(dir, "home"),
+		Tmp: filepath.Join(dir, "tmp"), Marker: l.PreviewMarkerPath(appID, slug),
+	}
+}
+
 func (l Layout) chown(path string, uid, gid int) error {
 	if l.Chown != nil {
 		return l.Chown(path, uid, gid)
@@ -79,19 +113,59 @@ func (l Layout) Ensure(a App) error {
 	return nil
 }
 
+// EnsurePreview creates the folders of preview slug of app appID that are missing (Ensure of the app ran before):
+// <app>/previews, <preview> and <preview>/versions (npme, 0711), <preview>/data (preview uid and group G, 0710) and
+// <preview>/{home,tmp} (preview uid and gid, 0700). The preview uid owns nothing of production and production nothing
+// of the preview (Ruling P14-U).
+func (l Layout) EnsurePreview(appID, slug string, uid int) error {
+	dir := l.PreviewDir(appID, slug)
+	for _, d := range []struct {
+		path  string
+		mode  fs.FileMode
+		owned bool
+		gid   int
+	}{
+		{filepath.Dir(dir), 0o711, false, 0},
+		{dir, 0o711, false, 0},
+		{filepath.Join(dir, "versions"), 0o711, false, 0},
+		{filepath.Join(dir, "data"), 0o710, true, l.GID},
+		{filepath.Join(dir, "home"), 0o700, true, uid},
+		{filepath.Join(dir, "tmp"), 0o700, true, uid},
+	} {
+		created, err := l.mkdir(d.path, d.mode)
+		if err != nil {
+			return err
+		}
+		if created && d.owned {
+			if err := l.chown(d.path, uid, d.gid); err != nil {
+				return fmt.Errorf("apps: chown %s: %w", d.path, err)
+			}
+		}
+	}
+	return nil
+}
+
 // NewVersionDir creates the empty version folder <vid> for the launcher's extraction: mkdir, then chmod to setgid +
 // 0750 (Go's 0o2750 literal has no setgid meaning and mkdir ignores S_ISGID), then chown to app uid : G. The chmod
 // comes first: after the chown npme no longer owns the folder (no CAP_FOWNER); Linux keeps setgid across chown. The
 // setgid bit gives every extracted file group G, so nginx (uid U, gid G) can read PHP static files.
 func (l Layout) NewVersionDir(a App, vid string) error {
-	p := l.VersionDir(a.ID, vid)
+	return l.newVersionDir(l.VersionDir(a.ID, vid), a.UID)
+}
+
+// NewPreviewVersionDir is NewVersionDir for the preview's own copy of version vid, owned by the preview uid.
+func (l Layout) NewPreviewVersionDir(appID, slug, vid string, uid int) error {
+	return l.newVersionDir(l.PreviewDirs(appID, slug, vid).Version, uid)
+}
+
+func (l Layout) newVersionDir(p string, uid int) error {
 	if err := os.Mkdir(p, 0o750); err != nil {
 		return fmt.Errorf("apps: version folder: %w", err)
 	}
 	if err := os.Chmod(p, os.ModeSetgid|0o750); err != nil {
 		return fmt.Errorf("apps: version folder: %w", err)
 	}
-	if err := l.chown(p, a.UID, l.GID); err != nil {
+	if err := l.chown(p, uid, l.GID); err != nil {
 		return fmt.Errorf("apps: version folder: %w", err)
 	}
 	return nil

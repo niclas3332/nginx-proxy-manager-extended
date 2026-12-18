@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -381,7 +382,7 @@ func TestServiceAppHost(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := hosts.AppTarget{Port: 20001, Runtime: "node", VersionID: vid, DocumentRoot: "web/public", UploadMaxMB: 7}
-		if got := ap.last.Apps[a.ID]; got != want {
+		if got := ap.last.Apps[a.ID]; !reflect.DeepEqual(got, want) {
 			t.Fatalf("app target = %+v, want %+v", got, want)
 		}
 

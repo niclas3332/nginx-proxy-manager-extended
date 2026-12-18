@@ -99,7 +99,8 @@ func (i *Instance) Stop(timeout time.Duration) Exit {
 // Executor starts app instances and runs the sandboxed modes. *Runner is the real one; appstest.Exec runs everything
 // in process for tests outside a real kernel (macOS, non-root CI).
 type Executor interface {
-	Start(ctx context.Context, a App, v Version, runtimeDir string, port int, env []string) (*Instance, error)
+	// Start starts version v of app a as a.UID (a preview passes its own uid in a) with the folders dirs.
+	Start(ctx context.Context, a App, v Version, runtimeDir string, port int, env []string, dirs InstanceDirs) (*Instance, error)
 	RunMode(ctx context.Context, a App, s sandbox.Spec, stdin *os.File, out io.Writer) (Exit, error)
 	// RunUID runs a sandboxed mode as a site build uid (210001–219999) with read-write grants only below
 	// Layout.BuildsDir (P14 site builds, Ruling 6).
@@ -164,43 +165,42 @@ func (r *Runner) log() *slog.Logger {
 	return r.Log
 }
 
-// Start starts version v of app a on port (the service empties <app>/tmp before a start when no other instance,
-// build or extraction of the app is alive, Ruling T10-2): Node runs "/bin/sh -c
-// <start_command>" in <vid>/app, PHP runs php-fpm in the foreground with the config of phpFPMConfig (written by the
-// launcher into <app>/tmp; the shell creates <app>/data/sessions first). The sandbox grants read access to runtimeDir
-// and <vid>/app, write access to <app>/{data,home,tmp}, binding port and connecting to the config's connect_ports,
-// with the config's limits and oom_score_adj 800. env holds the app's own variables as NAME=value; Start puts the
-// variables of Ruling 20 in front. stdout and stderr go to the LogStore. ctx only bounds the start; the instance runs
-// until Stop or its exit.
-func (r *Runner) Start(ctx context.Context, a App, v Version, runtimeDir string, port int, env []string) (*Instance, error) {
+// Start starts version v of app a on port as a.UID with the folders dirs (the service empties dirs.Tmp before a start
+// when no other instance, build or extraction of the same uid is alive, Ruling T10-2): Node runs "/bin/sh -c
+// <start_command>" in <dirs.Version>/app, PHP runs php-fpm in the foreground with the config of phpFPMConfig
+// (written by the launcher into dirs.Tmp; the shell creates <dirs.Data>/sessions first). The sandbox grants read
+// access to runtimeDir and <dirs.Version>/app, write access to dirs.Data, dirs.Home and dirs.Tmp, binding port and
+// connecting to the config's connect_ports, with the config's limits and oom_score_adj 800. env holds the app's own
+// variables as NAME=value; Start puts the variables of Ruling 20 in front. stdout and stderr go to the LogStore. ctx
+// only bounds the start; the instance runs until Stop or its exit.
+func (r *Runner) Start(ctx context.Context, a App, v Version, runtimeDir string, port int, env []string, dirs InstanceDirs) (*Instance, error) {
 	if a.Runtime != RuntimeNode && a.Runtime != RuntimePHP {
 		return nil, fmt.Errorf("apps: unknown runtime %q", a.Runtime)
 	}
-	if v.ID == "" {
+	if v.ID == "" || dirs.Version == "" || dirs.Data == "" || dirs.Home == "" || dirs.Tmp == "" {
 		return nil, errors.New("apps: no version to start")
 	}
-	dir := r.Layout.AppDir(a.ID)
-	tmp := filepath.Join(dir, "tmp")
+	tmp := dirs.Tmp
 
 	id := strings.ToLower(rand.Text()[:8])
-	appDir := filepath.Join(r.Layout.VersionDir(a.ID, v.ID), "app")
+	appDir := filepath.Join(dirs.Version, "app")
 	s := sandbox.Spec{
 		Mode: sandbox.ModeRun, UID: a.UID, GID: a.UID, Dir: appDir,
 		Argv:     []string{"/bin/sh", "-c", a.Config.StartCommand},
-		Env:      processEnv(a, runtimeDir, dir, port, env),
+		Env:      processEnv(a, runtimeDir, dirs, port, env),
 		RODirs:   append([]string{runtimeDir, appDir}, r.ExtraRODirs...),
-		RWDirs:   []string{filepath.Join(dir, "data"), filepath.Join(dir, "home"), tmp},
+		RWDirs:   []string{dirs.Data, dirs.Home, tmp},
 		BindPort: port, ConnectPorts: a.Config.ConnectPorts,
 		Limits: limitsOf(a.Config), OOMScoreAdj: 800,
 	}
 	if a.Runtime == RuntimePHP {
 		conf := filepath.Join(tmp, "php-fpm-"+id+".conf")
-		text, err := phpFPMConfig(a, v.ID, dir, port, s.Env)
+		text, err := phpFPMConfig(a, dirs, port, s.Env)
 		if err != nil {
 			return nil, err
 		}
 		s.Files = []sandbox.File{{Path: conf, Content: text, Mode: 0o600}}
-		s.Argv = []string{"/bin/sh", "-c", "mkdir -p " + shellQuote(filepath.Join(dir, "data", "sessions")) + " && exec " +
+		s.Argv = []string{"/bin/sh", "-c", "mkdir -p " + shellQuote(filepath.Join(dirs.Data, "sessions")) + " && exec " +
 			shellQuote(filepath.Join(runtimeDir, "bin", "php-fpm")) + " -F -O -p " + shellQuote(tmp) + " -y " + shellQuote(conf)}
 	}
 	if err := r.checkGrants(a, s); err != nil {
@@ -426,7 +426,7 @@ func reopenReadOnly(f *os.File) (*os.File, error) {
 }
 
 // processEnv builds the environment of Ruling 20 from scratch, followed by the app's own variables.
-func processEnv(a App, runtimeDir, appDir string, port int, appEnv []string) []string {
+func processEnv(a App, runtimeDir string, dirs InstanceDirs, port int, appEnv []string) []string {
 	given := map[string]string{}
 	for _, e := range appEnv {
 		name, value, _ := strings.Cut(e, "=")
@@ -434,8 +434,8 @@ func processEnv(a App, runtimeDir, appDir string, port int, appEnv []string) []s
 	}
 	env := []string{
 		"PATH=" + runtimeDir + "/bin:/usr/bin:/bin",
-		"HOME=" + filepath.Join(appDir, "home"),
-		"TMPDIR=" + filepath.Join(appDir, "tmp"),
+		"HOME=" + dirs.Home,
+		"TMPDIR=" + dirs.Tmp,
 		"PORT=" + strconv.Itoa(port),
 		"HOST=127.0.0.1",
 		"HOSTNAME=127.0.0.1", // Next.js standalone binds to HOSTNAME

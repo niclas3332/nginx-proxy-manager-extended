@@ -65,13 +65,35 @@ func (j *journal) index(line string, from int) int {
 type recExec struct {
 	*appstest.Exec
 	j *journal
+
+	mu     sync.Mutex
+	starts map[int]startCall // by port, the last start
 }
 
-func (e *recExec) Start(ctx context.Context, a apps.App, v apps.Version, rt string, port int, env []string) (*apps.Instance, error) {
-	inst, err := e.Exec.Start(ctx, a, v, rt, port, env)
+// startCall is what an instance was started with.
+type startCall struct {
+	uid  int
+	env  []string
+	dirs apps.InstanceDirs
+}
+
+func (e *recExec) started(port int) startCall {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.starts[port]
+}
+
+func (e *recExec) Start(ctx context.Context, a apps.App, v apps.Version, rt string, port int, env []string, dirs apps.InstanceDirs) (*apps.Instance, error) {
+	inst, err := e.Exec.Start(ctx, a, v, rt, port, env, dirs)
 	if err != nil {
 		return nil, err
 	}
+	e.mu.Lock()
+	if e.starts == nil {
+		e.starts = map[int]startCall{}
+	}
+	e.starts[port] = startCall{uid: a.UID, env: slices.Clone(env), dirs: dirs}
+	e.mu.Unlock()
 	e.j.add(fmt.Sprintf("start %d", port))
 	return apps.NewInstance(inst.ID, inst.Port, inst.PID, func(d time.Duration) apps.Exit {
 		e.j.add(fmt.Sprintf("stop %d", port))
@@ -164,6 +186,14 @@ func (h *fakeHosts) ChangeApps(ctx context.Context, _ string, fn func(ctx contex
 	var port int
 	if err := h.st.DB.QueryRowContext(ctx, h.st.Rebind("SELECT port FROM apps WHERE name = ?"), "shop").Scan(&port); err == nil {
 		h.j.add(fmt.Sprintf("change %d", port))
+	}
+	// The preview ports nginx would render (hosts.State.Apps).
+	if targets, err := hosts.NewRepo(h.st, time.Now).AppTargets(ctx, h.st.DB); err == nil {
+		for _, t := range targets {
+			for _, p := range t.Previews {
+				h.j.add(fmt.Sprintf("preview %s %d", p.Slug, p.Port))
+			}
+		}
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -278,12 +308,13 @@ func TestAppsService(t *testing.T) {
 		return nil
 	}
 	slot := buildq.New() // shared with git builds in production
+	rec := &recExec{Exec: &appstest.Exec{Handler: handler}, j: j}
 	opts := func(available bool) apps.Options {
 		chk := &checker{j: j, seen: map[int]bool{}}
 		return apps.Options{
 			Store: st, Box: box, Audit: audit.NewLogger(st, time.Now), Events: pub, Hosts: hs, Runtimes: rts, Layout: layout,
 			AdminPort: 8081, ReservedPorts: []int{8080, 8443}, Available: available, BuildSlot: slot,
-			Exec:    &recExec{Exec: &appstest.Exec{Handler: handler}, j: j},
+			Exec:    rec,
 			Checker: func(apps.App) apps.Checker { return chk },
 			Log:     log,
 		}
@@ -596,6 +627,197 @@ func TestAppsService(t *testing.T) {
 		t.Fatalf("env audit entries: %d", n)
 	}
 
+	// Prebuilt (a Git build's packed output): no build although the app has a build command; the archive keeps its
+	// layout (a single top folder is not stripped).
+	preCfg := apps.DefaultConfig(apps.RuntimeNode)
+	preCfg.BuildCommand = "exit 1"
+	if _, err := svc.Create(ctx, actor, apps.AppInput{Name: "pre", Runtime: apps.RuntimeNode, RuntimeVersion: "24.11.0", Config: preCfg}, false); err != nil {
+		t.Fatal(err)
+	}
+	mark = len(j.all())
+	pre1, err := svc.Upload(ctx, actor, "pre", bytes.NewReader(tarGz(t, map[string]string{"apps/server.js": "// prebuilt"})),
+		apps.DeployOptions{Source: sites.SourceGit, Label: "main@abc1234", Activate: true, Prebuilt: true})
+	if err != nil || pre1.Status != apps.VersionReady {
+		t.Fatalf("prebuilt upload: %+v %v", pre1, err)
+	}
+	if d := wait(pre1.AppID, pre1.ID); d.Stage != apps.DeployDone {
+		t.Fatalf("prebuilt deploy: %+v", d)
+	}
+	if _, err := os.Stat(filepath.Join(layout.VersionDir(pre1.AppID, pre1.ID), "app", "apps", "server.js")); err != nil {
+		t.Fatalf("prebuilt layout not kept: %v", err)
+	}
+	if j.index("start "+strconv.Itoa(get("pre").Port), mark) < 0 {
+		t.Fatalf("prebuilt version not started: %v", j.all()[mark:])
+	}
+	if _, err := os.Stat(filepath.Join(layout.LogsDir(pre1.AppID), "build-"+pre1.ID+".log")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("prebuilt version was built: %v", err)
+	}
+
+	// Previews: their own uid and folders, only the preview variables, stopped and started with the app.
+	webCfg := apps.DefaultConfig(apps.RuntimeNode)
+	webCfg.KeepVersions = 1
+	web, err := svc.Create(ctx, actor, apps.AppInput{Name: "web", Runtime: apps.RuntimeNode, RuntimeVersion: "24.11.0", Config: webCfg}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dbURL, mode := "postgres://fake-user:fake-pass@db.example.test/web", "preview"
+	if _, err := svc.PutEnv(ctx, actor, "web", []apps.EnvInput{{Name: "DB_URL", Value: &dbURL, Secret: true}, {Name: "PUBLIC_MODE", Value: &mode, Preview: true}}, false); err != nil {
+		t.Fatal(err)
+	}
+	w1, err := upload("web", "w1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait(web.ID, w1.ID)
+	deployPreview := func(slug, label string) (apps.Version, error) {
+		f, err := os.CreateTemp(t.TempDir(), "spool")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		b := tarGz(t, map[string]string{"package.json": `{"name":"web"}`, "server.js": "// " + label})
+		if _, err := f.Write(b); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			t.Fatal(err)
+		}
+		return svc.DeployPreview(ctx, actor, "web", slug, "feature/"+slug, f, int64(len(b)), "0000", apps.DeployOptions{Source: sites.SourceGit, Label: label})
+	}
+	previewOf := func(slug string) (apps.Preview, bool) {
+		t.Helper()
+		ps, err := svc.Previews(ctx, "web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range ps {
+			if p.Slug == slug {
+				return p, true
+			}
+		}
+		return apps.Preview{}, false
+	}
+	hasVersion := func(id string) (apps.Version, bool) {
+		vs, err := svc.Versions(ctx, "web")
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(vs, func(v apps.Version) bool { return v.ID == id })
+		if i < 0 {
+			return apps.Version{}, false
+		}
+		return vs[i], true
+	}
+	featDir := layout.PreviewDir(web.ID, "feat")
+	mark = len(j.all())
+	f1, err := deployPreview("feat", "feat-1")
+	if err != nil || f1.PreviewSlug != "feat" || f1.Status != apps.VersionReady {
+		t.Fatalf("preview deploy: %+v %v", f1, err)
+	}
+	pr, _ := previewOf("feat")
+	if pr.State != apps.StateRunning || pr.Port == 0 || pr.Port == get("web").Port || pr.VersionID != f1.ID || pr.UID == web.UID || pr.UID <= apps.UIDBase {
+		t.Fatalf("preview: %+v (app uid %d)", pr, web.UID)
+	}
+	call := rec.started(pr.Port)
+	if call.uid != pr.UID || !slices.Contains(call.env, "PUBLIC_MODE=preview") || slices.ContainsFunc(call.env, func(e string) bool { return strings.HasPrefix(e, "DB_URL=") }) {
+		t.Fatalf("preview instance uid %d, env %v", call.uid, call.env)
+	}
+	if call.dirs.Data != filepath.Join(featDir, "data") || call.dirs.Home != filepath.Join(featDir, "home") || call.dirs.Tmp != filepath.Join(featDir, "tmp") ||
+		call.dirs.Version != filepath.Join(featDir, "versions", f1.ID) || call.dirs.Marker != filepath.Join(layout.RunDir, "apps", web.ID+"~feat.up") {
+		t.Fatalf("preview dirs: %+v", call.dirs)
+	}
+	eventually(t, "preview marker", func() bool { _, err := os.Stat(call.dirs.Marker); return err == nil })
+	if j.index(fmt.Sprintf("preview feat %d", pr.Port), mark) < 0 {
+		t.Fatalf("ChangeApps did not see the preview port %d: %v", pr.Port, j.all()[mark:])
+	}
+	if _, err := os.Stat(filepath.Join(layout.VersionDir(web.ID, f1.ID), "app", "server.js")); err != nil {
+		t.Fatalf("promotable copy of the preview version: %v", err)
+	}
+
+	// A new head: the old instance stops before the new one starts; the old preview version is gone.
+	mark = len(j.all())
+	f2, err := deployPreview("feat", "feat-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr2, _ := previewOf("feat")
+	stopOld, startNew := j.index(fmt.Sprintf("stop %d", pr.Port), mark), j.index(fmt.Sprintf("start %d", pr2.Port), mark)
+	if pr2.VersionID != f2.ID || pr2.UID != pr.UID || stopOld < 0 || startNew < stopOld {
+		t.Fatalf("second preview deploy: %+v, %v", pr2, j.all()[mark:])
+	}
+	if _, ok := hasVersion(f1.ID); ok {
+		t.Fatal("old preview version row kept")
+	}
+	for _, d := range []string{layout.VersionDir(web.ID, f1.ID), filepath.Join(featDir, "versions", f1.ID)} {
+		if _, err := os.Stat(d); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("old preview version files kept: %s %v", d, err)
+		}
+	}
+	// keep_versions 1: production deploys never prune a preview version.
+	for _, l := range []string{"w2", "w3", "w4"} {
+		v, err := upload("web", l, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wait(web.ID, v.ID)
+	}
+	if _, ok := hasVersion(f2.ID); !ok {
+		t.Fatal("prune removed the preview version")
+	}
+	if _, ok := hasVersion(w1.ID); ok {
+		t.Fatal("prune kept w1")
+	}
+
+	// Stop and Start of the app stop and start its previews.
+	mark = len(j.all())
+	if _, err := svc.Stop(ctx, actor, "web", false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "app and preview stopped", func() bool {
+		p, _ := previewOf("feat")
+		return p.State == apps.StateStopped && get("web").State.State == apps.StateStopped
+	})
+	if j.index(fmt.Sprintf("stop %d", pr2.Port), mark) < 0 {
+		t.Fatalf("preview instance not stopped: %v", j.all()[mark:])
+	}
+	if _, err := svc.Start(ctx, actor, "web", false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "preview running again", func() bool { p, _ := previewOf("feat"); return p.State == apps.StateRunning })
+
+	// DeletePreview: instance stopped, row, files and version gone.
+	pr3, _ := previewOf("feat")
+	mark = len(j.all())
+	if err := svc.DeletePreview(ctx, "web", "feat"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := previewOf("feat"); ok {
+		t.Fatal("preview row kept")
+	}
+	if _, ok := hasVersion(f2.ID); ok || j.index(fmt.Sprintf("stop %d", pr3.Port), mark) < 0 {
+		t.Fatalf("deleted preview: version kept %v, %v", ok, j.all()[mark:])
+	}
+	if _, err := os.Stat(featDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("preview folder kept: %v", err)
+	}
+	// Promote: a preview version goes live with Activate and stays when its preview is deleted.
+	fx, err := deployPreview("fix", "fix-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Activate(ctx, actor, "web", fx.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if d := wait(web.ID, fx.ID); d.Stage != apps.DeployDone {
+		t.Fatalf("promote: %+v", d)
+	}
+	if err := svc.DeletePreview(ctx, "web", "fix"); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := hasVersion(fx.ID); !ok || v.PreviewSlug != "" || get("web").Active.ID != fx.ID {
+		t.Fatalf("promoted version: %+v %v", v, ok)
+	}
+
 	// 20 builds wait or run in the instance; the 21st is refused.
 	slow := apps.DefaultConfig(apps.RuntimeNode)
 	slow.BuildCommand = "exec sleep 30"
@@ -692,7 +914,7 @@ func TestAppsService(t *testing.T) {
 		t.Fatal(err)
 	}
 	appDir := filepath.Join(layout.AppsDir, php.ID)
-	conf, err := apps.PHPFPMConfig(php, "0193f0a0-0000-7000-8000-0000000000bb", appDir, 20005, []string{"DB_HOST=db.example.test"})
+	conf, err := apps.PHPFPMConfig(php, layout.Dirs(php, "0193f0a0-0000-7000-8000-0000000000bb"), 20005, []string{"DB_HOST=db.example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -706,7 +928,7 @@ func TestAppsService(t *testing.T) {
 			t.Errorf("php-fpm config lacks %q:\n%s", want, conf)
 		}
 	}
-	if _, err := apps.PHPFPMConfig(php, "v", appDir, 20005, []string{"X=${HOME}"}); err == nil {
+	if _, err := apps.PHPFPMConfig(php, layout.Dirs(php, "v"), 20005, []string{"X=${HOME}"}); err == nil {
 		t.Error("php-fpm config accepted ${…}")
 	}
 }

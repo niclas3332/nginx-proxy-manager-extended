@@ -122,12 +122,22 @@ type AppConfig struct {
 
 // AppTarget is what nginx needs of an app (table apps): the port of its active instance (0 = none), the runtime
 // (node or php), the active version ("" = none) and, for PHP, the document root relative to the version's app
-// folder and the upload limit in MiB.
+// folder and the upload limit in MiB. Previews are the app's previews with a port and a version, by slug (P14).
 type AppTarget struct {
 	Port                    int
 	Runtime                 string
 	VersionID, DocumentRoot string
 	UploadMaxMB             int
+	Previews                []AppPreview
+}
+
+// AppPreview is one preview instance of an app (table app_previews): nginx routes <slug>.<preview domain> to Port
+// while the marker <RunDir>/apps/<app id>~<slug>.up exists. A PHP preview serves its own copy of the version,
+// <AppsDir>/<app id>/previews/<slug>/versions/<VersionID>/app.
+type AppPreview struct {
+	Slug      string
+	Port      int
+	VersionID string
 }
 
 // NetworkPolicy says who may reach a host. Mode is everyone, local, vpn or custom; Deny is 403, 404 or close.

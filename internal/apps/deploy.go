@@ -22,7 +22,8 @@ const (
 // Activate makes a ready version live (asynchronously: AppView.Deploy, WaitDeploy). While the app runs, a new
 // instance starts on a second port, nginx switches once it is healthy and the old instance stops after a drain
 // (Ruling 19); a failed start or health check leaves the live version untouched. A stopped app only gets the new
-// active version. Errors: ErrNotReady (409 version_not_ready), ErrBusy.
+// active version. A preview version can be activated too (promoted, P14 Ruling 17): its files in <app>/versions were
+// extracted as the app uid like every other version. Errors: ErrNotReady (409 version_not_ready), ErrBusy.
 func (s *Service) Activate(ctx context.Context, actor Actor, ref, versionRef string, dryRun bool) (AppView, error) {
 	return s.activate(ctx, actor, ref, versionRef, false, dryRun)
 }
@@ -244,6 +245,10 @@ func (s *Service) store(ctx context.Context, a App, vid string, kind switchKind,
 		}
 		if kind != switchRestart && cur.ActiveVersionID != vid {
 			if err := s.repo.SetActive(ctx, tx, a.ID, vid, cur.ActiveVersionID, s.stamp()); err != nil {
+				return err
+			}
+			// A promoted preview version is a regular version from now on (keep-N counts it).
+			if err := s.repo.ClearPreviewSlug(ctx, tx, vid); err != nil {
 				return err
 			}
 		}

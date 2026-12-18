@@ -65,10 +65,13 @@ const (
 )
 
 // EnvVar is one app environment variable. Secret values are write-only in the API.
+// Preview variables are also given to preview builds and preview instances, which get no other variable (P14
+// Ruling 20: branch code never sees a production secret unless the owner opts the variable in).
 type EnvVar struct {
-	Name   string `json:"name"`
-	Value  string `json:"value"`
-	Secret bool   `json:"secret"`
+	Name    string `json:"name"`
+	Value   string `json:"value"`
+	Secret  bool   `json:"secret"`
+	Preview bool   `json:"preview,omitempty"`
 }
 
 // App is one app. An empty ActiveVersionID or PreviousVersionID means none; Port 0 means no port allocated.
@@ -86,10 +89,13 @@ type App struct {
 	CreatedAt, UpdatedAt               time.Time
 }
 
-// Preview is one app preview instance (P14). It runs as its own UID from the app uid range (Ruling P14-U).
+// Preview is one app preview instance (P14). It runs as its own UID from the app uid range (Ruling P14-U). An empty
+// VersionID is a preview whose first deploy has not finished; Port 0 means no port stored yet. State is the state of
+// its supervisor (stopped when none runs).
 type Preview struct {
 	AppID, Slug, Branch, VersionID string
 	UID, Port                      int
+	State                          State
 	UpdatedAt                      time.Time
 }
 
@@ -102,6 +108,7 @@ type Version struct {
 	Files                                                   int
 	SizeBytes                                               int64
 	SHA256, CreatedBy                                       string
+	PreviewSlug                                             string // non-empty: a preview version (not counted by keep-N)
 	BuildStartedAt, BuildFinishedAt, CreatedAt, ActivatedAt time.Time
 }
 

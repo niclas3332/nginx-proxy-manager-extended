@@ -98,12 +98,39 @@ func (s *Service) opContext(ctx context.Context) (context.Context, context.Cance
 }
 
 // Upload reads body (already limited by the caller), extracts it as the app uid in the sandbox and stores it as a
-// new version: ready at once, or building when the app has a build command (the build is queued; ErrBuildBusy when
-// 20 builds wait or run). With Activate the version goes live once ready (asynchronously, AppView.Deploy). The app is
-// claimed (ErrBusy) until all of that has ended. Errors: *ArchiveError (422), *http.MaxBytesError (413), an error
-// wrapping sites.ErrStorageFull (507), ErrUploadInterrupted (400), *hosts.ValidationError for the label. A refused
-// archive is stored as a failed version (stage extract) and raises app.deploy_failed.
+// new version: ready at once, or building when the app has a build command and the upload is not Prebuilt (the
+// build is queued; ErrBuildBusy when 20 builds wait or run). With Activate the version goes live once ready
+// (asynchronously, AppView.Deploy). The app is claimed (ErrBusy) until all of that has ended. Errors: *ArchiveError
+// (422), *http.MaxBytesError (413), an error wrapping sites.ErrStorageFull (507), ErrUploadInterrupted (400),
+// *hosts.ValidationError for the label. A refused archive is stored as a failed version (stage extract) and raises
+// app.deploy_failed.
 func (s *Service) Upload(ctx context.Context, actor Actor, ref string, body io.Reader, o DeployOptions) (Version, error) {
+	return s.upload(ctx, actor, ref, o, func(tmp string) (*os.File, int64, string, func(), error) {
+		rr := &readErrReader{r: body}
+		f, size, sum, err := sites.Spool(rr, tmp)
+		if err != nil {
+			return nil, 0, "", nil, spoolErr(err, rr.err)
+		}
+		return f, size, sum, func() {
+			f.Close()
+			os.Remove(f.Name())
+		}, nil
+	})
+}
+
+// UploadFile is Upload for an archive the caller has spooled itself (the Git build pipeline: its export may be as
+// large as sites.AppLimits, more than the upload spool takes). f is positioned at its start, size and sum are its
+// length and SHA-256 hex; the caller closes and removes it after UploadFile returned.
+func (s *Service) UploadFile(ctx context.Context, actor Actor, ref string, f *os.File, size int64, sum string, o DeployOptions) (Version, error) {
+	return s.upload(ctx, actor, ref, o, func(string) (*os.File, int64, string, func(), error) {
+		return f, size, sum, func() {}, nil
+	})
+}
+
+// spoolFunc returns the archive (spooled into tmp when it reads a body), its size and SHA-256 hex and its cleanup.
+type spoolFunc func(tmp string) (f *os.File, size int64, sum string, cleanup func(), err error)
+
+func (s *Service) upload(ctx context.Context, actor Actor, ref string, o DeployOptions, spool spoolFunc) (Version, error) {
 	if err := s.mutable(); err != nil {
 		return Version{}, err
 	}
@@ -131,7 +158,7 @@ func (s *Service) Upload(ctx context.Context, actor Actor, ref string, body io.R
 	if a, err = s.repo.Get(ctx, s.st.DB, a.ID); err != nil {
 		return Version{}, err
 	}
-	build := a.Config.BuildCommand != ""
+	build := a.Config.BuildCommand != "" && !o.Prebuilt
 	if build && !o.DryRun {
 		if !s.reserveBuild() {
 			return Version{}, ErrBuildBusy
@@ -149,15 +176,11 @@ func (s *Service) Upload(ctx context.Context, actor Actor, ref string, body io.R
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		return Version{}, fmt.Errorf("apps: create %s: %w", tmp, err)
 	}
-	rr := &readErrReader{r: body}
-	f, size, sum, err := sites.Spool(rr, tmp)
+	f, size, sum, cleanup, err := spool(tmp)
 	if err != nil {
-		return Version{}, spoolErr(err, rr.err)
+		return Version{}, err
 	}
-	defer func() {
-		f.Close()
-		os.Remove(f.Name())
-	}()
+	defer cleanup()
 	// The archive is spooled: extraction no longer depends on the request, only on shutdown.
 	xctx, cancel := s.opContext(context.WithoutCancel(ctx))
 	defer cancel()
@@ -171,7 +194,7 @@ func (s *Service) Upload(ctx context.Context, actor Actor, ref string, body io.R
 		SizeBytes: size, SHA256: sum, CreatedBy: createdBy(actor.Principal),
 	}
 	if o.DryRun {
-		u, err := s.extract(xctx, a, vid, f, false)
+		u, err := s.extract(xctx, a, vid, f, false, o.Prebuilt)
 		s.removeVersionFiles(context.WithoutCancel(ctx), a, vid)
 		if err != nil {
 			return Version{}, err
@@ -184,7 +207,7 @@ func (s *Service) Upload(ctx context.Context, actor Actor, ref string, body io.R
 	}
 	// The version row exists: what follows must not stop when the request ends.
 	ctx = context.WithoutCancel(ctx)
-	u, xerr := s.extract(xctx, a, vid, f, true)
+	u, xerr := s.extract(xctx, a, vid, f, true, o.Prebuilt)
 	if xerr != nil {
 		s.removeVersionFiles(ctx, a, vid)
 		if s.opCtx.Err() != nil {
@@ -227,24 +250,44 @@ func (s *Service) Upload(ctx context.Context, actor Actor, ref string, body io.R
 
 // extract creates the version folder and extracts the spooled archive f into <vid>/app as the app uid. A Node
 // archive needs package.json at its top (or in its only top folder); a PHP archive keeps an only top folder that is
-// its document root (public/). With keep (not in a dry run) the storage folder of a Laravel app is kept in
-// <app>/data/storage (Ruling P13-L).
-func (s *Service) extract(ctx context.Context, a App, vid string, f *os.File, keep bool) (sandbox.Usage, error) {
+// its document root (public/). A prebuilt archive (a Git build's packed output) keeps its layout as it is (NoStrip, no
+// root file). With keep (not in a dry run) the storage folder of a Laravel app is kept in <app>/data/storage (Ruling
+// P13-L).
+func (s *Service) extract(ctx context.Context, a App, vid string, f *os.File, keep, prebuilt bool) (sandbox.Usage, error) {
 	if err := s.layout.NewVersionDir(a, vid); err != nil {
 		return sandbox.Usage{}, err
 	}
+	storage := ""
+	if keep && a.Runtime == RuntimePHP {
+		storage = s.layout.StorageDir(a.ID)
+	}
+	return s.extractInto(ctx, a.ID, a, s.layout.VersionDir(a.ID, vid), f, appLimits(a, prebuilt), storage)
+}
+
+// appLimits are the extraction limits of an archive of app a.
+func appLimits(a App, prebuilt bool) sites.Limits {
 	lim := sites.AppLimits
-	if a.Runtime == RuntimeNode {
+	switch {
+	case prebuilt:
+		lim.NoStrip = true
+	case a.Runtime == RuntimeNode:
 		lim.RootFile = "package.json"
-	} else {
+	default:
 		lim.KeepTop, _, _ = strings.Cut(a.Config.PHP.DocumentRoot, "/")
 	}
-	var out bytes.Buffer
-	spec := sandbox.Spec{Mode: sandbox.ModeExtract, ExtractDst: filepath.Join(s.layout.VersionDir(a.ID, vid), "app"), ExtractLimits: lim}
-	if keep && a.Runtime == RuntimePHP {
-		spec.KeepStorage = s.layout.StorageDir(a.ID)
+	return lim
+}
+
+// extractInto extracts f into <versionDir>/app as a.UID under key (the app ID or a previewKey), keeping a Laravel
+// storage folder in storage when it is set.
+func (s *Service) extractInto(ctx context.Context, key string, a App, versionDir string, f *os.File, lim sites.Limits, storage string) (sandbox.Usage, error) {
+	// The in-process executor reads f from its offset; f may be extracted twice (a preview).
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return sandbox.Usage{}, fmt.Errorf("apps: extract: %w", err)
 	}
-	exit, err := s.runMode(ctx, a, spec, f, &out)
+	var out bytes.Buffer
+	spec := sandbox.Spec{Mode: sandbox.ModeExtract, ExtractDst: filepath.Join(versionDir, "app"), ExtractLimits: lim, KeepStorage: storage}
+	exit, err := s.runModeAs(ctx, key, a, spec, f, &out)
 	var le *LaunchError
 	switch {
 	case errors.As(err, &le) && le.Code == sandbox.ExitNoSpace:
@@ -586,6 +629,11 @@ func (s *Service) DeleteVersion(ctx context.Context, actor Actor, ref, versionRe
 	if v.Status == VersionExtracting || v.Status == VersionBuilding {
 		return Version{}, ErrBusy
 	}
+	if used, err := s.previewVersions(ctx, a.ID); err != nil {
+		return Version{}, err
+	} else if used[v.ID] {
+		return Version{}, ErrVersionActive // a preview runs it: DeletePreview removes it
+	}
 	if dryRun {
 		return v, nil
 	}
@@ -637,7 +685,8 @@ func (s *Service) deleteVersions(ctx context.Context, a App, vs []Version) error
 }
 
 // prune deletes the oldest versions beyond keep_versions, never the active, previous, extracting or building one.
-// The caller holds the app's claim. Errors are only logged.
+// Preview versions are neither counted nor deleted (P14), nor is a version a preview runs. The caller holds the app's
+// claim. Errors are only logged.
 func (s *Service) prune(ctx context.Context, appID string) {
 	a, err := s.repo.Get(ctx, s.st.DB, appID)
 	if err != nil {
@@ -649,12 +698,22 @@ func (s *Service) prune(ctx context.Context, appID string) {
 		s.log.Error("pruning app versions failed", "app", a.Name, "error", err)
 		return
 	}
+	used, err := s.previewVersions(ctx, appID)
+	if err != nil {
+		s.log.Error("pruning app versions failed", "app", a.Name, "error", err)
+		return
+	}
 	var drop []Version
-	for i, v := range vs {
-		if i >= a.Config.KeepVersions && v.ID != a.ActiveVersionID && v.ID != a.PreviousVersionID &&
+	i := 0
+	for _, v := range vs {
+		if v.PreviewSlug != "" {
+			continue
+		}
+		if i >= a.Config.KeepVersions && v.ID != a.ActiveVersionID && v.ID != a.PreviousVersionID && !used[v.ID] &&
 			v.Status != VersionExtracting && v.Status != VersionBuilding {
 			drop = append(drop, v)
 		}
+		i++
 	}
 	if len(drop) == 0 {
 		return
@@ -669,9 +728,16 @@ func (s *Service) removeVersionFiles(ctx context.Context, a App, vid string) {
 	s.removeOwned(ctx, a, s.layout.VersionDir(a.ID, vid), true)
 }
 
-// removeAppFiles removes everything of an app: the app-owned folders are emptied as the app uid first.
+// removeAppFiles removes everything of an app: the app-owned folders are emptied as the app uid first, the folders
+// of each preview as the preview's uid (the owner of its data folder).
 func (s *Service) removeAppFiles(ctx context.Context, a App) {
 	dir := s.layout.AppDir(a.ID)
+	if ents, err := os.ReadDir(filepath.Join(dir, "previews")); err == nil {
+		for _, e := range ents {
+			uid, _ := ownerUID(filepath.Join(s.layout.PreviewDir(a.ID, e.Name()), "data"))
+			s.removePreviewFiles(ctx, a, e.Name(), uid)
+		}
+	}
 	if ents, err := os.ReadDir(filepath.Join(dir, "versions")); err == nil {
 		for _, e := range ents {
 			s.removeVersionFiles(ctx, a, e.Name())
@@ -687,11 +753,16 @@ func (s *Service) removeAppFiles(ctx context.Context, a App) {
 
 // removeOwned empties dir with the sandbox mode clean as the app uid and, with remove, removes dir itself.
 func (s *Service) removeOwned(ctx context.Context, a App, dir string, remove bool) {
+	s.removeOwnedAs(ctx, a.ID, a, dir, remove)
+}
+
+// removeOwnedAs is removeOwned as a.UID under key (a previewKey for the folders of a preview).
+func (s *Service) removeOwnedAs(ctx context.Context, key string, a App, dir string, remove bool) {
 	if _, err := os.Lstat(dir); err != nil {
 		return
 	}
 	if a.UID > UIDBase && a.UID <= UIDBase+maxSlot {
-		exit, err := s.runMode(ctx, a, sandbox.Spec{Mode: sandbox.ModeClean, Target: dir}, nil, io.Discard)
+		exit, err := s.runModeAs(ctx, key, a, sandbox.Spec{Mode: sandbox.ModeClean, Target: dir}, nil, io.Discard)
 		if err == nil && exit.Code != 0 {
 			err = fmt.Errorf("exit code %d", exit.Code)
 		}

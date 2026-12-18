@@ -741,8 +741,9 @@ func (r *Repo) AppExists(ctx context.Context, q DBTX, id string) (bool, error) {
 	return err == nil, err
 }
 
-// AppTargets returns the nginx targets of all apps by app ID. Of config_json it reads only php.document_root and
-// php.upload_max_mb (the json tags of apps.Config; hosts must not import apps).
+// AppTargets returns the nginx targets of all apps by app ID with their previews that have a port and a version. Of
+// config_json it reads only php.document_root and php.upload_max_mb (the json tags of apps.Config; hosts must not
+// import apps).
 func (r *Repo) AppTargets(ctx context.Context, q DBTX) (map[string]AppTarget, error) {
 	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT id, port, runtime_kind, active_version_id, config_json FROM apps"))
 	if err != nil {
@@ -770,7 +771,29 @@ func (r *Repo) AppTargets(ctx context.Context, q DBTX) (map[string]AppTarget, er
 		t.DocumentRoot, t.UploadMaxMB = cfg.PHP.DocumentRoot, cfg.PHP.UploadMaxMB
 		out[id] = t
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	prows, err := q.QueryContext(ctx, r.s.Rebind("SELECT app_id, slug, port, version_id FROM app_previews WHERE port > 0 AND version_id <> '' ORDER BY app_id, slug"))
+	if err != nil {
+		return nil, err
+	}
+	defer prows.Close()
+	for prows.Next() {
+		var (
+			appID string
+			p     AppPreview
+		)
+		if err := prows.Scan(&appID, &p.Slug, &p.Port, &p.VersionID); err != nil {
+			return nil, err
+		}
+		if t, ok := out[appID]; ok {
+			t.Previews = append(t.Previews, p)
+			out[appID] = t
+		}
+	}
+	return out, prows.Err()
 }
 
 // SeedDefaults creates the Cloudflare proxy profile once (kv marker "hosts.seeded").

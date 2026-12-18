@@ -169,14 +169,35 @@ func (m *Monitor) tick(now time.Time) {
 		return // no process data: no samples, limits or guard on guesses
 	}
 
+	// The previews of an app run as their own uids and count toward the app's memory and the guard (Ruling 19); the
+	// app's own memory limits see only the app uid (a preview never restarts production).
+	pl, err := s.repo.AllPreviews(ctx, s.st.DB)
+	if err != nil {
+		m.log.Warn("app monitor: listing app previews failed", "error", err)
+	}
+	previewUIDs := map[string][]int{}
+	for _, p := range pl {
+		previewUIDs[p.AppID] = append(previewUIDs[p.AppID], p.UID)
+	}
 	samples := make(map[string]Sample, len(list))
+	own := make(map[string]Sample, len(list))
+	previewRSS := map[string]int64{}
 	dt := now.Sub(m.prevAt).Seconds()
 	for _, a := range list {
-		p := procs[a.UID]
-		smp := Sample{Time: now, RSS: p.RSS, Processes: p.Processes}
-		// A process that ended takes its ticks with it: a smaller sum counts as no CPU use for this interval.
-		if prev, ok := m.prevTicks[a.UID]; ok && !m.prevAt.IsZero() && dt > 0 && p.CPUTicks >= prev {
-			smp.CPURatio = float64(p.CPUTicks-prev) / clockTicks / dt
+		smp := Sample{Time: now}
+		for i, uid := range append([]int{a.UID}, previewUIDs[a.ID]...) {
+			p := procs[uid]
+			smp.RSS += p.RSS
+			smp.Processes += p.Processes
+			// A process that ended takes its ticks with it: a smaller sum counts as no CPU use for this interval.
+			if prev, ok := m.prevTicks[uid]; ok && !m.prevAt.IsZero() && dt > 0 && p.CPUTicks >= prev {
+				smp.CPURatio += float64(p.CPUTicks-prev) / clockTicks / dt
+			}
+			if i == 0 {
+				own[a.ID] = smp
+			} else {
+				previewRSS[a.ID] += p.RSS
+			}
 		}
 		samples[a.ID] = smp
 	}
@@ -202,10 +223,10 @@ func (m *Monitor) tick(now time.Time) {
 		m.log.Warn("app monitor: reading the apps settings failed; using the defaults", "error", err)
 		st = DefaultSettings()
 	}
-	stopped := m.guard(ctx, now, list, samples, cg, st)
+	stopped := m.guard(ctx, now, list, samples, previewRSS, cg, st)
 	for _, a := range list {
 		if a.ID != stopped {
-			m.limits(ctx, now, a, samples[a.ID])
+			m.limits(ctx, now, a, own[a.ID])
 		}
 	}
 	for key := range m.open { // apps deleted meanwhile
@@ -290,9 +311,10 @@ func (m *Monitor) aggregate(ctx context.Context, now time.Time, list []App, samp
 }
 
 // guard stops the app with the highest RSS when the container's working set reaches guard_percent of its memory
-// limit (only with cgroup v2 and a limit; at most once per 30 s). A running site build (SetBuildGuard) and then a
-// build or extraction of that app are cancelled instead when there is one. It returns the ID of the stopped app.
-func (m *Monitor) guard(ctx context.Context, now time.Time, list []App, samples map[string]Sample, cg CgroupSample, st Settings) string {
+// limit (only with cgroup v2 and a limit; at most once per 30 s). A running site build (SetBuildGuard), then a build
+// or extraction of that app, then its previews (previewRSS > 0) are stopped instead when there is one. It returns the
+// ID of the stopped app.
+func (m *Monitor) guard(ctx context.Context, now time.Time, list []App, samples map[string]Sample, previewRSS map[string]int64, cg CgroupSample, st Settings) string {
 	if !st.GuardEnabled || !cg.V2 || !cg.HasLimit || cg.WorkingSet*100 < cg.Limit*int64(st.GuardPercent) {
 		return ""
 	}
@@ -326,6 +348,16 @@ func (m *Monitor) guard(ctx context.Context, now time.Time, list []App, samples 
 	if n := m.s.cancelHeavy(top.ID); n > 0 {
 		m.lastGuard = now
 		m.log.Warn("memory guard cancelled the build or extraction of an app", "app", top.Name, "runs", n, "rss_bytes", topRSS,
+			"working_set_bytes", cg.WorkingSet, "limit_bytes", cg.Limit)
+		if m.s.metrics != nil {
+			m.s.metrics.GuardStop()
+		}
+		return ""
+	}
+	// The previews of the app are cheaper to lose than production.
+	if previewRSS[top.ID] > 0 && len(m.s.stopPreviews(top.ID)) > 0 {
+		m.lastGuard = now
+		m.log.Warn("memory guard stopped the previews of an app", "app", top.Name, "preview_rss_bytes", previewRSS[top.ID],
 			"working_set_bytes", cg.WorkingSet, "limit_bytes", cg.Limit)
 		if m.s.metrics != nil {
 			m.s.metrics.GuardStop()
@@ -431,6 +463,7 @@ func (s *Service) guardStop(ctx context.Context, appID string) error {
 	if r := s.runOf(appID); r != nil {
 		r.sup.Stop(0)
 	}
+	s.stopPreviews(appID)
 	s.endLinger(appID)
 	s.npmeLine(appID, "stopped by the container memory guard (the container is near its memory limit and this app used the most memory); start it again when memory is free")
 	if s.metrics != nil {

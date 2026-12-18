@@ -118,17 +118,22 @@ type AppInput struct {
 	Config         Config
 }
 
-// EnvInput is one variable of PutEnv. A nil Value on a secret keeps the stored secret value of that name.
+// EnvInput is one variable of PutEnv. A nil Value on a secret keeps the stored secret value of that name. Preview
+// also gives the variable to preview builds and instances (EnvVar.Preview).
 type EnvInput struct {
-	Name   string
-	Value  *string
-	Secret bool
+	Name    string
+	Value   *string
+	Secret  bool
+	Preview bool
 }
 
+// DeployOptions of Upload, UploadFile and DeployPreview. Prebuilt (a Git build's packed output, always set by
+// DeployPreview) skips the build even when the app has a build command and keeps the archive's layout.
 type DeployOptions struct {
 	Source           sites.Source
 	SourceRef, Label string
 	Activate, DryRun bool
+	Prebuilt         bool
 }
 
 // Deploy is the progress of the last upload, build, activation or restart of an app (Ruling 19). Stage is queued,
@@ -250,6 +255,16 @@ type Service struct {
 	appLocks        map[string]*sync.Mutex // see appLock
 	lingering       map[string]*Instance   // old instances kept after a switch whose nginx reload failed
 	buildGuard      func() bool            // SetBuildGuard
+	previewRuns     map[string]*appRun     // previewKey → the supervisor of a preview
+
+	beforeDelete func(ctx context.Context, kind, id string) error // set once before serving (SetBeforeDelete)
+}
+
+// SetBeforeDelete sets the function Delete calls (kind "app", the app ID) after resolving the app and before it
+// claims it, never on a dry run. The builds service cancels the app's builds there. An error stops the delete.
+// Call it before the service is used.
+func (s *Service) SetBeforeDelete(f func(ctx context.Context, kind, id string) error) {
+	s.beforeDelete = f
 }
 
 func New(o Options) *Service {
@@ -282,6 +297,7 @@ func New(o Options) *Service {
 		runs: map[string]*appRun{}, busy: map[string]string{}, live: map[int]*liveInst{},
 		deploys: map[string]*Deploy{}, deployCh: map[string]chan struct{}{}, restartRequired: map[string]bool{},
 		modes: map[string]int{}, heavy: map[string]map[int]context.CancelCauseFunc{}, appLocks: map[string]*sync.Mutex{}, lingering: map[string]*Instance{},
+		previewRuns: map[string]*appRun{},
 	}
 	s.opCtx, s.opCancel = context.WithCancel(context.Background())
 	s.mon = newMonitor("/proc", "/sys/fs/cgroup", s)
@@ -299,8 +315,9 @@ func (s *Service) Logs() *LogStore { return s.logs }
 // ---- start-up and shutdown ----
 
 // Load prepares the files before nginx starts (Ruling 30): the apps, .tmp and marker folders, an empty .tmp, no stale
-// health markers, the folders of every app, versions left extracting or building by a restart marked failed, and
-// the files of deleted apps and versions removed. Outside apps mode it does nothing (no folder is created).
+// health markers, the folders of every app and preview, versions left extracting or building by a restart marked
+// failed, unfinished previews removed (loadPreviews), and the files of deleted apps and versions removed. Outside apps
+// mode it does nothing (no folder is created).
 func (s *Service) Load(ctx context.Context) error {
 	if !s.available {
 		return nil
@@ -360,6 +377,9 @@ func (s *Service) Load(ctx context.Context) error {
 				return err
 			}
 		}
+		if err := s.loadPreviews(ctx, a); err != nil {
+			return err
+		}
 		ents, err := os.ReadDir(filepath.Join(s.layout.AppDir(a.ID), "versions"))
 		if err != nil {
 			s.log.Warn("reading the versions of an app failed", "app", a.Name, "error", err)
@@ -388,7 +408,7 @@ func (s *Service) Load(ctx context.Context) error {
 }
 
 // Run starts a supervisor for every app, starts the apps whose desired state is running (except those the memory
-// guard stopped), registers the app and container gauges and runs the build queue and the memory monitor until ctx
+// guard stopped) with their previews, registers the app and container gauges and runs the build queue and the memory monitor until ctx
 // ends. Then the supervisors stop what still runs (Shutdown has normally stopped everything before).
 func (s *Service) Run(ctx context.Context) {
 	if !s.available {
@@ -416,6 +436,9 @@ func (s *Service) Run(ctx context.Context) {
 		if run != nil && a.DesiredState == DesiredRunning && a.ActiveVersionID != "" && a.StopReason == "" {
 			run.sup.Start()
 		}
+		if run != nil && a.DesiredState == DesiredRunning && a.StopReason == "" {
+			s.startPreviews(ctx, a)
+		}
 	}
 	s.mu.Lock()
 	if !s.closed {
@@ -436,7 +459,8 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 // Shutdown stops everything (Ruling 30): no instance, build or deploy starts afterwards; running builds, extractions
-// and deploys are cancelled; every app is stopped in parallel with its stop timeout; then each app uid is swept.
+// and deploys are cancelled; every app and preview is stopped in parallel with its stop timeout; then each app and
+// preview uid is swept.
 func (s *Service) Shutdown(ctx context.Context) {
 	s.mu.Lock()
 	if s.closed {
@@ -444,8 +468,11 @@ func (s *Service) Shutdown(ctx context.Context) {
 		return
 	}
 	s.closed = true
-	runs := make([]*appRun, 0, len(s.runs))
+	runs := make([]*appRun, 0, len(s.runs)+len(s.previewRuns))
 	for _, r := range s.runs {
+		runs = append(runs, r)
+	}
+	for _, r := range s.previewRuns {
 		runs = append(runs, r)
 	}
 	lingering := s.lingering
@@ -484,6 +511,15 @@ func (s *Service) Shutdown(ctx context.Context) {
 		for _, a := range list {
 			if n, err := sw.SweepUID(a.UID); err != nil || n > 0 {
 				s.log.Info("app uid swept at shutdown", "app", a.Name, "killed", n, "error", err)
+			}
+		}
+		ps, err := s.repo.AllPreviews(context.WithoutCancel(ctx), s.st.DB)
+		if err != nil {
+			s.log.Error("listing app previews for the final uid sweep failed", "error", err)
+		}
+		for _, p := range ps {
+			if n, err := sw.SweepUID(p.UID); err != nil || n > 0 {
+				s.log.Info("app preview uid swept at shutdown", "app_id", p.AppID, "preview", p.Slug, "killed", n, "error", err)
 			}
 		}
 	}
@@ -613,14 +649,20 @@ func (s *Service) launch(ctx context.Context, a App, v Version, rt string, prefe
 			s.endLinger(a.ID)
 		}
 	}
-	// The app lock orders this start against other starts and the begin of builds and extractions of the app: <app>/tmp
-	// is emptied only when nothing else of the app uses it (Ruling T10-2).
-	l := s.appLock(a.ID)
+	return s.startOn(ctx, a.ID, a, v, rt, port, envList(a.Env), s.layout.Dirs(a, v.ID))
+}
+
+// startOn starts an instance of version v as a.UID on port (held by allocPort for key; released on an error). key is
+// the app ID for production, previewKey for a preview: everything of one key runs as one uid. The key's lock orders
+// this start against other starts and the begin of builds and extractions of the key: dirs.Tmp is emptied only when
+// nothing else of the key uses it (Ruling T10-2).
+func (s *Service) startOn(ctx context.Context, key string, a App, v Version, rt string, port int, env []string, dirs InstanceDirs) (*Instance, error) {
+	l := s.appLock(key)
 	l.Lock()
-	if s.alone(a.ID, port) {
-		s.modeDelta(a.ID, 1)
-		exit, err := s.exec.RunMode(ctx, a, sandbox.Spec{Mode: sandbox.ModeClean, Target: filepath.Join(s.layout.AppDir(a.ID), "tmp")}, nil, io.Discard)
-		s.modeDelta(a.ID, -1)
+	if s.alone(key, port) {
+		s.modeDelta(key, 1)
+		exit, err := s.exec.RunMode(ctx, a, sandbox.Spec{Mode: sandbox.ModeClean, Target: dirs.Tmp}, nil, io.Discard)
+		s.modeDelta(key, -1)
 		if err == nil && exit.Code != 0 {
 			err = fmt.Errorf("exit code %d", exit.Code)
 		}
@@ -630,15 +672,17 @@ func (s *Service) launch(ctx context.Context, a App, v Version, rt string, prefe
 			return nil, fmt.Errorf("apps: empty the tmp folder: %w", err)
 		}
 	}
-	inst, err := s.exec.Start(ctx, a, v, rt, port, envList(a.Env))
+	inst, err := s.exec.Start(ctx, a, v, rt, port, env, dirs)
 	if err != nil {
 		l.Unlock()
 		s.releasePort(port, nil)
 		return nil, err
 	}
 	s.mu.Lock()
-	s.live[port] = &liveInst{appID: a.ID, inst: inst}
-	delete(s.restartRequired, a.ID)
+	s.live[port] = &liveInst{appID: key, inst: inst}
+	if key == a.ID {
+		delete(s.restartRequired, a.ID)
+	}
 	s.mu.Unlock()
 	l.Unlock()
 	go func() {
@@ -759,11 +803,16 @@ func (s *Service) aloneLocked(appID string, port int) bool {
 // is not emptied by an instance start. A build or extraction can be cancelled by the memory guard (cancelHeavy): it
 // then returns ErrMemoryGuard.
 func (s *Service) runMode(ctx context.Context, a App, spec sandbox.Spec, stdin *os.File, out io.Writer) (Exit, error) {
-	l := s.appLock(a.ID)
+	return s.runModeAs(ctx, a.ID, a, spec, stdin, out)
+}
+
+// runModeAs is runMode under key (the app ID, or previewKey for a run as the preview uid in a.UID).
+func (s *Service) runModeAs(ctx context.Context, key string, a App, spec sandbox.Spec, stdin *os.File, out io.Writer) (Exit, error) {
+	l := s.appLock(key)
 	l.Lock()
-	s.modeDelta(a.ID, 1)
+	s.modeDelta(key, 1)
 	l.Unlock()
-	defer s.modeDelta(a.ID, -1)
+	defer s.modeDelta(key, -1)
 	if spec.Mode != sandbox.ModeBuild && spec.Mode != sandbox.ModeExtract {
 		return s.exec.RunMode(ctx, a, spec, stdin, out)
 	}
@@ -771,15 +820,15 @@ func (s *Service) runMode(ctx context.Context, a App, spec sandbox.Spec, stdin *
 	s.mu.Lock()
 	s.heavySeq++
 	id := s.heavySeq
-	if s.heavy[a.ID] == nil {
-		s.heavy[a.ID] = map[int]context.CancelCauseFunc{}
+	if s.heavy[key] == nil {
+		s.heavy[key] = map[int]context.CancelCauseFunc{}
 	}
-	s.heavy[a.ID][id] = cancel
+	s.heavy[key][id] = cancel
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
-		if delete(s.heavy[a.ID], id); len(s.heavy[a.ID]) == 0 {
-			delete(s.heavy, a.ID)
+		if delete(s.heavy[key], id); len(s.heavy[key]) == 0 {
+			delete(s.heavy, key)
 		}
 		s.mu.Unlock()
 		cancel(nil)
@@ -947,10 +996,11 @@ func (s *Service) npmeLine(appID, text string) {
 
 // ---- ports ----
 
-// allocPort takes a port of 20000–20999 for an instance of appID (Ruling 11): prefer when it is free, else the
-// lowest free one. Free means: not the admin or a reserved port, not a stream host's port, not the stored port of
-// another app, not taken by a live instance, and bindable on 127.0.0.1. The port is held (s.live) until releasePort.
-func (s *Service) allocPort(ctx context.Context, appID string, prefer int) (int, error) {
+// allocPort takes a port of 20000–20999 for an instance of key (an app ID or a previewKey, Ruling 11): prefer when
+// it is free, else the lowest free one. Free means: not the admin or a reserved port, not a stream host's port, not
+// the stored port of another app or preview, not taken by a live instance, and bindable on 127.0.0.1. The port is
+// held (s.live) until releasePort.
+func (s *Service) allocPort(ctx context.Context, key string, prefer int) (int, error) {
 	used := map[int]bool{s.adminPort: true}
 	for _, p := range s.reserved {
 		used[p] = true
@@ -960,8 +1010,17 @@ func (s *Service) allocPort(ctx context.Context, appID string, prefer int) (int,
 		return 0, err
 	}
 	for _, a := range list {
-		if a.ID != appID && a.Port != 0 {
+		if a.ID != key && a.Port != 0 {
 			used[a.Port] = true
+		}
+	}
+	pl, err := s.repo.AllPreviews(ctx, s.st.DB)
+	if err != nil {
+		return 0, err
+	}
+	for _, p := range pl {
+		if previewKey(p.AppID, p.Slug) != key && p.Port != 0 {
+			used[p.Port] = true
 		}
 	}
 	hl, err := s.hosts.ListHosts(ctx)
@@ -982,7 +1041,7 @@ func (s *Service) allocPort(ctx context.Context, appID string, prefer int) (int,
 		if p < PortFirst || p > PortLast || used[p] || !bindable(p) {
 			return false
 		}
-		s.live[p] = &liveInst{appID: appID}
+		s.live[p] = &liveInst{appID: key}
 		return true
 	}
 	if try(prefer) {
@@ -1291,8 +1350,8 @@ func NeedsRestart(old, a App) bool {
 		!slices.Equal(o.ConnectPorts, n.ConnectPorts) || o.Limits != n.Limits || o.MemoryLimitMB != n.MemoryLimitMB || o.PHP != n.PHP
 }
 
-// Delete removes an app with its versions and files. A host serving it gives an error matching ErrInUse and
-// hosts.ErrInUse; the check runs inside ChangeApps, so no host can start to reference the app meanwhile.
+// Delete removes an app with its versions, previews, Git source and files. A host serving it gives an error matching
+// ErrInUse and hosts.ErrInUse; the check runs inside ChangeApps, so no host can start to reference the app meanwhile.
 func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bool) (App, error) {
 	if err := s.mutable(); err != nil {
 		return App{}, err
@@ -1300,6 +1359,12 @@ func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bo
 	a, err := s.resolve(ctx, ref)
 	if err != nil {
 		return App{}, err
+	}
+	// Before the claim: a running git build holds it while it deploys, so the hook must be able to cancel it first.
+	if s.beforeDelete != nil && !dryRun {
+		if err := s.beforeDelete(ctx, "app", a.ID); err != nil {
+			return App{}, err
+		}
 	}
 	release, err := s.claim(a.ID, "delete")
 	if err != nil {
@@ -1311,6 +1376,10 @@ func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bo
 			if serves(h, a.ID) {
 				return errAppInUse
 			}
+		}
+		// The Git source of the app; its builds and branches cascade, the preview rows cascade from the app.
+		if _, err := tx.ExecContext(ctx, s.st.Rebind("DELETE FROM git_sources WHERE target_kind = 'app' AND target_id = ?"), a.ID); err != nil {
+			return err
 		}
 		if err := s.repo.Delete(ctx, tx, a.ID); err != nil {
 			return err
@@ -1332,19 +1401,44 @@ func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bo
 		return App{}, errAppInUse
 	}
 	ctx = context.WithoutCancel(ctx)
+	previews, err := s.repo.Previews(ctx, s.st.DB, a.ID) // the rows cascade with the app
+	if err != nil {
+		return App{}, err
+	}
 	r := s.runOf(a.ID)
 	if r != nil {
 		<-r.sup.Stop(0)
 	}
+	prs := s.previewRunsOf(a.ID)
+	for _, pr := range prs {
+		<-pr.sup.Stop(0)
+	}
 	if err := s.hosts.ChangeApps(ctx, "app "+a.Name+" delete", guard); err != nil {
-		if cur, gerr := s.repo.Get(ctx, s.st.DB, a.ID); gerr == nil && r != nil && cur.DesiredState == DesiredRunning && cur.ActiveVersionID != "" && cur.StopReason == "" {
-			r.sup.Start()
+		if cur, gerr := s.repo.Get(ctx, s.st.DB, a.ID); gerr == nil && cur.DesiredState == DesiredRunning && cur.StopReason == "" {
+			if r != nil && cur.ActiveVersionID != "" {
+				r.sup.Start()
+			}
+			for _, pr := range prs {
+				pr.sup.Start()
+			}
 		}
 		return App{}, err
 	}
 	if r != nil {
 		r.cancel()
 		<-r.done
+	}
+	s.mu.Lock()
+	for _, p := range previews {
+		delete(s.previewRuns, previewKey(a.ID, p.Slug))
+	}
+	s.mu.Unlock()
+	for _, pr := range prs {
+		pr.cancel()
+		<-pr.done
+	}
+	for _, p := range previews {
+		s.sweepIfAlone(previewKey(a.ID, p.Slug), p.UID)
 	}
 	s.mu.Lock()
 	delete(s.runs, a.ID)
@@ -1360,9 +1454,15 @@ func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bo
 	s.removeAppFiles(ctx, a)
 	s.mu.Lock()
 	delete(s.appLocks, a.ID)
+	for _, p := range previews {
+		delete(s.appLocks, previewKey(a.ID, p.Slug))
+	}
 	s.mu.Unlock()
 	s.logs.Remove(a.ID)
 	_ = os.Remove(s.layout.MarkerPath(a.ID))
+	for _, p := range previews {
+		_ = os.Remove(s.layout.PreviewMarkerPath(a.ID, p.Slug))
+	}
 	s.auditLog(ctx, actor, "app.deleted", a.ID, map[string]any{"before": appDetails(a)})
 	a.Env = publicEnv(a.Env)
 	return a, nil
@@ -1417,7 +1517,7 @@ func mergeEnv(stored []EnvVar, vars []EnvInput) ([]EnvVar, error) {
 	}
 	env := make([]EnvVar, 0, len(vars))
 	for _, in := range vars {
-		e := EnvVar{Name: in.Name, Secret: in.Secret}
+		e := EnvVar{Name: in.Name, Secret: in.Secret, Preview: in.Preview}
 		switch {
 		case in.Value != nil:
 			e.Value = *in.Value
@@ -1451,7 +1551,8 @@ func envList(env []EnvVar) []string {
 	return out
 }
 
-// Start sets the desired state running and starts the active version (also after a crash loop or a guard stop).
+// Start sets the desired state running and starts the active version and the previews (also after a crash loop or a
+// guard stop).
 func (s *Service) Start(ctx context.Context, actor Actor, ref string, dryRun bool) (AppView, error) {
 	a, err := s.lifecycle(ctx, ref)
 	if err != nil || dryRun {
@@ -1463,11 +1564,13 @@ func (s *Service) Start(ctx context.Context, actor Actor, ref string, dryRun boo
 	if r := s.ensureRun(a); r != nil && a.ActiveVersionID != "" {
 		r.sup.Start()
 	}
+	s.startPreviews(ctx, a)
 	s.auditLog(ctx, actor, "app.started", a.ID, nil)
 	return s.Get(ctx, a.ID)
 }
 
-// Stop sets the desired state stopped and stops the app (SIGTERM, SIGKILL after its stop timeout; then the uid sweep).
+// Stop sets the desired state stopped and stops the app and its previews (SIGTERM, SIGKILL after the stop timeout;
+// then the uid sweep).
 func (s *Service) Stop(ctx context.Context, actor Actor, ref string, dryRun bool) (AppView, error) {
 	a, err := s.lifecycle(ctx, ref)
 	if err != nil || dryRun {
@@ -1479,6 +1582,7 @@ func (s *Service) Stop(ctx context.Context, actor Actor, ref string, dryRun bool
 	if r := s.runOf(a.ID); r != nil {
 		r.sup.Stop(0)
 	}
+	s.stopPreviews(a.ID)
 	s.endLinger(a.ID)
 	s.auditLog(ctx, actor, "app.stopped", a.ID, nil)
 	return s.Get(ctx, a.ID)

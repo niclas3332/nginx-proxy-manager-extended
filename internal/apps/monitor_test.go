@@ -42,7 +42,7 @@ func (e *monExec) all() []string {
 	return slices.Clone(e.lines)
 }
 
-func (e *monExec) Start(_ context.Context, _ App, _ Version, _ string, port int, _ []string) (*Instance, error) {
+func (e *monExec) Start(_ context.Context, _ App, _ Version, _ string, port int, _ []string, _ InstanceDirs) (*Instance, error) {
 	done := make(chan Exit, 1)
 	e.add(fmt.Sprintf("start %d", port))
 	return NewInstance(strconv.Itoa(port), port, os.Getpid(), func(time.Duration) Exit {
