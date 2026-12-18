@@ -58,6 +58,7 @@ type LogStore struct {
 	streamsMu sync.Mutex
 	streams   int
 	perKey    map[string]int
+	closed    bool // Close ran: no new live stream
 }
 
 // NewLogStore returns a LogStore that keeps its files in dir (created on the first Open).
@@ -120,7 +121,7 @@ func (b *BuildLog) Note(stage Stage, format string, args ...any) {
 	b.add(stage, "npme", fmt.Sprintf(format, args...))
 }
 
-// Writer returns a writer that splits what it gets into lines (cut at 16 KiB), scrubs them and logs them under
+// Writer returns a writer that splits what it gets into lines, scrubs them, cuts them at 16 KiB and logs them under
 // stage and stream. A partial last line is logged on Close.
 func (b *BuildLog) Writer(stage Stage, stream string) io.WriteCloser {
 	return &lineWriter{b: b, stage: stage, stream: stream}
@@ -144,7 +145,8 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 		if i < 0 {
 			if !w.skip {
 				w.buf = append(w.buf, p...)
-				if len(w.buf) > maxLogLine {
+				// Kept past the cut by the scrub margin: a secret across the cut is scrubbed whole, then cut.
+				if len(w.buf) > maxLogLine+w.b.sc.margin() {
 					w.emit()
 					w.skip = true
 				}
@@ -170,9 +172,10 @@ func (w *lineWriter) Close() error {
 	return nil
 }
 
-// emit logs the buffered line (cut to 16 KiB on a character boundary) and empties the buffer.
+// emit logs the buffered line, scrubbed first and then cut to 16 KiB on a character boundary, and empties the
+// buffer.
 func (w *lineWriter) emit() {
-	text := w.buf
+	text := []byte(w.b.sc.Scrub(strings.ToValidUTF8(string(w.buf), "\uFFFD")))
 	w.buf = w.buf[:0]
 	if len(text) > maxLogLine {
 		text = text[:maxLogLine]
@@ -357,6 +360,17 @@ func (l *LogStore) Subscribe(buildID, key string) (backlog []LogLine, ch <-chan 
 	}
 
 	l.streamsMu.Lock()
+	if l.closed {
+		// Shutting down: the backlog of the ring and no live events.
+		l.streamsMu.Unlock()
+		b.mu.Lock()
+		backlog = append(backlog, b.ring[b.next:]...)
+		backlog = append(backlog, b.ring[:b.next]...)
+		b.mu.Unlock()
+		done := make(chan LogEvent)
+		close(done)
+		return backlog, done, func() {}, nil
+	}
 	if l.streams >= maxLogStreams || l.perKey[key] >= maxStreamsOfKey {
 		l.streamsMu.Unlock()
 		return nil, nil, nil, ErrTooManyStreams
@@ -388,6 +402,32 @@ func (l *LogStore) Subscribe(buildID, key string) (backlog []LogLine, ch <-chan 
 		})
 	}
 	return backlog, sub.ch, cancel, nil
+}
+
+// Close ends every live stream: their channels close without a final status (http.Server.Shutdown waits for
+// running requests and would wait for a stream until its timeout). Later Subscribe calls get no live events. The
+// logs themselves keep working.
+func (l *LogStore) Close() {
+	l.streamsMu.Lock()
+	l.closed = true
+	l.streamsMu.Unlock()
+	l.mu.Lock()
+	open := make([]*BuildLog, 0, len(l.open))
+	for _, b := range l.open {
+		open = append(open, b)
+	}
+	l.mu.Unlock()
+	for _, b := range open {
+		b.mu.Lock()
+		subs := b.subs
+		if !b.closed {
+			b.subs = map[*logSub]struct{}{}
+		}
+		b.mu.Unlock()
+		for sub := range subs {
+			close(sub.ch) // the subscription's cancel only removes it from b.subs and releases its count
+		}
+	}
 }
 
 func (l *LogStore) release(key string) {

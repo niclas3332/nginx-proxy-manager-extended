@@ -68,6 +68,16 @@ func TestBuildLog(t *testing.T) {
 		t.Errorf("Tail = %q %v %v", text, trunc, err)
 	}
 
+	// A secret across the 16 KiB cut is scrubbed before the cut, not left as its first part (T7).
+	bs := ls.Open("b1s", sc)
+	ws := bs.Writer(StageBuild, "out")
+	fmt.Fprint(ws, strings.Repeat("y", maxLogLine-5)+"fake-token-123 and more\n")
+	ws.Close()
+	bs.Close(StatusSucceeded)
+	if data, _ := os.ReadFile(ls.path("b1s")); strings.Contains(string(data), "fake-") {
+		t.Error("the first part of a secret across the cut is in the file")
+	}
+
 	// File cap.
 	ls.maxFile = 1 << 10
 	c := ls.Open("b2", nil)

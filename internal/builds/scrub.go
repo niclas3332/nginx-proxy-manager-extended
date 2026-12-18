@@ -23,6 +23,7 @@ var (
 // 6 characters) and the fixed patterns above. A nil Scrubber applies the patterns only. It is safe for concurrent use.
 type Scrubber struct {
 	secrets *strings.Replacer
+	longest int // the longest secret value
 }
 
 // NewScrubber returns a Scrubber for the given secret values; values shorter than 6 characters are ignored.
@@ -43,8 +44,18 @@ func NewScrubber(secrets ...string) *Scrubber {
 			pairs = append(pairs, v, "***")
 		}
 		s.secrets = strings.NewReplacer(pairs...)
+		s.longest = len(list[0])
 	}
 	return s
+}
+
+// margin is how many bytes past a cut a line must be kept so that a secret (or a pattern match) across the cut is
+// still found: the longest secret, at least 1 KiB.
+func (s *Scrubber) margin() int {
+	if s != nil && s.longest > 1<<10 {
+		return s.longest
+	}
+	return 1 << 10
 }
 
 // Scrub returns text with every known secret and secret-looking pattern replaced by "***".
