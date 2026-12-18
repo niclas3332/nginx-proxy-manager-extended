@@ -95,7 +95,7 @@ const nav: { group: string; items: NavItem[] }[] = [
       { to: "/notifications", label: "Notifications", icon: Bell },
       { to: "/backups", label: "Backups", icon: ArchiveRestore },
       { to: "/config", label: "Export / import", icon: FileCode },
-      { to: "/import", label: "Import from NPM", icon: Import },
+      { to: "/import", label: "Import", icon: Import },
       { to: "/settings", label: "Settings", icon: Settings },
       { to: "/api/docs", label: "API docs", icon: BookOpen, external: true },
     ],

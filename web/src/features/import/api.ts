@@ -86,3 +86,60 @@ export function useDiscardNPMImport() {
     onSettled: () => queryClient.invalidateQueries({ queryKey: qk.npmImport }),
   });
 }
+
+/** Holds the NPM login: keep it in component state only until the request is sent (never in a query or mutation cache). */
+export type NPMApiInput = components["schemas"]["OpenNPMImportAPIInputBody"];
+
+/** Logs in to NPM's admin API and reads its hosts, access lists and certificates (no files, no private keys). */
+export async function openNPMImportApi(body: NPMApiInput): Promise<ImportSession> {
+  const { session } = unwrap(await api.POST("/api/v1/import/npm/api", { body }));
+  setImportSession(session);
+  return session;
+}
+
+export type AccesslogImport = components["schemas"]["GetAccesslogImportOutputBody"];
+export type AccesslogSession = components["schemas"]["AccesslogSessionBody"];
+export type AccesslogJob = components["schemas"]["AccesslogJobBody"];
+export type AccesslogMapping = components["schemas"]["AccesslogMappingBody"];
+
+/** The open collector session and the last job; refetches every 2 s while the job runs. */
+export function useAccesslogImport() {
+  return useQuery({
+    queryKey: qk.accesslogImport,
+    queryFn: async ({ signal }): Promise<AccesslogImport> => unwrap(await api.GET("/api/v1/import/accesslog", { signal })),
+    refetchInterval: (q) => (q.state.data?.job?.state === "running" ? 2000 : false),
+  });
+}
+
+function refreshAccesslog() {
+  return queryClient.invalidateQueries({ queryKey: qk.accesslogImport });
+}
+
+/** Reads the hosts and the time range of an accesslog-collector API (nothing is imported yet). */
+export async function openAccesslogImport(url: string): Promise<AccesslogSession> {
+  try {
+    return unwrap(await api.POST("/api/v1/import/accesslog", { body: { url } })).session;
+  } finally {
+    void refreshAccesslog();
+  }
+}
+
+/** Starts the import in the background (202). */
+export async function runAccesslogImport(body: components["schemas"]["RunAccesslogImportInputBody"]): Promise<AccesslogJob> {
+  try {
+    return unwrap(await api.POST("/api/v1/import/accesslog/run", { body })).job;
+  } finally {
+    void refreshAccesslog();
+    // the imported days change every analytics number
+    void queryClient.invalidateQueries({ queryKey: qk.analytics });
+  }
+}
+
+/** Cancels a running job, or discards the session. */
+export async function cancelAccesslogImport(): Promise<void> {
+  try {
+    unwrap(await api.DELETE("/api/v1/import/accesslog"));
+  } finally {
+    void refreshAccesslog();
+  }
+}

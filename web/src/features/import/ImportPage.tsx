@@ -35,7 +35,9 @@ import {
   type NPMDatabaseInput,
   type NPMImport,
 } from "./api";
+import { HistoryImport } from "./HistoryImport";
 import { ImportItems, kinds } from "./ImportItems";
+import { NPMApiSource } from "./NPMApiSource";
 
 const maxUpload = 256 * 1024 * 1024;
 const exportCommand = "tar czf npm-export.tar.gz --exclude=data/logs data letsencrypt";
@@ -90,7 +92,7 @@ function Steps({ current }: { current: number }) {
   );
 }
 
-type SourceKind = "upload" | "path" | "database";
+type SourceKind = "upload" | "path" | "database" | "api";
 
 // ---------------------------------------------------------------- Source
 
@@ -328,6 +330,7 @@ function SourceStep({ data }: { data: NPMImport }) {
           <UploadCard busy={busy} onOpen={open("upload")} problem={problemOf("upload")} />
           {data.path_source.available && <FolderCard root={data.path_source.path} busy={busy} onOpen={open("path")} problem={problemOf("path")} />}
         </div>
+        <NPMApiSource busy={busy} onOpen={open("api")} problem={problemOf("api")} />
         <DatabaseCard highlight={needsDB} busy={busy} onOpen={open("database")} problem={problemOf("database")} />
       </div>
     </>
@@ -336,7 +339,7 @@ function SourceStep({ data }: { data: NPMImport }) {
 
 // ---------------------------------------------------------------- Review and Preview
 
-const sourceLabel: Record<string, string> = { upload: "Uploaded archive", path: "Server folder", database: "NPM database" };
+const sourceLabel: Record<string, string> = { upload: "Uploaded archive", path: "Server folder", database: "NPM database", api: "NPM API" };
 const databaseLabel: Record<string, string> = { sqlite: "SQLite", mysql: "MySQL/MariaDB", postgres: "PostgreSQL" };
 
 function foundText(s: ImportSession): string {
@@ -598,17 +601,29 @@ function Wizard({ data, onDone }: { data: NPMImport; onDone: (d: Done) => void }
 export function ImportPage() {
   const imp = useNPMImport();
   const [done, setDone] = useState<Done | null>(null);
+  const [tab, setTab] = useState("npm");
   return (
     <>
       <PageHeader
-        title="Import from NPM"
-        description="Copies proxy hosts, redirections, 404 hosts, streams, access lists, certificates and DNS credentials from Nginx Proxy Manager into npme. NPM itself is not changed."
+        title="Import"
+        description="Copies the configuration of Nginx Proxy Manager into npme, or the request history of an accesslog-collector into the analytics. The sources are not changed."
       />
-      {done ? (
-        <DoneStep done={done} onRestart={() => setDone(null)} />
-      ) : (
-        <QueryState query={imp}>{(d) => <Wizard data={d} onDone={setDone} />}</QueryState>
-      )}
+      <Tabs value={tab} onValueChange={setTab} className="space-y-6">
+        <TabsList aria-label="Import source">
+          <TabsTrigger value="npm">Nginx Proxy Manager</TabsTrigger>
+          <TabsTrigger value="history">Access log history</TabsTrigger>
+        </TabsList>
+        <TabsContent value="npm">
+          {done ? (
+            <DoneStep done={done} onRestart={() => setDone(null)} />
+          ) : (
+            <QueryState query={imp}>{(d) => <Wizard data={d} onDone={setDone} />}</QueryState>
+          )}
+        </TabsContent>
+        <TabsContent value="history">
+          <HistoryImport />
+        </TabsContent>
+      </Tabs>
     </>
   );
 }
