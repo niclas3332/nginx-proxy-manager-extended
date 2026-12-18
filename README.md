@@ -159,6 +159,10 @@ Certificates need the scopes `certs:read`, `certs:write` and `certs:delete`. The
     | curl -sk -b cookies.txt -X POST https://<host>:8081/api/v1/certificates -H 'Content-Type: application/json' -H 'X-NPME-Request: 1' -d @-
   ```
 
+**DNS credential status:** npme tests a DNS credential by creating and removing one TXT record (`_acme-challenge.<domain>`) at the provider, the same way an order does. List and get answer with `check`: `state` (`ok`, `invalid` or `untested`), `checked_at`, `error` and the tested `domain`. The test runs in the background after a credential is created or gets new values (also after a config or NPM import), with every DNS-01 order (a success sets `ok`; a failure of the DNS provider sets `invalid`, a failure at Let's Encrypt changes nothing) and once a day for credentials that auto-renewing certificates use. `POST /api/v1/dns-credentials/{id}/test` (`certs:write`, body `{"domain":"example.com"}` optional; MCP `test_dns_credential`) tests at once and waits up to 60 seconds for the result. Without a domain npme uses the first domain of a certificate that uses the credential (a wildcard without `*.`); a credential no certificate uses stays `untested` until you give a domain. At most 10 tests per minute (429 `rate_limited`); while an order runs, a test waits up to 20 seconds and then answers 503 `issuance_busy`. When a test turns a credential invalid, npme sends the event `dns_credential.invalid` with the certificates that will fail to renew; it is resolved when the credential works again. The web UI shows the status per credential, a **Test** button, and a warning on a certificate whose credential is invalid.
+
+**Certificate does not cover a domain:** a host whose certificate does not cover all its domains is still saved, but the answer of create and update has `warnings: [{"code":"certificate_mismatch","message":"..."}]`, and the host form shows the same before you save. A wildcard `*.example.com` covers exactly one label (`app.example.com`, not `example.com` or `a.b.example.com`).
+
 A new ACME certificate starts with status `pending` and is ordered in the background; poll `GET /api/v1/certificates/<id>`. Set `"staging":true` to test against the Let's Encrypt staging CA first (its certificates are not trusted by browsers, but its rate limits are much higher). `NPME_ACME_CA_URL` replaces the CA for all certificates (for tests or a private ACME CA).
 
 Renewal: a background job runs every hour. A certificate is renewed once the last third of its lifetime has started (30 days before expiry for a 90-day certificate). A failed order is retried with a growing wait (1 h, 2 h, 4 h, ... up to 24 h); `last_error` shows why it failed. `POST /api/v1/certificates/<id>/renew` orders at once and resets the wait. With `NPME_NGINX=off` no certificates are ordered or renewed.
@@ -786,9 +790,19 @@ Choose one of four sources.
    ```
 
    `/import` is the default; change it with `NPME_IMPORT_PATH`.
-3. **Database.** If NPM uses MySQL, MariaDB or PostgreSQL, enter host, port, user, password and database name. The password is used once and not stored. The connection uses no verified TLS: PostgreSQL uses TLS without certificate checks when the server offers it, MySQL/MariaDB uses none. Use it inside a trusted network (for example NPM's Docker network). Certificate files still come from an archive or the folder.
+3. **Database.** If NPM uses MySQL, MariaDB or PostgreSQL, enter host, port, user, password and database name. The password is used once and not stored. Choose the TLS mode of the connection (`tls` in the API):
 
-4. **NPM API.** npme logs in to the admin interface of a running NPM 2 and reads its configuration. Enter the URL (the address of NPM's admin interface, usually `http://<host>:81`, optionally with a path prefix), the e-mail and the password of an NPM admin, and the 2FA code when NPM asks for it. The login is used for this one request only and not stored. NPM does not need to be stopped. npme follows no redirects (use the direct address of NPM, not an address behind another proxy), checks TLS certificates normally, and refuses an address that does not answer like NPM 2. The limits of NPM's API:
+   | Mode | What it does |
+   |---|---|
+   | Automatic (field left out) | `off` when the host is a private, loopback, link-local or CGNAT address, a name without a dot (a container name) or a name that resolves only to such addresses; `verify` otherwise. |
+   | `off` | MySQL/MariaDB without TLS; PostgreSQL uses TLS without certificate checks when the server offers it, else plain text (the behaviour before 1.1). |
+   | `verify` | TLS is required; the server certificate must be trusted by the system CAs of the image and match the host name. |
+   | `ca` | TLS is required; the server certificate must be signed by the CA you paste (`ca_pem`, PEM, at most 64 KiB) and match the host name. |
+   | `skip_verify` | TLS is required but the certificate is not checked. Insecure: anyone on the network path can pretend to be the database. |
+
+   Use `off` only inside a trusted network (for example NPM's Docker network). Certificate files still come from an archive or the folder.
+
+4. **NPM API.** npme logs in to the admin interface of a running NPM 2 and reads its configuration. Enter the URL (the address of NPM's admin interface, usually `http://<host>:81`, optionally with a path prefix), the e-mail and the password of an NPM admin, and the 2FA code when NPM asks for it. The login is used for this one request only and not stored. NPM's API has no way to end a token or to ask for a shorter one, so the token npme gets stays valid at NPM for NPM's default of one day; npme forgets it when the request ends. NPM does not need to be stopped. npme follows no redirects (use the direct address of NPM, not an address behind another proxy), checks TLS certificates normally, and refuses an address that does not answer like NPM 2. The limits of NPM's API:
    - **Uploaded (custom) certificates are blocked:** the API does not return their private key. Upload the certificate in npme after the import, or use the database or folder source.
    - **Let's Encrypt certificates** come with their chain and key. If the download fails for one with HTTP validation, npme orders it again like a certificate without files. A DNS-challenge certificate without files is blocked (`certificate_unavailable`), because the API does not return its DNS credentials: create a DNS credential and order the certificate in npme after the import.
    - **DNS-challenge certificates** are imported as uploaded certificates (warning `dns_credentials_not_exported`): the API does not return the DNS credentials. Create a DNS credential in npme and switch the certificate to DNS validation before it expires.
@@ -1187,6 +1201,7 @@ A rule connects event types, an optional host filter and one or more channels. A
 |---|---|---|---|---|
 | `cert.order_failed` | Certificate order failed | warning | yes | certificate ID |
 | `cert.expiring` | Certificate expiring | warning, critical at 3 days or less left, or expired | yes | certificate ID, expiry date and stage (warning, critical, expired), so a new stage notifies again |
+| `dns_credential.invalid` | DNS credential invalid | warning | yes (hosts of the certificates that use it) | credential ID |
 | `auth.login_new_ip` | Login from a new IP address | critical | no | user and IP address |
 | `npme.release_available` | New release available | info | no | release tag |
 | `nginx.reload_failed` | nginx reload failed | critical | yes | `nginx` |
@@ -1206,7 +1221,7 @@ A rule connects event types, an optional host filter and one or more channels. A
 | `oauth.client_authorized` | MCP client authorized | warning | no | grant ID |
 | `crowdsec.lapi_unreachable` | CrowdSec not reachable | warning | no | `lapi` |
 
-- **Certificate order failed** covers issuing and renewal. **Certificate expiring** is checked every 6 hours; the **Notifications** card on the **Settings** page sets how many days before expiry it starts (1 to 60, default 14). Let's Encrypt certificates renew about 30 days before expiry, so this event means renewal has failed for weeks. Uploaded certificates are never renewed, so for them it is the main warning.
+- **Certificate order failed** covers issuing and renewal. **Certificate expiring** is checked every 6 hours; the **Notifications** card on the **Settings** page sets how many days before expiry it starts (1 to 60, default 14). Let's Encrypt certificates renew about 30 days before expiry, so this event means renewal has failed for weeks. Uploaded certificates are never renewed, so for them it is the main warning. **DNS credential invalid** is sent when a test or a DNS-01 order shows that the DNS provider rejects a credential (fields: credential name, provider, error, tested domain and the certificates that will fail to renew); it ends when the credential works again (see [Certificates and HTTPS](#certificates-and-https)).
 - **Login from a new IP address** is sent when a user signs in from an address that this user has not used before (IPv6: another /64). The first login of a user and the first login after the upgrade are recorded without a message. Addresses unused for 365 days are forgotten.
 - **nginx reload failed** carries no nginx output, because messages can leave your network. Open Settings → nginx for the error. Its field `stage` is `config_test` (`nginx -t` rejected the new configuration) or `reload` (nginx did not load it).
 - **Site deployed** is sent for every new version, whatever its source. **Site deploy failed** is sent when an unattended deploy fails: the GitHub release poller (stage `download`, `extract` or `activate`) or a git build of the production branch (stage `fetch`, `prepare`, `runtime`, `install`, `build`, `package` or `deploy`, with the fields `build_id`, `build_number`, `branch` and `commit`); failed uploads report the error to whoever uploaded. It stops when the next deploy of this site works. See [Deploying sites](#deploying-sites).
@@ -1361,7 +1376,7 @@ Every error gets one cause:
 | `upstream_timeout` | Upstream timeout | nginx error log (`upstream timed out`), or status 504 |
 | `upstream_refused` | Connection refused | nginx error log |
 | `upstream_unreachable` | Upstream unreachable | nginx error log (no route to host, network unreachable, host is down) |
-| `dns_failed` | DNS resolution failed | nginx error log |
+| `dns_failed` | Upstream not found | nginx error log: the upstream host name could not be resolved (for a Docker container name: the container is stopped or not in a Docker network shared with npme). Never the domain of the host itself. |
 | `upstream_tls` | Upstream TLS or certificate error | nginx error log |
 | `upstream_closed` | Upstream closed the connection | nginx error log (closed prematurely, connection reset) |
 | `upstream_unavailable` | No live upstream | nginx error log |
@@ -1536,7 +1551,7 @@ Metrics: `npme_crowdsec_*` (see [Metrics](#metrics)). The audit log records `set
 
 npme serves the Model Context Protocol at `/mcp` (Streamable HTTP, stateless, JSON responses, POST only), on the admin port and through the admin host. Every tool runs one REST operation in process, so permissions, validation, errors and the audit log are the same as for the REST API.
 
-npme has 180 tools. Tools by group (an agent only sees the tools its token allows):
+npme has 181 tools. Tools by group (an agent only sees the tools its token allows):
 
 | Group | Tools |
 |---|---|
@@ -1545,7 +1560,7 @@ npme has 180 tools. Tools by group (an agent only sees the tools its token allow
 | Networks | `list_networks`, `get_network`, `create_network`, `update_network`, `delete_network` |
 | Proxy profiles | `list_proxy_profiles`, `get_proxy_profile`, `create_proxy_profile`, `update_proxy_profile`, `delete_proxy_profile` |
 | Certificates | `list_certificates`, `get_certificate`, `create_certificate`, `update_certificate`, `delete_certificate`, `renew_certificate` |
-| DNS providers and credentials | `list_dns_providers`, `get_dns_provider`, `list_dns_credentials`, `get_dns_credential`, `create_dns_credential`, `update_dns_credential`, `delete_dns_credential` |
+| DNS providers and credentials | `list_dns_providers`, `get_dns_provider`, `list_dns_credentials`, `get_dns_credential`, `create_dns_credential`, `update_dns_credential`, `delete_dns_credential`, `test_dns_credential` |
 | Analytics | `get_analytics_summary`, `get_analytics_timeseries`, `get_analytics_top`, `list_analytics_requests`, `get_analytics_settings`, `update_analytics_settings` |
 | Notifications | `list_notification_event_types`, `list_notification_channel_types`, `list_notification_channels`, `get_notification_channel`, `create_notification_channel`, `update_notification_channel`, `delete_notification_channel`, `test_notification_channel`, `list_notification_rules`, `get_notification_rule`, `create_notification_rule`, `update_notification_rule`, `delete_notification_rule`, `list_notification_events`, `get_notification_settings`, `update_notification_settings`, `get_update_status` |
 | Uptime | `list_uptime_monitors`, `get_uptime_monitor`, `create_uptime_monitor`, `update_uptime_monitor`, `delete_uptime_monitor`, `pause_uptime_monitor`, `resume_uptime_monitor`, `check_uptime_monitor`, `list_uptime_results`, `get_uptime_history`, `list_uptime_incidents`, `get_uptime_overview`, `get_uptime_settings`, `update_uptime_settings`, `list_status_pages`, `get_status_page`, `create_status_page`, `update_status_page`, `delete_status_page` |
@@ -1841,8 +1856,6 @@ Not in 1.0, possible later:
 - A separate user for the nginx workers (see [Known limits](#known-limits-1)).
 - Uptime: custom headers, basic auth and API keys for HTTP monitors; a traffic baseline per host.
 - Error reporting: a spike baseline that survives a restart; `errors.spike` with the peak rate.
-- A warning when a host's certificate does not cover its domains.
-- Verified TLS for the NPM importer's database connection.
 - App previews with their own memory accounting and limits; a `client_max_body_size` setting for Node.js app hosts (a snippet sets it meanwhile).
 - A disk quota for sites, and "Check now" in the background for very large release assets.
 

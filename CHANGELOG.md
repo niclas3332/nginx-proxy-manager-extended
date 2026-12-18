@@ -13,6 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - pnpm lockfiles of version `5.4-inlineSpecifiers` (pnpm 7 with inline specifiers) are read.
 - **Scan now** allows at most 5 requests per minute per token or user (10 per minute in total stay); above that 429 `rate_limited` with `Retry-After`.
 
+### Certificates
+
+- DNS credential status: npme tests a credential by creating and removing one TXT record at the provider. The status (`ok`, `invalid`, `untested`, with time, error and the tested domain) is in the API (`check`) and on the DNS credentials page. Tests run after a credential gets new values (also after a config or NPM import), with every DNS-01 order and once a day for credentials of auto-renewing certificates. `POST /api/v1/dns-credentials/{id}/test` (optional domain, 10 per minute) and the MCP tool `test_dns_credential` test at once. Migration `00015`.
+- Event `dns_credential.invalid` (warning) names the certificates that will fail to renew; it ends when the credential works again. The certificate page warns when its DNS credential is invalid. Audit action `dns_credential.tested`.
+- A host whose certificate does not cover all its domains is still saved, but the answer has `warnings` with the code `certificate_mismatch`; the host form shows the same warning before you save.
+- NPM import from MySQL/MariaDB or PostgreSQL: TLS modes `off`, `verify`, `ca` (your own CA in PEM) and `skip_verify` (insecure). Without a choice, private addresses and container names use `off` (as before) and other addresses `verify`.
+- The error cause `dns_failed` is now called "Upstream not found" and explains the Docker case (container stopped or not in a network shared with npme).
+- Fixed: deleting a certificate while a host was saved with it could leave the host pointing at a deleted certificate. The in-use check and the delete now run under the same lock as host changes.
+- The NPM API source documents that NPM's API cannot end or shorten the login token: it stays valid at NPM for NPM's default of one day.
+
 ## [1.0.0] - 2026-12-18
 
 npme 1.0 adds notifications, uptime monitoring, error reporting, static sites, apps, git deploys, security scanning, backups, single sign-on, OAuth for MCP clients, CrowdSec and HTTP/3 to 0.1.0. Read the upgrade notes at the end of this section first.
