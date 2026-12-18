@@ -67,9 +67,14 @@ func (s *Snapshot) Export(w io.Writer, subdir string) (ExportStats, error) {
 	}
 	x := &exporter{tw: tar.NewWriter(w), lim: s.Limits, mtime: s.Commit.Time}
 	if t, ok := s.FS.(*treeFS); ok {
+		ft, rest := t.locate(root)
 		var tree *object.Tree
-		if tree, err = t.dirTree(root); err == nil {
-			err = x.walkTree(t, tree, "")
+		if tree, err = ft.dirTree(rest); err == nil {
+			base := rest
+			if base == "." {
+				base = ""
+			}
+			err = x.walkTree(ft, tree, "", base)
 		}
 	} else {
 		err = x.walkFS(s.FS, root)
@@ -163,8 +168,9 @@ func (x *exporter) file(rel string, exec bool, size int64, r io.Reader) error {
 	return nil
 }
 
-// walkTree exports the entries of tree below prefix ("" = the exported folder itself).
-func (x *exporter) walkTree(t *treeFS, tree *object.Tree, prefix string) error {
+// walkTree exports the entries of tree below prefix ("" = the exported folder itself); base is the path of tree in t
+// ("" = its root), for the submodule mounts of t.
+func (x *exporter) walkTree(t *treeFS, tree *object.Tree, prefix, base string) error {
 	for i := range tree.Entries {
 		e := &tree.Entries[i]
 		// git never writes these names; a crafted tree fails here instead of being joined into another path.
@@ -175,6 +181,10 @@ func (x *exporter) walkTree(t *treeFS, tree *object.Tree, prefix string) error {
 		if prefix != "" {
 			rel = prefix + "/" + e.Name
 		}
+		full := e.Name
+		if base != "" {
+			full = base + "/" + e.Name
+		}
 		switch e.Mode {
 		case filemode.Dir:
 			if err := x.dir(rel); err != nil {
@@ -184,10 +194,19 @@ func (x *exporter) walkTree(t *treeFS, tree *object.Tree, prefix string) error {
 			if err != nil {
 				return err
 			}
-			if err := x.walkTree(t, sub, rel); err != nil {
+			if err := x.walkTree(t, sub, rel, full); err != nil {
 				return err
 			}
 		case filemode.Submodule:
+			if m := t.mounts[full]; m != nil {
+				if err := x.dir(rel); err != nil {
+					return err
+				}
+				if err := x.walkTree(m, m.root, rel, ""); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := x.skip(rel); err != nil {
 				return err
 			}
@@ -204,14 +223,20 @@ func (x *exporter) walkTree(t *treeFS, tree *object.Tree, prefix string) error {
 			if err != nil {
 				return err
 			}
-			if err := x.entry(rel, b.Size, true); err != nil {
+			size, open := b.Size, func() (io.ReadCloser, error) { return b.Reader() }
+			if obj, ok, err := t.lfsObject(b); err != nil {
+				return fmt.Errorf("%s: %w", rel, err)
+			} else if ok {
+				size, open = obj.size, obj.open
+			}
+			if err := x.entry(rel, size, true); err != nil {
 				return err
 			}
-			r, err := b.Reader()
+			r, err := open()
 			if err != nil {
 				return err
 			}
-			err = x.file(rel, e.Mode == filemode.Executable, b.Size, r)
+			err = x.file(rel, e.Mode == filemode.Executable, size, r)
 			r.Close()
 			if err != nil {
 				return err
@@ -278,14 +303,31 @@ func readLink(fsys fs.FS, p string) (string, error) {
 }
 
 // treeFS is a read-only fs.FS over a commit tree. Symlinks are not followed: Open returns the link
-// itself (content = target, mode fs.ModeSymlink); gitlinks have mode fs.ModeIrregular and no content.
-// Open refuses a blob larger than lim.MaxBytes by its stored size, before reading it. Paths are resolved by
-// the hashes of the sub-trees (object.GetTree): go-git's Tree.FindEntry would keep every visited sub-tree.
+// itself (content = target, mode fs.ModeSymlink); gitlinks have mode fs.ModeIrregular and no content, unless a
+// fetched submodule is mounted there (mounts: gitlink path → the submodule's tree, a folder then). Git LFS pointer
+// files whose object was fetched (lfs) read as the object. Open refuses a blob larger than lim.MaxBytes by its stored
+// size, before reading it. Paths are resolved by the hashes of the sub-trees (object.GetTree): go-git's
+// Tree.FindEntry would keep every visited sub-tree.
 type treeFS struct {
-	root  *object.Tree
-	store storer.EncodedObjectStorer
-	mtime time.Time
-	lim   *ExportLimits
+	root   *object.Tree
+	store  storer.EncodedObjectStorer
+	mtime  time.Time
+	lim    *ExportLimits
+	mounts map[string]*treeFS
+	lfs    *lfsStore
+}
+
+// locate returns the tree that holds name (t or a mounted submodule) and name relative to it ("." = its root).
+func (t *treeFS) locate(name string) (*treeFS, string) {
+	for p, sub := range t.mounts {
+		switch {
+		case name == p:
+			return sub, "."
+		case strings.HasPrefix(name, p+"/"):
+			return sub.locate(name[len(p)+1:])
+		}
+	}
+	return t, name
 }
 
 func (t *treeFS) entry(name string) (*object.TreeEntry, error) {
@@ -356,33 +398,44 @@ func (t *treeFS) Open(name string) (fs.File, error) {
 	if !fs.ValidPath(name) {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
 	}
-	e, err := t.entry(name)
+	ft, rest := t.locate(name)
+	e, err := ft.entry(rest)
 	if err != nil {
 		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrNotExist}
 	}
-	info := &entryInfo{fsys: t, e: e, name: path.Base(name)}
+	info := &entryInfo{fsys: ft, e: e, name: path.Base(name)}
 	switch {
 	case e.Mode == filemode.Dir:
-		tree, err := t.dirTree(name)
+		tree, err := ft.dirTree(rest)
 		if err != nil {
 			return nil, &fs.PathError{Op: "open", Path: name, Err: err}
 		}
-		return &treeDir{fsys: t, tree: tree, info: info}, nil
+		dir := rest
+		if dir == "." {
+			dir = ""
+		}
+		return &treeDir{fsys: ft, tree: tree, info: info, dir: dir}, nil
 	case e.Mode == filemode.Submodule:
 		return &blobFile{info: info, r: eofReader{}}, nil
 	default:
-		f, err := t.root.TreeEntryFile(e)
+		b, err := object.GetBlob(ft.store, e.Hash)
 		if err != nil {
 			return nil, &fs.PathError{Op: "open", Path: name, Err: err}
 		}
-		if t.lim != nil && t.lim.MaxBytes > 0 && f.Size > t.lim.MaxBytes {
-			return nil, &fs.PathError{Op: "open", Path: name, Err: fmt.Errorf("%w: file of %d bytes", ErrTooLarge, f.Size)}
+		size, open := b.Size, func() (io.ReadCloser, error) { return b.Reader() }
+		if obj, ok, err := ft.lfsObject(b); err != nil {
+			return nil, &fs.PathError{Op: "open", Path: name, Err: err}
+		} else if ok {
+			size, open = obj.size, obj.open
 		}
-		r, err := f.Reader()
+		if ft.lim != nil && ft.lim.MaxBytes > 0 && size > ft.lim.MaxBytes {
+			return nil, &fs.PathError{Op: "open", Path: name, Err: fmt.Errorf("%w: file of %d bytes", ErrTooLarge, size)}
+		}
+		r, err := open()
 		if err != nil {
 			return nil, &fs.PathError{Op: "open", Path: name, Err: err}
 		}
-		info.size, info.sized = f.Size, true
+		info.size, info.sized = size, true
 		return &blobFile{info: info, r: r}, nil
 	}
 }
@@ -405,25 +458,28 @@ func (t *treeFS) Lstat(name string) (fs.FileInfo, error) {
 	if !fs.ValidPath(name) {
 		return nil, &fs.PathError{Op: "lstat", Path: name, Err: fs.ErrInvalid}
 	}
-	e, err := t.entry(name)
+	ft, rest := t.locate(name)
+	e, err := ft.entry(rest)
 	if err != nil {
 		return nil, &fs.PathError{Op: "lstat", Path: name, Err: fs.ErrNotExist}
 	}
-	return &entryInfo{fsys: t, e: e, name: path.Base(name)}, nil
+	return &entryInfo{fsys: ft, e: e, name: path.Base(name)}, nil
 }
 
-// entryInfo is the fs.FileInfo and fs.DirEntry of a tree entry; the blob size is read on demand.
+// entryInfo is the fs.FileInfo and fs.DirEntry of a tree entry; the blob size is read on demand. mounted marks a
+// gitlink with a fetched submodule (a folder).
 type entryInfo struct {
-	fsys  *treeFS
-	e     *object.TreeEntry
-	name  string
-	size  int64
-	sized bool
+	fsys    *treeFS
+	e       *object.TreeEntry
+	name    string
+	size    int64
+	sized   bool
+	mounted bool
 }
 
 func (i *entryInfo) Name() string       { return i.name }
 func (i *entryInfo) ModTime() time.Time { return i.fsys.mtime }
-func (i *entryInfo) IsDir() bool        { return i.e.Mode == filemode.Dir }
+func (i *entryInfo) IsDir() bool        { return i.e.Mode == filemode.Dir || i.mounted }
 func (i *entryInfo) Sys() any           { return nil }
 func (i *entryInfo) Type() fs.FileMode  { return i.Mode().Type() }
 func (i *entryInfo) Info() (fs.FileInfo, error) {
@@ -431,6 +487,9 @@ func (i *entryInfo) Info() (fs.FileInfo, error) {
 }
 
 func (i *entryInfo) Mode() fs.FileMode {
+	if i.mounted {
+		return fs.ModeDir | 0o755
+	}
 	switch i.e.Mode {
 	case filemode.Dir:
 		return fs.ModeDir | 0o755
@@ -477,6 +536,7 @@ type treeDir struct {
 	fsys *treeFS
 	tree *object.Tree
 	info *entryInfo
+	dir  string // path of tree in fsys ("" = its root), for the submodule mounts
 	off  int
 }
 
@@ -494,7 +554,12 @@ func (d *treeDir) ReadDir(n int) ([]fs.DirEntry, error) {
 		if n := d.tree.Entries[i].Name; n == "" || n == "." || n == ".." || strings.Contains(n, "/") {
 			return nil, &fs.PathError{Op: "readdir", Path: d.info.name, Err: fmt.Errorf("invalid tree entry name %q", n)}
 		}
-		all = append(all, &entryInfo{fsys: d.fsys, e: &d.tree.Entries[i], name: d.tree.Entries[i].Name})
+		e := &d.tree.Entries[i]
+		info := &entryInfo{fsys: d.fsys, e: e, name: e.Name}
+		if e.Mode == filemode.Submodule && d.fsys.mounts[path.Join(d.dir, e.Name)] != nil {
+			info.mounted = true
+		}
+		all = append(all, info)
 	}
 	slices.SortFunc(all, func(a, b fs.DirEntry) int {
 		switch {

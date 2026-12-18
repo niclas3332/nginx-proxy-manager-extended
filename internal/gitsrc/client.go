@@ -53,10 +53,12 @@ type Auth struct {
 	HostKey          string
 }
 
-// Remote is a repository with its credential.
+// Remote is a repository with its credential. Submodules and LFS are the fetch options of Snapshot (P18): Submodules
+// resolves the gitlinks listed in .gitmodules, LFS replaces Git LFS pointer files by their objects.
 type Remote struct {
-	URL  RepoURL
-	Auth Auth
+	URL             RepoURL
+	Auth            Auth
+	Submodules, LFS bool
 }
 
 // Client talks to remotes with go-git. TmpDir holds the bare clones (one new directory per Snapshot).
@@ -294,6 +296,7 @@ func InstallTransports(hc *http.Client) {
 		}
 		return nil
 	}
+	lfsHTTP = lfsClientFrom(hc)
 	t := githttp.NewClient(&c)
 	client.InstallProtocol("https", t)
 	client.InstallProtocol("http", t)
@@ -488,11 +491,13 @@ type CommitInfo struct {
 }
 
 // Snapshot is the head commit of a branch with its tree. FS is read-only; Close removes the clone.
-// Limits bound Export and the files FS opens (DefaultExportLimits; the caller may lower them).
+// Limits bound Export and the files FS opens (DefaultExportLimits; the caller may lower them). Notes are lines for
+// the build log about the fetched submodules and Git LFS objects.
 type Snapshot struct {
 	Commit CommitInfo
 	FS     fs.FS
 	Limits ExportLimits
+	Notes  []string
 	dir    string
 	close  func() error
 }
@@ -514,6 +519,8 @@ func (s *Snapshot) Close() error {
 // Snapshot clones branch with depth 1 into a new bare repo under TmpDir and returns its head commit.
 // maxBytes > 0 caps the clone directory (watchdog every second, checked again at the end) → ErrTooLarge;
 // one object above min(maxBytes, MaxObjectBytes) inflated → ErrTooLarge while the pack streams in.
+// With r.Submodules the submodules are fetched into the same directory (submodule.go), with r.LFS the Git LFS objects
+// (lfs.go); both count against maxBytes. Notes describes what was fetched besides the commit.
 func (c *Client) Snapshot(ctx context.Context, r Remote, branch string, maxBytes int64) (_ *Snapshot, err error) {
 	installSSH()
 	pack := maxBytes
@@ -522,20 +529,14 @@ func (c *Client) Snapshot(ctx context.Context, r Remote, branch string, maxBytes
 	}
 	cctx, cancel := withLimit(ctx, pack)
 	defer cancel(nil)
-	raw, auth, done, err := endpoint(cctx, r)
-	if err != nil {
-		return nil, err
-	}
-	defer done()
 	dir, err := os.MkdirTemp(c.TmpDir, "clone-*.git")
 	if err != nil {
 		return nil, fmt.Errorf("git: create clone directory: %w", err)
 	}
-	st := filesystem.NewStorageWithOptions(osfs.New(dir, osfs.WithBoundOS()), cache.NewObjectLRUDefault(),
-		filesystem.Options{LargeObjectThreshold: largeObject})
+	f := &fetcher{ctx: cctx, cancel: cancel, dir: dir, max: maxBytes, seen: map[string]*treeFS{}, mountOf: map[*treeFS]mountInfo{}}
 	defer func() {
 		if err != nil {
-			st.Close()
+			f.closeAll()
 			os.RemoveAll(dir)
 		}
 	}()
@@ -543,24 +544,9 @@ func (c *Client) Snapshot(ctx context.Context, r Remote, branch string, maxBytes
 	if maxBytes > 0 {
 		go watchSize(cctx, cancel, dir, maxBytes)
 	}
-	maxObj := int64(MaxObjectBytes)
-	if maxBytes > 0 {
-		maxObj = min(maxObj, maxBytes)
-	}
-	ls := &limitStorage{Storage: st, max: maxObj, tooBig: func() { cancel(ErrTooLarge) }}
-	repo, err := git.CloneContext(cctx, ls, nil, &git.CloneOptions{
-		URL:           raw,
-		Auth:          auth,
-		ReferenceName: plumbing.NewBranchReferenceName(branch),
-		SingleBranch:  true,
-		Depth:         1,
-		Tags:          git.NoTags,
-	})
+	repo, err := f.clone(r, dir, plumbing.NewBranchReferenceName(branch))
 	if err != nil {
 		return nil, mapErr(cctx, err)
-	}
-	if maxBytes > 0 && dirSize(dir) > maxBytes {
-		return nil, ErrTooLarge
 	}
 	head, err := repo.Head()
 	if err != nil {
@@ -579,10 +565,126 @@ func (c *Client) Snapshot(ctx context.Context, r Remote, branch string, maxBytes
 		Commit: CommitInfo{SHA: commit.Hash.String(), Subject: subject(commit.Message), Author: commit.Author.Name, Time: when},
 		Limits: DefaultExportLimits,
 		dir:    dir,
-		close:  st.Close,
+		close:  f.closeAll,
 	}
-	snap.FS = &treeFS{root: tree, store: repo.Storer, mtime: when, lim: &snap.Limits}
+	root := &treeFS{root: tree, store: repo.Storer, mtime: when, lim: &snap.Limits}
+	f.mtime, f.lim = when, &snap.Limits
+	if r.Submodules {
+		if err := f.submodules(root, r, "", 1); err != nil {
+			return nil, err
+		}
+	}
+	if r.LFS {
+		if err := f.lfs(root, r); err != nil {
+			return nil, err
+		}
+	}
+	if maxBytes > 0 && dirSize(dir) > maxBytes {
+		return nil, ErrTooLarge
+	}
+	if cctx.Err() != nil {
+		return nil, mapErr(cctx, cctx.Err())
+	}
+	snap.FS, snap.Notes = root, f.notes
 	return snap, nil
+}
+
+// fetcher is the state of one Snapshot: the clone directory (submodules and LFS objects live below it, so the
+// size watchdog sees them), its byte cap, the opened storages and the notes for the build log.
+type fetcher struct {
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+	dir    string
+	max    int64
+	mtime  time.Time
+	lim    *ExportLimits
+
+	mu      sync.Mutex
+	closers []func() error
+	notes   []string
+	modules int                // submodules fetched
+	seen    map[string]*treeFS // "<url> <sha>" → fetched submodule tree
+	mountOf map[*treeFS]mountInfo
+}
+
+// mountInfo is the remote a submodule tree was fetched from.
+type mountInfo struct{ r Remote }
+
+func (f *fetcher) note(format string, args ...any) {
+	f.notes = append(f.notes, fmt.Sprintf(format, args...))
+}
+
+func (f *fetcher) closeAll() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var first error
+	for _, c := range f.closers {
+		if err := c(); err != nil && first == nil {
+			first = err
+		}
+	}
+	f.closers = nil
+	return first
+}
+
+// storage opens the bare repository in dir with the per-object cap of the clone.
+func (f *fetcher) storage(dir string) *limitStorage {
+	st := filesystem.NewStorageWithOptions(osfs.New(dir, osfs.WithBoundOS()), cache.NewObjectLRUDefault(),
+		filesystem.Options{LargeObjectThreshold: largeObject})
+	f.mu.Lock()
+	f.closers = append(f.closers, st.Close)
+	f.mu.Unlock()
+	maxObj := int64(MaxObjectBytes)
+	if f.max > 0 {
+		maxObj = min(maxObj, f.max)
+	}
+	return &limitStorage{Storage: st, max: maxObj, tooBig: func() { f.cancel(ErrTooLarge) }}
+}
+
+// clone clones ref ("" = the remote's HEAD) of r with depth 1 into the new bare repository dir. The error is go-git's
+// (callers map it).
+func (f *fetcher) clone(r Remote, dir string, ref plumbing.ReferenceName) (*git.Repository, error) {
+	raw, auth, done, err := endpoint(f.ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return git.CloneContext(f.ctx, f.storage(dir), nil, &git.CloneOptions{
+		URL:           raw,
+		Auth:          auth,
+		ReferenceName: ref,
+		SingleBranch:  true,
+		Depth:         1,
+		Tags:          git.NoTags,
+	})
+}
+
+// fetchCommit fetches commit sha of r with depth 1 into the new bare repository dir ("want <sha>"); a server that
+// does not allow it answers git.ErrExactSHA1NotSupported or an upload-pack error.
+func (f *fetcher) fetchCommit(r Remote, dir, sha string) (*git.Repository, error) {
+	raw, auth, done, err := endpoint(f.ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	repo, err := git.Init(f.storage(dir), nil)
+	if err != nil {
+		return nil, err
+	}
+	rem, err := repo.CreateRemote(&config.RemoteConfig{Name: "origin", URLs: []string{raw}})
+	if err != nil {
+		return nil, err
+	}
+	err = rem.FetchContext(f.ctx, &git.FetchOptions{
+		RefSpecs: []config.RefSpec{config.RefSpec(sha + ":refs/heads/npme-submodule")},
+		Auth:     auth,
+		Depth:    1,
+		Tags:     git.NoTags,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return repo, nil
 }
 
 func subject(msg string) string {
