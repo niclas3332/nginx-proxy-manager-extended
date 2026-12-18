@@ -63,6 +63,8 @@ type Metrics struct {
 	gitPolls      *prometheus.CounterVec
 	gitWebhooks   *prometheus.CounterVec
 
+	securityScans *prometheus.CounterVec
+
 	mu    sync.Mutex
 	seen  map[string]struct{} // host IDs that may have per-host series
 	names map[string]string   // host ID → name, as last set by SetHosts
@@ -194,6 +196,10 @@ func New() *Metrics {
 			Name: "npme_git_webhooks_total",
 			Help: "Git webhook deliveries, by result (accepted, ignored, bad_signature, unknown, rate_limited).",
 		}, []string{"result"}),
+		securityScans: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_security_scans_total",
+			Help: "Vulnerability scans of sites and apps, by result (ok, failed).",
+		}, []string{"result"}),
 		seen:  map[string]struct{}{},
 		names: map[string]string{},
 	}
@@ -204,6 +210,9 @@ func New() *Metrics {
 	}
 	for _, r := range []string{"unchanged", "changed", "failed"} {
 		m.gitPolls.WithLabelValues(r)
+	}
+	for _, r := range []string{"ok", "failed"} {
+		m.securityScans.WithLabelValues(r)
 	}
 	for _, r := range []string{"accepted", "ignored", "bad_signature", "unknown", "rate_limited"} {
 		m.gitWebhooks.WithLabelValues(r)
@@ -252,6 +261,7 @@ func New() *Metrics {
 		m.siteDeploys, m.siteReleaseChecks,
 		m.appRestarts, m.appBuilds, m.appGuardStops,
 		m.builds, m.buildDuration, m.gitPolls, m.gitWebhooks,
+		m.securityScans,
 	)
 	return m
 }
@@ -458,6 +468,41 @@ func (m *Metrics) RegisterBuilds(queueLen func() float64, previews func() map[st
 				ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, n, target)
 			}
 		}})
+	}
+}
+
+// SecurityScan counts one vulnerability scan of a site or app: result ok or failed.
+func (m *Metrics) SecurityScan(result string) { m.securityScans.WithLabelValues(result).Inc() }
+
+// securitySeverities are the labels of npme_security_findings; every one always has a series.
+var securitySeverities = []string{"critical", "high", "medium", "low", "unknown"}
+
+// RegisterSecurity adds npme_security_findings{severity} (open findings of all sites and apps) and
+// npme_security_last_success_timestamp_seconds (newest successful scan, 0 = never). Both functions run at scrape time
+// and must only read memory. Nil functions register nothing. Call it at most once.
+func (m *Metrics) RegisterSecurity(findings func() map[string]int, lastSuccess func() float64) {
+	if findings != nil {
+		desc := prometheus.NewDesc("npme_security_findings", "Open vulnerability findings of sites and apps, by severity.", []string{"severity"}, nil)
+		m.reg.MustRegister(&funcCollector{desc: desc, collect: func(ch chan<- prometheus.Metric) {
+			counts := findings()
+			for _, sev := range securitySeverities {
+				ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, float64(counts[sev]), sev)
+			}
+		}})
+	}
+	if lastSuccess != nil {
+		m.reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "npme_security_last_success_timestamp_seconds",
+			Help: "Unix time of the newest successful vulnerability scan of any site or app (0 = never).",
+		}, func() (v float64) {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("metrics: security last success panicked", "panic", r)
+					v = 0
+				}
+			}()
+			return lastSuccess()
+		}))
 	}
 }
 

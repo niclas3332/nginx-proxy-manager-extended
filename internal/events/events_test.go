@@ -29,8 +29,11 @@ func TestRegistry(t *testing.T) {
 	if ty, ok := Lookup(AppCrashLoop); !ok || ty.Severity != Critical || !ty.HostScoped {
 		t.Fatalf("lookup app crash loop: %+v %v", ty, ok)
 	}
+	if ty, ok := Lookup(SecurityVulnerabilitiesFound); !ok || ty.Severity != Warning || !ty.HostScoped {
+		t.Fatalf("lookup security: %+v %v", ty, ok)
+	}
 	all := All()
-	if len(all) != 19 || !sort.SliceIsSorted(all, func(i, j int) bool { return all[i].ID < all[j].ID }) {
+	if len(all) != 20 || !sort.SliceIsSorted(all, func(i, j int) bool { return all[i].ID < all[j].ID }) {
 		t.Fatalf("all: %+v", all)
 	}
 	mustPanic := func(name string, ty Type) {

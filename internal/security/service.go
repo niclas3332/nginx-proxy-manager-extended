@@ -1,0 +1,532 @@
+package security
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"math/rand/v2"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/lockfile"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/osv"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+)
+
+const (
+	hookQueueSize   = 1024
+	debounce        = 10 * time.Second // Ruling 10: a hook makes the target due after this delay
+	tickInterval    = time.Minute
+	firstPassDelay  = 2 * time.Minute
+	pruneInterval   = 24 * time.Hour
+	drainBudget     = 5 * time.Second // Ruling 23: hook queue drained into inventories on stop
+	scanNowLimit    = 10
+	scanNowWindow   = time.Minute
+	staleAfter      = 3 * 24 * time.Hour
+	keepInventories = 5
+	defaultPkgLimit = 500
+)
+
+var (
+	ErrDisabled    = errors.New("security scanning is turned off")
+	ErrRateLimited = errors.New("too many scan requests, wait a minute")
+)
+
+// OSV is the part of the OSV.dev client the service uses (osv.Client).
+type OSV interface {
+	QueryBatch(ctx context.Context, qs []osv.Query) ([][]osv.Ref, error)
+	Vuln(ctx context.Context, id string) (osv.Vuln, error)
+}
+
+// Actor is the caller of a change (preflight R15).
+type Actor struct {
+	Principal authz.Principal
+	IP        string
+}
+
+type Options struct {
+	Store     *store.Store
+	Audit     *audit.Logger    // nil in tests
+	Events    events.Publisher // nil = events.Nop
+	Metrics   *metrics.Metrics // nil in tests
+	OSV       OSV
+	Targets   Targets
+	ForcedOff bool // NPME_SECURITY_SCAN=off
+	Now       func() time.Time
+	Rand      func() float64 // [0, 1): jitter of the daily scan
+	Log       *slog.Logger
+}
+
+// hookOp is one queued hook call: version set = VersionReady, else TargetChanged(kind, id).
+type hookOp struct {
+	version  *lockfile.VersionInfo
+	kind, id string
+}
+
+// Service scans the live versions of sites and apps against OSV.dev (P15). One worker (Run) owns every write of
+// target states, findings and inventories; the hooks only enqueue.
+type Service struct {
+	st        *store.Store
+	repo      *Repo
+	audit     *audit.Logger
+	events    events.Publisher
+	metrics   *metrics.Metrics
+	osv       OSV
+	targets   Targets
+	forcedOff bool
+	now       func() time.Time
+	rand      func() float64
+	log       *slog.Logger
+
+	hooks chan hookOp
+	wake  chan struct{}
+
+	mu          sync.Mutex
+	scanReqs    []time.Time     // ScanNow calls of the last minute
+	forced      map[string]bool // "<kind>:<id>" marked due by ScanNow
+	forceAll    bool            // ScanNow for all targets or a settings change
+	sevCounts   map[string]int  // open findings by severity (metrics)
+	lastSuccess time.Time       // newest successful scan (metrics)
+}
+
+func New(o Options) *Service {
+	s := &Service{
+		st: o.Store, audit: o.Audit, events: o.Events, metrics: o.Metrics, osv: o.OSV, targets: o.Targets,
+		forcedOff: o.ForcedOff, now: o.Now, rand: o.Rand, log: o.Log,
+		hooks:  make(chan hookOp, hookQueueSize),
+		wake:   make(chan struct{}, 1),
+		forced: map[string]bool{}, sevCounts: map[string]int{},
+	}
+	if s.now == nil {
+		s.now = time.Now
+	}
+	if s.rand == nil {
+		s.rand = rand.Float64
+	}
+	if s.log == nil {
+		s.log = slog.Default()
+	}
+	if s.events == nil {
+		s.events = events.Nop{}
+	}
+	s.repo = NewRepo(o.Store, s.now)
+	return s
+}
+
+// ---- hooks (lockfile.Hook): never block, never touch the database ----
+
+// VersionReady queues the recording of the inventory of a new non-preview version.
+func (s *Service) VersionReady(v lockfile.VersionInfo) {
+	s.enqueue(hookOp{version: &v, kind: v.TargetKind, id: v.TargetID})
+}
+
+// TargetChanged queues a rescan (active version changed) or the removal (target deleted) of a target.
+func (s *Service) TargetChanged(kind, id string) {
+	s.enqueue(hookOp{kind: kind, id: id})
+}
+
+func (s *Service) enqueue(op hookOp) {
+	select {
+	case s.hooks <- op:
+	default:
+		s.log.Warn("security hook queue full, operation dropped", "target_kind", op.kind, "target_id", op.id)
+	}
+}
+
+func (s *Service) wakeUp() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+// ---- worker ----
+
+// Run is the worker: it handles the hooks, ticks every minute (first pass 2 minutes after start), runs the passes and
+// prunes once a day. On stop it drains queued VersionReady hooks into inventories within 5 s; a running pass is
+// cancelled and stores nothing. Start it in the producers group (preflight R4).
+func (s *Service) Run(ctx context.Context) {
+	s.refreshStats(ctx)
+	timer := time.NewTimer(firstPassDelay)
+	defer timer.Stop()
+	next := time.Now().Add(firstPassDelay) // wall clock of the timer; s.now is the data clock
+	schedule := func(d time.Duration) {
+		at := time.Now().Add(d)
+		if at.Before(next) {
+			next = at
+			timer.Reset(d)
+		}
+	}
+	var lastPrune time.Time
+	run := func() {
+		if err := s.tick(ctx); err != nil && ctx.Err() == nil {
+			s.log.Error("security scan failed", "error", err)
+		}
+		if ctx.Err() == nil && s.now().Sub(lastPrune) >= pruneInterval {
+			lastPrune = s.now()
+			if err := s.prune(ctx); err != nil && ctx.Err() == nil {
+				s.log.Error("pruning security data failed", "error", err)
+			}
+		}
+		next = time.Now().Add(tickInterval)
+		timer.Reset(tickInterval)
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			s.drain(ctx)
+			return
+		case op := <-s.hooks:
+			if err := s.handleHook(ctx, op); err != nil && ctx.Err() == nil {
+				s.log.Error("security hook failed", "target_kind", op.kind, "target_id", op.id, "error", err)
+			}
+			schedule(debounce)
+		case <-s.wake:
+			run()
+		case <-timer.C:
+			run()
+		}
+	}
+}
+
+// drain records the inventories of queued VersionReady hooks (Ruling 23); TargetChanged ops are left to the version
+// comparison of the next start (R18 removes deleted targets).
+func (s *Service) drain(ctx context.Context) {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainBudget)
+	defer cancel()
+	for {
+		select {
+		case op := <-s.hooks:
+			if op.version == nil {
+				continue
+			}
+			if err := s.handleHook(dctx, op); err != nil {
+				s.log.Warn("recording an inventory on stop failed", "target_kind", op.kind, "target_id", op.id, "error", err)
+				if dctx.Err() != nil {
+					return
+				}
+			}
+		default:
+			return
+		}
+	}
+}
+
+// ScanOnce runs one tick: list the targets, compare versions and scan the due ones (preflight R8).
+func (s *Service) ScanOnce(ctx context.Context) error { return s.tick(ctx) }
+
+// prune removes old findings, cached records and inventories (Ruling 5, 7, 9).
+func (s *Service) prune(ctx context.Context) error {
+	if err := s.repo.Prune(ctx, s.now()); err != nil {
+		return err
+	}
+	list, err := s.targets.ListTargets(ctx)
+	if err != nil {
+		return err
+	}
+	active := map[string]bool{}
+	for _, t := range list {
+		if t.VersionID != "" {
+			active[t.Kind+":"+t.VersionID] = true
+		}
+	}
+	_, err = s.repo.PruneInventories(ctx, s.st.DB, active, keepInventories)
+	return err
+}
+
+// refreshStats reloads the in-memory numbers of the metrics.
+func (s *Service) refreshStats(ctx context.Context) {
+	counts, err := s.repo.OpenCounts(ctx, s.st.DB)
+	if err != nil {
+		return
+	}
+	states, err := s.repo.TargetStates(ctx, s.st.DB)
+	if err != nil {
+		return
+	}
+	sev := map[string]int{}
+	for _, m := range counts {
+		for k, n := range m {
+			sev[k] += n
+		}
+	}
+	var last time.Time
+	for _, st := range states {
+		if st.LastSuccessAt.After(last) {
+			last = st.LastSuccessAt
+		}
+	}
+	s.mu.Lock()
+	s.sevCounts, s.lastSuccess = sev, last
+	s.mu.Unlock()
+}
+
+// FindingCounts returns the open findings of all targets by severity (memory only; metrics).
+func (s *Service) FindingCounts() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return copyCounts(s.sevCounts)
+}
+
+// LastSuccessSeconds returns the unix time of the newest successful scan, 0 = never (memory only; metrics).
+func (s *Service) LastSuccessSeconds() float64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.lastSuccess.IsZero() {
+		return 0
+	}
+	return float64(s.lastSuccess.UnixMilli()) / 1000
+}
+
+func copyCounts(m map[string]int) map[string]int {
+	out := make(map[string]int, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+// ---- reading ----
+
+type TargetRef struct{ Kind, ID string }
+
+type TargetView struct {
+	Target
+	State     TargetState
+	Lockfiles []lockfile.Info
+	Counts    map[string]int // open findings by severity
+}
+
+type Overview struct {
+	Enabled, ForcedOff bool
+	Counts             map[string]int
+	LastSuccessAt      time.Time
+	Stale              bool // a target's last success is older than 3 days
+	Targets            []TargetView
+}
+
+// Overview lists the targets allow accepts (nil = all) with their state, lockfiles of the live version and counts.
+func (s *Service) Overview(ctx context.Context, allow func(kind, id string) bool) (Overview, error) {
+	set, err := s.repo.LoadSettings(ctx)
+	if err != nil {
+		return Overview{}, err
+	}
+	list, err := s.targets.ListTargets(ctx)
+	if err != nil {
+		return Overview{}, err
+	}
+	states, err := s.repo.TargetStates(ctx, s.st.DB)
+	if err != nil {
+		return Overview{}, err
+	}
+	counts, err := s.repo.OpenCounts(ctx, s.st.DB)
+	if err != nil {
+		return Overview{}, err
+	}
+	byKey := map[string]TargetState{}
+	for _, st := range states {
+		byKey[st.Kind+":"+st.ID] = st
+	}
+	ov := Overview{Enabled: set.Enabled && !s.forcedOff, ForcedOff: s.forcedOff, Counts: map[string]int{}, Targets: []TargetView{}}
+	now := s.now()
+	for _, t := range list {
+		if allow != nil && !allow(t.Kind, t.ID) {
+			continue
+		}
+		key := t.Kind + ":" + t.ID
+		st, ok := byKey[key]
+		if !ok {
+			st = TargetState{Kind: t.Kind, ID: t.ID, Status: StatusPending}
+		}
+		v := TargetView{Target: t, State: st, Lockfiles: []lockfile.Info{}, Counts: copyCounts(counts[key])}
+		if t.VersionID != "" {
+			inv, ok, err := s.repo.Inventory(ctx, s.st.DB, t.Kind, t.VersionID)
+			if err != nil {
+				return Overview{}, err
+			}
+			if ok && inv.Lockfiles != nil {
+				v.Lockfiles = inv.Lockfiles
+			}
+		}
+		for sev, n := range v.Counts {
+			ov.Counts[sev] += n
+		}
+		if st.LastSuccessAt.After(ov.LastSuccessAt) {
+			ov.LastSuccessAt = st.LastSuccessAt
+		}
+		if !st.LastSuccessAt.IsZero() && now.Sub(st.LastSuccessAt) > staleAfter {
+			ov.Stale = true
+		}
+		ov.Targets = append(ov.Targets, v)
+	}
+	sort.SliceStable(ov.Targets, func(i, j int) bool {
+		a, b := ov.Targets[i], ov.Targets[j]
+		if a.Kind != b.Kind {
+			return a.Kind > b.Kind // sites first
+		}
+		return a.Name < b.Name
+	})
+	return ov, nil
+}
+
+func (s *Service) Findings(ctx context.Context, f FindingFilter) ([]Finding, bool, error) {
+	return s.repo.ListFindings(ctx, s.st.DB, f)
+}
+
+// Finding returns one finding and its OSV record from the cache (nil when not cached).
+func (s *Service) Finding(ctx context.Context, id string) (Finding, *osv.Vuln, error) {
+	f, err := s.repo.GetFinding(ctx, s.st.DB, id)
+	if err != nil {
+		return Finding{}, nil, err
+	}
+	cached, err := s.repo.CachedVulns(ctx, s.st.DB, []string{f.VulnID})
+	if err != nil {
+		return Finding{}, nil, err
+	}
+	if c, ok := cached[f.VulnID]; ok {
+		v := c.Vuln
+		return f, &v, nil
+	}
+	return f, nil, nil
+}
+
+// Packages returns the inventory of the live version of a target with the packages whose name contains query
+// (case-insensitive), at most limit (default 500). The bool is true when more packages matched. A target without a
+// live version or without a recorded inventory gives an empty inventory.
+func (s *Service) Packages(ctx context.Context, kind, id, query string, limit int) (StoredInventory, bool, error) {
+	list, err := s.targets.ListTargets(ctx)
+	if err != nil {
+		return StoredInventory{}, false, err
+	}
+	empty := StoredInventory{Kind: kind, TargetID: id, Inventory: lockfile.Inventory{Lockfiles: []lockfile.Info{}, Packages: []lockfile.Package{}}}
+	i := slices.IndexFunc(list, func(t Target) bool { return t.Kind == kind && t.ID == id })
+	if i < 0 || list[i].VersionID == "" {
+		return empty, false, nil
+	}
+	inv, ok, err := s.repo.Inventory(ctx, s.st.DB, kind, list[i].VersionID)
+	if err != nil || !ok {
+		empty.VersionID = list[i].VersionID
+		return empty, false, err
+	}
+	if limit <= 0 {
+		limit = defaultPkgLimit
+	}
+	q := strings.ToLower(query)
+	pkgs := make([]lockfile.Package, 0, min(limit, len(inv.Packages)))
+	more := false
+	for _, p := range inv.Packages {
+		if q != "" && !strings.Contains(strings.ToLower(p.Name), q) {
+			continue
+		}
+		if len(pkgs) == limit {
+			more = true
+			break
+		}
+		pkgs = append(pkgs, p)
+	}
+	inv.Packages = pkgs
+	if inv.Lockfiles == nil {
+		inv.Lockfiles = []lockfile.Info{}
+	}
+	return inv, more, nil
+}
+
+// ---- changes ----
+
+func (s *Service) enabled(ctx context.Context) (bool, error) {
+	if s.forcedOff {
+		return false, nil
+	}
+	set, err := s.repo.LoadSettings(ctx)
+	if err != nil {
+		return false, err
+	}
+	return set.Enabled, nil
+}
+
+// ScanNow marks the targets due (all when refs is empty) and wakes the worker (Ruling 10). ErrDisabled when scanning
+// is off; ErrRateLimited above 10 calls per minute. dryRun checks only the switch and takes no slot of the limit.
+func (s *Service) ScanNow(ctx context.Context, a Actor, refs []TargetRef, dryRun bool) error {
+	on, err := s.enabled(ctx)
+	if err != nil {
+		return err
+	}
+	if !on {
+		return ErrDisabled
+	}
+	if dryRun {
+		return nil
+	}
+	s.mu.Lock()
+	now := s.now()
+	s.scanReqs = slices.DeleteFunc(s.scanReqs, func(t time.Time) bool { return now.Sub(t) >= scanNowWindow })
+	if len(s.scanReqs) >= scanNowLimit {
+		s.mu.Unlock()
+		return ErrRateLimited
+	}
+	s.scanReqs = append(s.scanReqs, now)
+	var targets any = "all"
+	if len(refs) == 0 {
+		s.forceAll = true
+	} else {
+		list := make([]string, 0, len(refs))
+		for _, r := range refs {
+			k := r.Kind + ":" + r.ID
+			s.forced[k] = true
+			list = append(list, k)
+		}
+		targets = list
+	}
+	s.mu.Unlock()
+	s.wakeUp()
+	if s.audit != nil {
+		if err := s.audit.Record(context.WithoutCancel(ctx), a.Principal, a.IP, "security.scan_requested", "security", "",
+			map[string]any{"targets": targets}); err != nil {
+			s.log.Error("writing audit entry failed", "action", "security.scan_requested", "error", err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) Settings(ctx context.Context) (Settings, error) { return s.repo.LoadSettings(ctx) }
+
+// UpdateSettings validates and stores the settings (audit settings.security_updated). A change of exclude_packages
+// or turning scanning on makes all targets due.
+func (s *Service) UpdateSettings(ctx context.Context, a Actor, in Settings, dryRun bool) (Settings, error) {
+	if in.ExcludePackages == nil {
+		in.ExcludePackages = []string{}
+	}
+	if err := in.Validate(); err != nil {
+		return Settings{}, err
+	}
+	if dryRun {
+		return in, nil
+	}
+	before, err := s.repo.LoadSettings(ctx)
+	if err != nil {
+		before = DefaultSettings() // unreadable stored settings are replaced
+	}
+	if err := s.repo.SaveSettings(ctx, in); err != nil {
+		return Settings{}, err
+	}
+	if !slices.Equal(before.ExcludePackages, in.ExcludePackages) || (in.Enabled && !before.Enabled) {
+		s.mu.Lock()
+		s.forceAll = true
+		s.mu.Unlock()
+		s.wakeUp()
+	}
+	if s.audit != nil {
+		if err := s.audit.Record(context.WithoutCancel(ctx), a.Principal, a.IP, "settings.security_updated", "settings", "security",
+			map[string]any{"before": before, "after": in}); err != nil {
+			s.log.Error("writing audit entry failed", "action", "settings.security_updated", "error", err)
+		}
+	}
+	return in, nil
+}

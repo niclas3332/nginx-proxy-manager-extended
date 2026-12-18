@@ -146,6 +146,20 @@ func TestLoadUpdateCheck(t *testing.T) {
 	}
 }
 
+func TestLoadSecurityScan(t *testing.T) {
+	cfg, err := Load(env(nil))
+	if err != nil || !cfg.SecurityScan {
+		t.Errorf("unset: SecurityScan = %v, err = %v", cfg.SecurityScan, err)
+	}
+	cfg, err = Load(env(map[string]string{"NPME_SECURITY_SCAN": "off"}))
+	if err != nil || cfg.SecurityScan {
+		t.Errorf("off: SecurityScan = %v, err = %v", cfg.SecurityScan, err)
+	}
+	if _, err = Load(env(map[string]string{"NPME_SECURITY_SCAN": "maybe"})); err == nil {
+		t.Error("maybe: Load succeeded, want an error")
+	}
+}
+
 func TestLoadApps(t *testing.T) {
 	cfg, err := Load(env(nil))
 	if err != nil || cfg.Apps {

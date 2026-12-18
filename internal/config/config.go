@@ -50,6 +50,8 @@ type Config struct {
 	ImportPath string // NPME_IMPORT_PATH: folder with NPM's data for the NPM importer (mounted read-only)
 
 	Apps bool // NPME_APPS=on: apps mode (Node.js and PHP apps); default off
+
+	SecurityScan bool // false (NPME_SECURITY_SCAN=off): no request to OSV.dev, wins over the stored setting
 }
 
 const defaultStreamModule = "/usr/lib/nginx/modules/ngx_stream_module.so"
@@ -121,6 +123,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.UpdateCheck, err = loadSwitch(getenv, "NPME_UPDATE_CHECK"); err != nil {
+		return Config{}, err
+	}
+	if cfg.SecurityScan, err = loadSwitch(getenv, "NPME_SECURITY_SCAN"); err != nil {
 		return Config{}, err
 	}
 	cfg.MaxMindAccountID = strings.TrimSpace(getenv("NPME_MAXMIND_ACCOUNT_ID"))
