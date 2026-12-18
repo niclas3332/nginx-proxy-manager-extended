@@ -93,6 +93,7 @@ export const router = createBrowserRouter(
         { path: "notifications/rules", lazy: page(() => import("./features/notifications/NotificationsPage"), (m) => m.NotificationsPage) },
         { path: "notifications/history", lazy: page(() => import("./features/notifications/NotificationsPage"), (m) => m.NotificationsPage) },
         { path: "backups", lazy: page(() => import("./features/backups/BackupsPage"), (m) => m.BackupsPage) },
+        { path: "config", lazy: page(() => import("./features/config/ConfigPage"), (m) => m.ConfigPage) },
         { path: "import", lazy: page(() => import("./features/import/ImportPage"), (m) => m.ImportPage) },
         { path: "settings", lazy: page(() => import("./features/settings/SettingsPage"), (m) => m.SettingsPage) },
         { path: "account", lazy: page(() => import("./features/auth/AccountPage"), (m) => m.AccountPage) },

@@ -1,6 +1,7 @@
-import { ArrowLeft, Lock, SearchX } from "lucide-react";
+import { ArrowLeft, FileDown, Lock, SearchX } from "lucide-react";
+import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router";
-import { ApiError } from "../../api/client";
+import { ApiError, type Problem } from "../../api/client";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
 import { QueryState } from "../../components/QueryState";
@@ -8,6 +9,9 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/cn";
 import { useCan } from "../auth/useMe";
+import { downloadYaml, exportConfig, safeFileName } from "../config/api";
+import { toProblem } from "../../lib/problem";
+import { ProblemAlert } from "../../components/ProblemAlert";
 import { HostUptimeSection } from "../uptime/HostUptimeSection";
 import { useHost, useHosts } from "./api";
 import { HostForm } from "./HostForm";
@@ -23,6 +27,33 @@ function BackLink() {
       <ArrowLeft className="size-4" aria-hidden />
       Hosts
     </Link>
+  );
+}
+
+/** Downloads one host with the objects it uses as <first domain or name>.npme.yaml (no secrets). */
+function ExportYamlButton({ host }: { host: { id: string; name: string; domains?: string[] | null } }) {
+  const [pending, setPending] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const run = async () => {
+    setPending(true);
+    setProblem(null);
+    try {
+      const out = await exportConfig({ hostId: host.id });
+      downloadYaml(out.yaml, `${safeFileName(host.domains?.[0] ?? host.name)}.npme.yaml`);
+    } catch (e) {
+      setProblem(toProblem(e));
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <>
+      <Button variant="secondary" size="sm" onClick={run} pending={pending}>
+        <FileDown aria-hidden />
+        Export as YAML
+      </Button>
+      {problem && <ProblemAlert problem={problem} className="basis-full" />}
+    </>
   );
 }
 
@@ -184,6 +215,9 @@ function EditHost({ id }: { id: string }) {
                 description={meta.description}
                 actions={
                   <>
+                    {(kind === "proxy" || kind === "redirect" || kind === "dead" || kind === "stream") && can("config:export", "*") && (
+                      <ExportYamlButton host={h} />
+                    )}
                     <Badge tone="accent">{meta.label}</Badge>
                     {!h.enabled && (
                       <Badge tone="neutral" dot>
