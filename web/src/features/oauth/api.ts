@@ -8,6 +8,7 @@ export type OAuthRequest = components["schemas"]["OauthRequestOutputBody"];
 export type OAuthClient = components["schemas"]["OauthClientItem"];
 export type OAuthSettings = components["schemas"]["OAuthSettingsBody"];
 export type OAuthSettingsInput = components["schemas"]["UpdateOAuthSettingsInputBody"];
+export type OAuthClientInput = components["schemas"]["CreateOAuthClientInputBody"];
 
 export function useOAuthRequest(id: string) {
   return useQuery({
@@ -56,6 +57,14 @@ export function useOAuthClients(enabled = true) {
     queryKey: qk.oauthClients,
     enabled,
     queryFn: async (): Promise<OAuthClient[]> => unwrap(await api.GET("/api/v1/oauth/clients")).clients ?? [],
+  });
+}
+
+/** Creates a confidential client; the answer holds the client secret, which is shown once and never cached. */
+export function useCreateOAuthClient() {
+  return useMutation({
+    mutationFn: async (body: OAuthClientInput) => unwrap(await api.POST("/api/v1/oauth/clients", { body })),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: qk.oauthClients }),
   });
 }
 

@@ -50,7 +50,7 @@ function ConsentForm({ request }: { request: OAuthRequest }) {
       <dl className="space-y-2 rounded-lg border border-line bg-surface px-3.5 py-3">
         <Fact label="Client">
           <span className="font-medium">{c.name || "(no name)"}</span>{" "}
-          <Badge tone="warn">name not verified</Badge>
+          {c.kind === "confidential" ? <Badge tone="ok">created in npme, with secret</Badge> : <Badge tone="warn">name not verified</Badge>}
         </Fact>
         {c.kind === "cimd" && c.verified_host && (
           <Fact label="Verified host">

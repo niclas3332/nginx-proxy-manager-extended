@@ -144,7 +144,9 @@ export function LoginPage() {
       else setProblem(toProblem(e));
     },
   });
-  const showPasskey = step === "password" && status.data?.passkeys_available === true && passkeysSupported();
+  // Sign-in with OIDC only: the password form and the passkey button are gone (the API answers 403 for them).
+  const oidcOnly = step === "password" && oidc.data?.oidc_only === true;
+  const showPasskey = step === "password" && !oidcOnly && status.data?.passkeys_available === true && passkeysSupported();
 
   useEffect(() => {
     if (step !== "password") setFocus("totp_code");
@@ -178,65 +180,72 @@ export function LoginPage() {
           npme restarted, or your session ended. Log in (with an account from the backup after a restore) to see the result on the Backups page.
         </p>
       )}
-      <form onSubmit={handleSubmit((v) => (step === "oidc_totp" ? oidcTotp.mutate(v) : login.mutate(v)))} className="space-y-4" noValidate>
-        {step === "password" ? (
-          <>
-            <FormField label="Username" error={formState.errors.username?.message}>
+      {oidcOnly && !oidc.data?.available && (
+        <p role="status" className="rounded-lg border border-line bg-surface px-3.5 py-2.5 text-sm">
+          Sign-in with password and passkey is turned off. Open npme through its admin domain to sign in with {oidcName}.
+        </p>
+      )}
+      {!oidcOnly && (
+        <form onSubmit={handleSubmit((v) => (step === "oidc_totp" ? oidcTotp.mutate(v) : login.mutate(v)))} className="space-y-4" noValidate>
+          {step === "password" ? (
+            <>
+              <FormField label="Username" error={formState.errors.username?.message}>
+                <Input
+                  autoComplete="username"
+                  autoFocus
+                  {...register("username", { required: "Enter your username." })}
+                />
+              </FormField>
+              <FormField label="Password" error={formState.errors.password?.message}>
+                <Input
+                  type="password"
+                  autoComplete="current-password"
+                  {...register("password", { required: "Enter your password." })}
+                />
+              </FormField>
+            </>
+          ) : (
+            <FormField label="Code" error={formState.errors.totp_code?.message} help="The code changes every 30 seconds.">
               <Input
-                autoComplete="username"
-                autoFocus
-                {...register("username", { required: "Enter your username." })}
+                mono
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder="123456"
+                maxLength={8}
+                className="text-base tracking-[0.3em]"
+                {...register("totp_code", { required: "Enter the code from your app." })}
               />
             </FormField>
-            <FormField label="Password" error={formState.errors.password?.message}>
-              <Input
-                type="password"
-                autoComplete="current-password"
-                {...register("password", { required: "Enter your password." })}
-              />
-            </FormField>
-          </>
-        ) : (
-          <FormField label="Code" error={formState.errors.totp_code?.message} help="The code changes every 30 seconds.">
-            <Input
-              mono
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              placeholder="123456"
-              maxLength={8}
-              className="text-base tracking-[0.3em]"
-              {...register("totp_code", { required: "Enter the code from your app." })}
-            />
-          </FormField>
-        )}
-        <ProblemAlert problem={problem} />
-        <Button type="submit" className="w-full justify-center" pending={login.isPending || oidcTotp.isPending}>
-          {step === "password" ? "Log in" : "Verify and log in"}
-        </Button>
-        {step !== "password" && (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="w-full justify-center text-muted"
-            onClick={() => {
-              setStep("password");
-              if (params.get("step")) {
-                const next = new URLSearchParams(params);
-                next.delete("step");
-                setParams(next, { replace: true });
-              }
-              setProblem(null);
-              form.setValue("totp_code", "");
-            }}
-          >
-            <ArrowLeft aria-hidden />
-            {step === "oidc_totp" ? "Back to log in" : "Use a different account"}
+          )}
+          <ProblemAlert problem={problem} />
+          <Button type="submit" className="w-full justify-center" pending={login.isPending || oidcTotp.isPending}>
+            {step === "password" ? "Log in" : "Verify and log in"}
           </Button>
-        )}
-      </form>
+          {step !== "password" && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="w-full justify-center text-muted"
+              onClick={() => {
+                setStep("password");
+                if (params.get("step")) {
+                  const next = new URLSearchParams(params);
+                  next.delete("step");
+                  setParams(next, { replace: true });
+                }
+                setProblem(null);
+                form.setValue("totp_code", "");
+              }}
+            >
+              <ArrowLeft aria-hidden />
+              {step === "oidc_totp" ? "Back to log in" : "Use a different account"}
+            </Button>
+          )}
+        </form>
+      )}
       {step === "password" && oidc.data?.available && (
-        <div className="mt-5 space-y-3">
-          <p className="text-center text-xs text-muted">or</p>
+        <div className={oidcOnly ? "space-y-3" : "mt-5 space-y-3"}>
+          {!oidcOnly && <p className="text-center text-xs text-muted">or</p>}
           {oidcError && (
             <p role="alert" className="rounded-lg border border-danger/30 bg-danger-soft px-3.5 py-2.5 text-sm">
               {oidcErrorText(oidcError, oidcName)}

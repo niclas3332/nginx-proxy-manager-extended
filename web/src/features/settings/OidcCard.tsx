@@ -10,6 +10,7 @@ import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { Skeleton } from "../../components/ui/skeleton";
 import { Switch } from "../../components/ui/switch";
+import { Textarea } from "../../components/ui/textarea";
 import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
@@ -24,7 +25,13 @@ type Values = {
   /** keep = send nothing, replace = send secret, remove = send "" */
   secret_action: "keep" | "replace" | "remove";
   secret: string;
+  oidc_only: boolean;
+  /** one group per line */
+  required_groups: string;
+  groups_claim: string;
 };
+
+const groupList = (text: string) => [...new Set(text.split("\n").map((g) => g.trim()).filter(Boolean))];
 
 const toValues = (s: OidcSettings): Values => ({
   enabled: s.enabled,
@@ -33,6 +40,9 @@ const toValues = (s: OidcSettings): Values => ({
   display_name: s.display_name,
   secret_action: "keep",
   secret: "",
+  oidc_only: s.oidc_only,
+  required_groups: (s.required_groups ?? []).join("\n"),
+  groups_claim: s.groups_claim,
 });
 
 function OidcForm({ saved, readOnly }: { saved: OidcSettings; readOnly: boolean }) {
@@ -55,6 +65,9 @@ function OidcForm({ saved, readOnly }: { saved: OidcSettings; readOnly: boolean 
         client_id: v.client_id.trim(),
         display_name: v.display_name.trim(),
         client_secret: v.secret_action === "replace" ? v.secret : v.secret_action === "remove" ? "" : undefined,
+        oidc_only: v.oidc_only,
+        required_groups: groupList(v.required_groups),
+        groups_claim: v.groups_claim.trim(),
       });
       // Drop the secret from the form state right after the request.
       form.reset(toValues(res));
@@ -144,6 +157,35 @@ function OidcForm({ saved, readOnly }: { saved: OidcSettings; readOnly: boolean 
             <p className="mt-1.5 text-[13px] text-muted">Never shown again after saving. Leave it as it is to keep the stored one.</p>
           </div>
         </div>
+        <div className="grid gap-5 sm:grid-cols-2">
+          <FormField
+            label="Required groups"
+            error={server.required_groups}
+            help="One group per line, up to 20. A sign-in needs one of them; empty = every linked identity may sign in. Groups give no extra rights: npme has one admin."
+          >
+            <Textarea mono rows={3} autoComplete="off" {...form.register("required_groups")} />
+          </FormField>
+          <FormField label="Groups claim" error={errors.groups_claim?.message ?? server.groups_claim} help="Claim of the ID token or userinfo answer that lists the groups. Empty = groups.">
+            <Input mono autoComplete="off" maxLength={128} placeholder="groups" {...form.register("groups_claim")} />
+          </FormField>
+        </div>
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <label htmlFor={`${id}-only`} className="text-sm font-medium">
+              Only sign in with OIDC
+            </label>
+            <p className="mt-0.5 text-[13px] text-muted">
+              Turns sign-in with password and passkey off: the login page shows only the {saved.display_name || "Single sign-on"} button. Needs an identity
+              linked on the Account page. API tokens keep working. If the provider is down, run <code className="font-mono">npme reset-admin</code> on the
+              server: it turns this off.
+            </p>
+          </div>
+          <Controller
+            control={form.control}
+            name="oidc_only"
+            render={({ field }) => <Switch id={`${id}-only`} checked={field.value} onCheckedChange={field.onChange} disabled={readOnly} className="mt-0.5" />}
+          />
+        </div>
       </fieldset>
       <div>
         <p className="mb-1.5 text-sm font-medium">Redirect URI</p>
@@ -159,7 +201,7 @@ function OidcForm({ saved, readOnly }: { saved: OidcSettings; readOnly: boolean 
           Register this address at your provider.{saved.redirect_uri_note ? ` ${saved.redirect_uri_note}` : ""} Single sign-on works only through the admin domain, not on the admin port.
         </p>
       </div>
-      <ProblemAlert problem={problem} fields={["issuer", "client_id", "display_name"]} />
+      <ProblemAlert problem={problem} fields={["issuer", "client_id", "display_name", "required_groups", "groups_claim"]} />
       {readOnly ? (
         <p className="text-[13px] text-muted">You can see these settings, but changing them needs the settings:write permission.</p>
       ) : (

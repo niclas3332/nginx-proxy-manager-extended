@@ -1,28 +1,43 @@
+import { Plus, TriangleAlert } from "lucide-react";
 import { useId, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import type { Problem } from "../../api/client";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { CopyButton } from "../../components/CopyButton";
+import { FormField } from "../../components/FormField";
+import { ListInput } from "../../components/ListInput";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
+import { Dialog, DialogClose, DialogContent, DialogFooter, DialogTrigger } from "../../components/ui/dialog";
+import { Input } from "../../components/ui/input";
 import { Skeleton } from "../../components/ui/skeleton";
 import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { formatDateTime } from "../../lib/format";
-import { toProblem } from "../../lib/problem";
+import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
-import { saveOAuthSettings, useDeleteOAuthClient, useOAuthClients, useOAuthSettings, type OAuthClient, type OAuthSettings } from "../oauth/api";
+import {
+  saveOAuthSettings,
+  useCreateOAuthClient,
+  useDeleteOAuthClient,
+  useOAuthClients,
+  useOAuthSettings,
+  type OAuthClient,
+  type OAuthSettings,
+} from "../oauth/api";
 
-type Values = { enabled: boolean; dynamic_registration: boolean; client_metadata_documents: boolean };
+type Values = { enabled: boolean; dynamic_registration: boolean; client_metadata_documents: boolean; mcp_cors_origins: string[] };
+type SwitchName = Exclude<keyof Values, "mcp_cors_origins">;
 
 const toValues = (s: OAuthSettings): Values => ({
   enabled: s.enabled,
   dynamic_registration: s.dynamic_registration,
   client_metadata_documents: s.client_metadata_documents,
+  mcp_cors_origins: s.mcp_cors_origins ?? [],
 });
 
 function SwitchRow({ label, help, checked, onChange, disabled }: { label: string; help: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
@@ -78,12 +93,123 @@ function DeleteClient({ client }: { client: OAuthClient }) {
   );
 }
 
+type NewClient = { name: string; redirect_uris: string[] };
+
+/** "Add client": a confidential client with a secret, shown once in the same dialog. */
+function CreateClient() {
+  const create = useCreateOAuthClient();
+  const [open, setOpen] = useState(false);
+  const [created, setCreated] = useState<{ id: string; secret: string } | null>(null);
+  const form = useForm<NewClient>({ defaultValues: { name: "", redirect_uris: [] } });
+  const close = (o: boolean) => {
+    setOpen(o);
+    if (!o) {
+      // The secret leaves memory with the dialog.
+      setCreated(null);
+      create.reset();
+      form.reset();
+    }
+  };
+  const submit = form.handleSubmit(async (v) => {
+    const res = await create.mutateAsync({ name: v.name.trim(), redirect_uris: v.redirect_uris }).catch(() => null);
+    if (res) setCreated({ id: res.client.id, secret: res.client_secret });
+  });
+  return (
+    <Dialog open={open} onOpenChange={close}>
+      <DialogTrigger asChild>
+        <Button variant="secondary" size="sm">
+          <Plus aria-hidden />
+          Add client
+        </Button>
+      </DialogTrigger>
+      <DialogContent
+        title={created ? "Client created" : "Add a client with a secret"}
+        description={
+          created
+            ? "Enter the client ID and secret in the MCP client. It still asks for your approval on the consent page."
+            : "For MCP clients that run on a server and keep a secret. They authenticate with client_secret_basic or client_secret_post."
+        }
+        onPointerDownOutside={(e) => created && e.preventDefault()}
+        className="min-w-0"
+      >
+        {created ? (
+          <div className="space-y-4">
+            <div role="alert" className="flex gap-3 rounded-lg border border-warn/30 bg-warn-soft px-3.5 py-3 text-sm">
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
+              <p>
+                <span className="font-medium">You will not see this secret again.</span> npme stores only a hash of it. If you lose it, delete the
+                client and add a new one.
+              </p>
+            </div>
+            <UrlLine label="Client ID" value={created.id} />
+            <UrlLine label="Client secret" value={created.secret} />
+            <DialogFooter>
+              <DialogClose asChild>
+                <Button>I have copied the secret</Button>
+              </DialogClose>
+            </DialogFooter>
+          </div>
+        ) : (
+          <form noValidate onSubmit={submit} className="space-y-4">
+            <FormField label="Name" required error={form.formState.errors.name?.message} help="Shown on the consent page and the Tokens page.">
+              <Input autoComplete="off" maxLength={100} {...form.register("name", { validate: (v) => v.trim() !== "" || "Enter a name." })} />
+            </FormField>
+            <Controller
+              control={form.control}
+              name="redirect_uris"
+              rules={{ validate: (v) => (v.length > 0 && v.length <= 10) || "Add 1 to 10 redirect URIs." }}
+              render={({ field }) => (
+                <FormField
+                  label="Redirect URIs"
+                  required
+                  error={form.formState.errors.redirect_uris?.message}
+                  help="https, http on localhost, or an app scheme. Type one and press Enter."
+                >
+                  <ListInput value={field.value} onChange={field.onChange} placeholder="https://agent.example.com/oauth/callback" />
+                </FormField>
+              )}
+            />
+            <ProblemAlert problem={create.error ? toProblem(create.error) : null} fields={["name", "redirect_uris"]} />
+            <DialogFooter>
+              <DialogClose asChild>
+                <Button variant="ghost">Cancel</Button>
+              </DialogClose>
+              <Button type="submit" pending={create.isPending}>
+                Create client
+              </Button>
+            </DialogFooter>
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function kindBadges(c: OAuthClient) {
+  if (c.kind === "confidential") return <Badge tone="ok">created here, with secret</Badge>;
+  return (
+    <>
+      <Badge>{c.kind === "cimd" ? "metadata document" : "registered"}</Badge>
+      {c.kind === "cimd" && c.verified_host ? (
+        <Badge tone="ok" dot>
+          host {c.verified_host} verified
+        </Badge>
+      ) : (
+        <Badge tone="warn">name not verified</Badge>
+      )}
+    </>
+  );
+}
+
 function Clients() {
   const can = useCan();
   const clients = useOAuthClients();
   return (
     <div className="space-y-2">
-      <h3 className="text-sm font-medium">Known clients</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-medium">Known clients</h3>
+        {can("settings:write", "*") && <CreateClient />}
+      </div>
       <QueryState query={clients} empty={<p className="text-sm text-muted">No client has connected yet.</p>} loading={<Skeleton className="h-16" />}>
         {(list) => (
           <ul className="divide-y divide-line rounded-lg border border-line">
@@ -92,14 +218,7 @@ function Clients() {
                 <div className="min-w-0">
                   <p className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
                     <span className="truncate">{c.name || "(no name)"}</span>
-                    <Badge>{c.kind === "cimd" ? "metadata document" : "registered"}</Badge>
-                    {c.kind === "cimd" && c.verified_host ? (
-                      <Badge tone="ok" dot>
-                        host {c.verified_host} verified
-                      </Badge>
-                    ) : (
-                      <Badge tone="warn">name not verified</Badge>
-                    )}
+                    {kindBadges(c)}
                   </p>
                   <p className="text-xs text-muted">
                     {(c.redirect_hosts ?? []).join(", ") || "no redirect"} · {c.active_grants} active grant{c.active_grants === 1 ? "" : "s"} ·{" "}
@@ -134,7 +253,7 @@ function OAuthForm({ saved, readOnly }: { saved: OAuthSettings; readOnly: boolea
       setPending(false);
     }
   });
-  const row = (name: keyof Values, label: string, help: string) => (
+  const row = (name: SwitchName, label: string, help: string) => (
     <Controller
       control={form.control}
       name={name}
@@ -151,7 +270,20 @@ function OAuthForm({ saved, readOnly }: { saved: OAuthSettings; readOnly: boolea
         <UrlLine label="Issuer" value={saved.issuer} />
         <UrlLine label="MCP URL" value={saved.mcp_url} />
       </div>
-      <ProblemAlert problem={problem} />
+      <Controller
+        control={form.control}
+        name="mcp_cors_origins"
+        render={({ field }) => (
+          <FormField
+            label="Browser origins for /mcp"
+            error={problem ? fieldErrors(problem).mcp_cors_origins : undefined}
+            help="MCP browser mode, for example http://localhost:6274 for the MCP Inspector in direct mode. Listed origins may call /mcp with a token (never with cookies); any page on them can then use a token it holds. Empty = off. Works for API tokens too, also with OAuth off."
+          >
+            <ListInput value={field.value} onChange={field.onChange} placeholder="http://localhost:6274" />
+          </FormField>
+        )}
+      />
+      <ProblemAlert problem={problem} fields={["mcp_cors_origins"]} />
       {readOnly ? (
         <p className="text-[13px] text-muted">You can see these settings, but changing them needs the settings:write permission.</p>
       ) : (

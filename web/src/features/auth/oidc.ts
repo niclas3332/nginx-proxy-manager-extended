@@ -18,6 +18,8 @@ export function oidcErrorText(code: string, name: string): string {
       return "The sign-in took too long or was opened in another browser. Start it again.";
     case "oidc_provider_error":
       return `${name} refused the sign-in. Try again or use your password.`;
+    case "oidc_group_missing":
+      return `Your ${name} account is not in a group that may sign in to npme. Ask the admin of ${name} to add it.`;
     case "oidc_unavailable":
       return `Single sign-on is not available on this address. Open npme through its admin domain.`;
     default:
