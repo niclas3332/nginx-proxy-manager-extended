@@ -44,12 +44,14 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/osv"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/privdrop"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/runtimes"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/security"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
@@ -352,6 +354,16 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Logs:      buildLogs,
 		BuildsDir: buildsDir, Now: now, Log: log,
 	})
+	// Security scanning (P15): the hooks are set before buildsSvc.Load and before any service runs (the field
+	// write is not synchronised).
+	secSvc := security.New(security.Options{
+		Store: st, Audit: auditLog, Events: notifySvc, Metrics: m,
+		OSV:       osv.NewClient("https://api.osv.dev", "npme/"+version.Version),
+		Targets:   secTargets{sites: sitesSvc, apps: appsSvc, sitesDir: sitesDir, appsDir: appsDir},
+		ForcedOff: !cfg.SecurityScan, Now: now, Log: log,
+	})
+	sitesSvc.SetLockfileHook(secSvc)
+	appsSvc.SetLockfileHook(secSvc)
 	pipeline.Settings = buildsSvc.CurrentSettings
 	sitesSvc.SetBeforeDelete(buildsSvc.BeforeTargetDelete)
 	appsSvc.SetBeforeDelete(buildsSvc.BeforeTargetDelete)
@@ -376,6 +388,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	m.RegisterUptime(up.MetricsStates)
 	m.RegisterSiteStorage(sitesSvc.StorageBytes)
 	m.RegisterBuilds(buildsSvc.QueueLength, buildsSvc.PreviewCounts)
+	m.RegisterSecurity(secSvc.FindingCounts, secSvc.LastSuccessSeconds)
 	logUptimeReady(ctx, up, log)
 	errSet, _ := errs.Settings()
 	log.Info("error reporting ready", "storage", sink != nil, "spike_detection", errSet.SpikeDetection)
@@ -384,6 +397,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	logSitesReady(ctx, sitesSvc, log)
 	logAppsReady(ctx, appsSvc, log)
 	logBuildsReady(ctx, buildsSvc, appsSvc, log)
+	logSecurityReady(ctx, secSvc, cfg.SecurityScan, log)
 	log.Info("notifications ready", "time_zone", time.Now().Format("MST -07:00"), "tz", os.Getenv("TZ"))
 	if !cfg.UpdateCheck {
 		log.Info("update check is off (NPME_UPDATE_CHECK=off)")
@@ -493,6 +507,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		upWG.Go(func() { up.Run(upCtx) })
 		// after startNginx (Ruling 14): nginx first, then the apps; also with NPME_NGINX=off
 		prodWG.Go(func() { appsSvc.Run(prodCtx) })
+		prodWG.Go(func() { secSvc.Run(prodCtx) })
 		buildsWG.Go(func() { buildsSvc.Run(buildsCtx) }) // after the apps (Ruling 29)
 	}
 
