@@ -379,9 +379,10 @@ func TestMonitor(t *testing.T) {
 	if log, err := svc.BuildLog(ctx, shop.ID, v2.ID); err != nil || !strings.Contains(log, "npme: stopped by the memory guard") {
 		t.Fatalf("build log: %q %v", log, err)
 	}
-	if msg := pub.message(events.AppDeployFailed); !strings.Contains(msg, "memory guard") {
-		t.Fatalf("deploy_failed message: %q", msg)
-	}
+	// The build goroutine stores the failed version before it publishes the event.
+	eventually("deploy_failed event", func() bool {
+		return strings.Contains(pub.message(events.AppDeployFailed), "memory guard")
+	})
 	if r := stopReason(shop); r != "" || state(shop) != StateRunning {
 		t.Fatalf("app stopped instead of its build: %q %s", r, state(shop))
 	}
