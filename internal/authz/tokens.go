@@ -49,6 +49,8 @@ type Token struct {
 	Grants              []Grant
 	Kind                string `json:"kind"`
 	OAuthClientID       string `json:"oauth_client_id,omitempty"`
+	// OAuthRedirectURI is the redirect URI the admin approved for an OAuth grant ("" for grants from before v1.1).
+	OAuthRedirectURI string `json:"oauth_redirect_uri,omitempty"`
 }
 
 type Tokens struct {
@@ -366,7 +368,7 @@ func (t *Tokens) Active(ctx context.Context, id string) error {
 // List returns all tokens that are not revoked, oldest first.
 func (t *Tokens) List(ctx context.Context) ([]Token, error) {
 	rows, err := t.s.DB.QueryContext(ctx, t.s.Rebind(
-		"SELECT id, name, created_by, created_at, expires_at, last_used_at, last_used_ip, kind, oauth_client_id FROM api_tokens WHERE revoked_at IS NULL ORDER BY created_at, id"))
+		"SELECT id, name, created_by, created_at, expires_at, last_used_at, last_used_ip, kind, oauth_client_id, oauth_redirect_uri FROM api_tokens WHERE revoked_at IS NULL ORDER BY created_at, id"))
 	if err != nil {
 		return nil, err
 	}
@@ -378,7 +380,7 @@ func (t *Tokens) List(ctx context.Context) ([]Token, error) {
 			exp, used sql.NullInt64
 			ip        sql.NullString
 		)
-		if err := rows.Scan(&tok.ID, &tok.Name, &tok.CreatedBy, &created, &exp, &used, &ip, &tok.Kind, &tok.OAuthClientID); err != nil {
+		if err := rows.Scan(&tok.ID, &tok.Name, &tok.CreatedBy, &created, &exp, &used, &ip, &tok.Kind, &tok.OAuthClientID, &tok.OAuthRedirectURI); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}

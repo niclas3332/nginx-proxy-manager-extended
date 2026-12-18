@@ -76,7 +76,7 @@ func TestOAuthHTTP(t *testing.T) {
 	if err != nil || asm == nil || !slices.Equal(asm.CodeChallengeMethodsSupported, []string{"S256"}) ||
 		!asm.AuthorizationResponseIssParameterSupported || !asm.ClientIDMetadataDocumentSupported ||
 		asm.RegistrationEndpoint != srv.URL+PathRegister || asm.TokenEndpoint != srv.URL+PathToken ||
-		!slices.Equal(asm.TokenEndpointAuthMethodsSupported, []string{"none"}) {
+		!slices.Equal(asm.TokenEndpointAuthMethodsSupported, []string{"none", "client_secret_basic", "client_secret_post"}) {
 		t.Fatalf("authorization server metadata: %+v %v", asm, err)
 	}
 	res, b := do("GET", PathAuthServer, "", "", nil)

@@ -14,11 +14,17 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
 const (
 	KindDCR  = "dcr"
 	KindCIMD = "cimd"
+	// KindConfidential is a client an admin registered in npme, with a client secret (client_secret_basic or
+	// client_secret_post at the token endpoint).
+	KindConfidential = "confidential"
+	// secretPrefix marks client secrets of confidential clients (secret scanners).
+	secretPrefix = "npmocs_"
 
 	maxRegistrationBytes = 16 << 10
 	maxRedirectURIs      = 10
@@ -180,6 +186,38 @@ func subset(values []string, allowed ...string) bool {
 	return true
 }
 
+// CreateClient registers a confidential client (an admin action, Ruling P18-3b): name 1 to 100 characters, 1 to 10
+// redirect URIs (Ruling 16). It returns the client and its secret, which is shown once (only its SHA-256 is
+// stored). With dryRun it validates and stores nothing (the secret is empty). Errors are *hosts.ValidationError.
+func (s *Service) CreateClient(ctx context.Context, name string, redirectURIs []string, dryRun bool) (Client, string, error) {
+	c := Client{Kind: KindConfidential, Name: cleanName(name), RedirectURIs: redirectURIs, CreatedAt: s.now().UTC()}
+	if c.Name == "" {
+		return Client{}, "", &hosts.ValidationError{Field: "name", Reason: "must be 1 to 100 characters"}
+	}
+	if len(redirectURIs) < 1 || len(redirectURIs) > maxRedirectURIs {
+		return Client{}, "", &hosts.ValidationError{Field: "redirect_uris", Reason: "needs 1 to 10 entries"}
+	}
+	for _, u := range redirectURIs {
+		if !ValidRedirectURI(u) {
+			return Client{}, "", &hosts.ValidationError{Field: "redirect_uris",
+				Reason: "every entry must be https, http on localhost, or a native app scheme, without a fragment: " + u}
+		}
+	}
+	if dryRun {
+		return c, "", nil
+	}
+	uid, err := uuid.NewV7()
+	if err != nil {
+		return Client{}, "", err
+	}
+	c.ID = uid.String()
+	secret := secretPrefix + randomString(32)
+	if err := s.insertClient(ctx, c, hashSecret(secret), ""); err != nil {
+		return Client{}, "", err
+	}
+	return c, secret, nil
+}
+
 // Register runs RFC 7591 dynamic client registration (Ruling 14b) and returns the 201 answer.
 func (s *Service) Register(ctx context.Context, body []byte, ip string) (json.RawMessage, *Error) {
 	set, err := s.Settings(ctx)
@@ -233,7 +271,7 @@ func (s *Service) Register(ctx context.Context, body []byte, ip string) (json.Ra
 		return nil, oerr(http.StatusInternalServerError, "server_error", "The registration could not be stored.")
 	}
 	c.ID = uid.String()
-	if err := s.insertDCR(ctx, c, ip); err != nil {
+	if err := s.insertClient(ctx, c, "", ip); err != nil {
 		return nil, oerr(http.StatusInternalServerError, "server_error", "The registration could not be stored.")
 	}
 	s.audit(ctx, authz.Principal{Kind: authz.PrincipalAnonymous}, ip, "oauth.client_registered", "oauth_client", c.ID,
@@ -293,7 +331,7 @@ func redirectHosts(uris []string) []string {
 }
 
 // ResolveClient returns the client of clientID: an https URL is a client metadata document (fetched or from the
-// cache), anything else a DCR row. DCR rows resolve also while registration is off.
+// cache), anything else a DCR or confidential row. DCR rows resolve also while registration is off.
 func (s *Service) ResolveClient(ctx context.Context, clientID string) (Client, *Error) {
 	if strings.HasPrefix(clientID, "https://") {
 		set, err := s.Settings(ctx)
@@ -308,7 +346,7 @@ func (s *Service) ResolveClient(ctx context.Context, clientID string) (Client, *
 	if clientID == "" || len(clientID) > 64 {
 		return Client{}, oerr(http.StatusBadRequest, "invalid_client", "Unknown client.")
 	}
-	c, ok, err := s.dcrClient(ctx, clientID)
+	c, ok, err := s.storedClient(ctx, clientID)
 	if err != nil {
 		return Client{}, oerr(http.StatusInternalServerError, "server_error", "The client cannot be read.")
 	}

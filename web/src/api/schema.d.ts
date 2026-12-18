@@ -565,7 +565,7 @@ export interface paths {
         put?: never;
         /**
          * Log in with username and password
-         * @description Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing). Scripts should use API tokens.
+         * @description Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing). Scripts should use API tokens. 403 password_login_disabled while sign-in with OIDC only is on.
          */
         post: operations["login"];
         delete?: never;
@@ -634,7 +634,7 @@ export interface paths {
         };
         /**
          * Finish a sign-in or link with the OIDC provider
-         * @description The identity provider sends the browser here. Always answers 303: after a sign-in to the path given to begin-oidc-login (or /login?step=oidc_totp&next=… when the account has TOTP), after linking to /account?oidc=linked; on failure to /login?oidc_error=<code> (links: /account?oidc_error=<code>) with code oidc_state_invalid, oidc_provider_error, oidc_not_linked, oidc_unavailable or too_many_attempts.
+         * @description The identity provider sends the browser here. Always answers 303: after a sign-in to the path given to begin-oidc-login (or /login?step=oidc_totp&next=… when the account has TOTP), after linking to /account?oidc=linked; on failure to /login?oidc_error=<code> (links: /account?oidc_error=<code>) with code oidc_state_invalid, oidc_provider_error, oidc_not_linked, oidc_group_missing (none of the required groups), oidc_unavailable or too_many_attempts.
          */
         get: operations["oidc-callback"];
         put?: never;
@@ -694,7 +694,7 @@ export interface paths {
         post?: never;
         /**
          * Unlink an OIDC identity
-         * @description The identity can no longer sign in. Errors: 404 not_found. Recorded in the audit log as auth.oidc_unlinked.
+         * @description The identity can no longer sign in. Errors: 404 not_found, 409 oidc_not_linked (the last identity of the issuer while sign-in with OIDC only is on). Recorded in the audit log as auth.oidc_unlinked.
          */
         delete: operations["delete-oidc-link"];
         options?: never;
@@ -753,7 +753,7 @@ export interface paths {
         put?: never;
         /**
          * Sign in with a passkey
-         * @description Verifies the response of navigator.credentials.get and returns a session cookie. A passkey sign-in needs no password and no TOTP code: the passkey checks possession and the PIN or biometric of the device. Errors: 409 passkeys_unavailable (not through the admin host), 401 passkey_invalid, 429 too_many_attempts. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).
+         * @description Verifies the response of navigator.credentials.get and returns a session cookie. A passkey sign-in needs no password and no TOTP code: the passkey checks possession and the PIN or biometric of the device. Errors: 409 passkeys_unavailable (not through the admin host), 401 passkey_invalid, 403 password_login_disabled (sign-in with OIDC only is on), 429 too_many_attempts. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).
          */
         post: operations["finish-passkey-login"];
         delete?: never;
@@ -773,7 +773,7 @@ export interface paths {
         put?: never;
         /**
          * Start a sign-in with a passkey
-         * @description Works only through the admin host (else 409 passkeys_unavailable). Pass the options to navigator.credentials.get and send the result to POST /api/v1/auth/passkey-login. At most 10 starts per minute per address (429 too_many_attempts). Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).
+         * @description Works only through the admin host (else 409 passkeys_unavailable). Pass the options to navigator.credentials.get and send the result to POST /api/v1/auth/passkey-login. At most 10 starts per minute per address (429 too_many_attempts); 403 password_login_disabled while sign-in with OIDC only is on. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).
          */
         post: operations["begin-passkey-login"];
         delete?: never;
@@ -2324,11 +2324,15 @@ export interface paths {
         };
         /**
          * List the OAuth clients
-         * @description Clients that registered themselves and clients with a metadata document that got a grant, oldest first.
+         * @description Clients that registered themselves, clients created in npme (kind confidential) and clients with a metadata document that got a grant, oldest first.
          */
         get: operations["list-oauth-clients"];
         put?: never;
-        post?: never;
+        /**
+         * Create a confidential OAuth client
+         * @description Registers a client with a client secret (for MCP clients that run on a server and keep a secret). The answer has the client_id and the client_secret, which is never shown again. The client still needs PKCE and the admin's approval on the consent page; at the token endpoint it authenticates with client_secret_basic or client_secret_post. Errors: 422 invalid_input. Recorded in the audit log as oauth.client_created (never the secret).
+         */
+        post: operations["create-oauth-client"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2869,7 +2873,7 @@ export interface paths {
         get: operations["get-oauth-settings"];
         /**
          * Change the OAuth settings
-         * @description Replaces the OAuth settings. Turning OAuth off refuses every OAuth access token at once; the grants stay listed until they are revoked. With dry_run=true it only validates. Recorded in the audit log as settings.oauth_updated.
+         * @description Replaces the OAuth settings. Turning OAuth off refuses every OAuth access token at once; the grants stay listed until they are revoked. mcp_cors_origins (MCP browser mode) is independent of OAuth: it also covers API tokens. With dry_run=true it only validates. Recorded in the audit log as settings.oauth_updated.
          */
         put: operations["update-oauth-settings"];
         post?: never;
@@ -2893,7 +2897,7 @@ export interface paths {
         get: operations["get-oidc-settings"];
         /**
          * Change the OIDC sign-in settings
-         * @description Replaces the provider config. With enabled=true npme loads the discovery document of the issuer first (422 oidc_discovery_failed with the reason). A new issuer deletes the identities linked at other issuers (deleted_links). With dry_run=true it only checks. Recorded in the audit log as settings.oidc_updated (never the secret).
+         * @description Replaces the provider config. With enabled=true npme loads the discovery document of the issuer first (422 oidc_discovery_failed with the reason). A new issuer deletes the identities linked at other issuers (deleted_links). oidc_only=true turns sign-in with password and passkey off (403 password_login_disabled); it needs enabled=true and an identity linked at the issuer (else 409 oidc_not_linked). With dry_run=true it only checks. Recorded in the audit log as settings.oidc_updated (never the secret).
          */
         put: operations["update-oidc-settings"];
         post?: never;
@@ -5368,6 +5372,38 @@ export interface components {
             /** @description With webhook on: URL and secret (shown only now) */
             webhook?: components["schemas"]["GitWebhookSecretBody"];
         };
+        CreateOAuthClientInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CreateOAuthClientInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description Name of the client, shown on the consent page and the Tokens page
+             * @example Team agent
+             */
+            name: string;
+            /**
+             * @description Allowed redirect URIs: https, http on localhost, or a native app scheme, without a fragment
+             * @example [
+             *       "https://agent.example.com/oauth/callback"
+             *     ]
+             */
+            redirect_uris: string[] | null;
+        };
+        CreateOAuthClientOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CreateOAuthClientOutputBody.json
+             */
+            readonly $schema?: string;
+            client: components["schemas"]["OauthClientItem"];
+            /** @description The client secret; shown only in this answer (npme stores its SHA-256). The client sends it with client_secret_basic or client_secret_post. Empty on a dry run. */
+            client_secret: string;
+            dry_run: boolean;
+        };
         CreateSiteInputBody: {
             /**
              * Format: uri
@@ -7522,6 +7558,8 @@ export interface components {
              * @example https://npme.example.com
              */
             issuer: string;
+            /** @description Browser origins that may call /mcp cross-origin with a Bearer token (MCP Inspector in direct mode); empty = off */
+            mcp_cors_origins: string[] | null;
             /**
              * @description URL to enter in the MCP client; empty without an admin host
              * @example https://npme.example.com/mcp
@@ -7545,16 +7583,25 @@ export interface components {
             display_name: string;
             enabled: boolean;
             /**
+             * @description Claim of the ID token or userinfo answer that lists the groups
+             * @example groups
+             */
+            groups_claim: string;
+            /**
              * @description Issuer URL of the provider (https); kept exactly as typed, also a trailing /
              * @example https://auth.example.com
              */
             issuer: string;
             /** @description Identities linked to the account */
             links: components["schemas"]["OidcLinkBody"][] | null;
+            /** @description Sign-in with password and passkey is turned off (403 password_login_disabled); npme reset-admin turns it off again */
+            oidc_only: boolean;
             /** @description Redirect URI to register at the provider; empty without an admin host */
             redirect_uri: string;
             /** @description Hint for the redirect URI; empty when it came from this request */
             redirect_uri_note: string;
+            /** @description A sign-in needs one of these groups in the groups claim; empty = no check */
+            required_groups: string[] | null;
         };
         OauthClientBody: {
             id: string;
@@ -7573,8 +7620,11 @@ export interface components {
             created_at: string;
             /** @description Client ID: a UUID for a registered client, the https URL of its metadata document otherwise */
             id: string;
-            /** @enum {string} */
-            kind: "dcr" | "cimd";
+            /**
+             * @description dcr = registered itself, cimd = client metadata document, confidential = created in npme with a client secret
+             * @enum {string}
+             */
+            kind: "dcr" | "cimd" | "confidential";
             /**
              * Format: date-time
              * @description Last token request of the client; null when never used
@@ -7612,10 +7662,10 @@ export interface components {
             /** @description Client ID: a UUID for a registered client, the https URL of its metadata document otherwise */
             id: string;
             /**
-             * @description dcr = registered itself (name not verified), cimd = client metadata document at the client's own URL
+             * @description dcr = registered itself (name not verified), cimd = client metadata document at the client's own URL, confidential = created by an admin in npme, with a client secret
              * @enum {string}
              */
-            kind: "dcr" | "cimd";
+            kind: "dcr" | "cimd" | "confidential";
             /** @description Every redirect URI of the client is on this computer: approve only a connection you started here */
             localhost_only: boolean;
             /** @description Client name, given by the client and never verified (also for kind cimd) */
@@ -7701,6 +7751,8 @@ export interface components {
              * @example Single sign-on
              */
             display_name: string;
+            /** @description True when sign-in with password and passkey is turned off: only the OIDC button works (through the admin host) */
+            oidc_only: boolean;
         };
         OidcRedirectOutputBody: {
             /**
@@ -9066,6 +9118,8 @@ export interface components {
             name: string;
             /** @description The client of an oauth grant */
             oauth_client?: components["schemas"]["OauthClientBody"];
+            /** @description oauth grants: the redirect URI the admin approved; empty for grants approved before v1.1 */
+            oauth_redirect_uri?: string;
         };
         TokensOutputBody: {
             /**
@@ -9433,6 +9487,13 @@ export interface components {
             client_metadata_documents: boolean;
             dynamic_registration: boolean;
             enabled: boolean;
+            /**
+             * @description Browser origins (exactly scheme://host[:port]) that may call /mcp cross-origin: /mcp answers their CORS preflight and sends Access-Control-Allow-Origin, never credentials (Bearer only). Omitted or empty = off. Any page of a listed origin can then call /mcp with a token it holds.
+             * @example [
+             *       "http://localhost:6274"
+             *     ]
+             */
+            mcp_cors_origins?: string[] | null;
         };
         UpdateOAuthSettingsOutputBody: {
             /**
@@ -9453,6 +9514,8 @@ export interface components {
              * @example https://npme.example.com
              */
             issuer: string;
+            /** @description Browser origins that may call /mcp cross-origin with a Bearer token (MCP Inspector in direct mode); empty = off */
+            mcp_cors_origins: string[] | null;
             /**
              * @description URL to enter in the MCP client; empty without an admin host
              * @example https://npme.example.com/mcp
@@ -9478,10 +9541,19 @@ export interface components {
             /** @description Show the sign-in button; saving with true loads the discovery document of the issuer */
             enabled: boolean;
             /**
+             * @description Claim that lists the groups (a string, a list of strings, or an object whose keys are the groups); omitted = groups
+             * @example groups
+             */
+            groups_claim?: string;
+            /**
              * @description Issuer URL (https, no query); required when enabled
              * @example https://auth.example.com
              */
             issuer: string;
+            /** @description Turn sign-in with password and passkey off. Needs enabled=true and an identity linked at this issuer (else 409 oidc_not_linked). API tokens keep working; npme reset-admin turns it off. */
+            oidc_only?: boolean;
+            /** @description Refuse the sign-in (oidc_group_missing) unless the groups claim of the ID token or userinfo answer has one of these groups (exact match). Omitted = no check. Groups give no separate rights: npme has one admin. */
+            required_groups?: string[] | null;
         };
         UpdateOIDCSettingsOutputBody: {
             /**
@@ -9506,16 +9578,25 @@ export interface components {
             dry_run: boolean;
             enabled: boolean;
             /**
+             * @description Claim of the ID token or userinfo answer that lists the groups
+             * @example groups
+             */
+            groups_claim: string;
+            /**
              * @description Issuer URL of the provider (https); kept exactly as typed, also a trailing /
              * @example https://auth.example.com
              */
             issuer: string;
             /** @description Identities linked to the account */
             links: components["schemas"]["OidcLinkBody"][] | null;
+            /** @description Sign-in with password and passkey is turned off (403 password_login_disabled); npme reset-admin turns it off again */
+            oidc_only: boolean;
             /** @description Redirect URI to register at the provider; empty without an admin host */
             redirect_uri: string;
             /** @description Hint for the redirect URI; empty when it came from this request */
             redirect_uri_note: string;
+            /** @description A sign-in needs one of these groups in the groups claim; empty = no check */
+            required_groups: string[] | null;
         };
         UpdateScannerSettingsOutputBody: {
             /**
@@ -15544,6 +15625,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OauthClientsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-oauth-client": {
+        parameters: {
+            query?: {
+                /** @description Validate the client without creating it (no secret) */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateOAuthClientInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateOAuthClientOutputBody"];
                 };
             };
             /** @description Error */

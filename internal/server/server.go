@@ -671,7 +671,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// OAuth access tokens count only on admin requests, for the resource <admin origin>/mcp (P16b Ruling 21).
 	adminOrigin := func(r *http.Request) (string, bool) { return api.AdminOrigin(r.Context()) }
 	mcpHandler := mcpserver.NewHandler(mcpserver.Options{API: apiHandler, Tools: tools, Tokens: deps.Tokens, Metrics: m, Log: log,
-		OAuth: oauthSvc, Origin: adminOrigin})
+		OAuth: oauthSvc, Origin: adminOrigin, CORSOrigins: oauthSvc.CORSOrigins})
 	log.Info("MCP server ready", "path", "/mcp", "tools", len(tools))
 
 	healthz := func(w http.ResponseWriter, r *http.Request) {

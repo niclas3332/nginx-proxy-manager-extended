@@ -148,11 +148,11 @@ type updateOIDCSettingsInput struct {
 	clientInfo
 	DryRun bool `query:"dry_run" doc:"Validate the settings (and run discovery when enabled) without saving them"`
 	Body   struct {
-		Enabled      bool    `json:"enabled" doc:"Show the sign-in button; saving with true loads the discovery document of the issuer"`
-		Issuer       string  `json:"issuer" maxLength:"512" example:"https://auth.example.com" doc:"Issuer URL (https, no query); required when enabled"`
-		ClientID     string  `json:"client_id" maxLength:"255" doc:"Client ID at the provider; required when enabled"`
-		DisplayName  string  `json:"display_name,omitempty" maxLength:"40" example:"Authelia" doc:"Label of the sign-in button; empty means \"Single sign-on\""`
-		ClientSecret *string `json:"client_secret,omitempty" maxLength:"1024" nullable:"true" doc:"Client secret: omitted or null keeps the stored one, \"\" removes it (public client with PKCE only), a value replaces it. Never returned."`
+		Enabled        bool     `json:"enabled" doc:"Show the sign-in button; saving with true loads the discovery document of the issuer"`
+		Issuer         string   `json:"issuer" maxLength:"512" example:"https://auth.example.com" doc:"Issuer URL (https, no query); required when enabled"`
+		ClientID       string   `json:"client_id" maxLength:"255" doc:"Client ID at the provider; required when enabled"`
+		DisplayName    string   `json:"display_name,omitempty" maxLength:"40" example:"Authelia" doc:"Label of the sign-in button; empty means \"Single sign-on\""`
+		ClientSecret   *string  `json:"client_secret,omitempty" maxLength:"1024" nullable:"true" doc:"Client secret: omitted or null keeps the stored one, \"\" removes it (public client with PKCE only), a value replaces it. Never returned."`
 		OIDCOnly       bool     `json:"oidc_only,omitempty" doc:"Turn sign-in with password and passkey off. Needs enabled=true and an identity linked at this issuer (else 409 oidc_not_linked). API tokens keep working; npme reset-admin turns it off."`
 		RequiredGroups []string `json:"required_groups,omitempty" maxItems:"20" doc:"Refuse the sign-in (oidc_group_missing) unless the groups claim of the ID token or userinfo answer has one of these groups (exact match). Omitted = no check. Groups give no separate rights: npme has one admin."`
 		GroupsClaim    string   `json:"groups_claim,omitempty" maxLength:"128" example:"groups" doc:"Claim that lists the groups (a string, a list of strings, or an object whose keys are the groups); omitted = groups"`

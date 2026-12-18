@@ -88,28 +88,48 @@ func parseOpaque(prefix, plain string) (id, secret string, ok bool) {
 	return id, secret, true
 }
 
-// clientIDOf reads the client ID from the form and/or HTTP Basic (G2): Basic needs an empty password; both present
-// must be equal.
-func clientIDOf(form url.Values, basic Basic) (string, *Error) {
+// clientAuth reads and authenticates the client of a token or revocation request (RFC 6749 §2.3): the client ID
+// from the form and/or HTTP Basic (both present must be equal, G2). Public clients (dcr, cimd) send no secret (Basic
+// with an empty password is accepted); a confidential client must send its secret with exactly one of
+// client_secret_basic (form-urlencoded in Basic, §2.3.1) or client_secret_post.
+func (s *Service) clientAuth(ctx context.Context, form url.Values, basic Basic) (string, *Error) {
 	id, ok := one(form, "client_id")
 	if !ok {
 		return "", oerr(http.StatusBadRequest, "invalid_request", "client_id is repeated.")
 	}
-	if form.Get("client_secret") != "" {
-		return "", oerr(http.StatusUnauthorized, "invalid_client", "Client secrets are not used; this server supports public clients only.")
+	secret, ok := one(form, "client_secret")
+	if !ok {
+		return "", oerr(http.StatusBadRequest, "invalid_request", "client_secret is repeated.")
 	}
 	if basic.OK {
-		if basic.Password != "" {
-			return "", oerr(http.StatusUnauthorized, "invalid_client", "Client secrets are not used; this server supports public clients only.")
-		}
 		user, err := url.QueryUnescape(basic.User)
 		if err != nil || user == "" || (id != "" && id != user) {
 			return "", oerr(http.StatusUnauthorized, "invalid_client", "The client_id in the Authorization header is invalid.")
 		}
 		id = user
+		if basic.Password != "" {
+			if secret != "" {
+				return "", oerr(http.StatusBadRequest, "invalid_request", "Use one client authentication method, not HTTP Basic and client_secret.")
+			}
+			if secret, err = url.QueryUnescape(basic.Password); err != nil {
+				return "", oerr(http.StatusUnauthorized, "invalid_client", "The client secret in the Authorization header is invalid.")
+			}
+		}
 	}
 	if id == "" {
 		return "", oerr(http.StatusBadRequest, "invalid_request", "client_id is missing.")
+	}
+	hash, confidential, err := s.clientSecretHash(ctx, id)
+	switch {
+	case err != nil:
+		s.log.Error("oauth: read client", "error", err)
+		return "", oerr(http.StatusInternalServerError, "server_error", "The client cannot be read.")
+	case !confidential && secret != "":
+		return "", oerr(http.StatusUnauthorized, "invalid_client", "Client secrets are not used by this client: it is a public client.")
+	case confidential && secret == "":
+		return "", oerr(http.StatusUnauthorized, "invalid_client", "This client must authenticate with its client secret.")
+	case confidential && subtle.ConstantTimeCompare([]byte(hashSecret(secret)), []byte(hash)) != 1:
+		return "", oerr(http.StatusUnauthorized, "invalid_client", "The client secret is wrong.")
 	}
 	return id, nil
 }
@@ -140,7 +160,7 @@ func (s *Service) token(ctx context.Context, resource string, form url.Values, b
 	if !set.Enabled {
 		return TokenResponse{}, oerr(http.StatusNotFound, "invalid_request", "OAuth is turned off.")
 	}
-	clientID, e := clientIDOf(form, basic)
+	clientID, e := s.clientAuth(ctx, form, basic)
 	if e != nil {
 		return TokenResponse{}, e
 	}
@@ -308,6 +328,9 @@ func (s *Service) issueGrant(ctx context.Context, c *code, now time.Time) (Token
 	if err != nil {
 		return TokenResponse{}, "", err
 	}
+	if _, err := tx.ExecContext(ctx, s.st.Rebind("UPDATE api_tokens SET oauth_redirect_uri = ? WHERE id = ?"), c.redirectURI, tok.ID); err != nil {
+		return TokenResponse{}, "", err
+	}
 	if err := s.upsertClient(ctx, tx, c.client, now); err != nil {
 		return TokenResponse{}, "", err
 	}
@@ -419,12 +442,16 @@ func (s *Service) revokeForReuse(ctx context.Context, grantID, clientID, reason,
 }
 
 // Revoke answers RFC 7009 revocation (always 200 for the caller): a refresh token revokes its grant, an access token
-// only itself. When a client ID is sent, it must be the grant's client.
+// only itself. When a client ID is sent, it must be the grant's client; a grant of a confidential client is revoked
+// only by that client with its secret.
 func (s *Service) Revoke(ctx context.Context, form url.Values, basic Basic) {
 	if !s.Enabled(ctx) {
 		return
 	}
-	clientID, _ := clientIDOf(form, basic)
+	clientID, e := s.clientAuth(ctx, form, basic)
+	if e != nil {
+		clientID = ""
+	}
 	plain := form.Get("token")
 	kind, prefix := kindRefresh, refreshPrefix
 	if IsAccessToken(plain) {
@@ -440,6 +467,9 @@ func (s *Service) Revoke(ctx context.Context, form url.Values, basic Basic) {
 	}
 	g, found, err := s.grantRow(ctx, row.grantID)
 	if err != nil || !found || (clientID != "" && clientID != g.clientID) {
+		return
+	}
+	if _, confidential, err := s.clientSecretHash(ctx, g.clientID); err != nil || (confidential && clientID != g.clientID) {
 		return
 	}
 	if kind == kindRefresh {

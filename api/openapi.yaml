@@ -2904,6 +2904,60 @@ components:
         - source
         - dry_run
       type: object
+    CreateOAuthClientInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CreateOAuthClientInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        name:
+          description: Name of the client, shown on the consent page and the Tokens page
+          examples:
+            - Team agent
+          maxLength: 100
+          minLength: 1
+          type: string
+        redirect_uris:
+          description: "Allowed redirect URIs: https, http on localhost, or a native app scheme, without a fragment"
+          examples:
+            - - https://agent.example.com/oauth/callback
+          items:
+            type: string
+          maxItems: 10
+          minItems: 1
+          type:
+            - array
+            - "null"
+      required:
+        - name
+        - redirect_uris
+      type: object
+    CreateOAuthClientOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CreateOAuthClientOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        client:
+          $ref: "#/components/schemas/OauthClientItem"
+        client_secret:
+          description: The client secret; shown only in this answer (npme stores its SHA-256). The client sends it with client_secret_basic or client_secret_post. Empty on a dry run.
+          type: string
+        dry_run:
+          type: boolean
+      required:
+        - client
+        - client_secret
+        - dry_run
+      type: object
     CreateSiteInputBody:
       additionalProperties: false
       properties:
@@ -6997,6 +7051,13 @@ components:
           examples:
             - https://npme.example.com
           type: string
+        mcp_cors_origins:
+          description: Browser origins that may call /mcp cross-origin with a Bearer token (MCP Inspector in direct mode); empty = off
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         mcp_url:
           description: URL to enter in the MCP client; empty without an admin host
           examples:
@@ -7008,6 +7069,7 @@ components:
         - client_metadata_documents
         - issuer
         - mcp_url
+        - mcp_cors_origins
       type: object
     OIDCSettingsBody:
       additionalProperties: false
@@ -7108,9 +7170,11 @@ components:
           description: "Client ID: a UUID for a registered client, the https URL of its metadata document otherwise"
           type: string
         kind:
+          description: dcr = registered itself, cimd = client metadata document, confidential = created in npme with a client secret
           enum:
             - dcr
             - cimd
+            - confidential
           type: string
         last_used_at:
           description: Last token request of the client; null when never used
@@ -7193,10 +7257,11 @@ components:
           description: "Client ID: a UUID for a registered client, the https URL of its metadata document otherwise"
           type: string
         kind:
-          description: dcr = registered itself (name not verified), cimd = client metadata document at the client's own URL
+          description: dcr = registered itself (name not verified), cimd = client metadata document at the client's own URL, confidential = created by an admin in npme, with a client secret
           enum:
             - dcr
             - cimd
+            - confidential
           type: string
         localhost_only:
           description: "Every redirect URI of the client is on this computer: approve only a connection you started here"
@@ -9908,6 +9973,9 @@ components:
         oauth_client:
           $ref: "#/components/schemas/OauthClientBody"
           description: The client of an oauth grant
+        oauth_redirect_uri:
+          description: "oauth grants: the redirect URI the admin approved; empty for grants approved before v1.1"
+          type: string
       required:
         - id
         - name
@@ -10479,6 +10547,16 @@ components:
           type: boolean
         enabled:
           type: boolean
+        mcp_cors_origins:
+          description: "Browser origins (exactly scheme://host[:port]) that may call /mcp cross-origin: /mcp answers their CORS preflight and sends Access-Control-Allow-Origin, never credentials (Bearer only). Omitted or empty = off. Any page of a listed origin can then call /mcp with a token it holds."
+          examples:
+            - - http://localhost:6274
+          items:
+            type: string
+          maxItems: 20
+          type:
+            - array
+            - "null"
       required:
         - enabled
         - dynamic_registration
@@ -10510,6 +10588,13 @@ components:
           examples:
             - https://npme.example.com
           type: string
+        mcp_cors_origins:
+          description: Browser origins that may call /mcp cross-origin with a Bearer token (MCP Inspector in direct mode); empty = off
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         mcp_url:
           description: URL to enter in the MCP client; empty without an admin host
           examples:
@@ -10522,6 +10607,7 @@ components:
         - client_metadata_documents
         - issuer
         - mcp_url
+        - mcp_cors_origins
       type: object
     UpdateOIDCSettingsInputBody:
       additionalProperties: false
@@ -18140,7 +18226,7 @@ paths:
         - notifications
   /api/v1/oauth/clients:
     get:
-      description: Clients that registered themselves and clients with a metadata document that got a grant, oldest first.
+      description: Clients that registered themselves, clients created in npme (kind confidential) and clients with a metadata document that got a grant, oldest first.
       operationId: list-oauth-clients
       responses:
         "200":
@@ -18159,6 +18245,42 @@ paths:
         - bearer: []
         - session: []
       summary: List the OAuth clients
+      tags:
+        - oauth
+    post:
+      description: "Registers a client with a client secret (for MCP clients that run on a server and keep a secret). The answer has the client_id and the client_secret, which is never shown again. The client still needs PKCE and the admin's approval on the consent page; at the token endpoint it authenticates with client_secret_basic or client_secret_post. Errors: 422 invalid_input. Recorded in the audit log as oauth.client_created (never the secret)."
+      operationId: create-oauth-client
+      parameters:
+        - description: Validate the client without creating it (no secret)
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the client without creating it (no secret)
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOAuthClientInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateOAuthClientOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Create a confidential OAuth client
       tags:
         - oauth
   /api/v1/oauth/clients/{id}:
@@ -19475,7 +19597,7 @@ paths:
       tags:
         - settings
     put:
-      description: Replaces the OAuth settings. Turning OAuth off refuses every OAuth access token at once; the grants stay listed until they are revoked. With dry_run=true it only validates. Recorded in the audit log as settings.oauth_updated.
+      description: "Replaces the OAuth settings. Turning OAuth off refuses every OAuth access token at once; the grants stay listed until they are revoked. mcp_cors_origins (MCP browser mode) is independent of OAuth: it also covers API tokens. With dry_run=true it only validates. Recorded in the audit log as settings.oauth_updated."
       operationId: update-oauth-settings
       parameters:
         - description: Validate the settings without saving them

@@ -82,16 +82,17 @@ type scopesOutput struct {
 }
 
 type tokenBody struct {
-	ID          string           `json:"id"`
-	Name        string           `json:"name"`
-	CreatedBy   string           `json:"created_by" doc:"ID of the user who created the token"`
-	CreatedAt   time.Time        `json:"created_at"`
-	ExpiresAt   *time.Time       `json:"expires_at,omitempty"`
-	LastUsedAt  *time.Time       `json:"last_used_at,omitempty"`
-	LastUsedIP  string           `json:"last_used_ip,omitempty"`
-	Grants      []grantBody      `json:"grants"`
-	Kind        string           `json:"kind" enum:"api,oauth" doc:"api = created here; oauth = granted to an MCP client through OAuth"`
-	OAuthClient *oauthClientBody `json:"oauth_client,omitempty" doc:"The client of an oauth grant"`
+	ID               string           `json:"id"`
+	Name             string           `json:"name"`
+	CreatedBy        string           `json:"created_by" doc:"ID of the user who created the token"`
+	CreatedAt        time.Time        `json:"created_at"`
+	ExpiresAt        *time.Time       `json:"expires_at,omitempty"`
+	LastUsedAt       *time.Time       `json:"last_used_at,omitempty"`
+	LastUsedIP       string           `json:"last_used_ip,omitempty"`
+	Grants           []grantBody      `json:"grants"`
+	Kind             string           `json:"kind" enum:"api,oauth" doc:"api = created here; oauth = granted to an MCP client through OAuth"`
+	OAuthClient      *oauthClientBody `json:"oauth_client,omitempty" doc:"The client of an oauth grant"`
+	OAuthRedirectURI string           `json:"oauth_redirect_uri,omitempty" doc:"oauth grants: the redirect URI the admin approved; empty for grants approved before v1.1"`
 }
 
 type oauthClientBody struct {
@@ -234,6 +235,7 @@ func registerTokens(h huma.API, d Deps) {
 				ID: t.ID, Name: t.Name, CreatedBy: t.CreatedBy, CreatedAt: t.CreatedAt,
 				ExpiresAt: t.ExpiresAt, LastUsedAt: t.LastUsedAt, LastUsedIP: t.LastUsedIP,
 				Grants: grantBodies(t.Grants), Kind: t.Kind, OAuthClient: oauthClients[t.OAuthClientID],
+				OAuthRedirectURI: t.OAuthRedirectURI,
 			})
 		}
 		return out, nil

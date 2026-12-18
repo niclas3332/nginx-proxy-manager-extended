@@ -16,7 +16,7 @@ import (
 
 type oauthRequestClient struct {
 	ID            string `json:"id" doc:"Client ID: a UUID for a registered client, the https URL of its metadata document otherwise"`
-	Kind          string `json:"kind" enum:"dcr,cimd" doc:"dcr = registered itself (name not verified), cimd = client metadata document at the client's own URL"`
+	Kind          string `json:"kind" enum:"dcr,cimd,confidential" doc:"dcr = registered itself (name not verified), cimd = client metadata document at the client's own URL, confidential = created by an admin in npme, with a client secret"`
 	Name          string `json:"name" doc:"Client name, given by the client and never verified (also for kind cimd)"`
 	VerifiedHost  string `json:"verified_host" example:"client.example.com" doc:"Host of the client's metadata document URL (kind cimd), the only verified part of the client; empty for kind dcr"`
 	ClientURI     string `json:"client_uri" doc:"Home page given by the client; empty when none"`
@@ -59,11 +59,12 @@ type oauthRedirectOutput struct {
 
 // OAuthSettingsBody are the OAuth settings plus the URLs MCP clients use.
 type OAuthSettingsBody struct {
-	Enabled                 bool   `json:"enabled" doc:"MCP clients can connect with OAuth; off answers 404 on every OAuth endpoint and refuses every OAuth access token"`
-	DynamicRegistration     bool   `json:"dynamic_registration" doc:"Clients may register themselves (RFC 7591, for older MCP clients)"`
-	ClientMetadataDocuments bool   `json:"client_metadata_documents" doc:"Clients may identify themselves by the https URL of a client metadata document"`
-	Issuer                  string `json:"issuer" example:"https://npme.example.com" doc:"Issuer (the admin origin); empty without an admin host"`
-	MCPURL                  string `json:"mcp_url" example:"https://npme.example.com/mcp" doc:"URL to enter in the MCP client; empty without an admin host"`
+	Enabled                 bool     `json:"enabled" doc:"MCP clients can connect with OAuth; off answers 404 on every OAuth endpoint and refuses every OAuth access token"`
+	DynamicRegistration     bool     `json:"dynamic_registration" doc:"Clients may register themselves (RFC 7591, for older MCP clients)"`
+	ClientMetadataDocuments bool     `json:"client_metadata_documents" doc:"Clients may identify themselves by the https URL of a client metadata document"`
+	Issuer                  string   `json:"issuer" example:"https://npme.example.com" doc:"Issuer (the admin origin); empty without an admin host"`
+	MCPURL                  string   `json:"mcp_url" example:"https://npme.example.com/mcp" doc:"URL to enter in the MCP client; empty without an admin host"`
+	MCPCORSOrigins          []string `json:"mcp_cors_origins" doc:"Browser origins that may call /mcp cross-origin with a Bearer token (MCP Inspector in direct mode); empty = off"`
 }
 
 type oauthSettingsOutput struct {
@@ -74,9 +75,10 @@ type updateOAuthSettingsInput struct {
 	clientInfo
 	DryRun bool `query:"dry_run" doc:"Validate the settings without saving them"`
 	Body   struct {
-		Enabled                 bool `json:"enabled"`
-		DynamicRegistration     bool `json:"dynamic_registration"`
-		ClientMetadataDocuments bool `json:"client_metadata_documents"`
+		Enabled                 bool     `json:"enabled"`
+		DynamicRegistration     bool     `json:"dynamic_registration"`
+		ClientMetadataDocuments bool     `json:"client_metadata_documents"`
+		MCPCORSOrigins          []string `json:"mcp_cors_origins,omitempty" maxItems:"20" example:"[\"http://localhost:6274\"]" doc:"Browser origins (exactly scheme://host[:port]) that may call /mcp cross-origin: /mcp answers their CORS preflight and sends Access-Control-Allow-Origin, never credentials (Bearer only). Omitted or empty = off. Any page of a listed origin can then call /mcp with a token it holds."`
 	}
 }
 
@@ -89,7 +91,7 @@ type updateOAuthSettingsOutput struct {
 
 type oauthClientItem struct {
 	ID            string     `json:"id" doc:"Client ID: a UUID for a registered client, the https URL of its metadata document otherwise"`
-	Kind          string     `json:"kind" enum:"dcr,cimd"`
+	Kind          string     `json:"kind" enum:"dcr,cimd,confidential" doc:"dcr = registered itself, cimd = client metadata document, confidential = created in npme with a client secret"`
 	Name          string     `json:"name" doc:"Client name, given by the client and never verified"`
 	VerifiedHost  string     `json:"verified_host" doc:"Host of the client's metadata document URL (kind cimd), the only verified part; empty for kind dcr"`
 	ClientURI     string     `json:"client_uri"`
@@ -124,6 +126,23 @@ type oauthClientIDInput struct {
 	clientInfo
 	ID     string `path:"id" maxLength:"2048" doc:"Client ID (path-escaped: metadata document IDs are URLs)"`
 	DryRun bool   `query:"dry_run" doc:"Check the deletion without deleting"`
+}
+
+type createOAuthClientInput struct {
+	clientInfo
+	DryRun bool `query:"dry_run" doc:"Validate the client without creating it (no secret)"`
+	Body   struct {
+		Name         string   `json:"name" minLength:"1" maxLength:"100" example:"Team agent" doc:"Name of the client, shown on the consent page and the Tokens page"`
+		RedirectURIs []string `json:"redirect_uris" minItems:"1" maxItems:"10" example:"[\"https://agent.example.com/oauth/callback\"]" doc:"Allowed redirect URIs: https, http on localhost, or a native app scheme, without a fragment"`
+	}
+}
+
+type createOAuthClientOutput struct {
+	Body struct {
+		Client       oauthClientItem `json:"client"`
+		ClientSecret string          `json:"client_secret" doc:"The client secret; shown only in this answer (npme stores its SHA-256). The client sends it with client_secret_basic or client_secret_post. Empty on a dry run."`
+		DryRun       bool            `json:"dry_run"`
+	}
 }
 
 type deleteOAuthClientOutput struct {
@@ -176,7 +195,11 @@ func (d Deps) oauthIssuer(ctx context.Context) (string, error) {
 }
 
 func (d Deps) oauthSettingsBody(ctx context.Context, s oauth.Settings) (OAuthSettingsBody, error) {
-	b := OAuthSettingsBody{Enabled: s.Enabled, DynamicRegistration: s.DynamicRegistration, ClientMetadataDocuments: s.ClientMetadataDocuments}
+	b := OAuthSettingsBody{Enabled: s.Enabled, DynamicRegistration: s.DynamicRegistration, ClientMetadataDocuments: s.ClientMetadataDocuments,
+		MCPCORSOrigins: s.MCPCORSOrigins}
+	if b.MCPCORSOrigins == nil {
+		b.MCPCORSOrigins = []string{}
+	}
 	issuer, err := d.oauthIssuer(ctx)
 	if err != nil {
 		return OAuthSettingsBody{}, err
@@ -330,7 +353,8 @@ func registerOAuth(h huma.API, d Deps) {
 		OperationID: "update-oauth-settings", Method: http.MethodPut, Path: "/api/v1/settings/oauth",
 		Summary: "Change the OAuth settings", Tags: []string{"settings"},
 		Description: "Replaces the OAuth settings. Turning OAuth off refuses every OAuth access token at once; the grants stay listed " +
-			"until they are revoked. With dry_run=true it only validates. Recorded in the audit log as settings.oauth_updated.",
+			"until they are revoked. mcp_cors_origins (MCP browser mode) is independent of OAuth: it also covers API tokens. " +
+			"With dry_run=true it only validates. Recorded in the audit log as settings.oauth_updated.",
 	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateOAuthSettingsInput) (*updateOAuthSettingsOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeSettingsWrite); err != nil {
 			return nil, err
@@ -338,8 +362,13 @@ func registerOAuth(h huma.API, d Deps) {
 		if d.OAuth == nil {
 			return nil, oauthUnavailable()
 		}
+		origins, err := oauth.NormalizeCORSOrigins(in.Body.MCPCORSOrigins)
+		var verr *hosts.ValidationError
+		if errors.As(err, &verr) {
+			return nil, invalidAnalyticsInput(verr.Field, verr.Reason)
+		}
 		after := oauth.Settings{Enabled: in.Body.Enabled, DynamicRegistration: in.Body.DynamicRegistration,
-			ClientMetadataDocuments: in.Body.ClientMetadataDocuments}
+			ClientMetadataDocuments: in.Body.ClientMetadataDocuments, MCPCORSOrigins: origins}
 		if !in.DryRun {
 			before, err := d.OAuth.SetSettings(ctx, after)
 			if err != nil {
@@ -362,7 +391,7 @@ func registerOAuth(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "list-oauth-clients", Method: http.MethodGet, Path: "/api/v1/oauth/clients",
 		Summary: "List the OAuth clients", Tags: []string{tag},
-		Description: "Clients that registered themselves and clients with a metadata document that got a grant, oldest first.",
+		Description: "Clients that registered themselves, clients created in npme (kind confidential) and clients with a metadata document that got a grant, oldest first.",
 	}, OpMeta{Scope: authz.ScopeTokensRead}, func(ctx context.Context, _ *struct{}) (*oauthClientsOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeTokensRead); err != nil {
 			return nil, err
@@ -380,6 +409,39 @@ func registerOAuth(h huma.API, d Deps) {
 		for _, c := range list {
 			out.Body.Clients = append(out.Body.Clients, oauthClientItemOf(c))
 		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "create-oauth-client", Method: http.MethodPost, Path: "/api/v1/oauth/clients",
+		Summary: "Create a confidential OAuth client", Tags: []string{tag}, DefaultStatus: http.StatusCreated,
+		Description: "Registers a client with a client secret (for MCP clients that run on a server and keep a secret). The answer " +
+			"has the client_id and the client_secret, which is never shown again. The client still needs PKCE and the admin's " +
+			"approval on the consent page; at the token endpoint it authenticates with client_secret_basic or client_secret_post. " +
+			"Errors: 422 invalid_input. Recorded in the audit log as oauth.client_created (never the secret).",
+	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *createOAuthClientInput) (*createOAuthClientOutput, error) {
+		if err := requireGlobal(ctx, authz.ScopeSettingsWrite); err != nil {
+			return nil, err
+		}
+		if d.OAuth == nil {
+			return nil, oauthUnavailable()
+		}
+		c, secret, err := d.OAuth.CreateClient(ctx, in.Body.Name, in.Body.RedirectURIs, in.DryRun)
+		var verr *hosts.ValidationError
+		switch {
+		case errors.As(err, &verr):
+			return nil, invalidAnalyticsInput(verr.Field, verr.Reason)
+		case err != nil:
+			d.Log.Error("create oauth client", "error", err)
+			return nil, internalError()
+		}
+		if !in.DryRun {
+			p, _ := authz.FromContext(ctx)
+			d.record(ctx, p, in.ip, "oauth.client_created", "oauth_client", c.ID, map[string]any{"client_id": c.ID,
+				"client_name": c.Name, "redirect_hosts": oauth.RedirectHosts(c.RedirectURIs)})
+		}
+		out := &createOAuthClientOutput{}
+		out.Body.Client, out.Body.ClientSecret, out.Body.DryRun = oauthClientItemOf(c), secret, in.DryRun
 		return out, nil
 	})
 

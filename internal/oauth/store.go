@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
@@ -14,15 +15,30 @@ import (
 // activeGrant is the SQL condition of an OAuth grant that is neither revoked nor expired (one ? = now in ms).
 const activeGrant = "t.kind = 'oauth' AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ?)"
 
-func (s *Service) insertDCR(ctx context.Context, c Client, ip string) error {
+// insertClient stores a DCR or confidential client row; secretHash is "" for DCR clients.
+func (s *Service) insertClient(ctx context.Context, c Client, secretHash, ip string) error {
 	uris, err := json.Marshal(c.RedirectURIs)
 	if err != nil {
 		return err
 	}
 	_, err = s.st.DB.ExecContext(ctx, s.st.Rebind(
-		"INSERT INTO oauth_clients (id, kind, name, client_uri, redirect_uris, created_at, created_ip) VALUES (?, ?, ?, ?, ?, ?, ?)"),
-		c.ID, KindDCR, c.Name, c.ClientURI, string(uris), c.CreatedAt.UnixMilli(), ip)
+		"INSERT INTO oauth_clients (id, kind, name, client_uri, redirect_uris, created_at, created_ip, secret_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"),
+		c.ID, c.Kind, c.Name, c.ClientURI, string(uris), c.CreatedAt.UnixMilli(), ip, secretHash)
 	return err
+}
+
+// clientSecretHash returns the stored secret hash of a confidential client; confidential is false for every other
+// client ID (DCR, CIMD, unknown).
+func (s *Service) clientSecretHash(ctx context.Context, id string) (hash string, confidential bool, err error) {
+	if id == "" || len(id) > 64 || strings.HasPrefix(id, "https://") {
+		return "", false, nil
+	}
+	err = s.st.DB.QueryRowContext(ctx, s.st.Rebind("SELECT secret_hash FROM oauth_clients WHERE id = ? AND kind = ?"),
+		id, KindConfidential).Scan(&hash)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	return hash, err == nil, err
 }
 
 func (s *Service) countDCR(ctx context.Context) (int, error) {
@@ -31,16 +47,16 @@ func (s *Service) countDCR(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// dcrClient loads a DCR client row; ok false when there is none.
-func (s *Service) dcrClient(ctx context.Context, id string) (Client, bool, error) {
+// storedClient loads a DCR or confidential client row; ok false when there is none.
+func (s *Service) storedClient(ctx context.Context, id string) (Client, bool, error) {
 	var (
 		c             Client
 		uris          string
 		created, used int64
 	)
 	err := s.st.DB.QueryRowContext(ctx, s.st.Rebind(
-		"SELECT id, kind, name, client_uri, redirect_uris, created_at, last_used_at FROM oauth_clients WHERE id = ? AND kind = ?"),
-		id, KindDCR).Scan(&c.ID, &c.Kind, &c.Name, &c.ClientURI, &uris, &created, &used)
+		"SELECT id, kind, name, client_uri, redirect_uris, created_at, last_used_at FROM oauth_clients WHERE id = ? AND kind IN (?, ?)"),
+		id, KindDCR, KindConfidential).Scan(&c.ID, &c.Kind, &c.Name, &c.ClientURI, &uris, &created, &used)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Client{}, false, nil
 	}

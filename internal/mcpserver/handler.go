@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -76,7 +77,13 @@ type Options struct {
 	// Origin returns the admin origin of a request through the admin host (api.AdminOrigin); nil or false: the
 	// request is no admin request, so OAuth access tokens are refused and 401 answers carry no resource_metadata.
 	Origin func(*http.Request) (string, bool)
+	// CORSOrigins returns the browser origins that may call /mcp cross-origin (setting mcp_cors_origins); nil or an
+	// empty list: browser mode is off and the Origin check refuses every cross-origin request.
+	CORSOrigins func(context.Context) []string
 }
+
+// corsAllowHeaders are the request headers a listed browser origin may send to /mcp.
+const corsAllowHeaders = "Authorization, Content-Type, Mcp-Session-Id, Mcp-Protocol-Version"
 
 type limiterEntry struct {
 	lim  *rate.Limiter
@@ -127,8 +134,34 @@ func NewHandler(o Options) http.Handler {
 	gated := cop.Handler(http.HandlerFunc(h.serve))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if h.corsAllowed(r) {
+			// Browser mode: a listed origin passes the Origin check and gets CORS headers, never credentials (the
+			// Bearer token is the only credential, and the browser sends no cookie because Allow-Credentials is absent).
+			hd := w.Header()
+			hd.Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
+			hd.Add("Vary", "Origin")
+			hd.Set("Access-Control-Expose-Headers", "WWW-Authenticate, Mcp-Session-Id, Retry-After")
+			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
+				hd.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+				hd.Set("Access-Control-Allow-Headers", corsAllowHeaders)
+				hd.Set("Access-Control-Max-Age", "600")
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			h.serve(w, r)
+			return
+		}
 		gated.ServeHTTP(w, r)
 	})
+}
+
+// corsAllowed reports whether r carries an Origin listed in mcp_cors_origins (exact match).
+func (h *handler) corsAllowed(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" || h.o.CORSOrigins == nil {
+		return false
+	}
+	return slices.Contains(h.o.CORSOrigins(r.Context()), origin)
 }
 
 func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
