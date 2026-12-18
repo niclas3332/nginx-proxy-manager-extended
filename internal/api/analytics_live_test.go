@@ -67,6 +67,9 @@ func TestLiveStream(t *testing.T) {
 	old := liveHeartbeat
 	liveHeartbeat = 100 * time.Millisecond
 	t.Cleanup(func() { liveHeartbeat = old })
+	// stall is how long a step that waits for one heartbeat may take: a heartbeat waits for the credential check on
+	// the single SQLite connection, which a busy CI runner can block for more than a second (WAL fsync, CPU).
+	const stall = 10 * time.Second
 
 	srv := httptest.NewUnstartedServer(f.handler)
 	srv.Config.WriteTimeout = time.Second
@@ -179,14 +182,14 @@ func TestLiveStream(t *testing.T) {
 	}
 	revoked := streams[len(streams)-4]
 	streams = append(streams[:len(streams)-4], streams[len(streams)-3:]...)
-	for timeout := time.After(time.Second); ; {
+	for timeout := time.After(stall); ; {
 		select {
 		case _, ok := <-revoked:
 			if ok {
 				continue
 			}
 		case <-timeout:
-			t.Fatal("stream of the revoked token still open after 1 s")
+			t.Fatalf("stream of the revoked token still open after %v", stall)
 		}
 		break
 	}
@@ -194,7 +197,10 @@ func TestLiveStream(t *testing.T) {
 	// The stream outlives the server's WriteTimeout (1 s): a ping arrives after it. It never sends host B's row.
 	// Every heartbeat checks the credentials again (2 reads and 1 write on the single SQLite connection) while 6 more
 	// streams do the same every 100 ms, so how many beats fit into 2 s depends on the machine (CI under -race: about
-	// one per 750 ms). Lines read before (buffered since the stream opened) are only checked for host B's row.
+	// one per 750 ms). On a busy runner that connection (WAL fsync) or the whole process can stall for more than a
+	// second; no ping is sent meanwhile, the stream stays open and the pings resume. So the test reads for at least
+	// 2 s and until a ping after the WriteTimeout arrives, at most stall. Lines read before (buffered since the
+	// stream opened) are only checked for host B's row.
 	pings, late, requests := 0, 0, 0
 buffered:
 	for {
@@ -210,9 +216,10 @@ buffered:
 			break buffered
 		}
 	}
-	deadline := time.After(2 * time.Second)
+	start := time.Now()
+	minimum, limit := time.After(2*time.Second), time.After(stall)
 collect:
-	for {
+	for minimum != nil || late == 0 {
 		select {
 		case l, ok := <-first:
 			if !ok {
@@ -227,17 +234,20 @@ collect:
 			case "event: request":
 				requests++
 			}
-		case <-deadline:
+		case <-minimum:
+			minimum = nil
+		case <-limit:
 			break collect
 		}
 	}
 	if late < 1 || requests != 0 {
-		t.Fatalf("after 2 s: %d pings (%d after the WriteTimeout), %d request events", pings, late, requests)
+		t.Fatalf("after %v: %d pings (%d after the WriteTimeout), %d request events",
+			time.Since(start).Round(100*time.Millisecond), pings, late, requests)
 	}
 
 	svc.Live().Close()
 	for i, ch := range streams {
-		timeout := time.After(time.Second)
+		timeout := time.After(stall)
 	drain:
 		for {
 			select {
@@ -246,7 +256,7 @@ collect:
 					break drain
 				}
 			case <-timeout:
-				t.Fatalf("stream %d still open 1 s after Close", i)
+				t.Fatalf("stream %d still open %v after Close", i, stall)
 			}
 		}
 	}
