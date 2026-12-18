@@ -520,8 +520,9 @@ func previewEnv(env []apps.EnvVar) []apps.EnvVar {
 	return out
 }
 
-// target resolves the target of a build of src: site builds run as the source's build uid with its build env, preview
-// builds get only the preview variables.
+// target resolves the target of a build of src: site builds run as the source's build uid with its build env (preview
+// builds of a site as the source's preview build uid), preview builds get only the preview variables. The uid of an
+// app preview build is the preview's own; the pipeline sets it (apps.Service.PrepareBuild).
 func (s *Service) target(ctx context.Context, src Source, preview bool) (Target, error) {
 	t, err := s.targets.Resolve(ctx, src.TargetKind, src.TargetID)
 	if err != nil {
@@ -530,6 +531,12 @@ func (s *Service) target(ctx context.Context, src Source, preview bool) (Target,
 	t.Kind = src.TargetKind
 	if src.TargetKind == TargetSite {
 		t.UID, t.Env = src.BuildUID, src.BuildEnv
+		if preview {
+			t.UID = src.BuildUID + PreviewBuildUIDOffset
+			if src.BuildUID <= BuildUIDBase || t.UID > apps.BuildUIDLast {
+				return Target{}, fmt.Errorf("builds: the source has no preview build uid (build uid %d)", src.BuildUID)
+			}
+		}
 	}
 	if preview {
 		t.Env = previewEnv(t.Env)
@@ -1478,9 +1485,13 @@ func (s *Service) ClearCache(ctx context.Context, a Actor, id string) error {
 	if busy {
 		return ErrSourceBusy
 	}
-	home := filepath.Join(s.buildsDir, src.ID, "home")
-	if _, err := os.Lstat(home); err == nil && s.sandbox != nil {
-		t, err := s.cleanTarget(ctx, src, home, true)
+	// The cache of production builds and, for sites, the one of preview builds (an app preview's build cache belongs
+	// to the preview and goes with it).
+	for i, home := range []string{filepath.Join(s.buildsDir, src.ID, "home"), filepath.Join(s.buildsDir, src.ID, previewWorkspace, "home")} {
+		if _, err := os.Lstat(home); err != nil || s.sandbox == nil {
+			continue
+		}
+		t, err := s.cleanTarget(ctx, src, home, i == 0)
 		if err != nil {
 			return err
 		}
@@ -1600,8 +1611,8 @@ func (s *Service) cleanTarget(ctx context.Context, src Source, dir string, live 
 	return Target{Kind: TargetSite, ID: src.TargetID, UID: uid}, nil
 }
 
-// removeWorkspace empties src, home and tmp of a workspace as their owner and removes the folder (Ruling 7). Errors
-// are logged; the hourly orphan sweep tries again.
+// removeWorkspace empties src, home and tmp of a workspace (also those of the site preview workspace) as their
+// owner and removes the folder (Ruling 7). Errors are logged; the hourly orphan sweep tries again.
 func (s *Service) removeWorkspace(ctx context.Context, src Source, live bool) {
 	if s.buildsDir == "" || src.ID == "" {
 		return
@@ -1611,12 +1622,13 @@ func (s *Service) removeWorkspace(ctx context.Context, src Source, live bool) {
 		return
 	}
 	if s.sandbox != nil {
-		for _, sub := range []string{"src", "home", "tmp"} {
+		for _, sub := range []string{"src", "home", "tmp", previewWorkspace + "/src", previewWorkspace + "/home", previewWorkspace + "/tmp"} {
 			dir := filepath.Join(root, sub)
 			if ownerOf(dir) < 0 || ownerOf(dir) == os.Getuid() {
 				continue
 			}
-			t, err := s.cleanTarget(ctx, src, dir, live)
+			// The preview folders of a site source belong to its preview build uid (cleanTarget by owner).
+			t, err := s.cleanTarget(ctx, src, dir, live && !strings.HasPrefix(sub, previewWorkspace+"/"))
 			if err == nil {
 				var exit apps.Exit
 				exit, err = s.sandbox.Run(ctx, t, sandbox.Spec{Mode: sandbox.ModeClean, Target: dir}, nil, discard{})

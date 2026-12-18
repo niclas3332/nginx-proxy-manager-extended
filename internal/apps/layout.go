@@ -145,6 +145,43 @@ func (l Layout) EnsurePreview(appID, slug string, uid int) error {
 	return nil
 }
 
+// PreviewBuildDir is <preview>/build, the workspace of the git builds of a preview (P14-U): src, home and tmp below
+// it belong to the preview uid.
+func (l Layout) PreviewBuildDir(appID, slug string) string {
+	return filepath.Join(l.PreviewDir(appID, slug), "build")
+}
+
+// EnsurePreviewBuild creates the build workspace of preview slug: <preview>/build (npme, 0711) and its src, home and
+// tmp (the preview uid, 0700). A folder npme still owns (an interrupted chown) is given to uid; a folder of any other
+// owner is an error. Call it after EnsurePreview.
+func (l Layout) EnsurePreviewBuild(appID, slug string, uid int) error {
+	dir := l.PreviewBuildDir(appID, slug)
+	if _, err := l.mkdir(dir, 0o711); err != nil {
+		return err
+	}
+	for _, sub := range []string{"src", "home", "tmp"} {
+		p := filepath.Join(dir, sub)
+		created, err := l.mkdir(p, 0o700)
+		if err != nil {
+			return err
+		}
+		owner, _ := ownerUID(p)
+		if !created && owner == uid {
+			continue
+		}
+		if !created && owner != os.Getuid() {
+			return fmt.Errorf("apps: %s belongs to uid %d, not to the preview uid %d", p, owner, uid)
+		}
+		if err := os.Chmod(p, 0o700); err != nil {
+			return fmt.Errorf("apps: %w", err)
+		}
+		if err := l.chown(p, uid, uid); err != nil {
+			return fmt.Errorf("apps: chown %s: %w", p, err)
+		}
+	}
+	return nil
+}
+
 // NewVersionDir creates the empty version folder <vid> for the launcher's extraction: mkdir, then chmod to setgid +
 // 0750 (Go's 0o2750 literal has no setgid meaning and mkdir ignores S_ISGID), then chown to app uid : G. The chmod
 // comes first: after the chown npme no longer owns the folder (no CAP_FOWNER); Linux keeps setgid across chown. The

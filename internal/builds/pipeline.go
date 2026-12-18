@@ -31,12 +31,19 @@ type Git interface {
 	Snapshot(ctx context.Context, r gitsrc.Remote, branch string, maxBytes int64) (*gitsrc.Snapshot, error)
 }
 
-// Sandbox runs sandboxed modes of a build. Production: an adapter over apps.Service.RunBuild/SweepUID (server.go).
+// Sandbox runs sandboxed modes of a build. Production: an adapter over apps.Service (server.go).
 type Sandbox interface {
-	// Run runs s as the app's uid for t.Kind app (RunBuild(ctx, t.ID, 0, …)) or as t.UID for a site
-	// (RunBuild(ctx, "", t.UID, …)). stdin is a spool file (mode extract) or nil; out gets the merged program output.
+	// Run runs s as the app's uid for t.Kind app (RunBuild(ctx, t.ID, 0, …)), as the preview uid for a preview of an
+	// app (t.PreviewSlug set: RunPreviewBuild) or as t.UID for a site (RunBuild(ctx, "", t.UID, …)). stdin is a spool
+	// file (mode extract) or nil; out gets the merged program output.
 	Run(ctx context.Context, t Target, s sandbox.Spec, stdin *os.File, out io.Writer) (apps.Exit, error)
-	SweepUID(uid int) (int, error)
+	// Sweep ends what a build of t left running and returns how many processes it ended: every process of a site
+	// build uid (SweepUID), the processes of an app preview's uid outside its running instance (SweepPreviewBuild).
+	// The pipeline does not call it for production app builds.
+	Sweep(ctx context.Context, t Target) (int, error)
+	// PrepareAppPreview stores the preview slug of app appID when it has none and creates the preview's build
+	// workspace (apps.Service.PrepareBuild): the preview build runs as the preview's own uid (P14-U).
+	PrepareAppPreview(ctx context.Context, appID, slug, branch string) (apps.PreviewBuild, error)
 }
 
 // Runtimes is the part of runtimes.Manager the pipeline uses.
@@ -49,9 +56,11 @@ type Runtimes interface {
 
 // Target is the site or app a build deploys to, resolved per build by the service.
 type Target struct {
-	Kind         TargetKind
-	ID, Name     string
-	UID          int // the site build uid, or the app's uid
+	Kind     TargetKind
+	ID, Name string
+	UID      int // the site build uid (of production or preview builds), the app's uid, or the app preview's uid
+	// PreviewSlug is set by the pipeline for a preview build of an app (the sandbox runs it as the preview uid).
+	PreviewSlug  string
 	ConnectPorts []int
 	// RuntimeKind and RuntimeVersion are the app's runtime (node|php); empty for sites.
 	RuntimeKind, RuntimeVersion string
@@ -265,7 +274,18 @@ func (r *run) execute(ctx context.Context, remote gitsrc.Remote) (Stage, error) 
 	if err := r.checkRuntimeKind(); err != nil {
 		return StagePrepare, err
 	}
-	if r.ws, err = r.p.ensureWorkspace(ctx, r.src, r.t); err != nil {
+	if r.t.Kind == TargetApp && r.b.PreviewSlug != "" {
+		// P14-U: an app preview builds as its own uid in its own folder, never as the app uid.
+		if err := r.p.ensureOwn(); err != nil {
+			return StagePrepare, err
+		}
+		pb, err := r.p.Sandbox.PrepareAppPreview(ctx, r.t.ID, r.b.PreviewSlug, r.b.Branch)
+		if err != nil {
+			return StagePrepare, err
+		}
+		r.t.UID, r.t.PreviewSlug = pb.UID, r.b.PreviewSlug
+		r.ws = Workspace{Root: pb.Root, Src: pb.Src, Home: pb.Home, Tmp: pb.Tmp}
+	} else if r.ws, err = r.p.ensureWorkspace(ctx, r.src, r.t, r.b.PreviewSlug != ""); err != nil {
 		return StagePrepare, err
 	}
 	r.wsReady = true
@@ -312,7 +332,7 @@ func (r *run) execute(ctx context.Context, remote gitsrc.Remote) (Stage, error) 
 			}
 		}
 	}
-	if r.t.Kind == TargetSite {
+	if r.sweeps() {
 		// Nothing of the build may run while the output is packed.
 		r.sweep()
 	}
@@ -867,20 +887,26 @@ func (r *run) watchDisk(ctx context.Context) (stop func()) {
 	}
 }
 
+// sweeps reports whether leftover processes of the build are ended (site builds and app preview builds; a production
+// app build runs as the app uid, whose processes are the app's instances).
+func (r *run) sweeps() bool { return r.t.Kind == TargetSite || r.t.PreviewSlug != "" }
+
 func (r *run) sweep() {
-	if n, err := r.p.Sandbox.SweepUID(r.t.UID); err != nil {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.parent), r.p.unit())
+	defer cancel()
+	if n, err := r.p.Sandbox.Sweep(ctx, r.t); err != nil {
 		r.log.Note(r.cur, "stopping leftover build processes failed: %v", err)
 	} else if n > 0 {
 		r.log.Note(r.cur, "stopped %d leftover build processes", n)
 	}
 }
 
-// afterBuild runs after every sandboxed build, also a cancelled one: leftover processes of a site build are
-// stopped, src and tmp emptied, and the cache in home emptied above cache_max_mb (Ruling 7).
+// afterBuild runs after every sandboxed build, also a cancelled one: leftover processes of a site or app preview
+// build are stopped, src and tmp emptied, and the cache in home emptied above cache_max_mb (Ruling 7).
 func (r *run) afterBuild() {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.parent), 10*r.p.unit())
 	defer cancel()
-	if r.t.Kind == TargetSite {
+	if r.sweeps() {
 		r.sweep()
 	}
 	for _, d := range []string{r.ws.Src, r.ws.Tmp} {

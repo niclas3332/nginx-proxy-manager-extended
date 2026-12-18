@@ -66,8 +66,15 @@ type recExec struct {
 	*appstest.Exec
 	j *journal
 
-	mu     sync.Mutex
-	starts map[int]startCall // by port, the last start
+	mu       sync.Mutex
+	starts   map[int]startCall // by port, the last start
+	modeUIDs map[string][]int  // mode target → uids it ran as
+}
+
+func (e *recExec) ranAs(target string) []int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return slices.Clone(e.modeUIDs[target])
 }
 
 // startCall is what an instance was started with.
@@ -106,6 +113,12 @@ func (e *recExec) RunMode(ctx context.Context, a apps.App, s sandbox.Spec, stdin
 	if s.Mode == sandbox.ModeClean && filepath.Base(s.Target) == "tmp" {
 		e.j.add("clean tmp " + a.Name)
 	}
+	e.mu.Lock()
+	if e.modeUIDs == nil {
+		e.modeUIDs = map[string][]int{}
+	}
+	e.modeUIDs[s.Target] = append(e.modeUIDs[s.Target], a.UID)
+	e.mu.Unlock()
 	return e.Exec.RunMode(ctx, a, s, stdin, out)
 }
 
@@ -799,6 +812,39 @@ func TestAppsService(t *testing.T) {
 	}
 	if _, err := os.Stat(featDir); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("preview folder kept: %v", err)
+	}
+	// P14-U (A-C1): a git build of a preview runs as the preview's own uid in <preview>/build, never as the app uid;
+	// its first deploy keeps the slot; deleting the preview removes the build folder.
+	pb, err := svc.PrepareBuild(ctx, "web", "gb", "feature/gb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gbDir := layout.PreviewDir(web.ID, "gb")
+	if pb.UID == web.UID || pb.UID <= apps.UIDBase || pb.Root != filepath.Join(gbDir, "build") || pb.Home != filepath.Join(pb.Root, "home") {
+		t.Fatalf("preview build %+v (app uid %d)", pb, web.UID)
+	}
+	for _, d := range []string{pb.Src, pb.Home, pb.Tmp} {
+		if fi, err := os.Stat(d); err != nil || fi.Mode().Perm() != 0o700 {
+			t.Fatalf("build folder %s: %v %v", d, fi, err)
+		}
+	}
+	if _, err := svc.RunPreviewBuild(ctx, web.ID, "gb", sandbox.Spec{Mode: sandbox.ModeDU, Target: pb.Home}, nil, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if uids := rec.ranAs(pb.Home); !slices.Equal(uids, []int{pb.UID}) {
+		t.Fatalf("preview build ran as %v, want %d", uids, pb.UID)
+	}
+	if _, err := deployPreview("gb", "gb-1"); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := previewOf("gb"); p.UID != pb.UID {
+		t.Fatalf("deployed preview uid %d, build uid %d", p.UID, pb.UID)
+	}
+	if err := svc.DeletePreview(ctx, "web", "gb"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(gbDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("preview build folder kept: %v", err)
 	}
 	// Promote: a preview version goes live with Activate and stays when its preview is deleted.
 	fx, err := deployPreview("fix", "fix-1")

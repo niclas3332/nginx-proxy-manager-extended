@@ -25,17 +25,33 @@ import (
 )
 
 // buildSandbox runs the sandboxed modes of git builds through the apps service (P14 Ruling 6): an app target as the
-// app's uid (it counts as the app's build), a site target as the source's build uid.
+// app's uid (it counts as the app's build), an app preview as the preview's own uid (P14-U), a site target as the
+// source's build uid (production or preview).
 type buildSandbox struct{ apps *apps.Service }
 
 func (b buildSandbox) Run(ctx context.Context, t builds.Target, s sandbox.Spec, stdin *os.File, out io.Writer) (apps.Exit, error) {
-	if t.Kind == builds.TargetApp {
+	switch {
+	case t.Kind == builds.TargetApp && t.PreviewSlug != "":
+		return b.apps.RunPreviewBuild(ctx, t.ID, t.PreviewSlug, s, stdin, out)
+	case t.Kind == builds.TargetApp:
 		return b.apps.RunBuild(ctx, t.ID, 0, s, stdin, out)
 	}
 	return b.apps.RunBuild(ctx, "", t.UID, s, stdin, out)
 }
 
-func (b buildSandbox) SweepUID(uid int) (int, error) { return b.apps.SweepUID(uid) }
+func (b buildSandbox) Sweep(ctx context.Context, t builds.Target) (int, error) {
+	switch {
+	case t.Kind == builds.TargetApp && t.PreviewSlug != "":
+		return 0, b.apps.SweepPreviewBuild(ctx, t.ID, t.PreviewSlug)
+	case t.Kind == builds.TargetApp:
+		return 0, nil
+	}
+	return b.apps.SweepUID(t.UID)
+}
+
+func (b buildSandbox) PrepareAppPreview(ctx context.Context, appID, slug, branch string) (apps.PreviewBuild, error) {
+	return b.apps.PrepareBuild(ctx, appID, slug, branch)
+}
 
 // buildTargets gives the builds service the sites and apps its sources deploy to (builds.Targets).
 type buildTargets struct {

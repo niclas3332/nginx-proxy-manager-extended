@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -230,6 +231,89 @@ func validateBranch(branch string) error {
 	return nil
 }
 
+// PreviewBuild is where and as whom a git build of an app preview runs (P14-U): the preview's own uid and its
+// build workspace <preview>/build/{src,home,tmp}. Nothing of it is shared with production or another preview.
+type PreviewBuild struct {
+	UID                  int
+	Root, Src, Home, Tmp string
+}
+
+// PrepareBuild prepares a git build of preview slug (branch) of app ref: it stores the preview (no version yet, with
+// the smallest free uid slot; MaxApps counts it) when the slug has none, and creates the preview's folders and its
+// build workspace. A preview whose first build fails keeps its row and slot until it is deleted (its branch goes
+// away, by hand or by the TTL) or until the next start of npme (Load removes previews without a version).
+func (s *Service) PrepareBuild(ctx context.Context, ref, slug, branch string) (PreviewBuild, error) {
+	if err := s.mutable(); err != nil {
+		return PreviewBuild{}, err
+	}
+	if err := sites.ValidatePreviewSlug(slug); err != nil {
+		return PreviewBuild{}, err
+	}
+	if err := validateBranch(branch); err != nil {
+		return PreviewBuild{}, err
+	}
+	a, err := s.resolve(ctx, ref)
+	if err != nil {
+		return PreviewBuild{}, err
+	}
+	if err := s.layout.Ensure(a); err != nil {
+		return PreviewBuild{}, err
+	}
+	p, _, err := s.takePreview(ctx, a.ID, slug, branch)
+	if err != nil {
+		return PreviewBuild{}, err
+	}
+	if err := s.layout.EnsurePreview(a.ID, slug, p.UID); err != nil {
+		return PreviewBuild{}, err
+	}
+	if err := s.layout.EnsurePreviewBuild(a.ID, slug, p.UID); err != nil {
+		return PreviewBuild{}, err
+	}
+	root := s.layout.PreviewBuildDir(a.ID, slug)
+	return PreviewBuild{UID: p.UID, Root: root, Src: filepath.Join(root, "src"), Home: filepath.Join(root, "home"),
+		Tmp: filepath.Join(root, "tmp")}, nil
+}
+
+// RunPreviewBuild is RunBuild for a git build of preview slug of app appID: it runs as the preview uid under the
+// preview's key (the preview's tmp is not emptied and its uid not swept meanwhile; the memory guard of the preview
+// cancels it).
+func (s *Service) RunPreviewBuild(ctx context.Context, appID, slug string, spec sandbox.Spec, stdin *os.File, out io.Writer) (Exit, error) {
+	if !s.available {
+		return Exit{}, ErrDisabled
+	}
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return Exit{}, ErrShuttingDown
+	}
+	s.wg.Add(1)
+	s.mu.Unlock()
+	defer s.wg.Done()
+	ctx, cancel := s.opContext(ctx)
+	defer cancel()
+	a, err := s.repo.Get(ctx, s.st.DB, appID)
+	if err != nil {
+		return Exit{}, err
+	}
+	p, err := s.findPreview(ctx, appID, slug)
+	if err != nil {
+		return Exit{}, err
+	}
+	return s.runModeAs(ctx, previewKey(appID, slug), previewApp(a, p), spec, stdin, out)
+}
+
+// SweepPreviewBuild ends the processes of the preview uid that a git build of preview slug left behind: every
+// process of the uid outside the tree of the preview's running instance. It does nothing while the preview's
+// instance is starting.
+func (s *Service) SweepPreviewBuild(ctx context.Context, appID, slug string) error {
+	p, err := s.findPreview(ctx, appID, slug)
+	if err != nil {
+		return err
+	}
+	s.sweepOthers(previewKey(appID, slug), p.UID)
+	return nil
+}
+
 // findPreview returns the preview slug of app appID (ErrPreviewNotFound).
 func (s *Service) findPreview(ctx context.Context, appID, slug string) (Preview, error) {
 	ps, err := s.repo.Previews(ctx, s.st.DB, appID)
@@ -378,7 +462,8 @@ func (s *Service) dropPreview(ctx context.Context, a App, p Preview) error {
 	return nil
 }
 
-// removePreviewFiles empties the folders of preview slug as its uid and removes the preview folder.
+// removePreviewFiles empties the folders of preview slug (also its build workspace) as its uid and removes the
+// preview folder.
 func (s *Service) removePreviewFiles(ctx context.Context, a App, slug string, uid int) {
 	pa := a
 	pa.UID = uid
@@ -389,7 +474,7 @@ func (s *Service) removePreviewFiles(ctx context.Context, a App, slug string, ui
 			s.removeOwnedAs(ctx, key, pa, filepath.Join(dir, "versions", e.Name()), true)
 		}
 	}
-	for _, sub := range []string{"data", "home", "tmp"} {
+	for _, sub := range []string{"data", "home", "tmp", "build/src", "build/home", "build/tmp"} {
 		s.removeOwnedAs(ctx, key, pa, filepath.Join(dir, sub), false)
 	}
 	if err := os.RemoveAll(dir); err != nil {

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/apps"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
@@ -661,6 +662,17 @@ func TestBuildsService(t *testing.T) {
 		svc.Shutdown(ctx)
 		cancel()
 		<-stopped
+	})
+
+	t.Run("preview build uid", func(t *testing.T) {
+		// P14-U: site preview builds run as the source's second build uid, never as the production build uid.
+		f := newSvcFixture(t)
+		src := f.source(t, f.create(t, siteInput()).Source.ID)
+		prod, err1 := f.svc.target(ctx, src, false)
+		prev, err2 := f.svc.target(ctx, src, true)
+		if err1 != nil || err2 != nil || prod.UID != src.BuildUID || prev.UID != src.BuildUID+PreviewBuildUIDOffset || prev.UID > apps.BuildUIDLast {
+			t.Fatalf("uids %d %d (build uid %d) %v %v", prod.UID, prev.UID, src.BuildUID, err1, err2)
+		}
 	})
 
 	t.Run("crash loop", func(t *testing.T) {

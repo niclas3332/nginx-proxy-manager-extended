@@ -174,10 +174,13 @@ func DefaultSettings() Settings {
 }
 
 const (
-	BuildUIDBase         = 210000 // site build uid = gid = BuildUIDBase + slot
-	MaxBuildSlots        = 9999
-	MaxBranchesPerSource = 200
-	BuildsKeptPerSource  = 100
+	BuildUIDBase  = 210000 // site build uid = gid = BuildUIDBase + slot
+	MaxBuildSlots = 4999
+	// PreviewBuildUIDOffset: the preview builds of a site source run as BuildUID + this (215001–219999, P14-U), so a
+	// preview build never writes what a production build of the source reads.
+	PreviewBuildUIDOffset = 5000
+	MaxBranchesPerSource  = 200
+	BuildsKeptPerSource   = 100
 )
 
 var (

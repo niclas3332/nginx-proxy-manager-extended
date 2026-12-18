@@ -36,14 +36,16 @@ func (g *fakeGit) Snapshot(context.Context, gitsrc.Remote, string, int64) (*gits
 // fakeSandbox runs the Go modes in process on the real workspace paths; builds call build (nil = exit 0), the
 // output check runs as a real shell.
 type fakeSandbox struct {
-	mu         sync.Mutex
-	specs      []sandbox.Spec
-	uids       []int
-	swept      int
-	duBytes    int64
-	duOnly     string // base name of the one folder duBytes is reported for ("" = every folder)
-	extractErr error
-	build      func(ctx context.Context, s sandbox.Spec, out io.Writer) (apps.Exit, error)
+	mu          sync.Mutex
+	specs       []sandbox.Spec
+	uids        []int
+	swept       int
+	sweptUIDs   []int
+	previewRoot string // PrepareAppPreview creates the preview workspaces below it
+	duBytes     int64
+	duOnly      string // base name of the one folder duBytes is reported for ("" = every folder)
+	extractErr  error
+	build       func(ctx context.Context, s sandbox.Spec, out io.Writer) (apps.Exit, error)
 }
 
 func (f *fakeSandbox) Run(ctx context.Context, t Target, s sandbox.Spec, stdin *os.File, out io.Writer) (apps.Exit, error) {
@@ -78,11 +80,24 @@ func (f *fakeSandbox) Run(ctx context.Context, t Target, s sandbox.Spec, stdin *
 	return apps.Exit{}, nil
 }
 
-func (f *fakeSandbox) SweepUID(int) (int, error) {
+func (f *fakeSandbox) Sweep(_ context.Context, t Target) (int, error) {
 	f.mu.Lock()
 	f.swept++
+	f.sweptUIDs = append(f.sweptUIDs, t.UID)
 	f.mu.Unlock()
 	return 0, nil
+}
+
+// PrepareAppPreview gives the preview uid 200002 and a workspace in previewRoot/<slug>/build.
+func (f *fakeSandbox) PrepareAppPreview(_ context.Context, _, slug, _ string) (apps.PreviewBuild, error) {
+	root := filepath.Join(f.previewRoot, slug, "build")
+	pb := apps.PreviewBuild{UID: 200002, Root: root, Src: filepath.Join(root, "src"), Home: filepath.Join(root, "home"), Tmp: filepath.Join(root, "tmp")}
+	for _, d := range []string{pb.Src, pb.Home, pb.Tmp} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return apps.PreviewBuild{}, err
+		}
+	}
+	return pb, nil
 }
 
 func (f *fakeSandbox) buildSpecs() []sandbox.Spec {
@@ -182,7 +197,7 @@ type pipeEnv struct {
 
 func newPipeEnv(t *testing.T, repo fstest.MapFS) *pipeEnv {
 	dir := t.TempDir()
-	e := &pipeEnv{sb: &fakeSandbox{}, h: &fakeHandoff{}, set: DefaultSettings(),
+	e := &pipeEnv{sb: &fakeSandbox{previewRoot: filepath.Join(dir, "previews")}, h: &fakeHandoff{}, set: DefaultSettings(),
 		rt: &fakeRuntimes{dir: filepath.Join(dir, "runtimes"), installed: map[string]bool{"24.11.1": true},
 			avail: []runtimes.Available{{Kind: runtimes.KindNode, Version: "24.11.1", LTS: "Krypton"}, {Kind: runtimes.KindNode, Version: "22.21.0", LTS: "Jod"}}},
 		src: Source{ID: "src1", AutoDeploy: true, AutoInstallRuntime: true, Token: "fake-token-123"},
@@ -443,13 +458,57 @@ func TestPipeline(t *testing.T) {
 		}
 	})
 
+	// P14-U (A-C1): a preview build never runs as the production uid nor in the production workspace.
+	t.Run("preview isolation", func(t *testing.T) {
+		prod := func(e *pipeEnv) Workspace { return e.p.workspace("src1") }
+		check := func(t *testing.T, e *pipeEnv, uid int, ws Workspace) {
+			t.Helper()
+			for _, u := range e.sb.uids {
+				if u != uid {
+					t.Fatalf("sandbox uid %d, want %d", u, uid)
+				}
+			}
+			for _, s := range e.sb.specs {
+				for _, p := range slices.Concat(s.RWDirs, []string{s.Target, s.ExtractDst}) {
+					if p != "" && !strings.HasPrefix(p, ws.Root+string(filepath.Separator)) {
+						t.Errorf("mode %s writes %s outside %s", s.Mode, p, ws.Root)
+					}
+				}
+			}
+			if !slices.Contains(e.sb.sweptUIDs, uid) {
+				t.Errorf("preview uid not swept: %v", e.sb.sweptUIDs)
+			}
+			if _, err := os.Stat(prod(e).Home); err == nil {
+				t.Error("the production workspace was created")
+			}
+		}
+
+		// Site: the service gives the preview build uid; the pipeline uses <source>/preview.
+		e := newPipeEnv(t, viteRepo())
+		e.sb.build = buildDist
+		e.t.UID = 210001 + PreviewBuildUIDOffset
+		res := e.p.Run(ctx, e.src, e.t, Build{ID: "b-sp", Number: 1, Branch: "feat", PreviewSlug: "feat"}, gitsrc.Remote{})
+		if res.Status != StatusSucceeded {
+			t.Fatalf("site preview %+v\n%s", res, e.log(t, "b-sp"))
+		}
+		check(t, e, 215001, newWorkspace(filepath.Join(prod(e).Root, previewWorkspace)))
+
+		// App: the preview's own uid and build folder from apps.
+		e = newPipeEnv(t, files("package.json", `{"scripts":{"start":"node server.js","build":"node build.js"}}`, "server.js", "//"))
+		e.t = Target{Kind: TargetApp, ID: "app1", UID: 200001, RuntimeKind: "node", RuntimeVersion: "24.11.1", SandboxAvailable: true}
+		res = e.p.Run(ctx, e.src, e.t, Build{ID: "b-ap", Number: 1, Branch: "feat", PreviewSlug: "feat"}, gitsrc.Remote{})
+		if res.Status != StatusSucceeded || e.h.kind != TargetApp {
+			t.Fatalf("app preview %+v\n%s", res, e.log(t, "b-ap"))
+		}
+		check(t, e, 200002, newWorkspace(filepath.Join(e.sb.previewRoot, "feat", "build")))
+	})
 }
 
 func TestEnsureWorkspaceRetriesChown(t *testing.T) {
 	p := &Pipeline{BuildsDir: filepath.Join(t.TempDir(), "builds")}
 	src, tg := Source{ID: "src1"}, Target{Kind: TargetSite, UID: 210001}
 	p.Chown = func(string, int, int) error { return errors.New("interrupted") }
-	if _, err := p.ensureWorkspace(context.Background(), src, tg); err == nil {
+	if _, err := p.ensureWorkspace(context.Background(), src, tg, false); err == nil {
 		t.Fatal("chown error not returned")
 	}
 	var chowned []string
@@ -460,7 +519,7 @@ func TestEnsureWorkspaceRetriesChown(t *testing.T) {
 		chowned = append(chowned, filepath.Base(path))
 		return nil
 	}
-	if _, err := p.ensureWorkspace(context.Background(), src, tg); err != nil {
+	if _, err := p.ensureWorkspace(context.Background(), src, tg, false); err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Equal(chowned, []string{"src", "home", "tmp"}) {
