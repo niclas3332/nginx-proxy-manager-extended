@@ -1,6 +1,7 @@
 package configdoc
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -81,6 +82,9 @@ type Current struct {
 	Certificates     []certs.Certificate
 	Hosts            []hosts.Host
 	AccessListHashes map[string]map[string]string
+	// CheckHost runs the checks of the proxy service that need the running instance (proxy.Service.CheckHost:
+	// ports npme reserves); nil skips them.
+	CheckHost func(hosts.Host) error
 }
 
 // Changes is what applying the plan writes: new credentials and certificates (certs.Service.Import) and the batch of
@@ -224,8 +228,10 @@ func (p *planner) finish(it *Item, status, id string, dup bool) bool {
 	return !blocked
 }
 
-// resolve maps a document reference to an ID: an object of the document first, else a stored one by name.
+// resolve maps a document reference to an ID: an object of the document first, else a stored one by name. Names and
+// references are compared trimmed (strings.TrimSpace), like the object names of the document.
 func (p *planner) resolve(it *Item, kind, name string) string {
+	name = strings.TrimSpace(name)
 	if r, ok := p.refs[kind][name]; ok {
 		if r.blocked {
 			it.add(SeverityBlocking, "reference_blocked", "%s %q is blocked in this import.", capital(Label(kind)), name)
@@ -327,7 +333,7 @@ func sameCIDRs(a, b []string) bool {
 }
 
 func (p *planner) network(dn Network) {
-	n := hosts.Network{Name: dn.Name, CIDRs: slices.Clone(dn.CIDRs)}
+	n := hosts.Network{Name: strings.TrimSpace(dn.Name), CIDRs: slices.Clone(dn.CIDRs)}
 	verr := n.Validate()
 	it, dup := p.begin(KindNetwork, n.Name)
 	if verr != nil {
@@ -355,7 +361,7 @@ func (p *planner) network(dn Network) {
 
 func (p *planner) profile(dp ProxyProfile) {
 	pp := hosts.ProxyProfile{
-		Name: dp.Name, Kind: dp.Kind, Header: dp.Header, CIDRs: slices.Clone(dp.CIDRs), Enabled: dp.Enabled, AutoUpdate: dp.AutoUpdate,
+		Name: strings.TrimSpace(dp.Name), Kind: dp.Kind, Header: dp.Header, CIDRs: slices.Clone(dp.CIDRs), Enabled: dp.Enabled, AutoUpdate: dp.AutoUpdate,
 	}
 	verr := pp.Validate()
 	it, dup := p.begin(KindProxyProfile, pp.Name)
@@ -392,7 +398,7 @@ func (p *planner) profile(dp ProxyProfile) {
 // accessList: a user without password and password_hash keeps the stored hash of the same username; a new user
 // without one blocks the item.
 func (p *planner) accessList(da AccessList) {
-	al := hosts.AccessList{Name: strings.Trim(da.Name, " "), Satisfy: da.Satisfy, PassAuth: da.PassAuth}
+	al := hosts.AccessList{Name: strings.TrimSpace(da.Name), Satisfy: da.Satisfy, PassAuth: da.PassAuth}
 	for _, u := range da.Users {
 		al.Users = append(al.Users, hosts.BasicUser{Username: u.Username, Password: u.Password, PasswordHash: u.PasswordHash})
 	}
@@ -590,6 +596,7 @@ func domainSet(ds []string) []string {
 // ---- hosts ----
 
 func (p *planner) host(dh Host) {
+	dh.Name = strings.TrimSpace(dh.Name)
 	it, _ := p.begin(KindHost, dh.Name)
 	kind := hosts.Kind(dh.Kind)
 	if !supportedKind(kind) {
@@ -645,6 +652,18 @@ func (p *planner) host(dh Host) {
 		p.invalid(it, err)
 		p.finish(it, StatusNew, "", true)
 		return
+	}
+	if p.cur.CheckHost != nil {
+		if err := p.cur.CheckHost(h); err != nil {
+			// a port npme reserves blocks the item like a port of another stream host, so a dry run keeps the plan
+			if ve := (*hosts.ValidationError)(nil); errors.As(err, &ve) && strings.HasPrefix(ve.Field, "stream.") {
+				it.add(SeverityBlocking, "port_conflict", "%s", err.Error())
+			} else {
+				p.invalid(it, err)
+			}
+			p.finish(it, StatusNew, "", true)
+			return
+		}
 	}
 
 	old, found := p.matchHost(h)

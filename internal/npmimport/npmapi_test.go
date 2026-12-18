@@ -297,3 +297,22 @@ func TestOpenAPIPlan(t *testing.T) {
 		t.Errorf("letsencrypt certificate: %+v", it)
 	}
 }
+
+// A secret shorter than 4 characters hides the whole message instead of garbling it, and an untrusted https
+// certificate gets a hint.
+func TestAPIErrorTexts(t *testing.T) {
+	err := scrubAPIErr(unreachable("a bad answer at /api/"), "a", "")
+	if !errors.Is(err, ErrAPIUnreachable) || strings.Contains(err.Error(), "bad") || !strings.Contains(err.Error(), "details hidden") {
+		t.Errorf("short secret: %v", err)
+	}
+	if err := scrubAPIErr(unreachable("pw-secret-1 leaked"), "pw-secret-1"); strings.Contains(err.Error(), "pw-secret-1") || !strings.Contains(err.Error(), "leaked") {
+		t.Errorf("long secret: %v", err)
+	}
+
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+	_, _, err = ReadAPI(context.Background(), nil, APIConn{URL: srv.URL, Email: "admin@example.test", Password: fakePassword})
+	if !errors.Is(err, ErrAPIUnreachable) || !strings.Contains(err.Error(), "certificate is not trusted") {
+		t.Errorf("untrusted certificate: %v", err)
+	}
+}

@@ -22,7 +22,7 @@ func TestRestoreNginxWarning(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	if err := st.KVSet(ctx, backup.LastRestoreKey, `{"status":"ok","backup":"b.npmebak","at":"2026-12-01T00:00:00Z"}`); err != nil {
+	if err := st.KVSet(ctx, backup.LastRestoreKey, `{"status":"ok","backup":"b.npmebak","at":"2026-12-01T00:00:00Z","nginx_pending":true}`); err != nil {
 		t.Fatal(err)
 	}
 	read := func() backup.Result {
@@ -49,5 +49,16 @@ func TestRestoreNginxWarning(t *testing.T) {
 	}
 	if r := read(); r.Warning != "nginx_config_invalid" {
 		t.Fatalf("a later apply changed the result: %+v", r)
+	}
+
+	// a result stored before the nginx_pending marker (an older restore) never gets the outcome of this start
+	if err := st.KVSet(ctx, backup.LastRestoreKey, `{"status":"ok","backup":"b.npmebak","at":"2026-12-01T00:00:00Z"}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := backup.NoteNginxOutcome(ctx, st, w, d); err != nil {
+		t.Fatal(err)
+	}
+	if r := read(); r.NginxChecked || r.Warning != "" {
+		t.Fatalf("an old result got the outcome: %+v", r)
 	}
 }

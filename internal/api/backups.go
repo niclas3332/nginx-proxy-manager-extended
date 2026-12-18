@@ -35,6 +35,20 @@ func noBackups() error {
 		"Restart npme; if it persists, check the server logs.")
 }
 
+// backupUploadBody remembers the first read error of an upload body (an aborted upload is the client's error).
+type backupUploadBody struct {
+	r   io.Reader
+	err error
+}
+
+func (b *backupUploadBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err != nil && err != io.EOF && b.err == nil {
+		b.err = err
+	}
+	return n, err
+}
+
 // backupError maps an error of the backup service to an API problem. Unknown errors are logged and become a 500.
 func backupError(ctx context.Context, d Deps, err error) error {
 	var tooBig *http.MaxBytesError
@@ -55,8 +69,8 @@ func backupError(ctx context.Context, d Deps, err error) error {
 		return Err(http.StatusUnprocessableEntity, "backup_version_unsupported", "The backup was made by a newer npme.",
 			"Update npme to the version that made the backup or newer.")
 	case errors.Is(err, backup.ErrInvalid):
-		reason := strings.TrimPrefix(err.Error(), backup.ErrInvalid.Error()+": ")
-		return Err(http.StatusUnprocessableEntity, "backup_invalid", reason, "The file is damaged or not an npme backup.")
+		// fixed text: the error tail can name paths of the restore stage
+		return Err(http.StatusUnprocessableEntity, "backup_invalid", "The file is not a valid npme backup.", "The file is damaged or not an npme backup.")
 	case errors.Is(err, backup.ErrNotPrepared):
 		return Err(http.StatusConflict, "restore_not_prepared", "This backup is not prepared for a restore, or the preparation expired.",
 			"Prepare the restore (prepare-restore), wait until it is ready and confirm within an hour.")
@@ -481,8 +495,14 @@ func registerBackups(h huma.API, d Deps) {
 		deadline := time.Now().Add(backupTransferDeadline)
 		_ = rc.SetReadDeadline(deadline) // not supported by every writer (tests)
 		_ = rc.SetWriteDeadline(deadline)
-		body := http.MaxBytesReader(in.w, io.NopCloser(in.body), maxBackupUpload)
+		body := &backupUploadBody{r: http.MaxBytesReader(in.w, io.NopCloser(in.body), maxBackupUpload)}
 		info, err := d.Backups.Upload(ctx, backupActor(ctx, in.ip), body, in.size)
+		var tooBig *http.MaxBytesError
+		if err != nil && body.err != nil && !errors.As(body.err, &tooBig) && ctx.Err() == nil {
+			// the client stopped sending (connection lost, body shorter than Content-Length): not a server error
+			return nil, Err(http.StatusBadRequest, "invalid_input", "The upload ended before the whole file arrived.",
+				"Send the file again; check the connection and that Content-Length is the file size.")
+		}
 		if err != nil {
 			return nil, backupError(ctx, d, err)
 		}
@@ -586,6 +606,10 @@ func registerBackups(h huma.API, d Deps) {
 	}, OpMeta{Scope: authz.ScopeSettingsWrite, SessionOnly: true}, func(ctx context.Context, in *confirmRestoreInput) (*confirmRestoreOutput, error) {
 		if d.Backups == nil {
 			return nil, noBackups()
+		}
+		if in.Body.IncludeAnalytics && !d.Backups.AnalyticsAvailable() {
+			return nil, Err(http.StatusConflict, "analytics_unavailable", "Analytics storage is off, so the analytics cannot be restored.",
+				"Restore without include_analytics, or turn analytics on (NPME_ANALYTICS) and restart npme first.")
 		}
 		sum, err := d.Backups.ConfirmRestore(ctx, backupActor(ctx, in.ip), in.Body.Name, in.Body.IncludeAnalytics, in.DryRun)
 		if err != nil {

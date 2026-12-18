@@ -41,9 +41,10 @@ type Files struct {
 	DBPath                           string          // "" when no database.sqlite was found; "<workDir>/<random>/database.sqlite"
 	LetsEncrypt                      map[int]PEMPair // NPM certificate id → chain and key
 	CustomSSL                        map[int]PEMPair
-	FoundLetsEncrypt, FoundCustomSSL bool // a letsencrypt/ (live/ or archive/) or custom_ssl/ directory was seen
-	Unreadable                       int  // ReadDir only: entries skipped because of missing permissions
-	FromAPI                          bool // read through NPM's API: it hides keys, DNS credentials and access list passwords
+	FoundLetsEncrypt, FoundCustomSSL bool  // a letsencrypt/ (live/ or archive/) or custom_ssl/ directory was seen
+	Unreadable                       int   // ReadDir only: entries skipped because of missing permissions
+	FromAPI                          bool  // read through NPM's API: it hides keys, DNS credentials and access list passwords
+	TooLarge                         []int // API only: letsencrypt certificates left out at the MaxPEMBytes cap
 
 	dir string // <workDir>/<random>, removed by Cleanup
 }

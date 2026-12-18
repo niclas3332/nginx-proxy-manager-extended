@@ -1171,8 +1171,10 @@ func prepareBackupDir(e *backup.Engine) error {
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, 0o700); err != nil { // MkdirAll keeps the mode of an existing directory
-		return err
+	for _, dir := range []string{e.Paths.BackupDir, tmp} { // MkdirAll keeps the mode of an existing directory
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return err
+		}
 	}
 	return e.CleanTmp()
 }

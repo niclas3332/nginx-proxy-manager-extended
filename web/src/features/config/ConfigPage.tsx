@@ -140,7 +140,7 @@ function ImportCard() {
   const tooBig = size > maxYamlBytes;
   // The plan is valid only for the text it was made from.
   const fresh = plan !== null && checked === text;
-  const blocked = (plan?.counts.blocked ?? 0) > 0;
+  const blocked = (plan?.counts.blocked ?? 0) > 0 || !!plan?.nginx_output;
   const changes = (plan?.counts.new ?? 0) + (plan?.counts.update ?? 0);
 
   const load = async (f: File | undefined) => {

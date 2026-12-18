@@ -238,6 +238,7 @@ func (s *Service) Start(ctx context.Context, a Actor, o CreateOptions) (Info, er
 
 func (s *Service) start(a Actor, o CreateOptions) (Info, error) {
 	created := s.o.Now().UTC().Truncate(time.Second)
+	o.CreatedAt = created // the file gets the name returned here (Create runs later, maybe in the next second)
 	name := "npme-" + created.Format(nameTimeLayout) + "-" + o.Kind + Ext
 	if !s.take(o.Kind, name) {
 		return Info{}, ErrBusy
@@ -299,7 +300,7 @@ func (s *Service) finished(a Actor, o CreateOptions, info Info, now time.Time) {
 	}
 	if o.Kind == "scheduled" {
 		if set, err := s.loadSettings(ctx); err == nil {
-			gone, err := s.o.Engine.Prune(set.Keep)
+			gone, err := s.o.Engine.Prune(set.Keep, info.Name)
 			if err != nil {
 				s.o.Log.Warn("backup: retention", "err", err)
 			}
@@ -645,8 +646,10 @@ func (s *Service) lastScheduled() time.Time {
 	all, _ := s.o.Engine.List()
 	for _, in := range all {
 		if in.Kind == "scheduled" {
-			if in.CreatedAt.After(t) {
-				t = in.CreatedAt
+			// the time of the name, the order of List (the sidecar's created_at is never trusted)
+			ts, _ := nameOrder(in.Name)
+			if at, err := time.Parse(nameTimeLayout, ts); err == nil && at.After(t) {
+				t = at
 			}
 			break
 		}

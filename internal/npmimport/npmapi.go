@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -113,6 +115,9 @@ func (c *apiClient) do(ctx context.Context, method, p string, body any, limit in
 		var ne net.Error
 		if errors.As(err, &ne) && ne.Timeout() {
 			return 0, nil, unreachable("no answer within %d seconds", int(apiRequestTimeout/time.Second))
+		}
+		if tlsUntrusted(err) {
+			return 0, nil, unreachable("the NPM URL's certificate is not trusted (%v); use http:// on the local network or a certificate npme trusts", err)
 		}
 		return 0, nil, unreachable("%v", err)
 	}
@@ -333,23 +338,51 @@ func ReadAPI(ctx context.Context, hc *http.Client, conn APIConn) (snap Snapshot,
 			continue // that certificate takes the re-issue path
 		}
 		if pp, ok := readCertZip(b); ok {
-			if held += int64(len(pp.Chain) + len(pp.Key)); held > MaxPEMBytes {
-				break
+			if held+int64(len(pp.Chain)+len(pp.Key)) > MaxPEMBytes {
+				files.TooLarge = append(files.TooLarge, cert.ID) // the plan warns per certificate
+				continue
 			}
+			held += int64(len(pp.Chain) + len(pp.Key))
 			files.LetsEncrypt[cert.ID] = pp
 		}
 	}
 	return snap, files, nil
 }
 
+// tlsUntrusted reports whether err is a failed verification of the server certificate.
+func tlsUntrusted(err error) bool {
+	var unknown x509.UnknownAuthorityError
+	var host x509.HostnameError
+	var invalid x509.CertificateInvalidError
+	var verify *tls.CertificateVerificationError
+	return errors.As(err, &unknown) || errors.As(err, &host) || errors.As(err, &invalid) || errors.As(err, &verify)
+}
+
+// minScrubLen: a secret shorter than this would garble the text when replaced (every "a" of a one-letter password),
+// so the whole message is replaced instead.
+const minScrubLen = 4
+
 // scrubAPIErr removes the login secrets from the text of err and keeps its kind for errors.Is.
 func scrubAPIErr(err error, secrets ...string) error {
 	msg := err.Error()
 	for _, s := range secrets {
+		if s != "" && len(s) < minScrubLen && strings.Contains(msg, s) {
+			return &apiErr{err, fmt.Sprintf("%s (details hidden: they could contain the login data)", kindText(err))}
+		}
 		msg = redact(msg, s)
 	}
 	if msg == err.Error() {
 		return err
 	}
 	return &apiErr{err, msg}
+}
+
+// kindText is the text of the error kind of err (unreachable, login failed, 2FA), for a message without details.
+func kindText(err error) string {
+	for _, k := range []error{ErrAPI2FA, ErrAPILogin, ErrAPIUnreachable} {
+		if errors.Is(err, k) {
+			return k.Error()
+		}
+	}
+	return "npm api request failed"
 }

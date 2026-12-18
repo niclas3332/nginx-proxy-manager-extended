@@ -6528,6 +6528,8 @@ export interface components {
             dry_run: boolean;
             /** @description Every document object in the order networks, proxy profiles, access lists, DNS credentials, certificates, hosts */
             items: components["schemas"]["ConfigItemBody"][] | null;
+            /** @description Dry run only: nginx -t rejected the configuration of the import (excerpt of its output); a real run would answer 422 nginx_config_invalid */
+            nginx_output?: string;
         };
         ImportCountsBody: {
             /** Format: int64 */

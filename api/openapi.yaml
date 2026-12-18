@@ -5060,6 +5060,9 @@ components:
           type:
             - array
             - "null"
+        nginx_output:
+          description: "Dry run only: nginx -t rejected the configuration of the import (excerpt of its output); a real run would answer 422 nginx_config_invalid"
+          type: string
       required:
         - dry_run
         - items

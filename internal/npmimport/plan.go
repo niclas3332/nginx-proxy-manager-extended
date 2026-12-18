@@ -638,6 +638,10 @@ func (p *planner) certificate(ci *certInfo) *Item {
 				"npme cannot renew this certificate (%s). It is imported as an uploaded certificate that expires on %s; replace it before then.",
 				fallback, ci.pem.NotAfter.Format("2006-01-02"))
 		default:
+			if slices.Contains(p.files.TooLarge, c.ID) {
+				it.add(SeverityWarning, "certificate_too_large",
+					"The certificate files were left out: the downloaded certificates exceed %d MiB in total.", MaxPEMBytes>>20)
+			}
 			if p.files.Unreadable > 0 {
 				it.add(SeverityWarning, "files_unreadable",
 					"%d files in the mounted folder could not be read (permission denied). Give npme read access to NPM's letsencrypt folder, or upload an archive instead.",
@@ -722,9 +726,10 @@ func (p *planner) accessList(a AccessList) *Item {
 	if a.SatisfyAny {
 		al.Satisfy = "any"
 	}
+	var hidden []string // users NPM's API returned without password
 	for _, u := range a.Users {
 		if p.files.FromAPI {
-			it.add(SeverityWarning, "user_skipped", "NPM's API hides access list passwords: set the password for %s in npme.", cut(u.Username, 64))
+			hidden = append(hidden, u.Username)
 			continue
 		}
 		try := append(slices.Clone(al.Users), hosts.BasicUser{Username: u.Username, Password: u.Password})
@@ -755,10 +760,21 @@ func (p *planner) accessList(a AccessList) *Item {
 		al.Rules = append(al.Rules, hosts.IPRule{Action: "deny", CIDR: "0.0.0.0/0"}, hosts.IPRule{Action: "deny", CIDR: "::/0"})
 	}
 	// Without the NPM users the list would be less strict, unless satisfy any keeps an allow rule (IP only is stricter).
-	if len(a.Users) > 0 && len(al.Users) == 0 &&
-		!(al.Satisfy == "any" && slices.ContainsFunc(al.Rules, func(r hosts.IPRule) bool { return r.Action == "allow" })) {
-		it.add(SeverityBlocking, "access_list_users_invalid",
-			"None of the NPM users can be imported; without them the access list would let more clients in than in NPM.")
+	switch {
+	case len(a.Users) > 0 && len(al.Users) == 0 &&
+		!(al.Satisfy == "any" && slices.ContainsFunc(al.Rules, func(r hosts.IPRule) bool { return r.Action == "allow" })):
+		if p.files.FromAPI {
+			// one text: "set the password in npme" next to the block would contradict it
+			it.add(SeverityBlocking, "access_list_users_invalid",
+				"NPM's API hides access list passwords, so its users cannot be imported; without them the access list would let more clients in than in NPM. Use the database or folder source, or create the access list in npme.")
+		} else {
+			it.add(SeverityBlocking, "access_list_users_invalid",
+				"None of the NPM users can be imported; without them the access list would let more clients in than in NPM.")
+		}
+	default:
+		for _, u := range hidden {
+			it.add(SeverityWarning, "user_skipped", "NPM's API hides access list passwords: set the password for %s in npme.", cut(u, 64))
+		}
 	}
 	checked, err := proxy.CheckAccessList(al)
 	if err != nil {

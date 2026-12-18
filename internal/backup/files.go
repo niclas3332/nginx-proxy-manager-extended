@@ -1,16 +1,17 @@
 package backup
 
 import (
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 )
 
-// sitesWalk adds the files of the given sites to w (Ruling 1, 5). A site directory that is gone, and entries that a
-// restore would refuse, are skipped and returned as missing lines.
+// sitesWalk adds the files of the given sites to w (Ruling 1, 5). A site directory that is gone, and names and file
+// types that a restore would refuse, are skipped and returned as missing lines; a link that a restore would refuse
+// fails the backup ("site <id>: link leaves the site").
 func sitesWalk(w *Writer, dataDir string, ids []string) (SitesInfo, []string, error) {
 	var info SitesInfo
 	var missing []string
@@ -77,10 +78,10 @@ func walkSite(w *Writer, root *os.Root, id string, info *SitesInfo, missing *[]s
 				skip(rel, "unreadable link")
 				return nil
 			}
-			if filepath.IsAbs(target) || strings.ContainsAny(target, "\\\x00") ||
-				strings.HasPrefix(path.Join(path.Dir(rel), target), "..") {
-				skip(rel, "link leaves the site")
-				return nil
+			// the reader's rules (checkLink), followed through the site: a link a restore would refuse fails the
+			// backup instead of writing an archive that cannot be restored
+			if err := checkLink(root, rel, target); err != nil {
+				return fmt.Errorf("site %s: %w", id, err)
 			}
 			return w.Symlink(name, target)
 		case d.Type().IsRegular():

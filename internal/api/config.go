@@ -95,6 +95,8 @@ type importConfigOutput struct {
 		Items  []configItemBody     `json:"items" doc:"Every document object in the order networks, proxy profiles, access lists, DNS credentials, certificates, hosts"`
 		Counts configPlanCountsBody `json:"counts" doc:"Items by status"`
 		Diff   string               `json:"diff" doc:"nginx config diff of the changes; empty when nothing changes"`
+		// NginxOutput is set only by a dry run that nginx rejected: the plan stays visible with the reason
+		NginxOutput string `json:"nginx_output,omitempty" doc:"Dry run only: nginx -t rejected the configuration of the import (excerpt of its output); a real run would answer 422 nginx_config_invalid"`
 	}
 }
 
@@ -199,14 +201,16 @@ func registerConfig(h huma.API, d Deps) {
 		if err := requireGlobal(ctx, authz.ScopeConfigExport); err != nil {
 			return nil, err
 		}
-		var src configdoc.Source = exportSource{configdoc.NewSource(d.Proxy, d.Certs)}
+		wrap := func(src configdoc.Source) configdoc.Source { return exportSource{src} }
 		if in.Secrets {
 			if err := requireGlobal(ctx, authz.ScopeConfigExportSecrets); err != nil {
 				return nil, err
 			}
-			src = configdoc.NewSource(d.Proxy, d.Certs)
+			wrap = nil
 		}
-		doc, err := configdoc.Export(ctx, src, configdoc.ExportOptions{HostID: in.HostID, Secrets: in.Secrets, Now: d.Now(), Version: version.Version})
+		// one read-only transaction: a concurrent change cannot leave a reference without its object
+		doc, err := configdoc.ExportSnapshot(ctx, d.Store, d.Certs, wrap,
+			configdoc.ExportOptions{HostID: in.HostID, Secrets: in.Secrets, Now: d.Now(), Version: version.Version})
 		if err != nil {
 			return nil, proxyError(ctx, d.Log, err, "host_not_found")
 		}
@@ -256,6 +260,12 @@ func registerConfig(h huma.API, d Deps) {
 		res, err := configdoc.Import(ctx, d.Proxy, d.Certs, a, doc, in.DryRun)
 		if errors.Is(err, configdoc.ErrBlocked) {
 			return nil, configBlocked(res.Plan)
+		}
+		if testErr := (*nginx.TestError)(nil); in.DryRun && errors.As(err, &testErr) {
+			// a dry run keeps the plan: the caller sees which items there are and why nginx rejects them
+			out := configImportResponse(res)
+			out.Body.NginxOutput = excerpt(testErr.Output, maxImportExcerpt)
+			return out, nil
 		}
 		if err != nil && !errors.Is(err, proxy.ErrActivateFailed) {
 			return nil, configImportError(ctx, d.Log, err)

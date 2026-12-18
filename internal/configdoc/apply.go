@@ -5,10 +5,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
 // ErrBlocked is returned by Import for a run that is not a dry run while the plan has blocked items. Nothing is changed.
@@ -71,6 +74,71 @@ func (s services) AccessListHashes(ctx context.Context, id string) (map[string]s
 	return s.p.AccessListHashes(ctx, id)
 }
 
+// txSource is a Source that reads everything in one transaction.
+type txSource struct {
+	tx *sql.Tx
+	h  *hosts.Repo
+	c  *certs.Repo
+}
+
+func (s txSource) ListNetworks(ctx context.Context) ([]hosts.Network, error) {
+	return s.h.ListNetworks(ctx, s.tx)
+}
+func (s txSource) ListProxyProfiles(ctx context.Context) ([]hosts.ProxyProfile, error) {
+	return s.h.ListProxyProfiles(ctx, s.tx)
+}
+func (s txSource) ListAccessLists(ctx context.Context) ([]hosts.AccessList, error) {
+	return s.h.ListAccessLists(ctx, s.tx)
+}
+func (s txSource) ListHosts(ctx context.Context) ([]hosts.Host, error) {
+	return s.h.ListHosts(ctx, s.tx)
+}
+func (s txSource) ListCertificates(ctx context.Context) ([]certs.Certificate, error) {
+	return s.c.ListCertificates(ctx, s.tx)
+}
+func (s txSource) ListDNSCredentials(ctx context.Context) ([]certs.DNSCredential, error) {
+	return s.c.ListDNSCredentials(ctx, s.tx)
+}
+func (s txSource) CertificateKeyPEM(ctx context.Context, id string) (string, error) {
+	c, err := s.c.GetCertificate(ctx, s.tx, id)
+	return c.KeyPEM, err
+}
+func (s txSource) DNSCredentialValues(ctx context.Context, id string) (map[string]string, error) {
+	d, err := s.c.GetDNSCredential(ctx, s.tx, id)
+	return d.Values, err
+}
+func (s txSource) AccessListHashes(ctx context.Context, id string) (map[string]string, error) {
+	al, err := s.h.GetAccessList(ctx, s.tx, id)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(al.Users))
+	for _, u := range al.Users {
+		out[u.Username] = u.PasswordHash
+	}
+	return out, nil
+}
+
+// ExportSnapshot runs Export on one read-only transaction, so the document is one consistent state (a host created
+// meanwhile cannot refer to an access list the export did not read). wrap (may be nil) wraps the Source, for example
+// to hide the secret methods. With SQLite nothing else may use the database while it runs (one connection).
+func ExportSnapshot(ctx context.Context, st *store.Store, c *certs.Service, wrap func(Source) Source, o ExportOptions) (Doc, error) {
+	opts := &sql.TxOptions{}
+	if st.Dialect == config.DriverPostgres {
+		opts = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+	}
+	tx, err := st.DB.BeginTx(ctx, opts)
+	if err != nil {
+		return Doc{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var src Source = txSource{tx: tx, h: hosts.NewRepo(st, time.Now), c: c.Repo()}
+	if wrap != nil {
+		src = wrap(src)
+	}
+	return Export(ctx, src, o)
+}
+
 // LoadCurrent reads the stored state the plan compares with, including the access-list hashes (never DNS values or
 // keys).
 func LoadCurrent(ctx context.Context, src Source) (Current, error) {
@@ -111,6 +179,7 @@ func Import(ctx context.Context, p *proxy.Service, c *certs.Service, a proxy.Act
 	if err != nil {
 		return Result{}, err
 	}
+	cur.CheckHost = func(h hosts.Host) error { _, err := p.CheckHost(ctx, h); return err }
 	plan, ch, err := BuildPlan(d, cur)
 	if err != nil {
 		return Result{}, err

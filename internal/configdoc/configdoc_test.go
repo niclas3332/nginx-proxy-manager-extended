@@ -483,3 +483,47 @@ func TestBuildPlan(t *testing.T) {
 		t.Fatalf("ssh %+v", ssh)
 	}
 }
+
+// A stream on a port npme reserves is a blocked item (the dry run keeps the plan), and references with surrounding
+// white space resolve like the trimmed names.
+func TestPlanReservedPortAndTrim(t *testing.T) {
+	cur := fixture(t).current()
+	cur.CheckHost = func(h hosts.Host) error {
+		if h.Stream != nil && h.Stream.Port == 8443 {
+			return &hosts.ValidationError{Field: "stream.port", Reason: "port is reserved by npme"}
+		}
+		return nil
+	}
+	everyone := NetworkPolicy{Mode: "everyone"}
+	d := Doc{APIVersion: APIVersion, Kind: KindConfig,
+		Networks: []Network{{Name: " branch\t", CIDRs: []string{"203.0.113.0/26"}}},
+		Hosts: []Host{
+			{Name: "tls", Kind: "stream", Stream: &StreamConfig{Port: 8443, Protocol: "tcp", ForwardHost: "192.0.2.20", ForwardPort: 443},
+				Network: everyone},
+			{Name: "trimmed", Kind: "proxy", Domains: []string{"trim.example.com"},
+				Proxy:   &ProxyConfig{Scheme: "http", ForwardHost: "app", ForwardPort: 80},
+				Network: NetworkPolicy{Mode: "custom", Networks: []string{"branch ", "\toffice"}}, AccessList: " staff"},
+		},
+	}
+	plan, ch, err := BuildPlan(d, cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]Item{}
+	for _, it := range plan.Items {
+		got[it.Kind+"/"+it.Name] = it
+	}
+	if it := got["host/tls"]; it.Status != StatusBlocked || len(it.Messages) != 1 || it.Messages[0].Code != "port_conflict" {
+		t.Errorf("tls: %+v", it)
+	}
+	if it := got["network/branch"]; it.Status != StatusNew {
+		t.Errorf("branch: %+v", it)
+	}
+	if it := got["host/trimmed"]; it.Status != StatusNew {
+		t.Fatalf("trimmed: %+v", it)
+	}
+	h := ch.Batch.Hosts[0]
+	if h.AccessListID != idListStaff || !reflect.DeepEqual(h.Network.NetworkIDs, []string{ch.Batch.Networks[0].ID, idNetOffice}) {
+		t.Errorf("trimmed host: %+v", h)
+	}
+}

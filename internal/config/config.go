@@ -237,12 +237,36 @@ func loadBackupDir(v, dataDir, runDir string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("NPME_RUN_DIR: %w", err)
 	}
-	for _, base := range []string{data, run} {
-		if rel, err := filepath.Rel(base, dir); err == nil && filepath.IsLocal(rel) {
+	// compare the real paths (symlinks resolved), in both directions: the backup folder must not be inside the data
+	// or run folder, nor contain one of them
+	resolved := resolvePath(dir)
+	if resolved == resolvePath(def) {
+		return dir, nil
+	}
+	for _, base := range []string{resolvePath(data), resolvePath(run)} {
+		inside := func(a, b string) bool {
+			rel, err := filepath.Rel(a, b)
+			return err == nil && (rel == "." || filepath.IsLocal(rel))
+		}
+		if inside(base, resolved) || inside(resolved, base) {
 			return "", fmt.Errorf("invalid NPME_BACKUP_DIR %q (use %s or a folder outside NPME_DATA_DIR and NPME_RUN_DIR)", v, def)
 		}
 	}
 	return dir, nil
+}
+
+// resolvePath returns p with the symlinks of its longest existing part resolved (the rest may not exist yet).
+func resolvePath(p string) string {
+	rest := ""
+	for cur := p; ; cur = filepath.Dir(cur) {
+		if r, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(r, rest)
+		}
+		if filepath.Dir(cur) == cur {
+			return p
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+	}
 }
 
 // loadSwitch reads an on|off env var; empty means on.

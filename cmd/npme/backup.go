@@ -64,6 +64,8 @@ func applyRestore(ctx context.Context, e *backup.Engine, log *slog.Logger) error
 	case applied:
 		log.Warn("the configuration is restored; the rest of the restore finishes at the next start", "error", err)
 		return nil
+	case errors.Is(err, backup.ErrDatabaseUnreachable):
+		return fmt.Errorf("database not reachable; nothing was changed; npme retries at the next start (%w)", err)
 	case e.HasPending():
 		return fmt.Errorf("a restore stopped halfway (%w): the site files may already be the restored ones while the database "+
 			"is not, so npme does not serve. Finish the restore: stop the container and run: %s (with <file> = the same backup; "+

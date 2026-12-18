@@ -347,7 +347,8 @@ func (s *Service) open(ctx context.Context, a proxy.Actor, source string, files 
 	sess.CreatedAt = s.now().UTC()
 	sess.ExpiresAt = sess.CreatedAt.Add(sessionTTL)
 	kept := Files{LetsEncrypt: files.LetsEncrypt, CustomSSL: files.CustomSSL,
-		FoundLetsEncrypt: files.FoundLetsEncrypt, FoundCustomSSL: files.FoundCustomSSL, Unreadable: files.Unreadable, FromAPI: files.FromAPI}
+		FoundLetsEncrypt: files.FoundLetsEncrypt, FoundCustomSSL: files.FoundCustomSSL, Unreadable: files.Unreadable, FromAPI: files.FromAPI,
+		TooLarge: files.TooLarge}
 
 	s.mu.Lock()
 	s.dropLocked()

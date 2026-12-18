@@ -495,6 +495,10 @@ func (s *Service) RenewCertificate(ctx context.Context, a proxy.Actor, id string
 	return withoutKey(c), nil
 }
 
+// Repo returns the repository of the service, for reads inside a caller's transaction (the config export reads in
+// one snapshot). Never write through it: writes go through the service.
+func (s *Service) Repo() *Repo { return s.repo }
+
 func (s *Service) ListCertificates(ctx context.Context) ([]Certificate, error) {
 	list, err := s.repo.ListCertificates(ctx, s.s.DB)
 	for i := range list {

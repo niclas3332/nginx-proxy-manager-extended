@@ -324,9 +324,12 @@ func (r *Reader) checkEntry(hdr *tar.Header) (Entry, error) {
 		if len(parts) == 3 && !isDir {
 			return e, invalid("entry name %q is not allowed", name)
 		}
-		if hdr.Typeflag == tar.TypeSymlink {
-			if err := checkLink(name, parts[2], hdr.Linkname); err != nil {
-				return e, err
+		if hdr.Typeflag == tar.TypeSymlink && len(parts) >= 4 {
+			switch err := checkLink(nil, strings.Join(parts[3:], "/"), hdr.Linkname); {
+			case errors.Is(err, errLinkTarget):
+				return e, invalid("symlink %q has a forbidden target", name)
+			case err != nil:
+				return e, invalid("symlink %q points outside its site", name)
 			}
 		}
 	default:
@@ -341,16 +344,71 @@ func (r *Reader) checkEntry(hdr *tar.Header) (Entry, error) {
 	return e, nil
 }
 
-func checkLink(name, siteID, target string) error {
-	if target == "" || len(target) > maxNameLen || strings.ContainsAny(target, "\x00\\") ||
-		path.IsAbs(target) {
-		return invalid("symlink %q has a forbidden target", name)
+// Link refusals of checkLink (the writer and the reader use the same rules, so a backup npme writes restores).
+var (
+	errLinkTarget = errors.New("link target not supported")
+	errLinkLeaves = errors.New("link leaves the site")
+)
+
+// maxLinkHops bounds the links checkLink follows for one link (also against loops).
+const maxLinkHops = 40
+
+// checkLink checks a symlink of a site: name is its path below the site folder, target its text. The target must be
+// relative (no NUL, no backslash, at most maxNameLen) and resolve strictly inside the site (not to the site folder
+// itself). With root (the site folder) the links on the way are followed too, so a chain cannot leave the site; with
+// nil only the text counts (a component that does not exist yet is taken as a folder).
+func checkLink(root *os.Root, name, target string) error {
+	if target == "" || len(target) > maxNameLen || strings.ContainsAny(target, "\x00\\") || path.IsAbs(target) {
+		return errLinkTarget
 	}
-	res := path.Join(path.Dir(name), target)
-	if !strings.HasPrefix(res, "files/sites/"+siteID+"/") {
-		return invalid("symlink %q points outside its site", name)
+	var dir []string
+	if d := path.Dir(name); d != "." {
+		dir = strings.Split(d, "/")
+	}
+	hops := maxLinkHops
+	res, err := walkLink(root, dir, target, &hops)
+	if err != nil {
+		return err
+	}
+	if len(res) == 0 {
+		return errLinkLeaves // the site folder itself
 	}
 	return nil
+}
+
+// walkLink resolves target from the folder cur (components below the site folder). A component that is a link in
+// root is replaced by its own resolution. Going above the site folder is errLinkLeaves.
+func walkLink(root *os.Root, cur []string, target string, hops *int) ([]string, error) {
+	for _, c := range strings.Split(target, "/") {
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			if len(cur) == 0 {
+				return nil, errLinkLeaves
+			}
+			cur = cur[:len(cur)-1]
+			continue
+		}
+		next := append(cur[:len(cur):len(cur)], c)
+		if root != nil {
+			p := strings.Join(next, "/")
+			if fi, err := root.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+				if *hops--; *hops < 0 {
+					return nil, errLinkLeaves
+				}
+				t, err := root.Readlink(p)
+				if err != nil || t == "" || path.IsAbs(t) || strings.ContainsAny(t, "\x00\\") {
+					return nil, errLinkLeaves
+				}
+				if next, err = walkLink(root, cur, t, hops); err != nil {
+					return nil, err
+				}
+			}
+		}
+		cur = next
+	}
+	return cur, nil
 }
 
 // track rejects duplicates and a name used both as file and directory.
@@ -407,9 +465,13 @@ func Extract(src io.Reader, masterKey, dst string, free func() (int64, error)) (
 		}
 		return nil
 	}
+	var links []Entry
 	for {
 		e, content, err := r.Next()
 		if err == io.EOF {
+			if err := checkExtractedLinks(root, links); err != nil {
+				return Manifest{}, err
+			}
 			m, _ := r.Manifest()
 			return m, nil
 		}
@@ -425,6 +487,7 @@ func Extract(src io.Reader, masterKey, dst string, free func() (int64, error)) (
 		case tar.TypeSymlink:
 			if err = root.MkdirAll(path.Dir(e.Name), 0o755); err == nil {
 				err = root.Symlink(e.Target, e.Name)
+				links = append(links, e)
 			}
 		default:
 			err = extractFile(root, e, content, check)
@@ -433,6 +496,24 @@ func Extract(src io.Reader, masterKey, dst string, free func() (int64, error)) (
 			return Manifest{}, err
 		}
 	}
+}
+
+// checkExtractedLinks checks every extracted site link again with all links of its site in place (a chain of links
+// can leave the site although each link alone stays inside).
+func checkExtractedLinks(root *os.Root, links []Entry) error {
+	for _, e := range links {
+		parts := strings.Split(e.Name, "/") // files/sites/<id>/<rel>, checked by checkEntry
+		site, err := root.OpenRoot(strings.Join(parts[:3], "/"))
+		if err != nil {
+			return err
+		}
+		err = checkLink(site, strings.Join(parts[3:], "/"), e.Target)
+		_ = site.Close()
+		if err != nil {
+			return invalid("symlink %q points outside its site", e.Name)
+		}
+	}
+	return nil
 }
 
 func extractFile(root *os.Root, e Entry, content io.Reader, check func(int64) error) error {

@@ -101,6 +101,35 @@ func (s *Store) MigrateUp(ctx context.Context) error {
 	return nil
 }
 
+var (
+	createTableRe = regexp.MustCompile(`(?i)\bCREATE TABLE (?:IF NOT EXISTS )?([a-z][a-z0-9_]*)`)
+	dropTableRe   = regexp.MustCompile(`(?i)\bDROP TABLE (?:IF EXISTS )?([a-z][a-z0-9_]*)`)
+)
+
+// MigrationTables returns the names of the tables the config migrations create (Up parts, minus tables an Up part
+// drops). A backup on Postgres dumps and replaces only these, never other tables of a shared schema.
+func MigrationTables() (map[string]bool, error) {
+	ents, err := fs.ReadDir(migrationsFS, "migrations")
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, e := range ents { // ReadDir sorts by name: migrations in order
+		b, err := fs.ReadFile(migrationsFS, "migrations/"+e.Name())
+		if err != nil {
+			return nil, err
+		}
+		up, _, _ := strings.Cut(string(b), "-- +goose Down")
+		for _, m := range createTableRe.FindAllStringSubmatch(up, -1) {
+			out[strings.ToLower(m[1])] = true
+		}
+		for _, m := range dropTableRe.FindAllStringSubmatch(up, -1) {
+			delete(out, strings.ToLower(m[1]))
+		}
+	}
+	return out, nil
+}
+
 var versionTable = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 
 // SchemaVersion returns the highest applied migration version in the goose table (0 = none).

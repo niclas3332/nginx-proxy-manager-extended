@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -79,6 +80,10 @@ func TestCreateBackup(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(e.tmpDir(), n), []byte("plain"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		old := time.Now().Add(-7 * time.Hour) // P17a: CleanTmp removes only leftovers older than 6 h
+		if err := os.Chtimes(filepath.Join(e.tmpDir(), n), old, old); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := e.CleanTmp(); err != nil {
 		t.Fatal(err)
@@ -148,7 +153,7 @@ func TestCreateBackup(t *testing.T) {
 	if _, err := e.Create(ctx, CreateOptions{Kind: "manual"}); err != nil {
 		t.Fatal(err)
 	}
-	gone, err := e.Prune(2)
+	gone, err := e.Prune(2, "")
 	if err != nil || len(gone) != 1 || !strings.Contains(gone[0], "T040000Z-scheduled") {
 		t.Fatalf("prune: %v %v", gone, err)
 	}
@@ -179,7 +184,7 @@ func TestCreateBackup(t *testing.T) {
 		t.Fatalf("order: %v", all[0].Name)
 	}
 	// keep < 1 keeps one scheduled backup
-	if _, err := e.Prune(0); err != nil {
+	if _, err := e.Prune(0, ""); err != nil {
 		t.Fatal(err)
 	}
 	if all, _ := e.List(); len(all) != 4 || all[0].Name != c2.Name && all[1].Name != c2.Name {
@@ -197,5 +202,125 @@ func TestCreateBackup(t *testing.T) {
 
 	if _, err := e.Path("../x"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestBackupSymlinkParity: the writer refuses the links the reader refuses (a link to the site folder, a chain that
+// leaves the site) and fails the backup; an allowed inner link restores.
+func TestBackupSymlinkParity(t *testing.T) {
+	ctx := context.Background()
+	ver := func(e *Engine) string { return filepath.Join(e.Paths.DataDir, "sites", engSite, "versions", engVer) }
+	for name, links := range map[string][][2]string{
+		"link to the site folder": {{"x/l", ".."}},
+		"chain":                   {{"p/q/r/b", "../.."}, {"p/q/r/a", "b/../../x"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, _ := newEngine(t)
+			site := filepath.Join(e.Paths.DataDir, "sites", engSite)
+			for _, l := range links {
+				if err := os.MkdirAll(filepath.Join(site, filepath.Dir(l[0])), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(l[1], filepath.Join(site, l[0])); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := e.Create(ctx, CreateOptions{Kind: "manual"})
+			if err == nil || err.Error() != "site "+engSite+": link leaves the site" {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+	t.Run("inner link", func(t *testing.T) {
+		e, _ := newEngine(t)
+		if err := os.Symlink("index.html", filepath.Join(ver(e), "home.html")); err != nil {
+			t.Fatal(err)
+		}
+		info, err := e.Create(ctx, CreateOptions{Kind: "manual"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.Prepare(ctx, info.Name); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// TestPruneKeepsNewest: after the clock jumped back the backup just written has the oldest name; Prune keeps it.
+func TestPruneKeepsNewest(t *testing.T) {
+	ctx := context.Background()
+	e, now := newEngine(t)
+	start := *now
+	for i := 1; i <= 2; i++ {
+		*now = start.Add(time.Duration(i) * time.Hour)
+		if _, err := e.Create(ctx, CreateOptions{Kind: "scheduled"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	*now = start
+	written, err := e.Create(ctx, CreateOptions{Kind: "scheduled"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Prune(1, written.Name); err != nil {
+		t.Fatal(err)
+	}
+	if all, _ := e.List(); len(all) != 1 || all[0].Name != written.Name {
+		t.Fatalf("left: %+v", all)
+	}
+}
+
+// TestCleanTmpKeepsFreshPart: a .part of a running `npme backup` survives the start of serve.
+func TestCleanTmpKeepsFreshPart(t *testing.T) {
+	e, _ := newEngine(t)
+	if err := os.MkdirAll(e.tmpDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fresh, stale := filepath.Join(e.tmpDir(), "a.npmebak.part"), filepath.Join(e.tmpDir(), "b.npmebak.part")
+	for _, p := range []string{fresh, stale} {
+		if err := os.WriteFile(p, []byte("plain"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-7 * time.Hour)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.CleanTmp(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("fresh part removed: %v", err)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale part kept: %v", err)
+	}
+}
+
+// TestStartNameMatchesFile: the name Start returns is the file's name although Create runs a second later.
+func TestStartNameMatchesFile(t *testing.T) {
+	ctx := context.Background()
+	e, now := newEngine(t)
+	st, err := store.Open(ctx, config.DriverSQLite, "file:"+filepath.Join(e.Paths.DataDir, "svc.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	var mu sync.Mutex
+	clock := func() time.Time { // every reading is one second later
+		mu.Lock()
+		defer mu.Unlock()
+		*now = now.Add(time.Second)
+		return *now
+	}
+	e.Now = clock
+	s := NewService(Options{Engine: e, Store: st, Events: &fakePub{}, Now: clock})
+	info, err := s.Start(ctx, Actor{IP: "192.0.2.1"}, CreateOptions{Kind: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitIdle(t, s)
+	if _, err := e.Get(info.Name); err != nil {
+		t.Fatalf("returned name %s: %v", info.Name, err)
 	}
 }

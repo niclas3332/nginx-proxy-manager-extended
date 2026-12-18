@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -47,7 +48,10 @@ type Result struct {
 	// NginxChecked is set by the first nginx apply after the restore (NoteNginxOutcome); Warning is its problem
 	// code (nginx_config_invalid, nginx_reload_failed) and WarningDetail nginx's output, both empty when nginx
 	// loaded the restored configuration (Ruling I-1).
-	NginxChecked  bool   `json:"nginx_checked,omitempty"`
+	NginxChecked bool `json:"nginx_checked,omitempty"`
+	// NginxPending is set when the result is stored after a restore that changed the configuration; the first nginx
+	// apply clears it (NoteNginxOutcome).
+	NginxPending  bool   `json:"nginx_pending,omitempty"`
 	Warning       string `json:"warning,omitempty"`
 	WarningDetail string `json:"warning_detail,omitempty"`
 }
@@ -71,6 +75,10 @@ const (
 	maxWarningDetail = 4000
 )
 
+// ErrDatabaseUnreachable: ApplyPending could not open the database; it changed nothing and runs again at the next
+// start.
+var ErrDatabaseUnreachable = errors.New("restore: the database is not reachable")
+
 // errCrash is returned by the applyFail test hook: ApplyPending stops as if the process died there.
 var errCrash = errors.New("backup: simulated crash")
 
@@ -91,7 +99,7 @@ func (e *Engine) ApplyPending(ctx context.Context, audit func(ctx context.Contex
 	st, err := store.Open(ctx, e.DB.Driver, e.DB.DSN)
 	if err != nil {
 		// nothing changed yet; the next start tries again
-		return false, fmt.Errorf("restore: open the database: %w", err)
+		return false, fmt.Errorf("%w: %v", ErrDatabaseUnreachable, err)
 	}
 	defer st.Close()
 
@@ -226,6 +234,7 @@ func (e *Engine) fail(ctx context.Context, st *store.Store, p Pending, dir strin
 	if err := os.Rename(e.pendingPath(), failed); err != nil {
 		e.log().Warn("restore: rename the restore request", "err", err)
 	}
+	e.pruneFailed()
 	if err := e.removeStages(); err != nil {
 		e.log().Warn("restore: remove the stage", "err", err)
 	}
@@ -237,6 +246,7 @@ func (e *Engine) fail(ctx context.Context, st *store.Store, p Pending, dir strin
 
 func (e *Engine) recordResult(ctx context.Context, st *store.Store, p Pending, r Result, audit func(context.Context, *store.Store, Pending, Result)) {
 	ctx = context.WithoutCancel(ctx) // the result and the audit entry are always stored
+	r.NginxPending = r.Status != "failed"
 	if b, err := json.Marshal(r); err == nil {
 		if err := st.KVSet(ctx, LastRestoreKey, string(b)); err != nil {
 			e.log().Warn("restore: store the result", "err", err)
@@ -244,6 +254,30 @@ func (e *Engine) recordResult(ctx context.Context, st *store.Store, p Pending, r
 	}
 	if audit != nil {
 		audit(ctx, st, p, r)
+	}
+}
+
+// keepFailed is the number of failed-*.json files kept in <data>/restore.
+const keepFailed = 5
+
+// pruneFailed removes all but the newest keepFailed failed-*.json files (the names sort by time).
+func (e *Engine) pruneFailed() {
+	ents, err := os.ReadDir(e.restoreDir())
+	if err != nil {
+		return
+	}
+	var failed []string
+	for _, d := range ents {
+		if n := d.Name(); strings.HasPrefix(n, "failed-") && strings.HasSuffix(n, ".json") && d.Type().IsRegular() {
+			failed = append(failed, n)
+		}
+	}
+	sort.Strings(failed)
+	for len(failed) > keepFailed {
+		if err := os.Remove(filepath.Join(e.restoreDir(), failed[0])); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			e.log().Warn("restore: remove an old failed restore request", "err", err)
+		}
+		failed = failed[1:]
 	}
 }
 
@@ -308,7 +342,10 @@ func (e *Engine) swapSites(dir string) error {
 			return err
 		}
 	}
-	return os.Rename(staged, live)
+	if err := os.Rename(staged, live); err != nil {
+		return err
+	}
+	return syncDir(e.Paths.DataDir)
 }
 
 // unswapSites moves the site files back after a failed restore: <data>/sites → <stage>/files/sites (when the swap
@@ -335,7 +372,10 @@ func (e *Engine) unswapSites(dir string) error {
 	} else if liveOK {
 		return fmt.Errorf("%s and %s both exist", live, old)
 	}
-	return os.Rename(old, live)
+	if err := os.Rename(old, live); err != nil {
+		return err
+	}
+	return syncDir(e.Paths.DataDir)
 }
 
 // replaceConfig is step (b): one transaction replaces every config table with the stage, keeps the live
@@ -395,6 +435,14 @@ func (e *Engine) replaceConfig(ctx context.Context, st *store.Store, dir, stageI
 	}
 	if err := e.fixApps(ctx, tx, st.Dialect, names); err != nil {
 		return fmt.Errorf("restore: app fix-up: %w", err)
+	}
+	if names["builds"] {
+		// queued or running builds of the backup must not run again after the restore (they would deploy an old
+		// commit): status cancelled of internal/builds
+		if _, err := tx.ExecContext(ctx, st.Rebind(`UPDATE builds SET status = ?, error = ?, finished_at = ? WHERE status IN (?, ?)`),
+			"cancelled", "the build was cancelled by a restore", e.now().UnixMilli(), "queued", "running"); err != nil {
+			return fmt.Errorf("restore: cancel the restored builds: %w", err)
+		}
 	}
 	if e.applyFail == "fail_before_commit" {
 		return errors.New("restore: simulated failure before the commit")
@@ -661,7 +709,10 @@ func (e *Engine) moveOrphanedApps(ctx context.Context, st *store.Store, dir stri
 		}
 		src := filepath.Join(e.Paths.DataDir, "apps", a.ID)
 		srcOK, err := exists(src)
-		if err != nil || !srcOK {
+		if err != nil {
+			return err // only a missing folder counts as moved before
+		}
+		if !srcOK {
 			continue // moved before
 		}
 		if ok, err := exists(a.Path); err != nil || ok {
@@ -732,16 +783,18 @@ func (e *Engine) unmoveApps(dir string) error {
 
 // NoteNginxOutcome records the first nginx apply after a restore in backup.last_restore (Ruling I-1): warning is
 // empty when nginx loaded the restored configuration, else nginx_config_invalid or nginx_reload_failed with nginx's
-// output (capped). Later applies, failed restores and instances without a restore change nothing.
+// output (capped). Later applies, failed restores, results without NginxPending (written before this rule, so an old
+// restore never gets today's outcome) and instances without a restore change nothing.
 func NoteNginxOutcome(ctx context.Context, st *store.Store, warning, detail string) error {
 	v, ok, err := st.KVGet(ctx, LastRestoreKey)
 	if err != nil || !ok {
 		return err
 	}
 	var r Result
-	if json.Unmarshal([]byte(v), &r) != nil || r.Status == "failed" || r.NginxChecked {
+	if json.Unmarshal([]byte(v), &r) != nil || r.Status == "failed" || r.NginxChecked || !r.NginxPending {
 		return nil
 	}
+	r.NginxPending = false
 	if len(detail) > maxWarningDetail {
 		detail = strings.ToValidUTF8(detail[:maxWarningDetail], "") + "…"
 	}

@@ -57,6 +57,9 @@ type CreateOptions struct {
 	Kind             string // manual | scheduled | pre_restore
 	IncludeAnalytics bool
 	DryRun           bool // only check the free space
+	// CreatedAt is the time of the file name (zero = now). Service.start sets it, so the name it returns is the name
+	// of the file (unless the -N suffix applies).
+	CreatedAt time.Time
 }
 
 // Info is the listing data of one backup (the sidecar file). It is never trusted for a restore.
@@ -107,8 +110,12 @@ func (e *Engine) ensureDirs() error {
 	return nil
 }
 
-// CleanTmp removes leftover spool files and partial archives in <backup dir>/.tmp (they hold plaintext table data).
-// Call it once at start, before any backup or upload runs.
+// tmpMaxAge is the age from which CleanTmp removes a leftover: a younger file may belong to an `npme backup` that
+// runs next to serve (the CLI takes no lock).
+const tmpMaxAge = 6 * time.Hour
+
+// CleanTmp removes leftover spool files and partial archives older than 6 h in <backup dir>/.tmp (they hold
+// plaintext table data). Call it once at start, before any backup or upload runs.
 func (e *Engine) CleanTmp() error {
 	ents, err := os.ReadDir(e.tmpDir())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -120,6 +127,9 @@ func (e *Engine) CleanTmp() error {
 	for _, d := range ents {
 		n := d.Name()
 		if strings.HasPrefix(n, "stream-") || strings.HasSuffix(n, ".part") || strings.HasSuffix(n, ".json.tmp") {
+			if fi, err := d.Info(); err == nil && time.Since(fi.ModTime()) < tmpMaxAge {
+				continue // wall clock: file times are wall clock
+			}
 			if err := os.Remove(filepath.Join(e.tmpDir(), n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
@@ -216,7 +226,11 @@ func (e *Engine) Create(ctx context.Context, o CreateOptions) (Info, error) {
 		return Info{}, nil
 	}
 
-	created := e.now().UTC().Truncate(time.Second)
+	created := o.CreatedAt
+	if created.IsZero() {
+		created = e.now()
+	}
+	created = created.UTC().Truncate(time.Second)
 	name, part, err := e.reserve(created, o.Kind)
 	if err != nil {
 		return Info{}, err
@@ -432,6 +446,9 @@ func (e *Engine) install(src string, created time.Time, kind string) (string, er
 			_ = os.Remove(final)
 			return "", err
 		}
+		if err := syncDir(e.Paths.BackupDir); err != nil {
+			e.log().Warn("backup: sync the backup folder", "err", err)
+		}
 		return name, nil
 	}
 	return "", errors.New("backup: no free file name")
@@ -542,8 +559,10 @@ func (e *Engine) Delete(name string) error {
 	return nil
 }
 
-// Prune deletes the scheduled backups beyond the newest keep and returns their names. Other kinds stay.
-func (e *Engine) Prune(keep int) ([]string, error) {
+// Prune deletes the scheduled backups beyond the newest keep and returns their names. Other kinds stay. written
+// (may be empty) is the backup just written: it is kept and counts as the newest whatever its name says (after the
+// clock jumped back its name sorts older). Sidecars without their archive are removed too.
+func (e *Engine) Prune(keep int, written string) ([]string, error) {
 	if keep < 1 {
 		keep = 1
 	}
@@ -551,10 +570,16 @@ func (e *Engine) Prune(keep int) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	e.removeOrphanSidecars()
 	var gone []string
 	n := 0
 	for _, in := range all {
-		if in.Kind != "scheduled" {
+		if in.Kind == "scheduled" && in.Name == written {
+			n++
+		}
+	}
+	for _, in := range all {
+		if in.Kind != "scheduled" || in.Name == written {
 			continue
 		}
 		if n++; n <= keep {
@@ -566,6 +591,38 @@ func (e *Engine) Prune(keep int) ([]string, error) {
 		gone = append(gone, in.Name)
 	}
 	return gone, nil
+}
+
+// removeOrphanSidecars removes listing files whose archive is gone (a sidecar is written after its archive).
+func (e *Engine) removeOrphanSidecars() {
+	ents, err := os.ReadDir(e.Paths.BackupDir)
+	if err != nil {
+		return
+	}
+	for _, d := range ents {
+		base, ok := strings.CutSuffix(d.Name(), ".json")
+		if !ok || !d.Type().IsRegular() || !nameRe.MatchString(base+Ext) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(e.Paths.BackupDir, base+Ext)); errors.Is(err, fs.ErrNotExist) {
+			if err := os.Remove(filepath.Join(e.Paths.BackupDir, d.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				e.log().Warn("backup: remove a listing file without its backup", "err", err)
+			}
+		}
+	}
+}
+
+// syncDir flushes a folder after a rename in it, so the new name survives a power loss.
+func syncDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	err = f.Sync()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // TotalBytes is the size of all backup files.

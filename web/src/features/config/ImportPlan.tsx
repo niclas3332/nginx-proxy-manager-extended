@@ -1,5 +1,6 @@
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
+import { CodeBlock } from "../../components/CodeBlock";
 import { DiffView } from "../../components/DiffView";
 import { Badge, type BadgeTone } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -69,6 +70,12 @@ export function ImportPlan({ plan }: { plan: ConfigImportResult }) {
               ))}
             </TBody>
           </Table>
+        </div>
+      )}
+      {plan.nginx_output && (
+        <div className="space-y-2">
+          <p className="text-[13px] text-danger">nginx rejected the configuration of this import. Fix or leave out the host that the output names.</p>
+          <CodeBlock text={plan.nginx_output} />
         </div>
       )}
       {plan.diff ? (

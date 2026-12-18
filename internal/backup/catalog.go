@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
 // Set selects one of the two schemas of npme.
@@ -129,9 +130,15 @@ func AllTables(ctx context.Context, q Querier, d config.DBDriver, set Set) ([]Ta
 	if err != nil {
 		return nil, err
 	}
+	var own map[string]bool // Postgres: only npme's config tables (the schema may be shared)
+	if d == config.DriverPostgres && set == ConfigSet {
+		if own, err = store.MigrationTables(); err != nil {
+			return nil, err
+		}
+	}
 	byName := map[string]Table{}
 	for name, c := range cols {
-		if !inSet(name, set) {
+		if !inSet(name, set) || (own != nil && !own[name]) {
 			continue
 		}
 		t := Table{Name: name, Columns: c, PK: pks[name]}
