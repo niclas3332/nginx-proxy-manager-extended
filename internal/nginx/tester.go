@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"time"
 	"unicode/utf8"
 )
@@ -53,11 +52,6 @@ func (c *cappedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// ensureRuntimeDir creates <runDir>/nginx (temp and cache paths) with mode 0700.
-func ensureRuntimeDir(runDir string) error {
-	return os.MkdirAll(filepath.Join(runDir, "nginx"), 0o700)
-}
-
 func (t *ExecTester) Test(ctx context.Context, confPath string) error {
 	if err := ensureRuntimeDir(t.RunDir); err != nil {
 		return err
@@ -67,6 +61,7 @@ func (t *ExecTester) Test(ctx context.Context, confPath string) error {
 	out := &cappedBuffer{max: maxTestOutput}
 	cmd := exec.CommandContext(ctx, t.Bin, "-e", "stderr", "-p", t.RunDir+"/", "-c", confPath, "-t")
 	cmd.Env = minimalEnv()
+	cmd.SysProcAttr = procAttr(false) // the test reads the files as the user nginx runs as
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()

@@ -46,6 +46,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/mcpserver"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginxuser"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/oauth"
@@ -426,6 +427,15 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// apps. Outside apps mode the service answers apps_disabled and creates no folder. App events go to notify
 	// directly, like site events. The runtime manager exists only with NPME_APPS=on.
 	appsOK, appsReason, appsProt, self := appsMode(cfg, dataDir, runtimesDir, log)
+	// P18: in apps mode nginx runs as its own user (uid and gid 199000, no capabilities), so a code execution in nginx
+	// cannot read the database, the master key or the apps' data. The group of the PHP version folders (G) becomes the
+	// nginx group: nginx serves their static files.
+	appsGID := os.Getgid()
+	if appsOK && cfg.Nginx {
+		nginxuser.Enable()
+		appsGID = nginxuser.GID
+		log.Info("apps mode: nginx runs as its own user without capabilities", "uid", nginxuser.UID, "gid", nginxuser.GID)
+	}
 	var rt *runtimes.Manager
 	if cfg.Apps {
 		rt = runtimes.New(runtimes.Options{Dir: runtimesDir, Store: st, Arch: runtime.GOARCH, Version: version.Version, Now: now, Log: log})
@@ -434,7 +444,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	slot := buildq.New()
 	appsSvc := apps.New(apps.Options{
 		Store: st, Box: box, Audit: auditLog, Events: notifySvc, Metrics: m, Hosts: svc, Runtimes: rt,
-		Layout:    apps.Layout{AppsDir: appsDir, RunDir: runDir, RuntimesDir: runtimesDir, BuildsDir: buildsDir, GID: os.Getgid()},
+		Layout:    apps.Layout{AppsDir: appsDir, RunDir: runDir, RuntimesDir: runtimesDir, BuildsDir: buildsDir, GID: appsGID},
 		Self:      self,
 		AdminPort: adminPort, ReservedPorts: []int{cfg.HTTPPort, cfg.HTTPSPort, adminPort},
 		Available: appsOK, Reason: appsReason, Protections: appsProt, BuildSlot: slot, Now: now, Log: log,
@@ -652,6 +662,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 				_ = os.Remove(errorLogSocket)
 			})
 		}
+		prepareNginxUser(runDir, nginxDir, certsDir, acmeDir, []string{accessLogSocket, errorLogSocket},
+			[]string{blockDir, csBlockDir, appMarkerDir}, log)
 		applyErr := startNginx(ctx, bgCtx, &bg, svc, ctl, log)
 		if ctx.Err() == nil {
 			// the first apply after a restore tells the Backups page whether nginx took the restored config (Ruling I-1)
@@ -924,6 +936,11 @@ func listenUnixSocket(path string) (net.Listener, error) {
 		_ = ln.Close()
 		return nil, err
 	}
+	// apps mode: nginx runs as its own user and connects through the nginx group (0660)
+	if err := nginxuser.Grant(path, nginxuser.Socket); err != nil {
+		_ = ln.Close()
+		return nil, err
+	}
 	return ln, nil
 }
 
@@ -946,6 +963,9 @@ func listenDatagram(path string, rcvbuf int) (*net.UnixConn, error) {
 		return nil, err
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
+		return fail(err)
+	}
+	if err := nginxuser.Grant(path, nginxuser.Socket); err != nil {
 		return fail(err)
 	}
 	if err := conn.SetReadBuffer(rcvbuf); err != nil {
@@ -1522,6 +1542,14 @@ func ensureSocketDir(dir string) error {
 	}
 	if int(st.Uid) != os.Getuid() {
 		return fmt.Errorf("%s is owned by uid %d, not by the npme user (uid %d)", dir, st.Uid, os.Getuid())
+	}
+	if nginxuser.Enabled() {
+		// apps mode: nginx runs as its own user and reaches the socket through the nginx group (0710; also the run
+		// folder above it)
+		if err := nginxuser.Grant(filepath.Dir(dir), nginxuser.Traverse); err != nil {
+			return err
+		}
+		return nginxuser.Grant(dir, nginxuser.Traverse)
 	}
 	if fi.Mode().Perm() != 0o700 {
 		if err := os.Chmod(dir, 0o700); err != nil {

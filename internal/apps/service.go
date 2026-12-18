@@ -28,6 +28,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/lockfile"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginxuser"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/runtimes"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
@@ -383,6 +384,10 @@ func (s *Service) Load(ctx context.Context) error {
 			return fmt.Errorf("apps: %w", err)
 		}
 	}
+	// P18: nginx as its own user checks the markers through the nginx group (0710)
+	if err := nginxuser.Grant(markers, nginxuser.Traverse); err != nil {
+		return fmt.Errorf("apps: %w", err)
+	}
 	for _, dir := range []string{tmp, markers} {
 		ents, err := os.ReadDir(dir)
 		if err != nil {
@@ -404,6 +409,10 @@ func (s *Service) Load(ctx context.Context) error {
 		if err := s.layout.Ensure(a); err != nil {
 			s.log.Error("creating the folders of an app failed", "app", a.Name, "error", err)
 			continue
+		}
+		if err := s.layout.MigrateGroup(a.ID); err != nil {
+			s.log.Error("giving the version folders of an app to group G failed; nginx may not serve its static files",
+				"app", a.Name, "gid", s.layout.GID, "error", err)
 		}
 		s.logs.LoadTail(a.ID)
 		vs, err := s.repo.Versions(ctx, s.st.DB, a.ID)

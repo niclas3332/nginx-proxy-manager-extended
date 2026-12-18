@@ -8,12 +8,13 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginxuser"
 )
 
 // Status is a snapshot of the supervised nginx process.
@@ -267,9 +268,20 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 	s.mu.Unlock()
 	cmd := exec.Command(s.bin, "-e", "stderr", "-p", s.runDir+"/", "-c", s.conf(), "-g", "daemon off;")
 	cmd.Env = minimalEnv()
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = procAttr(true)
 	cmd.Stdout = &lineLogger{log: s.log}
-	cmd.Stderr = &lineLogger{log: s.log, onLine: s.watchLine}
+	bindHint := false
+	cmd.Stderr = &lineLogger{log: s.log, onLine: func(line string) {
+		s.watchLine(line)
+		// The nginx user has no capabilities: a port below 1024 needs net.ipv4.ip_unprivileged_port_start (Docker
+		// sets it to 0 for containers).
+		if !bindHint && nginxuser.Enabled() && strings.Contains(line, "bind()") && strings.Contains(line, "(13: Permission denied)") {
+			bindHint = true
+			s.log.Error(fmt.Sprintf("nginx runs as uid %d without capabilities and may not bind this port: use NPME_HTTP_PORT and "+
+				"NPME_HTTPS_PORT of 1024 or more, or set the sysctl net.ipv4.ip_unprivileged_port_start=0 (Docker sets it by default)",
+				nginxuser.UID))
+		}
+	}}
 	cmd.WaitDelay = 200 * time.Millisecond
 	if err := cmd.Start(); err != nil {
 		s.mu.Lock()
@@ -328,7 +340,7 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 }
 
 // reloadWhenReady sends the Reload that came while nginx started (it may have read the old config) once nginx
-// wrote its pid file (nginx.conf: pid <RunDir>/nginx.pid). nginx sets its signal handlers before it writes the
+// wrote its pid file (nginx.conf: pid PIDFile(<RunDir>)). nginx sets its signal handlers before it writes the
 // file; a SIGHUP before that would end nginx. It gives up when nginx exits or the file does not appear in time.
 func (s *Supervisor) reloadWhenReady(pid int, stop <-chan struct{}) {
 	want := strconv.Itoa(pid)
@@ -337,7 +349,7 @@ func (s *Supervisor) reloadWhenReady(pid int, stop <-chan struct{}) {
 	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if b, err := os.ReadFile(filepath.Join(s.runDir, "nginx.pid")); err == nil && strings.TrimSpace(string(b)) == want {
+		if b, err := os.ReadFile(PIDFile(s.runDir)); err == nil && strings.TrimSpace(string(b)) == want {
 			break
 		}
 		select {

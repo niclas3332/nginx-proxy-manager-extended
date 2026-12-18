@@ -177,6 +177,7 @@ type mainView struct {
 	// H3Guard are the domains of every rendered HTTP host without a QUIC listen (Options.HTTP3 only), joined for
 	// server_name: see the guard server in nginx.conf.tmpl.
 	H3Guard string
+	PIDFile string // PIDFile(RunDir)
 }
 
 // tlsView is the HTTPS part of a server block, set only for hosts with a ready certificate.
@@ -436,7 +437,7 @@ func Render(st hosts.State, o Options) (Files, error) {
 	}
 	var buf bytes.Buffer
 	if err := tmpl.ExecuteTemplate(&buf, "nginx.conf.tmpl", mainView{Options: o, ACMERoot: o.ACMEWebroot, Geos: r.geos, TrustedProxies: trusted,
-		H3Guard: strings.Join(r.h3Guard, " ")}); err != nil {
+		H3Guard: strings.Join(r.h3Guard, " "), PIDFile: PIDFile(o.RunDir)}); err != nil {
 		return nil, err
 	}
 	r.files["nginx.conf"] = buf.Bytes()

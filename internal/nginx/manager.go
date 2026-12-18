@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/pmezard/go-difflib/difflib"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginxuser"
 )
 
 const keepGenerations = 3
@@ -56,9 +58,19 @@ func (m *Manager) Prepare(ctx context.Context, render func(genDir string) (Files
 	if err := os.MkdirAll(m.gensDir(), 0o700); err != nil {
 		return nil, err
 	}
+	// apps mode: nginx runs as its own user and reads the generations through the nginx group
+	for _, d := range []string{m.dir, m.gensDir()} {
+		if err := nginxuser.Grant(d, nginxuser.ReadDir); err != nil {
+			return nil, err
+		}
+	}
 	m.counter++
 	genDir := filepath.Join(m.gensDir(), fmt.Sprintf("%d-%d", time.Now().UnixMilli(), m.counter))
 	if err := os.Mkdir(genDir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := nginxuser.Grant(genDir, nginxuser.ReadDir); err != nil {
+		_ = os.RemoveAll(genDir)
 		return nil, err
 	}
 	g, err := m.prepare(ctx, genDir, render)
@@ -89,7 +101,13 @@ func (m *Manager) prepare(ctx context.Context, genDir string, render func(string
 		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 			return nil, err
 		}
+		if err := nginxuser.Grant(filepath.Dir(p), nginxuser.ReadDir); err != nil {
+			return nil, err
+		}
 		if err := os.WriteFile(p, content, 0o600); err != nil {
+			return nil, err
+		}
+		if err := nginxuser.Grant(p, nginxuser.ReadFile); err != nil {
 			return nil, err
 		}
 	}

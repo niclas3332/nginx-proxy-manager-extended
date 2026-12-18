@@ -4,7 +4,7 @@ load_module {{.StreamModule}};
 {{- end}}
 worker_processes auto;
 worker_shutdown_timeout 30s;
-pid {{.RunDir}}/nginx.pid;
+pid {{.PIDFile}};
 error_log stderr warn;
 
 events {

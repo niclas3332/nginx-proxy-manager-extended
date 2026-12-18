@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginxuser"
 )
 
 // Marker files: nginx closes a request with 444 when <dir>/<$remote_addr> exists (P11 Ruling 16, P16b Ruling 25).
@@ -27,7 +28,11 @@ func ensureDir(dir string) error {
 	if !fi.IsDir() {
 		return fmt.Errorf("%s must be a directory, not a symlink or file", dir)
 	}
-	return os.Chmod(dir, 0o700) // MkdirAll keeps the mode of an existing directory
+	if err := os.Chmod(dir, 0o700); err != nil { // MkdirAll keeps the mode of an existing directory
+		return err
+	}
+	// apps mode: nginx runs as its own user and checks the files through the nginx group (0710)
+	return nginxuser.Grant(dir, nginxuser.Traverse)
 }
 
 // syncDir makes dir hold exactly the marker files of want: it creates missing ones and removes names that parse as

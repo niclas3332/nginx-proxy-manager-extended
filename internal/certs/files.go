@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginxuser"
 )
 
 const (
@@ -29,6 +31,10 @@ func WriteFiles(dir string, c Certificate) error {
 	if err := os.Chmod(cdir, dirMode); err != nil {
 		return fmt.Errorf("chmod certificate dir: %w", err)
 	}
+	// apps mode: nginx runs as its own user and reads the files through the nginx group (folder 0750, files 0640)
+	if err := nginxuser.Grant(cdir, nginxuser.ReadDir); err != nil {
+		return err
+	}
 	if err := writeIfChanged(filepath.Join(cdir, "privkey.pem"), []byte(c.KeyPEM), privkeyMode); err != nil {
 		return err
 	}
@@ -39,6 +45,9 @@ func WriteFiles(dir string, c Certificate) error {
 func Sync(dir string, certs []Certificate) error {
 	if err := os.MkdirAll(dir, dirMode); err != nil {
 		return fmt.Errorf("create certs dir: %w", err)
+	}
+	if err := nginxuser.Grant(dir, nginxuser.ReadDir); err != nil {
+		return err
 	}
 	known := make(map[string]bool, len(certs))
 	for _, c := range certs {
@@ -83,6 +92,10 @@ func writeAtomic(path string, data []byte, mode os.FileMode) error {
 	if err := f.Chmod(mode); err != nil {
 		f.Close()
 		return fmt.Errorf("chmod temp file: %w", err)
+	}
+	if err := nginxuser.Grant(tmp, nginxuser.ReadFile); err != nil {
+		f.Close()
+		return err
 	}
 	if _, err := f.Write(data); err != nil {
 		f.Close()

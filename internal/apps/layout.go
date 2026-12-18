@@ -208,6 +208,43 @@ func (l Layout) newVersionDir(p string, uid int) error {
 	return nil
 }
 
+// MigrateGroup gives the version folders of app appID and of its previews (with everything below them) and the data
+// folders of its previews group G where they have another group: P18 moved nginx in apps mode to its own user, so G
+// changed from npme's gid to the nginx gid (the production data folder is moved by Ensure). Only the group changes,
+// never the owner; links are changed themselves, never followed. The in-process test executor (Chown set) skips it.
+func (l Layout) MigrateGroup(appID string) error {
+	if l.Chown != nil {
+		return nil
+	}
+	dir := l.AppDir(appID)
+	var errs []error
+	data, _ := filepath.Glob(filepath.Join(dir, "previews", "*", "data"))
+	for _, d := range data {
+		if g := groupOf(d); g >= 0 && g != l.GID {
+			errs = append(errs, os.Lchown(d, -1, l.GID))
+		}
+	}
+	vs, _ := filepath.Glob(filepath.Join(dir, "versions", "*"))
+	pvs, _ := filepath.Glob(filepath.Join(dir, "previews", "*", "versions", "*"))
+	for _, root := range append(vs, pvs...) {
+		if g := groupOf(root); g < 0 || g == l.GID {
+			continue
+		}
+		// the version folder itself last: a walk that stops halfway is done again at the next start
+		err := filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
+			if err != nil || p == root {
+				return err
+			}
+			return os.Lchown(p, -1, l.GID)
+		})
+		if err == nil {
+			err = os.Lchown(root, -1, l.GID)
+		}
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
 // mkdir creates path with mode (chmod after mkdir: the umask must not change it) and reports whether it did. An
 // existing folder is kept; anything else at path is an error.
 func (l Layout) mkdir(path string, mode fs.FileMode) (bool, error) {
