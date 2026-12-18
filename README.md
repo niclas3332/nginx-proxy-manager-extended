@@ -73,6 +73,7 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Sites**: static websites with versions, drag and drop upload, rollback, deploy setup for `npme deploy` and GitHub Actions (see [Static sites](#static-sites)).
 - **Apps**: Node.js and PHP apps with their state, logs, versions, environment and memory, the runtimes and the sandbox protections (see [Apps](#apps-nodejs-and-php); off by default).
 - **Builds**: git builds of sites and apps with their status and live logs; the **Git** tab of a site or app connects a repository (see [Deploying from Git](#deploying-from-git)).
+- **Security**: vulnerabilities of sites and apps, with a badge per site and app and a card on the dashboard (see [Security scanning](#security-scanning)).
 - **Access lists**, **Networks**, **Proxy profiles**: logins and IP rules, named CIDR lists, and trusted proxies that send the real client IP.
 - **Certificates**, **DNS credentials**: Let's Encrypt (HTTP-01 or DNS-01) and uploaded certificates, and the DNS provider keys for DNS-01.
 - **Notifications**: channels, rules and the history of sent notifications (see [Notifications](#notifications)).
@@ -81,7 +82,7 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Blocked IPs**: blocked addresses, manual block and unblock (see [Scanner blocker](#scanner-blocker)).
 - **Tokens**: API tokens with scopes and resource grants.
 - **Audit log**: who changed what and when.
-- **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), uptime settings (default checks, result retention, ping state), error reporting (spike detection) and scanner blocker settings, apps (memory guard, build timeout), git builds (timeout, disk and cache limits), the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
+- **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), uptime settings (default checks, result retention, ping state), error reporting (spike detection) and scanner blocker settings, security scanning, apps (memory guard, build timeout), git builds (timeout, disk and cache limits), the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
 - **Account**: change the password, turn two-factor login (TOTP) on or off, passkeys (on the admin domain).
 - **API docs**: the OpenAPI reference, where you can also send requests.
 
@@ -684,6 +685,44 @@ With "Preview versions of other branches" on, every branch that matches the bran
 
 Git sources, builds and previews follow the site or app they deploy to: reading needs `sites:read` or `apps:read`, connecting, changing, deleting a source, rotating keys and clearing the cache need `sites:write` or `apps:write`, starting and cancelling builds and deleting or promoting previews need `sites:deploy` or `apps:deploy`. Trusting a host key needs a logged-in user. The build settings need `settings:write`. REST: `/api/v1/git-sources` and `/api/v1/builds` (see the API docs); MCP: the **Git builds** tools in [MCP server](#mcp-server-ai-agents). The audit log records every change (`git_source.*`, `build.triggered`, `build.cancelled`, `build.cache_cleared`, `preview.deleted`, `settings.builds_updated`).
 
+## Security scanning
+
+npme checks the packages of your sites and apps for known vulnerabilities. It reads the lockfile of the live version, sends the ecosystem, name and version of each registry package to [OSV.dev](https://osv.dev) and lists the findings on the **Security** page (nav item "Security").
+
+- **What is checked:** the live version of every site and app. Previews are not scanned, and neither are versions that are not live. A version that you activate or roll back to is checked again.
+- **Lockfiles:** `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` (Classic and Berry), `bun.lock` and `composer.lock` (npm and Packagist packages). `bun.lockb` is binary and cannot be read: run `bun install --save-text-lockfile --frozen-lockfile --lockfile-only` (Bun 1.2 or newer) and commit `bun.lock`. npme only parses these files; it never runs code from them. Limits per lockfile: 32 MiB, 50 000 packages (8 files and 64 MiB per version).
+- **Where npme finds them:**
+  - Sites and apps from an upload: in the version root and in the folder `.npme/` of the version.
+  - Git builds of a site or app: in the repository (the build folder, the root and the `.npme/` folder of the commit), so a site that is built from Git needs nothing extra. An app git build without a lockfile in the repository is scanned from its own files instead.
+  - Apps also: `node_modules/.package-lock.json`, which `npm install` writes, when the root has no npm lockfile.
+- **Give a site its lockfile:** a static site serves its files, so a lockfile in the web root would be public. Put it into `.npme/`; npme never serves this folder (it answers 404, like every dotfile). The generated GitHub Actions workflow copies the lockfiles into `.npme/` for you (regenerate the workflow in the site's Deploy tab); `npme deploy --lockfile` does the same from the command line; or put `.npme/<lockfile>` into your archive. A lockfile that sits outside `.npme/` of an uploaded site is still read, and the lockfile list shows the note "This lockfile is served publicly by the site. Move it to .npme/." Lockfiles that a git build read from the repository never get this note, because the deployed version does not contain them.
+- **Schedule:** once a day (at a random time), 10 seconds after a deploy or an activation, and when you press **Scan now** (`POST /api/v1/security/scan`, 10 per minute, needs `sites:deploy` or `apps:deploy` on the targets). If OSV.dev cannot be reached, a target that sent queries shows the state failed with the error; its earlier findings stay. A target that has never succeeded shows failed, one with an earlier success shows its results as stale. The page shows a banner when the last successful scan is older than 3 days.
+- **Severity:** the severity of the GitHub advisory, else the score of the CVSS 3 vector; the labels are critical, high, medium and low, and `unknown` when OSV has neither (it counts like medium for notifications). Malicious packages (OSV `MAL-` records) are critical. A finding shows the fixed version ("fixed in") when OSV knows one, and whether the package is only a development dependency. Resolved findings are kept for 90 days.
+- **Dev dependencies:** findings in packages that are only used for building are listed but create an event only with "Also notify about development dependencies" (`event_dev`). npm, pnpm and Composer lockfiles mark them; yarn and bun lockfiles do not.
+- **Event:** `security.vulnerabilities_found` (see [Notifications](#rules)) is sent once per scan and target when new or reopened findings reach the minimum severity ("Notify from severity", default high). Its severity is critical if one finding is critical, warning if one is high, else info. It carries the target, the number of findings, the highest severity, the vulnerability IDs and the number of fixable findings.
+- **Settings:** Settings → **Security scanning** (`GET`/`PUT /api/v1/settings/security`, the PUT needs `settings:write`): scanning on or off (default on), notify from severity, notify about development dependencies, and **Never check these packages** (up to 50 patterns such as `@octo-org/*`, matched against the package name; these packages are never sent and never reported). Audit actions: `security.scan_requested`, `settings.security_updated`. If the stored settings are unreadable, scanning stays off (`stored_invalid` in the API, a banner in the UI) until you save valid settings; npme does not guess, because "on" could send packages you excluded.
+- **Privacy:** Only the ecosystem, name and version of each package are sent to `https://api.osv.dev`; no names of your sites, apps or hosts. Local packages (`file:`, `link:`, workspaces, git, composer path repositories) and packages matching *Never check these packages* are never sent. npme sends no cookies or tokens and follows no redirects; it honours `HTTPS_PROXY` for this connection. `NPME_SECURITY_SCAN=off` stops all requests to OSV.dev and wins over the setting in the UI; the page then shows the last results with their date.
+- **Offline:** without internet access scanning fails with an error text per target, nothing else is affected. Use `NPME_SECURITY_SCAN=off` on an instance that must not contact OSV.dev.
+- **Access:** the overview, findings and package lists follow the grants of the token or user: `sites:read` on a site, `apps:read` on an app. Reading the settings needs `sites:read` or `apps:read` on all sites or apps. REST: `/api/v1/security`, `/api/v1/security/findings`, `/api/v1/security/targets/{kind}/{id}/packages`, `/api/v1/security/scan`; MCP: the **Security** tools. Error codes: `security_scan_disabled` (409), `finding_not_found` (404), `rate_limited` (429).
+- **Metrics:** `npme_security_findings{severity}` (open findings of all sites and apps), `npme_security_scans_total{result}` (`ok` or `failed`) and `npme_security_last_success_timestamp_seconds` (newest successful scan, 0 = never). Alert when scanning stopped working:
+
+```yaml
+- alert: NpmeSecurityScanStale
+  expr: time() - npme_security_last_success_timestamp_seconds > 3 * 86400
+  for: 1h
+  annotations:
+    summary: npme has not completed a vulnerability scan for 3 days
+```
+
+Limits:
+
+- npme does not check whether your code calls the vulnerable function. A finding means "a package with a known vulnerability is part of your lockfile", not "you are affected".
+- yarn and bun lockfiles have no dev marker, so their packages count as production dependencies.
+- OSV records that only have a CVSS 4 score show `unknown`.
+- Lockfiles that npme refuses show an error in the lockfile list: a `pnpm-lock.yaml` or `yarn.lock` that uses YAML aliases, `bun.lockb`, a symbolic link, or a file over the limits. The other lockfiles of the version are still read.
+- A preview that you promote to production after a git build gets no inventory from its files (previews do not keep their lockfile): it shows `no_lockfile` until the next production build.
+- Packages from private registries are sent by name like any other package, unless you list them under *Never check these packages*.
+
 ## Import from Nginx Proxy Manager
 
 npme can import your Nginx Proxy Manager (NPM) setup. Open the **Import** page in the web UI. NPM itself is never changed.
@@ -832,7 +871,7 @@ IP geolocation by DB-IP, https://db-ip.com, licensed CC BY 4.0. `npme` downloads
 
 ## Metrics
 
-`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the site metrics (`npme_site_deploys_total{source,result}` with source `upload`, `upload_url`, `push`, `release` or `git` and result `ok` or `failed`, `npme_site_release_checks_total{result}` with result `not_modified`, `unchanged`, `deployed`, `failed`, `rate_limited` or `skipped`, `npme_site_storage_bytes` for the stored versions of all sites), the app metrics (`npme_app_up{app}` is 1 while the app runs and is healthy, `npme_app_memory_bytes{app}`, `npme_app_cpu_ratio{app}` in cores, `npme_app_processes{app}`, `npme_app_restarts_total{app,reason}` with reason `crash`, `start_timeout`, `unhealthy` or `memory`, `npme_app_builds_total{result}` with result `ok` or `failed`, `npme_app_guard_stops_total`; `app` is the app name), the git build metrics (`npme_builds_total{target,result}` with target `site` or `app` and result `succeeded`, `failed`, `cancelled` or `superseded`, `npme_build_duration_seconds{target}` (histogram), `npme_build_queue_length`, `npme_git_polls_total{result}` with result `unchanged`, `changed` or `failed`, `npme_git_webhooks_total{result}` with result `accepted`, `ignored`, `bad_signature`, `unknown` or `rate_limited`, `npme_previews{target}`), the container memory (`npme_container_memory_working_set_bytes`, and `npme_container_memory_limit_bytes` when the container has a memory limit; cgroup v2 only), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
+`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the site metrics (`npme_site_deploys_total{source,result}` with source `upload`, `upload_url`, `push`, `release` or `git` and result `ok` or `failed`, `npme_site_release_checks_total{result}` with result `not_modified`, `unchanged`, `deployed`, `failed`, `rate_limited` or `skipped`, `npme_site_storage_bytes` for the stored versions of all sites), the app metrics (`npme_app_up{app}` is 1 while the app runs and is healthy, `npme_app_memory_bytes{app}`, `npme_app_cpu_ratio{app}` in cores, `npme_app_processes{app}`, `npme_app_restarts_total{app,reason}` with reason `crash`, `start_timeout`, `unhealthy` or `memory`, `npme_app_builds_total{result}` with result `ok` or `failed`, `npme_app_guard_stops_total`; `app` is the app name), the git build metrics (`npme_builds_total{target,result}` with target `site` or `app` and result `succeeded`, `failed`, `cancelled` or `superseded`, `npme_build_duration_seconds{target}` (histogram), `npme_build_queue_length`, `npme_git_polls_total{result}` with result `unchanged`, `changed` or `failed`, `npme_git_webhooks_total{result}` with result `accepted`, `ignored`, `bad_signature`, `unknown` or `rate_limited`, `npme_previews{target}`), the container memory (`npme_container_memory_working_set_bytes`, and `npme_container_memory_limit_bytes` when the container has a memory limit; cgroup v2 only), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`) the security metrics (`npme_security_findings{severity}`, `npme_security_scans_total{result}` with result `ok` or `failed`, `npme_security_last_success_timestamp_seconds`, see [Security scanning](#security-scanning)) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
 
 `/metrics` needs a session or a token with the `metrics:read` scope on all resources (included in the `analytics-readonly` preset). `NPME_METRICS_PUBLIC=1` serves it without authentication on the admin port only (`NPME_ADMIN_ALLOW` still applies); through an admin host, `/metrics` always needs `metrics:read`. When the admin port is limited to this machine (see [Security](#security)), scrape `https://<admin domain>/metrics` with a token instead.
 
@@ -890,6 +929,7 @@ A rule connects event types, an optional host filter and one or more channels. A
 | `app.deployed` | App deployed | info | yes (hosts that serve the app) | app ID and version ID |
 | `app.deploy_failed` | App deploy failed | warning | yes (hosts that serve the app) | app ID |
 | `git.source_failed` | Git repository unreachable | warning | yes (hosts that serve the site or app) | git source ID |
+| `security.vulnerabilities_found` | New vulnerabilities found | critical, warning or info (the worst new finding) | yes (hosts that serve the site or app) | target and scan |
 
 - **Certificate order failed** covers issuing and renewal. **Certificate expiring** is checked every 6 hours; the **Notifications** card on the **Settings** page sets how many days before expiry it starts (1 to 60, default 14). Let's Encrypt certificates renew about 30 days before expiry, so this event means renewal has failed for weeks. Uploaded certificates are never renewed, so for them it is the main warning.
 - **Login from a new IP address** is sent when a user signs in from an address that this user has not used before (IPv6: another /64). The first login of a user and the first login after the upgrade are recorded without a message. Addresses unused for 365 days are forgotten.
@@ -1324,6 +1364,7 @@ Before the instance is claimed, there is nothing to reset: restart the container
 | `NPME_UPDATE_CHECK` | `on` | `off` never contacts GitHub for new releases (see [Notifications](#update-check)). Wins over the setting in the UI. |
 | `NPME_IMPORT_PATH` | `/import` | Folder the NPM importer reads when you choose "Server folder". Mount NPM's folder there read-only. |
 | `NPME_APPS` | `off` | `on` runs Node.js and PHP apps. Needs the container flags of [Apps](#apps-nodejs-and-php) (`--user 0:0` and four `--cap-add`). |
+| `NPME_SECURITY_SCAN` | `on` | `off` never contacts OSV.dev (no vulnerability scans). Wins over the setting in the UI. See [Security scanning](#security-scanning). |
 
 ## Development
 
@@ -1368,6 +1409,35 @@ Releases are git tags `vX.Y.Z` ([semantic versioning](https://semver.org)). Each
 
 Update with Compose: `docker compose pull && docker compose up -d` (PostgreSQL variant: `docker compose -f compose.postgres.yaml pull && docker compose -f compose.postgres.yaml up -d`).
 
+### Verify the image
+
+Every image that CI publishes is signed with [cosign](https://docs.sigstore.dev/cosign/) (keyless, with the GitHub Actions identity of this repository), so you can check that it was built by this project's workflow. Use cosign 3 or newer. The signature belongs to the image index, which every tag (`:X.Y.Z`, `:latest`, `:main`) points to, and the index holds the SBOM and the provenance, so the signature covers them too.
+
+A release tag (replace `X.Y.Z`; the identity names the tag):
+
+```sh
+cosign verify ghcr.io/niclas3332/nginx-proxy-manager-extended:X.Y.Z \
+  --certificate-identity https://github.com/niclas3332/nginx-proxy-manager-extended/.github/workflows/ci.yml@refs/tags/vX.Y.Z \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+The `:main` image (the identity names the branch):
+
+```sh
+cosign verify ghcr.io/niclas3332/nginx-proxy-manager-extended:main \
+  --certificate-identity https://github.com/niclas3332/nginx-proxy-manager-extended/.github/workflows/ci.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+`:latest` is a release tag, so verify it with the `refs/tags/vX.Y.Z` identity of that release. To check what is inside, read the SBOM and the provenance from the registry:
+
+```sh
+docker buildx imagetools inspect ghcr.io/niclas3332/nginx-proxy-manager-extended:X.Y.Z --format '{{ json .SBOM }}'
+docker buildx imagetools inspect ghcr.io/niclas3332/nginx-proxy-manager-extended:X.Y.Z --format '{{ json .Provenance }}'
+```
+
+Every GitHub release also has the SBOM of that image attached (`npme-X.Y.Z-sbom.json`, one SPDX document per platform). CI scans every image with [Trivy](https://trivy.dev) before it is published: a CRITICAL vulnerability with an available fix stops the release; the full report (HIGH and CRITICAL) is in the code scanning alerts of the repository.
+
 ## Roadmap
 
 Planned for phase 2:
@@ -1375,10 +1445,13 @@ Planned for phase 2:
 - Backups
 - OIDC login
 - Config export and import (YAML)
+- Security scanning: CVSS 4 scores, reachability and dev information for yarn and bun, and scanning of previews
 
 ## Third-party data
 
 World map: Natural Earth (public domain) via [world-atlas](https://github.com/topojson/world-atlas) (ISC).
+
+Vulnerability data from [OSV.dev](https://osv.dev); for npm and Packagist mostly the GitHub Advisory Database (CC-BY 4.0).
 
 ## License
 

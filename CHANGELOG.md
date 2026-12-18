@@ -35,9 +35,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Builds in the app sandbox (one at a time, nice 10, timeout, disk and cache limits, a build user per site source), live build logs with secret scrubbing, and the **Builds** page. A repository without a build step deploys without apps mode.
 - Preview versions of other branches on a wildcard preview host (`<branch>.preview.example.com`), for sites and apps (each app preview runs and builds as its own user; site previews build as a second build user of the source, so a branch never touches what production builds use), deleted with the branch or after 14 days without a commit.
 - Event `git.source_failed`, metrics `npme_builds_total`, `npme_build_duration_seconds`, `npme_build_queue_length`, `npme_git_polls_total`, `npme_git_webhooks_total` and `npme_previews`, and 18 MCP tools for git sources, builds and previews.
+- Security scanning: npme checks the lockfiles of the live version of every site and app (npm, pnpm, Yarn, Bun, Composer) against OSV.dev once a day, 10 seconds after a deploy and on "Scan now". Only the ecosystem, name and version of registry packages are sent. The new Security page lists findings with severity and the fixed version, sites and apps show a badge, and the dashboard has a card. Event `security.vulnerabilities_found`, metrics `npme_security_*`, 7 MCP tools, settings (minimum severity, development dependencies, packages never checked) and the environment variable `NPME_SECURITY_SCAN` (`on` or `off`, default `on`; `off` never contacts OSV.dev).
+- `npme deploy --site <site> --lockfile <file> <folder>` adds a lockfile as `.npme/<name>` to the upload. The folder `.npme/` is never served.
+- Signed images: every image is signed with cosign (keyless, GitHub identity), the SBOM of each release is attached to its GitHub release, and CI scans the image with Trivy (a CRITICAL vulnerability with a fix stops the release). How to verify: README, Releases.
 
 ### Changed
 
+- Notification rules with the event type `*` (all events) also match `security.vulnerabilities_found`.
+- The GitHub Actions workflow that npme generates for a site copies the lockfiles into `.npme/` of the output folder (served as 404), so the security scan sees them. Regenerate the workflow in the site's Deploy tab.
 - New scopes `notifications:read` and `notifications:delete`. The `ai-agent` token preset includes `notifications:read`.
 - The image honours `TZ` without a system time zone database.
 - New scopes `uptime:write` and `uptime:delete` (sensitive). The `ai-agent` token preset includes `uptime:write`.
