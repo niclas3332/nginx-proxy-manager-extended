@@ -59,15 +59,16 @@ func (t secTargets) ListTargets(ctx context.Context) ([]security.Target, error) 
 	return out, nil
 }
 
-// logSecurityReady logs whether scanning runs (NPME_SECURITY_SCAN and the stored setting).
+// logSecurityReady logs whether scanning runs (NPME_SECURITY_SCAN and the stored setting). Unreadable stored settings
+// turn scanning off (stored_invalid=true) until valid settings are saved.
 func logSecurityReady(ctx context.Context, secSvc *security.Service, envOn bool, log *slog.Logger) {
 	if !envOn {
 		log.Info("security scanning turned off by NPME_SECURITY_SCAN")
 	}
-	set, _, err := secSvc.Settings(ctx)
+	set, invalid, err := secSvc.Settings(ctx)
 	if err != nil {
 		log.Error("security scanning: load settings", "error", err)
 		return
 	}
-	log.Info("security scanning ready", "enabled", envOn && set.Enabled)
+	log.Info("security scanning ready", "enabled", envOn && set.Enabled, "stored_invalid", invalid)
 }
