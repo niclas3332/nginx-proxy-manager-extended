@@ -252,10 +252,10 @@ jobs:
           gh release create "site-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" "<% .In.AssetName %>" --target "$GITHUB_SHA" --title "Site build ${GITHUB_RUN_NUMBER}" --notes "Commit ${GITHUB_SHA}"
 `)
 
-const wfKeepLockfiles = `      - name: Keep the lockfiles for the npme security scan (served as 404)
+const wfKeepLockfiles = `      - name: Keep the lockfiles and package.json for the npme security scan (served as 404)
         run: |
           mkdir -p "<% .In.OutputDir %>/.npme"
-          for f in package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock bun.lock composer.lock; do
+          for f in package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock bun.lock composer.lock package.json; do
             if [ -f "$f" ]; then cp "$f" "<% .In.OutputDir %>/.npme/"; fi
           done
 `

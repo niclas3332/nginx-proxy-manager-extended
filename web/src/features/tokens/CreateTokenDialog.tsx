@@ -94,14 +94,17 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
   const [date, setDate] = useState("");
   const [mode, setMode] = useState<"preset" | "custom">("preset");
   const [preset, setPreset] = useState<string>("");
-  const [siteId, setSiteId] = useState("");
+  const [resourceId, setResourceId] = useState("");
   const [choices, setChoices] = useState<GrantChoices>({});
-  const [errors, setErrors] = useState<{ name?: string; expiry?: string; site?: string; grants?: string }>({});
+  const [errors, setErrors] = useState<{ name?: string; expiry?: string; resource?: string; grants?: string }>({});
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
 
   const picked = presets.data?.find((p) => p.id === preset);
-  const needsSite = (picked?.grants ?? []).some((g) => g.id === "");
+  // deploy-site and deploy-app: the grants with id "" apply to one site or app the user picks.
+  const resourceKind = (picked?.grants ?? []).find((g) => g.id === "")?.kind;
+  const forApp = resourceKind === "app";
+  const targets = forApp ? apps : sites;
   const until = expiryTime(expiry, date, now);
 
   const submit = async (e: FormEvent) => {
@@ -110,7 +113,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
     if (!name.trim()) errs.name = "Enter a name.";
     if (until === undefined) errs.expiry = "Pick a date.";
     if (mode === "preset" && !picked) errs.grants = "Pick a preset.";
-    if (mode === "preset" && needsSite && !siteId) errs.site = "Choose a site.";
+    if (mode === "preset" && resourceKind && !resourceId) errs.resource = forApp ? "Choose an app." : "Choose a site.";
     if (mode === "custom") errs.grants = choicesProblem(choices) ?? undefined;
     setErrors(errs);
     setProblem(null);
@@ -119,7 +122,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
     const body: TokenInput = { name: name.trim(), ...(until ? { expires_at: until.toISOString() } : {}) };
     if (mode === "preset") {
       body.preset = preset;
-      if (needsSite) body.preset_resource_id = siteId;
+      if (resourceKind) body.preset_resource_id = resourceId;
     } else {
       body.grants = choicesToGrants(choices);
     }
@@ -189,7 +192,10 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
                   <RadioCards
                     aria-label="Preset"
                     value={preset}
-                    onValueChange={setPreset}
+                    onValueChange={(v) => {
+                      setPreset(v);
+                      setResourceId("");
+                    }}
                     options={list.map((p) => {
                       const grants = p.grants ?? [];
                       const sensitive = grants.filter((g) => g.sensitive).length;
@@ -216,30 +222,34 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
                   />
                   {picked?.grants?.some((g) => g.sensitive) && <SensitiveNote />}
                   {picked && <PresetScopes preset={picked} />}
-                  {picked && needsSite && (
+                  {picked && resourceKind && (
                     <FormField
-                      label="Site"
+                      label={forApp ? "App" : "Site"}
                       required
-                      error={errors.site}
+                      error={errors.resource}
                       help={
-                        sites.isError
-                          ? `Could not load the sites: ${toProblem(sites.error).detail}`
-                          : sites.data?.length === 0
-                            ? "There are no sites you may see. Create a site on the Sites page first."
-                            : "The static site this token may deploy. Add the token to GitHub as repository secret NPME_DEPLOY_TOKEN or use it with npme deploy."
+                        targets.isError
+                          ? `Could not load the ${forApp ? "apps" : "sites"}: ${toProblem(targets.error).detail}`
+                          : targets.data?.length === 0
+                            ? forApp
+                              ? "There are no apps you may see. Create an app on the Apps page first."
+                              : "There are no sites you may see. Create a site on the Sites page first."
+                            : forApp
+                              ? "The app this token may deploy. Add the token to GitHub as repository secret NPME_DEPLOY_TOKEN or use it with npme deploy --app."
+                              : "The static site this token may deploy. Add the token to GitHub as repository secret NPME_DEPLOY_TOKEN or use it with npme deploy."
                       }
                     >
                       <Select
-                        value={siteId || undefined}
-                        onValueChange={setSiteId}
-                        placeholder={sites.isPending ? "Loading sites…" : "Choose a site"}
-                        disabled={!sites.data?.length}
-                        options={[...(sites.data ?? [])]
+                        value={resourceId || undefined}
+                        onValueChange={setResourceId}
+                        placeholder={targets.isPending ? (forApp ? "Loading apps…" : "Loading sites…") : forApp ? "Choose an app" : "Choose a site"}
+                        disabled={!targets.data?.length}
+                        options={[...(targets.data ?? [])]
                           .sort((a, b) => a.name.localeCompare(b.name))
-                          .map((s) => ({
-                            value: s.id,
-                            label: s.name,
-                            disabled: !(picked.grants ?? []).every((g) => can(own, g.scope, g.kind as ResourceKind | "*", g.id || s.id)),
+                          .map((t) => ({
+                            value: t.id,
+                            label: t.name,
+                            disabled: !(picked.grants ?? []).every((g) => can(own, g.scope, g.kind as ResourceKind | "*", g.id || t.id)),
                           }))}
                       />
                     </FormField>

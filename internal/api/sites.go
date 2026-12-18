@@ -558,8 +558,10 @@ type siteWorkflowOutput struct {
 	}
 }
 
-// deployURL returns https://<first domain>/api/deploy of a host with a deploy endpoint that p can read, or "".
-func deployURL(ctx context.Context, d Deps, p authz.Principal, hostID string) (string, error) {
+// deployURLOf returns https://<first domain>/api/deploy of a host with a deploy endpoint that the caller can read,
+// or "" (the workflow generators then reject host_id).
+func deployURLOf(ctx context.Context, d Deps, hostID string) (string, error) {
+	p, _ := authz.FromContext(ctx)
 	if hostID == "" || d.Proxy == nil || !p.Can(authz.ScopeHostsRead, authz.KindHost, hostID) {
 		return "", nil
 	}
@@ -985,13 +987,12 @@ func registerSites(h huma.API, d Deps) {
 		if err != nil {
 			return nil, err
 		}
-		p, _ := authz.FromContext(ctx)
 		wi := sites.WorkflowInput{
 			Variant: in.Variant, Branch: in.Branch, PackageManager: in.PackageManager, NodeVersion: in.NodeVersion,
 			BuildCommand: in.BuildCommand, OutputDir: in.OutputDir, SiteID: site.ID, SiteName: site.Name,
 		}
 		if in.Variant == "push" {
-			if wi.DeployURL, err = deployURL(ctx, d, p, in.HostID); err != nil {
+			if wi.DeployURL, err = deployURLOf(ctx, d, in.HostID); err != nil {
 				return nil, err
 			}
 		} else {

@@ -54,6 +54,26 @@ func TestCreateTokenFromPreset(t *testing.T) {
 	}
 }
 
+func TestCreateTokenDeployAppPreset(t *testing.T) {
+	f := newFixture(t)
+	cookie := f.sessionCookie(t)
+	const appID = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+	rec := f.do("POST", "/api/v1/tokens", `{"name":"ci","preset":"deploy-app","preset_resource_id":"`+appID+`"}`,
+		map[string]string{"X-NPME-Request": "1"}, cookie)
+	if rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	grants, _ := decode(t, rec)["grants"].([]any)
+	if len(grants) != 3 {
+		t.Fatalf("grants %v", grants)
+	}
+	for _, g := range grants {
+		if gm := g.(map[string]any); gm["kind"] != "app" || gm["id"] != appID {
+			t.Fatalf("grant %v", gm)
+		}
+	}
+}
+
 func TestCreateTokenExceedingOwnGrants(t *testing.T) {
 	f := newFixture(t)
 	plain, _, err := f.deps.Tokens.Create(context.Background(), authz.SessionPrincipal(f.userID, "admin"), "mgr",

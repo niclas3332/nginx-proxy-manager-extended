@@ -517,6 +517,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/apps/{id}/workflow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a GitHub Actions workflow for an app
+         * @description A ready workflow file that packs the app folder of the repository (without .git and node_modules), uploads it to https://<domain>/api/deploy of host_id and waits for the deploy; npme installs and builds in the app sandbox. host_id must be a host with Deploy endpoint and a certificate (else 422 invalid_input on host_id); the token (preset deploy-app) goes into the secret NPME_DEPLOY_TOKEN.
+         */
+        get: operations["get-app-workflow"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/audit": {
         parameters: {
             query?: never;
@@ -5352,7 +5372,7 @@ export interface components {
              */
             preset?: string;
             /**
-             * @description Resource ID the preset applies to; required for deploy-site
+             * @description Resource ID the preset applies to; required for deploy-site (site ID) and deploy-app (app ID)
              * @example shop
              */
             preset_resource_id?: string;
@@ -11450,6 +11470,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BuildLogOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-app-workflow": {
+        parameters: {
+            query?: {
+                /** @description A host with Deploy endpoint and a certificate; the workflow uploads to https://<domain>/api/deploy of it */
+                host_id?: string;
+                /** @description Branch that triggers a deploy. Default main. */
+                branch?: string;
+                /** @description Folder of the app in the repository (the one with package.json or composer.json). Default . (the repository). */
+                app_dir?: string;
+            };
+            header?: never;
+            path: {
+                /** @description App ID or name */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SiteWorkflowOutputBody"];
                 };
             };
             /** @description Error */

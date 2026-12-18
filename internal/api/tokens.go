@@ -113,7 +113,7 @@ type createTokenInput struct {
 		ExpiresAt        *time.Time  `json:"expires_at,omitempty" doc:"Token stops working at this time; omit for no expiry"`
 		Grants           []grantBody `json:"grants,omitempty" doc:"Explicit grants; send either grants or preset"`
 		Preset           string      `json:"preset,omitempty" example:"deploy-site" doc:"ID of a preset from GET /api/v1/tokens/presets"`
-		PresetResourceID string      `json:"preset_resource_id,omitempty" example:"shop" doc:"Resource ID the preset applies to; required for deploy-site"`
+		PresetResourceID string      `json:"preset_resource_id,omitempty" example:"shop" doc:"Resource ID the preset applies to; required for deploy-site (site ID) and deploy-app (app ID)"`
 	}
 }
 
@@ -264,7 +264,7 @@ func registerTokens(h huma.API, d Deps) {
 		case errors.Is(err, authz.ErrInvalidGrant):
 			return nil, Err(http.StatusUnprocessableEntity, "invalid_grant",
 				"A grant has an unknown resource kind or an empty resource ID.",
-				"Use kind \"*\", \"host\", \"site\" or \"app\" with a non-empty id; for the deploy-site preset set preset_resource_id.")
+				"Use kind \"*\", \"host\", \"site\" or \"app\" with a non-empty id; for the deploy-site and deploy-app presets set preset_resource_id to the site or app ID.")
 		case errors.Is(err, authz.ErrGrantExceedsOwn):
 			return nil, Err(http.StatusForbidden, "grant_exceeds_own",
 				"The token would get grants that the caller does not have.", "Only request grants that your own credentials include.")

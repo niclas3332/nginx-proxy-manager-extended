@@ -44,7 +44,7 @@ func TestWorkflow(t *testing.T) {
 			"cache: npm", "npm ci", "npm run build", "tar --exclude=.git -czf site.tar.gz -C dist .",
 			"Authorization: Bearer ${NPME_DEPLOY_TOKEN}", "https://www.example.test/api/deploy?site="+base.SiteID,
 			"secrets.NPME_DEPLOY_TOKEN")
-		has(t, w, `mkdir -p "dist/.npme"`, "for f in package-lock.json")
+		has(t, w, `mkdir -p "dist/.npme"`, "for f in package-lock.json", " composer.lock package.json; do")
 		if strings.Index(w.YAML, "for f in package-lock.json") > strings.Index(w.YAML, "tar --exclude") {
 			t.Error("the lockfiles must be copied before the archive step")
 		}
@@ -144,4 +144,39 @@ func TestWorkflow(t *testing.T) {
 			t.Error("build command not found exactly once")
 		}
 	})
+}
+
+func TestGenerateAppWorkflow(t *testing.T) {
+	base := AppWorkflowInput{DeployURL: "https://www.example.test/api/deploy", AppID: "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b", AppName: "api"}
+	w, err := GenerateAppWorkflow(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"branches: [main]", "persist-credentials: false", "--exclude=node_modules", "-C . .",
+		"--max-time 660", "timeout-minutes: 20", "group: npme-deploy-" + base.AppID, "secrets.NPME_DEPLOY_TOKEN",
+		"https://www.example.test/api/deploy?app=" + base.AppID + "&label=${GITHUB_SHA::12}&wait=true"} {
+		if !strings.Contains(w.YAML, s) {
+			t.Errorf("YAML lacks %q:\n%s", s, w.YAML)
+		}
+	}
+	if strings.Contains(w.YAML, "setup-node") || w.Filename != ".github/workflows/npme-deploy-api.yml" {
+		t.Errorf("filename %q or Node setup in:\n%s", w.Filename, w.YAML)
+	}
+	in := base
+	in.Branch = "on"
+	if w, err = GenerateAppWorkflow(in); err != nil || !strings.Contains(w.YAML, `branches: ["on"]`) {
+		t.Errorf("branch on: %v\n%s", err, w.YAML)
+	}
+	for field, mod := range map[string]func(*AppWorkflowInput){
+		"app_dir": func(in *AppWorkflowInput) { in.AppDir = "../x" },
+		"host_id": func(in *AppWorkflowInput) { in.DeployURL = "http://www.example.test/api/deploy" },
+	} {
+		in := base
+		mod(&in)
+		_, err := GenerateAppWorkflow(in)
+		var ve *hosts.ValidationError
+		if !errors.As(err, &ve) || ve.Field != field {
+			t.Errorf("%s: got %v", field, err)
+		}
+	}
 }

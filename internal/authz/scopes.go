@@ -113,8 +113,9 @@ func grantsOnAll(scopes []Scope) []Grant {
 
 func fullAdminGrants() []Grant { return grantsOnAll(AllScopes) }
 
-// Presets are the built-in grant templates. The grants of "deploy-site" have
-// ID "" as a placeholder: the caller must set the site ID before use.
+// Presets are the built-in grant templates. The grants of "deploy-site" and
+// "deploy-app" have ID "" as a placeholder: the caller must set the site or app
+// ID before use.
 var Presets = []Preset{
 	{
 		ID:          "deploy-site",
@@ -124,6 +125,16 @@ var Presets = []Preset{
 			{Scope: ScopeSitesDeploy, Kind: KindSite, ID: ""},
 			{Scope: ScopeSitesRead, Kind: KindSite, ID: ""},
 			{Scope: ScopeAnalyticsRead, Kind: KindSite, ID: ""},
+		},
+	},
+	{
+		ID:          "deploy-app",
+		Name:        "Deploy one app",
+		Description: "Deploy and read one app and read its analytics. For GitHub Actions and npme deploy --app.",
+		Grants: []Grant{
+			{Scope: ScopeAppsDeploy, Kind: KindApp, ID: ""},
+			{Scope: ScopeAppsRead, Kind: KindApp, ID: ""},
+			{Scope: ScopeAnalyticsRead, Kind: KindApp, ID: ""},
 		},
 	},
 	{

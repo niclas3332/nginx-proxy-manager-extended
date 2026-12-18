@@ -2919,7 +2919,7 @@ components:
             - deploy-site
           type: string
         preset_resource_id:
-          description: Resource ID the preset applies to; required for deploy-site
+          description: Resource ID the preset applies to; required for deploy-site (site ID) and deploy-app (app ID)
           examples:
             - shop
           type: string
@@ -13812,6 +13812,58 @@ paths:
         - bearer: []
         - session: []
       summary: Get the build log of an app version
+      tags:
+        - apps
+  /api/v1/apps/{id}/workflow:
+    get:
+      description: A ready workflow file that packs the app folder of the repository (without .git and node_modules), uploads it to https://<domain>/api/deploy of host_id and waits for the deploy; npme installs and builds in the app sandbox. host_id must be a host with Deploy endpoint and a certificate (else 422 invalid_input on host_id); the token (preset deploy-app) goes into the secret NPME_DEPLOY_TOKEN.
+      operationId: get-app-workflow
+      parameters:
+        - description: App ID or name
+          in: path
+          name: id
+          required: true
+          schema:
+            description: App ID or name
+            type: string
+        - description: A host with Deploy endpoint and a certificate; the workflow uploads to https://<domain>/api/deploy of it
+          explode: false
+          in: query
+          name: host_id
+          schema:
+            description: A host with Deploy endpoint and a certificate; the workflow uploads to https://<domain>/api/deploy of it
+            type: string
+        - description: Branch that triggers a deploy. Default main.
+          explode: false
+          in: query
+          name: branch
+          schema:
+            description: Branch that triggers a deploy. Default main.
+            type: string
+        - description: Folder of the app in the repository (the one with package.json or composer.json). Default . (the repository).
+          explode: false
+          in: query
+          name: app_dir
+          schema:
+            description: Folder of the app in the repository (the one with package.json or composer.json). Default . (the repository).
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SiteWorkflowOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get a GitHub Actions workflow for an app
       tags:
         - apps
   /api/v1/audit:

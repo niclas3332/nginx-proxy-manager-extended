@@ -1,8 +1,8 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { api, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
-import type { components } from "../../api/schema";
+import type { components, operations } from "../../api/schema";
 import { postArchive, uploadQuery } from "../sites/api";
 import type { EnvRow } from "./model";
 import { envBody } from "./model";
@@ -19,6 +19,7 @@ export type AppResources = components["schemas"]["AppResourcesOutputBody"];
 export type AppsSettings = components["schemas"]["AppsSettingsBody"];
 export type AvailableRuntime = components["schemas"]["AvailableRuntimeBody"];
 export type ResourceRange = "1h" | "24h" | "7d";
+export type AppWorkflowParams = NonNullable<operations["get-app-workflow"]["parameters"]["query"]>;
 
 /** Lists and the app pages refetch every 10 s: app states change fast (Ruling 31). */
 const refetchInterval = 10_000;
@@ -56,6 +57,19 @@ export function useApp(id: string) {
     queryKey: qk.app(id),
     queryFn: async () => unwrap(await api.GET("/api/v1/apps/{id}", { params: { path: { id } } })).app,
     refetchInterval: (q) => (deployRunning(q.state.data) ? busyInterval : refetchInterval),
+  });
+}
+
+/** The generated GitHub Actions workflow; keeps the last answer while new inputs load, so the YAML does not flicker. */
+export function useAppWorkflow(id: string, params: AppWorkflowParams, enabled: boolean) {
+  // Empty inputs are left out: the server fills in its defaults.
+  const query = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== "")) as AppWorkflowParams;
+  return useQuery({
+    queryKey: [...qk.app(id), "workflow", query],
+    enabled,
+    queryFn: async () => unwrap(await api.GET("/api/v1/apps/{id}/workflow", { params: { path: { id }, query } })),
+    placeholderData: keepPreviousData,
+    staleTime: 5 * 60_000,
   });
 }
 

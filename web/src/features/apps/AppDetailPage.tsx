@@ -10,6 +10,7 @@ import { GitTab } from "../git/GitTab";
 import { SecurityBadge } from "../security/SecurityBadge";
 import { useApp, useAppsSystem, type App } from "./api";
 import { StateBadge } from "./AppsPage";
+import { AppWorkflowCard } from "./AppWorkflowCard";
 import { EnvTab } from "./EnvTab";
 import { LogsTab } from "./LogsTab";
 import { runtimeLabel } from "./model";
@@ -87,7 +88,10 @@ function Details({ app }: { app: App }) {
       ) : current === "logs" ? (
         <LogsTab key={app.id} app={app} />
       ) : current === "versions" ? (
-        <VersionsTab app={app} />
+        <div className="space-y-5">
+          <VersionsTab app={app} />
+          <AppWorkflowCard key={app.id} app={app} />
+        </div>
       ) : current === "env" ? (
         <EnvTab key={app.id} app={app} />
       ) : current === "resources" ? (

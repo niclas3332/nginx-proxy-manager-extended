@@ -488,6 +488,13 @@ type appRefInput struct {
 	ID string `path:"id" doc:"App ID or name"`
 }
 
+type appWorkflowInput struct {
+	ID     string `path:"id" doc:"App ID or name"`
+	HostID string `query:"host_id" doc:"A host with Deploy endpoint and a certificate; the workflow uploads to https://<domain>/api/deploy of it"`
+	Branch string `query:"branch" doc:"Branch that triggers a deploy. Default main."`
+	AppDir string `query:"app_dir" doc:"Folder of the app in the repository (the one with package.json or composer.json). Default . (the repository)."`
+}
+
 type appMutateInput struct {
 	clientInfo
 	ID     string `path:"id" doc:"App ID or name"`
@@ -853,6 +860,43 @@ func registerApps(h huma.API, d Deps) {
 		out := &getAppOutput{}
 		if out.Body.App, err = appView(ctx, d, a.ID); err != nil {
 			return nil, err
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "get-app-workflow", Method: http.MethodGet, Path: "/api/v1/apps/{id}/workflow",
+		Summary: "Get a GitHub Actions workflow for an app", Tags: []string{tag},
+		Description: "A ready workflow file that packs the app folder of the repository (without .git and node_modules), " +
+			"uploads it to https://<domain>/api/deploy of host_id and waits for the deploy; npme installs and builds in the app sandbox. " +
+			"host_id must be a host with Deploy endpoint and a certificate (else 422 invalid_input on host_id); " +
+			"the token (preset deploy-app) goes into the secret NPME_DEPLOY_TOKEN.",
+	}, OpMeta{Scope: read}, func(ctx context.Context, in *appWorkflowInput) (*siteWorkflowOutput, error) {
+		a, err := appFor(ctx, d, in.ID, read)
+		if err != nil {
+			return nil, err
+		}
+		wi := sites.AppWorkflowInput{Branch: in.Branch, AppDir: in.AppDir, AppID: a.ID, AppName: a.Name}
+		if wi.DeployURL, err = deployURLOf(ctx, d, in.HostID); err != nil {
+			return nil, err
+		}
+		wf, err := sites.GenerateAppWorkflow(wi)
+		var verr *hosts.ValidationError
+		if errors.As(err, &verr) {
+			hint := "Fix the field named in the detail and send the request again."
+			if verr.Field == "host_id" {
+				hint = deployHostHint + " and pass its ID as host_id."
+			}
+			return nil, Err(http.StatusUnprocessableEntity, "invalid_input", verr.Error(), hint)
+		}
+		if err != nil {
+			return nil, appsError(ctx, d, err)
+		}
+		out := &siteWorkflowOutput{}
+		out.Body.Filename, out.Body.YAML, out.Body.Steps = wf.Filename, wf.YAML, append([]string{}, wf.Steps...)
+		out.Body.Secrets = make([]workflowSecretBody, 0, len(wf.Secrets))
+		for _, s := range wf.Secrets {
+			out.Body.Secrets = append(out.Body.Secrets, workflowSecretBody{Name: s.Name, Description: s.Description})
 		}
 		return out, nil
 	})
