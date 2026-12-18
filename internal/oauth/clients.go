@@ -248,6 +248,21 @@ func RedirectHost(redirect string) string {
 	return p.Scheme + ":"
 }
 
+// LocalhostOnly reports whether every redirect URI is http(s) on localhost, 127.0.0.1 or [::1]: the consent page then
+// warns to approve only a connection started on this computer.
+func LocalhostOnly(uris []string) bool {
+	for _, u := range uris {
+		p, err := url.Parse(u)
+		if err != nil || (p.Scheme != "http" && p.Scheme != "https") || !loopbackHosts[p.Hostname()] {
+			return false
+		}
+	}
+	return len(uris) > 0
+}
+
+// RedirectHosts returns the hosts of the redirect URIs (RedirectHost of each).
+func RedirectHosts(uris []string) []string { return redirectHosts(uris) }
+
 func redirectHosts(uris []string) []string {
 	out := make([]string, 0, len(uris))
 	for _, u := range uris {

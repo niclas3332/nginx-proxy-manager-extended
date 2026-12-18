@@ -2215,6 +2215,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/oauth/clients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the OAuth clients
+         * @description Clients that registered themselves and clients with a metadata document that got a grant, oldest first.
+         */
+        get: operations["list-oauth-clients"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/oauth/clients/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete an OAuth client
+         * @description Deletes the client and revokes all its grants and tokens; the client can connect again only after a new approval. Errors: 404 not_found. Recorded in the audit log as oauth.client_deleted.
+         */
+        delete: operations["delete-oauth-client"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/oauth/requests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a pending OAuth authorization request
+         * @description For the consent page: the client, the requested scopes and the scopes ticked by default. Only for a logged-in user through the admin host (else 409 oauth_unavailable). Errors: 404 oauth_request_missing.
+         */
+        get: operations["get-oauth-request"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/oauth/requests/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a pending OAuth authorization request
+         * @description Grants the client the chosen scopes on all resources for the chosen number of days and returns the client's redirect URI with the authorization code. The grant (a token of kind oauth on the Tokens page) is created when the client exchanges the code. Only scopes you have yourself (403 grant_exceeds_own). Errors: 404 oauth_request_missing, 409 oauth_grant_limit (100 active OAuth grants), 409 oauth_unavailable.
+         */
+        post: operations["approve-oauth-request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/oauth/requests/{id}/deny": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deny a pending OAuth authorization request
+         * @description Returns the client's redirect URI with error=access_denied. Recorded in the audit log as oauth.grant_denied. Errors: 404 oauth_request_missing, 409 oauth_unavailable.
+         */
+        post: operations["deny-oauth-request"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/proxy-profiles": {
         parameters: {
             query?: never;
@@ -2624,6 +2724,30 @@ export interface paths {
          * @description Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. Recorded in the audit log as settings.notifications_updated.
          */
         put: operations["update-notification-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/oauth": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the OAuth settings
+         * @description Whether MCP clients can connect with OAuth, which client registrations are allowed, and the issuer and MCP URL (empty without an admin host: OAuth works only through the admin domain).
+         */
+        get: operations["get-oauth-settings"];
+        /**
+         * Change the OAuth settings
+         * @description Replaces the OAuth settings. Turning OAuth off refuses every OAuth access token at once; the grants stay listed until they are revoked. With dry_run=true it only validates. Recorded in the audit log as settings.oauth_updated.
+         */
+        put: operations["update-oauth-settings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -4344,6 +4468,27 @@ export interface components {
             dry_run: boolean;
             version: components["schemas"]["AppVersionBody"];
         };
+        ApproveOAuthRequestInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ApproveOAuthRequestInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Lifetime of the grant in days
+             * @example 90
+             */
+            expires_in_days: number;
+            /**
+             * @description Scopes of the grant, on all resources; only scopes you have yourself
+             * @example [
+             *       "hosts:read"
+             *     ]
+             */
+            scopes: string[] | null;
+        };
         AppsContainerBody: {
             /** @description The container memory can be read (cgroup v2) */
             cgroup_v2: boolean;
@@ -5165,6 +5310,21 @@ export interface components {
             /** @description The deleted backup */
             backup: components["schemas"]["BackupBody"];
             dry_run: boolean;
+        };
+        DeleteOAuthClientOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/DeleteOAuthClientOutputBody.json
+             */
+            readonly $schema?: string;
+            client: components["schemas"]["OauthClientItem"];
+            dry_run: boolean;
+            /**
+             * Format: int64
+             * @description Grants of the client that were (dry run: would be) revoked
+             */
+            revoked_grants: number;
         };
         DeleteOIDCLinkOutputBody: {
             /**
@@ -7057,6 +7217,30 @@ export interface components {
             /** Format: date-time */
             last_success_at?: string;
         };
+        OAuthSettingsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/OAuthSettingsBody.json
+             */
+            readonly $schema?: string;
+            /** @description Clients may identify themselves by the https URL of a client metadata document */
+            client_metadata_documents: boolean;
+            /** @description Clients may register themselves (RFC 7591, for older MCP clients) */
+            dynamic_registration: boolean;
+            /** @description MCP clients can connect with OAuth; off answers 404 on every OAuth endpoint and refuses every OAuth access token */
+            enabled: boolean;
+            /**
+             * @description Issuer (the admin origin); empty without an admin host
+             * @example https://npme.example.com
+             */
+            issuer: string;
+            /**
+             * @description URL to enter in the MCP client; empty without an admin host
+             * @example https://npme.example.com/mcp
+             */
+            mcp_url: string;
+        };
         OIDCSettingsBody: {
             /**
              * Format: uri
@@ -7090,6 +7274,99 @@ export interface components {
             name: string;
             /** @description Host of the client's first redirect URI */
             redirect_host: string;
+        };
+        OauthClientItem: {
+            /**
+             * Format: int64
+             * @description OAuth grants of the client that are neither revoked nor expired
+             */
+            active_grants: number;
+            client_uri: string;
+            /** Format: date-time */
+            created_at: string;
+            /** @description Client ID: a UUID for a registered client, the https URL of its metadata document otherwise */
+            id: string;
+            /** @enum {string} */
+            kind: "dcr" | "cimd";
+            /**
+             * Format: date-time
+             * @description Last token request of the client; null when never used
+             */
+            last_used_at: string | null;
+            name: string;
+            redirect_hosts: string[] | null;
+            redirect_uris: string[] | null;
+            /** @description True for metadata documents: the client is identified by its own URL */
+            verified: boolean;
+        };
+        OauthClientsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/OauthClientsOutputBody.json
+             */
+            readonly $schema?: string;
+            clients: components["schemas"]["OauthClientItem"][] | null;
+        };
+        OauthRedirectOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/OauthRedirectOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description The client's redirect URI with the answer; open it in the browser (window.location.assign) */
+            redirect_to: string;
+        };
+        OauthRequestClient: {
+            /** @description Home page given by the client; empty when none */
+            client_uri: string;
+            /** @description Client ID: a UUID for a registered client, the https URL of its metadata document otherwise */
+            id: string;
+            /**
+             * @description dcr = registered itself (name not verified), cimd = client metadata document at the client's own URL
+             * @enum {string}
+             */
+            kind: "dcr" | "cimd";
+            /** @description Every redirect URI of the client is on this computer: approve only a connection you started here */
+            localhost_only: boolean;
+            /** @description Client name; for kind dcr given by the client and not verified */
+            name: string;
+            /**
+             * @description Host of the redirect URI (the scheme for native app schemes)
+             * @example 127.0.0.1:33418
+             */
+            redirect_host: string;
+            /** @description Where the browser goes after the decision */
+            redirect_uri: string;
+            /** @description True for metadata documents: the client is identified by its own URL */
+            verified: boolean;
+        };
+        OauthRequestOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/OauthRequestOutputBody.json
+             */
+            readonly $schema?: string;
+            client: components["schemas"]["OauthRequestClient"];
+            /**
+             * Format: date-time
+             * @description The request must be decided before this time
+             */
+            expires_at: string;
+            id: string;
+            /** @description Scopes ticked by default: the requested normal scopes (sensitive ones never), or the AI agent preset when no npme scope was requested */
+            preselected_scopes: string[] | null;
+            /** @description npme scopes the client asked for */
+            requested_scopes: string[] | null;
+            /**
+             * @description The resource the grant is for (the MCP endpoint)
+             * @example https://npme.example.com/mcp
+             */
+            resource: string;
+            /** @description Other scope values the client asked for; they are ignored */
+            unknown_scopes: string[] | null;
         };
         OidcLinkBody: {
             /** Format: date-time */
@@ -8712,6 +8989,42 @@ export interface components {
             readonly $schema?: string;
             /** @description true when the settings were only validated and not saved */
             dry_run: boolean;
+        };
+        UpdateOAuthSettingsInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateOAuthSettingsInputBody.json
+             */
+            readonly $schema?: string;
+            client_metadata_documents: boolean;
+            dynamic_registration: boolean;
+            enabled: boolean;
+        };
+        UpdateOAuthSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateOAuthSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Clients may identify themselves by the https URL of a client metadata document */
+            client_metadata_documents: boolean;
+            dry_run: boolean;
+            /** @description Clients may register themselves (RFC 7591, for older MCP clients) */
+            dynamic_registration: boolean;
+            /** @description MCP clients can connect with OAuth; off answers 404 on every OAuth endpoint and refuses every OAuth access token */
+            enabled: boolean;
+            /**
+             * @description Issuer (the admin origin); empty without an admin host
+             * @example https://npme.example.com
+             */
+            issuer: string;
+            /**
+             * @description URL to enter in the MCP client; empty without an admin host
+             * @example https://npme.example.com/mcp
+             */
+            mcp_url: string;
         };
         UpdateOIDCSettingsInputBody: {
             /**
@@ -14610,6 +14923,170 @@ export interface operations {
             };
         };
     };
+    "list-oauth-clients": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OauthClientsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-oauth-client": {
+        parameters: {
+            query?: {
+                /** @description Check the deletion without deleting */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Client ID (path-escaped: metadata document IDs are URLs) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteOAuthClientOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-oauth-request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Authorization request ID (from /oauth/consent?request=) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OauthRequestOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "approve-oauth-request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Authorization request ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveOAuthRequestInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OauthRedirectOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "deny-oauth-request": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Authorization request ID (from /oauth/consent?request=) */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OauthRedirectOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-proxy-profiles": {
         parameters: {
             query?: never;
@@ -15634,6 +16111,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateNotificationSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-oauth-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-oauth-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate the settings without saving them */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateOAuthSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateOAuthSettingsOutputBody"];
                 };
             };
             /** @description Error */

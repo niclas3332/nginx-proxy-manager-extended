@@ -1547,6 +1547,39 @@ components:
         - version
         - dry_run
       type: object
+    ApproveOAuthRequestInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ApproveOAuthRequestInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        expires_in_days:
+          description: Lifetime of the grant in days
+          examples:
+            - 90
+          format: int64
+          maximum: 365
+          minimum: 1
+          type: integer
+        scopes:
+          description: Scopes of the grant, on all resources; only scopes you have yourself
+          examples:
+            - - hosts:read
+          items:
+            type: string
+          maxItems: 64
+          minItems: 1
+          type:
+            - array
+            - "null"
+      required:
+        - scopes
+        - expires_in_days
+      type: object
     AppsContainerBody:
       additionalProperties: false
       properties:
@@ -2961,6 +2994,29 @@ components:
           type: boolean
       required:
         - backup
+        - dry_run
+      type: object
+    DeleteOAuthClientOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/DeleteOAuthClientOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        client:
+          $ref: "#/components/schemas/OauthClientItem"
+        dry_run:
+          type: boolean
+        revoked_grants:
+          description: "Grants of the client that were (dry run: would be) revoked"
+          format: int64
+          type: integer
+      required:
+        - client
+        - revoked_grants
         - dry_run
       type: object
     DeleteOIDCLinkOutputBody:
@@ -6648,6 +6704,42 @@ components:
         - endpoint_hash
         - created_at
       type: object
+    OAuthSettingsBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/OAuthSettingsBody.json
+          format: uri
+          readOnly: true
+          type: string
+        client_metadata_documents:
+          description: Clients may identify themselves by the https URL of a client metadata document
+          type: boolean
+        dynamic_registration:
+          description: Clients may register themselves (RFC 7591, for older MCP clients)
+          type: boolean
+        enabled:
+          description: MCP clients can connect with OAuth; off answers 404 on every OAuth endpoint and refuses every OAuth access token
+          type: boolean
+        issuer:
+          description: Issuer (the admin origin); empty without an admin host
+          examples:
+            - https://npme.example.com
+          type: string
+        mcp_url:
+          description: URL to enter in the MCP client; empty without an admin host
+          examples:
+            - https://npme.example.com/mcp
+          type: string
+      required:
+        - enabled
+        - dynamic_registration
+        - client_metadata_documents
+        - issuer
+        - mcp_url
+      type: object
     OIDCSettingsBody:
       additionalProperties: false
       properties:
@@ -6712,6 +6804,191 @@ components:
         - id
         - name
         - redirect_host
+      type: object
+    OauthClientItem:
+      additionalProperties: false
+      properties:
+        active_grants:
+          description: OAuth grants of the client that are neither revoked nor expired
+          format: int64
+          type: integer
+        client_uri:
+          type: string
+        created_at:
+          format: date-time
+          type: string
+        id:
+          description: "Client ID: a UUID for a registered client, the https URL of its metadata document otherwise"
+          type: string
+        kind:
+          enum:
+            - dcr
+            - cimd
+          type: string
+        last_used_at:
+          description: Last token request of the client; null when never used
+          format: date-time
+          type:
+            - string
+            - "null"
+        name:
+          type: string
+        redirect_hosts:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        redirect_uris:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        verified:
+          description: "True for metadata documents: the client is identified by its own URL"
+          type: boolean
+      required:
+        - id
+        - kind
+        - name
+        - verified
+        - client_uri
+        - redirect_uris
+        - redirect_hosts
+        - created_at
+        - last_used_at
+        - active_grants
+      type: object
+    OauthClientsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/OauthClientsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        clients:
+          items:
+            $ref: "#/components/schemas/OauthClientItem"
+          type:
+            - array
+            - "null"
+      required:
+        - clients
+      type: object
+    OauthRedirectOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/OauthRedirectOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        redirect_to:
+          description: The client's redirect URI with the answer; open it in the browser (window.location.assign)
+          type: string
+      required:
+        - redirect_to
+      type: object
+    OauthRequestClient:
+      additionalProperties: false
+      properties:
+        client_uri:
+          description: Home page given by the client; empty when none
+          type: string
+        id:
+          description: "Client ID: a UUID for a registered client, the https URL of its metadata document otherwise"
+          type: string
+        kind:
+          description: dcr = registered itself (name not verified), cimd = client metadata document at the client's own URL
+          enum:
+            - dcr
+            - cimd
+          type: string
+        localhost_only:
+          description: "Every redirect URI of the client is on this computer: approve only a connection you started here"
+          type: boolean
+        name:
+          description: Client name; for kind dcr given by the client and not verified
+          type: string
+        redirect_host:
+          description: Host of the redirect URI (the scheme for native app schemes)
+          examples:
+            - 127.0.0.1:33418
+          type: string
+        redirect_uri:
+          description: Where the browser goes after the decision
+          type: string
+        verified:
+          description: "True for metadata documents: the client is identified by its own URL"
+          type: boolean
+      required:
+        - id
+        - kind
+        - name
+        - verified
+        - client_uri
+        - redirect_uri
+        - redirect_host
+        - localhost_only
+      type: object
+    OauthRequestOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/OauthRequestOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        client:
+          $ref: "#/components/schemas/OauthRequestClient"
+        expires_at:
+          description: The request must be decided before this time
+          format: date-time
+          type: string
+        id:
+          type: string
+        preselected_scopes:
+          description: "Scopes ticked by default: the requested normal scopes (sensitive ones never), or the AI agent preset when no npme scope was requested"
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        requested_scopes:
+          description: npme scopes the client asked for
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        resource:
+          description: The resource the grant is for (the MCP endpoint)
+          examples:
+            - https://npme.example.com/mcp
+          type: string
+        unknown_scopes:
+          description: Other scope values the client asked for; they are ignored
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+      required:
+        - id
+        - client
+        - resource
+        - requested_scopes
+        - unknown_scopes
+        - preselected_scopes
+        - expires_at
       type: object
     OidcLinkBody:
       additionalProperties: false
@@ -9678,6 +9955,66 @@ components:
           type: boolean
       required:
         - dry_run
+      type: object
+    UpdateOAuthSettingsInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateOAuthSettingsInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        client_metadata_documents:
+          type: boolean
+        dynamic_registration:
+          type: boolean
+        enabled:
+          type: boolean
+      required:
+        - enabled
+        - dynamic_registration
+        - client_metadata_documents
+      type: object
+    UpdateOAuthSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateOAuthSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        client_metadata_documents:
+          description: Clients may identify themselves by the https URL of a client metadata document
+          type: boolean
+        dry_run:
+          type: boolean
+        dynamic_registration:
+          description: Clients may register themselves (RFC 7591, for older MCP clients)
+          type: boolean
+        enabled:
+          description: MCP clients can connect with OAuth; off answers 404 on every OAuth endpoint and refuses every OAuth access token
+          type: boolean
+        issuer:
+          description: Issuer (the admin origin); empty without an admin host
+          examples:
+            - https://npme.example.com
+          type: string
+        mcp_url:
+          description: URL to enter in the MCP client; empty without an admin host
+          examples:
+            - https://npme.example.com/mcp
+          type: string
+      required:
+        - dry_run
+        - enabled
+        - dynamic_registration
+        - client_metadata_documents
+        - issuer
+        - mcp_url
       type: object
     UpdateOIDCSettingsInputBody:
       additionalProperties: false
@@ -17067,6 +17404,167 @@ paths:
       summary: Get the Web Push key
       tags:
         - notifications
+  /api/v1/oauth/clients:
+    get:
+      description: Clients that registered themselves and clients with a metadata document that got a grant, oldest first.
+      operationId: list-oauth-clients
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OauthClientsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List the OAuth clients
+      tags:
+        - oauth
+  /api/v1/oauth/clients/{id}:
+    delete:
+      description: "Deletes the client and revokes all its grants and tokens; the client can connect again only after a new approval. Errors: 404 not_found. Recorded in the audit log as oauth.client_deleted."
+      operationId: delete-oauth-client
+      parameters:
+        - description: "Client ID (path-escaped: metadata document IDs are URLs)"
+          in: path
+          name: id
+          required: true
+          schema:
+            description: "Client ID (path-escaped: metadata document IDs are URLs)"
+            maxLength: 2048
+            type: string
+        - description: Check the deletion without deleting
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the deletion without deleting
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteOAuthClientOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete an OAuth client
+      tags:
+        - oauth
+  /api/v1/oauth/requests/{id}:
+    get:
+      description: "For the consent page: the client, the requested scopes and the scopes ticked by default. Only for a logged-in user through the admin host (else 409 oauth_unavailable). Errors: 404 oauth_request_missing."
+      operationId: get-oauth-request
+      parameters:
+        - description: Authorization request ID (from /oauth/consent?request=)
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Authorization request ID (from /oauth/consent?request=)
+            maxLength: 64
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OauthRequestOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Get a pending OAuth authorization request
+      tags:
+        - oauth
+  /api/v1/oauth/requests/{id}/approve:
+    post:
+      description: "Grants the client the chosen scopes on all resources for the chosen number of days and returns the client's redirect URI with the authorization code. The grant (a token of kind oauth on the Tokens page) is created when the client exchanges the code. Only scopes you have yourself (403 grant_exceeds_own). Errors: 404 oauth_request_missing, 409 oauth_grant_limit (100 active OAuth grants), 409 oauth_unavailable."
+      operationId: approve-oauth-request
+      parameters:
+        - description: Authorization request ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Authorization request ID
+            maxLength: 64
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ApproveOAuthRequestInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OauthRedirectOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Approve a pending OAuth authorization request
+      tags:
+        - oauth
+  /api/v1/oauth/requests/{id}/deny:
+    post:
+      description: "Returns the client's redirect URI with error=access_denied. Recorded in the audit log as oauth.grant_denied. Errors: 404 oauth_request_missing, 409 oauth_unavailable."
+      operationId: deny-oauth-request
+      parameters:
+        - description: Authorization request ID (from /oauth/consent?request=)
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Authorization request ID (from /oauth/consent?request=)
+            maxLength: 64
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OauthRedirectOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Deny a pending OAuth authorization request
+      tags:
+        - oauth
   /api/v1/proxy-profiles:
     get:
       operationId: list-proxy-profiles
@@ -18134,6 +18632,65 @@ paths:
       summary: Change the notification settings
       tags:
         - notifications
+  /api/v1/settings/oauth:
+    get:
+      description: "Whether MCP clients can connect with OAuth, which client registrations are allowed, and the issuer and MCP URL (empty without an admin host: OAuth works only through the admin domain)."
+      operationId: get-oauth-settings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OAuthSettingsBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the OAuth settings
+      tags:
+        - settings
+    put:
+      description: Replaces the OAuth settings. Turning OAuth off refuses every OAuth access token at once; the grants stay listed until they are revoked. With dry_run=true it only validates. Recorded in the audit log as settings.oauth_updated.
+      operationId: update-oauth-settings
+      parameters:
+        - description: Validate the settings without saving them
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the settings without saving them
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOAuthSettingsInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateOAuthSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Change the OAuth settings
+      tags:
+        - settings
   /api/v1/settings/oidc:
     get:
       description: The provider config without the client secret (only client_secret_set), the redirect URI to register at the provider and the linked identities.

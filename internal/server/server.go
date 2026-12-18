@@ -46,6 +46,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/oauth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/osv"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/privdrop"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
@@ -314,6 +315,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// P16b Ruling 32: the identity services come after the scanner and the token store.
 	tokens := authz.NewTokens(st, now)
 	ssoSvc := sso.New(sso.Options{Store: st, Box: box, Now: now, Log: log})
+	oauthSvc := oauth.New(oauth.Options{
+		Store: st, Tokens: tokens, Events: notifySvc, Metrics: m, Now: now, Log: log, Version: version.Version,
+		Audit: func(ctx context.Context, actor authz.Principal, ip, action, kind, id string, details map[string]any) {
+			if err := auditLog.Record(ctx, actor, ip, action, kind, id, details); err != nil {
+				log.Error("record audit entry", "action", action, "error", err)
+			}
+		},
+	})
 	// Static sites: Load points every site's current link at its live version before nginx starts. Site events go
 	// to notify directly (the Tee below is for proxy and certificate events). The sites service reads hosts through
 	// svc.ListHosts, never under the proxy mutex, so SetOnApplied does not call it (Ruling 27). HTTPClient stays
@@ -500,6 +509,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	notifyWG.Go(func() { notifySvc.Run(notifyCtx) })
 	bg.Go(func() { sweepSessions(bgCtx, sessions, loginIPs, now, log) })
 	bg.Go(func() { refreshAdminAccess(bgCtx, st, gate, log) })
+	bg.Go(func() { oauthSvc.Run(bgCtx) }) // hourly prune; stops before notify (it publishes events)
 	anWG.Go(func() { an.Run(anCtx) })
 	storeWG.Go(func() { errs.RunStore(storeCtx) })
 	prodWG.Go(func() { errs.Run(prodCtx) })
@@ -578,6 +588,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Passkeys: auth.NewPasskeys(st, users, now),
 		Tokens:   tokens,
 		SSO:      ssoSvc,
+		OAuth:    oauthSvc,
 		Audit:    auditLog,
 		Proxy:    svc,
 		Certs:    certsSvc,
@@ -647,6 +658,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		_, _ = w.Write([]byte("ok"))
 	}
 	ui := webui.Handler()
+	oauthHandler := oauthSvc.Handler(func(r *http.Request) (string, bool) { return api.AdminOrigin(r.Context()) })
 	// newMux builds the routes of one listener. NPME_METRICS_PUBLIC opens /metrics only on the admin port, where
 	// the IP allowlist applies; through the admin socket (admin host) /metrics always needs metrics:read.
 	newMux := func(metricsPublic bool) *http.ServeMux {
@@ -655,6 +667,10 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		mux.Handle("GET /metrics", api.MetricsAuth(deps, metricsPublic, headWithoutBody(m.Handler())))
 		mux.Handle("/api/", bodyLimit(apiHandler))
 		mux.Handle("/mcp", mcpHandler)
+		// OAuth endpoints (P16b Ruling 12): they answer 404 without an admin request, so on the admin port.
+		for _, p := range oauth.Paths {
+			mux.Handle(p, oauthHandler)
+		}
 		mux.Handle("/", ui)
 		return mux
 	}

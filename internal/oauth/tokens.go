@@ -30,7 +30,7 @@ const (
 	reuseGrace = 10 * time.Second
 
 	// EventClientAuthorized is published when a code is exchanged for a new grant (Ruling 23).
-	EventClientAuthorized = "oauth.client_authorized"
+	EventClientAuthorized = events.OAuthClientAuthorized
 )
 
 // ErrTokenInvalid: the bearer value is no valid, unexpired access token of an active grant for this resource.
