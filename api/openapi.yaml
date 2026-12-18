@@ -2496,13 +2496,19 @@ components:
           format: uri
           readOnly: true
           type: string
+        check_id:
+          description: ID of the check for get-site-release-check; empty in a dry run
+          type: string
         dry_run:
           type: boolean
         error:
           type: string
         result:
-          description: not_modified, unchanged, deployed, failed, rate_limited or skipped; empty in a dry run
+          description: not_modified, unchanged, deployed, failed, rate_limited or skipped; empty in a dry run and while the check runs
           type: string
+        running:
+          description: "The check still runs (202): poll get-site-release-check with check_id"
+          type: boolean
         tag:
           description: Tag of the newest release
           type: string
@@ -2514,6 +2520,8 @@ components:
         - tag
         - error
         - dry_run
+        - check_id
+        - running
       type: object
     CheckUptimeMonitorOutputBody:
       additionalProperties: false
@@ -8081,6 +8089,51 @@ components:
         - header
         - cidrs
       type: object
+    ProxyProfileSuggestionBody:
+      additionalProperties: false
+      properties:
+        address:
+          description: Address the requests came from (the proxy, for example cloudflared)
+          type: string
+        header:
+          description: "CF-Connecting-IP or X-Forwarded-For: the header the requests carried (never its value)"
+          type: string
+        last_seen:
+          format: date-time
+          type: string
+        profile:
+          $ref: "#/components/schemas/ProxyProfileInputBody"
+          description: "An enabled profile that trusts this address: create it with create-proxy-profile"
+        requests:
+          description: Such requests in the last 24 hours
+          format: int64
+          type: integer
+      required:
+        - address
+        - header
+        - requests
+        - last_seen
+        - profile
+      type: object
+    ProxyProfileSuggestionsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ProxyProfileSuggestionsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        suggestions:
+          items:
+            $ref: "#/components/schemas/ProxyProfileSuggestionBody"
+          type:
+            - array
+            - "null"
+      required:
+        - suggestions
+      type: object
     PublicDayBody:
       additionalProperties: false
       properties:
@@ -8412,11 +8465,15 @@ components:
           description: "GitHub's rate limit: no request before this time"
           format: date-time
           type: string
+        running:
+          description: A check (poller or check-site-release) runs now
+          type: boolean
       required:
         - last_result
         - deployed_tag
         - failures
         - last_error
+        - running
       type: object
     ReleaseSummaryBody:
       additionalProperties: false
@@ -18685,6 +18742,29 @@ paths:
       summary: Create a proxy profile
       tags:
         - proxy-profiles
+  /api/v1/proxy-profiles/suggestions:
+    get:
+      description: "Addresses that sent at least 50 requests in the last 24 hours with CF-Connecting-IP or X-Forwarded-For while no enabled proxy profile trusts them: npme logs these addresses instead of the visitors. Each entry has the profile that would trust it (create it with create-proxy-profile); npme never trusts an address by itself. Counted in memory since the start."
+      operationId: list-proxy-profile-suggestions
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProxyProfileSuggestionsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List proxies that no profile trusts
+      tags:
+        - proxy-profiles
   /api/v1/proxy-profiles/{id}:
     delete:
       description: Needs settings:write.
@@ -20615,7 +20695,7 @@ paths:
         - sites
   /api/v1/sites/{id}/release-source/check:
     post:
-      description: Asks GitHub for the newest release and deploys it when it is new, also when the source is disabled or skips a failing release. At most 10 checks per minute in the instance (429 rate_limited).
+      description: "Asks GitHub for the newest release and deploys it when it is new, also when the source is disabled or skips a failing release. At most 10 checks per minute in the instance (429 rate_limited). The check runs on in the background: with async=true the answer is 202 with check_id at once; otherwise the request waits for the outcome, and a request with a deadline (an MCP call ends after 55 seconds) answers 202 with check_id shortly before it. Poll get-site-release-check with check_id until running is false."
       operationId: check-site-release
       parameters:
         - description: Site ID or name
@@ -20631,6 +20711,13 @@ paths:
           name: dry_run
           schema:
             description: Check the change without saving it
+            type: boolean
+        - description: Answer 202 with check_id at once; the check runs on. Poll get-site-release-check for the outcome
+          explode: false
+          in: query
+          name: async
+          schema:
+            description: Answer 202 with check_id at once; the check runs on. Poll get-site-release-check for the outcome
             type: boolean
       responses:
         "200":
@@ -20649,6 +20736,44 @@ paths:
         - bearer: []
         - session: []
       summary: Check GitHub for a new release now
+      tags:
+        - sites
+  /api/v1/sites/{id}/release-source/checks/{check}:
+    get:
+      description: 202 with running true while the check of check-site-release runs, then 200 with its outcome. Checks are kept 15 minutes after they ended (404 not_found afterwards).
+      operationId: get-site-release-check
+      parameters:
+        - description: Site ID or name
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Site ID or name
+            type: string
+        - description: check_id of check-site-release
+          in: path
+          name: check
+          required: true
+          schema:
+            description: check_id of check-site-release
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckReleaseOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the outcome of a release check
       tags:
         - sites
   /api/v1/sites/{id}/rollback:

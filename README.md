@@ -1599,21 +1599,21 @@ Metrics: `npme_crowdsec_*` (see [Metrics](#metrics)). The audit log records `set
 
 npme serves the Model Context Protocol at `/mcp` (Streamable HTTP, stateless, JSON responses, POST only), on the admin port and through the admin host. Every tool runs one REST operation in process, so permissions, validation, errors and the audit log are the same as for the REST API.
 
-npme has 183 tools. Tools by group (an agent only sees the tools its token allows):
+npme has 185 tools. Tools by group (an agent only sees the tools its token allows):
 
 | Group | Tools |
 |---|---|
 | Hosts | `list_hosts`, `get_host`, `create_host`, `update_host`, `delete_host`, `enable_host`, `disable_host` |
 | Access lists | `list_access_lists`, `get_access_list`, `create_access_list`, `update_access_list`, `delete_access_list` |
 | Networks | `list_networks`, `get_network`, `create_network`, `update_network`, `delete_network` |
-| Proxy profiles | `list_proxy_profiles`, `get_proxy_profile`, `create_proxy_profile`, `update_proxy_profile`, `delete_proxy_profile` |
+| Proxy profiles | `list_proxy_profiles`, `get_proxy_profile`, `create_proxy_profile`, `update_proxy_profile`, `delete_proxy_profile`, `list_proxy_profile_suggestions` |
 | Certificates | `list_certificates`, `get_certificate`, `create_certificate`, `update_certificate`, `delete_certificate`, `renew_certificate` |
 | DNS providers and credentials | `list_dns_providers`, `get_dns_provider`, `list_dns_credentials`, `get_dns_credential`, `create_dns_credential`, `update_dns_credential`, `delete_dns_credential`, `test_dns_credential` |
 | Analytics | `get_analytics_summary`, `get_analytics_timeseries`, `get_analytics_top`, `list_analytics_requests`, `get_analytics_settings`, `update_analytics_settings` |
 | Notifications | `list_notification_event_types`, `list_notification_channel_types`, `list_notification_channels`, `get_notification_channel`, `create_notification_channel`, `update_notification_channel`, `delete_notification_channel`, `test_notification_channel`, `list_notification_rules`, `get_notification_rule`, `create_notification_rule`, `update_notification_rule`, `delete_notification_rule`, `list_notification_events`, `get_notification_settings`, `update_notification_settings`, `get_update_status` |
 | Uptime | `list_uptime_monitors`, `get_uptime_monitor`, `create_uptime_monitor`, `update_uptime_monitor`, `delete_uptime_monitor`, `pause_uptime_monitor`, `resume_uptime_monitor`, `check_uptime_monitor`, `list_uptime_results`, `get_uptime_history`, `list_uptime_incidents`, `get_uptime_overview`, `get_uptime_settings`, `update_uptime_settings`, `list_status_pages`, `get_status_page`, `create_status_page`, `update_status_page`, `delete_status_page` |
 | Errors | `list_error_groups`, `list_errors`, `get_error_timeseries`, `list_error_incidents`, `get_error_settings`, `update_error_settings` |
-| Sites | `list_sites`, `get_site`, `create_site`, `update_site`, `delete_site`, `list_site_versions`, `activate_site_version`, `rollback_site`, `delete_site_version`, `create_site_upload_url`, `get_site_release_source`, `put_site_release_source`, `delete_site_release_source`, `check_site_release`, `get_site_workflow`, `get_sites_settings`, `update_sites_settings` |
+| Sites | `list_sites`, `get_site`, `create_site`, `update_site`, `delete_site`, `list_site_versions`, `activate_site_version`, `rollback_site`, `delete_site_version`, `create_site_upload_url`, `get_site_release_source`, `put_site_release_source`, `delete_site_release_source`, `check_site_release`, `get_site_release_check`, `get_site_workflow`, `get_sites_settings`, `update_sites_settings` |
 | Apps | `list_apps`, `get_app`, `create_app`, `update_app`, `delete_app`, `start_app`, `stop_app`, `restart_app`, `get_app_logs`, `put_app_env`, `list_app_versions`, `create_app_upload_url`, `build_app_version`, `get_app_build_log`, `activate_app_version`, `rollback_app`, `delete_app_version`, `get_app_resources`, `get_app_workflow`, `get_apps_system`, `get_apps_settings`, `update_apps_settings`, `list_runtimes`, `install_runtime`, `delete_runtime` |
 | Git builds | `list_git_sources`, `get_git_source`, `create_git_source`, `update_git_source`, `delete_git_source`, `rotate_git_source_key`, `test_git_source`, `detect_git_source`, `trigger_build`, `list_builds`, `get_build`, `get_build_log`, `cancel_build`, `list_previews`, `delete_preview`, `clear_build_cache`, `get_build_settings`, `update_build_settings` |
 | Security | `get_security_overview`, `list_security_findings`, `get_security_finding`, `list_security_packages`, `scan_security`, `get_security_settings`, `update_security_settings` |

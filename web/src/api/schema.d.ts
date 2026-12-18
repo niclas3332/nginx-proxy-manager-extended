@@ -2440,6 +2440,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/proxy-profiles/suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List proxies that no profile trusts
+         * @description Addresses that sent at least 50 requests in the last 24 hours with CF-Connecting-IP or X-Forwarded-For while no enabled proxy profile trusts them: npme logs these addresses instead of the visitors. Each entry has the profile that would trust it (create it with create-proxy-profile); npme never trusts an address by itself. Counted in memory since the start.
+         */
+        get: operations["list-proxy-profile-suggestions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/proxy-profiles/{id}": {
         parameters: {
             query?: never;
@@ -3209,9 +3229,29 @@ export interface paths {
         put?: never;
         /**
          * Check GitHub for a new release now
-         * @description Asks GitHub for the newest release and deploys it when it is new, also when the source is disabled or skips a failing release. At most 10 checks per minute in the instance (429 rate_limited).
+         * @description Asks GitHub for the newest release and deploys it when it is new, also when the source is disabled or skips a failing release. At most 10 checks per minute in the instance (429 rate_limited). The check runs on in the background: with async=true the answer is 202 with check_id at once; otherwise the request waits for the outcome, and a request with a deadline (an MCP call ends after 55 seconds) answers 202 with check_id shortly before it. Poll get-site-release-check with check_id until running is false.
          */
         post: operations["check-site-release"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sites/{id}/release-source/checks/{check}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the outcome of a release check
+         * @description 202 with running true while the check of check-site-release runs, then 200 with its outcome. Checks are kept 15 minutes after they ended (404 not_found afterwards).
+         */
+        get: operations["get-site-release-check"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -5167,10 +5207,14 @@ export interface components {
              * @example https://example.com/api/v1/schemas/CheckReleaseOutputBody.json
              */
             readonly $schema?: string;
+            /** @description ID of the check for get-site-release-check; empty in a dry run */
+            check_id: string;
             dry_run: boolean;
             error: string;
-            /** @description not_modified, unchanged, deployed, failed, rate_limited or skipped; empty in a dry run */
+            /** @description not_modified, unchanged, deployed, failed, rate_limited or skipped; empty in a dry run and while the check runs */
             result: string;
+            /** @description The check still runs (202): poll get-site-release-check with check_id */
+            running: boolean;
             /** @description Tag of the newest release */
             tag: string;
             /** @description The stored version when result is deployed */
@@ -8142,6 +8186,30 @@ export interface components {
             /** @example Cloudflare */
             name: string;
         };
+        ProxyProfileSuggestionBody: {
+            /** @description Address the requests came from (the proxy, for example cloudflared) */
+            address: string;
+            /** @description CF-Connecting-IP or X-Forwarded-For: the header the requests carried (never its value) */
+            header: string;
+            /** Format: date-time */
+            last_seen: string;
+            /** @description An enabled profile that trusts this address: create it with create-proxy-profile */
+            profile: components["schemas"]["ProxyProfileInputBody"];
+            /**
+             * Format: int64
+             * @description Such requests in the last 24 hours
+             */
+            requests: number;
+        };
+        ProxyProfileSuggestionsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ProxyProfileSuggestionsOutputBody.json
+             */
+            readonly $schema?: string;
+            suggestions: components["schemas"]["ProxyProfileSuggestionBody"][] | null;
+        };
         PublicDayBody: {
             /** @example 2026-12-17 */
             date: string;
@@ -8315,6 +8383,8 @@ export interface components {
              * @description GitHub's rate limit: no request before this time
              */
             rate_limited_until?: string;
+            /** @description A check (poller or check-site-release) runs now */
+            running: boolean;
         };
         ReleaseSummaryBody: {
             deployed_tag: string;
@@ -16031,6 +16101,35 @@ export interface operations {
             };
         };
     };
+    "list-proxy-profile-suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyProfileSuggestionsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "get-proxy-profile": {
         parameters: {
             query?: never;
@@ -17975,11 +18074,47 @@ export interface operations {
             query?: {
                 /** @description Check the change without saving it */
                 dry_run?: boolean;
+                /** @description Answer 202 with check_id at once; the check runs on. Poll get-site-release-check for the outcome */
+                async?: boolean;
             };
             header?: never;
             path: {
                 /** @description Site ID or name */
                 id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckReleaseOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-site-release-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+                /** @description check_id of check-site-release */
+                check: string;
             };
             cookie?: never;
         };
