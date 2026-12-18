@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -237,6 +238,38 @@ func TestLimits(t *testing.T) {
 	}{{"yarn.lock", yc.Bytes()}, {"bun.lock", bn.Bytes()}} {
 		if _, _, err := Parse(c.name, c.data); err != ErrTooManyPackages {
 			t.Errorf("%s: err %v, want the package cap error", c.name, err)
+		}
+	}
+}
+
+// A-C-1: flow-style YAML at the size cap is refused before yaml.v3 builds its node tree (gigabytes without the bound).
+func TestYAMLNodeBomb(t *testing.T) {
+	fill := func(prefix, unit, suffix string) []byte {
+		var b bytes.Buffer
+		b.WriteString(prefix)
+		for b.Len()+len(unit)+len(suffix) <= MaxFileBytes {
+			b.WriteString(unit)
+		}
+		b.WriteString(suffix)
+		return b.Bytes()
+	}
+	for _, c := range []struct {
+		name string
+		data []byte
+	}{
+		{"pnpm-lock.yaml", fill("lockfileVersion: '9.0'\ndependencies: {", "a,", "a}\n")},
+		{"yarn.lock", fill("__metadata:\n  version: 8\n", "x: [a,a,a,a,a,a,a,a,a,a,a,a,a,a,a,a,a,a,a,a]\n", "")},
+	} {
+		runtime.GC()
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		_, _, err := Parse(c.name, c.data)
+		runtime.ReadMemStats(&after)
+		if err == nil || !strings.Contains(err.Error(), "too complex") {
+			t.Errorf("%s: err %v, want the too complex refusal", c.name, err)
+		}
+		if n := after.TotalAlloc - before.TotalAlloc; n > 16<<20 {
+			t.Errorf("%s: allocated %d MiB", c.name, n>>20)
 		}
 	}
 }
