@@ -22,6 +22,9 @@ import (
 const (
 	StateKey       = "backup.state"
 	LastRestoreKey = "backup.last_restore"
+	// commitKey is written in the restore transaction with the stage id: a retry that finds it knows the
+	// configuration is already restored and never moves site files back.
+	commitKey = "backup.restore_stage"
 )
 
 // Texts of the app fix-up (Ruling 12).
@@ -45,10 +48,10 @@ var errCrash = errors.New("backup: simulated crash")
 
 // ApplyPending runs a confirmed restore (Ruling 8) while npme does not serve and holds <data>/npme.lock. Without
 // pending.json it removes every stage folder and returns false, nil. Each step checks its own state first, so a
-// restore interrupted by a crash completes at the next call. A failure before the commit moves the site files back,
-// renames pending.json to failed-<time>.json and returns the error; after the commit the configuration stays
-// restored (a failed analytics copy gives status partial). audit (may be nil) is called with the live store and the
-// result once the restore is finished or failed.
+// restore interrupted by a crash or a cancelled ctx keeps pending.json and completes at the next call. A failure
+// before the commit moves the site files back, renames pending.json to failed-<time>.json and returns the error;
+// after the commit the configuration stays restored (a failed analytics copy gives status partial). audit (may be
+// nil) is called with the live store and the result once the restore is finished or failed.
 func (e *Engine) ApplyPending(ctx context.Context, audit func(ctx context.Context, st *store.Store, p Pending, r Result)) (bool, error) {
 	b, err := os.ReadFile(e.pendingPath())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -72,17 +75,27 @@ func (e *Engine) ApplyPending(ctx context.Context, audit func(ctx context.Contex
 	if err != nil {
 		return false, e.fail(ctx, st, p, "", err, audit)
 	}
-	e.log().Info("restore: applying", "backup", p.Backup, "stage", p.StageID)
-	res := Result{Backup: p.Backup, PreRestore: p.PreRestore, IncludeAnalytics: p.IncludeAnalytics}
-	committed, err := e.apply(ctx, st, p, dir, &res)
-	if errors.Is(err, errCrash) {
-		return false, err
+	mark, _, err := st.KVGet(ctx, commitKey)
+	if err != nil {
+		return false, fmt.Errorf("restore: read the restore state: %w", err)
 	}
-	if err != nil && !committed {
+	committed := mark == p.StageID
+	e.log().Info("restore: applying", "backup", p.Backup, "stage", p.StageID, "resumed_after_commit", committed)
+	res := Result{Backup: p.Backup, PreRestore: p.PreRestore, IncludeAnalytics: p.IncludeAnalytics}
+	committed, err = e.apply(ctx, st, p, dir, committed, &res)
+	if err != nil {
+		if errors.Is(err, errCrash) || committed || ctx.Err() != nil ||
+			errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			// interrupted (or failed after the commit): pending.json stays, the next start continues
+			e.log().Warn("restore interrupted; it continues at the next start", "backup", p.Backup, "err", err)
+			return committed, err
+		}
 		return false, e.fail(ctx, st, p, dir, err, audit)
 	}
 
-	// (d) finish: the old site files go, the result is recorded, then the request and the stage are removed
+	// (d) finish: the old site files go, the result is recorded, then the request, the commit marker and the stage
+	// are removed. These short steps also run when ctx was cancelled meanwhile.
+	dctx := context.WithoutCancel(ctx)
 	if err := os.RemoveAll(filepath.Join(dir, "sites.old")); err != nil {
 		e.log().Warn("restore: remove the old site files", "err", err)
 	}
@@ -90,9 +103,12 @@ func (e *Engine) ApplyPending(ctx context.Context, audit func(ctx context.Contex
 	if res.Status == "" {
 		res.Status = "ok"
 	}
-	e.recordResult(ctx, st, p, res, audit)
+	e.recordResult(dctx, st, p, res, audit)
 	if err := os.Remove(e.pendingPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return true, fmt.Errorf("restore: remove the restore request: %w", err)
+	}
+	if _, err := st.DB.ExecContext(dctx, st.Rebind(`DELETE FROM kv WHERE key = ?`), commitKey); err != nil {
+		e.log().Warn("restore: remove the commit marker", "err", err)
 	}
 	if err := e.removeStages(); err != nil {
 		e.log().Warn("restore: remove the stage", "err", err)
@@ -101,30 +117,46 @@ func (e *Engine) ApplyPending(ctx context.Context, audit func(ctx context.Contex
 	return true, nil
 }
 
-// apply runs steps (a) to (c) of Ruling 8. committed reports whether the configuration transaction committed.
-func (e *Engine) apply(ctx context.Context, st *store.Store, p Pending, dir string, res *Result) (committed bool, err error) {
+// apply runs steps (a) to (c) of Ruling 8. done says the configuration transaction committed in an earlier run:
+// then (a) and (b) are skipped. committed reports whether the configuration is restored.
+func (e *Engine) apply(ctx context.Context, st *store.Store, p Pending, dir string, done bool, res *Result) (committed bool, err error) {
 	var stage Stage
 	b, err := os.ReadFile(filepath.Join(dir, stageInfoFile))
+	if err == nil {
+		err = json.Unmarshal(b, &stage)
+	}
 	if err != nil {
-		return false, fmt.Errorf("restore: the prepared restore is gone: %w", err)
+		if !done {
+			return false, fmt.Errorf("restore: the prepared restore is gone: %w", err)
+		}
+		e.log().Warn("restore: the stage is gone after the commit; analytics are not restored", "err", err)
+		res.IncludeAnalytics = false
+		return true, nil
 	}
-	if err := json.Unmarshal(b, &stage); err != nil {
-		return false, fmt.Errorf("restore: read the stage: %w", err)
-	}
-	if err := e.swapSites(dir); err != nil {
-		return false, fmt.Errorf("restore: swap the site files: %w", err)
-	}
-	if e.applyFail == "after_sites_swap" {
-		return false, errCrash
-	}
-	if err := e.replaceConfig(ctx, st, dir); err != nil {
-		return false, err
-	}
-	if e.applyFail == "after_commit" {
-		return true, errCrash
+	if !done {
+		if err := e.swapSites(dir); err != nil {
+			return false, fmt.Errorf("restore: swap the site files: %w", err)
+		}
+		if e.applyFail == "after_sites_swap" {
+			return false, errCrash
+		}
+		if e.applyFail == "cancel_before_commit" {
+			c, cancel := context.WithCancel(ctx)
+			cancel()
+			ctx = c
+		}
+		if err := e.replaceConfig(ctx, st, dir, p.StageID); err != nil {
+			return false, err
+		}
+		if e.applyFail == "after_commit" {
+			return true, errCrash
+		}
 	}
 	if p.IncludeAnalytics && stage.Manifest.AnalyticsSchema > 0 {
 		if err := e.replaceAnalytics(ctx, dir); err != nil {
+			if ctx.Err() != nil {
+				return true, err
+			}
 			e.log().Error("restore: analytics restore failed; the configuration is restored, run the restore again for analytics", "err", err)
 			res.Status = "partial"
 			res.Error = "the configuration was restored, analytics failed: " + err.Error()
@@ -157,6 +189,7 @@ func (e *Engine) fail(ctx context.Context, st *store.Store, p Pending, dir strin
 }
 
 func (e *Engine) recordResult(ctx context.Context, st *store.Store, p Pending, r Result, audit func(context.Context, *store.Store, Pending, Result)) {
+	ctx = context.WithoutCancel(ctx) // the result and the audit entry are always stored
 	if b, err := json.Marshal(r); err == nil {
 		if err := st.KVSet(ctx, LastRestoreKey, string(b)); err != nil {
 			e.log().Warn("restore: store the result", "err", err)
@@ -255,8 +288,9 @@ func (e *Engine) unswapSites(dir string) error {
 }
 
 // replaceConfig is step (b): one transaction replaces every config table with the stage, keeps the live
-// backup.state and backup.last_restore, sets the admin port to network (F12) and runs the app fix-up (Ruling 12).
-func (e *Engine) replaceConfig(ctx context.Context, st *store.Store, dir string) error {
+// backup.state and backup.last_restore, sets the admin port to network (F12), runs the app fix-up (Ruling 12) and
+// writes the commit marker.
+func (e *Engine) replaceConfig(ctx context.Context, st *store.Store, dir, stageID string) error {
 	// store.Open migrates the stage too, in case npme was updated between preparing and applying
 	stage, err := store.Open(ctx, config.DriverSQLite, "file:"+filepath.Join(dir, stageConfigDB))
 	if err != nil {
@@ -301,12 +335,18 @@ func (e *Engine) replaceConfig(ctx context.Context, st *store.Store, dir string)
 	if err := st.KVSetTx(ctx, tx, adminnet.AccessKey, string(adminnet.AccessNetwork)); err != nil {
 		return err
 	}
+	if err := st.KVSetTx(ctx, tx, commitKey, stageID); err != nil {
+		return err
+	}
 	names := map[string]bool{}
 	for _, t := range tables {
 		names[t.Name] = true
 	}
 	if err := e.fixApps(ctx, tx, st.Dialect, names); err != nil {
 		return fmt.Errorf("restore: app fix-up: %w", err)
+	}
+	if e.applyFail == "fail_before_commit" {
+		return errors.New("restore: simulated failure before the commit")
 	}
 	return tx.Commit()
 }

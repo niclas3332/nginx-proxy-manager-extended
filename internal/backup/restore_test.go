@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -242,22 +243,66 @@ func emptyRestoreDir(t *testing.T, e *Engine) {
 }
 
 func TestApplyResumes(t *testing.T) {
-	for _, hook := range []string{"after_sites_swap", "after_commit"} {
-		t.Run(hook, func(t *testing.T) {
+	// first run stops (crash hook or cancelled ctx), the retry (with its own hook) completes
+	for _, c := range [][2]string{
+		{"after_sites_swap", ""},
+		{"after_commit", ""},
+		{"after_commit", "fail_before_commit"}, // a retry after the commit never redoes or undoes the commit
+		{"cancel_before_commit", ""},
+	} {
+		t.Run(c[0]+"/"+c[1], func(t *testing.T) {
 			r := newRestoreEnv(t, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "npme.db"))
 			r.backupAndChange(t)
-			r.e.applyFail = hook
-			if _, err := r.e.ApplyPending(context.Background(), r.audit); err == nil {
-				t.Fatal("no error from the crash")
+			r.e.applyFail = c[0]
+			_, err := r.e.ApplyPending(context.Background(), r.audit)
+			if err == nil {
+				t.Fatal("no error from the interruption")
 			}
-			r.e.applyFail = ""
+			if c[0] == "cancel_before_commit" && !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v", err)
+			}
+			if _, err := os.Stat(r.e.pendingPath()); err != nil {
+				t.Fatalf("pending.json gone after an interruption: %v", err)
+			}
+			r.e.applyFail = c[1]
 			applied, err := r.e.ApplyPending(context.Background(), r.audit)
 			if err != nil || !applied {
 				t.Fatalf("apply: %v %v", applied, err)
 			}
 			r.checkRestored(t)
+			if v, found, _ := r.st.KVGet(context.Background(), commitKey); found {
+				t.Fatalf("commit marker left: %s", v)
+			}
 		})
 	}
+
+	// a failure before the commit changes nothing and records the failure
+	t.Run("fail_before_commit", func(t *testing.T) {
+		r := newRestoreEnv(t, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "npme.db"))
+		r.backupAndChange(t)
+		r.e.applyFail = "fail_before_commit"
+		if applied, err := r.e.ApplyPending(context.Background(), r.audit); err == nil || applied {
+			t.Fatalf("apply: %v %v", applied, err)
+		}
+		var id string
+		if err := r.st.DB.QueryRow(`SELECT id FROM hosts`).Scan(&id); err != nil || id != "h2" {
+			t.Fatalf("hosts changed: %q %v", id, err)
+		}
+		if b, err := os.ReadFile(r.sitePath()); err != nil || string(b) != "v2" {
+			t.Fatalf("site file: %q %v", b, err)
+		}
+		ents, _ := os.ReadDir(r.e.restoreDir())
+		if len(ents) != 1 || ents[0].IsDir() || !strings.HasPrefix(ents[0].Name(), "failed-") {
+			t.Fatalf("restore folder: %v", ents)
+		}
+		var res Result
+		if err := json.Unmarshal([]byte(r.kv(t, "backup.last_restore")), &res); err != nil || res.Status != "failed" {
+			t.Fatalf("last_restore: %+v %v", res, err)
+		}
+		if r.audits != 1 {
+			t.Fatalf("audit called %d times", r.audits)
+		}
+	})
 }
 
 func TestRestoreFixesApps(t *testing.T) {

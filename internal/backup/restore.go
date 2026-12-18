@@ -11,9 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
+	"modernc.org/sqlite"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
@@ -165,7 +167,7 @@ func (e *Engine) buildStage(ctx context.Context, dir string, m Manifest) (Summar
 	sum := Summary{CreatedAt: m.CreatedAt, NPMEVersion: m.NPMEVersion, ConfigSchema: m.ConfigSchema,
 		Counts: map[string]int64{}, SitesBytes: m.Sites.Bytes}
 	cfgPath := filepath.Join(dir, stageConfigDB)
-	cur, err := loadStage(ctx, ConfigSet, cfgPath, dir, m)
+	cur, err := e.loadStage(ctx, ConfigSet, cfgPath, dir, m)
 	if err != nil {
 		return Summary{}, err
 	}
@@ -177,7 +179,7 @@ func (e *Engine) buildStage(ctx context.Context, dir string, m Manifest) (Summar
 		sum.Counts[t] = m.Tables["config/"+t]
 	}
 	if m.AnalyticsSchema > 0 {
-		if _, err := loadStage(ctx, AnalyticsSet, filepath.Join(dir, stageAnalyticsDB), dir, m); err != nil {
+		if _, err := e.loadStage(ctx, AnalyticsSet, filepath.Join(dir, stageAnalyticsDB), dir, m); err != nil {
 			return Summary{}, err
 		}
 		sum.HasAnalytics = true
@@ -221,15 +223,33 @@ func openStage(ctx context.Context, set Set, path string, version int64) (stageD
 
 // loadStage builds one stage database: schema at the backup's version, every table file of the set in parent first
 // order in one transaction (row counts checked against the manifest), then the remaining migrations. It returns
-// the schema version after migrating.
-func loadStage(ctx context.Context, set Set, path, dir string, m Manifest) (int64, error) {
+// the schema version after migrating. The disk needs the size of the table files plus 256 MiB free first; a full
+// disk while loading is ErrStorageFull, never ErrInvalid.
+func (e *Engine) loadStage(ctx context.Context, set Set, path, dir string, m Manifest) (int64, error) {
 	sub, goose, version := "config", "goose_db_version", m.ConfigSchema
 	if set == AnalyticsSet {
 		sub, goose, version = "analytics", "an_goose_db_version", m.AnalyticsSchema
 	}
+	var need int64
+	ents, err := os.ReadDir(filepath.Join(dir, sub))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return 0, err
+	}
+	for _, d := range ents {
+		if fi, err := d.Info(); err == nil {
+			need += fi.Size()
+		}
+	}
+	free, err := e.free(dir)
+	if err != nil {
+		return 0, fmt.Errorf("read free disk space: %w", err)
+	}
+	if free < need+minFreeBytes {
+		return 0, ErrStorageFull
+	}
 	sdb, err := openStage(ctx, set, path, version)
 	if err != nil {
-		return 0, fmt.Errorf("build the restore database: %w", err)
+		return 0, storageErr(fmt.Errorf("build the restore database: %w", err))
 	}
 	defer sdb.close()
 	got, err := store.SchemaVersion(ctx, sdb.db, goose)
@@ -250,10 +270,6 @@ func loadStage(ctx context.Context, set Set, path, dir string, m Manifest) (int6
 		}
 	}
 	// every table file must belong to a known table and be listed in the manifest, and the other way round
-	ents, err := os.ReadDir(filepath.Join(dir, sub))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return 0, err
-	}
 	files := map[string]bool{}
 	for _, d := range ents {
 		t, _ := strings.CutSuffix(d.Name(), ".jsonl")
@@ -285,6 +301,9 @@ func loadStage(ctx context.Context, set Set, path, dir string, m Manifest) (int6
 			if ctx.Err() != nil {
 				return 0, ctx.Err()
 			}
+			if isDiskFull(err) {
+				return 0, storageErr(err)
+			}
 			return 0, invalid("%v", err)
 		}
 		if want := m.Tables[sub+"/"+t.Name]; n != want {
@@ -292,12 +311,30 @@ func loadStage(ctx context.Context, set Set, path, dir string, m Manifest) (int6
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, err
+		return 0, storageErr(err)
 	}
 	if err := sdb.migrate(ctx); err != nil {
-		return 0, fmt.Errorf("migrate the restore database: %w", err)
+		return 0, storageErr(fmt.Errorf("migrate the restore database: %w", err))
 	}
 	return store.SchemaVersion(ctx, sdb.db, goose)
+}
+
+// isDiskFull reports a full disk: ENOSPC or SQLite's SQLITE_FULL ("database or disk is full").
+func isDiskFull(err error) bool {
+	var se *sqlite.Error
+	if errors.As(err, &se) && se.Code()&0xff == 13 { // SQLITE_FULL
+		return true
+	}
+	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT) ||
+		strings.Contains(err.Error(), "database or disk is full")
+}
+
+// storageErr maps a full disk to ErrStorageFull and returns other errors as they are.
+func storageErr(err error) error {
+	if err != nil && isDiskFull(err) {
+		return fmt.Errorf("%w: %v", ErrStorageFull, err)
+	}
+	return err
 }
 
 func loadFile(ctx context.Context, tx *sql.Tx, t Table, path string) (int64, error) {
