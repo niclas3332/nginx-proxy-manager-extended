@@ -42,7 +42,7 @@ export function RestartWait({ onFailed, onNotApplied }: { onFailed: (message: st
     const finish = (applied: boolean) => {
       if (applied) {
         queryClient.clear();
-        void navigate("/login?restored=1", { replace: true });
+        void navigate(`/login?restored=1&next=${encodeURIComponent("/backups")}`, { replace: true });
         return;
       }
       void queryClient.invalidateQueries();
