@@ -1,0 +1,305 @@
+package sso
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+)
+
+// FlowKind tells a sign-in from linking an identity to the logged-in account.
+type FlowKind string
+
+const (
+	FlowLogin FlowKind = "login"
+	FlowLink  FlowKind = "link"
+)
+
+const (
+	flowTTL      = 10 * time.Minute
+	maxFlows     = 64
+	pendingTTL   = 5 * time.Minute
+	maxPending   = 64
+	maxSubject   = 255
+	maxLabel     = 200
+	maxLogLength = 200
+)
+
+// Result is a finished flow: the verified identity and the flow's data.
+type Result struct {
+	Kind            FlowKind
+	Issuer, Subject string
+	Label           string // display label of the identity (never used to find the account)
+	Next            string // login flows: the path to return to, as given to Begin
+	UserID          string // link flows: the account that started the flow
+}
+
+type flow struct {
+	kind                  FlowKind
+	state, nonce, cookie  string
+	verifier, redirectURI string
+	next, userID          string
+	issuer, clientID      string
+	created               time.Time
+}
+
+type pending struct {
+	userID  string
+	created time.Time
+}
+
+// random returns a 128-bit (or more) random value (base32 text, 26 characters).
+func random() string { return rand.Text() }
+
+// oauthConfig returns the x/oauth2 config of cfg; public clients (no secret) send the client ID in the form.
+func oauthConfig(p *oidc.Provider, cfg Config, secret, redirectURI string) *oauth2.Config {
+	ep := p.Endpoint()
+	if secret == "" {
+		ep.AuthStyle = oauth2.AuthStyleInParams
+	}
+	return &oauth2.Config{ClientID: cfg.ClientID, ClientSecret: secret, Endpoint: ep, RedirectURL: redirectURI,
+		Scopes: []string{oidc.ScopeOpenID, "profile", "email"}}
+}
+
+// Begin starts a flow and returns the URL of the IdP and the flow cookie value. next is kept for login flows,
+// userID for link flows. ErrUnavailable when OIDC is off, ErrProvider when discovery fails.
+func (s *Service) Begin(ctx context.Context, kind FlowKind, redirectURI, next, userID string) (authURL, flowCookie string, err error) {
+	cfg, secret, err := s.load(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	if !cfg.Enabled || cfg.Issuer == "" || cfg.ClientID == "" {
+		return "", "", ErrUnavailable
+	}
+	p, err := s.providerFor(ctx, cfg.Issuer)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %w", ErrProvider, err)
+	}
+	f := &flow{kind: kind, state: random(), nonce: random(), cookie: random(), verifier: oauth2.GenerateVerifier(),
+		redirectURI: redirectURI, next: next, userID: userID, issuer: cfg.Issuer, clientID: cfg.ClientID, created: s.now()}
+	authURL = oauthConfig(p, cfg, secret, redirectURI).AuthCodeURL(f.state,
+		oauth2.S256ChallengeOption(f.verifier), oidc.Nonce(f.nonce))
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sweepLocked()
+	if len(s.flows) >= maxFlows { // drop the oldest
+		var oldest *flow
+		for _, o := range s.flows {
+			if oldest == nil || o.created.Before(oldest.created) {
+				oldest = o
+			}
+		}
+		delete(s.flows, oldest.state)
+	}
+	s.flows[f.state] = f
+	return authURL, f.cookie, nil
+}
+
+// sweepLocked removes expired flows and pending TOTP logins. s.mu is held.
+func (s *Service) sweepLocked() {
+	now := s.now()
+	for k, f := range s.flows {
+		if now.Sub(f.created) >= flowTTL {
+			delete(s.flows, k)
+		}
+	}
+	for k, p := range s.pending {
+		if now.Sub(p.created) >= pendingTTL {
+			delete(s.pending, k)
+		}
+	}
+}
+
+// take removes and returns the flow of state when the cookie matches and it is not expired.
+func (s *Service) take(state, cookie string) (*flow, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, ok := s.flows[state]
+	if !ok {
+		return nil, false
+	}
+	if subtle.ConstantTimeCompare([]byte(f.cookie), []byte(cookie)) != 1 {
+		// another browser's cookie: the flow stays for its owner
+		return nil, false
+	}
+	delete(s.flows, state)
+	return f, s.now().Sub(f.created) < flowTTL
+}
+
+var errorCodePattern = regexp.MustCompile(`^[a-z_]{1,64}$`)
+
+// Finish checks the IdP redirect back (query q with code, state, iss, error) against the flow of flowCookie and
+// returns the verified identity. The flow is single use. On an error after the flow was found, the Result still
+// carries Kind, Next and UserID, so the caller can answer like the flow (login or link page).
+func (s *Service) Finish(ctx context.Context, flowCookie string, q url.Values, redirectURI string) (Result, error) {
+	state := q.Get("state")
+	if state == "" || flowCookie == "" {
+		return Result{}, ErrStateInvalid
+	}
+	f, ok := s.take(state, flowCookie)
+	if f == nil {
+		return Result{}, ErrStateInvalid
+	}
+	res := Result{Kind: f.kind, Next: f.next, UserID: f.userID}
+	if !ok || f.redirectURI != redirectURI {
+		return res, ErrStateInvalid
+	}
+	if e := q.Get("error"); e != "" {
+		desc := q.Get("error_description")
+		if len(desc) > maxLogLength {
+			desc = strings.ToValidUTF8(desc[:maxLogLength], "")
+		}
+		code := "error"
+		if errorCodePattern.MatchString(e) {
+			code = e
+		}
+		s.log.Debug("oidc: the identity provider answered with an error", "error", code, "description", desc)
+		return res, fmt.Errorf("%w: %s", ErrProvider, code)
+	}
+	cfg, secret, err := s.load(ctx)
+	if err != nil {
+		return res, err
+	}
+	if !cfg.Enabled {
+		return res, ErrUnavailable
+	}
+	if cfg.Issuer != f.issuer || cfg.ClientID != f.clientID {
+		return res, ErrStateInvalid // config changed during the flow
+	}
+	if iss, sent := q["iss"]; sent && (len(iss) != 1 || iss[0] != cfg.Issuer) { // RFC 9207 mix-up defence
+		return res, ErrStateInvalid
+	}
+	code := q.Get("code")
+	if code == "" {
+		return res, ErrStateInvalid
+	}
+	p, err := s.providerFor(ctx, cfg.Issuer)
+	if err != nil {
+		return res, fmt.Errorf("%w: %w", ErrProvider, err)
+	}
+	tctx, cancel := context.WithTimeout(ctx, httpTimeout)
+	defer cancel()
+	cctx, rec := s.clientContext(tctx)
+	tok, err := oauthConfig(p, cfg, secret, redirectURI).Exchange(cctx, code, oauth2.VerifierOption(f.verifier))
+	if err != nil {
+		class := errorClass(err, rec)
+		var re *oauth2.RetrieveError
+		if errors.As(err, &re) && errorCodePattern.MatchString(re.ErrorCode) {
+			class += " " + re.ErrorCode
+		}
+		s.log.Debug("oidc: token request failed", "class", class)
+		return res, fmt.Errorf("%w: token request: %s", ErrProvider, class)
+	}
+	raw, _ := tok.Extra("id_token").(string)
+	if raw == "" {
+		return res, fmt.Errorf("%w: no ID token", ErrProvider)
+	}
+	idt, err := p.Verifier(&oidc.Config{ClientID: cfg.ClientID, Now: s.now}).Verify(cctx, raw)
+	if err != nil {
+		s.log.Debug("oidc: ID token rejected", "class", verifyClass(err))
+		return res, fmt.Errorf("%w: ID token %s", ErrProvider, verifyClass(err))
+	}
+	if subtle.ConstantTimeCompare([]byte(idt.Nonce), []byte(f.nonce)) != 1 {
+		return res, ErrStateInvalid
+	}
+	var claims struct {
+		AZP               string `json:"azp"`
+		PreferredUsername string `json:"preferred_username"`
+		Email             string `json:"email"`
+		Name              string `json:"name"`
+	}
+	if err := idt.Claims(&claims); err != nil {
+		return res, fmt.Errorf("%w: ID token claims", ErrProvider)
+	}
+	if claims.AZP != "" && claims.AZP != cfg.ClientID {
+		return res, fmt.Errorf("%w: ID token for another client", ErrProvider)
+	}
+	if idt.Subject == "" || len(idt.Subject) > maxSubject {
+		return res, fmt.Errorf("%w: ID token subject", ErrProvider)
+	}
+	res.Issuer, res.Subject = cfg.Issuer, idt.Subject
+	for _, v := range []string{claims.PreferredUsername, claims.Email, claims.Name} {
+		if v = cleanLabel(v); v != "" {
+			res.Label = v
+			break
+		}
+	}
+	return res, nil
+}
+
+// verifyClass names why an ID token was rejected.
+func verifyClass(err error) string {
+	var expired *oidc.TokenExpiredError
+	switch {
+	case errors.As(err, &expired):
+		return "expired"
+	case strings.Contains(err.Error(), "audience"):
+		return "for another audience"
+	case strings.Contains(err.Error(), "different provider"):
+		return "from another issuer"
+	}
+	return "invalid"
+}
+
+// cleanLabel removes control characters and cuts v to 200 characters.
+func cleanLabel(v string) string {
+	v = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(v, ""))
+	v = strings.TrimSpace(v)
+	if r := []rune(v); len(r) > maxLabel {
+		v = string(r[:maxLabel])
+	}
+	return v
+}
+
+// HoldTOTP stores a login that waits for the TOTP code (5 min, single use) and returns its cookie value.
+func (s *Service) HoldTOTP(userID string) (cookie string) {
+	cookie = random()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sweepLocked()
+	if len(s.pending) >= maxPending {
+		var oldestKey string
+		var oldest *pending
+		for k, p := range s.pending {
+			if oldest == nil || p.created.Before(oldest.created) {
+				oldestKey, oldest = k, p
+			}
+		}
+		delete(s.pending, oldestKey)
+	}
+	s.pending[cookie] = &pending{userID: userID, created: s.now()}
+	return cookie
+}
+
+// TakeTOTP returns the user of a held login once; false when unknown or expired.
+func (s *Service) TakeTOTP(cookie string) (userID string, ok bool) {
+	if cookie == "" {
+		return "", false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, found := s.pending[cookie]
+	if !found {
+		return "", false
+	}
+	delete(s.pending, cookie)
+	if s.now().Sub(p.created) >= pendingTTL {
+		return "", false
+	}
+	return p.userID, true
+}
