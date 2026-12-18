@@ -101,6 +101,24 @@ func (x *Sessions) Lookup(ctx context.Context, token string) (Session, error) {
 	return sess, nil
 }
 
+// Active reports whether the session with sessionID exists for userID and is neither expired nor idle too long.
+// Unlike Lookup it takes the ID, not the cookie token, and does not touch last_seen_at.
+func (x *Sessions) Active(ctx context.Context, sessionID, userID string) (bool, error) {
+	var owner string
+	var lastSeen, expiry int64
+	err := x.s.DB.QueryRowContext(ctx, x.s.Rebind("SELECT user_id, last_seen_at, expires_at FROM sessions WHERE id = ?"),
+		sessionID).Scan(&owner, &lastSeen, &expiry)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	now := x.now().UTC()
+	return owner == userID && !now.After(time.UnixMilli(expiry).UTC()) &&
+		now.Sub(time.UnixMilli(lastSeen).UTC()) <= sessionIdleTimeout, nil
+}
+
 func (x *Sessions) Revoke(ctx context.Context, sessionID string) error {
 	_, err := x.s.DB.ExecContext(ctx, x.s.Rebind("DELETE FROM sessions WHERE id = ?"), sessionID)
 	return err

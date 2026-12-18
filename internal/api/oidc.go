@@ -47,6 +47,7 @@ type beginOIDCLoginInput struct {
 
 type beginOIDCLinkInput struct {
 	clientInfo
+	Session string `cookie:"__Host-npme_session"`
 }
 
 type oidcRedirectOutput struct {
@@ -279,7 +280,7 @@ func registerOIDC(h huma.API, d Deps) {
 		if wait, ok := starts.take(limitKey(in.ip)); !ok {
 			return nil, tooManyAttempts(wait)
 		}
-		return d.beginOIDC(ctx, sso.FlowLogin, redirectURI, safeNext(in.Body.Next), "")
+		return d.beginOIDC(ctx, sso.FlowLogin, redirectURI, safeNext(in.Body.Next), "", "")
 	})
 
 	Register(h, huma.Operation{
@@ -293,7 +294,18 @@ func registerOIDC(h huma.API, d Deps) {
 		if err != nil {
 			return nil, err
 		}
-		return d.beginOIDC(ctx, sso.FlowLink, redirectURI, "", p.UserID)
+		// The flow is bound to this session: it finishes only while the session is still valid (a reset-admin
+		// that deletes the sessions also ends a link flow started with a stolen one).
+		sess, err := d.Sessions.Lookup(ctx, in.Session)
+		if err != nil || sess.UserID != p.UserID {
+			if err != nil && !errors.Is(err, auth.ErrSessionInvalid) {
+				d.Log.Error("begin oidc link: look up session", "error", err)
+				return nil, internalError()
+			}
+			return nil, Err(http.StatusForbidden, "session_required", "This operation is only available to a logged-in user.",
+				"Log in with your username and password first.")
+		}
+		return d.beginOIDC(ctx, sso.FlowLink, redirectURI, "", p.UserID, sess.ID)
 	})
 
 	Register(h, huma.Operation{
@@ -310,12 +322,12 @@ func registerOIDC(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "finish-oidc-totp", Method: http.MethodPost, Path: "/api/v1/auth/oidc/totp",
 		Summary: "Finish an OIDC sign-in with the TOTP code", Tags: []string{"auth"},
-		Description: "Second step of an OIDC sign-in when the account has TOTP. The pending sign-in is valid once, for 5 minutes: " +
-			"after a wrong code (401 totp_invalid) sign in with the provider again. Errors: 409 oidc_unavailable (not through the " +
-			"admin host), 401 oidc_state_invalid (expired or used), 429 too_many_attempts. Needs the header X-NPME-Request: 1.",
+		Description: "Second step of an OIDC sign-in when the account has TOTP. The pending sign-in is valid for 5 minutes and allows up to " +
+			"5 wrong codes (401 totp_invalid, each counted like a failed login); after the 5th wrong code, or when it expired, sign " +
+			"in with the provider again. Errors: 409 oidc_unavailable (not through the admin host), 401 oidc_state_invalid " +
+			"(expired, used or ended), 429 too_many_attempts. Needs the header X-NPME-Request: 1.",
 	}, OpMeta{Public: true}, func(ctx context.Context, in *finishOIDCTOTPInput) (*oidcSessionOutput, error) {
-		cfg, _, err := d.oidcReady(ctx)
-		if err != nil {
+		if _, _, err := d.oidcReady(ctx); err != nil {
 			return nil, err
 		}
 		key := limitKey(in.ip)
@@ -331,24 +343,40 @@ func registerOIDC(h huma.API, d Deps) {
 				map[string]any{"method": "oidc", "reason": reason})
 			return nil, perr
 		}
-		userID, ok := d.SSO.TakeTOTP(in.Cookie)
+		userID, linkID, ok := d.SSO.TOTPUser(in.Cookie)
 		if !ok {
 			return fail("state_invalid", oidcStateInvalid())
 		}
-		user, err := d.Users.GetByID(ctx, userID)
+		// The link must still exist (npme reset-admin deletes the links while this login waits).
+		link, err := d.SSO.Link(ctx, linkID)
+		var user auth.User
+		if err == nil && link.UserID == userID {
+			user, err = d.Users.GetByID(ctx, userID)
+		} else if err == nil {
+			err = sso.ErrNotLinked
+		}
+		if errors.Is(err, sso.ErrNotLinked) || errors.Is(err, auth.ErrNotFound) {
+			d.SSO.TOTPResult(in.Cookie, true)
+			return fail("state_invalid", oidcStateInvalid())
+		}
 		if err != nil {
-			d.Log.Error("oidc totp: load user", "error", err)
+			d.Log.Error("oidc totp: load link and user", "error", err)
 			return nil, internalError()
 		}
 		err = d.TOTP.Verify(ctx, user.ID, in.Body.TOTPCode)
-		if errors.Is(err, auth.ErrTOTPInvalid) || errors.Is(err, auth.ErrTOTPReplay) {
+		switch {
+		case errors.Is(err, auth.ErrTOTPInvalid), errors.Is(err, auth.ErrTOTPReplay):
+			d.SSO.TOTPResult(in.Cookie, false)
 			return fail("totp_failed", totpInvalid())
-		}
-		if err != nil {
+		case errors.Is(err, auth.ErrTOTPNotEnrolled): // TOTP was turned off while this login waited
+			d.SSO.TOTPResult(in.Cookie, true)
+			return nil, oidcStateInvalid()
+		case err != nil:
 			d.Log.Error("oidc totp: verify", "error", err)
 			return nil, internalError()
 		}
-		sess, err := d.oidcLoggedIn(ctx, user, cfg.Issuer, in.ip, in.ua)
+		d.SSO.TOTPResult(in.Cookie, true)
+		sess, err := d.oidcLoggedIn(ctx, user, link, in.ip, in.ua)
 		if err != nil {
 			return nil, err
 		}
@@ -494,8 +522,8 @@ func discoveryClass(err error) string {
 	return "unknown error"
 }
 
-func (d Deps) beginOIDC(ctx context.Context, kind sso.FlowKind, redirectURI, next, userID string) (*oidcRedirectOutput, error) {
-	authURL, cookie, err := d.SSO.Begin(ctx, kind, redirectURI, next, userID)
+func (d Deps) beginOIDC(ctx context.Context, kind sso.FlowKind, redirectURI, next, userID, sessionID string) (*oidcRedirectOutput, error) {
+	authURL, cookie, err := d.SSO.Begin(ctx, kind, redirectURI, next, userID, sessionID)
 	switch {
 	case errors.Is(err, sso.ErrUnavailable):
 		return nil, oidcUnavailable("")
@@ -511,10 +539,13 @@ func (d Deps) beginOIDC(ctx context.Context, kind sso.FlowKind, redirectURI, nex
 	return out, nil
 }
 
-// oidcLoggedIn records a finished OIDC sign-in and starts the session.
-func (d Deps) oidcLoggedIn(ctx context.Context, user auth.User, issuer, ip, ua string) (*sessionOutput, error) {
+// oidcLoggedIn records a finished OIDC sign-in with link (also its last_login_at) and starts the session.
+func (d Deps) oidcLoggedIn(ctx context.Context, user auth.User, link sso.Link, ip, ua string) (*sessionOutput, error) {
+	if err := d.SSO.TouchLink(ctx, link.ID); err != nil {
+		d.Log.Error("oidc login: touch link", "error", err)
+	}
 	d.record(ctx, authz.SessionPrincipal(user.ID, user.Username), ip, "auth.login", "user", user.ID,
-		map[string]any{"method": "oidc", "issuer": issuer})
+		map[string]any{"method": "oidc", "issuer": link.Issuer})
 	d.loginSeen(ctx, user, ip, ua, "oidc")
 	return d.startSession(ctx, user, ip, ua)
 }
@@ -570,6 +601,15 @@ func (d Deps) oidcCallback(ctx context.Context, in *oidcCallbackInput) *oidcCall
 	}
 
 	if res.Kind == sso.FlowLink {
+		active, err := d.Sessions.Active(ctx, res.SessionID, res.UserID)
+		if err != nil {
+			d.Log.Error("oidc link: check session", "error", err)
+			return redirect(sso.FlowLink, "oidc_state_invalid")
+		}
+		if !active { // the session that started the flow ended (logout, password change, reset-admin)
+			failed = true
+			return redirect(sso.FlowLink, "oidc_state_invalid")
+		}
 		user, err := d.Users.GetByID(ctx, res.UserID)
 		if err != nil {
 			d.Log.Error("oidc link: load user", "error", err)
@@ -600,16 +640,13 @@ func (d Deps) oidcCallback(ctx context.Context, in *oidcCallbackInput) *oidcCall
 		d.Log.Error("oidc login: load link", "error", err)
 		return redirect(sso.FlowLogin, "oidc_provider_error")
 	}
-	if err := d.SSO.TouchLink(ctx, link.ID); err != nil {
-		d.Log.Error("oidc login: touch link", "error", err)
-	}
 	next := safeNext(res.Next)
 	if user.TOTPEnabled {
-		out.SetCookie = []http.Cookie{oidcCookieFor(d.SSO.HoldTOTP(user.ID), oidcTOTPMaxAge)}
+		out.SetCookie = []http.Cookie{oidcCookieFor(d.SSO.HoldTOTP(user.ID, link.ID), oidcTOTPMaxAge)}
 		out.Location = "/login?step=oidc_totp&next=" + url.QueryEscape(next)
 		return out
 	}
-	sess, err := d.oidcLoggedIn(ctx, user, res.Issuer, in.ip, in.ua)
+	sess, err := d.oidcLoggedIn(ctx, user, link, in.ip, in.ua)
 	if err != nil {
 		return redirect(sso.FlowLogin, "oidc_provider_error")
 	}

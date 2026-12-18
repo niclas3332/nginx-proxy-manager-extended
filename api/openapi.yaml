@@ -13388,6 +13388,11 @@ paths:
     post:
       description: Works only through the admin host while OIDC is on (else 409 oidc_unavailable). Returns the URL of the identity provider; after the sign-in there the identity is linked and the browser returns to /account?oidc=linked.
       operationId: begin-oidc-link
+      parameters:
+        - in: cookie
+          name: __Host-npme_session
+          schema:
+            type: string
       responses:
         "200":
           content:
@@ -13503,7 +13508,7 @@ paths:
         - auth
   /api/v1/auth/oidc/totp:
     post:
-      description: "Second step of an OIDC sign-in when the account has TOTP. The pending sign-in is valid once, for 5 minutes: after a wrong code (401 totp_invalid) sign in with the provider again. Errors: 409 oidc_unavailable (not through the admin host), 401 oidc_state_invalid (expired or used), 429 too_many_attempts. Needs the header X-NPME-Request: 1."
+      description: "Second step of an OIDC sign-in when the account has TOTP. The pending sign-in is valid for 5 minutes and allows up to 5 wrong codes (401 totp_invalid, each counted like a failed login); after the 5th wrong code, or when it expired, sign in with the provider again. Errors: 409 oidc_unavailable (not through the admin host), 401 oidc_state_invalid (expired, used or ended), 429 too_many_attempts. Needs the header X-NPME-Request: 1."
       operationId: finish-oidc-totp
       parameters:
         - in: cookie

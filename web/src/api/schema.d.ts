@@ -713,7 +713,7 @@ export interface paths {
         put?: never;
         /**
          * Finish an OIDC sign-in with the TOTP code
-         * @description Second step of an OIDC sign-in when the account has TOTP. The pending sign-in is valid once, for 5 minutes: after a wrong code (401 totp_invalid) sign in with the provider again. Errors: 409 oidc_unavailable (not through the admin host), 401 oidc_state_invalid (expired or used), 429 too_many_attempts. Needs the header X-NPME-Request: 1.
+         * @description Second step of an OIDC sign-in when the account has TOTP. The pending sign-in is valid for 5 minutes and allows up to 5 wrong codes (401 totp_invalid, each counted like a failed login); after the 5th wrong code, or when it expired, sign in with the provider again. Errors: 409 oidc_unavailable (not through the admin host), 401 oidc_state_invalid (expired, used or ended), 429 too_many_attempts. Needs the header X-NPME-Request: 1.
          */
         post: operations["finish-oidc-totp"];
         delete?: never;
@@ -11052,7 +11052,9 @@ export interface operations {
             query?: never;
             header?: never;
             path?: never;
-            cookie?: never;
+            cookie?: {
+                "__Host-npme_session"?: string;
+            };
         };
         requestBody?: never;
         responses: {

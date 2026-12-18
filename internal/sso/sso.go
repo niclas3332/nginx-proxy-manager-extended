@@ -32,7 +32,12 @@ var (
 	ErrDiscovery = errors.New("sso: discovery failed")
 )
 
-const providerTTL = time.Hour
+const (
+	providerTTL = time.Hour
+	// failedTTL: a failed discovery is answered from memory for this long, so unauthenticated sign-in starts do not
+	// each send a request to a provider that is down.
+	failedTTL = 30 * time.Second
+)
 
 // Options configure a Service.
 type Options struct {
@@ -56,6 +61,9 @@ type Service struct {
 	provider *oidc.Provider // cached discovery + key set of provIssuer
 	provAt   time.Time
 	provIss  string
+	failErr  error // last failed discovery of failIss, at failAt
+	failIss  string
+	failAt   time.Time
 	flows    map[string]*flow    // by state
 	pending  map[string]*pending // TOTP step after a login, by cookie
 }
@@ -95,14 +103,23 @@ func (s *Service) providerFor(ctx context.Context, issuer string) (*oidc.Provide
 		s.mu.Unlock()
 		return p, nil
 	}
-	s.mu.Unlock()
-	p, err := s.discover(ctx, issuer)
-	if err != nil {
+	if s.failErr != nil && s.failIss == issuer && s.now().Sub(s.failAt) < failedTTL {
+		err := s.failErr
+		s.mu.Unlock()
 		return nil, err
 	}
-	s.mu.Lock()
-	s.provider, s.provIss, s.provAt = p, issuer, s.now()
 	s.mu.Unlock()
+	p, err := s.discover(ctx, issuer)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err != nil {
+		if ctx.Err() == nil { // a cancelled request says nothing about the provider
+			s.failErr, s.failIss, s.failAt = err, issuer, s.now()
+		}
+		return nil, err
+	}
+	s.provider, s.provIss, s.provAt = p, issuer, s.now()
+	s.failErr = nil
 	return p, nil
 }
 
@@ -124,5 +141,6 @@ func (s *Service) discover(ctx context.Context, issuer string) (*oidc.Provider, 
 func (s *Service) dropProvider() {
 	s.mu.Lock()
 	s.provider, s.provIss = nil, ""
+	s.failErr, s.failIss = nil, ""
 	s.mu.Unlock()
 }

@@ -124,6 +124,20 @@ func TestOIDCEndpoints(t *testing.T) {
 		t.Fatalf("flow cookie not cleared: %v", c)
 	}
 
+	// A link flow ends with the session that started it (logout, reset-admin).
+	other := f.sessionCookie(t)
+	authURL, flow = begin("/api/v1/auth/oidc/link", "", other)
+	sess, err := f.deps.Sessions.Lookup(ctx, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.deps.Sessions.Revoke(ctx, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rec := callback(authURL, flow, true); location(rec) != "/account?oidc_error=oidc_state_invalid" {
+		t.Fatalf("link after the session ended: %s", location(rec))
+	}
+
 	// Link through the session, then sign in.
 	authURL, flow = begin("/api/v1/auth/oidc/link", "", session)
 	if rec := callback(authURL, flow, true); location(rec) != "/account?oidc=linked" {
@@ -175,12 +189,22 @@ func TestOIDCEndpoints(t *testing.T) {
 	}
 	wantProblem(do("POST", "/api/v1/auth/oidc/totp", `{"totp_code":"000000"}`, true, "", hold), 429, "too_many_attempts")
 	f.deps.Limiter.Reset(key)
-	hold = totpLogin()
+	// After a wrong code the same pending login takes the right one.
 	next, _ := totp.GenerateCode(secret, time.Now().Add(30*time.Second))
 	rec = do("POST", "/api/v1/auth/oidc/totp", `{"totp_code":"`+next+`"}`, true, "", hold)
 	if rec.Code != 200 || cookieOf(rec, sessionCookie) == nil {
 		t.Fatalf("totp: %d %s", rec.Code, rec.Body)
 	}
+	wantProblem(do("POST", "/api/v1/auth/oidc/totp", `{"totp_code":"`+next+`"}`, true, "", hold), 401, "oidc_state_invalid")
+	// 5 wrong codes end the pending login.
+	f.deps.Limiter.Reset(key)
+	hold = totpLogin()
+	for range 5 {
+		wantProblem(do("POST", "/api/v1/auth/oidc/totp", `{"totp_code":"000000"}`, true, "", hold), 401, "totp_invalid")
+	}
+	f.deps.Limiter.Reset(key)
+	later, _ := totp.GenerateCode(secret, time.Now().Add(60*time.Second))
+	wantProblem(do("POST", "/api/v1/auth/oidc/totp", `{"totp_code":"`+later+`"}`, true, "", hold), 401, "oidc_state_invalid")
 
 	entries, err := f.deps.Audit.List(ctx, 200, nil)
 	if err != nil {

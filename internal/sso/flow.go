@@ -28,6 +28,7 @@ const (
 	flowTTL      = 10 * time.Minute
 	maxFlows     = 64
 	pendingTTL   = 5 * time.Minute
+	maxTOTPFails = 5 // wrong codes per pending login
 	maxPending   = 64
 	maxSubject   = 255
 	maxLabel     = 200
@@ -41,6 +42,7 @@ type Result struct {
 	Label           string // display label of the identity (never used to find the account)
 	Next            string // login flows: the path to return to, as given to Begin
 	UserID          string // link flows: the account that started the flow
+	SessionID       string // link flows: the session that started the flow
 }
 
 type flow struct {
@@ -48,12 +50,15 @@ type flow struct {
 	state, nonce, cookie  string
 	verifier, redirectURI string
 	next, userID          string
+	sessionID             string
 	issuer, clientID      string
 	created               time.Time
 }
 
 type pending struct {
 	userID  string
+	linkID  string
+	fails   int
 	created time.Time
 }
 
@@ -71,8 +76,9 @@ func oauthConfig(p *oidc.Provider, cfg Config, secret, redirectURI string) *oaut
 }
 
 // Begin starts a flow and returns the URL of the IdP and the flow cookie value. next is kept for login flows,
-// userID for link flows. ErrUnavailable when OIDC is off, ErrProvider when discovery fails.
-func (s *Service) Begin(ctx context.Context, kind FlowKind, redirectURI, next, userID string) (authURL, flowCookie string, err error) {
+// userID and sessionID (the session that starts it) for link flows. ErrUnavailable when OIDC is off, ErrProvider
+// when discovery fails.
+func (s *Service) Begin(ctx context.Context, kind FlowKind, redirectURI, next, userID, sessionID string) (authURL, flowCookie string, err error) {
 	cfg, secret, err := s.load(ctx)
 	if err != nil {
 		return "", "", err
@@ -85,7 +91,7 @@ func (s *Service) Begin(ctx context.Context, kind FlowKind, redirectURI, next, u
 		return "", "", fmt.Errorf("%w: %w", ErrProvider, err)
 	}
 	f := &flow{kind: kind, state: random(), nonce: random(), cookie: random(), verifier: oauth2.GenerateVerifier(),
-		redirectURI: redirectURI, next: next, userID: userID, issuer: cfg.Issuer, clientID: cfg.ClientID, created: s.now()}
+		redirectURI: redirectURI, next: next, userID: userID, sessionID: sessionID, issuer: cfg.Issuer, clientID: cfg.ClientID, created: s.now()}
 	authURL = oauthConfig(p, cfg, secret, redirectURI).AuthCodeURL(f.state,
 		oauth2.S256ChallengeOption(f.verifier), oidc.Nonce(f.nonce))
 
@@ -150,7 +156,7 @@ func (s *Service) Finish(ctx context.Context, flowCookie string, q url.Values, r
 	if f == nil {
 		return Result{}, ErrStateInvalid
 	}
-	res := Result{Kind: f.kind, Next: f.next, UserID: f.userID}
+	res := Result{Kind: f.kind, Next: f.next, UserID: f.userID, SessionID: f.sessionID}
 	if !ok || f.redirectURI != redirectURI {
 		return res, ErrStateInvalid
 	}
@@ -224,6 +230,9 @@ func (s *Service) Finish(ctx context.Context, flowCookie string, q url.Values, r
 	if claims.AZP != "" && claims.AZP != cfg.ClientID {
 		return res, fmt.Errorf("%w: ID token for another client", ErrProvider)
 	}
+	if len(idt.Audience) > 1 && claims.AZP == "" { // OIDC Core 3.1.3.7: several audiences need azp
+		return res, fmt.Errorf("%w: ID token for several audiences without azp", ErrProvider)
+	}
 	if idt.Subject == "" || len(idt.Subject) > maxSubject {
 		return res, fmt.Errorf("%w: ID token subject", ErrProvider)
 	}
@@ -266,8 +275,9 @@ func cleanLabel(v string) string {
 	return v
 }
 
-// HoldTOTP stores a login that waits for the TOTP code (5 min, single use) and returns its cookie value.
-func (s *Service) HoldTOTP(userID string) (cookie string) {
+// HoldTOTP stores a login with linkID that waits for the TOTP code (5 min, at most 5 wrong codes) and returns its
+// cookie value.
+func (s *Service) HoldTOTP(userID, linkID string) (cookie string) {
 	cookie = random()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -282,24 +292,41 @@ func (s *Service) HoldTOTP(userID string) (cookie string) {
 		}
 		delete(s.pending, oldestKey)
 	}
-	s.pending[cookie] = &pending{userID: userID, created: s.now()}
+	s.pending[cookie] = &pending{userID: userID, linkID: linkID, created: s.now()}
 	return cookie
 }
 
-// TakeTOTP returns the user of a held login once; false when unknown or expired.
-func (s *Service) TakeTOTP(cookie string) (userID string, ok bool) {
+// TOTPUser returns the user and link of a held login without using it up; false when unknown or expired.
+func (s *Service) TOTPUser(cookie string) (userID, linkID string, ok bool) {
 	if cookie == "" {
-		return "", false
+		return "", "", false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	p, found := s.pending[cookie]
 	if !found {
-		return "", false
+		return "", "", false
 	}
-	delete(s.pending, cookie)
 	if s.now().Sub(p.created) >= pendingTTL {
-		return "", false
+		delete(s.pending, cookie)
+		return "", "", false
 	}
-	return p.userID, true
+	return p.userID, p.linkID, true
+}
+
+// TOTPResult ends a held login after success (or when it can no longer finish); a wrong code ends it at the 5th.
+func (s *Service) TOTPResult(cookie string, done bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, found := s.pending[cookie]
+	if !found {
+		return
+	}
+	if done {
+		delete(s.pending, cookie)
+		return
+	}
+	if p.fails++; p.fails >= maxTOTPFails {
+		delete(s.pending, cookie)
+	}
 }

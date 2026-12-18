@@ -3,6 +3,7 @@ package sso_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -116,7 +117,7 @@ func TestFlow(t *testing.T) {
 		}
 		begin := func() (string, string) {
 			t.Helper()
-			authURL, cookie, err := svc.Begin(ctx, sso.FlowLogin, redirectURI, "/hosts", "")
+			authURL, cookie, err := svc.Begin(ctx, sso.FlowLogin, redirectURI, "/hosts", "", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -155,16 +156,18 @@ func TestFlow(t *testing.T) {
 			claims func(c map[string]any)
 			query  func(q url.Values)
 			want   error
+			class  string // part of the error text: the provider cases must fail for the named reason
 		}{
 			"wrong nonce":    {claims: func(c map[string]any) { c["nonce"] = "other" }, want: sso.ErrStateInvalid},
-			"other audience": {claims: func(c map[string]any) { c["aud"] = "other-client" }, want: sso.ErrProvider},
-			"azp of another": {claims: func(c map[string]any) { c["aud"] = []string{"npme-test", "other"}; c["azp"] = "other" }, want: sso.ErrProvider},
-			"expired":        {claims: func(c map[string]any) { c["exp"] = time.Now().Add(-time.Minute).Unix() }, want: sso.ErrProvider},
+			"other audience": {claims: func(c map[string]any) { c["aud"] = "other-client" }, want: sso.ErrProvider, class: "another audience"},
+			"azp of another": {claims: func(c map[string]any) { c["aud"] = []string{"npme-test", "other"}; c["azp"] = "other" }, want: sso.ErrProvider, class: "another client"},
+			"several aud":    {claims: func(c map[string]any) { c["aud"] = []string{"npme-test", "other"} }, want: sso.ErrProvider, class: "without azp"},
+			"expired":        {claims: func(c map[string]any) { c["exp"] = time.Now().Add(-time.Minute).Unix() }, want: sso.ErrProvider, class: "expired"},
 			"iss parameter":  {query: func(q url.Values) { q.Set("iss", "https://evil.example.test") }, want: sso.ErrStateInvalid},
-			"access denied":  {query: func(q url.Values) { q.Del("code"); q.Set("error", "access_denied") }, want: sso.ErrProvider},
+			"access denied":  {query: func(q url.Values) { q.Del("code"); q.Set("error", "access_denied") }, want: sso.ErrProvider, class: "access_denied"},
 			"no code":        {query: func(q url.Values) { q.Del("code") }, want: sso.ErrStateInvalid},
 			"other redirect": {query: func(q url.Values) {}, want: sso.ErrStateInvalid},
-			"empty subject":  {claims: func(c map[string]any) { c["sub"] = "" }, want: sso.ErrProvider},
+			"empty subject":  {claims: func(c map[string]any) { c["sub"] = "" }, want: sso.ErrProvider, class: "subject"},
 		} {
 			idp.SetClaims(tc.claims)
 			authURL, cookie := begin()
@@ -176,8 +179,8 @@ func TestFlow(t *testing.T) {
 			if name == "other redirect" {
 				ru = "https://other.example.test/api/v1/auth/oidc/callback"
 			}
-			if _, err := svc.Finish(ctx, cookie, q, ru); !errors.Is(err, tc.want) {
-				t.Errorf("%s: %v, want %v", name, err, tc.want)
+			if _, err := svc.Finish(ctx, cookie, q, ru); !errors.Is(err, tc.want) || !strings.Contains(fmt.Sprint(err), tc.class) {
+				t.Errorf("%s: %v, want %v (%s)", name, err, tc.want, tc.class)
 			}
 		}
 		idp.SetClaims(nil)
@@ -189,16 +192,25 @@ func TestFlow(t *testing.T) {
 			t.Fatalf("old flow: %v", err)
 		}
 
-		hold := svc.HoldTOTP("user-id")
-		if id, ok := svc.TakeTOTP(hold); !ok || id != "user-id" {
-			t.Fatalf("take: %q %v", id, ok)
+		hold := svc.HoldTOTP("user-id", "link-id")
+		for range 4 { // 4 wrong codes keep the pending login
+			if id, link, ok := svc.TOTPUser(hold); !ok || id != "user-id" || link != "link-id" {
+				t.Fatalf("pending login: %q %q %v", id, link, ok)
+			}
+			svc.TOTPResult(hold, false)
 		}
-		if _, ok := svc.TakeTOTP(hold); ok {
+		svc.TOTPResult(hold, false)
+		if _, _, ok := svc.TOTPUser(hold); ok {
+			t.Fatal("pending login after 5 wrong codes")
+		}
+		hold = svc.HoldTOTP("user-id", "link-id")
+		svc.TOTPResult(hold, true)
+		if _, _, ok := svc.TOTPUser(hold); ok {
 			t.Fatal("pending login used twice")
 		}
-		hold = svc.HoldTOTP("user-id")
+		hold = svc.HoldTOTP("user-id", "link-id")
 		clock = clock.Add(6 * time.Minute)
-		if _, ok := svc.TakeTOTP(hold); ok {
+		if _, _, ok := svc.TOTPUser(hold); ok {
 			t.Fatal("pending login after 6 minutes")
 		}
 	})
