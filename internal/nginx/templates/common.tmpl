@@ -127,6 +127,9 @@ map ${{.Var}} ${{.RootVar}} {
     {{- if .HSTS}}
     add_header Strict-Transport-Security "{{.HSTS}}" always;
     {{- end}}
+    {{- if .HTTP3}}
+    add_header Alt-Svc $npme_alt_svc always;
+    {{- end}}
 {{- end}}
 {{- range .SecurityHeaders}}
     add_header {{.Name}} "{{.Value}}" always;

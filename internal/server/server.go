@@ -226,6 +226,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		opts.ErrorLogSocket = errorLogSocket
 		opts.BlockDir = blockDir
 		opts.CrowdSecBlockDir = csBlockDir // always rendered: turning CrowdSec on or off never reloads nginx
+		h3, err := nginx.HasHTTP3(ctx, cfg.NginxBin)
+		switch {
+		case err != nil:
+			log.Warn("cannot read the nginx build options; HTTP/3 is off", "error", err)
+		case !h3:
+			log.Info("nginx has no HTTP/3 module; HTTP/3 is off")
+		}
+		opts.HTTP3 = h3
 	}
 	if cfg.Nginx {
 		check := opts
@@ -250,6 +258,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	svc := proxy.NewService(st, repo, applier, auditLog, []int{cfg.HTTPPort, cfg.HTTPSPort, adminPort})
 	svc.SetLogger(log)
 	svc.SetAdminPort(adminPort)
+	svc.SetHTTPSPort(cfg.HTTPSPort)
 
 	// Analytics: the database closes after the analytics service has stored its last rows (this defer runs after
 	// the background defer below). The hooks are set before the first Apply (startNginx).

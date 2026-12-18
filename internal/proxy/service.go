@@ -120,6 +120,7 @@ type Service struct {
 	audit     *audit.Logger
 	reserved  []int
 	adminPort int // 0 = unknown, no check
+	httpsPort int // 0 = unknown: a UDP stream on it is refused as reserved (invalid_input) only
 	log       *slog.Logger
 	mu        sync.Mutex
 	listening map[string]bool // stream listens ("tcp/53") of the last config that was activated; guarded by mu
@@ -156,6 +157,10 @@ func (s *Service) reloadFailed(action, stage string, hostIDs []string) {
 
 // SetAdminPort sets the admin port a stream host may not forward to on this machine. Call it before the service is used.
 func (s *Service) SetAdminPort(p int) { s.adminPort = p }
+
+// SetHTTPSPort sets nginx's HTTPS port: a UDP stream on it is refused as *PortUnavailableError (HTTP/3 uses the UDP
+// side). Call it before the service is used.
+func (s *Service) SetHTTPSPort(p int) { s.httpsPort = p }
 
 // SetOnApplied sets fn, which gets the stored state after every committed change and every Apply, after the
 // activation attempt (also when it failed: the database is the truth for domains and privacy). It is not called
@@ -399,6 +404,11 @@ func (s *Service) probeStreamPorts(hs, before []hosts.Host) error {
 func (s *Service) checkReserved(ctx context.Context, h *hosts.Host) error {
 	if h.Kind != hosts.KindStream || h.Stream == nil {
 		return nil
+	}
+	if s.httpsPort != 0 && h.Stream.Port == s.httpsPort && h.Stream.Protocol != "tcp" {
+		// wraps a ValidationError on stream.port, so the YAML import blocks it like any reserved port
+		return &PortUnavailableError{Port: s.httpsPort, Proto: "udp",
+			Err: &hosts.ValidationError{Field: "stream.port", Reason: "the UDP side of the HTTPS port serves HTTP/3"}}
 	}
 	if slices.Contains(s.reserved, h.Stream.Port) {
 		return &hosts.ValidationError{Field: "stream.port", Reason: "port is reserved by npme"}

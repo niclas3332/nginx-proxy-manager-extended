@@ -66,6 +66,10 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 		SitesDir: filepath.Join(dir, "sites"), DeploySocket: filepath.Join(dir, "run", "deploy", "deploy.sock"),
 		AppsDir: filepath.Join(dir, "apps"), AppMarkerDir: filepath.Join(dir, "run", "apps"), CrowdSecBlockDir: filepath.Join(dir, "run", "blocks-cs"),
 	}
+	if o.HTTP3, err = HasHTTP3(context.Background(), bin); err != nil { // quic listens and the Alt-Svc maps
+		t.Fatal(err)
+	}
+	t.Logf("HTTP/3 module: %v", o.HTTP3)
 	if _, err := os.Stat("/usr/lib/nginx/modules/ngx_stream_module.so"); err == nil { // checks the stream error_log line too
 		o.StreamModule = "/usr/lib/nginx/modules/ngx_stream_module.so"
 	}

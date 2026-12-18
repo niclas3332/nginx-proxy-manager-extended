@@ -154,8 +154,8 @@ export function TLSSection({
           <SwitchField
             form={form}
             name="tls.http2"
-            label="HTTP/2"
-            help="Faster page loads over HTTPS. Leave on unless a client has problems."
+            label="HTTP/2 and HTTP/3"
+            help="Faster page loads over HTTPS. Leave on unless a client has problems. HTTP/3 needs the UDP port; without it browsers use HTTP/2."
           />
           <SwitchField
             form={form}

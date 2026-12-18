@@ -8961,6 +8961,7 @@ export interface components {
             hsts?: boolean;
             /** @description Add includeSubDomains to HSTS. Needs hsts. */
             hsts_subdomains?: boolean;
+            /** @description Serve HTTP/2, and HTTP/3 when nginx has the HTTP/3 module (QUIC on the UDP side of the HTTPS port, advertised with Alt-Svc; clients that cannot reach the UDP port keep using HTTP/2). Needs certificate_id to take effect. */
             http2?: boolean;
         };
         TokenBody: {

@@ -279,3 +279,17 @@ func TestAdminHostNeedsSettingsWrite(t *testing.T) {
 		t.Fatalf("second admin host: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// TestStreamUDPOnHTTPSPort: the UDP side of the HTTPS port serves HTTP/3, so a UDP stream there is 422 port_unavailable.
+func TestStreamUDPOnHTTPSPort(t *testing.T) {
+	f := newFixture(t)
+	f.deps.Proxy.SetHTTPSPort(8443)
+	bearer := tokenWith(t, f, authz.Grant{Scope: authz.ScopeHostsWrite, Kind: authz.KindAll, ID: "*"})
+	for _, proto := range []string{"udp", "both"} {
+		body := `{"name":"s","kind":"stream","stream":{"port":8443,"protocol":"` + proto + `","forward_host":"10.0.0.5","forward_port":443},"network":{"mode":"everyone"}}`
+		m := wantProblem(t, proto, f.do("POST", "/api/v1/hosts", body, bearer, ""), 422, "port_unavailable")
+		if d, _ := m["detail"].(string); !strings.Contains(d, "the UDP side of the HTTPS port serves HTTP/3") {
+			t.Errorf("%s: detail %q", proto, d)
+		}
+	}
+}

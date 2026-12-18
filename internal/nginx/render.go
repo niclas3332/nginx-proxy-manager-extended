@@ -55,6 +55,9 @@ type Options struct {
 	// CrowdSecBlockDir is the absolute directory of the CrowdSec marker files, checked right after BlockDir in the
 	// same server blocks (P16b Ruling 25). "" = no CrowdSec check.
 	CrowdSecBlockDir string
+	// HTTP3: nginx has the HTTP/3 module (nginx -V lists --with-http_v3_module). Every TLS server of a host with HTTP/2
+	// on (the admin host always) then also listens for QUIC on the HTTPS port and advertises it with Alt-Svc.
+	HTTP3 bool
 	// RedactSnippets renders every custom snippet as a "# snippet hidden" comment. For diffs shown to callers
 	// without hosts:snippets; never for a config that nginx loads.
 	RedactSnippets bool
@@ -158,6 +161,7 @@ type mainView struct {
 type tlsView struct {
 	Cert, Key  string
 	HTTP2      bool
+	HTTP3      bool // QUIC listen + Alt-Svc (Options.HTTP3 and HTTP2)
 	ForceHTTPS bool
 	HSTS       string // header value; "" = no HSTS
 }
@@ -465,9 +469,16 @@ func (r *renderer) renderHost(h hosts.Host) error {
 				v.TLS.HSTS += "; includeSubDomains"
 			}
 		}
-		v.Listens = append(v.Listens, strconv.Itoa(r.o.HTTPSPort)+" ssl")
+		v.TLS.HTTP3 = r.o.HTTP3 && v.TLS.HTTP2
+		addrs := []string{strconv.Itoa(r.o.HTTPSPort)}
 		if r.o.IPv6 {
-			v.Listens = append(v.Listens, "[::]:"+strconv.Itoa(r.o.HTTPSPort)+" ssl")
+			addrs = append(addrs, "[::]:"+strconv.Itoa(r.o.HTTPSPort))
+		}
+		for _, a := range addrs {
+			v.Listens = append(v.Listens, a+" ssl")
+			if v.TLS.HTTP3 { // reuseport only on the default server's quic listen (once per address and port)
+				v.Listens = append(v.Listens, a+" quic")
+			}
 		}
 	}
 
@@ -713,6 +724,9 @@ func (r *renderer) renderStream(h hosts.Host) error {
 	s := h.Stream
 	if s.Protocol != "udp" && (s.Port == r.o.HTTPPort || s.Port == r.o.HTTPSPort) {
 		return &hosts.ValidationError{Field: "stream.port", Reason: "port is used by the HTTP or HTTPS listener"}
+	}
+	if r.o.HTTP3 && s.Protocol != "tcp" && s.Port == r.o.HTTPSPort {
+		return &hosts.ValidationError{Field: "stream.port", Reason: "the UDP side of the HTTPS port serves HTTP/3"}
 	}
 	v := streamView{ID: h.ID, Snippet: r.snippet(h.Snippet), Target: hostPort(s.Host, s.ForwardPort)}
 	for _, proto := range []string{"tcp", "udp"} {

@@ -214,6 +214,46 @@ func TestRenderTLS(t *testing.T) {
 	mustContain(t, "not-ready host", text, "location ^~ /.well-known/acme-challenge/ {", "listen 8080;")
 }
 
+func TestRenderHTTP3(t *testing.T) {
+	a := proxyHost(idA, "10.0.0.5")
+	a.CertificateID, a.TLS = "cert-1", hosts.TLSOptions{HTTP2: true}
+	b := proxyHost(idB, "10.0.0.6")
+	b.Domains, b.CertificateID, b.TLS = []string{"b.example.com"}, "cert-1", hosts.TLSOptions{HTTP2: true}
+	off := proxyHost("0190ab12-0000-7000-8000-00000000000c", "10.0.0.7")
+	off.Domains, off.CertificateID = []string{"off.example.com"}, "cert-1" // HTTP/2 off
+	st := hosts.State{Hosts: []hosts.Host{a, b, off}, ReadyCerts: map[string]bool{"cert-1": true}}
+	o := opts()
+	o.HTTP3 = true
+	f := mustRender(t, st, o)
+
+	text := all(f)
+	// exactly one reuseport per address and port: the default TLS server's quic listens
+	if got := strings.Count(text, "quic reuseport"); got != 2 {
+		t.Errorf("quic reuseport %d times, want 2 (IPv4 and IPv6 of the default server):\n%s", got, text)
+	}
+	conf := string(f["nginx.conf"])
+	mustContain(t, "nginx.conf", conf, "listen 8443 quic reuseport default_server;", "listen [::]:8443 quic reuseport default_server;",
+		`map $http_host $npme_h3_port { "~:(?<p>[0-9]+)$" $p; default 443; }`,
+		`map "$https:$http3" $npme_alt_svc { "on:" 'h3=":$npme_h3_port"; ma=86400'; default ""; }`)
+	for _, id := range []string{idA, idB} {
+		h := string(f["http/"+id+".conf"])
+		mustContain(t, id, h, "listen 8443 ssl;", "listen [::]:8443 ssl;", "http2 on;", "add_header Alt-Svc $npme_alt_svc always;")
+		if strings.Count(h, "listen 8443 quic;") != 1 || strings.Count(h, "listen [::]:8443 quic;") != 1 || strings.Contains(h, "reuseport") {
+			t.Errorf("%s: want one quic listen per address without reuseport:\n%s", id, h)
+		}
+	}
+	if h := string(f["http/"+off.ID+".conf"]); strings.Contains(h, "quic") || strings.Contains(h, "Alt-Svc") {
+		t.Errorf("host with HTTP/2 off has HTTP/3:\n%s", h)
+	}
+
+	text = all(mustRender(t, st, opts())) // nginx without the HTTP/3 module
+	for _, bad := range []string{"quic", "Alt-Svc", "npme_h3_port"} {
+		if strings.Contains(text, bad) {
+			t.Errorf("HTTP3=false renders %q", bad)
+		}
+	}
+}
+
 func TestRenderACMEAndProto(t *testing.T) {
 	h := proxyHost(idA, "10.0.0.5")
 	h.Network = hosts.NetworkPolicy{Mode: "local", Deny: "404"}

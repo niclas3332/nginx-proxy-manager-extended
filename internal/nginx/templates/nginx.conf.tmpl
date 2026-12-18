@@ -88,6 +88,13 @@ http {
     }
     map "$npme_trusted_proxy:$http_x_forwarded_proto" $npme_proto { "1:https" https; "1:http" http; default $scheme; }
     map "$npme_proto:$npme_acme" $npme_need_https { "http:0" 1; default 0; }
+{{- if .HTTP3}}
+    # HTTP/3 is advertised on the port the client connected to (a Docker mapping such as 18443 needs the same UDP port)
+    map $http_host $npme_h3_port { "~:(?<p>[0-9]+)$" $p; default 443; }
+    # sent only over TLS on TCP: an HTTP/3 request has no Host header in nginx (only :authority, port stripped), so
+    # the client keeps the Alt-Svc it got over HTTP/1.1 or HTTP/2; plain HTTP never advertises HTTP/3
+    map "$https:$http3" $npme_alt_svc { "on:" 'h3=":$npme_h3_port"; ma=86400'; default ""; }
+{{- end}}
 {{- if .Resolver}}
 
     resolver {{.Resolver}} valid=10s;
@@ -136,6 +143,12 @@ http {
         listen {{.HTTPSPort}} ssl default_server;
 {{- if .IPv6}}
         listen [::]:{{.HTTPSPort}} ssl default_server;
+{{- end}}
+{{- if .HTTP3}}
+        listen {{.HTTPSPort}} quic reuseport default_server;
+{{- if .IPv6}}
+        listen [::]:{{.HTTPSPort}} quic reuseport default_server;
+{{- end}}
 {{- end}}
         server_name _;
         set $npme_host "";
