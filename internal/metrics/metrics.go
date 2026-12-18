@@ -65,6 +65,11 @@ type Metrics struct {
 
 	securityScans *prometheus.CounterVec
 
+	backupRuns        *prometheus.CounterVec
+	backupLastSuccess prometheus.Gauge
+	backupLastSize    prometheus.Gauge
+	backupsBytes      prometheus.Gauge
+
 	mu    sync.Mutex
 	seen  map[string]struct{} // host IDs that may have per-host series
 	names map[string]string   // host ID → name, as last set by SetHosts
@@ -200,8 +205,29 @@ func New() *Metrics {
 			Name: "npme_security_scans_total",
 			Help: "Vulnerability scans of sites and apps, by result (ok, failed).",
 		}, []string{"result"}),
+		backupRuns: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_backup_runs_total",
+			Help: "Finished backups by kind (manual, scheduled, pre_restore) and result (success, failed).",
+		}, []string{"kind", "result"}),
+		backupLastSuccess: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "npme_backup_last_success_timestamp_seconds",
+			Help: "Unix time of the last successful backup, 0 = never.",
+		}),
+		backupLastSize: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "npme_backup_last_size_bytes",
+			Help: "Size of the last successful backup file.",
+		}),
+		backupsBytes: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "npme_backups_bytes",
+			Help: "Total size of all backup files.",
+		}),
 		seen:  map[string]struct{}{},
 		names: map[string]string{},
+	}
+	for _, k := range []string{"manual", "scheduled", "pre_restore"} {
+		for _, r := range []string{"success", "failed"} {
+			m.backupRuns.WithLabelValues(k, r)
+		}
 	}
 	for _, t := range []string{"site", "app"} {
 		for _, r := range []string{"succeeded", "failed", "cancelled", "superseded"} {
@@ -257,6 +283,7 @@ func New() *Metrics {
 		m.ingestLines, m.ingestDropped, m.ingestLag, m.mcpToolCalls,
 		m.notifyEvents, m.notifyDropped, m.notifyDeliveries, m.uptimeChecks, m.uptimeDropped,
 		m.errorLogLines, m.errorCauses, m.errorsDropped,
+		m.backupRuns, m.backupLastSuccess, m.backupLastSize, m.backupsBytes,
 		m.scannerHits, m.scannerBlocks, m.scannerBlocked,
 		m.siteDeploys, m.siteReleaseChecks,
 		m.appRestarts, m.appBuilds, m.appGuardStops,
@@ -344,6 +371,22 @@ func (m *Metrics) UptimeCheck(monitorType, result string) {
 
 // UptimeRecordsDropped counts uptime records dropped after their write failed repeatedly.
 func (m *Metrics) UptimeRecordsDropped(n int) { m.uptimeDropped.Add(float64(n)) }
+
+// BackupRun counts one finished backup: kind is manual, scheduled or pre_restore, result success or failed.
+func (m *Metrics) BackupRun(kind, result string) { m.backupRuns.WithLabelValues(kind, result).Inc() }
+
+// BackupLastSuccess sets the time of the last successful backup (zero time = never) and its file size.
+func (m *Metrics) BackupLastSuccess(at time.Time, size int64) {
+	if at.IsZero() {
+		m.backupLastSuccess.Set(0)
+	} else {
+		m.backupLastSuccess.Set(float64(at.Unix()))
+	}
+	m.backupLastSize.Set(float64(size))
+}
+
+// BackupsBytes sets the total size of all backup files.
+func (m *Metrics) BackupsBytes(n int64) { m.backupsBytes.Set(float64(n)) }
 
 // ErrorLogLine counts one nginx error log line: result is classified, ignored or invalid.
 func (m *Metrics) ErrorLogLine(result string) { m.errorLogLines.WithLabelValues(result).Inc() }
