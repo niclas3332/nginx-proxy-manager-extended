@@ -1243,6 +1243,10 @@ func (s *Service) ImportBatch(ctx context.Context, a Actor, b Batch, dryRun bool
 		for i := range hsUp {
 			h := &hsUp[i]
 			old, err := s.repo.GetHost(ctx, tx, h.ID)
+			if err == nil && (old.Kind == hosts.KindAdmin || old.Kind != h.Kind) {
+				// the admin host has its own rules (settings:write, loopback guard); a kind change is a delete + create
+				err = &hosts.ValidationError{Field: "kind", Reason: "an import cannot change the admin host or the kind of a host"}
+			}
 			if err == nil {
 				err = checks(h)
 			}

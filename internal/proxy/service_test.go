@@ -536,6 +536,12 @@ func TestImportBatchUpdates(t *testing.T) {
 			},
 			KeepHashes: true,
 		}
+		kindChange := host.Item
+		kindChange.Kind, kindChange.Proxy = hosts.KindDead, nil
+		var ie *ItemError
+		if _, err := svc.ImportBatch(ctx, actor, Batch{Update: BatchUpdate{Hosts: []hosts.Host{kindChange}}}, false); !errors.As(err, &ie) || !ie.Update || !errors.Is(err, hosts.ErrInvalid) {
+			t.Fatalf("kind change: err = %v", err)
+		}
 		entries, _ := al.List(ctx, 50, nil)
 		auditBefore := len(entries)
 

@@ -341,7 +341,14 @@ func TestBuildPlan(t *testing.T) {
 
 	// an export of the stored state plans as unchanged, with and without secrets
 	for _, secrets := range []bool{false, true} {
-		plan, ch, err := BuildPlan(export(t, src, ExportOptions{Secrets: secrets}), src.current())
+		doc := export(t, src, ExportOptions{Secrets: secrets})
+		if !secrets {
+			// as if the snippets of "shop" were added after the export: no snippet_omitted flag, still kept
+			for i := range doc.Hosts {
+				doc.Hosts[i].SnippetOmitted = false
+			}
+		}
+		plan, ch, err := BuildPlan(doc, src.current())
 		if err != nil {
 			t.Fatal(err)
 		}

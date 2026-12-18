@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -21,6 +22,9 @@ import (
 
 // maxConfigImportBody is huma's body limit of import-config: JSON escaping makes a 4 MiB document larger than 4 MiB.
 const maxConfigImportBody = 5 << 20
+
+// configImportReadTimeout replaces huma's 5 s body read timeout: 4 MiB over a slow uplink takes longer.
+const configImportReadTimeout = 2 * time.Minute
 
 // maxBlockedNames is the number of blocked items the config_import_blocked detail names.
 const maxBlockedNames = 5
@@ -223,6 +227,7 @@ func registerConfig(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "import-config", Method: http.MethodPost, Path: ConfigImportPath,
 		Summary: "Import a YAML configuration", Tags: []string{tag}, MaxBodyBytes: maxConfigImportBody,
+		BodyReadTimeout: configImportReadTimeout,
 		Description: "Merges a document from export-config into npme; nothing is ever deleted. Each object is matched to an existing one by " +
 			"its natural key (networks, proxy profiles, access lists and DNS credentials by name; certificates by name, else by source and " +
 			"domains; hosts by kind and domains, streams by port and protocol) and gets a status: new, update (replaced like a PUT), " +

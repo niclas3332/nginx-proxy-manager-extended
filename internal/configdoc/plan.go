@@ -113,6 +113,7 @@ type planner struct {
 	docDomains, docListens map[string]string
 	certNames              map[string]string // stored certificate ID → its name in an export (uniqueCertNames)
 	certMatched            map[string]bool   // stored certificate IDs already matched by a document certificate
+	secrets                bool              // the document header says it was exported with secrets
 }
 
 // BuildPlan matches every document object to a stored one by its natural key (Ruling 16): networks, proxy profiles,
@@ -121,7 +122,7 @@ type planner struct {
 // The error is only set when IDs cannot be generated.
 func BuildPlan(d Doc, cur Current) (Plan, Changes, error) {
 	p := &planner{
-		cur: cur, refs: map[string]map[string]ref{}, admin: map[string]bool{}, owner: map[string]hosts.Host{},
+		cur: cur, secrets: d.Secrets, refs: map[string]map[string]ref{}, admin: map[string]bool{}, owner: map[string]hosts.Host{},
 		listens: map[string]hosts.Host{}, match: map[string]hosts.Host{}, docDomains: map[string]string{},
 		docListens: map[string]string{}, certNames: uniqueCertNames(cur.Certificates), certMatched: map[string]bool{},
 	}
@@ -630,7 +631,9 @@ func (p *planner) host(dh Host) {
 		it.ExistingID = old.ID
 	}
 	p.conflicts(it, h, old.ID)
-	if dh.SnippetOmitted {
+	// A document exported without secrets keeps every stored snippet of a matched host that has no snippet text in
+	// the document: the snippet can have been added after the export. A document with secrets sets them exactly.
+	if dh.SnippetOmitted || (found && !p.secrets && !hasSnippet(h)) {
 		if found {
 			keepSnippets(&h, old)
 		} else {
@@ -719,6 +722,14 @@ func (p *planner) conflicts(it *Item, h hosts.Host, matchedID string) {
 			it.add(SeverityBlocking, "domain_conflict", "The domain %s is also used by the host %q of this document.", d, name)
 		}
 	}
+}
+
+// hasSnippet reports whether h has a server or location snippet.
+func hasSnippet(h hosts.Host) bool {
+	if h.Snippet != "" {
+		return true
+	}
+	return h.Proxy != nil && slices.ContainsFunc(h.Proxy.Locations, func(l hosts.Location) bool { return l.Snippet != "" })
 }
 
 // keepSnippets gives h the stored snippets of old: the server snippet and every location snippet by path.
