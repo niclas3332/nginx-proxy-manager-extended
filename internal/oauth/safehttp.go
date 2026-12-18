@@ -27,21 +27,48 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("169.254.0.0/16"),
 	netip.MustParsePrefix("172.16.0.0/12"),
 	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("240.0.0.0/4"),
 	netip.MustParsePrefix("::1/128"),
 	netip.MustParsePrefix("fc00::/7"),
 	netip.MustParsePrefix("fe80::/10"),
 }
 
-// nat64 is the well-known NAT64 prefix: its addresses carry an IPv4 address that a NAT64 gateway connects to.
-var nat64 = netip.MustParsePrefix("64:ff9b::/96")
+// IPv6 ranges whose addresses carry an IPv4 address that a gateway or the kernel connects to.
+var (
+	ipv4Compat = netip.MustParsePrefix("::/96")           // IPv4-compatible (also :: and ::1)
+	siit       = netip.MustParsePrefix("::ffff:0:0:0/96") // SIIT IPv4-translated
+	nat64      = netip.MustParsePrefix("64:ff9b::/96")    // well-known NAT64
+	localNAT64 = netip.MustParsePrefix("64:ff9b:1::/48")  // local-use NAT64 (RFC 8215)
+	localN64x  = netip.MustParsePrefix("64:ff9b:1::/96")  // the only local-use layout whose IPv4 part is known
+	sixToFour  = netip.MustParsePrefix("2002::/16")       // 6to4, IPv4 in bits 16–47
+)
+
+// embeddedIPv4 returns the IPv4 address carried by an IPv6 address of the ranges above; ok is false for a local-use
+// NAT64 address in another layout than /96 (its IPv4 part cannot be read safely).
+func embeddedIPv4(a netip.Addr) (netip.Addr, bool) {
+	b := a.As16()
+	switch {
+	case ipv4Compat.Contains(a), siit.Contains(a), nat64.Contains(a), localN64x.Contains(a):
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+	case localNAT64.Contains(a):
+		return netip.Addr{}, false
+	case sixToFour.Contains(a):
+		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}), true
+	}
+	return a, true
+}
 
 // publicAddr reports whether a may be dialled by the CIMD client: global unicast and in no blocked range, also in its
-// IPv4-mapped and NAT64 forms.
+// IPv4-mapped, IPv4-compatible, SIIT, NAT64 and 6to4 forms.
 func publicAddr(a netip.Addr) bool {
 	a = a.WithZone("").Unmap()
-	if nat64.Contains(a) {
-		b := a.As16()
-		a = netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+	if a.Is6() {
+		var ok bool
+		if a, ok = embeddedIPv4(a); !ok {
+			return false
+		}
 	}
 	if !a.IsGlobalUnicast() || a.IsPrivate() || a.IsMulticast() {
 		return false

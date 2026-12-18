@@ -50,7 +50,7 @@ func (e *flowEnv) register(name string) string {
 }
 
 // authorize sends an authorization request of client with a fresh verifier; mod changes the query first.
-func (e *flowEnv) authorize(client string, mod func(q url.Values)) (id, verifier string, redirect *url.URL, page *Error) {
+func (e *flowEnv) authorize(client string, mod func(q url.Values)) (id, verifier string, page *Error) {
 	verifier = oauth2.GenerateVerifier()
 	q := url.Values{
 		"response_type": {"code"}, "client_id": {client}, "redirect_uri": {testRedirect}, "state": {"st-1"},
@@ -60,16 +60,16 @@ func (e *flowEnv) authorize(client string, mod func(q url.Values)) (id, verifier
 	if mod != nil {
 		mod(q)
 	}
-	id, redirect, page = e.svc.Authorize(e.ctx, testIssuer, testResource, q, "192.0.2.10")
-	return id, verifier, redirect, page
+	id, page = e.svc.Authorize(e.ctx, testIssuer, testResource, q, "192.0.2.10")
+	return id, verifier, page
 }
 
 // code runs authorize + approve with the given scopes and days and returns the code and verifier.
 func (e *flowEnv) code(client string, scopes []authz.Scope, days int) (code, verifier string) {
 	e.t.Helper()
-	id, verifier, redirect, page := e.authorize(client, nil)
+	id, verifier, page := e.authorize(client, nil)
 	if id == "" {
-		e.t.Fatalf("authorize: %v %+v", redirect, page)
+		e.t.Fatalf("authorize: %+v", page)
 	}
 	to, err := e.svc.Approve(e.ctx, id, session, scopes, days, "192.0.2.10")
 	if err != nil {
@@ -88,12 +88,12 @@ func (e *flowEnv) exchange(client, code, verifier string, mod func(f url.Values)
 	if mod != nil {
 		mod(f)
 	}
-	return e.svc.Token(e.ctx, testIssuer, testResource, f, Basic{}, "192.0.2.10")
+	return e.svc.Token(e.ctx, testResource, f, Basic{}, "192.0.2.10")
 }
 
 func (e *flowEnv) refresh(client, refresh string) (TokenResponse, *Error) {
 	f := url.Values{"grant_type": {"refresh_token"}, "client_id": {client}, "refresh_token": {refresh}, "resource": {testResource}}
-	return e.svc.Token(e.ctx, testIssuer, testResource, f, Basic{}, "192.0.2.10")
+	return e.svc.Token(e.ctx, testResource, f, Basic{}, "192.0.2.10")
 }
 
 func (e *flowEnv) pair(client string, days int) TokenResponse {
@@ -129,7 +129,7 @@ func TestFlow(t *testing.T) {
 		e.clientA, e.clientB = e.register("1"), e.register("2")
 
 		// Happy path: the first token request sends client_id only in HTTP Basic (x/oauth2 auto-detect).
-		id, verifier, _, page := e.authorize(e.clientA, nil)
+		id, verifier, page := e.authorize(e.clientA, nil)
 		req, ok := e.svc.Request(id)
 		if page != nil || !ok || strings.Join(req.Requested, ",") != "hosts:read" || strings.Join(req.Unknown, ",") != "other:thing" {
 			t.Fatalf("request %+v %v %+v", req, ok, page)
@@ -142,7 +142,7 @@ func TestFlow(t *testing.T) {
 		u, _ := url.Parse(to)
 		f := url.Values{"grant_type": {"authorization_code"}, "code": {u.Query().Get("code")}, "code_verifier": {verifier},
 			"redirect_uri": {testRedirect}, "resource": {testResource}}
-		tr, oe := e.svc.Token(e.ctx, testIssuer, testResource, f, Basic{User: url.QueryEscape(e.clientA), OK: true}, "192.0.2.10")
+		tr, oe := e.svc.Token(e.ctx, testResource, f, Basic{User: url.QueryEscape(e.clientA), OK: true}, "192.0.2.10")
 		if oe != nil || tr.TokenType != "Bearer" || tr.ExpiresIn != 3600 || tr.Scope != "hosts:read" ||
 			!IsAccessToken(tr.AccessToken) || !strings.HasPrefix(tr.RefreshToken, "npmor_") {
 			t.Fatalf("token: %+v %+v", tr, oe)
@@ -173,24 +173,22 @@ func TestFlow(t *testing.T) {
 			t.Fatal("grant still active after a refresh token reuse")
 		}
 
-		// Authorization request errors.
-		_, _, redirect, _ := e.authorize(e.clientA, func(q url.Values) { q.Set("code_challenge_method", "plain") })
-		if redirect == nil || redirect.Query().Get("error") != "invalid_request" || redirect.Query().Get("iss") != testIssuer {
-			t.Fatalf("plain: %v", redirect)
-		}
-		_, _, redirect, _ = e.authorize(e.clientA, func(q url.Values) { q.Del("code_challenge"); q.Del("code_challenge_method") })
-		if redirect == nil || redirect.Query().Get("error") != "invalid_request" {
-			t.Fatalf("missing challenge: %v", redirect)
-		}
-		for _, r := range []string{"http://app.example.com/cb", "https://app.example.com/other"} {
-			_, _, redirect, page = e.authorize(e.clientA, func(q url.Values) { q.Set("redirect_uri", r) })
-			if redirect != nil || page == nil || page.Status != 400 {
-				t.Fatalf("redirect %s: %v %+v", r, redirect, page)
+		// Authorization request errors: always a page, never a redirect to the (registered) redirect URI before consent.
+		for name, c := range map[string]struct {
+			mod  func(q url.Values)
+			code string
+		}{
+			"plain":          {func(q url.Values) { q.Set("code_challenge_method", "plain") }, "invalid_request"},
+			"no challenge":   {func(q url.Values) { q.Del("code_challenge"); q.Del("code_challenge_method") }, "invalid_request"},
+			"response type":  {func(q url.Values) { q.Set("response_type", "token") }, "unsupported_response_type"},
+			"https to http":  {func(q url.Values) { q.Set("redirect_uri", "http://app.example.com/cb") }, "invalid_request"},
+			"other path":     {func(q url.Values) { q.Set("redirect_uri", "https://app.example.com/other") }, "invalid_request"},
+			"other resource": {func(q url.Values) { q.Set("resource", "https://other.example.com/mcp") }, "invalid_target"},
+		} {
+			id, _, page := e.authorize(e.clientA, c.mod)
+			if id != "" || page == nil || page.Status != 400 || page.Code != c.code {
+				t.Fatalf("%s: %q %+v", name, id, page)
 			}
-		}
-		_, _, redirect, _ = e.authorize(e.clientA, func(q url.Values) { q.Set("resource", "https://other.example.com/mcp") })
-		if redirect == nil || redirect.Query().Get("error") != "invalid_target" || redirect.Query().Get("state") != "st-1" {
-			t.Fatalf("other resource: %v", redirect)
 		}
 
 		// Code errors.
@@ -214,7 +212,7 @@ func TestFlow(t *testing.T) {
 		}
 
 		// A missing resource means /mcp.
-		id, verifier, _, _ = e.authorize(e.clientA, func(q url.Values) { q.Del("resource") })
+		id, verifier, _ = e.authorize(e.clientA, func(q url.Values) { q.Del("resource") })
 		to, err = e.svc.Approve(e.ctx, id, session, []authz.Scope{authz.ScopeHostsRead}, 90, "192.0.2.10")
 		if err != nil {
 			t.Fatal(err)
@@ -246,14 +244,14 @@ func TestFlow(t *testing.T) {
 		}
 
 		// Approve and deny.
-		id, _, _, _ = e.authorize(e.clientA, nil)
+		id, _, _ = e.authorize(e.clientA, nil)
 		if _, err := e.svc.Approve(e.ctx, id, session, []authz.Scope{authz.ScopeHostsRead}, 90, "192.0.2.10"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := e.svc.Approve(e.ctx, id, session, []authz.Scope{authz.ScopeHostsRead}, 90, "192.0.2.10"); !errors.Is(err, ErrRequestMissing) {
 			t.Fatalf("approve twice: %v", err)
 		}
-		id, _, _, _ = e.authorize(e.clientA, nil)
+		id, _, _ = e.authorize(e.clientA, nil)
 		to, err = e.svc.Deny(e.ctx, id, session, "192.0.2.10")
 		u, _ = url.Parse(to)
 		if err != nil || u.Query().Get("error") != "access_denied" || u.Query().Get("state") != "st-1" || u.Query().Get("iss") != testIssuer {
@@ -271,7 +269,7 @@ func TestFlow(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		id, _, _, _ = e.authorize(e.clientA, nil)
+		id, _, _ = e.authorize(e.clientA, nil)
 		if _, err := e.svc.Approve(e.ctx, id, session, []authz.Scope{authz.ScopeHostsRead}, 90, "192.0.2.10"); !errors.Is(err, ErrGrantLimit) {
 			t.Fatalf("101st grant: %v", err)
 		}

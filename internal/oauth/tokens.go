@@ -117,7 +117,7 @@ func clientIDOf(form url.Values, basic Basic) (string, *Error) {
 // Token answers the token endpoint (authorization_code with PKCE, refresh_token with rotation; Ruling 20). Every
 // check that does not need the code or refresh token runs before it is taken. Failed requests count per address;
 // at 20 in 15 minutes the answer is 429 temporarily_unavailable.
-func (s *Service) Token(ctx context.Context, issuer, resource string, form url.Values, basic Basic, ip string) (TokenResponse, *Error) {
+func (s *Service) Token(ctx context.Context, resource string, form url.Values, basic Basic, ip string) (TokenResponse, *Error) {
 	now := s.now()
 	if wait, full := s.tokenFails.full(ip, now); full {
 		e := oerr(http.StatusTooManyRequests, "temporarily_unavailable", "Too many failed token requests from this address.")
@@ -230,6 +230,8 @@ func (s *Service) exchange(ctx context.Context, clientID, resource string, form 
 		return invalidGrant("There are already 100 active OAuth grants.")
 	case errors.Is(err, authz.ErrGrantExceedsOwn), errors.Is(err, authz.ErrExpiryInPast):
 		return invalidGrant("The approval is no longer valid.")
+	case errors.Is(err, errClientGone):
+		return invalidGrant("The client was deleted.")
 	case err != nil:
 		s.log.Error("oauth: issue grant", "error", err)
 		return serverError()
@@ -238,6 +240,10 @@ func (s *Service) exchange(ctx context.Context, clientID, resource string, form 
 	c.grantID = grantID
 	reused := c.reused
 	s.mu.Unlock()
+	if reused { // a second use arrived while this exchange ran
+		s.revokeForReuse(ctx, grantID, clientID, "code_reused", ip)
+		return invalidGrant("The authorization code was already used.")
+	}
 
 	scopes := strings.Join(scopeStrings(cc.scopes), " ")
 	s.audit(ctx, cc.approver, cc.approverIP, "oauth.grant_approved", "token", grantID, map[string]any{
@@ -254,10 +260,6 @@ func (s *Service) exchange(ctx context.Context, clientID, resource string, form 
 		Path: "/tokens",
 	})
 	s.issued("authorization_code")
-	if reused { // a second use arrived while this exchange ran
-		s.revokeForReuse(ctx, grantID, clientID, "code_reused", ip)
-		return invalidGrant("The authorization code was already used.")
-	}
 	return tr, nil
 }
 

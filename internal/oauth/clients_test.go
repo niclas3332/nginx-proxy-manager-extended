@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -161,6 +162,35 @@ func TestClients(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 		if accepted.Load() != 0 {
 			t.Fatalf("listener accepted %d connections", accepted.Load())
+		}
+	})
+
+	t.Run("blocked address forms", func(t *testing.T) {
+		for _, a := range []string{"::7f00:1", "::ffff:0:7f00:1", "64:ff9b::a00:1", "64:ff9b:1::a00:1", "64:ff9b:1:ab::1",
+			"2002:a00:1::1", "198.18.0.1", "192.0.0.8", "240.0.0.1"} {
+			if publicAddr(netip.MustParseAddr(a)) {
+				t.Errorf("%s allowed", a)
+			}
+		}
+		if !publicAddr(netip.MustParseAddr("2002:c633:6401::1")) || !publicAddr(netip.MustParseAddr("198.51.100.1")) {
+			t.Error("public address refused")
+		}
+	})
+
+	t.Run("full limiter table", func(t *testing.T) {
+		w := newWindow(1, time.Hour)
+		now := time.Now()
+		for i := 0; i < maxWindowKeys+100; i++ {
+			w.add(fmt.Sprintf("2001:db8:0:%x::1", i), now)
+		}
+		if _, full := w.full("192.0.2.77", now); full {
+			t.Fatal("a fresh address is limited because the table is full")
+		}
+		if _, ok := w.take("192.0.2.77", now); !ok || len(w.hits) > maxWindowKeys {
+			t.Fatalf("take of a fresh address: %v, %d keys", ok, len(w.hits))
+		}
+		if _, full := w.full("192.0.2.77", now); !full {
+			t.Fatal("limit of the fresh address not counted")
 		}
 	})
 

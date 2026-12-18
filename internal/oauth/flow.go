@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
@@ -19,6 +20,7 @@ import (
 const (
 	requestTTL       = 10 * time.Minute
 	maxRequests      = 64
+	maxRequestsPerIP = 8 // open requests per client network (auth.IPKey)
 	codeTTL          = 60 * time.Second
 	codeKeep         = 10 * time.Minute // a used code is kept this long, so a second use revokes its grant
 	maxStateLen      = 2048
@@ -46,19 +48,20 @@ type Request struct {
 	Unknown                                 []string // other scope values (shown on the consent page)
 	ExpiresAt                               time.Time
 	issuer                                  string
+	ipKey                                   string
 }
 
 // code is an approved authorization request waiting for its exchange.
 type code struct {
-	client                                   Client
-	redirectURI, challenge, resource, issuer string
-	scopes                                   []authz.Scope
-	approver                                 authz.Principal
-	approverIP                               string
-	grantExpiry                              time.Time
-	expires, keepUntil                       time.Time
-	used, reused                             bool
-	grantID                                  string // set after the exchange committed
+	client                           Client
+	redirectURI, challenge, resource string
+	scopes                           []authz.Scope
+	approver                         authz.Principal
+	approverIP                       string
+	grantExpiry                      time.Time
+	expires, keepUntil               time.Time
+	used, reused                     bool
+	grantID                          string // set after the exchange committed
 }
 
 // randomString returns n random bytes in base64url.
@@ -80,19 +83,25 @@ func one(q url.Values, key string) (string, bool) {
 	return v[0], true
 }
 
-// withParams returns redirect with the given query parameters added (empty values skipped).
+// withParams returns redirect with the given query parameters appended (empty values skipped). The query of the
+// registered redirect URI is kept as it is (RFC 6749 §3.1.2).
 func withParams(redirect string, kv ...string) *url.URL {
 	u, err := url.Parse(redirect)
 	if err != nil { // redirect URIs were validated before they were stored
 		return &url.URL{}
 	}
-	q := u.Query()
+	add := url.Values{}
 	for i := 0; i+1 < len(kv); i += 2 {
 		if kv[i+1] != "" {
-			q.Set(kv[i], kv[i+1])
+			add.Set(kv[i], kv[i+1])
 		}
 	}
-	u.RawQuery = q.Encode()
+	if extra := add.Encode(); extra != "" {
+		if u.RawQuery != "" {
+			u.RawQuery += "&"
+		}
+		u.RawQuery += extra
+	}
 	return u
 }
 
@@ -117,73 +126,76 @@ func parseScopes(v string) (known, unknown []string) {
 	return known, unknown
 }
 
-// Authorize validates an authorization request (Ruling 17) and stores it. errPage is set when the answer must be a
-// plain-text page (OAuth off, rate limit, unknown client or redirect URI), errRedirect when the error goes back to the
-// client's redirect URI (with error, state and iss).
-func (s *Service) Authorize(ctx context.Context, issuer, resource string, q url.Values, ip string) (id string, errRedirect *url.URL, errPage *Error) {
+// Authorize validates an authorization request (Ruling 17, with the controller ruling after RFC 9700 §4.11.2) and
+// stores it. Every error is a plain-text page (errPage): before the signed-in admin acted on the consent page, npme
+// never redirects to the client's redirect URI, so the admin domain is no open redirector.
+func (s *Service) Authorize(ctx context.Context, issuer, resource string, q url.Values, ip string) (id string, errPage *Error) {
 	set, err := s.Settings(ctx)
 	if err != nil {
-		return "", nil, oerr(http.StatusInternalServerError, "server_error", "The OAuth settings cannot be read.")
+		return "", oerr(http.StatusInternalServerError, "server_error", "The OAuth settings cannot be read.")
 	}
 	if !set.Enabled {
-		return "", nil, oerr(http.StatusNotFound, "invalid_request", "OAuth is turned off.")
+		return "", oerr(http.StatusNotFound, "invalid_request", "OAuth is turned off.")
 	}
 	if wait, ok := s.authorizes.take(ip, s.now()); !ok {
 		e := oerr(http.StatusTooManyRequests, "temporarily_unavailable", "Too many authorization requests from this address.")
 		e.RetryAfter = wait
-		return "", nil, e
+		return "", e
 	}
 	clientID, ok := one(q, "client_id")
 	if !ok || clientID == "" {
-		return "", nil, oerr(http.StatusBadRequest, "invalid_request", "client_id is missing or repeated.")
+		return "", oerr(http.StatusBadRequest, "invalid_request", "client_id is missing or repeated.")
 	}
 	client, oe := s.ResolveClient(ctx, clientID)
 	if oe != nil {
-		return "", nil, oe
+		return "", oe
 	}
 	redirect, ok := one(q, "redirect_uri")
 	if !ok || !RedirectMatches(client.RedirectURIs, redirect) {
-		return "", nil, oerr(http.StatusBadRequest, "invalid_request", "The redirect_uri is not registered for this client.")
+		return "", oerr(http.StatusBadRequest, "invalid_request", "The redirect_uri is not registered for this client.")
 	}
-
-	state := q.Get("state")
-	if len(state) > maxStateLen {
-		state = ""
-	}
-	fail := func(code, desc string) (string, *url.URL, *Error) {
-		return "", withParams(redirect, "error", code, "error_description", desc, "state", state, "iss", issuer), nil
-	}
-	if state == "" && q.Get("state") != "" {
-		return fail("invalid_request", "state is longer than 2048 characters.")
-	}
+	bad := func(code, desc string) (string, *Error) { return "", oerr(http.StatusBadRequest, code, desc) }
 	for _, k := range []string{"response_type", "code_challenge", "code_challenge_method", "state", "scope"} {
 		if _, ok := one(q, k); !ok {
-			return fail("invalid_request", k+" is repeated.")
+			return bad("invalid_request", k+" is repeated.")
 		}
 	}
+	state := q.Get("state")
+	if len(state) > maxStateLen {
+		return bad("invalid_request", "state is longer than 2048 characters.")
+	}
 	if q.Get("response_type") != "code" {
-		return fail("unsupported_response_type", "Only response_type=code is supported.")
+		return bad("unsupported_response_type", "Only response_type=code is supported.")
 	}
 	challenge := q.Get("code_challenge")
 	if q.Get("code_challenge_method") != "S256" || !challengeRe.MatchString(challenge) {
-		return fail("invalid_request", "PKCE with code_challenge_method=S256 is required.")
+		return bad("invalid_request", "PKCE with code_challenge_method=S256 is required.")
 	}
 	if res := q["resource"]; len(res) > 1 || (len(res) == 1 && res[0] != resource) {
-		return fail("invalid_target", "The only resource of this server is "+resource+".")
+		return bad("invalid_target", "The only resource of this server is "+resource+".")
 	}
 	known, unknown := parseScopes(q.Get("scope"))
 
 	now := s.now()
+	key := auth.IPKey(ip)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pruneLocked(now)
-	if len(s.requests) >= maxRequests {
-		return fail("temporarily_unavailable", "Too many open authorization requests; try again in a few minutes.")
+	open := 0
+	for _, r := range s.requests {
+		if r.ipKey == key {
+			open++
+		}
+	}
+	if len(s.requests) >= maxRequests || open >= maxRequestsPerIP {
+		e := oerr(http.StatusServiceUnavailable, "temporarily_unavailable", "Too many open authorization requests; try again in a few minutes.")
+		e.RetryAfter = requestTTL
+		return "", e
 	}
 	r := &Request{ID: randomString(16), Client: client, RedirectURI: redirect, State: state, Challenge: challenge,
-		Resource: resource, Requested: known, Unknown: unknown, ExpiresAt: now.Add(requestTTL), issuer: issuer}
+		Resource: resource, Requested: known, Unknown: unknown, ExpiresAt: now.Add(requestTTL), issuer: issuer, ipKey: key}
 	s.requests[r.ID] = r
-	return r.ID, nil, nil
+	return r.ID, nil
 }
 
 // Request returns the pending request id.
@@ -251,7 +263,7 @@ func (s *Service) Approve(ctx context.Context, id string, approver authz.Princip
 	s.mu.Lock()
 	s.pruneLocked(now)
 	s.codes[hashSecret(plain)] = &code{
-		client: r.Client, redirectURI: r.RedirectURI, challenge: r.Challenge, resource: r.Resource, issuer: r.issuer,
+		client: r.Client, redirectURI: r.RedirectURI, challenge: r.Challenge, resource: r.Resource,
 		scopes: chosen, approver: approver, approverIP: ip, grantExpiry: now.Add(time.Duration(days) * 24 * time.Hour),
 		expires: now.Add(codeTTL), keepUntil: now.Add(codeKeep),
 	}

@@ -1,6 +1,7 @@
 package oauth
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -147,11 +148,21 @@ func (s *Service) insertPair(ctx context.Context, tx *sql.Tx, grantID, resource 
 	return TokenResponse{AccessToken: access, TokenType: "Bearer", ExpiresIn: int(accessTTL / time.Second), RefreshToken: refresh}, nil
 }
 
-// upsertClient writes the row of a CIMD client (for the Tokens page; G10) or records the use of a DCR client.
+// errClientGone: the DCR client of an exchange was deleted meanwhile.
+var errClientGone = errors.New("oauth: client deleted")
+
+// upsertClient writes the row of a CIMD client (for the Tokens page; G10) or records the use of a DCR client
+// (errClientGone when its row is gone).
 func (s *Service) upsertClient(ctx context.Context, tx *sql.Tx, c Client, now time.Time) error {
 	if c.Kind != KindCIMD {
-		_, err := tx.ExecContext(ctx, s.st.Rebind("UPDATE oauth_clients SET last_used_at = ? WHERE id = ?"), now.UnixMilli(), c.ID)
-		return err
+		res, err := tx.ExecContext(ctx, s.st.Rebind("UPDATE oauth_clients SET last_used_at = ? WHERE id = ?"), now.UnixMilli(), c.ID)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return cmp.Or(err, errClientGone)
+		}
+		return nil
 	}
 	uris, err := json.Marshal(c.RedirectURIs)
 	if err != nil {
@@ -228,11 +239,15 @@ func (s *Service) grantScopes(ctx context.Context, tx *sql.Tx, grantID string) (
 	return out, rows.Err()
 }
 
+// dcrPruneTo: once the cap of 200 DCR clients is reached, the prune deletes grant-less clients down to this count,
+// so real clients find room again.
+const dcrPruneTo = 180
+
 // noGrant is the SQL condition of a client without a grant that is not revoked.
 const noGrant = "NOT EXISTS (SELECT 1 FROM api_tokens t WHERE t.kind = 'oauth' AND t.oauth_client_id = oauth_clients.id AND t.revoked_at IS NULL)"
 
 // prune deletes expired tokens and the tokens of revoked or expired grants, DCR clients without a grant after 24 h,
-// CIMD client rows without a grant, the oldest DCR clients without a grant while there are 200 or more, and expired
+// CIMD client rows without a grant, the oldest DCR clients without a grant down to 180 once there are 200, and expired
 // state in memory (Rulings 14, 20).
 func (s *Service) prune(ctx context.Context) error {
 	now := s.now()
@@ -256,7 +271,7 @@ func (s *Service) prune(ctx context.Context) error {
 	}
 	if n >= maxDCRClients {
 		rows, err := s.st.DB.QueryContext(ctx, s.st.Rebind(
-			"SELECT id FROM oauth_clients WHERE kind = 'dcr' AND "+noGrant+" ORDER BY created_at, id LIMIT ?"), n-maxDCRClients+1)
+			"SELECT id FROM oauth_clients WHERE kind = 'dcr' AND "+noGrant+" ORDER BY created_at, id LIMIT ?"), n-dcrPruneTo)
 		if err != nil {
 			return err
 		}

@@ -105,7 +105,8 @@ const (
 	authorizesPerMinute  = 20
 	tokenFailures        = 20
 	tokenFailWindow      = 15 * time.Minute
-	// maxWindowKeys bounds the memory of one limiter; a new address beyond it is refused until old entries expire.
+	// maxWindowKeys bounds the memory of one limiter. A new address in a full table evicts the address whose last
+	// event is oldest; it is never refused for the table being full.
 	maxWindowKeys = 10000
 )
 
@@ -130,19 +131,42 @@ func (w *window) recent(list []time.Time, now time.Time) []time.Time {
 	return list
 }
 
+// sweepLocked drops addresses without an event in the window; w.mu is held.
+func (w *window) sweepLocked(now time.Time) {
+	for k, list := range w.hits {
+		if len(w.recent(list, now)) == 0 {
+			delete(w.hits, k)
+		}
+	}
+	w.lastSweep = now
+}
+
+// record appends one event of key; a new key in a full table evicts expired keys, then the key whose last event is
+// oldest. w.mu is held.
+func (w *window) record(key string, list []time.Time, now time.Time) {
+	if _, known := w.hits[key]; !known && len(w.hits) >= maxWindowKeys {
+		w.sweepLocked(now)
+		if len(w.hits) >= maxWindowKeys {
+			oldest, at := "", time.Time{}
+			for k, l := range w.hits {
+				if last := l[len(l)-1]; oldest == "" || last.Before(at) {
+					oldest, at = k, last
+				}
+			}
+			delete(w.hits, oldest)
+		}
+	}
+	w.hits[key] = append(list, now)
+}
+
 // check reports whether ip may act now; wait is the time until the next allowed event. add counts the event when it
-// is allowed.
+// is allowed. An address without events is never limited.
 func (w *window) check(ip string, now time.Time, add bool) (wait time.Duration, ok bool) {
 	key := auth.IPKey(ip)
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if now.Sub(w.lastSweep) >= w.per {
-		for k, list := range w.hits {
-			if len(w.recent(list, now)) == 0 {
-				delete(w.hits, k)
-			}
-		}
-		w.lastSweep = now
+		w.sweepLocked(now)
 	}
 	list, known := w.hits[key]
 	list = w.recent(list, now)
@@ -150,12 +174,12 @@ func (w *window) check(ip string, now time.Time, add bool) (wait time.Duration, 
 		w.hits[key] = list
 		return list[0].Add(w.per).Sub(now), false
 	}
-	if !known && len(w.hits) >= maxWindowKeys {
-		return w.per, false
-	}
-	if add {
-		w.hits[key] = append(list, now)
-	} else if known {
+	switch {
+	case add:
+		w.record(key, list, now)
+	case known && len(list) == 0:
+		delete(w.hits, key)
+	case known:
 		w.hits[key] = list
 	}
 	return 0, true
@@ -175,19 +199,11 @@ func (w *window) add(ip string, now time.Time) {
 	key := auth.IPKey(ip)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if _, known := w.hits[key]; !known && len(w.hits) >= maxWindowKeys {
-		return
-	}
-	w.hits[key] = append(w.recent(w.hits[key], now), now)
+	w.record(key, w.recent(w.hits[key], now), now)
 }
 
 func (w *window) sweep(now time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for k, list := range w.hits {
-		if len(w.recent(list, now)) == 0 {
-			delete(w.hits, k)
-		}
-	}
-	w.lastSweep = now
+	w.sweepLocked(now)
 }

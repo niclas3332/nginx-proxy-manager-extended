@@ -285,7 +285,8 @@ func (s *Service) ResolveClient(ctx context.Context, clientID string) (Client, *
 // Clients lists the stored clients (DCR clients and CIMD clients with a grant), oldest first.
 func (s *Service) Clients(ctx context.Context) ([]Client, error) { return s.listClients(ctx) }
 
-// DeleteClient deletes a stored client and revokes all its grants. ErrClientNotFound when there is no row.
+// DeleteClient deletes a stored client and revokes all its grants. Its pending authorization requests and codes are
+// dropped too. ErrClientNotFound when there is no row.
 func (s *Service) DeleteClient(ctx context.Context, id string) (revoked int, err error) {
 	revoked, found, err := s.deleteClient(ctx, id)
 	if err != nil {
@@ -296,6 +297,16 @@ func (s *Service) DeleteClient(ctx context.Context, id string) (revoked int, err
 	}
 	s.mu.Lock()
 	delete(s.cimdCache, id)
+	for k, r := range s.requests {
+		if r.Client.ID == id {
+			delete(s.requests, k)
+		}
+	}
+	for h, c := range s.codes {
+		if c.client.ID == id {
+			delete(s.codes, h)
+		}
+	}
 	s.mu.Unlock()
 	return revoked, nil
 }
