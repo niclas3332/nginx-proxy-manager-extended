@@ -44,7 +44,7 @@ export function useDeleteBackup() {
   return useMutation({
     // The generated schema of delete-backup lacks the path parameter (huma does not list it for the embedded input
     // struct); openapi-fetch fills {name} from params.path all the same.
-    mutationFn: async (name: string) => unwrap(await api.DELETE("/api/v1/backups/{name}", { params: { path: { name } } as never })),
+    mutationFn: async (name: string) => unwrap(await api.DELETE("/api/v1/backups/{name}", { params: { path: { name } } })),
     onSettled: refreshBackups,
   });
 }

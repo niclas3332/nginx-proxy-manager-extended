@@ -161,9 +161,12 @@ func (in *uploadBackupInput) Resolve(ctx huma.Context) []error {
 	return nil
 }
 
+// deleteBackupInput repeats the name field: huma drops the path parameter of an embedded backupNameInput
+// when the outer struct adds its own fields.
 type deleteBackupInput struct {
-	backupNameInput
-	DryRun bool `query:"dry_run" doc:"Check that the backup exists without deleting it"`
+	clientInfo
+	Name   string `path:"name" pattern:"^npme-\\d{8}T\\d{6}Z-(manual|scheduled|pre_restore|uploaded)(-\\d{1,3})?\\.npmebak$" maxLength:"80" doc:"Name of the backup file" example:"npme-20261217T033000Z-scheduled.npmebak"`
+	DryRun bool   `query:"dry_run" doc:"Check that the backup exists without deleting it"`
 }
 
 type deleteBackupOutput struct {

@@ -11177,7 +11177,10 @@ export interface operations {
                 dry_run?: boolean;
             };
             header?: never;
-            path?: never;
+            path: {
+                /** @description Name of the backup file */
+                name: string;
+            };
             cookie?: never;
         };
         requestBody?: never;

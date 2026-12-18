@@ -13379,6 +13379,17 @@ paths:
       description: Deletes the backup file. With dry_run=true it only checks that the backup exists. Recorded in the audit log as backup.deleted.
       operationId: delete-backup
       parameters:
+        - description: Name of the backup file
+          in: path
+          name: name
+          required: true
+          schema:
+            description: Name of the backup file
+            examples:
+              - npme-20261217T033000Z-scheduled.npmebak
+            maxLength: 80
+            pattern: ^npme-\d{8}T\d{6}Z-(manual|scheduled|pre_restore|uploaded)(-\d{1,3})?\.npmebak$
+            type: string
         - description: Check that the backup exists without deleting it
           explode: false
           in: query
