@@ -460,7 +460,8 @@ test.describe.serial("smoke", () => {
       await expect(row).toContainText("auto");
       await row.getByRole("button", { name: /^Unblock / }).click();
       await page.getByRole("dialog").getByRole("button", { name: "Unblock", exact: true }).click();
-      await expect(page.getByText("Address unblocked")).toBeVisible();
+      // exact: Radix also renders the toast text for screen readers ("Notification Address unblocked…", 1 s).
+      await expect(page.getByText("Address unblocked", { exact: true })).toBeVisible();
       await expect.poll(answer, { timeout: 5_000, intervals: [250] }).toBe(404);
 
       await neverPrivate(true);
