@@ -79,6 +79,7 @@ type Incident struct {
 	ID, HostID         string
 	StartedAt, EndedAt time.Time // zero EndedAt = open
 	PeakBP, BaselineBP int
+	PeakAt             time.Time // end of the window with the peak rate; zero for incidents stored before migration 00019
 	Errors, Requests   int64
 	TopCause           string
 }

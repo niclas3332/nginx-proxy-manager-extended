@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -166,6 +167,10 @@ func TestSpike(t *testing.T) {
 	if e.s.OpenSpikes() != 1 {
 		t.Fatalf("open spikes = %d", e.s.OpenSpikes())
 	}
+	peakAt := time.UnixMilli((m0 + 125) * 60000).UTC()
+	if !inc[0].PeakAt.Equal(peakAt) {
+		t.Fatalf("peak_at = %v, want %v", inc[0].PeakAt, peakAt)
+	}
 
 	// 14 quiet minutes: the window holds spike minutes for 4 evaluations, then 10 evaluations without the condition.
 	for i := int64(1); i <= 14; i++ {
@@ -180,7 +185,8 @@ func TestSpike(t *testing.T) {
 			continue
 		}
 		if !slices.Equal(calls, []string{"resolve errors.spike h1", "publish errors.spike_ended"}) || evs[0].Key != "h1" ||
-			evs[0].Fields["peak_rate"] != "30.0" {
+			evs[0].Fields["peak_rate"] != "30.0" || evs[0].Fields["peak_at"] != peakAt.Format(time.RFC3339) ||
+			!strings.Contains(evs[0].Message, "Peak: 30.0 % of the requests failed at "+peakAt.Format("15:04")+" UTC") {
 			t.Fatalf("close: calls %v events %+v", calls, evs)
 		}
 	}

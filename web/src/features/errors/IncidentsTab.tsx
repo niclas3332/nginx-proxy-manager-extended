@@ -69,7 +69,9 @@ function IncidentList({ open, host, hostNames }: { open: boolean; host: string; 
               </TD>
               <TD className="hidden text-[13px] whitespace-nowrap tabular-nums sm:table-cell">{formatDuration(i.duration_seconds)}</TD>
               <TD className="text-[13px] whitespace-nowrap tabular-nums">
-                <span className="font-medium">{formatRate(i.peak_rate_percent)}</span>
+                <span className="font-medium" title={i.peak_at ? `Peak at ${formatDateTime(i.peak_at)}` : undefined}>
+                  {formatRate(i.peak_rate_percent)}
+                </span>
                 <span className="text-muted"> / usually {formatRate(i.baseline_rate_percent)}</span>
               </TD>
               <TD className="hidden text-[13px] whitespace-nowrap tabular-nums md:table-cell">

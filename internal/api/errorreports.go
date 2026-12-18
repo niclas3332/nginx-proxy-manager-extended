@@ -116,7 +116,8 @@ type errorIncidentBody struct {
 	StartedAt           time.Time `json:"started_at"`
 	EndedAt             time.Time `json:"ended_at,omitzero" doc:"Absent while the incident is open"`
 	DurationSeconds     int64     `json:"duration_seconds" doc:"Until ended_at, or until now while open"`
-	PeakRatePercent     float64   `json:"peak_rate_percent" doc:"Highest error rate of a window during the incident"`
+	PeakRatePercent     float64   `json:"peak_rate_percent" doc:"Highest error rate of a window during the incident, updated while it is open"`
+	PeakAt              time.Time `json:"peak_at,omitzero" doc:"End of the window with the peak rate; absent for incidents from before npme 1.1"`
 	BaselineRatePercent float64   `json:"baseline_rate_percent" doc:"The host's usual error rate when the incident opened"`
 	Errors              int64     `json:"errors" doc:"5xx responses during the incident"`
 	Requests            int64     `json:"requests" doc:"Requests during the incident"`
@@ -432,7 +433,7 @@ func registerErrors(h huma.API, d Deps) {
 			out.Body.Incidents = append(out.Body.Incidents, errorIncidentBody{
 				ID: i.ID, HostID: i.HostID, HostName: i.HostName, StartedAt: i.StartedAt, EndedAt: i.EndedAt,
 				DurationSeconds: max(int64(end.Sub(i.StartedAt)/time.Second), 0),
-				PeakRatePercent: float64(i.PeakBP) / 100, BaselineRatePercent: float64(i.BaselineBP) / 100,
+				PeakRatePercent: float64(i.PeakBP) / 100, PeakAt: i.PeakAt, BaselineRatePercent: float64(i.BaselineBP) / 100,
 				Errors: i.Errors, Requests: i.Requests, TopCause: i.TopCause, TopCauseName: errorlog.CauseName(i.TopCause),
 			})
 		}

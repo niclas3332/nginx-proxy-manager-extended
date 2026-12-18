@@ -15,7 +15,7 @@ func init() {
 	Register(Type{
 		ID: SpikeEnded, Name: "Error spike ended", Severity: Info, HostScoped: true,
 		Description: "The error rate of a host is back to its usual level.",
-		Fields:      []string{"host_id", "host_name", "started_at", "ended_at", "duration", "peak_rate"},
+		Fields:      []string{"host_id", "host_name", "started_at", "ended_at", "duration", "peak_rate", "peak_at"},
 	})
 	Register(Type{
 		ID: ScannerBlocked, Name: "IP addresses blocked", Severity: Info, HostScoped: true,

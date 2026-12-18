@@ -15,7 +15,7 @@ import (
 const (
 	pruneChunk   = 5000
 	maxListLimit = 500
-	incidentCols = "id, host_id, started_at, ended_at, peak_bp, baseline_bp, errors, requests, top_cause"
+	incidentCols = "id, host_id, started_at, ended_at, peak_bp, baseline_bp, errors, requests, top_cause, peak_at"
 )
 
 // Repo stores error incidents. Write and read methods run on q (the store or a transaction); Prune uses the store.
@@ -55,16 +55,16 @@ func (r *Repo) Insert(ctx context.Context, q hosts.DBTX, i *Incident) error {
 		i.StartedAt = fromMillis(r.stamp())
 	}
 	now := r.stamp()
-	_, err := q.ExecContext(ctx, r.s.Rebind("INSERT INTO error_incidents ("+incidentCols+", created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-		i.ID, i.HostID, i.StartedAt.UnixMilli(), toMillis(i.EndedAt), i.PeakBP, i.BaselineBP, i.Errors, i.Requests, i.TopCause, now, now)
+	_, err := q.ExecContext(ctx, r.s.Rebind("INSERT INTO error_incidents ("+incidentCols+", created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+		i.ID, i.HostID, i.StartedAt.UnixMilli(), toMillis(i.EndedAt), i.PeakBP, i.BaselineBP, i.Errors, i.Requests, i.TopCause, toMillis(i.PeakAt), now, now)
 	return err
 }
 
-// Update writes ended_at, the rates, the totals and the top cause of i.
+// Update writes ended_at, the rates, the peak time, the totals and the top cause of i.
 func (r *Repo) Update(ctx context.Context, q hosts.DBTX, i Incident) error {
 	res, err := q.ExecContext(ctx, r.s.Rebind("UPDATE error_incidents SET ended_at = ?, peak_bp = ?, baseline_bp = ?, errors = ?, requests = ?, "+
-		"top_cause = ?, updated_at = ? WHERE id = ?"),
-		toMillis(i.EndedAt), i.PeakBP, i.BaselineBP, i.Errors, i.Requests, i.TopCause, r.stamp(), i.ID)
+		"top_cause = ?, peak_at = ?, updated_at = ? WHERE id = ?"),
+		toMillis(i.EndedAt), i.PeakBP, i.BaselineBP, i.Errors, i.Requests, i.TopCause, toMillis(i.PeakAt), r.stamp(), i.ID)
 	if err != nil {
 		return err
 	}
@@ -131,13 +131,13 @@ func (r *Repo) query(ctx context.Context, q hosts.DBTX, query string, args ...an
 	var out []Incident
 	for rows.Next() {
 		var (
-			i              Incident
-			started, ended int64
+			i                    Incident
+			started, ended, peak int64
 		)
-		if err := rows.Scan(&i.ID, &i.HostID, &started, &ended, &i.PeakBP, &i.BaselineBP, &i.Errors, &i.Requests, &i.TopCause); err != nil {
+		if err := rows.Scan(&i.ID, &i.HostID, &started, &ended, &i.PeakBP, &i.BaselineBP, &i.Errors, &i.Requests, &i.TopCause, &peak); err != nil {
 			return nil, err
 		}
-		i.StartedAt, i.EndedAt = fromMillis(started), fromMillis(ended)
+		i.StartedAt, i.EndedAt, i.PeakAt = fromMillis(started), fromMillis(ended), fromMillis(peak)
 		out = append(out, i)
 	}
 	return out, rows.Err()

@@ -237,7 +237,8 @@ func (s *Service) evaluateAll(ctx context.Context) {
 			}
 			steps = append(steps, spikeStep{host: id, ev: ev, open: true, inc: Incident{
 				HostID: id, StartedAt: time.UnixMilli((minute - int64(set.WindowMinutes)) * minuteMS).UTC(),
-				PeakBP: ev.RateBP, BaselineBP: ev.BaselineBP, Errors: ev.Errors, Requests: ev.Requests, TopCause: topCause(h.causes),
+				PeakBP: ev.RateBP, PeakAt: time.UnixMilli(minute * minuteMS).UTC(), BaselineBP: ev.BaselineBP,
+				Errors: ev.Errors, Requests: ev.Requests, TopCause: topCause(h.causes),
 			}})
 			continue
 		}
@@ -248,7 +249,9 @@ func (s *Service) evaluateAll(ctx context.Context) {
 				st.inc.Requests += int64(b.requests)
 			}
 		}
-		st.inc.PeakBP = max(st.inc.PeakBP, ev.RateBP)
+		if ev.RateBP > st.inc.PeakBP {
+			st.inc.PeakBP, st.inc.PeakAt = ev.RateBP, time.UnixMilli(minute*minuteMS).UTC()
+		}
 		if c := topCause(h.causes); c != "" {
 			st.inc.TopCause = c
 		}
@@ -350,15 +353,21 @@ func spikeEvent(inc Incident, ev evaluation, window int, name string, at time.Ti
 func spikeEndedEvent(inc Incident, name string, at time.Time) events.Event {
 	d := inc.EndedAt.Sub(inc.StartedAt).Round(time.Second).String()
 	peak := percent(inc.PeakBP)
+	peakAt, peakText := "", ""
+	if !inc.PeakAt.IsZero() {
+		peakAt = inc.PeakAt.UTC().Format(time.RFC3339)
+		peakText = " at " + inc.PeakAt.UTC().Format("15:04") + " UTC"
+	}
 	return events.Event{
 		Type: events.SpikeEnded, Key: inc.HostID,
-		Title:   "Error spike ended: " + name,
-		Message: fmt.Sprintf("The error rate of %s is back to its usual level after %s (peak %s %%).", name, d, peak),
+		Title: "Error spike ended: " + name,
+		Message: fmt.Sprintf("The error rate of %s is back to its usual level after %s. Peak: %s %% of the requests failed%s.",
+			name, d, peak, peakText),
 		HostIDs: []string{inc.HostID},
 		Fields: map[string]string{
 			"host_id": inc.HostID, "host_name": name,
 			"started_at": inc.StartedAt.UTC().Format(time.RFC3339), "ended_at": inc.EndedAt.UTC().Format(time.RFC3339),
-			"duration": d, "peak_rate": peak,
+			"duration": d, "peak_rate": peak, "peak_at": peakAt,
 		},
 		Path: incidentsPath,
 		Time: at,
