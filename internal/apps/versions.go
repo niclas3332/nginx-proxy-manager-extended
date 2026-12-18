@@ -173,6 +173,11 @@ func (s *Service) upload(ctx context.Context, actor Actor, ref string, o DeployO
 			}
 		}()
 	}
+	if o.BeforeRead != nil {
+		if err := o.BeforeRead(); err != nil {
+			return Version{}, err
+		}
+	}
 	if err := s.layout.Ensure(a); err != nil {
 		return Version{}, err
 	}

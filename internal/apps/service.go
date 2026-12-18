@@ -138,6 +138,9 @@ type DeployOptions struct {
 	// Lockfiles are the lockfiles of a git build's commit tree (P15 Ruling 2b): non-nil (also empty) means the
 	// security scan uses them instead of the version's files. Only Prebuilt uploads carry them (ready at once).
 	Lockfiles []lockfile.File
+	// BeforeRead (Upload only) runs once the upload holds the app and its build reservation, before the body is
+	// read; its error ends the upload. A one-time upload URL is used up there, so a busy app does not burn it.
+	BeforeRead func() error
 }
 
 // Deploy is the progress of the last upload, build, activation or restart of an app (Ruling 19). Stage is queued,

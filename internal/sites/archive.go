@@ -156,8 +156,33 @@ func sniff(r io.ReaderAt, size int64) (format, error) {
 
 // Extract unpacks the archive in src (zip, tar or tar.gz, sniffed by magic bytes) into dst, which must not exist.
 // It creates dst with os.Root-confined writes only, applies Rulings 5 and 6 and returns the stats of the site root.
-// On any error dst is removed. Disk-full errors wrap ErrStorageFull.
-func Extract(ctx context.Context, src *os.File, size int64, dst string, lim Limits, now time.Time) (st Stats, err error) {
+// On any error dst is removed. Disk-full errors wrap ErrStorageFull. A read error of src itself (a local I/O
+// error) is an internal error, never an *ArchiveError.
+func Extract(ctx context.Context, src *os.File, size int64, dst string, lim Limits, now time.Time) (Stats, error) {
+	sf := &srcFile{r: src}
+	st, err := extract(ctx, sf, size, dst, lim, now)
+	if err != nil && sf.err != nil {
+		return Stats{}, storageErr(fmt.Errorf("sites: read the archive file: %w", sf.err))
+	}
+	return st, err
+}
+
+// srcFile keeps the first read error of the archive file, so Extract can tell a local I/O error from a damaged
+// archive (the parsers report both as corrupt data).
+type srcFile struct {
+	r   io.ReaderAt
+	err error
+}
+
+func (f *srcFile) ReadAt(p []byte, off int64) (int, error) {
+	n, err := f.r.ReadAt(p, off)
+	if err != nil && err != io.EOF && f.err == nil {
+		f.err = err
+	}
+	return n, err
+}
+
+func extract(ctx context.Context, src io.ReaderAt, size int64, dst string, lim Limits, now time.Time) (st Stats, err error) {
 	sr := io.NewSectionReader(src, 0, size)
 	kind, err := sniff(sr, size)
 	if err != nil {

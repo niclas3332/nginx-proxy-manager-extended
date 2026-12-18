@@ -115,8 +115,11 @@ func (c *deployClient) pollApp(ctx context.Context, a appDeployArgs, v appDeploy
 		if err := c.getJSON(ctx, appPath+"/versions", &vs); err != nil {
 			return c.pollError(ctx, a, err)
 		}
-		cur := v
-		for _, x := range vs.Versions {
+		cur, newest := v, ""
+		for i, x := range vs.Versions { // newest first
+			if i == 0 {
+				newest = x.ID
+			}
 			if x.ID == v.ID {
 				cur = x
 			}
@@ -133,6 +136,9 @@ func (c *deployClient) pollApp(ctx context.Context, a appDeployArgs, v appDeploy
 		case cur.Status == "ready" && !a.activate:
 			fmt.Fprintf(c.out, "Uploaded version %d of app %s: built, not activated.\n", cur.Number, clean(a.app, 100))
 			return nil
+		case d == nil && newest != v.ID && cur.Status != "building" && cur.Status != "extracting":
+			return fmt.Errorf("another deploy of app %s replaced version %d before it went live; see the app in the admin UI",
+				clean(a.app, 100), cur.Number)
 		}
 		select {
 		case <-ctx.Done():
@@ -150,7 +156,11 @@ func (c *deployClient) pollError(ctx context.Context, a appDeployArgs, err error
 }
 
 func (c *deployClient) getJSON(ctx context.Context, target string, v any) error {
-	resp, err := c.do(ctx, http.MethodGet, target, nil)
+	pc := *c
+	if c.poll != nil {
+		pc.client = c.poll
+	}
+	resp, err := pc.do(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return err
 	}

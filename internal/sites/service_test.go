@@ -587,3 +587,44 @@ func TestResolveRefs(t *testing.T) {
 		}
 	})
 }
+
+// TestLoadEmptyDBKeepsSites: started against a database without sites, Load keeps the site folders (an empty or
+// wrong DSN must not wipe them); with one site row, a folder without a row is removed as before.
+func TestLoadEmptyDBKeepsSites(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, config.DriverSQLite, filepath.Join(t.TempDir(), "npme.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	dir := t.TempDir()
+	stray := filepath.Join(dir, uuid.Must(uuid.NewV7()).String())
+	index := filepath.Join(stray, "versions", "x", "index.html")
+	if err := os.MkdirAll(filepath.Dir(index), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(index, []byte("<h1>keep</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	svc := New(Options{Store: st, Dir: dir, Now: func() time.Time { return testNow }, Log: slog.New(slog.NewTextHandler(&logs, nil))})
+	if err := svc.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(index); err != nil {
+		t.Fatalf("site files of an empty database removed: %v", err)
+	}
+	if !bytes.Contains(logs.Bytes(), []byte("level=WARN")) {
+		t.Fatalf("no warning: %s", logs.String())
+	}
+
+	if _, err := svc.Create(ctx, Actor{}, SiteInput{Name: "shop"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stray); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("folder without a row kept next to a site row: %v", err)
+	}
+}

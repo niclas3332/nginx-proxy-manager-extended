@@ -399,18 +399,16 @@ func (r *Repo) ReleaseSource(ctx context.Context, q hosts.DBTX, siteID string) (
 	return s, err == nil, err
 }
 
-// PutReleaseSource inserts or replaces the source of rs.SiteID (created_at is kept on replace).
+// PutReleaseSource inserts or replaces the source of rs.SiteID (created_at is kept on replace) in one statement, so
+// two concurrent puts never race between an UPDATE and an INSERT.
 func (r *Repo) PutReleaseSource(ctx context.Context, q hosts.DBTX, rs ReleaseSource) error {
 	now := r.stamp().UnixMilli()
-	n, err := r.exec(ctx, q, "UPDATE site_release_sources SET enabled = ?, repo = ?, asset_name = ?, interval_minutes = ?, auto_activate = ?, token_sealed = ?, "+
-		"etag = ?, last_check_at = ?, next_check_at = ?, last_result = ?, deployed_key = ?, failed_key = ?, failures = ?, last_error = ?, rate_limited_until = ?, updated_at = ? "+
-		"WHERE site_id = ?",
-		boolInt(rs.Enabled), rs.Repo, rs.AssetName, rs.IntervalMinutes, boolInt(rs.AutoActivate), rs.TokenSealed,
-		rs.ETag, toMillis(rs.LastCheckAt), toMillis(rs.NextCheckAt), rs.LastResult, rs.DeployedKey, rs.FailedKey, rs.Failures, rs.LastError, toMillis(rs.RateLimitedUntil), now, rs.SiteID)
-	if err != nil || n > 0 {
-		return err
-	}
-	_, err = r.exec(ctx, q, "INSERT INTO site_release_sources ("+sourceCols+", created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err := r.exec(ctx, q, "INSERT INTO site_release_sources ("+sourceCols+", created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "+
+		"ON CONFLICT (site_id) DO UPDATE SET enabled = excluded.enabled, repo = excluded.repo, asset_name = excluded.asset_name, "+
+		"interval_minutes = excluded.interval_minutes, auto_activate = excluded.auto_activate, token_sealed = excluded.token_sealed, "+
+		"etag = excluded.etag, last_check_at = excluded.last_check_at, next_check_at = excluded.next_check_at, last_result = excluded.last_result, "+
+		"deployed_key = excluded.deployed_key, failed_key = excluded.failed_key, failures = excluded.failures, last_error = excluded.last_error, "+
+		"rate_limited_until = excluded.rate_limited_until, updated_at = excluded.updated_at",
 		rs.SiteID, boolInt(rs.Enabled), rs.Repo, rs.AssetName, rs.IntervalMinutes, boolInt(rs.AutoActivate), rs.TokenSealed,
 		rs.ETag, toMillis(rs.LastCheckAt), toMillis(rs.NextCheckAt), rs.LastResult, rs.DeployedKey, rs.FailedKey, rs.Failures, rs.LastError, toMillis(rs.RateLimitedUntil), now, now)
 	return err

@@ -108,6 +108,8 @@ func appsError(ctx context.Context, d Deps, err error) error {
 	case errors.Is(err, sites.ErrUploadURLInvalid):
 		return Err(http.StatusGone, "upload_url_invalid", uploadURLDetail,
 			"Create a new upload URL (create-app-upload-url); each URL works once, for 15 minutes.")
+	case errors.Is(err, sites.ErrTooManyUploadURLs):
+		return tooManyUploadURLs()
 	case errors.Is(err, apps.ErrNotFound):
 		return appNotFound()
 	case errors.Is(err, apps.ErrVersionNotFound):
@@ -1134,16 +1136,9 @@ func registerApps(h huma.API, d Deps) {
 		if d.Apps == nil || d.Sites == nil {
 			return nil, appsDisabled(d)
 		}
-		g, err := takeUploadGrant(d, in.Token, in.DryRun, func(g sites.UploadGrant) bool { return g.AppID != "" })
+		g, err := peekUploadGrant(ctx, d, in.Token, func(g sites.UploadGrant) bool { return g.AppID != "" })
 		if err != nil {
 			return nil, appsError(ctx, d, err)
-		}
-		if g.Principal.Kind == authz.PrincipalToken {
-			if err := d.Tokens.Active(ctx, g.Principal.TokenID); errors.Is(err, authz.ErrTokenInvalid) {
-				return nil, appsError(ctx, d, sites.ErrUploadURLInvalid)
-			} else if err != nil {
-				return nil, appsError(ctx, d, err)
-			}
 		}
 		if _, err := d.Apps.Resolve(ctx, g.AppID); errors.Is(err, apps.ErrNotFound) {
 			return nil, appsError(ctx, d, sites.ErrUploadURLInvalid) // the app was deleted
@@ -1151,7 +1146,8 @@ func registerApps(h huma.API, d Deps) {
 			return nil, appsError(ctx, d, err)
 		}
 		v, err := uploadAppVersion(ctx, d, apps.Actor{Principal: g.Principal, IP: in.ip}, g.AppID, in.body, in.w,
-			apps.DeployOptions{Source: sites.SourceUploadURL, Label: g.Label, Activate: g.Activate, DryRun: in.DryRun})
+			apps.DeployOptions{Source: sites.SourceUploadURL, Label: g.Label, Activate: g.Activate, DryRun: in.DryRun,
+				BeforeRead: takeUploadURL(ctx, d, in.Token, in.DryRun)})
 		if err != nil {
 			return nil, err
 		}
@@ -1180,7 +1176,8 @@ func registerApps(h huma.API, d Deps) {
 		out.Body.ExpiresAt, out.Body.MaxBytes, out.Body.DryRun = d.Now().Add(sites.UploadURLTTL).UTC(), sites.MaxUploadBytes, in.DryRun
 		if !in.DryRun {
 			secret, err := d.Sites.Uploads().Create(sites.UploadGrant{
-				AppID: a.ID, Principal: p, Activate: activate, Label: in.Body.Label, ExpiresAt: out.Body.ExpiresAt,
+				AppID: a.ID, Principal: p, SessionID: sessionIDFrom(ctx), OAuth: viaOAuth(ctx),
+				Activate: activate, Label: in.Body.Label, ExpiresAt: out.Body.ExpiresAt,
 			})
 			if err != nil {
 				return nil, appsError(ctx, d, err)

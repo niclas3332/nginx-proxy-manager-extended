@@ -323,7 +323,8 @@ func authMiddleware(d Deps) func(huma.Context, func(huma.Context)) {
 			return
 		}
 
-		p, fromCookie, err := resolvePrincipal(ctx, d)
+		p, sessionID, err := resolvePrincipal(ctx, d)
+		fromCookie := sessionID != ""
 		if err != nil {
 			d.Log.Error("resolve credentials", "error", err)
 			writeProblem(ctx, Err(http.StatusInternalServerError, "internal_error",
@@ -356,15 +357,19 @@ func authMiddleware(d Deps) func(huma.Context, func(huma.Context)) {
 					fmt.Sprintf("This token needs the %q scope.", meta.Scope)))
 				return
 			}
-			ctx = huma.WithContext(ctx, authz.WithPrincipal(ctx.Context(), p))
+			rctx := authz.WithPrincipal(ctx.Context(), p)
+			if sessionID != "" {
+				rctx = context.WithValue(rctx, sessionIDKey{}, sessionID)
+			}
+			ctx = huma.WithContext(ctx, rctx)
 		}
 		next(ctx)
 	}
 }
 
-// resolvePrincipal returns the zero Principal when no valid credential is present.
-// A non-nil error means the backend failed; the credential state is unknown.
-func resolvePrincipal(ctx huma.Context, d Deps) (p authz.Principal, fromCookie bool, err error) {
+// resolvePrincipal returns the zero Principal when no valid credential is present; sessionID is the session of a
+// cookie principal ("" otherwise). A non-nil error means the backend failed; the credential state is unknown.
+func resolvePrincipal(ctx huma.Context, d Deps) (p authz.Principal, sessionID string, err error) {
 	cookie := ""
 	if c, cerr := huma.ReadCookie(ctx, sessionCookie); cerr == nil {
 		cookie = c.Value
@@ -373,6 +378,20 @@ func resolvePrincipal(ctx huma.Context, d Deps) (p authz.Principal, fromCookie b
 }
 
 type inProcessPrincipalKey struct{}
+
+type sessionIDKey struct{}
+
+// sessionIDFrom returns the session of a request authenticated by its session cookie ("" otherwise).
+func sessionIDFrom(ctx context.Context) string {
+	id, _ := ctx.Value(sessionIDKey{}).(string)
+	return id
+}
+
+// viaOAuth reports whether the request runs as the principal of an OAuth grant (an MCP tool call through OAuth).
+func viaOAuth(ctx context.Context) bool {
+	p, ok := ctx.Value(inProcessPrincipalKey{}).(authz.Principal)
+	return ok && p.Kind != ""
+}
 
 // WithInProcessPrincipal marks an in-process request (an MCP tool call) as authenticated as p: the /mcp handler
 // checked p's OAuth access token, which /api/v1 itself never accepts. Only code inside npme can set it.
@@ -383,45 +402,46 @@ func WithInProcessPrincipal(ctx context.Context, p authz.Principal) context.Cont
 // authenticate checks the credentials of a request: the Authorization header
 // value, the session cookie value and the remote address. A Bearer header
 // wins over the cookie. It returns the zero Principal when no valid credential
-// is present; a non-nil error means the backend failed. A principal set with
+// is present; sessionID is the session of a cookie principal ("" otherwise); a
+// non-nil error means the backend failed. A principal set with
 // WithInProcessPrincipal comes first (no header lookup, no last_used update).
-func authenticate(reqCtx context.Context, d Deps, authorization, cookie, remoteAddr string) (p authz.Principal, fromCookie bool, err error) {
+func authenticate(reqCtx context.Context, d Deps, authorization, cookie, remoteAddr string) (p authz.Principal, sessionID string, err error) {
 	if p, ok := reqCtx.Value(inProcessPrincipalKey{}).(authz.Principal); ok && p.Kind != "" {
-		return p, false, nil
+		return p, "", nil
 	}
 	if authorization != "" {
 		token, ok := BearerToken(authorization)
 		if !ok || d.Tokens == nil {
-			return authz.Principal{}, false, nil
+			return authz.Principal{}, "", nil
 		}
 		p, err := d.Tokens.Authenticate(reqCtx, token, hostOf(remoteAddr))
 		if errors.Is(err, authz.ErrTokenInvalid) {
-			return authz.Principal{}, false, nil
+			return authz.Principal{}, "", nil
 		}
-		return p, false, err
+		return p, "", err
 	}
 	if cookie == "" || d.Sessions == nil {
-		return authz.Principal{}, false, nil
+		return authz.Principal{}, "", nil
 	}
 	sess, err := d.Sessions.Lookup(reqCtx, cookie)
 	if errors.Is(err, auth.ErrSessionInvalid) {
-		return authz.Principal{}, false, nil
+		return authz.Principal{}, "", nil
 	}
 	if err != nil {
-		return authz.Principal{}, false, err
+		return authz.Principal{}, "", err
 	}
 	label := ""
 	if d.Users != nil {
 		u, err := d.Users.GetByID(reqCtx, sess.UserID)
 		if errors.Is(err, auth.ErrNotFound) {
-			return authz.Principal{}, false, nil
+			return authz.Principal{}, "", nil
 		}
 		if err != nil {
-			return authz.Principal{}, false, err
+			return authz.Principal{}, "", err
 		}
 		label = u.Username
 	}
-	return authz.SessionPrincipal(sess.UserID, label), true, nil
+	return authz.SessionPrincipal(sess.UserID, label), sess.ID, nil
 }
 
 func isMutating(method string) bool {

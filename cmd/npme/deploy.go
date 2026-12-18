@@ -83,6 +83,17 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 	if site != "" && app != "" {
 		return fmt.Errorf("use --site or --app, not both\n%s", deployUsage)
 	}
+	if site != "" {
+		var appOnly []string
+		flags.Visit(func(f *flag.Flag) {
+			if f.Name == "no-wait" || f.Name == "timeout" {
+				appOnly = append(appOnly, "--"+f.Name)
+			}
+		})
+		if len(appOnly) > 0 {
+			return usageError{fmt.Errorf("%s only work with --app (a site deploy is done when the upload ends)\n%s", strings.Join(appOnly, " and "), deployUsage)}
+		}
+	}
 	if site == "" && app == "" {
 		return fmt.Errorf("--site or --app is required\n%s", deployUsage)
 	}
@@ -176,7 +187,9 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 	}
 	client.Transport = &http.Transport{TLSClientConfig: tc, ResponseHeaderTimeout: headerTimeout, Proxy: http.ProxyFromEnvironment}
 
-	c := &deployClient{client: client, token: token, out: out}
+	// Status polls are short GETs: their own client ends each one after 30 s (the upload client waits up to 10 min).
+	poll := &http.Client{Transport: client.Transport, CheckRedirect: client.CheckRedirect, Timeout: 30 * time.Second}
+	c := &deployClient{client: client, poll: poll, token: token, out: out}
 	if app != "" {
 		return deployApp(ctx, c, appDeployArgs{
 			app: app, baseURL: baseURL, deployURL: deployURL, label: label, path: paths[0],
@@ -213,6 +226,11 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 	defer body.Close()
 	return c.upload(ctx, target, body)
 }
+
+// usageError is a wrong combination of arguments: "npme deploy" exits with code 2.
+type usageError struct{ error }
+
+func (e usageError) Unwrap() error { return e.error }
 
 func checkURL(s string, allowHTTP bool) (*url.URL, error) {
 	u, err := url.Parse(s)
@@ -256,6 +274,7 @@ func normalizeFingerprint(s string) string {
 
 type deployClient struct {
 	client *http.Client
+	poll   *http.Client // status polls (getJSON); nil = client
 	token  string
 	out    io.Writer
 }
@@ -343,7 +362,7 @@ func (c *deployClient) upload(ctx context.Context, target string, body io.Reader
 	}
 	fmt.Fprintf(c.out, "Version %d (%d files, %d bytes): %s\n", res.Version.Number, res.Version.Files, res.Version.SizeBytes, state)
 	for _, u := range res.URLs {
-		fmt.Fprintln(c.out, u)
+		fmt.Fprintln(c.out, clean(u, 2048))
 	}
 	return nil
 }
@@ -368,7 +387,7 @@ func (c *deployClient) list(ctx context.Context, target string) error {
 		case v.Previous:
 			marker = "previous"
 		}
-		fmt.Fprintf(c.out, "%d\t%s\t%s\t%d files\t%d bytes\t%s\n", v.Number, v.ID, v.Label, v.Files, v.SizeBytes, marker)
+		fmt.Fprintf(c.out, "%d\t%s\t%s\t%d files\t%d bytes\t%s\n", v.Number, clean(v.ID, 100), clean(v.Label, 200), v.Files, v.SizeBytes, marker)
 	}
 	return nil
 }

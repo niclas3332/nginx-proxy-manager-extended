@@ -232,7 +232,11 @@ func (s *Service) CheckRelease(ctx context.Context, a Actor, ref string, dryRun 
 	if !s.takeManualCheck() {
 		return CheckResult{}, ErrRateLimited
 	}
-	return s.checkSource(ctx, a, site.ID, true)
+	res, err := s.checkSource(ctx, a, site.ID, true)
+	if errors.Is(err, ErrDeployInProgress) {
+		s.refundManualCheck() // nothing was asked: a check of the site runs already
+	}
+	return res, err
 }
 
 func (s *Service) takeManualCheck() bool {
@@ -245,6 +249,15 @@ func (s *Service) takeManualCheck() bool {
 	}
 	s.checks = append(s.checks, now)
 	return true
+}
+
+// refundManualCheck gives back the newest "Check now" slot.
+func (s *Service) refundManualCheck() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n := len(s.checks); n > 0 {
+		s.checks = s.checks[:n-1]
+	}
 }
 
 // pollDue checks every due release source, one after another (Ruling 15).
@@ -275,6 +288,7 @@ type checkOutcome struct {
 	stage     string    // failed: download, extract or activate
 	until     time.Time // rate_limited: no request before
 	transient bool      // failed because another deploy runs: not counted
+	pending   bool      // failed because the asset is still uploading: counted, an event only once it is skipped
 }
 
 // checkSource runs one check of the site's release source and stores its outcome. manual (Check now) ignores
@@ -314,17 +328,21 @@ func (s *Service) checkSource(ctx context.Context, a Actor, siteID string, manua
 	}
 	if out.Result == ResultFailed {
 		s.log.Warn("GitHub release check failed", "site", site.ID, "repo", rs.Repo, "stage", out.stage, "error", out.Error)
-		if !out.transient {
-			s.publishFailed(context.WithoutCancel(ctx), site, out)
-		}
 	}
 	if s.metrics != nil {
 		s.metrics.SiteReleaseCheck(out.Result)
 	}
-	if err := s.saveCheck(context.WithoutCancel(ctx), rs, out); err != nil {
-		return out.CheckResult, err
+	saveErr := s.saveCheck(context.WithoutCancel(ctx), rs, out)
+	if out.Result == ResultFailed && !out.transient {
+		failures := 1 // of this key, with this check
+		if out.key != "" && out.key == rs.FailedKey {
+			failures = rs.Failures + 1
+		}
+		if !out.pending || failures >= maxReleaseFailures {
+			s.publishFailed(context.WithoutCancel(ctx), site, out)
+		}
 	}
-	return out.CheckResult, nil
+	return out.CheckResult, saveErr
 }
 
 // runCheck asks GitHub and deploys a new release. An empty Result means ctx ended.
@@ -383,7 +401,7 @@ func (s *Service) runCheck(ctx context.Context, a Actor, site Site, rs ReleaseSo
 		return out(fail(stageDownload, key, fmt.Sprintf("the release %q has no asset named %q", rel.TagName, rs.AssetName)))
 	case asset.State != "uploaded":
 		o := fail(stageDownload, key, "the asset is not completely uploaded yet; the next check tries again")
-		o.transient = true // the upload usually finishes after the release was published
+		o.pending = true // the upload usually finishes soon after the release was published; a stuck one is skipped
 		return out(o)
 	case asset.Size > MaxUploadBytes:
 		return out(fail(stageDownload, key, "the asset is larger than 256 MiB"))

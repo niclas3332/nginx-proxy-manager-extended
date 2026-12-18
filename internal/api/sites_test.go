@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/oauth"
 )
 
 // siteZip is a zip with index.html at the top.
@@ -237,5 +239,81 @@ func TestSiteEndpoints(t *testing.T) {
 	m = wantProblem(t, "push without a deploy host", f.do("GET", "/api/v1/sites/shop/workflow?variant=push", "", nil, cookie), 422, "invalid_input")
 	if d, _ := m["detail"].(string); !strings.HasPrefix(d, "host_id") {
 		t.Fatalf("detail %q", d)
+	}
+}
+
+// TestUploadURLSessionEnded: an upload URL dies with the session that created it and, for an OAuth grant, with
+// OAuth; a busy site does not use a URL up.
+func TestUploadURLSessionEnded(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	csrf := map[string]string{"X-NPME-Request": "1"}
+	archive := siteZip(t, "<h1>shop</h1>")
+	admin := f.sessionCookie(t)
+	rec := f.do("POST", "/api/v1/sites", `{"name":"shop"}`, csrf, admin)
+	if rec.Code != 201 {
+		t.Fatalf("create: %d %s", rec.Code, rec.Body)
+	}
+	siteID := decode(t, rec)["site"].(map[string]any)["id"].(string)
+	urlOf := func(h http.Handler, hdr map[string]string, cookie string) string {
+		t.Helper()
+		hdr["Content-Type"], hdr["X-NPME-Request"] = "application/json", "1"
+		rec := sendRaw(h, "POST", "/api/v1/sites/shop/upload-urls", []byte(`{}`), hdr, cookie)
+		if rec.Code != 201 {
+			t.Fatalf("upload URL: %d %s", rec.Code, rec.Body)
+		}
+		return decode(t, rec)["url"].(string)
+	}
+
+	// Session: logout ends the URL.
+	session := f.sessionCookie(t)
+	path := urlOf(f.handler, map[string]string{}, session)
+	if rec := f.do("POST", "/api/v1/auth/logout", "", csrf, session); rec.Code != 204 {
+		t.Fatalf("logout: %d %s", rec.Code, rec.Body)
+	}
+	wantProblem(t, "URL of an ended session", sendRaw(f.handler, "POST", path, archive, csrf, ""), 410, "upload_url_invalid")
+
+	// OAuth grant: turning OAuth off ends the URL.
+	f.deps.OAuth = oauth.New(oauth.Options{Store: f.deps.Store, Tokens: f.deps.Tokens, Events: f.deps.Events, Now: f.deps.Now,
+		Log: f.deps.Log, Version: "test"})
+	inner, _ := New(f.deps)
+	bearer, _ := presetToken(t, f, admin, siteID)
+	p, err := f.deps.Tokens.Authenticate(ctx, strings.TrimPrefix(bearer["Authorization"], "Bearer "), "127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	viaMCP := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inner.ServeHTTP(w, r.WithContext(WithInProcessPrincipal(r.Context(), p)))
+	})
+	path = urlOf(viaMCP, map[string]string{}, "")
+	if _, err := f.deps.OAuth.SetSettings(ctx, oauth.Settings{}); err != nil {
+		t.Fatal(err)
+	}
+	wantProblem(t, "URL of an OAuth grant with OAuth off", sendRaw(inner, "POST", path, archive, csrf, ""), 410, "upload_url_invalid")
+
+	// A busy site answers 409 and leaves the URL valid.
+	path = urlOf(inner, map[string]string{}, admin)
+	pr, pw := io.Pipe()
+	first := make(chan *httptest.ResponseRecorder)
+	go func() {
+		req := httptest.NewRequest("POST", "/api/v1/sites/shop/versions", pr)
+		req.Header.Set("Content-Type", "application/octet-stream")
+		req.Header.Set("X-NPME-Request", "1")
+		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: admin})
+		rec := httptest.NewRecorder()
+		inner.ServeHTTP(rec, req)
+		first <- rec
+	}()
+	if _, err := pw.Write(archive[:16]); err != nil { // read by the deploy, which holds the site now
+		t.Fatal(err)
+	}
+	wantProblem(t, "URL while a deploy runs", sendRaw(inner, "POST", path, archive, csrf, ""), 409, "deploy_in_progress")
+	_, _ = pw.Write(archive[16:])
+	_ = pw.Close()
+	if rec := <-first; rec.Code != 201 {
+		t.Fatalf("first deploy: %d %s", rec.Code, rec.Body)
+	}
+	if rec := sendRaw(inner, "POST", path, archive, csrf, ""); rec.Code != 201 {
+		t.Fatalf("URL after the deploy: %d %s", rec.Code, rec.Body)
 	}
 }

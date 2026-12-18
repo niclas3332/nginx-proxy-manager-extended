@@ -117,6 +117,9 @@ func main() {
 		stop()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "deploy:", err)
+			if errors.As(err, new(usageError)) {
+				os.Exit(2)
+			}
 			os.Exit(1)
 		}
 	default:

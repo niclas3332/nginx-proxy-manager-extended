@@ -86,6 +86,9 @@ type DeployOptions struct {
 	// Lockfiles are the lockfiles of a git build's commit tree (P15 Ruling 2b): non-nil (also empty) means the
 	// security scan uses them instead of the version's files.
 	Lockfiles []lockfile.File
+	// BeforeRead (Deploy only) runs once the deploy holds the site and a deploy slot, before the body is read; its
+	// error ends the deploy. A one-time upload URL is used up there, so a busy site or instance does not burn it.
+	BeforeRead func() error
 }
 
 // DeployResult is the stored version. With DryRun only the size fields and SHA256 are set and Activated says
@@ -263,6 +266,21 @@ func (s *Service) Load(ctx context.Context) error {
 	ents, err := os.ReadDir(s.files.dir)
 	if err != nil {
 		return fmt.Errorf("sites: read %s: %w", s.files.dir, err)
+	}
+	// With no site in the database, folders of sites mean the database is new or not the one these files belong to
+	// (an empty or wrong DSN): keep them.
+	if len(list) == 0 {
+		kept := 0
+		for _, e := range ents {
+			if e.Name() != tmpName {
+				kept++
+			}
+		}
+		if kept > 0 {
+			s.log.Warn("the database has no sites, but site folders exist: they are kept; check the database settings, "+
+				"or delete the folders by hand when they are not needed", "dir", s.files.dir, "folders", kept)
+			ents = nil
+		}
 	}
 	for _, e := range ents {
 		if e.Name() == tmpName || known[e.Name()] {
@@ -676,6 +694,11 @@ func (s *Service) Deploy(ctx context.Context, a Actor, ref string, body io.Reade
 		return DeployResult{}, ErrBusy
 	}
 	defer s.freeSlot()
+	if o.BeforeRead != nil {
+		if err := o.BeforeRead(); err != nil {
+			return DeployResult{}, err
+		}
+	}
 	if !o.DryRun {
 		defer func() { s.countDeploy(o.Source, err) }()
 	}

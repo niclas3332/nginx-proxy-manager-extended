@@ -22,7 +22,7 @@ import (
 const (
 	archiveHint     = "Upload a .zip or .tar.gz of the build folder with index.html at the top (no symlinks, at most 20 000 files and 1 GiB)."
 	deployHostHint  = "Turn on Deploy endpoint on a host with a certificate"
-	uploadURLDetail = "The upload URL is unknown, used, expired, or its token was revoked."
+	uploadURLDetail = "The upload URL is unknown, used or expired, or its creator signed out or lost access (token revoked, OAuth turned off)."
 )
 
 // ---- errors ----
@@ -47,6 +47,8 @@ func siteError(ctx context.Context, log *slog.Logger, err error) error {
 		return huma.ErrorWithHeaders(
 			Err(http.StatusServiceUnavailable, "deploy_busy", "Two deploys are running already.", "Wait 30 seconds and deploy again."),
 			http.Header{"Retry-After": {"30"}})
+	case errors.Is(err, sites.ErrTooManyUploadURLs):
+		return tooManyUploadURLs()
 	case errors.Is(err, sites.ErrDeployInProgress):
 		return Err(http.StatusConflict, "deploy_in_progress", "A deploy or release check of this site is running.",
 			"Wait until it has finished and try again.")
@@ -85,6 +87,13 @@ func siteError(ctx context.Context, log *slog.Logger, err error) error {
 	}
 	log.Error("sites service", "error", err)
 	return internalError()
+}
+
+func tooManyUploadURLs() error {
+	return huma.ErrorWithHeaders(
+		Err(http.StatusServiceUnavailable, "deploy_busy", "This credential has 20 upload URLs open.",
+			"Too many open upload URLs: use them or wait until they expire (at most 15 minutes)."),
+		http.Header{"Retry-After": {"60"}})
 }
 
 func siteNotFound() error {
@@ -283,10 +292,10 @@ func uploadVersion(ctx context.Context, d Deps, a sites.Actor, ref string, body 
 	return uploadBody{Version: v, Activated: res.Activated, DryRun: res.DryRun, URLs: siteURLs(ctx, d, res.Version.SiteID)}, nil
 }
 
-// takeUploadGrant returns the grant of a one-time upload URL: used up (Take), or only read in a dry run (Peek). A grant
-// that is not for this endpoint (forKind false: an app URL sent to site-uploads or the reverse) is
-// sites.ErrUploadURLInvalid and stays valid for its own endpoint.
-func takeUploadGrant(d Deps, token string, dryRun bool, forKind func(sites.UploadGrant) bool) (sites.UploadGrant, error) {
+// peekUploadGrant returns the grant of a one-time upload URL without using it up. A grant that is not for this
+// endpoint (forKind false: an app URL sent to site-uploads or the reverse) is sites.ErrUploadURLInvalid and stays
+// valid for its own endpoint; so is a grant whose creator can no longer use it (uploadGrantAlive).
+func peekUploadGrant(ctx context.Context, d Deps, token string, forKind func(sites.UploadGrant) bool) (sites.UploadGrant, error) {
 	g, err := d.Sites.Uploads().Peek(token)
 	if err != nil {
 		return sites.UploadGrant{}, err
@@ -294,10 +303,55 @@ func takeUploadGrant(d Deps, token string, dryRun bool, forKind func(sites.Uploa
 	if !forKind(g) {
 		return sites.UploadGrant{}, sites.ErrUploadURLInvalid
 	}
-	if dryRun {
-		return g, nil
+	if alive, err := uploadGrantAlive(ctx, d, g); err != nil {
+		return sites.UploadGrant{}, err
+	} else if !alive {
+		return sites.UploadGrant{}, sites.ErrUploadURLInvalid
 	}
-	return d.Sites.Uploads().Take(token)
+	return g, nil
+}
+
+// takeUploadURL is the BeforeRead hook of an upload through a one-time upload URL: the deploy uses the URL up only
+// once it holds the target, so a 409 or 503 leaves the URL valid. nil in a dry run (the URL stays valid).
+func takeUploadURL(ctx context.Context, d Deps, token string, dryRun bool) func() error {
+	if dryRun {
+		return nil
+	}
+	return func() error {
+		_, err := d.Sites.Uploads().Take(token, func(g sites.UploadGrant) bool {
+			alive, err := uploadGrantAlive(ctx, d, g)
+			if err != nil {
+				d.Log.Error("checking the creator of an upload URL failed", "error", err)
+			}
+			return err == nil && alive
+		})
+		return err
+	}
+}
+
+// uploadGrantAlive reports whether the creator of g can still use it: an OAuth grant needs OAuth on, a token
+// principal an active token (an OAuth grant is one), a session principal its session that created the URL.
+func uploadGrantAlive(ctx context.Context, d Deps, g sites.UploadGrant) (bool, error) {
+	if g.OAuth && (d.OAuth == nil || !d.OAuth.Enabled(ctx)) {
+		return false, nil
+	}
+	switch g.Principal.Kind {
+	case authz.PrincipalToken:
+		if d.Tokens == nil {
+			return false, nil
+		}
+		err := d.Tokens.Active(ctx, g.Principal.TokenID)
+		if errors.Is(err, authz.ErrTokenInvalid) {
+			return false, nil
+		}
+		return err == nil, err
+	case authz.PrincipalSession:
+		if g.SessionID == "" || d.Sessions == nil {
+			return false, nil
+		}
+		return d.Sessions.Active(ctx, g.SessionID, g.Principal.UserID)
+	}
+	return false, nil
 }
 
 // ---- inputs and outputs ----
@@ -771,7 +825,8 @@ func registerSites(h huma.API, d Deps) {
 		out.Body.ExpiresAt, out.Body.MaxBytes, out.Body.DryRun = d.Now().Add(sites.UploadURLTTL).UTC(), sites.MaxUploadBytes, in.DryRun
 		if !in.DryRun {
 			secret, err := d.Sites.Uploads().Create(sites.UploadGrant{
-				SiteID: site.ID, Principal: p, Activate: activate, Label: in.Body.Label, ExpiresAt: out.Body.ExpiresAt,
+				SiteID: site.ID, Principal: p, SessionID: sessionIDFrom(ctx), OAuth: viaOAuth(ctx),
+				Activate: activate, Label: in.Body.Label, ExpiresAt: out.Body.ExpiresAt,
 			})
 			if err != nil {
 				return nil, siteError(ctx, d.Log, err)
@@ -813,16 +868,9 @@ func registerSites(h huma.API, d Deps) {
 			},
 		},
 	}, OpMeta{Public: true}, func(ctx context.Context, in *uploadWithURLInput) (*uploadOutput, error) {
-		g, err := takeUploadGrant(d, in.Token, in.DryRun, func(g sites.UploadGrant) bool { return g.SiteID != "" })
+		g, err := peekUploadGrant(ctx, d, in.Token, func(g sites.UploadGrant) bool { return g.SiteID != "" })
 		if err != nil {
 			return nil, siteError(ctx, d.Log, err)
-		}
-		if g.Principal.Kind == authz.PrincipalToken {
-			if err := d.Tokens.Active(ctx, g.Principal.TokenID); errors.Is(err, authz.ErrTokenInvalid) {
-				return nil, siteError(ctx, d.Log, sites.ErrUploadURLInvalid)
-			} else if err != nil {
-				return nil, siteError(ctx, d.Log, err)
-			}
 		}
 		if _, err := d.Sites.Resolve(ctx, g.SiteID); errors.Is(err, sites.ErrNotFound) {
 			return nil, siteError(ctx, d.Log, sites.ErrUploadURLInvalid) // the site was deleted
@@ -830,7 +878,8 @@ func registerSites(h huma.API, d Deps) {
 			return nil, siteError(ctx, d.Log, err)
 		}
 		res, err := uploadVersion(ctx, d, sites.Actor{Principal: g.Principal, IP: in.ip}, g.SiteID, in.body, in.w,
-			sites.DeployOptions{Source: sites.SourceUploadURL, Label: g.Label, Activate: g.Activate, DryRun: in.DryRun})
+			sites.DeployOptions{Source: sites.SourceUploadURL, Label: g.Label, Activate: g.Activate, DryRun: in.DryRun,
+				BeforeRead: takeUploadURL(ctx, d, in.Token, in.DryRun)})
 		if err != nil {
 			return nil, err
 		}
@@ -915,7 +964,10 @@ func registerSites(h huma.API, d Deps) {
 		out := &checkReleaseOutput{}
 		out.Body.Result, out.Body.Tag, out.Body.Error, out.Body.DryRun = res.Result, res.Tag, res.Error, in.DryRun
 		if res.Version != nil {
-			cur, _ := d.Sites.Resolve(ctx, site.ID)
+			cur, err := d.Sites.Resolve(ctx, site.ID)
+			if err != nil {
+				return nil, siteError(ctx, d.Log, err)
+			}
 			v := versionResponse(*res.Version, cur)
 			out.Body.Version = &v
 		}

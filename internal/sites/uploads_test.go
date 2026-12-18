@@ -3,6 +3,7 @@ package sites
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -33,10 +34,10 @@ func TestUploadURLs(t *testing.T) {
 			t.Fatalf("peek: %+v %v", got, err)
 		}
 	}
-	if _, err := u.Take(secret); err != nil {
+	if _, err := u.Take(secret, nil); err != nil {
 		t.Fatalf("take: %v", err)
 	}
-	if _, err := u.Take(secret); !errors.Is(err, ErrUploadURLInvalid) {
+	if _, err := u.Take(secret, nil); !errors.Is(err, ErrUploadURLInvalid) {
 		t.Fatalf("second take: %v", err)
 	}
 	if _, err := u.Peek("not-a-secret"); !errors.Is(err, ErrUploadURLInvalid) {
@@ -51,16 +52,28 @@ func TestUploadURLs(t *testing.T) {
 	if _, err := u.Peek(old); !errors.Is(err, ErrUploadURLInvalid) {
 		t.Fatalf("expired peek: %v", err)
 	}
-	if _, err := u.Take(old); !errors.Is(err, ErrUploadURLInvalid) {
+	if _, err := u.Take(old, nil); !errors.Is(err, ErrUploadURLInvalid) {
 		t.Fatalf("expired take: %v", err)
 	}
 
-	for i := range maxUploadURLs {
+	for i := range maxUploadURLsPerPrincipal {
 		if _, err := u.Create(g); err != nil {
 			t.Fatalf("create %d: %v", i+1, err)
 		}
 	}
-	if _, err := u.Create(g); !errors.Is(err, ErrRateLimited) {
+	if _, err := u.Create(g); !errors.Is(err, ErrTooManyUploadURLs) {
+		t.Fatalf("create %d of one principal: %v", maxUploadURLsPerPrincipal+1, err)
+	}
+	for i := maxUploadURLsPerPrincipal; i < maxUploadURLs; i++ {
+		other := g
+		other.Principal.TokenID = fmt.Sprintf("t%d", i)
+		if _, err := u.Create(other); err != nil {
+			t.Fatalf("create %d: %v", i+1, err)
+		}
+	}
+	other := g
+	other.Principal.TokenID = "t-last"
+	if _, err := u.Create(other); !errors.Is(err, ErrRateLimited) {
 		t.Fatalf("create %d: %v", maxUploadURLs+1, err)
 	}
 	now = now.Add(16 * time.Minute)

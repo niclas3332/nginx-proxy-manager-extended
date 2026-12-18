@@ -65,6 +65,14 @@ func DeployHandler(d Deps, limiter *auth.LoginLimiter) http.Handler {
 			return
 		}
 		ctx, ip := r.Context(), hostOf(r.RemoteAddr)
+		unauthenticated := Err(http.StatusUnauthorized, "unauthenticated", "Authentication required.",
+			"Send a deploy token as \"Authorization: Bearer <token>\" (for example the repository secret NPME_DEPLOY_TOKEN).")
+		// No credential is no attempt: it neither takes nor counts a limiter slot (behind a shared address it
+		// could lock everyone else out).
+		if r.Header.Get("Authorization") == "" {
+			writeDeployError(w, unauthenticated)
+			return
+		}
 
 		// The limiter counts running attempts too: the slot is taken before the token check.
 		done, wait, ok := limiter.Reserve(auth.IPKey(ip))
@@ -80,8 +88,7 @@ func DeployHandler(d Deps, limiter *auth.LoginLimiter) http.Handler {
 			return
 		}
 		if p.Kind == "" {
-			writeDeployError(w, Err(http.StatusUnauthorized, "unauthenticated", "Authentication required.",
-				"Send a deploy token as \"Authorization: Bearer <token>\" (for example the repository secret NPME_DEPLOY_TOKEN)."))
+			writeDeployError(w, unauthenticated)
 			return
 		}
 		ctx = authz.WithPrincipal(ctx, p)

@@ -80,7 +80,9 @@ var (
 	ErrStorageFull      = errors.New("storage is full")
 	ErrRateLimited      = errors.New("rate limited")
 	ErrUploadURLInvalid = errors.New("upload URL is invalid")
-	ErrPreviewNotFound  = errors.New("preview not found")
+	// ErrTooManyUploadURLs: the principal has maxUploadURLsPerPrincipal open upload URLs.
+	ErrTooManyUploadURLs = errors.New("too many open upload URLs")
+	ErrPreviewNotFound   = errors.New("preview not found")
 )
 
 var nameRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
