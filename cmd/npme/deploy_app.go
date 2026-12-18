@@ -104,13 +104,16 @@ func (c *deployClient) pollApp(ctx context.Context, a appDeployArgs, v appDeploy
 	ctx, cancel := context.WithTimeout(ctx, a.timeout)
 	defer cancel()
 	for {
-		var st struct {
-			Port   int             `json:"port"`
-			Deploy *appDeployState `json:"deploy"`
+		var got struct { // get-app answers {"app": {...}}
+			App struct {
+				Port   int             `json:"port"`
+				Deploy *appDeployState `json:"deploy"`
+			} `json:"app"`
 		}
-		if err := c.getJSON(ctx, appPath, &st); err != nil {
+		if err := c.getJSON(ctx, appPath, &got); err != nil {
 			return c.pollError(ctx, a, err)
 		}
+		st := got.App
 		var vs struct {
 			Versions []appDeployVersion `json:"versions"`
 		}

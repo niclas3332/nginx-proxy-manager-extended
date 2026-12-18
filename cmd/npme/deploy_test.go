@@ -282,7 +282,7 @@ func TestDeployApp(t *testing.T) {
 			_, _ = io.WriteString(w, `{"versions":[{"id":"v4id","number":4,"label":"rel","status":"`+vs+`"}]}`)
 		default:
 			fin := `,"finished_at":"` + finished + `"`
-			_, _ = io.WriteString(w, `{"port":20003,"deploy":{"version_id":"v4id","stage":"`+st+`","error":"build failed","started_at":"`+started+`"`+fin+`}}`)
+			_, _ = io.WriteString(w, `{"app":{"port":20003,"deploy":{"version_id":"v4id","stage":"`+st+`","error":"build failed","started_at":"`+started+`"`+fin+`}}}`)
 		}
 	}))
 	defer srv.Close()
