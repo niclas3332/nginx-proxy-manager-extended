@@ -663,7 +663,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 			})
 		}
 		prepareNginxUser(runDir, nginxDir, certsDir, acmeDir, []string{accessLogSocket, errorLogSocket},
-			[]string{blockDir, csBlockDir, appMarkerDir}, log)
+			[]string{blockDir, csBlockDir, captchaDir, appMarkerDir}, []string{blockNetFile}, log)
 		applyErr := startNginx(ctx, bgCtx, &bg, svc, ctl, log)
 		if ctx.Err() == nil {
 			// the first apply after a restore tells the Backups page whether nginx took the restored config (Ruling I-1)

@@ -66,3 +66,12 @@ func TestGrantOff(t *testing.T) {
 		t.Fatalf("mode %o after Grant while off", fi.Mode().Perm())
 	}
 }
+
+// TestPlanFiles: a single file nginx includes from the run folder (the range file) gets read access, nothing else.
+func TestPlanFiles(t *testing.T) {
+	plan := Plan(Paths{Files: []string{"/run/npme/blocks-net.conf", ""}})
+	want := []Entry{{"/run/npme/blocks-net.conf", ReadFile, false, false}}
+	if !slices.Equal(plan, want) {
+		t.Fatalf("plan:\n got %v\nwant %v", plan, want)
+	}
+}

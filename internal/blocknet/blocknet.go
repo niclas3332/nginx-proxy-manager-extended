@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginxuser"
 )
 
 // Sources of ranges.
@@ -229,6 +231,11 @@ func read(path string) (map[string][]netip.Prefix, error) {
 func writeAtomic(path string, b []byte) error {
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	// apps mode: the nginx master runs as the nginx user and reads the file through the nginx group (0640)
+	if err := nginxuser.Grant(tmp, nginxuser.ReadFile); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {

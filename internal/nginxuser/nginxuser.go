@@ -91,6 +91,8 @@ type Paths struct {
 	// MarkerDirs are folders nginx checks files in (blocks, CrowdSec blocks, app markers): traverse, and the files in
 	// them ReadFile (with disable_symlinks, site and PHP hosts, nginx opens a file for "-f" instead of a stat)
 	MarkerDirs []string
+	// Files are single files nginx reads that live outside the read folders (the range file it includes): ReadFile
+	Files []string
 }
 
 // Entry is one step of the plan: Path gets Access; Tree: also every folder (ReadDir) and file (ReadFile) below it;
@@ -128,6 +130,9 @@ func Plan(p Paths) []Entry {
 	}
 	for _, d := range p.MarkerDirs {
 		addFiles(d)
+	}
+	for _, f := range p.Files {
+		add(f, ReadFile, false)
 	}
 	return out
 }
