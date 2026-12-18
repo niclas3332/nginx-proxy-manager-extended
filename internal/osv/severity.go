@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// Label returns the severity label, the CVSS 3 base score (0 when none) and whether the
-// record is a malicious-package report.
+// Label returns the severity label, the score (highest valid CVSS 3 score; when there is none, the highest valid
+// CVSS 4 score; 0 when none) and whether the record is a malicious-package report.
 func Label(v Vuln) (label string, score float64, malicious bool) {
 	for _, s := range v.Severity {
 		if s.Type != "CVSS_V3" {
@@ -15,6 +15,16 @@ func Label(v Vuln) (label string, score float64, malicious bool) {
 		}
 		if sc, err := CVSS3BaseScore(s.Score); err == nil && sc > score {
 			score = sc
+		}
+	}
+	if score == 0 {
+		for _, s := range v.Severity {
+			if s.Type != "CVSS_V4" {
+				continue
+			}
+			if sc, err := CVSS4Score(s.Score); err == nil && sc > score {
+				score = sc
+			}
 		}
 	}
 	if strings.HasPrefix(v.ID, "MAL-") {

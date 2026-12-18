@@ -31,7 +31,7 @@ func TestSeverity(t *testing.T) {
 		{"malicious", Vuln{ID: "MAL-2023-100"}, "critical", 0, true},
 		{"database severity wins", Vuln{ID: "GHSA-x", DatabaseSeverity: "MODERATE", Severity: []SeverityScore{v98}}, "medium", 9.8, false},
 		{"vector only", Vuln{ID: "GHSA-y", Severity: []SeverityScore{v72}}, "high", 7.2, false},
-		{"v4 only", Vuln{ID: "GHSA-z", Severity: []SeverityScore{{"CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"}}}, "unknown", 0, false},
+		{"v4 only", Vuln{ID: "GHSA-z", Severity: []SeverityScore{{"CVSS_V4", "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"}}}, "critical", 9.3, false},
 	}
 	for _, c := range cases {
 		l, s, m := Label(c.v)
