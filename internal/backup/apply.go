@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/adminnet"
@@ -41,7 +42,34 @@ type Result struct {
 	Error            string    `json:"error"`
 	At               time.Time `json:"at"`
 	IncludeAnalytics bool      `json:"include_analytics"`
+	// AppsMovedAside are the apps the backup does not have: their folders were moved to Path (Ruling C-1).
+	AppsMovedAside []OrphanedApp `json:"apps_moved_aside,omitempty"`
+	// NginxChecked is set by the first nginx apply after the restore (NoteNginxOutcome); Warning is its problem
+	// code (nginx_config_invalid, nginx_reload_failed) and WarningDetail nginx's output, both empty when nginx
+	// loaded the restored configuration (Ruling I-1).
+	NginxChecked  bool   `json:"nginx_checked,omitempty"`
+	Warning       string `json:"warning,omitempty"`
+	WarningDetail string `json:"warning_detail,omitempty"`
 }
+
+// OrphanedApp is an app of the live instance that the backup does not have. Without a row the apps service would
+// delete its folder <data>/apps/<id> (with the app's own data) at the next start, so the restore moves the folder to
+// Path in <data>/restore/orphaned-apps-<time> (Ruling C-1). Path is empty when the app has no folder.
+type OrphanedApp struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Path string `json:"path,omitempty"`
+}
+
+const (
+	// orphanedPrefix names the folders in <data>/restore that hold moved app folders; removeStages keeps them.
+	orphanedPrefix = "orphaned-apps-"
+	// orphanedFile in the stage lists the apps the restore moves aside (written before the first move, so a failed
+	// restore can move them back and a resumed one can report them).
+	orphanedFile = "orphaned-apps.json"
+	// maxWarningDetail caps the nginx output stored with a restore warning.
+	maxWarningDetail = 4000
+)
 
 // errCrash is returned by the applyFail test hook: ApplyPending stops as if the process died there.
 var errCrash = errors.New("backup: simulated crash")
@@ -90,6 +118,18 @@ func (e *Engine) ApplyPending(ctx context.Context, audit func(ctx context.Contex
 			e.log().Warn("restore interrupted; it continues at the next start", "backup", p.Backup, "err", err)
 			return committed, err
 		}
+		// A commit error can come after the commit itself (a connection lost during COMMIT): the marker decides.
+		// Moving the site files back without knowing would leave the restored database without its sites.
+		mark, _, merr := st.KVGet(context.WithoutCancel(ctx), commitKey)
+		if merr != nil {
+			e.log().Warn("restore interrupted; it continues at the next start", "backup", p.Backup, "err", err)
+			return false, fmt.Errorf("%w; the restore state cannot be read (%v): the restore runs again at the next start", err, merr)
+		}
+		if mark == p.StageID {
+			e.log().Warn("restore: the configuration is restored despite the error; the rest finishes at the next start",
+				"backup", p.Backup, "err", err)
+			return true, err
+		}
 		return false, e.fail(ctx, st, p, dir, err, audit)
 	}
 
@@ -113,7 +153,7 @@ func (e *Engine) ApplyPending(ctx context.Context, audit func(ctx context.Contex
 	if err := e.removeStages(); err != nil {
 		e.log().Warn("restore: remove the stage", "err", err)
 	}
-	e.log().Info("restore applied", "backup", p.Backup, "status", res.Status)
+	e.log().Info("restore applied", "backup", p.Backup, "status", res.Status, "apps_moved_aside", len(res.AppsMovedAside))
 	return true, nil
 }
 
@@ -140,6 +180,9 @@ func (e *Engine) apply(ctx context.Context, st *store.Store, p Pending, dir stri
 		if e.applyFail == "after_sites_swap" {
 			return false, errCrash
 		}
+		if err := e.moveOrphanedApps(ctx, st, dir, p); err != nil {
+			return false, fmt.Errorf("restore: move aside the folders of apps that are not in the backup: %w", err)
+		}
 		if e.applyFail == "cancel_before_commit" {
 			c, cancel := context.WithCancel(ctx)
 			cancel()
@@ -152,6 +195,7 @@ func (e *Engine) apply(ctx context.Context, st *store.Store, p Pending, dir stri
 			return true, errCrash
 		}
 	}
+	res.AppsMovedAside = movedApps(dir)
 	if p.IncludeAnalytics && stage.Manifest.AnalyticsSchema > 0 {
 		if err := e.replaceAnalytics(ctx, dir); err != nil {
 			if ctx.Err() != nil {
@@ -173,6 +217,9 @@ func (e *Engine) fail(ctx context.Context, st *store.Store, p Pending, dir strin
 	if dir != "" {
 		if err := e.unswapSites(dir); err != nil {
 			return fmt.Errorf("%w; moving the site files back failed (%v): the restore runs again at the next start", cause, err)
+		}
+		if err := e.unmoveApps(dir); err != nil {
+			return fmt.Errorf("%w; moving the app folders back failed (%v): the restore runs again at the next start", cause, err)
 		}
 	}
 	failed := filepath.Join(e.restoreDir(), "failed-"+e.now().UTC().Format(nameTimeLayout)+".json")
@@ -200,7 +247,8 @@ func (e *Engine) recordResult(ctx context.Context, st *store.Store, p Pending, r
 	}
 }
 
-// removeStages removes every stage folder (and a leftover temp file) in <data>/restore. failed-*.json stay.
+// removeStages removes every stage folder (and a leftover temp file) in <data>/restore. failed-*.json and the
+// orphaned-apps-* folders (app data the owner deletes) stay.
 func (e *Engine) removeStages() error {
 	ents, err := os.ReadDir(e.restoreDir())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -210,6 +258,9 @@ func (e *Engine) removeStages() error {
 		return err
 	}
 	for _, d := range ents {
+		if strings.HasPrefix(d.Name(), orphanedPrefix) {
+			continue
+		}
 		if d.IsDir() || d.Name() == pendingFile+".tmp" {
 			if err := os.RemoveAll(filepath.Join(e.restoreDir(), d.Name())); err != nil {
 				return err
@@ -517,4 +568,187 @@ func pairs(ctx context.Context, tx *sql.Tx, q string) ([][2]string, error) {
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// AppsNotInBackup lists the apps of the live instance that the prepared backup does not have, by name. A restore
+// moves their folders aside (Ruling C-1); the restore summary shows them in advance.
+func (e *Engine) AppsNotInBackup(ctx context.Context, live *store.Store, st *Stage) ([]OrphanedApp, error) {
+	if st == nil {
+		return nil, nil
+	}
+	dir, err := e.stageDir(st.ID)
+	if err != nil {
+		return nil, err
+	}
+	return e.missingApps(ctx, live.DB, dir)
+}
+
+// missingApps compares the apps table of the live database with the stage.
+func (e *Engine) missingApps(ctx context.Context, live *sql.DB, dir string) ([]OrphanedApp, error) {
+	sdb, err := openStageSQL(filepath.Join(dir, stageConfigDB))
+	if err != nil {
+		return nil, err
+	}
+	defer sdb.Close()
+	staged := map[string]bool{}
+	rows, err := sdb.QueryContext(ctx, `SELECT id FROM apps`)
+	if err != nil {
+		return nil, fmt.Errorf("read the apps of the backup: %w", err)
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		staged[id] = true
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows, err = live.QueryContext(ctx, `SELECT id, name FROM apps ORDER BY name, id`)
+	if err != nil {
+		return nil, fmt.Errorf("read the apps: %w", err)
+	}
+	defer rows.Close()
+	var out []OrphanedApp
+	for rows.Next() {
+		var a OrphanedApp
+		if err := rows.Scan(&a.ID, &a.Name); err != nil {
+			return nil, err
+		}
+		if !staged[a.ID] {
+			out = append(out, a)
+		}
+	}
+	return out, rows.Err()
+}
+
+// moveOrphanedApps runs before the commit: the folder <data>/apps/<id> of every live app the backup does not have
+// moves to <data>/restore/orphaned-apps-<request time>/<id> (same file system; <data>/restore is 0700, so no app
+// reaches it). The list is written to the stage first; moves already done are skipped.
+func (e *Engine) moveOrphanedApps(ctx context.Context, st *store.Store, dir string, p Pending) error {
+	list, err := e.missingApps(ctx, st.DB, dir)
+	if err != nil {
+		return err
+	}
+	dest := filepath.Join(e.restoreDir(), orphanedPrefix+p.RequestedAt.UTC().Format(nameTimeLayout))
+	for i := range list {
+		a := &list[i]
+		if !localName(a.ID) {
+			continue
+		}
+		to := filepath.Join(dest, a.ID)
+		srcOK, err := exists(filepath.Join(e.Paths.DataDir, "apps", a.ID))
+		if err != nil {
+			return err
+		}
+		toOK, err := exists(to)
+		if err != nil {
+			return err
+		}
+		if srcOK || toOK {
+			a.Path = to
+		}
+	}
+	if err := writeJSONFile(filepath.Join(dir, orphanedFile), list); err != nil {
+		return err
+	}
+	for _, a := range list {
+		if a.Path == "" {
+			continue
+		}
+		src := filepath.Join(e.Paths.DataDir, "apps", a.ID)
+		srcOK, err := exists(src)
+		if err != nil || !srcOK {
+			continue // moved before
+		}
+		if ok, err := exists(a.Path); err != nil || ok {
+			return fmt.Errorf("app %s: %s already exists", a.ID, a.Path)
+		}
+		if err := os.MkdirAll(dest, 0o700); err != nil {
+			return err
+		}
+		if err := os.Rename(src, a.Path); err != nil {
+			return err
+		}
+		e.log().Warn("restore: the app is not in the backup; its folder was moved aside", "app", a.Name, "id", a.ID, "path", a.Path)
+	}
+	return nil
+}
+
+// readOrphaned reads the list moveOrphanedApps wrote (nil without one).
+func readOrphaned(dir string) []OrphanedApp {
+	b, err := os.ReadFile(filepath.Join(dir, orphanedFile))
+	if err != nil {
+		return nil
+	}
+	var list []OrphanedApp
+	if json.Unmarshal(b, &list) != nil {
+		return nil
+	}
+	return list
+}
+
+// movedApps returns the moved apps of the stage (with a path that exists) for the restore result.
+func movedApps(dir string) []OrphanedApp {
+	var out []OrphanedApp
+	for _, a := range readOrphaned(dir) {
+		if a.Path == "" {
+			continue
+		}
+		if ok, _ := exists(a.Path); ok {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// unmoveApps moves the app folders back after a failed restore and removes the then empty orphaned-apps folder.
+func (e *Engine) unmoveApps(dir string) error {
+	for _, a := range readOrphaned(dir) {
+		if a.Path == "" || !localName(a.ID) {
+			continue
+		}
+		src := filepath.Join(e.Paths.DataDir, "apps", a.ID)
+		movedOK, err := exists(a.Path)
+		if err != nil {
+			return err
+		}
+		srcOK, err := exists(src)
+		if err != nil {
+			return err
+		}
+		if movedOK && !srcOK {
+			if err := os.Rename(a.Path, src); err != nil {
+				return err
+			}
+		}
+		_ = os.Remove(filepath.Dir(a.Path)) // only when empty
+	}
+	return nil
+}
+
+// NoteNginxOutcome records the first nginx apply after a restore in backup.last_restore (Ruling I-1): warning is
+// empty when nginx loaded the restored configuration, else nginx_config_invalid or nginx_reload_failed with nginx's
+// output (capped). Later applies, failed restores and instances without a restore change nothing.
+func NoteNginxOutcome(ctx context.Context, st *store.Store, warning, detail string) error {
+	v, ok, err := st.KVGet(ctx, LastRestoreKey)
+	if err != nil || !ok {
+		return err
+	}
+	var r Result
+	if json.Unmarshal([]byte(v), &r) != nil || r.Status == "failed" || r.NginxChecked {
+		return nil
+	}
+	if len(detail) > maxWarningDetail {
+		detail = strings.ToValidUTF8(detail[:maxWarningDetail], "") + "…"
+	}
+	r.NginxChecked, r.Warning, r.WarningDetail = true, warning, detail
+	b, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return st.KVSet(ctx, LastRestoreKey, string(b))
 }

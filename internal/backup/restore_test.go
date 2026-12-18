@@ -387,3 +387,75 @@ func TestLock(t *testing.T) {
 		t.Fatalf("lock file: %v", err)
 	}
 }
+
+// An app created after the backup keeps its folder: the restore moves it aside and lists it (Ruling C-1); a failed
+// restore moves it back.
+func TestRestoreMovesAppsNotInBackup(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(map[bool]string{false: "applied", true: "failed"}[fail], func(t *testing.T) {
+			ctx := context.Background()
+			r := newRestoreEnv(t, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "npme.db"))
+			info, err := r.e.Create(ctx, CreateOptions{Kind: "manual"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustExec(t, r.st, `INSERT INTO apps (id, name, uid, runtime_kind, runtime_version, config_json, env_sealed, port, desired_state, stop_reason, active_version_id, previous_version_id, next_number, disk_bytes, created_at, updated_at) VALUES ('ap9', 'shop', 200009, 'node', '24', '{}', '', 20000, 'running', '', '', '', 1, 0, 1, 1)`)
+			appDir := filepath.Join(r.e.Paths.DataDir, "apps", "ap9")
+			if err := os.MkdirAll(filepath.Join(appDir, "data"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(appDir, "data", "shop.db"), []byte("orders"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			stage, err := r.e.Prepare(ctx, info.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			apps, err := r.e.AppsNotInBackup(ctx, r.st, stage)
+			if err != nil || len(apps) != 1 || apps[0].ID != "ap9" || apps[0].Name != "shop" {
+				t.Fatalf("apps not in backup: %+v %v", apps, err)
+			}
+			requested := time.Date(2026, 12, 2, 4, 5, 6, 0, time.UTC)
+			if err := r.e.WritePending(Pending{StageID: stage.ID, Backup: info.Name, RequestedAt: requested}); err != nil {
+				t.Fatal(err)
+			}
+			moved := filepath.Join(r.e.restoreDir(), "orphaned-apps-20261202T040506Z", "ap9")
+			if fail {
+				r.e.applyFail = "fail_before_commit"
+				if _, err := r.e.ApplyPending(ctx, r.audit); err == nil {
+					t.Fatal("no error")
+				}
+				if b, err := os.ReadFile(filepath.Join(appDir, "data", "shop.db")); err != nil || string(b) != "orders" {
+					t.Fatalf("app data after a failed restore: %q %v", b, err)
+				}
+				if _, err := os.Stat(filepath.Dir(moved)); !os.IsNotExist(err) {
+					t.Fatalf("orphaned-apps folder left: %v", err)
+				}
+				return
+			}
+			if _, err := r.e.ApplyPending(ctx, r.audit); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(appDir); !os.IsNotExist(err) {
+				t.Fatalf("app folder still in apps: %v", err)
+			}
+			if b, err := os.ReadFile(filepath.Join(moved, "data", "shop.db")); err != nil || string(b) != "orders" {
+				t.Fatalf("moved app data: %q %v", b, err)
+			}
+			var res Result
+			if err := json.Unmarshal([]byte(r.kv(t, LastRestoreKey)), &res); err != nil {
+				t.Fatal(err)
+			}
+			if len(res.AppsMovedAside) != 1 || res.AppsMovedAside[0].Name != "shop" || res.AppsMovedAside[0].Path != moved {
+				t.Fatalf("result: %+v", res.AppsMovedAside)
+			}
+			// the next start keeps the moved folder
+			if _, err := r.e.ApplyPending(ctx, r.audit); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(moved); err != nil {
+				t.Fatalf("moved folder removed: %v", err)
+			}
+		})
+	}
+}

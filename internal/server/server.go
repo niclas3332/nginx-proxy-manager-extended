@@ -537,7 +537,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 				_ = os.Remove(errorLogSocket)
 			})
 		}
-		startNginx(ctx, bgCtx, &bg, svc, ctl, log)
+		applyErr := startNginx(ctx, bgCtx, &bg, svc, ctl, log)
+		if ctx.Err() == nil {
+			// the first apply after a restore tells the Backups page whether nginx took the restored config (Ruling I-1)
+			warning, detail := nginxWarning(applyErr)
+			if err := backup.NoteNginxOutcome(ctx, st, warning, detail); err != nil {
+				log.Warn("restore: store the nginx result", "error", err)
+			}
+		}
 		bg.Go(func() { proxy.RefreshCloudflare(bgCtx, svc, fetchCloudflare, 0, log) })
 		bg.Go(func() { certsSvc.Run(bgCtx) })
 	} else if !cfg.Nginx {
@@ -1416,8 +1423,8 @@ func canBindIPv6() bool {
 
 // startNginx applies the stored hosts and starts the nginx supervisor in bg. If the apply fails, nginx starts
 // with the last good generation. Without any generation nginx cannot start: the admin API runs alone, and
-// nginx starts as soon as a change through the API has activated a config.
-func startNginx(ctx, bgCtx context.Context, bg *sync.WaitGroup, svc *proxy.Service, ctl *nginx.Controller, log *slog.Logger) {
+// nginx starts as soon as a change through the API has activated a config. It returns the error of the apply.
+func startNginx(ctx, bgCtx context.Context, bg *sync.WaitGroup, svc *proxy.Service, ctl *nginx.Controller, log *slog.Logger) error {
 	applyErr := svc.Apply(ctx)
 	if applyErr != nil {
 		log.Error("applying the stored hosts to nginx failed", "error", applyErr)
@@ -1441,6 +1448,22 @@ func startNginx(ctx, bgCtx context.Context, bg *sync.WaitGroup, svc *proxy.Servi
 			log.Error("nginx supervisor", "error", err)
 		}
 	})
+	return applyErr
+}
+
+// nginxWarning is the restore warning for the outcome of an nginx apply: nginx_config_invalid (with nginx's output)
+// when nginx rejected the configuration, nginx_reload_failed when it did not load it, empty after a success.
+func nginxWarning(err error) (warning, detail string) {
+	var testErr *nginx.TestError
+	switch {
+	case err == nil:
+		return "", ""
+	case errors.As(err, &testErr):
+		return "nginx_config_invalid", testErr.Output
+	case errors.Is(err, proxy.ErrActivateFailed):
+		return "nginx_reload_failed", ""
+	}
+	return "nginx_config_invalid", err.Error()
 }
 
 // fetchCloudflare returns the body of a Cloudflare IP range list. Larger bodies than 64 KiB are an error, so a

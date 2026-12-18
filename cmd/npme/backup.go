@@ -58,10 +58,7 @@ func applyRestore(ctx context.Context, e *backup.Engine, log *slog.Logger) error
 	applied, err := e.ApplyPending(ctx, restoreAudit(log))
 	switch {
 	case err == nil:
-		if applied {
-			log.Info("restore applied")
-		}
-		return nil
+		return nil // ApplyPending logs "restore applied"
 	case ctx.Err() != nil:
 		return nil // stopping; pending.json stays for the next start
 	case applied:
@@ -95,6 +92,13 @@ func auditRestore(ctx context.Context, st *store.Store, p backup.Pending, r back
 	}
 	details := map[string]any{"name": p.Backup, "status": r.Status, "pre_restore": r.PreRestore,
 		"include_analytics": r.IncludeAnalytics, "error": r.Error}
+	if len(r.AppsMovedAside) > 0 {
+		moved := make([]map[string]string, 0, len(r.AppsMovedAside))
+		for _, a := range r.AppsMovedAside {
+			moved = append(moved, map[string]string{"id": a.ID, "name": a.Name, "path": a.Path})
+		}
+		details["apps_moved_aside"] = moved
+	}
 	if r.Status != "failed" {
 		details["admin_port"] = string(adminnet.AccessNetwork) // F12
 	}
@@ -273,6 +277,15 @@ func restoreCmd(ctx context.Context, getenv func(string) string, args []string, 
 		}
 	}()
 	sum := stage.Summary
+	live, err := store.Open(ctx, cfg.DBDriver, cfg.DBDSN)
+	if err != nil {
+		return err
+	}
+	sum.AppsMovedAside, err = e.AppsNotInBackup(ctx, live, stage)
+	_ = live.Close()
+	if err != nil {
+		return err
+	}
 	if withAnalytics && !sum.HasAnalytics {
 		return errors.New("this backup has no analytics data: restore it without --analytics")
 	}
@@ -324,6 +337,9 @@ func restoreCmd(ctx context.Context, getenv func(string) string, args []string, 
 		}
 		return fmt.Errorf("the restore failed, the data is as before: %w", err)
 	}
+	if err := printMovedApps(out, res.AppsMovedAside); err != nil {
+		return err
+	}
 	if res.Status == "partial" {
 		_, err = fmt.Fprintf(out, "The configuration was restored from %s, but analytics failed: %s\nRun the restore again to retry analytics.\n",
 			filepath.Base(name), res.Error)
@@ -351,5 +367,32 @@ func printSummary(out io.Writer, name string, s backup.Summary, withAnalytics bo
 		name, s.CreatedAt.UTC().Format("2006-01-02 15:04:05 UTC"), s.NPMEVersion, s.ConfigSchema, s.CurrentSchema,
 		c["hosts"], c["certificates"], c["users"], c["api_tokens"], c["sites"], mib(s.SitesBytes), c["apps"],
 		c["notify_channels"], c["uptime_monitors"], analytics)
-	return err
+	if err != nil || len(s.AppsMovedAside) == 0 {
+		return err
+	}
+	if _, err := fmt.Fprintln(out, "These apps are not in the backup. Their folders (with the app data) are moved to restore/orphaned-apps-<time> in the data folder, not deleted:"); err != nil {
+		return err
+	}
+	for _, a := range s.AppsMovedAside {
+		if _, err := fmt.Fprintf(out, "  - %s (%s)\n", a.Name, a.ID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// printMovedApps prints where the restore moved the folders of apps the backup does not have.
+func printMovedApps(out io.Writer, apps []backup.OrphanedApp) error {
+	if len(apps) == 0 {
+		return nil
+	}
+	if _, err := fmt.Fprintln(out, "Folders of apps that are not in the backup were moved aside (delete them when you do not need the data):"); err != nil {
+		return err
+	}
+	for _, a := range apps {
+		if _, err := fmt.Fprintf(out, "  - %s (%s): %s\n", a.Name, a.ID, a.Path); err != nil {
+			return err
+		}
+	}
+	return nil
 }

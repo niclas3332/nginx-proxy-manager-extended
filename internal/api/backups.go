@@ -192,13 +192,39 @@ type backupStateBody struct {
 	LastSizeBytes int64     `json:"last_size_bytes"`
 }
 
+type restoreAppBody struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Path string `json:"path,omitempty" doc:"Where the restore moved the app's folder (with its data); empty when the app has no folder"`
+}
+
+func restoreApps(in []backup.OrphanedApp) []restoreAppBody {
+	out := make([]restoreAppBody, 0, len(in))
+	for _, a := range in {
+		out = append(out, restoreAppBody(a))
+	}
+	return out
+}
+
 type backupResultBody struct {
-	Status           string    `json:"status" enum:"ok,partial,failed" doc:"partial: the configuration is restored, the analytics are not"`
-	Backup           string    `json:"backup"`
-	PreRestore       string    `json:"pre_restore" doc:"The backup of the state before the restore"`
-	Error            string    `json:"error"`
-	At               time.Time `json:"at"`
-	IncludeAnalytics bool      `json:"include_analytics"`
+	Status           string           `json:"status" enum:"ok,partial,failed" doc:"partial: the configuration is restored, the analytics are not"`
+	Backup           string           `json:"backup"`
+	PreRestore       string           `json:"pre_restore" doc:"The backup of the state before the restore"`
+	Error            string           `json:"error"`
+	At               time.Time        `json:"at"`
+	IncludeAnalytics bool             `json:"include_analytics"`
+	AppsMovedAside   []restoreAppBody `json:"apps_moved_aside" doc:"Apps the backup does not have: their folders were moved to path instead of being deleted. Delete the folder when you do not need it."`
+	Warning          string           `json:"warning" doc:"nginx_config_invalid or nginx_reload_failed when nginx did not load the restored configuration at the first start after the restore; nginx then runs with its last working configuration"`
+	WarningDetail    string           `json:"warning_detail" doc:"nginx's output for the warning; empty without the hosts:snippets permission (it can quote snippets)"`
+}
+
+func backupResultResponse(ctx context.Context, r backup.Result) backupResultBody {
+	b := backupResultBody{Status: r.Status, Backup: r.Backup, PreRestore: r.PreRestore, Error: r.Error, At: r.At,
+		IncludeAnalytics: r.IncludeAnalytics, AppsMovedAside: restoreApps(r.AppsMovedAside), Warning: r.Warning}
+	if p, _ := authz.FromContext(ctx); p.Can(authz.ScopeHostsSnippets, authz.KindHost, "*") {
+		b.WarningDetail = r.WarningDetail
+	}
+	return b
 }
 
 type BackupSettingsOutputBody struct {
@@ -238,7 +264,7 @@ func backupSettingsResponse(ctx context.Context, d Deps, set backup.Settings) (B
 	b := BackupSettingsOutputBody{Settings: backupSettingsBody(set), State: backupStateBody(st), NextRunAt: next,
 		Directory: d.Backups.Directory()}
 	if !res.At.IsZero() {
-		r := backupResultBody(res)
+		r := backupResultResponse(ctx, res)
 		b.LastRestore = orNull[backupResultBody]{&r}
 	}
 	if set.Schedule == "off" {
@@ -248,15 +274,22 @@ func backupSettingsResponse(ctx context.Context, d Deps, set backup.Settings) (B
 }
 
 type restoreSummaryBody struct {
-	Backup        string           `json:"backup"`
-	CreatedAt     time.Time        `json:"created_at"`
-	NPMEVersion   string           `json:"npme_version"`
-	ConfigSchema  int64            `json:"config_schema"`
-	CurrentSchema int64            `json:"current_schema" doc:"The schema version of this npme; a smaller backup schema is migrated"`
-	Counts        map[string]int64 `json:"counts" doc:"Rows per kind: hosts, certificates, users, api_tokens, sites, apps, notify_channels, uptime_monitors"`
-	SitesBytes    int64            `json:"sites_bytes"`
-	HasAnalytics  bool             `json:"has_analytics"`
-	AnalyticsRows int64            `json:"analytics_rows"`
+	Backup         string           `json:"backup"`
+	CreatedAt      time.Time        `json:"created_at"`
+	NPMEVersion    string           `json:"npme_version"`
+	ConfigSchema   int64            `json:"config_schema"`
+	CurrentSchema  int64            `json:"current_schema" doc:"The schema version of this npme; a smaller backup schema is migrated"`
+	Counts         map[string]int64 `json:"counts" doc:"Rows per kind: hosts, certificates, users, api_tokens, sites, apps, notify_channels, uptime_monitors"`
+	SitesBytes     int64            `json:"sites_bytes"`
+	HasAnalytics   bool             `json:"has_analytics"`
+	AnalyticsRows  int64            `json:"analytics_rows"`
+	AppsMovedAside []restoreAppBody `json:"apps_moved_aside" doc:"Apps of this instance that the backup does not have: the restore moves their folders (with their data) to <data>/restore/orphaned-apps-<time> instead of deleting them"`
+}
+
+func restoreSummaryResponse(s backup.Summary) restoreSummaryBody {
+	return restoreSummaryBody{Backup: s.Backup, CreatedAt: s.CreatedAt, NPMEVersion: s.NPMEVersion, ConfigSchema: s.ConfigSchema,
+		CurrentSchema: s.CurrentSchema, Counts: s.Counts, SitesBytes: s.SitesBytes, HasAnalytics: s.HasAnalytics,
+		AnalyticsRows: s.AnalyticsRows, AppsMovedAside: restoreApps(s.AppsMovedAside)}
 }
 
 type restoreStatusBody struct {
@@ -275,7 +308,7 @@ type restoreStatusOutput struct {
 func restoreStatusResponse(rs backup.RestoreStatus, status int) *restoreStatusOutput {
 	b := restoreStatusBody{State: rs.State, Backup: rs.Backup, Error: rs.Error, ExpiresAt: rs.ExpiresAt}
 	if rs.Summary != nil {
-		s := restoreSummaryBody(*rs.Summary)
+		s := restoreSummaryResponse(*rs.Summary)
 		b.Summary = orNull[restoreSummaryBody]{&s}
 	}
 	return &restoreStatusOutput{Status: status, Body: b}
@@ -559,7 +592,7 @@ func registerBackups(h huma.API, d Deps) {
 			return nil, backupError(ctx, d, err)
 		}
 		out := &confirmRestoreOutput{}
-		out.Body.Summary, out.Body.DryRun = restoreSummaryBody(sum), in.DryRun
+		out.Body.Summary, out.Body.DryRun = restoreSummaryResponse(sum), in.DryRun
 		if in.DryRun {
 			out.Status, out.Body.State = http.StatusOK, "ready"
 		} else {

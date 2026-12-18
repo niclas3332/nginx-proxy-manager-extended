@@ -47,6 +47,9 @@ type Summary struct {
 	SitesBytes    int64            `json:"sites_bytes"`
 	HasAnalytics  bool             `json:"has_analytics"`
 	AnalyticsRows int64            `json:"analytics_rows"`
+	// AppsMovedAside are the live apps the backup does not have (AppsNotInBackup; set by the caller of Prepare):
+	// the restore moves their folders to <data>/restore/orphaned-apps-<time> (Ruling C-1).
+	AppsMovedAside []OrphanedApp `json:"apps_moved_aside"`
 }
 
 // Stage is a backup unpacked into <data>/restore/<ID> (Ruling 6): stage-config.db, stage-analytics.db (when the

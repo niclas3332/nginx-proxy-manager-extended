@@ -452,6 +452,11 @@ func (s *Service) PrepareRestore(ctx context.Context, a Actor, name string) erro
 		defer s.wg.Done()
 		defer s.release()
 		st, err := s.o.Engine.Prepare(s.base, name)
+		if err == nil {
+			if st.Summary.AppsMovedAside, err = s.o.Engine.AppsNotInBackup(s.base, s.o.Store, st); err != nil {
+				_ = s.o.Engine.DiscardStage(st)
+			}
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if err != nil {
