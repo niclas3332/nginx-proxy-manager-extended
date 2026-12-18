@@ -36,6 +36,8 @@ export function RequireAuth() {
   if (me.data.setup_wizard === "in_progress" && loc.pathname !== "/wizard" && loc.pathname !== "/account") {
     return <Navigate to="/wizard" replace />;
   }
+  // The OAuth consent page is a standalone page, not part of the app shell.
+  if (loc.pathname.startsWith("/oauth/")) return <Outlet />;
   return (
     <AppShell me={me.data}>
       <Outlet />

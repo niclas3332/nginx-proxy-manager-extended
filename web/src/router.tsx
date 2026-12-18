@@ -43,6 +43,7 @@ export const router = createBrowserRouter(
       // Rendered while the lazy page of the first URL loads.
       HydrateFallback: AppLoading,
       children: [
+        { path: "oauth/consent", lazy: page(() => import("./features/oauth/ConsentPage"), (m) => m.ConsentPage) },
         { index: true, lazy: page(() => import("./features/dashboard/DashboardPage"), (m) => m.DashboardPage) },
         { path: "hosts", lazy: page(() => import("./features/hosts/HostsPage"), (m) => m.HostsPage) },
         { path: "hosts/new", lazy: page(() => import("./features/hosts/HostEditPage"), (m) => m.HostEditPage) },

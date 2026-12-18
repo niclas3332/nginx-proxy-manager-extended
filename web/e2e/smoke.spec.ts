@@ -568,6 +568,26 @@ test.describe.serial("smoke", () => {
     await expect(page.getByRole("heading", { name: "Apps are turned off" })).toBeVisible();
     await expect(page.getByText("--cap-add SETUID").first()).toBeVisible();
   });
+  test("identity: OIDC, OAuth and CrowdSec cards", async ({ page }) => {
+    await login(page);
+    // Through the admin port there is no admin domain: the cards show, but OAuth and OIDC are unavailable.
+    await page.goto("/settings");
+    await expect(page.getByText("Single sign-on (OIDC)", { exact: true })).toBeVisible();
+    await expect(page.getByText("MCP clients (OAuth)", { exact: true })).toBeVisible();
+    await expect(page.getByText("CrowdSec", { exact: true }).first()).toBeVisible();
+
+    await page.goto("/oauth/consent?request=x");
+    await expect(page.getByText("Open npme through its admin domain").first()).toBeVisible();
+
+    const wellKnown = await page.request.get("/.well-known/oauth-authorization-server");
+    expect(wellKnown.status()).toBe(404);
+
+    // The login page shows no OIDC button here.
+    await page.context().clearCookies();
+    await page.goto("/login");
+    await expect(page.getByRole("button", { name: "Log in", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Sign in with/ })).toHaveCount(0);
+  });
   // Last test of the file: a restore replaces the sessions and restarts npme, so no later test may depend on the claim.
   test("backup, restore and login again", async ({ page }) => {
     test.setTimeout(8 * 60_000);

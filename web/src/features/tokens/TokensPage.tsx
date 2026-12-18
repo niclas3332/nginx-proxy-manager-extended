@@ -182,6 +182,15 @@ export function TokensPage() {
                             <ChevronRight className={cn("mt-0.5 size-4 shrink-0 text-muted transition-transform", expanded && "rotate-90")} aria-hidden />
                             <span className="min-w-0">
                               <span className="block truncate font-medium hover:underline">{t.name}</span>
+                              {t.kind === "oauth" && (
+                                <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
+                                  <Badge tone="accent" className="px-1.5 py-0">
+                                    OAuth
+                                  </Badge>
+                                  {t.oauth_client?.name || "(no name)"}
+                                  {t.oauth_client?.redirect_host && <span className="font-mono">{t.oauth_client.redirect_host}</span>}
+                                </span>
+                              )}
                               <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
                                 {grantSummary(grants, scopes.data)}
                                 {sensitive && (
