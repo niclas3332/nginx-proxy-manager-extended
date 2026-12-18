@@ -1997,15 +1997,11 @@ Every GitHub release also has the SBOM of that image attached (`npme-X.Y.Z-sbom.
 
 ## Roadmap
 
-Not in 1.0, possible later:
+Not in 1.1, possible later:
 
 - CrowdSec: request bodies for AppSec; captcha grace that survives a restart.
-- Sign-in: an OIDC-only mode with group mapping; OAuth clients that you register yourself with a secret.
-- Security scanning: reachability analysis (does your code call the vulnerable function).
-- A separate user for the nginx workers (see [Known limits](#known-limits-1)).
-- Uptime: custom headers, basic auth and API keys for HTTP monitors; a traffic baseline per host.
-- Error reporting: a spike baseline that survives a restart; `errors.spike` with the peak rate.
-- App previews with their own memory accounting and limits; a `client_max_body_size` setting for Node.js app hosts (a snippet sets it meanwhile).
+- Security scanning: real reachability analysis (does your code call the vulnerable function). OSV.dev has no function data for npm and Composer packages, so npme shows whether your code imports the package (the import check).
+- Apps: a UDP limit to DNS before the kernel offers Landlock ABI 10 (see [Known limits](#known-limits-1)).
 
 ## Third-party data
 
