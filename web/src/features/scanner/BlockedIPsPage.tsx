@@ -94,7 +94,7 @@ function Ends({ b, state }: { b: ScannerBlock; state: State }) {
     ) : (
       <span>
         Released {formatDateTime(b.released_at)}
-        <span className="block text-xs text-muted">by {b.released_by}</span>
+        <span className="block text-xs text-muted">by {b.released_by === "allow_list" ? "Allow list" : b.released_by}</span>
       </span>
     );
   }

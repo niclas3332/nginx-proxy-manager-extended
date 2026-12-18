@@ -38,13 +38,17 @@ export async function subscribeBrowser(
   if (!reg.active) {
     // Registered but still installing: wait for it, but not forever.
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const ready = await Promise.race([
-      navigator.serviceWorker.ready,
-      new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), 10_000);
-      }),
-    ]);
-    clearTimeout(timer);
+    let ready: ServiceWorkerRegistration | null;
+    try {
+      ready = await Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), 10_000);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
     if (!ready?.active) throw notReady();
     reg = ready;
   }

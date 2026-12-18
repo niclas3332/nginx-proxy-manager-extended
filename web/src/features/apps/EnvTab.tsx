@@ -50,7 +50,7 @@ function EnvRowFields({
     <li className="grid gap-2 border-b border-line py-3 last:border-b-0 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto_auto_auto] sm:items-start sm:gap-3">
       <div className="min-w-0">
         <label htmlFor={`${id}-name`} className="sr-only">
-          Name
+          Name, row {index + 1}
         </label>
         <Input
           id={`${id}-name`}
@@ -67,7 +67,7 @@ function EnvRowFields({
       </div>
       <div className="min-w-0">
         <label htmlFor={`${id}-value`} className="sr-only">
-          Value
+          Value, row {index + 1}
         </label>
         <Input
           id={`${id}-value`}
@@ -97,7 +97,7 @@ function EnvRowFields({
           )}
         />
         <label htmlFor={`${id}-secret`} className="text-sm">
-          Secret
+          Secret<span className="sr-only">, row {index + 1}</span>
         </label>
       </div>
       <div className="flex h-9 items-center gap-2">
@@ -109,7 +109,7 @@ function EnvRowFields({
           )}
         />
         <label htmlFor={`${id}-preview`} className="text-sm">
-          Previews
+          Previews<span className="sr-only">, row {index + 1}</span>
         </label>
       </div>
       <Button type="button" variant="ghost" size="icon" className="text-danger" aria-label={`Remove ${row.name || "variable"}`} onClick={onRemove} disabled={disabled}>

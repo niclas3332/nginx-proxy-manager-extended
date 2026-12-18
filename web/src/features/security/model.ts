@@ -57,11 +57,11 @@ export function fixHint(pkg: string, fixed: string): string {
   return fixed === "" ? "No fixed version yet." : `Update ${pkg} to ${fixed} or later.`;
 }
 
-/** The URL when it is http(s), else null (references are rendered as links only then). */
+/** The URL when it is https, else null (references are rendered as links only then). */
 export function safeLink(url: string): string | null {
   try {
     const u = new URL(url);
-    return u.protocol === "http:" || u.protocol === "https:" ? url : null;
+    return u.protocol === "https:" ? url : null;
   } catch {
     return null;
   }

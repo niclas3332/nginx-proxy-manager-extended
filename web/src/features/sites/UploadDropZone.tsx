@@ -113,6 +113,9 @@ function fromFolderInput(list: FileList): Picked[] {
 
 const problemOf = (detail: string, hint: string, code = "invalid_input"): Problem => ({ status: 0, code, detail, hint });
 
+/** The gzip output of the folder passed the upload limit: packing stops there. */
+class ArchiveTooLarge extends Error {}
+
 /**
  * Packs the files, in the given order, into a tar.gz in the browser (the layout of tarBytes). The tar is a Blob of
  * headers and the File objects, so the files are read while compressing, not copied into memory first. Browsers
@@ -129,7 +132,16 @@ async function pack(files: Picked[], signal: AbortSignal): Promise<Blob> {
   parts.push(new Uint8Array(1024));
   const tar = new Blob(parts);
   if (typeof CompressionStream === "undefined") return tar;
-  return new Response(tar.stream().pipeThrough(new CompressionStream("gzip"), { signal })).blob();
+  // Counts the compressed bytes and stops above the upload limit, so a huge folder is not gzipped fully into memory.
+  let total = 0;
+  const counter = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      total += chunk.byteLength;
+      if (total > maxUploadBytes) throw new ArchiveTooLarge();
+      controller.enqueue(chunk);
+    },
+  });
+  return new Response(tar.stream().pipeThrough(new CompressionStream("gzip"), { signal }).pipeThrough(counter)).blob();
 }
 
 /** What happens next with an uploaded version. */
@@ -259,6 +271,7 @@ export function UploadDropZone({ name, upload, kind = "site" }: { name: string; 
       name = `${files[0].path.split("/")[0] || "folder"} (${formatNumber(files.length)} ${files.length === 1 ? "file" : "files"})`;
     } catch (e) {
       if (ctrl.signal.aborted) cancelled();
+      else if (e instanceof ArchiveTooLarge) setProblem(problemOf("The packed folder is more than 256 MiB.", k.archiveTooLargeHint, "body_too_large"));
       else setProblem(problemOf(e instanceof Error ? e.message : String(e), "Check that the browser may read the folder, then try again."));
       finish();
       return;

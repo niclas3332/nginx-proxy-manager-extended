@@ -310,7 +310,7 @@ function StatusPageForm({
           };
         }),
     ];
-    if (hostId && !opts.some((o) => o.value === hostId)) opts.push({ value: hostId, label: hostId, description: undefined, disabled: false });
+    if (hostId && !opts.some((o) => o.value === hostId)) opts.push({ value: hostId, label: "Host not visible", description: undefined, disabled: false });
     return opts;
   }, [hosts, pages, id, hostId]);
 

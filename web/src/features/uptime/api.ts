@@ -87,12 +87,17 @@ function ofMonitor(key: readonly unknown[], id: string): boolean {
 export function useDeleteMonitor() {
   return useMutation({
     mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/uptime/monitors/{id}", { params: { path: { id } } })),
-    onSettled: (_data, error, id) =>
-      Promise.all([
-        queryClient.invalidateQueries({ queryKey: qk.uptime, predicate: (q) => error !== null || !ofMonitor(q.queryKey, id) }),
-        queryClient.invalidateQueries({ queryKey: qk.statusPages }),
-      ]),
+    // After a success the caller navigates away first and then calls invalidateAfterMonitorDeleted.
+    onError: () => Promise.all([queryClient.invalidateQueries({ queryKey: qk.uptime }), queryClient.invalidateQueries({ queryKey: qk.statusPages })]),
   });
+}
+
+/** Refreshes the lists after a monitor was deleted, but not the queries of the deleted monitor itself (they would answer 404). */
+export function invalidateAfterMonitorDeleted(id: string) {
+  return Promise.all([
+    queryClient.invalidateQueries({ queryKey: qk.uptime, predicate: (q) => !ofMonitor(q.queryKey, id) }),
+    queryClient.invalidateQueries({ queryKey: qk.statusPages }),
+  ]);
 }
 
 /** Pauses (enabled false) or resumes a monitor. Pausing closes an open incident. */

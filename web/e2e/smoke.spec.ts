@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import http, { type IncomingHttpHeaders } from "node:http";
 import path from "node:path";
@@ -11,6 +11,16 @@ import { tarBytes } from "../src/features/sites/tar";
 const USER = "admin";
 const PASSWORD = "e2e-Password-123";
 const DOMAIN = "e2e.example.test";
+
+/** Cleanup in a finally block: a failed delete is logged, never thrown (it would hide the failure of the test). */
+async function tryDelete(api: APIRequestContext, path: string) {
+  try {
+    const res = await api.delete(path, { headers: { "X-NPME-Request": "1" } });
+    if (!res.ok()) console.warn(`cleanup DELETE ${path}: HTTP ${res.status()}`);
+  } catch (e) {
+    console.warn(e);
+  }
+}
 
 async function login(page: Page) {
   await page.goto("/login");
@@ -321,8 +331,8 @@ test.describe.serial("smoke", () => {
       await page.getByRole("dialog").getByRole("button", { name: "Roll back" }).click();
       await expect.poll(() => body("/"), { timeout: 10_000, intervals: [250] }).toContain("one");
     } finally {
-      if (hostId) expect((await api.delete(`/api/v1/hosts/${hostId}`, { headers })).ok()).toBe(true);
-      expect((await api.delete(`/api/v1/sites/${siteId}`, { headers })).ok()).toBe(true);
+      if (hostId) await tryDelete(api, `/api/v1/hosts/${hostId}`);
+      await tryDelete(api, `/api/v1/sites/${siteId}`);
     }
   });
 
@@ -381,12 +391,22 @@ test.describe.serial("smoke", () => {
       const finding = page.getByRole("row").filter({ hasText: "lodash" }).filter({ hasText: "GHSA-35jh-r3h4-6jhm" });
       await expect(finding).toBeVisible({ timeout: 60_000 });
 
+      // The sites list may come from a cached overview: reload until the badge shows.
       await page.goto("/sites");
-      const row = page.getByRole("row").filter({ has: page.getByRole("link", { name: "sec-e2e", exact: true }) });
-      await expect(row.getByText(/\d+ vulnerabilit(y|ies)/)).toBeVisible();
+      await expect
+        .poll(
+          async () => {
+            const row = page.getByRole("row").filter({ has: page.getByRole("link", { name: "sec-e2e", exact: true }) });
+            if (await row.getByText(/\d+ vulnerabilit(y|ies)/).isVisible()) return true;
+            await page.reload();
+            return false;
+          },
+          { timeout: 30_000, intervals: [1_000] },
+        )
+        .toBe(true);
     } finally {
-      if (hostId) expect((await api.delete(`/api/v1/hosts/${hostId}`, { headers })).ok()).toBe(true);
-      expect((await api.delete(`/api/v1/sites/${siteId}`, { headers })).ok()).toBe(true);
+      if (hostId) await tryDelete(api, `/api/v1/hosts/${hostId}`);
+      await tryDelete(api, `/api/v1/sites/${siteId}`);
     }
   });
 
@@ -447,9 +467,9 @@ test.describe.serial("smoke", () => {
       await page.goto(`/builds/${buildId}`);
       await expect(page.getByRole("log", { name: /^Log of build-/ })).toContainText("==> fetch");
     } finally {
-      if (hostId) expect((await api.delete(`/api/v1/hosts/${hostId}`, { headers })).ok()).toBe(true);
-      if (sourceId) expect((await api.delete(`/api/v1/git-sources/${sourceId}`, { headers })).ok()).toBe(true);
-      expect((await api.delete(`/api/v1/sites/${siteId}`, { headers })).ok()).toBe(true);
+      if (hostId) await tryDelete(api, `/api/v1/hosts/${hostId}`);
+      if (sourceId) await tryDelete(api, `/api/v1/git-sources/${sourceId}`);
+      await tryDelete(api, `/api/v1/sites/${siteId}`);
     }
   });
 
@@ -533,6 +553,7 @@ test.describe.serial("smoke", () => {
     } finally {
       // After a failure in the middle: turn the setting back on and release the automatic blocks through the API.
       if (!restored) {
+       try {
         const s = await (await api.get("/api/v1/settings/scanner")).json();
         await api.put("/api/v1/settings/scanner", {
           headers,
@@ -551,9 +572,11 @@ test.describe.serial("smoke", () => {
         });
         const { blocks } = await (await api.get("/api/v1/scanner/blocks?state=active")).json();
         for (const b of blocks ?? []) if (b.reason === "auto") await api.delete(`/api/v1/scanner/blocks/${b.id}`, { headers });
+       } catch (e) {
+        console.warn(e);
+       }
       }
-      const deleted = await api.delete(`/api/v1/hosts/${hostId}`, { headers });
-      expect(deleted.ok()).toBe(true);
+      await tryDelete(api, `/api/v1/hosts/${hostId}`);
     }
   });
 

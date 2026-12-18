@@ -50,7 +50,8 @@ export function WebPushDevices({
   const [permission, setPermission] = useState<"denied" | "dismissed" | null>(
     null,
   );
-  const [moveFrom, setMoveFrom] = useState<NotifyChannel | null>(null);
+  // The channel that has this browser now, and the browser's endpoint hash read at that moment.
+  const [moveFrom, setMoveFrom] = useState<{ channel: NotifyChannel; before: string | null } | null>(null);
   const subs = channel.subscriptions ?? [];
   const mine = subs.find((s) => s.endpoint_hash === own.data);
   // A browser belongs to one push channel: the channel that has this browser now, if it is another one.
@@ -115,7 +116,7 @@ export function WebPushDevices({
     setBusy(false);
     const before = ownNow.data ?? null;
     const from = elsewhereOf(before, channelsNow.data);
-    if (from) setMoveFrom(from);
+    if (from) setMoveFrom({ channel: from, before });
     else await subscribe(before);
   };
 
@@ -198,10 +199,10 @@ export function WebPushDevices({
         open={moveFrom !== null}
         onOpenChange={(o) => !o && setMoveFrom(null)}
         title={`Move this browser to "${channel.name}"?`}
-        description={`This browser receives the channel "${moveFrom?.name ?? ""}". A browser belongs to one push channel: subscribing it here removes it from "${moveFrom?.name ?? ""}".`}
+        description={`This browser receives the channel "${moveFrom?.channel.name ?? ""}". A browser belongs to one push channel: subscribing it here removes it from "${moveFrom?.channel.name ?? ""}".`}
         confirmLabel="Move browser"
         onConfirm={async () => {
-          const before = own.data ?? null;
+          const before = moveFrom?.before ?? null;
           setMoveFrom(null);
           await subscribe(before);
         }}

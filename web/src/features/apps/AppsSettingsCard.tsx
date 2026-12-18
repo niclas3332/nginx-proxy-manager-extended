@@ -137,7 +137,23 @@ export function AppsSettingsCard() {
   const system = useAppsSystem();
   const enabled = system.data?.enabled ?? false;
   const settings = useAppsSettings(enabled);
-  if (!system.data || !enabled) return null;
+  if (!system.data) return null;
+  if (!enabled) {
+    return (
+      <Card>
+        <CardHeader title="Apps" description="Apps are off." />
+        <CardContent className="space-y-2 text-sm">
+          <p>
+            Set <span className="font-mono">NPME_APPS=on</span> (and the four container capabilities) to run Node.js and PHP apps. The{" "}
+            <Link to="/apps" className="font-medium text-accent hover:underline">
+              Apps page
+            </Link>{" "}
+            shows the exact steps.
+          </p>
+        </CardContent>
+      </Card>
+    );
+  }
   return (
     <Card>
       <CardHeader title="Apps" description="Apps themselves are on the Apps page. Saved changes are recorded in the audit log." />

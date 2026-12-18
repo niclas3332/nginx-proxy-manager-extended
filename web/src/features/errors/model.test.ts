@@ -21,6 +21,9 @@ describe("parseErrorSearch", () => {
     expect(f).toEqual({ range: "7d", cause: "dns_failed", status: 502 });
     expect(errorSearch(f).toString()).toBe("range=7d&cause=dns_failed&status=502");
   });
+  it("keeps a path with a control character, encoded", () => {
+    expect(parseErrorSearch(new URLSearchParams({ path: "/a\nb" })).path).toBe("/a%0Ab");
+  });
   it("drops unknown values", () => {
     expect(parseErrorSearch(new URLSearchParams("range=5y&status=99&source=x"))).toEqual({ range: "24h" });
   });

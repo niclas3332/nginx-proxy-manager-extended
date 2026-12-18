@@ -33,7 +33,7 @@ export function SecurityCard() {
         title="Security"
         actions={
           <Link to="/security" className="text-[13px] font-medium text-accent hover:underline">
-            Security
+            View all
           </Link>
         }
       />

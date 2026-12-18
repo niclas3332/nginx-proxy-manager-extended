@@ -31,6 +31,16 @@ function text(v: string | null, max: number): string | undefined {
   return v;
 }
 
+/** Control characters as %XX: a path that has some stays a usable filter (the API rejects raw control characters). */
+export function encodeControl(v: string): string {
+  let out = "";
+  for (const ch of v) {
+    const c = ch.charCodeAt(0);
+    out += c < 0x20 || c === 0x7f ? `%${c.toString(16).toUpperCase().padStart(2, "0")}` : ch;
+  }
+  return out;
+}
+
 /** Status code 100..599, or undefined. */
 export function parseStatus(v: string | null): number | undefined {
   if (v === null || !/^[1-5]\d\d$/.test(v)) return undefined;
@@ -50,7 +60,8 @@ export function parseErrorSearch(sp: URLSearchParams): ErrorFilters {
   if (ERROR_SOURCES.includes(source as ErrorSource)) f.source = source as ErrorSource;
   const domain = text(sp.get("domain"), 512);
   if (domain) f.domain = domain.toLowerCase();
-  const path = text(sp.get("path"), 2048);
+  const rawPath = sp.get("path");
+  const path = text(rawPath === null ? null : encodeControl(rawPath), 2048);
   if (path) f.path = path;
   return f;
 }
@@ -73,7 +84,7 @@ export function rawFiltersForGroup(g: ErrorGroup, base: ErrorFilters): ErrorFilt
   const f: ErrorFilters = { ...base };
   if (g.host_id) f.host = g.host_id;
   if (g.domain) f.domain = g.domain;
-  if (g.path) f.path = g.path;
+  if (g.path) f.path = encodeControl(g.path);
   if (g.status) f.status = g.status;
   if (g.cause) f.cause = g.cause;
   return f;
@@ -125,7 +136,7 @@ export function errorParams(f: ErrorFilters, now: number, rawDays?: number): Rec
   const p: Record<string, string> = { from: String(from), to: String(to) };
   if (f.host) p.host = f.host;
   if (f.domain) p.domain = f.domain;
-  if (f.path) p.path = f.path;
+  if (f.path) p.path = encodeControl(f.path);
   if (f.status !== undefined) p.status = String(f.status);
   if (f.cause) p.cause = f.cause;
   if (f.source) p.source = f.source;

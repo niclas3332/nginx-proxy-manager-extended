@@ -20,6 +20,7 @@ import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import {
   useCheckMonitor,
+  invalidateAfterMonitorDeleted,
   useDeleteMonitor,
   useHistory,
   useHostNames,
@@ -384,13 +385,13 @@ function Details({ m }: { m: Monitor }) {
         if (r.ok) {
           toast({
             title: `${stateLabel(r.state)}${ms}`,
-            description: r.state === "paused" ? "The monitor is paused: this result is not stored." : m.name,
+            description: r.state === "paused" ? "Monitor is paused; nothing was checked" : m.name,
           });
         } else {
           toast({
             tone: "danger",
             title: r.error || "The check failed",
-            description: r.state === "paused" ? "The monitor is paused: this result is not stored." : `${m.name} · ${stateLabel(r.state)}`,
+            description: r.state === "paused" ? "Monitor is paused; nothing was checked" : `${m.name} · ${stateLabel(r.state)}`,
           });
         }
       },
@@ -463,8 +464,9 @@ function Details({ m }: { m: Monitor }) {
                   onConfirm={async () => {
                     await del.mutateAsync(m.id);
                     toast({ title: "Monitor deleted", description: m.name });
-                    // replace: Back must not open the deleted monitor.
+                    // replace: Back must not open the deleted monitor. Navigate first, then refresh the lists.
                     navigate("/uptime", { replace: true });
+                    void invalidateAfterMonitorDeleted(m.id);
                   }}
                 />
               )}

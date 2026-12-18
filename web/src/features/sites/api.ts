@@ -160,7 +160,7 @@ function asProblem(v: unknown, status: number): Problem | null {
 }
 
 /** The problem of a failed upload; nginx answers 413 with HTML before the request reaches npme. */
-function uploadProblem(status: number, body: string, statusText: string): Problem {
+function uploadProblem(status: number, body: string, statusText: string, tooLargeHint: string): Problem {
   let parsed: unknown = null;
   try {
     parsed = JSON.parse(body);
@@ -170,7 +170,7 @@ function uploadProblem(status: number, body: string, statusText: string): Proble
   const p = asProblem(parsed, status);
   if (p) return p;
   if (status === 413) {
-    return { status, code: "body_too_large", detail: "The archive is larger than 256 MiB.", hint: "Leave out source maps or large media, or serve them from elsewhere." };
+    return { status, code: "body_too_large", detail: "The archive is larger than 256 MiB.", hint: tooLargeHint };
   }
   return { status, code: `http_${status}`, detail: statusText || `HTTP ${status}` };
 }
@@ -205,6 +205,8 @@ export function postArchive<T>(
   onProgress: (loaded: number, total: number) => void,
   signal: AbortSignal,
   refetch: () => unknown,
+  // Hint of a 413 (nginx answers before npme): the text of the kind of upload.
+  tooLargeHint = "Leave out source maps or large media, or serve them from elsewhere.",
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -216,7 +218,7 @@ export function postArchive<T>(
     xhr.onload = () => {
       if (xhr.status === 401) {
         queryClient.clear();
-        reject(new ApiError(uploadProblem(xhr.status, xhr.responseText, xhr.statusText)));
+        reject(new ApiError(uploadProblem(xhr.status, xhr.responseText, xhr.statusText, tooLargeHint)));
         return;
       }
       void refetch();
@@ -228,7 +230,7 @@ export function postArchive<T>(
         }
         return;
       }
-      reject(new ApiError(uploadProblem(xhr.status, xhr.responseText, xhr.statusText)));
+      reject(new ApiError(uploadProblem(xhr.status, xhr.responseText, xhr.statusText, tooLargeHint)));
     };
     // The server may have stored (and activated) the version before the connection broke or the user cancelled.
     xhr.onerror = () => {

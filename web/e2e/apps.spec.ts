@@ -188,12 +188,18 @@ async function createHost(api: APIRequestContext, data: object): Promise<string>
 
 /** Deletes hosts, then the git source, then the site or app (each when set). */
 async function cleanup(api: APIRequestContext, hostIds: string[], sourceId: string, target: string) {
-  for (const id of hostIds) expect((await api.delete(`/api/v1/hosts/${id}`, { headers })).ok()).toBe(true);
-  if (sourceId) expect((await api.delete(`/api/v1/git-sources/${sourceId}`, { headers })).ok()).toBe(true);
-  if (target) {
-    const res = await api.delete(`/api/v1/${target}`, { headers });
-    expect(res.status(), await res.text()).toBe(200);
-  }
+  // In a finally block: a failed delete is logged, never thrown (it would hide the failure of the test).
+  const del = async (path: string) => {
+    try {
+      const res = await api.delete(path, { headers });
+      if (!res.ok()) console.warn(`cleanup DELETE ${path}: HTTP ${res.status()} ${await res.text()}`);
+    } catch (e) {
+      console.warn(e);
+    }
+  };
+  for (const id of hostIds) await del(`/api/v1/hosts/${id}`);
+  if (sourceId) await del(`/api/v1/git-sources/${sourceId}`);
+  if (target) await del(`/api/v1/${target}`);
 }
 
 let nodeVersion = "";

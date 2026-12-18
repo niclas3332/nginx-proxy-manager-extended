@@ -239,5 +239,5 @@ export function uploadAppVersion(
   onProgress: (loaded: number, total: number) => void,
   signal: AbortSignal,
 ): Promise<AppUpload> {
-  return postArchive<AppUpload>(`/api/v1/apps/${encodeURIComponent(appId)}/versions?${uploadQuery(opts)}`, archive, onProgress, signal, invalidateApps);
+  return postArchive<AppUpload>(`/api/v1/apps/${encodeURIComponent(appId)}/versions?${uploadQuery(opts)}`, archive, onProgress, signal, invalidateApps, "Leave node_modules, build output and large media out of the archive; the build command installs and builds.");
 }

@@ -90,9 +90,12 @@ export const router = createBrowserRouter(
         { path: "errors/incidents", lazy: page(() => import("./features/errors/ErrorsPage"), (m) => m.ErrorsPage) },
         { path: "tokens", lazy: page(() => import("./features/tokens/TokensPage"), (m) => m.TokensPage) },
         { path: "audit", lazy: page(() => import("./features/audit/AuditPage"), (m) => m.AuditPage) },
-        { path: "notifications", lazy: page(() => import("./features/notifications/NotificationsPage"), (m) => m.NotificationsPage) },
-        { path: "notifications/rules", lazy: page(() => import("./features/notifications/NotificationsPage"), (m) => m.NotificationsPage) },
-        { path: "notifications/history", lazy: page(() => import("./features/notifications/NotificationsPage"), (m) => m.NotificationsPage) },
+        // One element for the three tabs (the page picks the tab from the path), so a tab change does not remount it.
+        {
+          path: "notifications",
+          lazy: page(() => import("./features/notifications/NotificationsPage"), (m) => m.NotificationsPage),
+          children: [{ index: true }, { path: "rules" }, { path: "history" }],
+        },
         { path: "backups", lazy: page(() => import("./features/backups/BackupsPage"), (m) => m.BackupsPage) },
         { path: "config", lazy: page(() => import("./features/config/ConfigPage"), (m) => m.ConfigPage) },
         { path: "import", lazy: page(() => import("./features/import/ImportPage"), (m) => m.ImportPage) },
