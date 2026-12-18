@@ -213,7 +213,7 @@ At most one version is **live** (the `current` version). A new upload becomes li
 
 `keep_versions` (1 to 100, default 10) is the number of versions npme stores. After each upload, the oldest versions beyond this number are deleted. The live version and the previous live version are never deleted, so with `keep_versions` 1 up to three versions can exist. You can delete a version yourself, except the live one (409 `version_active`). A version reference in paths and the CLI is the version ID or its number.
 
-**Sites quota**: `sites_quota_mb` (Settings of the **Sites** page or `PUT /api/v1/settings/sites`, needs `settings:write`; 0 = no limit, the default) limits the extracted size of all stored site versions together, previews included. A deploy that would make them larger fails with 507 `storage_full`, and the detail names the size of the new version, the quota and the use; what the deploy's cleanup by `keep_versions` frees counts. A lower quota deletes nothing. The Sites page shows the use (`GET /api/v1/settings/sites`, needs `sites:read` on all sites). Apps and builds do not count.
+**Sites quota**: `sites_quota_mb` (**Change quota** on the **Sites** page or `PUT /api/v1/settings/sites`, needs `settings:write`; 0 = no limit, the default) limits the extracted size of all stored site versions together, previews included. A deploy that would make them larger fails with 507 `storage_full`, and the detail names the size of the new version, the quota and the use; what the deploy's cleanup by `keep_versions` frees counts. A lower quota deletes nothing. The Sites page shows the use (`GET /api/v1/settings/sites`, needs `sites:read` on all sites). Apps and builds do not count.
 
 ### What is served
 
