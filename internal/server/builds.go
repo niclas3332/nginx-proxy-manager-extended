@@ -186,7 +186,7 @@ func (h buildHandoff) DeployApp(ctx context.Context, b builds.Build, appID strin
 	o.Activate = activate
 	v, err := h.apps.UploadFile(ctx, actor, appID, f, size, sum, o)
 	if err != nil || !activate {
-		return v.ID, err
+		return v.ID, err // apps.EventSent tells whether apps published app.deploy_failed
 	}
 	// The switch runs on its own: wait for it (start timeout + 60 s), so a failed switch fails the build at deploy.
 	a, err := h.apps.Resolve(ctx, appID)
@@ -199,11 +199,19 @@ func (h buildHandoff) DeployApp(ctx context.Context, b builds.Build, appID strin
 	dp, err := h.apps.WaitDeploy(wctx, appID, v.ID)
 	switch {
 	case errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil:
+		// The version may have gone live right at the deadline.
+		if cur, gerr := h.apps.Resolve(ctx, appID); gerr == nil && cur.ActiveVersionID == v.ID {
+			return v.ID, nil
+		}
 		return "", fmt.Errorf("version %d did not go live within %s", v.Number, limit)
 	case err != nil:
 		return "", err
 	case dp.VersionID == v.ID && dp.Stage == apps.DeployFailed:
-		return "", fmt.Errorf("version %d did not go live: %s", v.Number, dp.Error)
+		err := fmt.Errorf("version %d did not go live: %s", v.Number, dp.Error)
+		if dp.EventSent {
+			err = apps.MarkEventSent(err)
+		}
+		return "", err
 	}
 	return v.ID, nil
 }

@@ -141,6 +141,8 @@ type DeployOptions struct {
 type Deploy struct {
 	VersionID, Stage, Error string
 	StartedAt, FinishedAt   time.Time
+	// EventSent: app.deploy_failed was published for this failed deploy.
+	EventSent bool
 }
 
 // Deploy stages.

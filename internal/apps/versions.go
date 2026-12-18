@@ -218,7 +218,7 @@ func (s *Service) upload(ctx context.Context, actor Actor, ref string, o DeployO
 			s.log.Error("storing a failed app version failed", "app", a.Name, "version", v.ID, "error", err)
 		}
 		s.deployFailed(a, v, StageExtract, xerr, "The live version did not change.")
-		return Version{}, xerr
+		return Version{}, MarkEventSent(xerr)
 	}
 	v.Files, v.SizeBytes, v.Status = int(u.Files), u.Bytes, VersionReady
 	if build {

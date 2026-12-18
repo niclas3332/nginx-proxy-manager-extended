@@ -517,8 +517,9 @@ func (s *Service) execute(ctx context.Context, act *active, queuedSHA string) {
 		_ = s.dropPreview(sctx, src, row, row.Status)
 	}
 
-	// Events (Ruling 24): production failures only; an app build that failed at deploy is published by apps.
-	if b.PreviewSlug == "" && b.Status == StatusFailed && !(b.TargetKind == TargetApp && b.Stage == StageDeploy) {
+	// Events (Ruling 24): production failures only, each once: a failure the target service published already
+	// (apps: extract and switch failures) is not published again.
+	if b.PreviewSlug == "" && b.Status == StatusFailed && !res.EventSent {
 		s.publishFailed(sctx, b, t)
 	}
 }

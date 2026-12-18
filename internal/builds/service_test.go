@@ -491,17 +491,19 @@ func TestBuildsService(t *testing.T) {
 	t.Run("failure events", func(t *testing.T) {
 		f := newSvcFixture(t)
 		f.targets.previews[TargetApp] = true
+		appSent := true // apps published app.deploy_failed itself (extract or switch failure)
 		f.runner.result = func(b Build) Result {
 			stage := StageBuild
 			if b.TargetKind == TargetApp {
 				stage = StageDeploy
 			}
-			return Result{Status: StatusFailed, Stage: stage, Error: "build command exited with code 1", Commit: gitsrc.CommitInfo{SHA: b.Commit.SHA}}
+			return Result{Status: StatusFailed, Stage: stage, Error: "build command exited with code 1", Commit: gitsrc.CommitInfo{SHA: b.Commit.SHA},
+				EventSent: b.TargetKind == TargetApp && appSent}
 		}
 		in := siteInput()
 		in.Previews = PreviewSettings{Enabled: true}
 		f.create(t, in)
-		f.create(t, SourceInput{TargetKind: TargetApp, TargetRef: "api", RepoURL: "https://git.example.test/octo-org/octo-api.git",
+		app := f.create(t, SourceInput{TargetKind: TargetApp, TargetRef: "api", RepoURL: "https://git.example.test/octo-org/octo-api.git",
 			AuthKind: AuthNone, Branch: "main", Enabled: true, PollIntervalSeconds: 120})
 		f.git.set(map[string]string{"main": strings.Repeat("c", 40), "feature": "f1"}, nil)
 		f.svc.tick(ctx)
@@ -516,6 +518,15 @@ func TestBuildsService(t *testing.T) {
 		}
 		if ev := f.pub.ofType(events.AppDeployFailed); len(ev) != 0 {
 			t.Fatalf("app event from the builds service: %+v", ev)
+		}
+		// A deploy failure apps did not publish (busy claim, full disk, timeout): the builds service sends it once (B-I4).
+		appSent = false
+		if _, err := f.svc.Trigger(ctx, testActor, app.Source.ID, ""); err != nil {
+			t.Fatal(err)
+		}
+		f.drain()
+		if ev := f.pub.ofType(events.AppDeployFailed); len(ev) != 1 || ev[0].Key != svcAPI || ev[0].Fields["stage"] != "deploy" {
+			t.Fatalf("app events: %+v", ev)
 		}
 	})
 

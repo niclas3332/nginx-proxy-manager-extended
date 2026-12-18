@@ -130,9 +130,9 @@ func (s *Service) updateDeploy(appID, versionID string, fn func(*Deploy)) {
 // finishDeploy ends the deploy of versionID: done, or failed with err.
 func (s *Service) finishDeploy(appID, versionID string, err error) {
 	s.updateDeploy(appID, versionID, func(d *Deploy) {
-		d.Stage, d.Error, d.FinishedAt = DeployDone, "", s.stamp()
+		d.Stage, d.Error, d.FinishedAt, d.EventSent = DeployDone, "", s.stamp(), false
 		if err != nil {
-			d.Stage, d.Error = DeployFailed, shortErr(err)
+			d.Stage, d.Error, d.EventSent = DeployFailed, shortErr(err), EventSent(err)
 		}
 	})
 }
@@ -195,6 +195,27 @@ const (
 func (e *stageError) Error() string { return e.err.Error() }
 func (e *stageError) Unwrap() error { return e.err }
 
+// sentError marks a failure for which app.deploy_failed was published already (EventSent).
+type sentError struct{ err error }
+
+func (e *sentError) Error() string { return e.err.Error() }
+func (e *sentError) Unwrap() error { return e.err }
+
+// MarkEventSent returns err marked as a failure whose app.deploy_failed was published (nil stays nil).
+func MarkEventSent(err error) error {
+	if err == nil || EventSent(err) {
+		return err
+	}
+	return &sentError{err: err}
+}
+
+// EventSent reports whether app.deploy_failed was published for err (Upload/UploadFile errors, git builds), so a
+// caller does not publish it a second time.
+func EventSent(err error) bool {
+	var e *sentError
+	return errors.As(err, &e)
+}
+
 // doSwitch makes vid live: zero-downtime while an instance runs and is healthy enough to serve (running or
 // unhealthy), else a stored switch and a (re)start through the supervisor.
 func (s *Service) doSwitch(appID, vid string, kind switchKind, actor Actor) (err error) {
@@ -211,6 +232,7 @@ func (s *Service) doSwitch(appID, vid string, kind switchKind, actor Actor) (err
 		var se *stageError
 		if err != nil && errors.As(err, &se) && s.opCtx.Err() == nil {
 			s.deployFailed(a, v, se.stage, se.err, se.note)
+			err = MarkEventSent(err)
 		}
 	}()
 	if v.Status != VersionReady {

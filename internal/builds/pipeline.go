@@ -62,7 +62,8 @@ type Target struct {
 }
 
 // Handoff stores the packed output as a version of the target (Ruling 11). The tar must be read to its end, or the
-// call must return (the pipeline then fails the writer).
+// call must return (the pipeline then fails the writer). An error for which the target service published its
+// *.deploy_failed already is marked with apps.MarkEventSent (the builds service then publishes none).
 type Handoff interface {
 	DeploySite(ctx context.Context, b Build, siteID string, tar io.Reader, activate bool) (versionID string, err error)
 	// DeployApp uploads a prebuilt version and waits for the switch (WaitDeploy) when activate is set.
@@ -92,7 +93,7 @@ type Pipeline struct {
 }
 
 // Result is the outcome of one build. Plan is nil when detection did not get that far. LogBytes is the size of the
-// build log file after Run closed it.
+// build log file after Run closed it. EventSent: the target service published *.deploy_failed for the failure.
 type Result struct {
 	Status    Status
 	Stage     Stage
@@ -101,6 +102,7 @@ type Result struct {
 	Commit    gitsrc.CommitInfo
 	VersionID string
 	LogBytes  int64
+	EventSent bool
 }
 
 const (
@@ -192,7 +194,7 @@ func (p *Pipeline) Run(ctx context.Context, src Source, t Target, b Build, remot
 		case ctx.Err() != nil:
 			r.res.Status, err = StatusCancelled, errors.New("the build was cancelled")
 		}
-		r.res.Error = cut(r.log.sc.Scrub(err.Error()), maxErrorText)
+		r.res.Error, r.res.EventSent = cut(r.log.sc.Scrub(err.Error()), maxErrorText), apps.EventSent(err)
 		r.log.Note(stage, "build %s at stage %s: %s", r.res.Status, stage, r.res.Error)
 	}
 	if r.wsReady {
