@@ -1025,7 +1025,8 @@ func (s *Service) buildIDs(ctx context.Context, sourceID string) ([]string, erro
 	return ids, rows.Err()
 }
 
-// RotateKey replaces the deploy key of an ssh_key source and returns the new public key.
+// RotateKey replaces the deploy key of an ssh_key source and returns the new public key. A dry run checks the source
+// and returns no key (a key that is not stored must not reach a repository).
 func (s *Service) RotateKey(ctx context.Context, a Actor, id string, dryRun bool) (string, error) {
 	s.mu.Lock()
 	src, err := s.repo.GetSource(ctx, s.db(), id)
@@ -1037,6 +1038,10 @@ func (s *Service) RotateKey(ctx context.Context, a Actor, id string, dryRun bool
 		s.mu.Unlock()
 		return "", invalid("auth.kind", "only sources with the auth kind ssh_key have a deploy key")
 	}
+	if dryRun {
+		s.mu.Unlock()
+		return "", nil
+	}
 	name := ""
 	if t, err := s.targets.Resolve(ctx, src.TargetKind, src.TargetID); err == nil {
 		name = t.Name
@@ -1045,10 +1050,6 @@ func (s *Service) RotateKey(ctx context.Context, a Actor, id string, dryRun bool
 	if err != nil {
 		s.mu.Unlock()
 		return "", err
-	}
-	if dryRun {
-		s.mu.Unlock()
-		return k.Public, nil
 	}
 	src.SSHSeed, src.SSHPublic = k.Seed, k.Public
 	err = s.repo.UpdateSource(ctx, s.db(), &src)

@@ -484,7 +484,7 @@ type updateGitSourceOutput struct {
 
 type rotateGitKeyOutput struct {
 	Body struct {
-		PublicKey   string `json:"public_key" doc:"The new deploy key: replace the old one in the repository (read-only)"`
+		PublicKey   string `json:"public_key" doc:"The new deploy key: replace the old one in the repository (read-only). Empty on a dry run: a key that is not stored must not reach the repository."`
 		Fingerprint string `json:"fingerprint"`
 		DryRun      bool   `json:"dry_run"`
 	}
@@ -696,7 +696,8 @@ func registerGitSources(h huma.API, d Deps) {
 		OperationID: "rotate-git-source-key", Method: http.MethodPost, Path: "/api/v1/git-sources/{id}/key",
 		Summary: "Replace the deploy key of a git source", Tags: []string{tag},
 		Description: "Generates a new deploy key for an ssh_key source (422 for other auth kinds). The old key stops working for npme at " +
-			"once: add the new public key to the repository and remove the old one. Needs sites:write or apps:write on the target.",
+			"once: add the new public key to the repository and remove the old one. A dry run returns no key. Needs sites:write or " +
+			"apps:write on the target.",
 	}, OpMeta{}, func(ctx context.Context, in *gitSourceMutateInput) (*rotateGitKeyOutput, error) {
 		v, err := sourceFor(ctx, d, in.ID, accessWrite)
 		if err != nil {

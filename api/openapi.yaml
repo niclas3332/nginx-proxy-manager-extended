@@ -6560,7 +6560,7 @@ components:
         fingerprint:
           type: string
         public_key:
-          description: "The new deploy key: replace the old one in the repository (read-only)"
+          description: "The new deploy key: replace the old one in the repository (read-only). Empty on a dry run: a key that is not stored must not reach the repository."
           type: string
       required:
         - public_key
@@ -12973,7 +12973,7 @@ paths:
         - git
   /api/v1/git-sources/{id}/key:
     post:
-      description: "Generates a new deploy key for an ssh_key source (422 for other auth kinds). The old key stops working for npme at once: add the new public key to the repository and remove the old one. Needs sites:write or apps:write on the target."
+      description: "Generates a new deploy key for an ssh_key source (422 for other auth kinds). The old key stops working for npme at once: add the new public key to the repository and remove the old one. A dry run returns no key. Needs sites:write or apps:write on the target."
       operationId: rotate-git-source-key
       parameters:
         - description: Git source ID

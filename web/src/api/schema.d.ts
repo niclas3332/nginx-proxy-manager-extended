@@ -1239,7 +1239,7 @@ export interface paths {
         put?: never;
         /**
          * Replace the deploy key of a git source
-         * @description Generates a new deploy key for an ssh_key source (422 for other auth kinds). The old key stops working for npme at once: add the new public key to the repository and remove the old one. Needs sites:write or apps:write on the target.
+         * @description Generates a new deploy key for an ssh_key source (422 for other auth kinds). The old key stops working for npme at once: add the new public key to the repository and remove the old one. A dry run returns no key. Needs sites:write or apps:write on the target.
          */
         post: operations["rotate-git-source-key"];
         delete?: never;
@@ -6420,7 +6420,7 @@ export interface components {
             readonly $schema?: string;
             dry_run: boolean;
             fingerprint: string;
-            /** @description The new deploy key: replace the old one in the repository (read-only) */
+            /** @description The new deploy key: replace the old one in the repository (read-only). Empty on a dry run: a key that is not stored must not reach the repository. */
             public_key: string;
         };
         RotateGitWebhookSecretOutputBody: {
