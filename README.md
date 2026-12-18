@@ -888,10 +888,13 @@ In the backup:
 - The whole configuration: hosts, certificates with their keys, DNS credentials, access lists, networks, proxy profiles, users, passkeys, API tokens, settings, notification channels and rules, uptime monitors and status pages, sites, apps (their settings, not their files), git sources, builds, the audit log and the security findings. Secrets stay encrypted inside the file, like in the database.
 - The files of your static sites (all versions).
 - Optional: the analytics data (requests, rollups, errors). It can be large, so it is off by default. The daily salts of the visitor counts are never included.
+- Optional, with [apps](#apps-nodejs-and-php) on: the app files. For every app the active and the previous version and its `data` folder (the schedule option **Scheduled backups include the app files**, the checkbox **Include the app files** on the Backups page, `npme backup --apps`). npme reads them as the app users through the sandbox, so links that leave the app folder, sockets and other special files are left out (the backup lists them as notes). With apps mode off the option is ignored and the backup notes it.
 
 Not in a backup:
 
-- App files, app data and runtimes. A backup keeps the app records, but not what lies in `/data/apps` and `/data/runtimes`. Copy the folders `apps/*/data` of your data folder (the data of your apps) yourself, for example with `rsync`. After a restore on a new instance, apps whose files are missing are stopped and their versions are marked failed: deploy them again (git sources build again with one click) and install the runtimes again.
+- Runtimes (Node.js, PHP). After a restore npme installs every runtime an app uses again (download and checks as from the Runtimes page) and starts the app once its runtime is ready; until then the app waits. A failed install is logged and written to the app's log; install it on the Runtimes page then.
+- Without the app files option: the app files and app data. A backup keeps the app records, but not what lies in `/data/apps`. After a restore on a new instance, apps whose files are missing are stopped and their versions are marked failed: deploy them again (git sources build again with one click).
+- Older app versions, preview deployments and the app logs.
 - Sessions (everybody logs in again), the raw uptime check results (the hourly values and incidents are kept), the notification history and send queue (a restored queue would send old messages again), certificate files on disk (npme writes them again from the database), downloaded GeoIP files, build caches and the backup folder itself.
 
 ### Encryption
@@ -902,7 +905,7 @@ Every backup is encrypted with [age](https://age-encryption.org) (passphrase mod
 age -d npme-20261218T033000Z-scheduled.npmebak | tar -tz
 ```
 
-Enter the master key when `age` asks for the passphrase. The archive holds `config/<table>.jsonl`, `analytics/<table>.jsonl`, `files/sites/...` and `manifest.json` (the last entry; a file without it was cut off and is refused).
+Enter the master key when `age` asks for the passphrase. The archive holds `config/<table>.jsonl`, `analytics/<table>.jsonl`, `files/sites/...`, `files/apps/<app id>/{data,versions/<version id>/app}/...` and `manifest.json` (the last entry; a file without it was cut off and is refused).
 
 ### Schedule and retention
 
@@ -928,12 +931,26 @@ On Unraid, add a Path (container path `/backups`, for example to a share on the 
 
 Download the backups you care about and keep them off the server too. Download needs the scope `config:export-secrets` (the file holds every secret, encrypted with the master key).
 
+### Remote copy (S3, SFTP)
+
+npme can copy every backup off the server: Backups → **Remote copy**. After every successful manual or scheduled backup it uploads the file (and its small listing file) to the target. Backups made before a restore and uploaded backups are not copied. Scheduled backups follow the keep count on the target too; manual backups there are never deleted by npme. The files are encrypted with the master key, so the target never sees your data.
+
+- **S3** (AWS, Backblaze B2, Cloudflare R2, MinIO, Garage, ...): endpoint (host and optional port, without `https://`), region (empty = the endpoint's default), bucket (must exist), prefix (folder in the bucket), access key ID and secret access key. Tick **path-style URLs** for MinIO and most self-hosted servers, and **plain HTTP** only for a server in your own network.
+- **SFTP**: host, port (default 22), user, folder (created when missing) and a password or an unencrypted private key. npme checks the server's host key: press **Test connection**, compare the shown fingerprint (`SHA256:...`) with the server (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` there), press **Trust this key** and save. A target without the trusted key cannot be saved; a server that presents another key later is refused (`host_key_mismatch`).
+
+The secrets (secret access key, password, private key) are stored encrypted, never shown again and never written to the log or the audit log. An empty field keeps the stored secret; changing the server (S3 endpoint or access key ID, SFTP host or user) or the type drops the stored secrets, so enter them again. **Test connection** logs in and lists the folder without saving anything (at most 10 tests per minute). The connection to the target honours `HTTPS_PROXY` (S3).
+
+A failed upload keeps the local backup: the list marks it "Upload failed", the settings show the error, and npme sends `backup.failed` with the field `stage` = `upload` (key `backup:upload`); the next successful upload ends it. The list shows **Uploaded** for every backup that is on the target. Below the settings, the card lists the backups on the target: **Download to restore** copies one into the local backup folder (npme checks it with the master key), then restore it from the list like any other backup.
+
 ### Command line
 
 ```sh
 docker exec npme npme backup              # manual backup of the running instance, prints the file name
 docker exec npme npme backup --analytics  # with analytics
+docker exec npme npme backup --apps       # with the app files (apps mode only)
 ```
+
+`npme backup` writes the backup only to the backup folder; the remote copy is made by the running npme for its own backups.
 
 ### Restore
 
@@ -943,7 +960,9 @@ A restore replaces the whole configuration of the instance, including users, API
 
 If nginx rejects the restored configuration at the first start (for example a snippet that a newer nginx refuses), the restore is still applied, but nginx keeps running with its last working configuration. That configuration can point at certificates that were created after the backup; npme removes their files with the restore, so nginx may not start again after the next restart. The Backups page shows a warning with nginx's output: fix the hosts, or restore the backup of the state before the restore.
 
-**Apps that are not in the backup.** Apps created after the backup have no record in it, and npme would delete their folders (with the app's `data`) at the next start. The restore moves these folders to `/data/restore/orphaned-apps-<date>T<time>Z/<app id>` instead. The restore dialog and `npme restore` list these apps before you confirm; the Backups page and the command output show where their folders went afterwards. To get such an app back, stop npme, move the folder back to `/data/apps/<app id>` and then restore the backup made before the restore (kind "Before restore") with `npme restore` (below). When you do not need the data, delete the folder. The files inside belong to the app users, so move or delete them as root from outside npme, for example `docker run --rm --volumes-from npme --user 0 --entrypoint rm ghcr.io/niclas3332/nginx-proxy-manager-extended:latest -rf /data/restore/orphaned-apps-<date>T<time>Z` (or `--entrypoint mv … <folder> /data/apps/<app id>`). On Unraid the container is called `nginx-proxy-manager-extended`: use that name after `--volumes-from`.
+**Apps that are not in the backup.** Apps created after the backup have no record in it, and npme would delete their folders (with the app's `data`) at the next start. The restore moves these folders to `/data/restore/orphaned-apps-<date>T<time>Z/<app id>` instead. The restore dialog and `npme restore` list these apps before you confirm; the Backups page and the command output show where their folders went afterwards. To get such an app back, stop npme, move the folder back to `/data/apps/<app id>` and then restore the backup made before the restore (kind "Before restore") with `npme restore` (below). When you do not need the data, delete the folder on the Backups page: **Moved app folders** lists every such folder with its apps and size, and **Delete** removes it (npme removes the app files as the app users, so this needs apps mode on). To move a folder back, do it as root from outside npme, for example `docker run --rm --volumes-from npme --user 0 --entrypoint mv ghcr.io/niclas3332/nginx-proxy-manager-extended:latest <folder> /data/apps/<app id>`. On Unraid the container is called `nginx-proxy-manager-extended`: use that name after `--volumes-from`.
+
+**App files.** When the backup has app files, the restore hands them to the apps service: at the start after the restore npme unpacks each app's data folder and its versions as the app user (a version whose files are still there is kept), then installs the missing runtimes and starts the apps. A version that cannot be unpacked is marked failed. With apps mode off the files wait in `/data/restore/apps-pending` until apps mode is on.
 
 **From the command line** (npme stopped, for example when the web UI does not start). Stop the container and run the image once with the volumes of the container. The image starts `npme`, so the argument is `restore`:
 
@@ -967,7 +986,7 @@ docker start npme
 
 A restore that was confirmed in the web UI but did not finish (npme was stopped) is finished first, at the next start of npme or by `npme restore`.
 
-**On a new instance.** Start the new instance with the same master key as the old one, claim it with the setup code (Compose and Unraid steps: [setup guide](docs/setup.md)), upload the backup file on the Backups page and restore it (or copy the file into the backup folder and run the command above). The users, tokens and passkeys of the backup replace the account you just created; log in with the old account. There is no restore before the claim: it would be an upload endpoint without login.
+**On a new instance.** Start the new instance with the same master key as the old one. On the setup page choose **Restore a backup instead**, enter the setup code from the log, pick the backup file and press **Restore backup**: npme checks the file with its master key (422 `backup_key_mismatch` with another key), restores it and restarts; then log in with the admin of the backup (the setup code is gone). From a script: `curl -k -X POST https://<host>:8081/api/v1/setup/restore -H 'X-NPME-Request: 1' -H 'X-NPME-Setup-Code: XXXX-XXXX-XXXX' -H 'Content-Type: application/octet-stream' --data-binary @npme-….npmebak` (add `?include_analytics=true` for the analytics) and poll `GET /api/v1/setup/restore`. This works only while the instance has no admin, needs the setup code (wrong codes count like failed logins) and goes through port 8081 (an instance without admin has no admin host). You can also claim the instance first, upload the backup on the Backups page and restore it (or copy the file into the backup folder and run the command above); the users, tokens and passkeys of the backup then replace the account you just created.
 
 **PostgreSQL:** give npme its own database (or its own schema): npme's tables have common names such as `hosts`, `users` and `sessions`, and a restore replaces their content.
 
@@ -977,12 +996,13 @@ A restore that was confirmed in the web UI but did not finish (npme was stopped)
 
 | Operation | Needs |
 | --- | --- |
-| List and show backups, read the schedule, create a backup | `config:export` |
+| List and show backups, read the schedule, create a backup, list the remote backups and the moved app folders | `config:export` |
 | Download a backup | `config:export-secrets` |
-| Upload (up to 8 GiB) and delete a backup, change the schedule | `settings:write` |
+| Upload (up to 8 GiB) and delete a backup, change the settings, test the remote target, download a remote backup, delete a moved app folder | `settings:write` |
 | Prepare, confirm, cancel and show a restore | `settings:write` and a login session (no tokens) |
+| Restore before the claim | no login: the setup code, only while the instance has no admin |
 
-Paths: `GET`/`POST /api/v1/backups`, `GET`/`DELETE /api/v1/backups/{name}`, `GET /api/v1/backups/{name}/download`, `POST /api/v1/backups/upload`, `GET`/`PUT /api/v1/settings/backups`, `POST /api/v1/backups/{name}/restore-preparation`, `GET`/`DELETE /api/v1/backups/restore`, `POST /api/v1/backups/restore/confirm`. Error codes: `backup_not_found` (404), `backup_busy` (409), `backup_invalid` (422, damaged or cut-off file), `backup_key_mismatch` (422, wrong master key), `backup_version_unsupported` (422), `restore_not_prepared` (409), `storage_full` (507), `analytics_unavailable` (503). Audit actions: `backup.created`, `backup.deleted`, `backup.downloaded`, `backup.uploaded`, `backup.restore_requested`, `backup.restored`, `settings.backups_updated`. If a scheduled or manual backup fails, npme sends the event `backup.failed` (see [Notifications](#rules)); the next successful backup ends it. Metrics: `npme_backup_last_success_timestamp_seconds` (0 = never), `npme_backup_last_size_bytes`, `npme_backup_runs_total{kind,result}` (kind `manual`, `scheduled` or `pre_restore`, result `success` or `failed`) and `npme_backups_bytes` (total size of the backup folder). Alert when no backup succeeded for two days:
+Paths: `GET`/`POST /api/v1/backups`, `GET`/`DELETE /api/v1/backups/{name}`, `GET /api/v1/backups/{name}/download`, `POST /api/v1/backups/upload`, `GET`/`PUT /api/v1/settings/backups`, `POST /api/v1/settings/backups/remote-test`, `GET /api/v1/backups/remote`, `POST /api/v1/backups/remote/{name}/fetch`, `GET /api/v1/backups/orphaned-apps`, `DELETE /api/v1/backups/orphaned-apps/{name}`, `POST /api/v1/backups/{name}/restore-preparation`, `GET`/`DELETE /api/v1/backups/restore`, `POST /api/v1/backups/restore/confirm`, `GET`/`POST /api/v1/setup/restore`. In `PUT /api/v1/settings/backups`, `include_apps` and `remote` may be left out (the stored values stay); the remote secrets `secret_key`, `password` and `private_key` are write-only (left out = keep, `""` = remove). Error codes: `backup_not_found` (404), `backup_busy` (409), `backup_exists` (409, a remote backup with the name of a local one), `backup_invalid` (422, damaged or cut-off file), `backup_key_mismatch` (422, wrong master key), `backup_version_unsupported` (422), `backup_remote_off` (409, no remote target), `backup_remote_failed` (502), `host_key_mismatch` (409, SFTP), `restore_not_prepared` (409), `storage_full` (507), `analytics_unavailable` (503), `apps_disabled` (409, a moved app folder while apps mode is off), `rate_limited` (429, connection tests), `invalid_setup_code` (401) and `already_claimed` (409) for the restore before the claim. Audit actions: `backup.created`, `backup.deleted`, `backup.downloaded`, `backup.downloaded_remote`, `backup.uploaded`, `backup.restore_requested`, `backup.restored`, `backup.orphaned_apps_deleted`, `settings.backups_updated`. If a scheduled or manual backup fails, npme sends the event `backup.failed` (see [Notifications](#rules)); the next successful backup ends it. Metrics: `npme_backup_last_success_timestamp_seconds` (0 = never), `npme_backup_last_size_bytes`, `npme_backup_runs_total{kind,result}` (kind `manual`, `scheduled` or `pre_restore`, result `success` or `failed`) and `npme_backups_bytes` (total size of the backup folder). Alert when no backup succeeded for two days:
 
 ```yaml
 - alert: NpmeBackupOld
@@ -1246,7 +1266,7 @@ A rule connects event types, an optional host filter and one or more channels. A
 | `app.deploy_failed` | App deploy failed | warning | yes (hosts that serve the app) | app ID |
 | `git.source_failed` | Git repository unreachable | warning | yes (hosts that serve the site or app) | git source ID |
 | `security.vulnerabilities_found` | New vulnerabilities found | critical, warning or info (the worst new finding) | yes (hosts that serve the site or app) | target and scan |
-| `backup.failed` | Backup failed | warning | no | `backup` |
+| `backup.failed` | Backup failed | warning | no | `backup`; `backup:upload` for a failed copy to the remote target (field `stage` = `upload`) |
 | `oauth.client_authorized` | MCP client authorized | warning | no | grant ID |
 | `crowdsec.lapi_unreachable` | CrowdSec not reachable | warning | no | `lapi` |
 
@@ -1627,7 +1647,7 @@ npme has 185 tools. Tools by group (an agent only sees the tools its token allow
 | CrowdSec | `get_crowdsec_status`, `get_crowdsec_settings`, `update_crowdsec_settings`, `sync_crowdsec`, `list_crowdsec_decisions` |
 | System | `list_audit`, `nginx_status`, `nginx_config`, `get_me`, `list_token_scopes` |
 
-Not available through MCP: tokens, login and sessions, the OIDC sign-in and linking, the OAuth consent, creating OAuth clients with a secret, the live view, CSV export, backup download, upload and restore, the NPM importer, the accesslog-collector import and Web Push subscriptions (they need a browser or a file). Archive uploads (use `create_site_upload_url` or `create_app_upload_url` and let the agent upload with `curl`), the live app log and the live build log are not tools. Trusting an SSH host key needs the web UI (a logged-in user); a new webhook secret needs the web UI or REST.
+Not available through MCP: tokens, login and sessions, the OIDC sign-in and linking, the OAuth consent, creating OAuth clients with a secret, the live view, CSV export, backup download, upload and restore (also remote backups, the remote connection test and the moved app folders), the NPM importer, the accesslog-collector import and Web Push subscriptions (they need a browser or a file). Archive uploads (use `create_site_upload_url` or `create_app_upload_url` and let the agent upload with `curl`), the live app log and the live build log are not tools. Trusting an SSH host key needs the web UI (a logged-in user); a new webhook secret needs the web UI or REST.
 
 ### Token
 
@@ -1913,7 +1933,6 @@ Every GitHub release also has the SBOM of that image attached (`npme-X.Y.Z-sbom.
 
 Not in 1.0, possible later:
 
-- Backups: app files, app data and runtimes in backups; remote backup targets (S3, SFTP); restore before the claim.
 - CrowdSec: report npme's blocks to CrowdSec, read npme's logs with CrowdSec (acquisition), AppSec and captcha decisions, and CrowdSec decisions listed on the Blocked IPs page.
 - Scanner blocker: blocks of CIDR ranges and whole IPv6 /64 networks.
 - Sign-in: an OIDC-only mode with group mapping; OAuth clients that you register yourself with a secret.

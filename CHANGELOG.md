@@ -60,6 +60,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Config import: when hosts share a name, the export adds `host_key` (kind and domains, or port and protocol) to the host references of monitors, status pages and their default-check entries, so a re-import picks the right host instead of skipping the default check. A failure of stages 3–6 before anything was saved names the item in the problem detail.
 - Fixed the React Router warning "leaf route without element" on the notification tabs.
 
+### Backups
+
+- Backups can include the app files: the active and previous version and the data folder of every app (setting `include_apps`, checkbox on the Backups page, `npme backup --apps`). npme reads them as the app users. Runtimes are not stored: after a restore npme installs every runtime an app uses again and starts the app once it is ready. With apps mode off the option is ignored and the backup says so.
+- Remote copies: after every successful manual or scheduled backup npme uploads the file to S3 (any S3-compatible storage) or SFTP. Scheduled backups follow the keep count there too. A failed upload keeps the local backup and sends `backup.failed` with stage `upload`. The list shows the upload state of every backup, "Test connection" checks a target (and shows the SFTP host key to trust), and a remote backup can be downloaded and restored.
+- Restore before the claim: the setup page of a new instance can restore a backup with the setup code; afterwards the admin of the backup logs in.
+- The Backups page lists the app folders a restore moved aside (`<data>/restore/orphaned-apps-*`) with their size and can delete them.
+- Fixed: uploading a backup file (Backups page, `POST /api/v1/backups/upload`) always failed with an internal error, because npme could not read the uploaded file back to check it.
+
 ## [1.0.0] - 2026-12-18
 
 npme 1.0 adds notifications, uptime monitoring, error reporting, static sites, apps, git deploys, security scanning, backups, single sign-on, OAuth for MCP clients, CrowdSec and HTTP/3 to 0.1.0. Read the upgrade notes at the end of this section first.

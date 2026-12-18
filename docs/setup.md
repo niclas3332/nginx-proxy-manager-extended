@@ -133,6 +133,8 @@ The setup wizard has six steps. You can leave it with **Skip the wizard** at any
 
 Enter the **Setup code** from the log, a **Username** (default `admin`) and a **Password** of at least 12 characters, twice. Click **Create account and log in**. Why: this is the only admin account of npme. Store the password in your password manager.
 
+Moving npme to a new server? Start it with the master key of the old instance and click **Restore a backup instead**: enter the **Setup code**, pick the backup file (`.npmebak`) and click **Restore backup**. npme restores the backup and restarts; then log in with the admin of the backup and skip the rest of this guide. Details are in the [README](../README.md#restore).
+
 ![Two-factor login step with the button Set up two-factor login](images/setup-2fa.png)
 
 Next, the wizard offers **Two-factor login**. Why: npme controls every site behind it. With two-factor login, a stolen password is not enough: the login also asks for a 6-digit code from an app on your phone.
@@ -335,7 +337,7 @@ npme checks the production branch for new commits every 2 minutes; nothing has t
 
 ### Backups
 
-npme makes a backup every night at 03:30 and keeps the newest 7. The backups are in `/data/backups` (the same disk as your data), encrypted with your master key. Open **Backups** to make one now, download it, change the schedule or restore one. **Keep your master key somewhere else than the backup folder: a backup can only be opened with the master key it was made with, and without it all backups are useless.** Download a backup now and then and keep it off the server. App files and app data are not in backups. Details and the command line restore are in the [README](../README.md#backups-and-restore).
+npme makes a backup every night at 03:30 and keeps the newest 7. The backups are in `/data/backups` (the same disk as your data), encrypted with your master key. Open **Backups** to make one now, download it, change the schedule or restore one. **Keep your master key somewhere else than the backup folder: a backup can only be opened with the master key it was made with, and without it all backups are useless.** Download a backup now and then and keep it off the server, or let npme copy every backup to S3 or SFTP (**Backups → Remote copy**). App files and app data are in a backup only with apps mode on and the app files option ticked (**Include the app files** on the Backups page, or the schedule option). Details and the command line restore are in the [README](../README.md#backups-and-restore).
 
 ### Next steps
 
