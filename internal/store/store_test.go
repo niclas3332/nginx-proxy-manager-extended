@@ -115,3 +115,47 @@ func TestOpenTwiceIsIdempotent(t *testing.T) {
 		}
 	}
 }
+
+// MigrationTables lists exactly the tables the config migrations leave in the database: a Postgres backup dumps and
+// restores only these, so a table the parser misses would be lost.
+func TestMigrationTablesComplete(t *testing.T) {
+	ctx := context.Background()
+	s, err := store.Open(ctx, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "config.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	rows, err := s.DB.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'goose_db_version'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	inDB := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		inDB[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := store.MigrationTables()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name := range inDB {
+		if !listed[name] {
+			t.Errorf("table %s is not in MigrationTables", name)
+		}
+	}
+	for name := range listed {
+		if !inDB[name] {
+			t.Errorf("MigrationTables lists %s, which the migrations do not leave", name)
+		}
+	}
+	if len(inDB) < 20 {
+		t.Fatalf("only %d tables: %v", len(inDB), inDB)
+	}
+}
