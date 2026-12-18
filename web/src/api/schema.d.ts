@@ -59,7 +59,7 @@ export interface paths {
         };
         /**
          * Stream requests live
-         * @description Server-sent events with every request that is stored from now on and matches the filters (from and to are ignored). The privacy level applies as for stored rows; hosts at level off, and dropped bot requests, send nothing. Tokens see only the hosts they have analytics:read for. The stream starts with "retry: 5000". Each request is an event "request" whose data is a request object as in the request list (id is 0). Every 15 seconds the server sends the comment ": ping" and, when rows were dropped because the client read too slowly (256 rows buffered), an event "dropped" with data {"count":n}. The stream ends after 10 minutes; EventSource reconnects. At most 8 streams run at the same time, at most 3 per user or token (429 too_many_live_streams). Every 15 seconds the server checks the credentials again and ends the stream when the session or token is no longer valid.
+         * @description Server-sent events with every request that is stored from now on and matches the filters (from and to are ignored). The privacy level applies as for stored rows; hosts at level off, and dropped bot requests, send nothing. Tokens see only the hosts they have analytics:read for. The stream starts with "retry: 5000". Each request is an event "request" whose data is a request object as in the request list (id is 0). Every 15 seconds the server sends the comment ": ping" and, when rows were dropped because the client read too slowly (256 rows buffered), an event "dropped" with data {"count":n}. The stream ends after 10 minutes; EventSource reconnects. At most 8 streams run at the same time, at most 3 per user or root token: tokens created by a token share the 3 slots of the token at the top of the chain (429 too_many_live_streams). Every 15 seconds the server checks the credentials again and ends the stream when the session or token is no longer valid.
          */
         get: operations["stream-analytics-live"];
         put?: never;
@@ -288,7 +288,7 @@ export interface paths {
         };
         /**
          * Stream the log of an app
-         * @description Server-sent events with every new output line of the app. The stream starts with "retry: 5000". Each line is an event "line" whose data is a line object as in get-app-logs. Every 15 seconds the server sends the comment ": ping" and, when lines were dropped because the client read too slowly (256 lines buffered), an event "dropped" with data {"count":n}. The stream ends after 10 minutes (EventSource reconnects) and when the app is deleted. At most 8 streams run at the same time, at most 3 per user or token (429 too_many_live_streams). Every 15 seconds the server checks the credentials again.
+         * @description Server-sent events with every new output line of the app. The stream starts with "retry: 5000". Each line is an event "line" whose data is a line object as in get-app-logs. Every 15 seconds the server sends the comment ": ping" and, when lines were dropped because the client read too slowly (256 lines buffered), an event "dropped" with data {"count":n}. The stream ends after 10 minutes (EventSource reconnects) and when the app is deleted. At most 8 streams run at the same time, at most 3 per user or root token (429 too_many_live_streams). Every 15 seconds the server checks the credentials again.
          */
         get: operations["stream-app-logs"];
         put?: never;
@@ -565,7 +565,7 @@ export interface paths {
         put?: never;
         /**
          * Log in with username and password
-         * @description Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing). Scripts should use API tokens.
+         * @description Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing). Scripts should use API tokens. 403 password_login_disabled while sign-in with OIDC only is on.
          */
         post: operations["login"];
         delete?: never;
@@ -634,7 +634,7 @@ export interface paths {
         };
         /**
          * Finish a sign-in or link with the OIDC provider
-         * @description The identity provider sends the browser here. Always answers 303: after a sign-in to the path given to begin-oidc-login (or /login?step=oidc_totp&next=… when the account has TOTP), after linking to /account?oidc=linked; on failure to /login?oidc_error=<code> (links: /account?oidc_error=<code>) with code oidc_state_invalid, oidc_provider_error, oidc_not_linked, oidc_unavailable or too_many_attempts.
+         * @description The identity provider sends the browser here. Always answers 303: after a sign-in to the path given to begin-oidc-login (or /login?step=oidc_totp&next=… when the account has TOTP), after linking to /account?oidc=linked; on failure to /login?oidc_error=<code> (links: /account?oidc_error=<code>) with code oidc_state_invalid, oidc_provider_error, oidc_not_linked, oidc_group_missing (none of the required groups), oidc_unavailable or too_many_attempts.
          */
         get: operations["oidc-callback"];
         put?: never;
@@ -694,7 +694,7 @@ export interface paths {
         post?: never;
         /**
          * Unlink an OIDC identity
-         * @description The identity can no longer sign in. Errors: 404 not_found. Recorded in the audit log as auth.oidc_unlinked.
+         * @description The identity can no longer sign in. Errors: 404 not_found, 409 oidc_not_linked (the last identity of the issuer while sign-in with OIDC only is on). Recorded in the audit log as auth.oidc_unlinked.
          */
         delete: operations["delete-oidc-link"];
         options?: never;
@@ -753,7 +753,7 @@ export interface paths {
         put?: never;
         /**
          * Sign in with a passkey
-         * @description Verifies the response of navigator.credentials.get and returns a session cookie. A passkey sign-in needs no password and no TOTP code: the passkey checks possession and the PIN or biometric of the device. Errors: 409 passkeys_unavailable (not through the admin host), 401 passkey_invalid, 429 too_many_attempts. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).
+         * @description Verifies the response of navigator.credentials.get and returns a session cookie. A passkey sign-in needs no password and no TOTP code: the passkey checks possession and the PIN or biometric of the device. Errors: 409 passkeys_unavailable (not through the admin host), 401 passkey_invalid, 403 password_login_disabled (sign-in with OIDC only is on), 429 too_many_attempts. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).
          */
         post: operations["finish-passkey-login"];
         delete?: never;
@@ -773,7 +773,7 @@ export interface paths {
         put?: never;
         /**
          * Start a sign-in with a passkey
-         * @description Works only through the admin host (else 409 passkeys_unavailable). Pass the options to navigator.credentials.get and send the result to POST /api/v1/auth/passkey-login. At most 10 starts per minute per address (429 too_many_attempts). Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).
+         * @description Works only through the admin host (else 409 passkeys_unavailable). Pass the options to navigator.credentials.get and send the result to POST /api/v1/auth/passkey-login. At most 10 starts per minute per address (429 too_many_attempts); 403 password_login_disabled while sign-in with OIDC only is on. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).
          */
         post: operations["begin-passkey-login"];
         delete?: never;
@@ -1242,7 +1242,7 @@ export interface paths {
         };
         /**
          * Stream the log of a git build
-         * @description Server-sent events: the stream starts with "retry: 5000", then the newest 1000 lines, then every new line live. Each line is an event "line" with data {time, stage, stream, text}; a stage change is an event "stage" with data {"stage":…}; the end of the build is an event "done" with data {"status":…}, then the stream closes (also at once for a finished build). Every 15 seconds the server sends ": ping" and checks the credentials again; lines dropped because the client read too slowly (256 buffered) are counted in an event "dropped" with data {"count":n}. The stream ends after 10 minutes. At most 8 streams run at the same time, at most 3 per user or token (429 too_many_live_streams). 404 not_found while the build has no log yet. Needs sites:read or apps:read on its target.
+         * @description Server-sent events: the stream starts with "retry: 5000", then the newest 1000 lines, then every new line live. Each line is an event "line" with data {time, stage, stream, text}; a stage change is an event "stage" with data {"stage":…}; the end of the build is an event "done" with data {"status":…}, then the stream closes (also at once for a finished build). Every 15 seconds the server sends ": ping" and checks the credentials again; lines dropped because the client read too slowly (256 buffered) are counted in an event "dropped" with data {"count":n}. The stream ends after 10 minutes. At most 8 streams run at the same time, at most 3 per user or root token (429 too_many_live_streams). 404 not_found while the build has no log yet. Needs sites:read or apps:read on its target.
          */
         get: operations["stream-build-log"];
         put?: never;
@@ -1460,6 +1460,26 @@ export interface paths {
          * @description Answers 409 in_use while a certificate uses it.
          */
         delete: operations["delete-dns-credential"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dns-credentials/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test a DNS credential
+         * @description Creates the TXT record _acme-challenge.<domain> with the stored values and removes it again (no propagation wait, at most 60 s). The result is stored and returned; a refused value is state invalid with the error, not an error answer. Without a domain and without a certificate that uses the credential the state is untested. At most 10 tests per minute (429 rate_limited); 503 issuance_busy while a certificate order holds the ACME lock.
+         */
+        post: operations["test-dns-credential"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1994,7 +2014,7 @@ export interface paths {
         put?: never;
         /**
          * Open NPM's MySQL/MariaDB or PostgreSQL database
-         * @description Reads NPM's database (read-only). The certificate files of the current session (upload or folder) are kept. Replaces the current session. The password is used for this connection only.
+         * @description Reads NPM's database (read-only). The certificate files of the current session (upload or folder) are kept. Replaces the current session. The password is used for this connection only. tls chooses the TLS mode; without it a private address connects as before (off) and any other address needs a verified TLS connection (verify).
          */
         post: operations["open-npm-import-database"];
         delete?: never;
@@ -2384,11 +2404,15 @@ export interface paths {
         };
         /**
          * List the OAuth clients
-         * @description Clients that registered themselves and clients with a metadata document that got a grant, oldest first.
+         * @description Clients that registered themselves, clients created in npme (kind confidential) and clients with a metadata document that got a grant, oldest first.
          */
         get: operations["list-oauth-clients"];
         put?: never;
-        post?: never;
+        /**
+         * Create a confidential OAuth client
+         * @description Registers a client with a client secret (for MCP clients that run on a server and keep a secret). The answer has the client_id and the client_secret, which is never shown again. The client still needs PKCE and the admin's approval on the consent page; at the token endpoint it authenticates with client_secret_basic or client_secret_post. Errors: 422 invalid_input. Recorded in the audit log as oauth.client_created (never the secret).
+         */
+        post: operations["create-oauth-client"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2490,6 +2514,26 @@ export interface paths {
          * @description Needs settings:write: a profile decides which client IPs nginx trusts. Answers 201, or 200 with dry_run=true.
          */
         post: operations["create-proxy-profile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/proxy-profiles/suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List proxies that no profile trusts
+         * @description Addresses that sent at least 50 requests in the last 24 hours with CF-Connecting-IP or X-Forwarded-For while no enabled proxy profile trusts them: npme logs these addresses instead of the visitors. Each entry has the profile that would trust it (create it with create-proxy-profile); npme never trusts an address by itself. Counted in memory since the start.
+         */
+        get: operations["list-proxy-profile-suggestions"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2700,7 +2744,7 @@ export interface paths {
         put?: never;
         /**
          * Scan sites and apps now
-         * @description Makes the targets due and starts a scan in the background (at most 10 requests per minute: 429 rate_limited). Sends the ecosystem, name and version of each package to OSV.dev. Needs sites:deploy or apps:deploy on each target; without targets every site and app the caller may deploy is scanned. 409 security_scan_disabled while scanning is off. get-security-overview shows the result.
+         * @description Makes the targets due and starts a scan in the background (at most 5 requests per minute per token or user and 10 per minute in total: 429 rate_limited with Retry-After). Sends the ecosystem, name and version of each package to OSV.dev. Needs sites:deploy or apps:deploy on each target; without targets every site and app the caller may deploy is scanned. 409 security_scan_disabled while scanning is off. get-security-overview shows the result.
          */
         post: operations["scan-security"];
         delete?: never;
@@ -2949,7 +2993,7 @@ export interface paths {
         get: operations["get-oauth-settings"];
         /**
          * Change the OAuth settings
-         * @description Replaces the OAuth settings. Turning OAuth off refuses every OAuth access token at once; the grants stay listed until they are revoked. With dry_run=true it only validates. Recorded in the audit log as settings.oauth_updated.
+         * @description Replaces the OAuth settings. Turning OAuth off refuses every OAuth access token at once; the grants stay listed until they are revoked. mcp_cors_origins (MCP browser mode) is independent of OAuth: it also covers API tokens. With dry_run=true it only validates. Recorded in the audit log as settings.oauth_updated.
          */
         put: operations["update-oauth-settings"];
         post?: never;
@@ -2973,7 +3017,7 @@ export interface paths {
         get: operations["get-oidc-settings"];
         /**
          * Change the OIDC sign-in settings
-         * @description Replaces the provider config. With enabled=true npme loads the discovery document of the issuer first (422 oidc_discovery_failed with the reason). A new issuer deletes the identities linked at other issuers (deleted_links). With dry_run=true it only checks. Recorded in the audit log as settings.oidc_updated (never the secret).
+         * @description Replaces the provider config. With enabled=true npme loads the discovery document of the issuer first (422 oidc_discovery_failed with the reason). A new issuer deletes the identities linked at other issuers (deleted_links). oidc_only=true turns sign-in with password and passkey off (403 password_login_disabled); it needs enabled=true and an identity linked at the issuer (else 409 oidc_not_linked). With dry_run=true it only checks. Recorded in the audit log as settings.oidc_updated (never the secret).
          */
         put: operations["update-oidc-settings"];
         post?: never;
@@ -3024,6 +3068,30 @@ export interface paths {
          * @description Replaces all settings and returns the saved settings; with dry_run=true it only validates them. A change of exclude_packages or turning scanning on scans every target again. Recorded in the audit log as settings.security_updated.
          */
         put: operations["update-security-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/sites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the sites settings
+         * @description The disk quota of all static sites and how much is in use. Needs sites:read on all sites.
+         */
+        get: operations["get-sites-settings"];
+        /**
+         * Change the sites settings
+         * @description Replaces the settings. A lower quota deletes nothing: the next deploy that does not fit is refused (507 storage_full). Recorded in the audit log as settings.sites_updated.
+         */
+        put: operations["update-sites-settings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -3285,9 +3353,29 @@ export interface paths {
         put?: never;
         /**
          * Check GitHub for a new release now
-         * @description Asks GitHub for the newest release and deploys it when it is new, also when the source is disabled or skips a failing release. At most 10 checks per minute in the instance (429 rate_limited).
+         * @description Asks GitHub for the newest release and deploys it when it is new, also when the source is disabled or skips a failing release. At most 10 checks per minute in the instance (429 rate_limited). The check runs on in the background: with async=true the answer is 202 with check_id at once; otherwise the request waits for the outcome, and a request with a deadline (an MCP call ends after 55 seconds) answers 202 with check_id shortly before it. Poll get-site-release-check with check_id until running is false.
          */
         post: operations["check-site-release"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sites/{id}/release-source/checks/{check}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the outcome of a release check
+         * @description 202 with running true while the check of check-site-release runs, then 200 with its outcome. Checks are kept 15 minutes after they ended (404 not_found afterwards).
+         */
+        get: operations["get-site-release-check"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3984,7 +4072,10 @@ export interface components {
             allowlist: string[] | null;
         };
         AnalyticsPointBody: {
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Average request time of the timed requests (without WebSocket and server-sent events); 0 without them
+             */
             avg_response_ms: number;
             /** Format: int64 */
             bytes_out: number;
@@ -4000,6 +4091,11 @@ export interface components {
              * @description Bucket start (unix ms)
              */
             t: number;
+            /**
+             * Format: int64
+             * @description Requests that are not long-lived: the weight of avg_response_ms when buckets or series are merged
+             */
+            timed_requests: number;
         };
         AnalyticsRequestBody: {
             /**
@@ -4034,6 +4130,8 @@ export interface components {
             ip_anon_at: number;
             /** @description full, truncated or none */
             ip_state: string;
+            /** @description A WebSocket upgrade (status 101) or server-sent events answer: request_ms is how long the connection stayed open, not a response time */
+            long_lived: boolean;
             method: string;
             os: string;
             path: string;
@@ -4157,7 +4255,7 @@ export interface components {
             readonly $schema?: string;
             /**
              * Format: double
-             * @description Average request time in milliseconds
+             * @description Average request time in milliseconds of the requests that are not long-lived (WebSocket upgrades and server-sent events count as requests, never in response times); 0 without such requests
              */
             avg_response_ms: number;
             /**
@@ -4231,7 +4329,7 @@ export interface components {
         AnalyticsTopItemBody: {
             /**
              * Format: double
-             * @description Average request time in milliseconds; null for paths, referrers, browsers, os, devices and asns from the daily top lists (source daily or mixed)
+             * @description Average request time in milliseconds without long-lived requests (WebSocket, server-sent events); null for paths, referrers, browsers, os, devices and asns from the daily top lists (source daily or mixed) and for keys with only long-lived requests. slowest_paths leaves long-lived requests out completely.
              */
             avg_response_ms: number | null;
             /** @description Value to filter by: domain, path, referrer domain, browser, OS, device, country code, ASN, status code (source raw) or class (source daily or mixed, 2xx), IP or CIDR, bot name */
@@ -4249,7 +4347,7 @@ export interface components {
         AnalyticsTotalsBody: {
             /**
              * Format: double
-             * @description Average request time in milliseconds
+             * @description Average request time in milliseconds of the requests that are not long-lived (WebSocket upgrades and server-sent events count as requests, never in response times); 0 without such requests
              */
             avg_response_ms: number;
             /**
@@ -5422,10 +5520,14 @@ export interface components {
              * @example https://example.com/api/v1/schemas/CheckReleaseOutputBody.json
              */
             readonly $schema?: string;
+            /** @description ID of the check for get-site-release-check; empty in a dry run */
+            check_id: string;
             dry_run: boolean;
             error: string;
-            /** @description not_modified, unchanged, deployed, failed, rate_limited or skipped; empty in a dry run */
+            /** @description not_modified, unchanged, deployed, failed, rate_limited or skipped; empty in a dry run and while the check runs */
             result: string;
+            /** @description The check still runs (202): poll get-site-release-check with check_id */
+            running: boolean;
             /** @description Tag of the newest release */
             tag: string;
             /** @description The stored version when result is deployed */
@@ -5628,6 +5730,11 @@ export interface components {
              */
             enabled: boolean;
             /**
+             * @description Replace Git LFS pointer files by their files (LFS batch API over https; SSH sources use git-lfs-authenticate). Default true; false deploys the pointer files.
+             * @default true
+             */
+            lfs: boolean;
+            /**
              * Format: int64
              * @description Seconds between polls, 30–86400; 0 = no polling (webhook or manual builds only). Default 120.
              * @default 120
@@ -5640,6 +5747,11 @@ export interface components {
              */
             repo_url: string;
             /**
+             * @description Fetch the Git submodules listed in .gitmodules (at most 50, 3 levels). Default true; false deploys without them.
+             * @default true
+             */
+            submodules: boolean;
+            /**
              * @description ID or name of the site or app
              * @example shop
              */
@@ -5648,6 +5760,8 @@ export interface components {
             target_kind: "site" | "app";
             /** @description Accept push webhooks. Turning it on returns the secret once. */
             webhook?: boolean;
+            /** @description Write-only: your own webhook secret instead of a generated one, for example the signing token GitLab generates (whsec_…). Turns the webhook on. Omitted = generate one (create) or keep the stored one (update). */
+            webhook_secret?: string;
         };
         CreateGitSourceOutputBody: {
             /**
@@ -5660,8 +5774,42 @@ export interface components {
             /** @description ssh_key: the deploy key to add to the repository (read-only) */
             public_key?: string;
             source: components["schemas"]["GitSourceBody"];
+            /** @description Set when the source was created but a later step failed (the start command of apply_start_command) */
+            warning?: string;
             /** @description With webhook on: URL and secret (shown only now) */
             webhook?: components["schemas"]["GitWebhookSecretBody"];
+        };
+        CreateOAuthClientInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CreateOAuthClientInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description Name of the client, shown on the consent page and the Tokens page
+             * @example Team agent
+             */
+            name: string;
+            /**
+             * @description Allowed redirect URIs: https, http on localhost, or a native app scheme, without a fragment
+             * @example [
+             *       "https://agent.example.com/oauth/callback"
+             *     ]
+             */
+            redirect_uris: string[] | null;
+        };
+        CreateOAuthClientOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CreateOAuthClientOutputBody.json
+             */
+            readonly $schema?: string;
+            client: components["schemas"]["OauthClientItem"];
+            /** @description The client secret; shown only in this answer (npme stores its SHA-256). The client sends it with client_secret_basic or client_secret_post. Empty on a dry run. */
+            client_secret: string;
+            dry_run: boolean;
         };
         CreateSiteInputBody: {
             /**
@@ -5890,6 +6038,8 @@ export interface components {
             plan: components["schemas"]["Plan"];
         };
         DnsCredentialBody: {
+            /** @description Result of the last real test: a manual test, the background test after a save, the daily test, or a certificate order with this credential */
+            check: components["schemas"]["DnsCredentialCheckBody"];
             /** Format: date-time */
             created_at: string;
             /** @description Names of the settings that are set; the values are never returned */
@@ -5909,6 +6059,22 @@ export interface components {
             readonly $schema?: string;
             dns_credential: components["schemas"]["DnsCredentialBody"];
             dry_run: boolean;
+        };
+        DnsCredentialCheckBody: {
+            /**
+             * Format: date-time
+             * @description When the last test or certificate order ran
+             */
+            checked_at?: string;
+            /** @description Domain of the test record (_acme-challenge.<domain>) */
+            domain?: string;
+            /** @description Error of the provider (state invalid) or why nothing was tested (state untested), without credential values */
+            error?: string;
+            /**
+             * @description ok: a test record was created and removed; invalid: the provider refused (see error); untested: no test yet, or no domain to test with
+             * @enum {string}
+             */
+            state: "ok" | "invalid" | "untested";
         };
         DnsCredentialInputBody: {
             /**
@@ -6059,8 +6225,13 @@ export interface components {
             host_name: string;
             id: string;
             /**
+             * Format: date-time
+             * @description End of the window with the peak rate; absent for incidents from before npme 1.1
+             */
+            peak_at?: string;
+            /**
              * Format: double
-             * @description Highest error rate of a window during the incident
+             * @description Highest error rate of a window during the incident, updated while it is open
              */
             peak_rate_percent: number;
             /**
@@ -6691,12 +6862,16 @@ export interface components {
             /** @description The newest build; null when none ran */
             last_build: components["schemas"]["BuildBody"] | null;
             last_poll: components["schemas"]["GitLastPollBody"];
+            /** @description Git LFS pointer files are replaced by their files */
+            lfs: boolean;
             /** Format: int64 */
             poll_interval_seconds: number;
             previews: components["schemas"]["GitPreviewsOutBody"];
             /** @description Deploy key (ssh_key): add it to the repository as a read-only deploy key */
             public_key: string;
             repo_url: string;
+            /** @description Submodules listed in .gitmodules are fetched */
+            submodules: boolean;
             target_id: string;
             /** @description site or app */
             target_kind: string;
@@ -6802,6 +6977,8 @@ export interface components {
             diff: string;
             dry_run: boolean;
             host: components["schemas"]["HostBody"];
+            /** @description Problems that do not stop the save (create and update only) */
+            warnings?: components["schemas"]["HostWarningBody"][] | null;
         };
         HostInputBody: {
             /**
@@ -6863,6 +7040,14 @@ export interface components {
             site_id: string;
             /** @description Single-page app: unknown paths show index.html */
             spa?: boolean;
+        };
+        HostWarningBody: {
+            /**
+             * @description certificate_mismatch: the certificate does not cover every domain of the host
+             * @example certificate_mismatch
+             */
+            code: string;
+            message: string;
         };
         HttpsCheckOutputBody: {
             /**
@@ -7845,6 +8030,8 @@ export interface components {
              * @example https://npme.example.com
              */
             issuer: string;
+            /** @description Browser origins that may call /mcp cross-origin with a Bearer token (MCP Inspector in direct mode); empty = off */
+            mcp_cors_origins: string[] | null;
             /**
              * @description URL to enter in the MCP client; empty without an admin host
              * @example https://npme.example.com/mcp
@@ -7868,16 +8055,25 @@ export interface components {
             display_name: string;
             enabled: boolean;
             /**
+             * @description Claim of the ID token or userinfo answer that lists the groups
+             * @example groups
+             */
+            groups_claim: string;
+            /**
              * @description Issuer URL of the provider (https); kept exactly as typed, also a trailing /
              * @example https://auth.example.com
              */
             issuer: string;
             /** @description Identities linked to the account */
             links: components["schemas"]["OidcLinkBody"][] | null;
+            /** @description Sign-in with password and passkey is turned off (403 password_login_disabled); npme reset-admin turns it off again */
+            oidc_only: boolean;
             /** @description Redirect URI to register at the provider; empty without an admin host */
             redirect_uri: string;
             /** @description Hint for the redirect URI; empty when it came from this request */
             redirect_uri_note: string;
+            /** @description A sign-in needs one of these groups in the groups claim; empty = no check */
+            required_groups: string[] | null;
         };
         OauthClientBody: {
             id: string;
@@ -7896,8 +8092,11 @@ export interface components {
             created_at: string;
             /** @description Client ID: a UUID for a registered client, the https URL of its metadata document otherwise */
             id: string;
-            /** @enum {string} */
-            kind: "dcr" | "cimd";
+            /**
+             * @description dcr = registered itself, cimd = client metadata document, confidential = created in npme with a client secret
+             * @enum {string}
+             */
+            kind: "dcr" | "cimd" | "confidential";
             /**
              * Format: date-time
              * @description Last token request of the client; null when never used
@@ -7935,10 +8134,10 @@ export interface components {
             /** @description Client ID: a UUID for a registered client, the https URL of its metadata document otherwise */
             id: string;
             /**
-             * @description dcr = registered itself (name not verified), cimd = client metadata document at the client's own URL
+             * @description dcr = registered itself (name not verified), cimd = client metadata document at the client's own URL, confidential = created by an admin in npme, with a client secret
              * @enum {string}
              */
-            kind: "dcr" | "cimd";
+            kind: "dcr" | "cimd" | "confidential";
             /** @description Every redirect URI of the client is on this computer: approve only a connection you started here */
             localhost_only: boolean;
             /** @description Client name, given by the client and never verified (also for kind cimd) */
@@ -8024,6 +8223,8 @@ export interface components {
              * @example Single sign-on
              */
             display_name: string;
+            /** @description True when sign-in with password and passkey is turned off: only the OIDC button works (through the admin host) */
+            oidc_only: boolean;
         };
         OidcRedirectOutputBody: {
             /**
@@ -8087,6 +8288,8 @@ export interface components {
              * @example https://example.com/api/v1/schemas/OpenNPMImportDatabaseInputBody.json
              */
             readonly $schema?: string;
+            /** @description tls ca: the CA certificate(s) in PEM that signed the server certificate; used for this connection only */
+            ca_pem?: string;
             /**
              * @description mysql (also MariaDB) or postgres
              * @enum {string}
@@ -8099,6 +8302,11 @@ export interface components {
             password: string;
             /** Format: int64 */
             port: number;
+            /**
+             * @description off: no verified TLS (MySQL plain, PostgreSQL tries TLS without checking it); verify: TLS checked against the system roots; ca: TLS checked against ca_pem; skip_verify: TLS without any check (insecure). Default: off for a private address (private ranges, loopback, a container name), verify otherwise
+             * @enum {string}
+             */
+            tls?: "off" | "verify" | "ca" | "skip_verify";
             user: string;
         };
         OpenNPMImportPathInputBody: {
@@ -8366,6 +8574,30 @@ export interface components {
             /** @example Cloudflare */
             name: string;
         };
+        ProxyProfileSuggestionBody: {
+            /** @description Address the requests came from (the proxy, for example cloudflared) */
+            address: string;
+            /** @description CF-Connecting-IP or X-Forwarded-For: the header the requests carried (never its value) */
+            header: string;
+            /** Format: date-time */
+            last_seen: string;
+            /** @description An enabled profile that trusts this address: create it with create-proxy-profile */
+            profile: components["schemas"]["ProxyProfileInputBody"];
+            /**
+             * Format: int64
+             * @description Such requests in the last 24 hours
+             */
+            requests: number;
+        };
+        ProxyProfileSuggestionsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ProxyProfileSuggestionsOutputBody.json
+             */
+            readonly $schema?: string;
+            suggestions: components["schemas"]["ProxyProfileSuggestionBody"][] | null;
+        };
         PublicDayBody: {
             /** @example 2026-12-17 */
             date: string;
@@ -8539,6 +8771,8 @@ export interface components {
              * @description GitHub's rate limit: no request before this time
              */
             rate_limited_until?: string;
+            /** @description A check (poller or check-site-release) runs now */
+            running: boolean;
         };
         ReleaseSummaryBody: {
             deployed_tag: string;
@@ -8994,6 +9228,11 @@ export interface components {
             severity: string;
             summary: string;
             target: components["schemas"]["SecurityTargetRefBody"];
+            /**
+             * @description Import check, a hint and not proof: imported = the project's own source files import or require the package; not_imported = no own source file does (only pulled in by other packages, or unused); unknown = no sources were checked (uploaded built sites, versions scanned before v1.1) or a limit was hit
+             * @enum {string}
+             */
+            usage: "imported" | "not_imported" | "unknown";
             /** @description Installed versions that are affected */
             versions: string[] | null;
             /** @example GHSA-35jh-r3h4-6jhm */
@@ -9213,6 +9452,37 @@ export interface components {
             steps: string[] | null;
             yaml: string;
         };
+        SitesSettingsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SitesSettingsBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Largest extracted size of all stored site versions (previews included) in MiB; a deploy that would exceed it fails with 507 storage_full. 0 = no limit
+             */
+            sites_quota_mb: number;
+        };
+        SitesSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SitesSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Largest extracted size of all stored site versions in MiB; 0 = no limit
+             */
+            sites_quota_mb: number;
+            /**
+             * Format: int64
+             * @description Extracted size of all stored site versions now
+             */
+            used_bytes: number;
+        };
         StatusOutputBody: {
             /**
              * Format: uri
@@ -9375,6 +9645,28 @@ export interface components {
             /** @description SFTP: the presented host key is the one in remote.host_key */
             trusted: boolean;
         };
+        TestDNSCredentialInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/TestDNSCredentialInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description Domain to create the test record for; a leading *. is dropped. Default: the first domain of a certificate that uses the credential
+             * @example example.com
+             */
+            domain?: string;
+        };
+        TestDNSCredentialOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/TestDNSCredentialOutputBody.json
+             */
+            readonly $schema?: string;
+            check: components["schemas"]["DnsCredentialCheckBody"];
+        };
         TestGitSourceOutputBody: {
             /**
              * Format: uri
@@ -9434,6 +9726,8 @@ export interface components {
             name: string;
             /** @description The client of an oauth grant */
             oauth_client?: components["schemas"]["OauthClientBody"];
+            /** @description oauth grants: the redirect URI the admin approved; empty for grants approved before v1.1 */
+            oauth_redirect_uri?: string;
         };
         TokensOutputBody: {
             /**
@@ -9752,6 +10046,11 @@ export interface components {
              */
             enabled: boolean;
             /**
+             * @description Replace Git LFS pointer files by their files (LFS batch API over https; SSH sources use git-lfs-authenticate). Default true; false deploys the pointer files.
+             * @default true
+             */
+            lfs: boolean;
+            /**
              * Format: int64
              * @description Seconds between polls, 30–86400; 0 = no polling (webhook or manual builds only). Default 120.
              * @default 120
@@ -9763,6 +10062,11 @@ export interface components {
              * @example https://git.example.test/octo-org/octo-site.git
              */
             repo_url: string;
+            /**
+             * @description Fetch the Git submodules listed in .gitmodules (at most 50, 3 levels). Default true; false deploys without them.
+             * @default true
+             */
+            submodules: boolean;
             /** @description Omitted or the current target */
             target_id?: string;
             /**
@@ -9772,6 +10076,8 @@ export interface components {
             target_kind?: "site" | "app";
             /** @description Accept push webhooks. Turning it on returns the secret once. */
             webhook?: boolean;
+            /** @description Write-only: your own webhook secret instead of a generated one, for example the signing token GitLab generates (whsec_…). Turns the webhook on. Omitted = generate one (create) or keep the stored one (update). */
+            webhook_secret?: string;
         };
         UpdateGitSourceOutputBody: {
             /**
@@ -9805,6 +10111,13 @@ export interface components {
             client_metadata_documents: boolean;
             dynamic_registration: boolean;
             enabled: boolean;
+            /**
+             * @description Browser origins (exactly scheme://host[:port]) that may call /mcp cross-origin: /mcp answers their CORS preflight and sends Access-Control-Allow-Origin, never credentials (Bearer only). Omitted or empty = off. Any page of a listed origin can then call /mcp with a token it holds.
+             * @example [
+             *       "http://localhost:6274"
+             *     ]
+             */
+            mcp_cors_origins?: string[] | null;
         };
         UpdateOAuthSettingsOutputBody: {
             /**
@@ -9825,6 +10138,8 @@ export interface components {
              * @example https://npme.example.com
              */
             issuer: string;
+            /** @description Browser origins that may call /mcp cross-origin with a Bearer token (MCP Inspector in direct mode); empty = off */
+            mcp_cors_origins: string[] | null;
             /**
              * @description URL to enter in the MCP client; empty without an admin host
              * @example https://npme.example.com/mcp
@@ -9850,10 +10165,19 @@ export interface components {
             /** @description Show the sign-in button; saving with true loads the discovery document of the issuer */
             enabled: boolean;
             /**
+             * @description Claim that lists the groups (a string, a list of strings, or an object whose keys are the groups); omitted = groups
+             * @example groups
+             */
+            groups_claim?: string;
+            /**
              * @description Issuer URL (https, no query); required when enabled
              * @example https://auth.example.com
              */
             issuer: string;
+            /** @description Turn sign-in with password and passkey off. Needs enabled=true and an identity linked at this issuer (else 409 oidc_not_linked). API tokens keep working; npme reset-admin turns it off. */
+            oidc_only?: boolean;
+            /** @description Refuse the sign-in (oidc_group_missing) unless the groups claim of the ID token or userinfo answer has one of these groups (exact match). Omitted = no check. Groups give no separate rights: npme has one admin. */
+            required_groups?: string[] | null;
         };
         UpdateOIDCSettingsOutputBody: {
             /**
@@ -9878,16 +10202,25 @@ export interface components {
             dry_run: boolean;
             enabled: boolean;
             /**
+             * @description Claim of the ID token or userinfo answer that lists the groups
+             * @example groups
+             */
+            groups_claim: string;
+            /**
              * @description Issuer URL of the provider (https); kept exactly as typed, also a trailing /
              * @example https://auth.example.com
              */
             issuer: string;
             /** @description Identities linked to the account */
             links: components["schemas"]["OidcLinkBody"][] | null;
+            /** @description Sign-in with password and passkey is turned off (403 password_login_disabled); npme reset-admin turns it off again */
+            oidc_only: boolean;
             /** @description Redirect URI to register at the provider; empty without an admin host */
             redirect_uri: string;
             /** @description Hint for the redirect URI; empty when it came from this request */
             redirect_uri_note: string;
+            /** @description A sign-in needs one of these groups in the groups claim; empty = no check */
+            required_groups: string[] | null;
         };
         UpdateScannerSettingsOutputBody: {
             /**
@@ -9996,6 +10329,20 @@ export interface components {
              * @example shop
              */
             name: string;
+        };
+        UpdateSitesSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateSitesSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            /**
+             * Format: int64
+             * @description Largest extracted size of all stored site versions in MiB; 0 = no limit
+             */
+            sites_quota_mb: number;
         };
         UpdateStatusOutputBody: {
             /**
@@ -10153,9 +10500,15 @@ export interface components {
             since: string;
         };
         UptimeHTTPBody: {
+            /** @description A basic auth password is stored (it is never returned) */
+            basic_auth_password_set: boolean;
+            /** @description Empty: no basic auth */
+            basic_auth_user: string;
             /** @example 200-399 */
             expected_status: string;
             follow_redirects: boolean;
+            /** @description Request headers; the values of secret headers are never returned */
+            headers: components["schemas"]["UptimeHeaderBody"][] | null;
             host_header: string;
             keyword: string;
             /** @description present or absent; empty without keyword */
@@ -10171,6 +10524,12 @@ export interface components {
             verify_tls: boolean;
         };
         UptimeHTTPInputBody: {
+            /** @description Password for basic auth (write-only, never returned). Omitted on an update: the stored password stays while the URL keeps its scheme, host and port. */
+            basic_auth_password?: string;
+            /** @description Ignored; returned by the server */
+            readonly basic_auth_password_set?: boolean;
+            /** @description User name for HTTP basic auth; empty: no basic auth */
+            basic_auth_user?: string;
             /**
              * @description Status codes and ranges, comma separated, at most 10 parts. Default 200-399.
              * @example 200-399
@@ -10178,6 +10537,8 @@ export interface components {
             expected_status?: string;
             /** @description Follow up to 5 redirects. Default true. */
             follow_redirects?: boolean;
+            /** @description Request headers sent with every check, at most 20. An API key is a header with secret true. */
+            headers?: components["schemas"]["UptimeHeaderInputBody"][] | null;
             /** @description Host header to send instead of the URL's host */
             host_header?: string;
             /** @description Text (at most 200 bytes, case-sensitive) searched in the first 1 MiB of the body. Not with HEAD. */
@@ -10201,6 +10562,20 @@ export interface components {
             url: string;
             /** @description Verify the certificate of an https URL. Default true. */
             verify_tls?: boolean;
+        };
+        UptimeHeaderBody: {
+            name: string;
+            secret: boolean;
+            /** @description Absent for a secret header */
+            value?: string;
+        };
+        UptimeHeaderInputBody: {
+            /** @example X-Api-Key */
+            name: string;
+            /** @description Seal the value and never return it (API keys, tokens). Default false. */
+            secret?: boolean;
+            /** @description Header value. For a secret header it is write-only; omitted on an update, the stored value stays while the URL keeps its scheme, host and port (else 422 invalid_input). */
+            value?: string;
         };
         UptimeHistoryPointBody: {
             /**
@@ -10319,8 +10694,9 @@ export interface components {
             tcp?: components["schemas"]["UptimeTCPBody"];
             /** Format: int64 */
             timeout_seconds: number;
+            traffic?: components["schemas"]["UptimeTrafficBody"];
             /** @enum {string} */
-            type: "http" | "tcp" | "ping" | "cert" | "passive";
+            type: "http" | "tcp" | "ping" | "cert" | "passive" | "traffic";
             /** Format: date-time */
             updated_at: string;
             uptime: components["schemas"]["UptimePercentBody"];
@@ -10348,7 +10724,7 @@ export interface components {
             enabled?: boolean;
             /**
              * Format: int64
-             * @description Failed checks in a row before the monitor is down, 1..10. 0 or omitted: 3 (passive: 2).
+             * @description Failed checks in a row before the monitor is down, 1..10. 0 or omitted: 3 (passive: 2, traffic: 1).
              */
             failure_threshold?: number;
             /** @description Host the monitor belongs to: it follows the grants of the host and pauses while the host is disabled. Empty: no host (needs the scope on all resources). */
@@ -10357,7 +10733,7 @@ export interface components {
             http?: components["schemas"]["UptimeHTTPInputBody"];
             /**
              * Format: int64
-             * @description 20..86400. 0 or omitted: 60 (cert: 21600). passive: always 60.
+             * @description 20..86400. 0 or omitted: 60 (cert: 21600). passive: always 60, traffic: always 300.
              */
             interval_seconds?: number;
             /** @example Shop health */
@@ -10378,11 +10754,13 @@ export interface components {
              * @description 1..60 and shorter than the interval. 0 or omitted: 10 (cert: 15).
              */
             timeout_seconds?: number;
+            /** @description Type traffic only; omitted: the defaults */
+            traffic?: components["schemas"]["UptimeTrafficBody"];
             /**
-             * @description Set exactly the block of this type. passive (traffic check of a proxy host) needs host_id.
+             * @description Set exactly the block of this type. passive (error rate of a proxy host's upstream) and traffic (requests of a host against the same hour on the previous 7 days; needs analytics storage) need host_id.
              * @enum {string}
              */
-            type: "http" | "tcp" | "ping" | "cert" | "passive";
+            type: "http" | "tcp" | "ping" | "cert" | "passive" | "traffic";
         };
         UptimePassiveBody: {
             /** Format: int64 */
@@ -10490,6 +10868,18 @@ export interface components {
              * @example 5432
              */
             port: number;
+        };
+        UptimeTrafficBody: {
+            /**
+             * Format: int64
+             * @description Only judge when the baseline has at least this many requests per hour. Default 100.
+             */
+            min_baseline?: number;
+            /**
+             * Format: int64
+             * @description Fail when the last 60 minutes have less than this share of the baseline, 1..99. Default 20.
+             */
+            min_percent?: number;
         };
         VersionBody: {
             /**
@@ -13873,6 +14263,44 @@ export interface operations {
             };
         };
     };
+    "test-dns-credential": {
+        parameters: {
+            query?: {
+                /** @description Check the request and return the stored check without testing */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TestDNSCredentialInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestDNSCredentialOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-dns-providers": {
         parameters: {
             query?: never;
@@ -16019,6 +16447,42 @@ export interface operations {
             };
         };
     };
+    "create-oauth-client": {
+        parameters: {
+            query?: {
+                /** @description Validate the client without creating it (no secret) */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateOAuthClientInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateOAuthClientOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "delete-oauth-client": {
         parameters: {
             query?: {
@@ -16206,6 +16670,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProxyProfileChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-proxy-profile-suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyProfileSuggestionsOutputBody"];
                 };
             };
             /** @description Error */
@@ -16606,6 +17099,8 @@ export interface operations {
                 previews?: boolean;
                 /** @description Only packages whose name contains this text (case-insensitive) */
                 package?: string;
+                /** @description Only findings with this import check result (a hint, not proof) */
+                usage?: "imported" | "not_imported" | "unknown";
                 /** @description Maximum number of findings */
                 limit?: number;
             };
@@ -17553,6 +18048,71 @@ export interface operations {
             };
         };
     };
+    "get-sites-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SitesSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-sites-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate the settings without saving them */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SitesSettingsBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateSitesSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "get-uptime-settings": {
         parameters: {
             query?: never;
@@ -18191,11 +18751,47 @@ export interface operations {
             query?: {
                 /** @description Check the change without saving it */
                 dry_run?: boolean;
+                /** @description Answer 202 with check_id at once; the check runs on. Poll get-site-release-check for the outcome */
+                async?: boolean;
             };
             header?: never;
             path: {
                 /** @description Site ID or name */
                 id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CheckReleaseOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-site-release-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Site ID or name */
+                id: string;
+                /** @description check_id of check-site-release */
+                check: string;
             };
             cookie?: never;
         };
@@ -18940,7 +19536,7 @@ export interface operations {
                 /** @description Only monitors of this host */
                 host_id?: string;
                 /** @description Only monitors of this type */
-                type?: "http" | "tcp" | "ping" | "cert" | "passive";
+                type?: "http" | "tcp" | "ping" | "cert" | "passive" | "traffic";
                 /** @description Only monitors in this state */
                 state?: "pending" | "up" | "down" | "unknown" | "paused";
             };
