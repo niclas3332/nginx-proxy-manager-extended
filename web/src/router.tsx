@@ -29,6 +29,11 @@ function page<M>(load: () => Promise<M>, pick: (m: M) => ComponentType): RouteOb
 
 const errorElement = <RouteError />;
 
+/** Component of a route that only matches a path for its parent page (tabs). */
+function NoElement() {
+  return null;
+}
+
 // Every route gets the error element, so a failing page keeps the shell and a stale chunk asks for a reload.
 function withErrors(routes: RouteObject[]): RouteObject[] {
   return routes.map((r) => ({ ...r, errorElement, children: r.children && withErrors(r.children) }) as RouteObject);
@@ -91,10 +96,16 @@ export const router = createBrowserRouter(
         { path: "tokens", lazy: page(() => import("./features/tokens/TokensPage"), (m) => m.TokensPage) },
         { path: "audit", lazy: page(() => import("./features/audit/AuditPage"), (m) => m.AuditPage) },
         // One element for the three tabs (the page picks the tab from the path), so a tab change does not remount it.
+        // The tab routes only match their paths; they render nothing (a leaf route needs a Component, else React Router
+        // warns).
         {
           path: "notifications",
           lazy: page(() => import("./features/notifications/NotificationsPage"), (m) => m.NotificationsPage),
-          children: [{ index: true }, { path: "rules" }, { path: "history" }],
+          children: [
+            { index: true, Component: NoElement },
+            { path: "rules", Component: NoElement },
+            { path: "history", Component: NoElement },
+          ],
         },
         { path: "backups", lazy: page(() => import("./features/backups/BackupsPage"), (m) => m.BackupsPage) },
         { path: "config", lazy: page(() => import("./features/config/ConfigPage"), (m) => m.ConfigPage) },

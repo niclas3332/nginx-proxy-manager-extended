@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - nginx reloads report success as soon as nginx starts the new worker generation (no fixed wait); no new generation within 15 seconds is `nginx_reload_failed`. A reload requested while nginx is still starting waits until nginx is ready instead of sending a signal.
 - HTTP/3: a browser that reuses a QUIC connection of one host for another host's domain (connection coalescing, for example onto the admin domain with a wildcard certificate) gets 421, so it opens a new connection for that domain.
 - Site folders without a site in the database are only removed when npme marked them while deleting the site; other unknown folders are kept with a warning.
+- Fixed the React Router warning "leaf route without element" on the notification tabs.
 
 ## [1.0.0] - 2026-12-18
 
