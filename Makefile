@@ -110,7 +110,8 @@ e2e-image:
 
 e2e-up:
 	docker run -d --rm --name npme-e2e --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
-		--sysctl net.unix.max_dgram_qlen=512 -p 127.0.0.1:18080:8080 -p 127.0.0.1:18081:8081 \
+		--sysctl net.unix.max_dgram_qlen=512 --add-host host.docker.internal:host-gateway \
+		-p 127.0.0.1:18080:8080 -p 127.0.0.1:18081:8081 \
 		-e NPME_MASTER_KEY=e2e-0123456789abcdef0123456789abcdef -e NPME_GEOIP=off npme:e2e
 	@for i in $$(seq 60); do curl -sfk -o /dev/null https://127.0.0.1:18081/healthz && exit 0; sleep 1; done; \
 		echo "npme-e2e is not healthy after 60 s"; docker logs npme-e2e; exit 1
@@ -118,9 +119,22 @@ e2e-up:
 e2e-down:
 	docker rm -fv npme-e2e
 
-# e2e-test runs the Playwright smoke tests against a fresh e2e container (make e2e-up).
+# gitserve-up serves the repositories of web/e2e/fixtures/git read-only on port 18190 for the git end-to-end tests
+# (the containers reach it as host.docker.internal through --add-host); gitserve-down stops it. Test tool only.
+gitserve-up:
+	@mkdir -p bin && rm -rf bin/gitserve-root
+	go build -o bin/gitserve ./internal/gitsrc/gittest/gitserve
+	bin/gitserve -root bin/gitserve-root -fixtures web/e2e/fixtures/git -listen 0.0.0.0:18190 > bin/gitserve.log 2>&1 & echo $$! > bin/gitserve.pid
+	@for i in $$(seq 30); do curl -sf -o /dev/null "http://127.0.0.1:18190/plain-site.git/info/refs?service=git-upload-pack" && exit 0; \
+		sleep 1; done; echo "gitserve did not start"; cat bin/gitserve.log; exit 1
+
+gitserve-down:
+	@if [ -f bin/gitserve.pid ]; then kill $$(cat bin/gitserve.pid) 2>/dev/null || true; rm -f bin/gitserve.pid; fi
+	rm -rf bin/gitserve-root
+
+# e2e-test runs the Playwright smoke tests against a fresh e2e container (make e2e-up), with gitserve around them.
 e2e-test:
-	cd web && npx playwright install chromium && npx playwright test
+	$(MAKE) gitserve-up && (cd web && npx playwright install chromium && npx playwright test); rc=$$?; $(MAKE) gitserve-down; exit $$rc
 
 # e2e builds the image, runs the smoke tests against a fresh container and always removes it.
 e2e:
@@ -128,12 +142,13 @@ e2e:
 	$(MAKE) e2e-up e2e-test; rc=$$?; $(MAKE) e2e-down; exit $$rc
 
 # e2e-apps-up starts the existing npme:e2e image with apps turned on: the Compose override flags on top of the
-# hardened ones and the 75 s stop grace period. /data is the image's anonymous volume, never a bind mount (Landlock
+# hardened ones and the 90 s stop grace period. /data is the image's anonymous volume, never a bind mount (Landlock
 # denies everything on Docker Desktop's bind mounts).
 e2e-apps-up:
 	docker run -d --rm --name npme-e2e-apps --read-only --tmpfs /tmp --user 0:0 --cap-drop ALL \
 		--cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --security-opt no-new-privileges:true \
-		--sysctl net.unix.max_dgram_qlen=512 --stop-timeout 75 -p 127.0.0.1:18180:8080 -p 127.0.0.1:18181:8081 \
+		--sysctl net.unix.max_dgram_qlen=512 --stop-timeout 90 --add-host host.docker.internal:host-gateway \
+		-p 127.0.0.1:18180:8080 -p 127.0.0.1:18181:8081 \
 		-e NPME_APPS=on -e NPME_MASTER_KEY=e2e-0123456789abcdef0123456789abcdef -e NPME_GEOIP=off npme:e2e
 	@for i in $$(seq 60); do curl -sfk -o /dev/null https://127.0.0.1:18181/healthz && exit 0; sleep 1; done; \
 		echo "npme-e2e-apps is not healthy after 60 s"; docker logs npme-e2e-apps; exit 1
@@ -141,14 +156,15 @@ e2e-apps-up:
 e2e-apps-down:
 	docker rm -fv npme-e2e-apps
 
-# e2e-apps runs the apps end-to-end test (e2e/apps.spec.ts) against a fresh apps-enabled container of the existing
-# npme:e2e image and always removes it. The runtimes are downloaded from nodejs.org and static-php.dev. On a failure
-# the container log is saved to web/test-results/npme-apps.log first (CI uploads that folder).
+# e2e-apps runs the apps end-to-end test (e2e/apps.spec.ts, incl. the git builds against gitserve) against a fresh
+# apps-enabled container of the existing npme:e2e image and always removes it. The runtimes are downloaded from
+# nodejs.org and static-php.dev. On a failure the container log is saved to web/test-results/npme-apps.log first (CI
+# uploads that folder).
 e2e-apps:
-	$(MAKE) e2e-apps-up && (cd web && npx playwright install chromium && NPME_E2E_APPS=1 NPME_E2E_CONTAINER=npme-e2e-apps \
+	$(MAKE) e2e-apps-up && $(MAKE) gitserve-up && (cd web && npx playwright install chromium && NPME_E2E_APPS=1 NPME_E2E_CONTAINER=npme-e2e-apps \
 		NPME_E2E_URL=https://127.0.0.1:18181 npx playwright test e2e/apps.spec.ts); rc=$$?; \
 		if [ $$rc -ne 0 ]; then mkdir -p web/test-results; docker logs npme-e2e-apps > web/test-results/npme-apps.log 2>&1 || true; fi; \
-		$(MAKE) e2e-apps-down; exit $$rc
+		$(MAKE) gitserve-down; $(MAKE) e2e-apps-down; exit $$rc
 
 # screenshots renews docs/images/setup-*.png (docs/setup.md) from a fresh e2e container and always removes it.
 # Never together with the smoke tests: both claim the instance.
@@ -157,4 +173,4 @@ screenshots:
 	$(MAKE) e2e-up && (cd web && npx playwright install chromium && NPME_SCREENSHOTS=1 npx playwright test e2e/screenshots.spec.ts); \
 		rc=$$?; $(MAKE) e2e-down; exit $$rc
 
-.PHONY: web dev-api e2e-image e2e-up e2e-down e2e-test e2e e2e-apps-up e2e-apps-down e2e-apps screenshots pebble-up pebble-down test-acme openapi dnsproviders phpcatalog test test-nginx test-sandbox pg-up pg-down test-pg vuln check
+.PHONY: web dev-api e2e-image e2e-up e2e-down gitserve-up gitserve-down e2e-test e2e e2e-apps-up e2e-apps-down e2e-apps screenshots pebble-up pebble-down test-acme openapi dnsproviders phpcatalog test test-nginx test-sandbox pg-up pg-down test-pg vuln check

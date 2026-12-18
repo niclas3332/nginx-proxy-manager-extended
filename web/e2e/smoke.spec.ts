@@ -326,6 +326,69 @@ test.describe.serial("smoke", () => {
     }
   });
 
+  // Needs gitserve (make gitserve-up, started by make e2e-test): the container reaches it as host.docker.internal.
+  test("git site without build", async ({ page }) => {
+    test.setTimeout(120_000);
+    await login(page);
+    const api = page.request;
+    const headers = { "X-NPME-Request": "1" };
+    const GIT_HOST = "git.e2e.test";
+
+    const created = await api.post("/api/v1/sites", { headers, data: { name: "e2e-git" } });
+    expect(created.status()).toBe(201);
+    const siteId: string = (await created.json()).site.id;
+    let hostId = "";
+    let sourceId = "";
+    try {
+      // The connect wizard: a public repository, test, detection, triggers, previews, Finish starts the first build.
+      await page.goto(`/sites/${siteId}/git`);
+      await page.getByRole("textbox", { name: "Repository URL" }).fill("http://host.docker.internal:18190/plain-site.git");
+      await page.getByRole("button", { name: "Continue", exact: true }).click();
+      await expect(page.getByText("Connected", { exact: true })).toBeVisible({ timeout: 30_000 });
+      await page.getByRole("button", { name: "Continue", exact: true }).click();
+      await expect(page.getByText("Looking at the repository…")).toBeHidden({ timeout: 30_000 });
+      await page.getByRole("button", { name: "Continue", exact: true }).click();
+      await page.getByRole("button", { name: "Continue", exact: true }).click();
+      await page.getByRole("button", { name: "Finish and build" }).click();
+      await expect(page.getByText("Repository connected. The first build has been queued.")).toBeVisible();
+
+      const { sources } = await (await api.get(`/api/v1/git-sources?target_kind=site&target_id=${siteId}`)).json();
+      expect(sources).toHaveLength(1);
+      sourceId = sources[0].id;
+      let buildId = "";
+      await expect
+        .poll(
+          async () => {
+            const { builds } = await (await api.get(`/api/v1/builds?source_id=${sourceId}`)).json();
+            const b = (builds ?? []).find((x: { status: string }) => x.status === "succeeded") ?? builds?.[0];
+            if (b?.status === "failed") throw new Error(`build failed at ${b.stage}: ${b.error}`);
+            buildId = b?.id ?? "";
+            return b?.status;
+          },
+          { timeout: 60_000, intervals: [1_000] },
+        )
+        .toBe("succeeded");
+
+      const host = await api.post("/api/v1/hosts", {
+        headers,
+        data: { kind: "site", name: "E2E git", domains: [GIT_HOST], network: { mode: "everyone" }, site: { site_id: siteId } },
+      });
+      expect(host.status(), await host.text()).toBe(201);
+      hostId = (await host.json()).host.id;
+      await expect.poll(async () => (await request("/", GIT_HOST)).body, { timeout: 10_000 }).toContain("git one");
+
+      await page.goto("/builds");
+      const row = page.getByRole("row").filter({ has: page.getByRole("link", { name: /^Open build \d+ of e2e-git$/ }) }).first();
+      await expect(row).toContainText("Succeeded");
+      await page.goto(`/builds/${buildId}`);
+      await expect(page.getByRole("log", { name: /^Log of build-/ })).toContainText("==> fetch");
+    } finally {
+      if (hostId) expect((await api.delete(`/api/v1/hosts/${hostId}`, { headers })).ok()).toBe(true);
+      if (sourceId) expect((await api.delete(`/api/v1/git-sources/${sourceId}`, { headers })).ok()).toBe(true);
+      expect((await api.delete(`/api/v1/sites/${siteId}`, { headers })).ok()).toBe(true);
+    }
+  });
+
   // Last test of the suite: it blocks the runner's address on port 18080 for a while, so a failure in the middle cannot
   // affect the requests or analytics counts of the tests above.
   test("errors and blocks", async ({ page }) => {

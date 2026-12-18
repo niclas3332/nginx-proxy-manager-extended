@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -7,8 +8,9 @@ import { tarBytes } from "../src/features/sites/tar";
 
 // Apps end-to-end (`make e2e-apps`): a fresh container with NPME_APPS=on and the apps flags (root start, SETUID,
 // SETGID, KILL, CHOWN). Downloads Node.js from nodejs.org and PHP from static-php.dev, deploys a Node app (with a
-// build, a secret and a zero-downtime switch) and a PHP app, and checks them through nginx and the UI.
-// Never runs with the smoke tests (both claim the instance).
+// build, a secret and a zero-downtime switch) and a PHP app, and checks them through nginx and the UI. Then git
+// builds from gitserve (make gitserve-up, reached as host.docker.internal): a site build, a hostile build and an app
+// build with one preview. Never runs with the smoke tests (both claim the instance).
 
 test.skip(!process.env.NPME_E2E_APPS, "set NPME_E2E_APPS=1 (make e2e-apps)");
 
@@ -20,6 +22,9 @@ const NODE_HOST = "node.e2e.test";
 const PHP_HOST = "php.e2e.test";
 const SECRET = "e2e-not-a-real-secret";
 const headers = { "X-NPME-Request": "1" };
+const CONTAINER = process.env.NPME_E2E_CONTAINER || "npme-e2e-apps";
+const GIT_URL = "http://host.docker.internal:18190";
+const GITSERVE = "http://127.0.0.1:18190";
 
 async function login(page: Page) {
   await page.goto("/login");
@@ -112,6 +117,83 @@ async function installRuntime(api: APIRequestContext, kind: string, version: str
       { timeout: 240_000, intervals: [2_000] },
     )
     .toBe("installed");
+}
+
+/** Runs a shell command in the container (as root without capabilities, or as user) and returns its standard output. */
+function inContainer(cmd: string, user = "0"): string {
+  return spawnSync("docker", ["exec", "--user", user, CONTAINER, "sh", "-c", cmd], { encoding: "utf8" }).stdout;
+}
+
+/** The uids of all processes in the container (the image has no ps). */
+function processUIDs(): number[] {
+  return inContainer("stat -c %u /proc/[0-9]* 2>/dev/null")
+    .split(/\s+/)
+    .filter(Boolean)
+    .map(Number);
+}
+
+/** A new commit of the gitserve repository repo on branch (default main); returns its SHA. */
+async function pushCommit(repo: string, branch = "main"): Promise<string> {
+  const res = await fetch(`${GITSERVE}/_fixture/${repo}/commit?branch=${encodeURIComponent(branch)}`, { method: "POST" });
+  const text = await res.text();
+  expect(res.status, text).toBe(200);
+  return (JSON.parse(text) as { sha: string }).sha;
+}
+
+/** Connects the site or app ref to the gitserve repository repo (no polling: builds are started by the test). */
+async function connect(api: APIRequestContext, kind: "site" | "app", ref: string, repo: string): Promise<string> {
+  const res = await api.post("/api/v1/git-sources", {
+    headers,
+    data: { target_kind: kind, target_id: ref, repo_url: `${GIT_URL}/${repo}.git`, auth: { kind: "none" }, branch: "main", poll_interval_seconds: 0 },
+  });
+  expect(res.status(), await res.text()).toBe(201);
+  return (await res.json()).source.id;
+}
+
+type Build = { id: string; status: string; stage: string; error: string; commit: { sha: string } };
+
+/** Waits until the build has finished and returns it; a failed build fails the test with its log attached. */
+async function waitBuild(api: APIRequestContext, id: string, timeout = 300_000): Promise<Build> {
+  let b: Build | undefined;
+  await expect
+    .poll(
+      async () => {
+        b = (await (await api.get(`/api/v1/builds/${id}`)).json()).build;
+        return b?.status;
+      },
+      { timeout, intervals: [1_000] },
+    )
+    .toMatch(/^(succeeded|failed|cancelled|superseded)$/);
+  if (b!.status !== "succeeded") {
+    const { log } = await (await api.get(`/api/v1/builds/${id}/log`)).json();
+    await test.info().attach(`build-${id}.log`, { body: log ?? "", contentType: "text/plain" });
+    throw new Error(`build ${id} ${b!.status} at ${b!.stage}: ${b!.error}`);
+  }
+  return b!;
+}
+
+/** Builds the head of the production branch of source id now and waits for it. */
+async function buildNow(api: APIRequestContext, id: string): Promise<Build> {
+  const res = await api.post(`/api/v1/git-sources/${id}/builds`, { headers, data: {} });
+  expect(res.status(), await res.text()).toBe(202);
+  return waitBuild(api, (await res.json()).build.id);
+}
+
+/** Creates a host and returns its ID. */
+async function createHost(api: APIRequestContext, data: object): Promise<string> {
+  const res = await api.post("/api/v1/hosts", { headers, data: { network: { mode: "everyone" }, ...data } });
+  expect(res.status(), await res.text()).toBe(201);
+  return (await res.json()).host.id;
+}
+
+/** Deletes hosts, then the git source, then the site or app (each when set). */
+async function cleanup(api: APIRequestContext, hostIds: string[], sourceId: string, target: string) {
+  for (const id of hostIds) expect((await api.delete(`/api/v1/hosts/${id}`, { headers })).ok()).toBe(true);
+  if (sourceId) expect((await api.delete(`/api/v1/git-sources/${sourceId}`, { headers })).ok()).toBe(true);
+  if (target) {
+    const res = await api.delete(`/api/v1/${target}`, { headers });
+    expect(res.status(), await res.text()).toBe(200);
+  }
 }
 
 let nodeVersion = "";
@@ -287,6 +369,140 @@ test.describe.serial("apps", () => {
     expect(css.status).toBe(200);
     expect(css.type).toMatch(/^text\/css/);
     expect((await request("/escape.php", PHP_HOST)).body).toBe("blocked");
+  });
+
+  test("git site build", async ({ page }) => {
+    test.setTimeout(420_000);
+    await login(page);
+    const api = page.request;
+    const HOST = "vite.e2e.test";
+    const created = await api.post("/api/v1/sites", { headers, data: { name: "e2e-vite" } });
+    expect(created.status(), await created.text()).toBe(201);
+    const siteId: string = (await created.json()).site.id;
+    let sourceId = "";
+    const hostIds: string[] = [];
+    try {
+      sourceId = await connect(api, "site", "e2e-vite", "vite-like-site");
+      const b1 = await buildNow(api, sourceId);
+      expect(b1.commit.sha).toMatch(/^[0-9a-f]{40}$/);
+      const { log } = await (await api.get(`/api/v1/builds/${b1.id}/log`)).json();
+      for (const stage of ["install", "build", "package"]) expect(log).toContain(`==> ${stage}:`);
+
+      hostIds.push(await createHost(api, { kind: "site", name: "E2E vite", domains: [HOST], site: { site_id: siteId } }));
+      await expect.poll(async () => (await request("/", HOST)).body, { timeout: 10_000 }).toContain(`sha ${b1.commit.sha}`);
+
+      // A new commit, built at once (the poll would take two minutes).
+      const sha = await pushCommit("vite-like-site");
+      expect(sha).not.toBe(b1.commit.sha);
+      const b2 = await buildNow(api, sourceId);
+      expect(b2.commit.sha).toBe(sha);
+      await expect.poll(async () => (await request("/", HOST)).body, { timeout: 10_000 }).toContain(`sha ${sha}`);
+    } finally {
+      await cleanup(api, hostIds, sourceId, `sites/${siteId}`);
+    }
+  });
+
+  test("hostile build", async ({ page }) => {
+    test.setTimeout(300_000);
+    await login(page);
+    const api = page.request;
+    const HOST = "hostile.e2e.test";
+    const created = await api.post("/api/v1/sites", { headers, data: { name: "e2e-hostile" } });
+    expect(created.status(), await created.text()).toBe(201);
+    const siteId: string = (await created.json()).site.id;
+    let sourceId = "";
+    const hostIds: string[] = [];
+    try {
+      sourceId = await connect(api, "site", "e2e-hostile", "hostile-site");
+      await buildNow(api, sourceId);
+      hostIds.push(await createHost(api, { kind: "site", name: "E2E hostile", domains: [HOST], site: { site_id: siteId } }));
+      await expect.poll(async () => (await request("/", HOST)).body, { timeout: 10_000 }).toContain("config: EACCES");
+      // The build started a detached sleep 600; after the build no process of a site build uid is left.
+      expect((await request("/", HOST)).body).toContain("sleep: started");
+      await expect.poll(() => processUIDs().filter((u) => u >= 210001 && u <= 219999), { timeout: 15_000, intervals: [500] }).toEqual([]);
+    } finally {
+      await cleanup(api, hostIds, sourceId, `sites/${siteId}`);
+    }
+  });
+
+  test("git app build and a preview", async ({ page }) => {
+    test.setTimeout(420_000);
+    await login(page);
+    const api = page.request;
+    const HOST = "gitapp.e2e.test";
+    const created = await api.post("/api/v1/apps", {
+      headers,
+      data: { name: "e2e-git-app", runtime: { kind: "node", version: nodeVersion }, config: { start_command: "npm start" } },
+    });
+    expect(created.status(), await created.text()).toBe(201);
+    const appId: string = (await created.json()).app.id;
+    let sourceId = "";
+    const hostIds: string[] = [];
+    try {
+      sourceId = await connect(api, "app", "e2e-git-app", "node-app");
+      await buildNow(api, sourceId);
+      await waitRunning(api, "e2e-git-app", 1);
+      hostIds.push(await createHost(api, { kind: "app", name: "E2E git app", domains: [HOST], app: { app_id: appId } }));
+      await expect.poll(async () => (await request("/", HOST)).body, { timeout: 10_000 }).toBe("git v1");
+
+      // A preview of branch feature-x: found by the poll (30 s), built and started as its own uid.
+      const updated = await api.put(`/api/v1/git-sources/${sourceId}`, {
+        headers,
+        data: {
+          repo_url: `${GIT_URL}/node-app.git`,
+          auth: { kind: "none" },
+          branch: "main",
+          poll_interval_seconds: 30,
+          previews: { enabled: true, branches: ["*"] },
+        },
+      });
+      expect(updated.status(), await updated.text()).toBe(200);
+      await pushCommit("node-app", "feature-x");
+      let slug = "";
+      await expect
+        .poll(
+          async () => {
+            const { previews } = await (await api.get(`/api/v1/git-sources/${sourceId}/previews`)).json();
+            const p = (previews ?? []).find((x: { branch: string }) => x.branch === "feature-x");
+            if (p?.status === "failed") throw new Error(`preview build failed: ${JSON.stringify(p)}`);
+            slug = p?.slug ?? "";
+            return p?.status;
+          },
+          { timeout: 240_000, intervals: [2_000] },
+        )
+        .toBe("succeeded");
+
+      hostIds.push(
+        await createHost(api, { kind: "app", name: "E2E git app previews", domains: ["*.preview.e2e.test"], app: { app_id: appId, previews: true } }),
+      );
+      const previewHost = `${slug}.preview.e2e.test`;
+      await expect.poll(async () => (await request("/", previewHost)).body, { timeout: 30_000 }).toBe("git v1");
+      // The preview cannot read the production data folder.
+      expect((await request("/probe", previewHost)).body).toBe("EACCES");
+
+      // Owners and modes on the real kernel: the preview folders belong to the preview uid (not the app uid; data
+      // with npme's group 10001 and 0710 like the app's), and the instance wrote into its own home and tmp (Landlock
+      // grants). The files inside the 0700 folders are checked as the preview uid.
+      const stat = (paths: string[], user = "0") =>
+        inContainer(`stat -c '%u %g %a' ${paths.join(" ")}`, user)
+          .trim()
+          .split("\n");
+      const appDir = `/data/apps/${appId}`;
+      const previewDir = `${appDir}/previews/${slug}`;
+      const appUID = Number(stat([`${appDir}/home`])[0].split(" ")[0]);
+      const dirs = stat(["data", "home", "tmp"].map((d) => `${previewDir}/${d}`));
+      const previewUID = Number(dirs[0].split(" ")[0]);
+      expect(previewUID).toBeGreaterThan(200000);
+      expect(previewUID).not.toBe(appUID);
+      expect(dirs).toEqual([`${previewUID} 10001 710`, `${previewUID} ${previewUID} 700`, `${previewUID} ${previewUID} 700`]);
+      expect(stat([`${previewDir}/home/started`, `${previewDir}/tmp/started`], String(previewUID)).map((l) => l.split(" ")[0])).toEqual([
+        String(previewUID),
+        String(previewUID),
+      ]);
+      expect(processUIDs()).toEqual(expect.arrayContaining([appUID, previewUID]));
+    } finally {
+      await cleanup(api, hostIds, sourceId, `apps/${appId}`);
+    }
   });
 
   test("delete hosts, apps and runtimes", async ({ page }) => {
