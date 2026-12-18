@@ -1,0 +1,82 @@
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { api, unwrap } from "../../api/client";
+import { qk } from "../../api/keys";
+import { queryClient } from "../../api/queryClient";
+import type { components } from "../../api/schema";
+
+export type OidcLoginInfo = components["schemas"]["OidcLoginInfoOutputBody"];
+export type OidcLink = components["schemas"]["OidcLinkBody"];
+export type OidcSettings = components["schemas"]["OIDCSettingsBody"];
+export type OidcSettingsInput = components["schemas"]["UpdateOIDCSettingsInputBody"];
+
+/** Texts for ?oidc_error=<code> (the callback redirects to /login or /account with it). */
+export function oidcErrorText(code: string, name: string): string {
+  switch (code) {
+    case "oidc_not_linked":
+      return `This ${name} account is not linked. Sign in with your password and link it on the Account page.`;
+    case "oidc_state_invalid":
+      return "The sign-in took too long or was opened in another browser. Start it again.";
+    case "oidc_provider_error":
+      return `${name} refused the sign-in. Try again or use your password.`;
+    case "oidc_unavailable":
+      return `Single sign-on is not available on this address. Open npme through its admin domain.`;
+    default:
+      return `The sign-in with ${name} failed. Try again or use your password.`;
+  }
+}
+
+/** Whether the sign-in button is shown (OIDC on and the request came through the admin domain). */
+export function useOidcInfo() {
+  return useQuery({
+    queryKey: qk.oidcLoginInfo,
+    queryFn: async (): Promise<OidcLoginInfo> => unwrap(await api.GET("/api/v1/auth/oidc")),
+    staleTime: 60_000,
+  });
+}
+
+/** Asks the API for the provider URL and opens it. */
+export function useBeginOidcLogin() {
+  return useMutation({
+    mutationFn: async (next: string) => unwrap(await api.POST("/api/v1/auth/oidc/login", { body: { next } })),
+    onSuccess: (r) => window.location.assign(r.redirect_to),
+  });
+}
+
+export function useBeginOidcLink() {
+  return useMutation({
+    mutationFn: async () => unwrap(await api.POST("/api/v1/auth/oidc/link")),
+    onSuccess: (r) => window.location.assign(r.redirect_to),
+  });
+}
+
+export function useOidcLinks() {
+  return useQuery({
+    queryKey: qk.oidcLinks,
+    queryFn: async (): Promise<OidcLink[]> => unwrap(await api.GET("/api/v1/auth/oidc/links")).links ?? [],
+  });
+}
+
+export function useDeleteOidcLink() {
+  return useMutation({
+    mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/auth/oidc/links/{id}", { params: { path: { id } } })),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: qk.oidcLinks }),
+  });
+}
+
+export function useOidcSettings(enabled = true) {
+  return useQuery({
+    queryKey: qk.oidcSettings,
+    enabled,
+    queryFn: async (): Promise<OidcSettings> => unwrap(await api.GET("/api/v1/settings/oidc")),
+  });
+}
+
+export async function saveOidcSettings(body: OidcSettingsInput) {
+  try {
+    return unwrap(await api.PUT("/api/v1/settings/oidc", { body }));
+  } finally {
+    await queryClient.invalidateQueries({ queryKey: qk.oidcSettings });
+    await queryClient.invalidateQueries({ queryKey: qk.oidcLoginInfo });
+    await queryClient.invalidateQueries({ queryKey: qk.oidcLinks });
+  }
+}

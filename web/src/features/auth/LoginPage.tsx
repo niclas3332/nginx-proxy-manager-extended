@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ArrowLeft, KeyRound } from "lucide-react";
+import { ArrowLeft, KeyRound, LogIn } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useForm } from "react-hook-form";
 import { Navigate, useNavigate, useSearchParams } from "react-router";
@@ -14,6 +14,7 @@ import { Input } from "../../components/ui/input";
 import { isCancelled, getPasskey, passkeysSupported } from "../../lib/passkeys";
 import { toProblem } from "../../lib/problem";
 import { safeNext } from "../../lib/redirect";
+import { oidcErrorText, useBeginOidcLogin, useOidcInfo } from "./oidc";
 
 /** Frame of the pages outside the login (login, setup): brand, theme switch, one centered card. */
 export function AuthFrame({ title, description, children }: { title: string; description?: ReactNode; children: ReactNode }) {
@@ -50,8 +51,8 @@ type LoginValues = { username: string; password: string; totp_code: string };
 
 export function LoginPage() {
   const navigate = useNavigate();
-  const [params] = useSearchParams();
-  const [step, setStep] = useState<"password" | "totp">("password");
+  const [params, setParams] = useSearchParams();
+  const [step, setStep] = useState<"password" | "totp" | "oidc_totp">(params.get("step") === "oidc_totp" ? "oidc_totp" : "password");
   const [problem, setProblem] = useState<Problem | null>(null);
   const form = useForm<LoginValues>({ defaultValues: { username: "", password: "", totp_code: "" } });
   const { register, handleSubmit, setError, setFocus, formState } = form;
@@ -89,6 +90,28 @@ export function LoginPage() {
     },
   });
 
+  // Single sign-on: the button needs OIDC on and a request through the admin domain (the API says so).
+  const oidc = useOidcInfo();
+  const oidcName = oidc.data?.display_name || "Single sign-on";
+  const beginOidc = useBeginOidcLogin();
+  const oidcError = params.get("oidc_error");
+  const oidcTotp = useMutation({
+    mutationFn: async (v: LoginValues) => unwrap(await api.POST("/api/v1/auth/oidc/totp", { body: { totp_code: v.totp_code.trim() } })),
+    onSuccess: () => {
+      queryClient.clear();
+      navigate(safeNext(params.get("next")), { replace: true });
+    },
+    onError: (e) => {
+      const p = toProblem(e);
+      if (p.code === "totp_invalid") {
+        setProblem(null);
+        setError("totp_code", { message: `${p.detail} ${p.hint ?? ""}`.trim() }, { shouldFocus: true });
+        return;
+      }
+      setProblem(p);
+    },
+  });
+
   const [cancelled, setCancelled] = useState(false);
   const passkeyLogin = useMutation({
     mutationFn: async () => {
@@ -116,7 +139,7 @@ export function LoginPage() {
   const showPasskey = step === "password" && status.data?.passkeys_available === true && passkeysSupported();
 
   useEffect(() => {
-    if (step === "totp") setFocus("totp_code");
+    if (step !== "password") setFocus("totp_code");
   }, [step, setFocus]);
 
   if (status.data && !status.data.claimed) return <Navigate to="/setup" replace />;
@@ -127,7 +150,9 @@ export function LoginPage() {
       description={
         step === "password"
           ? "Manage your proxy hosts, certificates and traffic."
-          : "Enter the 6-digit code from your authenticator app."
+          : step === "oidc_totp"
+            ? "Enter the 6-digit code from your authenticator app. You can try up to 5 times within 5 minutes. After the 5th wrong code or when the time is over, sign in with your provider again."
+            : "Enter the 6-digit code from your authenticator app."
       }
     >
       {showPasskey && (
@@ -145,7 +170,7 @@ export function LoginPage() {
           The restore has run. Log in with an account from the backup to see its result on the Backups page.
         </p>
       )}
-      <form onSubmit={handleSubmit((v) => login.mutate(v))} className="space-y-4" noValidate>
+      <form onSubmit={handleSubmit((v) => (step === "oidc_totp" ? oidcTotp.mutate(v) : login.mutate(v)))} className="space-y-4" noValidate>
         {step === "password" ? (
           <>
             <FormField label="Username" error={formState.errors.username?.message}>
@@ -177,25 +202,58 @@ export function LoginPage() {
           </FormField>
         )}
         <ProblemAlert problem={problem} />
-        <Button type="submit" className="w-full justify-center" pending={login.isPending}>
+        <Button type="submit" className="w-full justify-center" pending={login.isPending || oidcTotp.isPending}>
           {step === "password" ? "Log in" : "Verify and log in"}
         </Button>
-        {step === "totp" && (
+        {step !== "password" && (
           <Button
             variant="ghost"
             size="sm"
             className="w-full justify-center text-muted"
             onClick={() => {
               setStep("password");
+              if (params.get("step")) {
+                const next = new URLSearchParams(params);
+                next.delete("step");
+                setParams(next, { replace: true });
+              }
               setProblem(null);
               form.setValue("totp_code", "");
             }}
           >
             <ArrowLeft aria-hidden />
-            Use a different account
+            {step === "oidc_totp" ? "Back to log in" : "Use a different account"}
           </Button>
         )}
       </form>
+      {step === "password" && oidc.data?.available && (
+        <div className="mt-5 space-y-3">
+          <p className="text-center text-xs text-muted">or</p>
+          {oidcError && (
+            <p role="alert" className="rounded-lg border border-danger/30 bg-danger-soft px-3.5 py-2.5 text-sm">
+              {oidcErrorText(oidcError, oidcName)}
+            </p>
+          )}
+          <Button
+            variant="secondary"
+            className="w-full justify-center"
+            pending={beginOidc.isPending}
+            onClick={() => {
+              setProblem(null);
+              beginOidc.mutate(safeNext(params.get("next")));
+            }}
+          >
+            <LogIn aria-hidden />
+            Sign in with {oidcName}
+          </Button>
+          <ProblemAlert problem={beginOidc.error ? toProblem(beginOidc.error) : null} />
+        </div>
+      )}
+      {step === "password" && !oidc.data?.available && oidcError && (
+        <p role="alert" className="mt-5 rounded-lg border border-danger/30 bg-danger-soft px-3.5 py-2.5 text-sm">
+          {oidcErrorText(oidcError, oidcName)}
+        </p>
+      )}
     </AuthFrame>
   );
 }

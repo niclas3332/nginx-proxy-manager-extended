@@ -26,6 +26,7 @@ import { AdminPortCard } from "./AdminPortCard";
 import { AnalyticsSettingsForm } from "./AnalyticsSettingsForm";
 import { NginxConfigViewer } from "./NginxConfigViewer";
 import { NginxStatusCard } from "./NginxStatusCard";
+import { OidcCard } from "./OidcCard";
 
 const readme = "https://github.com/niclas3332/nginx-proxy-manager-extended";
 
@@ -137,6 +138,7 @@ export function SettingsPage() {
         {can("apps:read", "app", "*") && <AppsSettingsCard />}
         <BuildsSettingsCard />
         {(can("sites:read", "site", "*") || can("apps:read", "app", "*")) && <SecuritySettingsCard />}
+        <OidcCard />
         {can("hosts:read") && <NginxStatusCard />}
         {can("hosts:snippets") && <NginxConfigViewer />}
         {session && can("settings:write") && <SetupWizardCard />}

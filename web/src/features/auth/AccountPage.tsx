@@ -20,6 +20,7 @@ import { formatDateTime } from "../../lib/format";
 import { createPasskey, isCancelled, passkeysSupported } from "../../lib/passkeys";
 import { toProblem } from "../../lib/problem";
 import { useAdminDomain } from "./useAdminDomain";
+import { OidcLinks } from "./OidcLinks";
 import { useMe } from "./useMe";
 
 function withHint(p: Problem): string {
@@ -442,6 +443,7 @@ export function AccountPage() {
       <div className="max-w-3xl space-y-6">
         <PasswordCard username={me.username ?? me.label} />
         <PasskeysCard />
+        <OidcLinks />
         <Card>
           <CardHeader
             title="Two-factor login"
