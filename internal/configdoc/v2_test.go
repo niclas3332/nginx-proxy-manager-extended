@@ -144,3 +144,23 @@ func TestImportPartialRerun(t *testing.T) {
 		t.Fatalf("scanner settings not applied: %v", scanner)
 	}
 }
+
+// An operation of stage 3–6 that fails before anything was saved answers its problem with the item named (P18 m5).
+func TestImportFailureNamesItem(t *testing.T) {
+	r := &fakeREST{ops: map[string]func(map[string]string, any) (any, error){
+		"list-notification-channels": func(map[string]string, any) (any, error) { return map[string]any{"channels": []any{}}, nil },
+		"list-notification-rules":    func(map[string]string, any) (any, error) { return map[string]any{"rules": []any{}}, nil },
+		"create-notification-channel": func(params map[string]string, _ any) (any, error) {
+			if params["dry_run"] == "true" {
+				return map[string]any{}, nil
+			}
+			return nil, &RESTError{Status: 422, Code: "invalid_input", Detail: "The server does not answer."}
+		},
+	}}
+	d := Doc{APIVersion: APIVersion, Kind: KindConfig, Notifications: &Notifications{Channels: []Channel{{Name: "Pager", Body: map[string]any{"type": "ntfy"}}}}}
+	_, err := ImportV2(context.Background(), nil, nil, r, proxy.Actor{}, d, false)
+	var re *RESTError
+	if !errors.As(err, &re) || re.Code != "invalid_input" || re.Detail != `notification channel "Pager": The server does not answer.` {
+		t.Fatalf("error: %v", err)
+	}
+}

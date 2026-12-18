@@ -183,6 +183,11 @@ func ImportV2(ctx context.Context, p *proxy.Service, c *certs.Service, r REST, a
 			saved = append(saved, stageNames[stage]+" (partly)")
 		}
 		if len(saved) == 0 {
+			// nothing saved: the problem as it is, its detail naming the item
+			var re *RESTError
+			if name != "" && errors.As(err, &re) {
+				return res, &RESTError{Status: re.Status, Code: re.Code, Detail: fmt.Sprintf("%s %q: %s", Label(kind), name, re.Detail)}
+			}
 			return res, err
 		}
 		return res, &PartialError{Saved: saved, Kind: kind, Name: name, Err: err}

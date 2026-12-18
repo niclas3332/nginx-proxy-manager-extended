@@ -72,10 +72,13 @@ type Uptime struct {
 
 // Monitor is an uptime monitor: the body of update-uptime-monitor. Host is the name of its host ("": none; left out
 // (nil): the stored host stays); Managed (http, tcp or passive) marks a monitor npme manages for its host (a default
-// check), which is matched by host and managed, never by name.
+// check), which is matched by host and managed, never by name. HostKey (HostKey: kind and domains, or port and
+// protocol of a stream) is written when more than one host has the name Host; the import then picks the host with
+// that key.
 type Monitor struct {
 	Name    string         `yaml:"name"`
 	Host    *string        `yaml:"host,omitempty"`
+	HostKey string         `yaml:"host_key,omitempty"`
 	Managed string         `yaml:"managed,omitempty"`
 	Body    map[string]any `yaml:",inline"`
 }
@@ -86,16 +89,19 @@ type Monitor struct {
 type StatusPage struct {
 	Name     string               `yaml:"name"`
 	Host     *string              `yaml:"host,omitempty"`
+	HostKey  string               `yaml:"host_key,omitempty"` // see Monitor
 	Monitors *[]StatusPageMonitor `yaml:"monitors,omitempty"`
 	Body     map[string]any       `yaml:",inline"`
 }
 
 // StatusPageMonitor is one monitor of a status page: a monitor of your own by Monitor (its name), or a default check
 // by Host and Managed (http, tcp or passive). A default check that does not exist yet (npme creates it after its
-// host) is left out of the page with the warning managed_monitor_later.
+// host) is left out of the page with the warning managed_monitor_later. HostKey tells apart hosts with the same name
+// (see Monitor).
 type StatusPageMonitor struct {
 	Monitor string `yaml:"monitor,omitempty"`
 	Host    string `yaml:"host,omitempty"`
+	HostKey string `yaml:"host_key,omitempty"`
 	Managed string `yaml:"managed,omitempty"`
 	Label   string `yaml:"label,omitempty"`
 }

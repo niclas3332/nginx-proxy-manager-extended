@@ -336,3 +336,58 @@ func TestImportKeepsLeftOutReferences(t *testing.T) {
 		t.Errorf("monitor after clearing the host: %v", monitor)
 	}
 }
+
+// Two hosts with the same name: the export names their default checks with host_key, so the status page keeps the
+// default check of the right host on a re-import (P18 m1). Objects of different kinds with the same name never block
+// each other (G1 M-2).
+func TestImportSameNames(t *testing.T) {
+	f := newFixture(t)
+	cookie := f.sessionCookie(t)
+	opsPost(t, f, cookie, "/api/v1/hosts", hostJSON("shop", "shop.example.test", ""), "host")
+	second := opsPost(t, f, cookie, "/api/v1/hosts", hostJSON("shop", "shop2.example.test", ""), "host")
+	status := opsPost(t, f, cookie, "/api/v1/hosts",
+		`{"name":"shop","kind":"status","domains":["status.example.test"],"network":{"mode":"everyone"}}`, "host")
+	if err := f.deps.Uptime.ReconcileNow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var check string
+	for _, m := range opsList(t, f, cookie, "/api/v1/uptime/monitors", "monitors") {
+		if m["host_id"] == second && m["managed"] == "http" {
+			check = m["id"].(string)
+		}
+	}
+	if check == "" {
+		t.Fatal("no default check of the second host")
+	}
+	opsPost(t, f, cookie, "/api/v1/uptime/monitors", `{"name":"shop","type":"http","http":{"url":"https://shop.example.test/health"}}`, "monitor")
+	opsPost(t, f, cookie, "/api/v1/status-pages",
+		`{"name":"shop","host_id":"`+status+`","title":"Shop","monitors":[{"monitor_id":"`+check+`","label":"Second"}]}`, "status_page")
+	opsPost(t, f, cookie, "/api/v1/notifications/channels",
+		`{"name":"shop","type":"ntfy","config":{"server_url":"https://ntfy.example.test"},"secrets":{"topic":"`+opsNtfyTopic+`"}}`, "channel")
+
+	rec := f.do("GET", "/api/v1/config/export", "", nil, cookie)
+	yaml := decode(t, rec)["yaml"].(string)
+	exported, err := configdoc.Parse([]byte(yaml))
+	if err != nil || exported.Uptime == nil || len(exported.Uptime.StatusPages) != 1 {
+		t.Fatalf("export: %v %+v", err, exported.Uptime)
+	}
+	if pm := *exported.Uptime.StatusPages[0].Monitors; len(pm) != 1 || pm[0].Host != "shop" || pm[0].HostKey != "proxy/shop2.example.test" {
+		t.Fatalf("status page entry: %+v", pm)
+	}
+	// the channel has no secret in the export; the same server keeps the stored one
+	code, res := configImport(t, f, cookie, yaml, false)
+	if code != 200 || res["counts"].(map[string]any)["blocked"] != float64(0) {
+		t.Fatalf("re-import: %d %v", code, res)
+	}
+	for _, kind := range []string{"status_page", "uptime_monitor", "notification_channel"} {
+		for _, c := range planCodes(res, kind, "shop") {
+			if c == "duplicate_name" || c == "managed_monitor_ambiguous" {
+				t.Errorf("%s shop: %v", kind, planCodes(res, kind, "shop"))
+			}
+		}
+	}
+	page := opsList(t, f, cookie, "/api/v1/status-pages", "status_pages")[0]
+	if pm := page["monitors"].([]any); len(pm) != 1 || pm[0].(map[string]any)["monitor_id"] != check {
+		t.Fatalf("status page after the re-import: %v", page)
+	}
+}

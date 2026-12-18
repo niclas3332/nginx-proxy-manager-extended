@@ -107,6 +107,9 @@ func exportUptime(ctx context.Context, e *Exporter, d *Doc) error {
 				continue
 			}
 			mon.Host = &name
+			if e.Names.ambiguous(KindHost, name) {
+				mon.HostKey = e.Names.hostKeyOf(id) // more than one host has this name
+			}
 		}
 		if mon.Managed != "" {
 			// the fields that follow the host are left out: the import never changes them
@@ -142,6 +145,9 @@ func exportUptime(ctx context.Context, e *Exporter, d *Doc) error {
 				// a default check is named by its host and managed: its name is the host's and not unique
 				entry.Host, found = e.Names.Name(KindHost, opsStr(mon, "host_id"))
 				entry.Managed = managed
+				if found && e.Names.ambiguous(KindHost, entry.Host) {
+					entry.HostKey = e.Names.hostKeyOf(opsStr(mon, "host_id")) // more than one host has this name
+				}
 			} else {
 				entry.Monitor, found = e.Names.Name(KindUptimeMonitor, opsStr(pm, "monitor_id"))
 			}
@@ -149,6 +155,9 @@ func exportUptime(ctx context.Context, e *Exporter, d *Doc) error {
 			entries = append(entries, entry)
 		}
 		page.Host, page.Monitors = &host, &entries
+		if host != "" && e.Names.ambiguous(KindHost, host) {
+			page.HostKey = e.Names.hostKeyOf(opsStr(sp, "host_id")) // more than one host has this name
+		}
 		if !ok {
 			d.Skipped = append(d.Skipped, fmt.Sprintf("status page %q: not exported (its host or a monitor cannot be read)", page.Name))
 			continue
@@ -267,7 +276,7 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 			}
 		}
 		if host := opsStr0(m.Host); host != "" {
-			p.Ref(it, KindHost, host)
+			p.RefHost(it, host, m.HostKey)
 		}
 		if it.blocked() {
 			continue
@@ -275,7 +284,7 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 		build := func() (map[string]any, error) {
 			body := opsBody(m.Body, m.Name)
 			if m.Host != nil || cur == nil { // left out: the stored host stays
-				id, err := opsHostID(p.Names, opsStr0(m.Host))
+				id, err := opsHostID(p.Names, opsStr0(m.Host), m.HostKey)
 				if err != nil {
 					return nil, err
 				}
@@ -306,7 +315,7 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 			continue
 		}
 		if host := opsStr0(sp.Host); host != "" {
-			p.Ref(it, KindHost, host)
+			p.RefHost(it, host, sp.HostKey)
 		}
 		// entries holds the monitors of the page: the ID of a default check (resolved now; one that does not exist
 		// yet is left out with a warning) or the name of a monitor of your own
@@ -315,7 +324,7 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 		if sp.Monitors != nil {
 			for _, m := range *sp.Monitors {
 				switch {
-				case m.Monitor != "" && (m.Host != "" || m.Managed != ""):
+				case m.Monitor != "" && (m.Host != "" || m.HostKey != "" || m.Managed != ""):
 					it.add(SeverityBlocking, "invalid_input", "A status page monitor names either monitor or host and managed, not both.")
 				case m.Monitor != "":
 					p.Ref(it, KindUptimeMonitor, m.Monitor)
@@ -324,7 +333,7 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 					it.add(SeverityBlocking, "invalid_input",
 						"A status page monitor needs monitor (the name of a monitor of your own) or host and managed (http, tcp or passive).")
 				default:
-					if id := statusManaged(p, it, stored, m.Host, m.Managed); id != "" {
+					if id := statusManaged(p, it, stored, m.Host, m.HostKey, m.Managed); id != "" {
 						entries = append(entries, entry{id: id, label: m.Label})
 					}
 				}
@@ -338,7 +347,7 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 			body := opsBody(sp.Body, sp.Name)
 			// a reference field the document leaves out keeps the stored value (a new page: none)
 			if sp.Host != nil || cur == nil {
-				id, err := opsHostID(p.Names, opsStr0(sp.Host))
+				id, err := opsHostID(p.Names, opsStr0(sp.Host), sp.HostKey)
 				if err != nil {
 					return nil, err
 				}
@@ -372,15 +381,16 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 // statusManaged resolves a default check on a status page by its host and managed: the ID of the stored monitor, or
 // "" when the entry is left out of the page. A default check that does not exist yet (its host is new, or npme has not
 // created it yet) and one of a host name npme has more than once only add a warning; a host that is neither in the
-// document nor in npme, or that is blocked in this import, blocks.
-func statusManaged(p *Planner, it *Item, stored []map[string]any, host, managed string) string {
-	if p.Names.ambiguous(KindHost, host) {
+// document nor in npme, or that is blocked in this import, blocks. hostKey (host_key) picks one of several hosts with
+// the name.
+func statusManaged(p *Planner, it *Item, stored []map[string]any, host, hostKey, managed string) string {
+	if p.Names.hostAmbiguous(host, hostKey) {
 		it.add(SeverityWarning, "managed_monitor_ambiguous",
 			"npme has more than one host named %q: its default %s check is left out of this status page (rename one of the hosts to add it).",
 			host, managed)
 		return ""
 	}
-	hostID, pending, ok := p.Names.ID(KindHost, host)
+	hostID, pending, ok := p.Names.hostRef(host, hostKey)
 	if !ok || p.Names.Blocked(KindHost, host) {
 		p.Ref(it, KindHost, host) // adds reference_missing or reference_blocked
 		return ""
@@ -409,7 +419,7 @@ func planManaged(p *Planner, m Monitor, stored []map[string]any, re *RESTError, 
 		name = host + " (" + m.Managed + ")"
 	}
 	it := p.Item(KindUptimeMonitor, name)
-	key := "managed\x00" + host + "\x00" + m.Managed
+	key := "managed\x00" + host + "\x00" + m.HostKey + "\x00" + m.Managed
 	if re == nil && seen[key] {
 		// two hosts with the same name export two default checks with the same host and managed
 		it.add(SeverityWarning, "managed_monitor_ambiguous",
@@ -426,12 +436,12 @@ func planManaged(p *Planner, m Monitor, stored []map[string]any, re *RESTError, 
 	case host == "":
 		it.add(SeverityBlocking, "invalid_input", "A default check (managed) needs its host.")
 		return
-	case p.Names.ambiguous(KindHost, host):
+	case p.Names.hostAmbiguous(host, m.HostKey):
 		it.add(SeverityWarning, "managed_monitor_ambiguous",
 			"npme has more than one host named %q: this default check is skipped (rename one of the hosts to import it).", host)
 		return
 	}
-	hostID, pending, ok := p.Names.ID(KindHost, host)
+	hostID, pending, ok := p.Names.hostRef(host, m.HostKey)
 	if !ok {
 		p.Ref(it, KindHost, host) // adds reference_missing
 		return
@@ -647,10 +657,13 @@ func opsStr(m map[string]any, key string) string {
 	return s
 }
 
-// opsHostID resolves a host name to its ID ("" for no host).
-func opsHostID(n *Names, host string) (string, error) {
+// opsHostID resolves a host name (and host_key key, see Names.hostRef) to its ID ("" for no host).
+func opsHostID(n *Names, host, key string) (string, error) {
 	if host == "" {
 		return "", nil
+	}
+	if id, found := n.hostByKey(host, key); found {
+		return id, nil
 	}
 	ids, err := opsResolve(n, KindHost, []string{host})
 	if err != nil {

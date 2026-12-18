@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // REST runs REST operations of npme in process, as the caller of the export or import (the MCP pattern): every
@@ -93,6 +94,67 @@ type Names struct {
 	names   map[string]map[string]string   // kind → ID → name
 	pending map[string]map[string]bool     // kind → name of a new object of the document
 	blocked map[string]map[string]bool     // kind → name of a blocked object of the document
+	// hostKeys and hostsByKey hold the natural key of each stored host (HostKey): it tells apart hosts with the same
+	// name (default checks of uptime monitors and status pages then name their host by name plus host_key)
+	hostKeys   map[string]string   // host ID → natural key
+	hostsByKey map[string][]string // natural key → host IDs
+}
+
+// HostKey is the natural key of a host as default checks name it in the document when the host's name is not unique:
+// "<kind>/<domains sorted, comma-separated>", for streams "stream/<port>/<protocol>".
+func HostKey(kind string, domains []string, port int, protocol string) string {
+	if kind == "stream" {
+		return fmt.Sprintf("stream/%d/%s", port, protocol)
+	}
+	d := slices.Clone(domains)
+	slices.Sort(d)
+	return kind + "/" + strings.Join(d, ",")
+}
+
+// addHostKey records the natural key of a stored host.
+func (n *Names) addHostKey(id, key string) {
+	if n.hostKeys == nil {
+		n.hostKeys, n.hostsByKey = map[string]string{}, map[string][]string{}
+	}
+	n.hostKeys[id] = key
+	if !slices.Contains(n.hostsByKey[key], id) {
+		n.hostsByKey[key] = append(n.hostsByKey[key], id)
+	}
+}
+
+// hostKeyOf returns the natural key of a stored host ("" when unknown).
+func (n *Names) hostKeyOf(id string) string { return n.hostKeys[id] }
+
+// hostByKey returns the ID of the stored host with the name and natural key; false when not exactly one matches.
+func (n *Names) hostByKey(name, key string) (string, bool) {
+	if key == "" {
+		return "", false
+	}
+	if ids := n.hostsByKey[key]; len(ids) == 1 && n.names[KindHost][ids[0]] == name {
+		return ids[0], true
+	}
+	return "", false
+}
+
+// hostRef resolves the host of a default check: the stored host with the name and key (host_key); with a key that no
+// stored host has, pending when the document creates a host of that name; else the name as Names.ID resolves it
+// (pending, missing, or not ok when more than one stored host has the name).
+func (n *Names) hostRef(name, key string) (id string, pending, ok bool) {
+	if id, found := n.hostByKey(name, key); found {
+		return id, false, true
+	}
+	if key != "" && n.pending[KindHost][name] {
+		return "", true, true
+	}
+	return n.ID(KindHost, name)
+}
+
+// hostAmbiguous reports whether the host reference name/key cannot pick one of several stored hosts with the name.
+func (n *Names) hostAmbiguous(name, key string) bool {
+	if _, pending, ok := n.hostRef(name, key); ok || pending {
+		return false
+	}
+	return n.ambiguous(KindHost, name)
 }
 
 // NewNames returns empty Names.
@@ -176,6 +238,7 @@ var nameLists = []struct{ kind, op, field string }{
 // unavailable, like apps outside apps mode) stays empty.
 func (n *Names) reload(ctx context.Context, r REST) error {
 	n.ids, n.names = map[string]map[string][]string{}, map[string]map[string]string{}
+	n.hostKeys, n.hostsByKey = nil, nil
 	for _, l := range nameLists {
 		var out map[string]json.RawMessage
 		err := r.Call(ctx, l.op, nil, nil, &out)
@@ -183,9 +246,15 @@ func (n *Names) reload(ctx context.Context, r REST) error {
 			continue
 		}
 		var list []struct {
-			ID      string `json:"id"`
-			Name    string `json:"name"`
-			Managed string `json:"managed"`
+			ID      string   `json:"id"`
+			Name    string   `json:"name"`
+			Managed string   `json:"managed"`
+			Kind    string   `json:"kind"`    // hosts
+			Domains []string `json:"domains"` // hosts
+			Stream  *struct {
+				Port     int    `json:"port"`
+				Protocol string `json:"protocol"`
+			} `json:"stream"` // stream hosts
 		}
 		if err == nil && out[l.field] != nil {
 			err = json.Unmarshal(out[l.field], &list)
@@ -198,6 +267,13 @@ func (n *Names) reload(ctx context.Context, r REST) error {
 				continue // a default check shares the name of its host
 			}
 			n.Add(l.kind, x.ID, x.Name)
+			if l.kind == KindHost {
+				port, proto := 0, ""
+				if x.Stream != nil {
+					port, proto = x.Stream.Port, x.Stream.Protocol
+				}
+				n.addHostKey(x.ID, HostKey(x.Kind, x.Domains, port, proto))
+			}
 		}
 	}
 	return nil
@@ -274,6 +350,22 @@ func (p *Planner) Ref(it *Item, kind, name string) string {
 			capital(Label(kind)), name)
 	}
 	return id
+}
+
+// RefHost is Ref for a host by name and host_key key: the stored host with both, pending when no stored host has the
+// key and the document creates a host of that name, else Ref by the name.
+func (p *Planner) RefHost(it *Item, name, key string) string {
+	if id, found := p.Names.hostByKey(name, key); found {
+		return id
+	}
+	if key != "" && p.Names.pending[KindHost][name] && !p.Names.Blocked(KindHost, name) {
+		if p.pending == nil {
+			p.pending = map[*Item]bool{}
+		}
+		p.pending[it] = true
+		return ""
+	}
+	return p.Ref(it, KindHost, name)
 }
 
 // Queue adds a REST operation for it; operations run in queue order. params with an empty value or a body of type
