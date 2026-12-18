@@ -2,7 +2,11 @@ import { Link } from "react-router";
 import { Controller } from "react-hook-form";
 import { FormField } from "../../../components/FormField";
 import { Select, type SelectOption } from "../../../components/ui/select";
-import { certState, type Certificate, type CertState } from "../../../lib/certs";
+import {
+  certState,
+  type Certificate,
+  type CertState,
+} from "../../../lib/certs";
 import { errorOf, Section, SwitchField, type HostFormApi } from "./fields";
 
 // Radix Select does not allow "" as a value.
@@ -23,21 +27,36 @@ function certOptions(certs: Certificate[], withNone: boolean): SelectOption[] {
     label: c.name,
     description: `${(c.domains ?? []).join(", ") || "no domains"} · ${stateText[certState(c, now)]}`,
   }));
-  return withNone ? [{ value: none, label: "No certificate (HTTP only)" }, ...opts] : opts;
+  return withNone
+    ? [{ value: none, label: "No certificate (HTTP only)" }, ...opts]
+    : opts;
 }
 
 /**
  * Certificate and HTTPS options. Admin hosts need a certificate and always use HTTPS with HTTP/2 and HSTS, so they
  * get no switches.
  */
-export function TLSSection({ form, certificates, certsError }: { form: HostFormApi; certificates: Certificate[]; certsError: boolean }) {
+export function TLSSection({
+  form,
+  certificates,
+  certsError,
+}: {
+  form: HostFormApi;
+  certificates: Certificate[];
+  certsError: boolean;
+}) {
   const kind = form.watch("kind");
   const admin = kind === "admin";
   const certId = form.watch("certificate_id");
   const hsts = form.watch("tls.hsts");
   const known = certificates.some((c) => c.id === certId);
   const options = certOptions(certificates, !admin);
-  if (certId && !known) options.push({ value: certId, label: "Certificate not visible to you", description: certId });
+  if (certId && !known)
+    options.push({
+      value: certId,
+      label: "Certificate not visible to you",
+      description: certId,
+    });
   const clearHTTPS = () => {
     form.setValue("tls.force_https", false);
     form.setValue("tls.hsts", false);
@@ -56,7 +75,12 @@ export function TLSSection({ form, certificates, certsError }: { form: HostFormA
       <Controller
         control={form.control}
         name="certificate_id"
-        rules={{ validate: (v) => !admin || v !== "" || "Choose a certificate. The admin UI needs HTTPS." }}
+        rules={{
+          validate: (v) =>
+            !admin ||
+            v !== "" ||
+            "Choose a certificate. The admin UI needs HTTPS.",
+        }}
         render={({ field }) => (
           <FormField
             label="Certificate"
@@ -67,7 +91,14 @@ export function TLSSection({ form, certificates, certsError }: { form: HostFormA
                 "You may not list certificates. The current choice is kept."
               ) : (
                 <>
-                  Must cover the domains above. Add certificates on the <Link to="/certificates" className="text-accent underline-offset-2 hover:underline">Certificates</Link> page.
+                  Must cover the domains above. Add certificates on the{" "}
+                  <Link
+                    to="/certificates"
+                    className="text-accent underline-offset-2 hover:underline"
+                  >
+                    Certificates
+                  </Link>{" "}
+                  page.
                 </>
               )
             }
@@ -95,7 +126,12 @@ export function TLSSection({ form, certificates, certsError }: { form: HostFormA
             help="Sends visitors who open http:// to https://."
             disabled={!certId}
           />
-          <SwitchField form={form} name="tls.http2" label="HTTP/2" help="Faster page loads over HTTPS. Leave on unless a client has problems." />
+          <SwitchField
+            form={form}
+            name="tls.http2"
+            label="HTTP/2"
+            help="Faster page loads over HTTPS. Leave on unless a client has problems."
+          />
           <SwitchField
             form={form}
             name="tls.hsts"

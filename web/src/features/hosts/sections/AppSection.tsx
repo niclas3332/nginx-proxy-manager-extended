@@ -4,7 +4,14 @@ import { FormField } from "../../../components/FormField";
 import { Select, type SelectOption } from "../../../components/ui/select";
 import type { App } from "../../apps/api";
 import { runtimeLabel, stateLabel } from "../../apps/model";
-import { errorOf, invalidBlock, Section, SwitchField, type HostFormApi } from "./fields";
+import { withPreviews } from "../model";
+import {
+  errorOf,
+  invalidBlock,
+  Section,
+  SwitchField,
+  type HostFormApi,
+} from "./fields";
 
 function appOptions(apps: App[]): SelectOption[] {
   return [...apps]
@@ -20,13 +27,26 @@ function appOptions(apps: App[]): SelectOption[] {
  * The app a host of kind app serves, and whether WebSocket upgrades pass through. apps is undefined while the list
  * loads; appsError means the user may not list apps (the current choice is kept).
  */
-export function AppSection({ form, apps, appsError }: { form: HostFormApi; apps: App[] | undefined; appsError: boolean }) {
+export function AppSection({
+  form,
+  apps,
+  appsError,
+}: {
+  form: HostFormApi;
+  apps: App[] | undefined;
+  appsError: boolean;
+}) {
   const appId = form.watch("app.app_id");
   const error = errorOf(form, "app.app_id");
   const options = appOptions(apps ?? []);
   // Shown once the list is known (or cannot be read), so it does not flash while the list loads.
   const known = apps !== undefined || appsError;
-  if (appId && known && !options.some((o) => o.value === appId)) options.push({ value: appId, label: "App not visible to you", description: appId });
+  if (appId && known && !options.some((o) => o.value === appId))
+    options.push({
+      value: appId,
+      label: "App not visible to you",
+      description: appId,
+    });
   const empty = !appsError && apps !== undefined && options.length === 0;
   const php = apps?.find((a) => a.id === appId)?.runtime.kind === "php";
   return (
@@ -40,10 +60,16 @@ export function AppSection({ form, apps, appsError }: { form: HostFormApi; apps:
         rules={{ validate: (v) => v !== "" || "Choose an app." }}
         render={({ field }) =>
           empty ? (
-            <div {...invalidBlock(error)} className="rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px]">
+            <div
+              {...invalidBlock(error)}
+              className="rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px]"
+            >
               <p className="text-muted">
                 There are no apps yet.{" "}
-                <Link to="/apps" className="font-medium text-accent hover:underline">
+                <Link
+                  to="/apps"
+                  className="font-medium text-accent hover:underline"
+                >
                   Create an app first
                 </Link>
                 , then come back to add the host.
@@ -61,7 +87,10 @@ export function AppSection({ form, apps, appsError }: { form: HostFormApi; apps:
                 ) : (
                   <>
                     Upload versions and change the app on the{" "}
-                    <Link to="/apps" className="text-accent underline-offset-2 hover:underline">
+                    <Link
+                      to="/apps"
+                      className="text-accent underline-offset-2 hover:underline"
+                    >
                       Apps
                     </Link>{" "}
                     page.
@@ -73,7 +102,11 @@ export function AppSection({ form, apps, appsError }: { form: HostFormApi; apps:
                 value={field.value || undefined}
                 onValueChange={field.onChange}
                 options={options}
-                placeholder={apps === undefined && !appsError ? "Loading apps…" : "Choose an app"}
+                placeholder={
+                  apps === undefined && !appsError
+                    ? "Loading apps…"
+                    : "Choose an app"
+                }
                 disabled={appsError}
                 className="sm:max-w-96"
               />
@@ -81,7 +114,19 @@ export function AppSection({ form, apps, appsError }: { form: HostFormApi; apps:
           )
         }
       />
-      <div className="border-t border-line pt-4">
+      <div className="space-y-4 border-t border-line pt-4">
+        <SwitchField
+          form={form}
+          name="app.previews"
+          label="Serve previews"
+          help="This host sends requests to the preview instances of the app (one per branch) instead of the live one: https://<branch>.<your domain>/. Use one wildcard domain such as *.preview.example.com and a wildcard certificate."
+          onChanged={(on) => {
+            const n = withPreviews(form.getValues(), on);
+            if (on) form.setValue("domains", n.domains, { shouldDirty: true });
+            form.setValue("network.mode", n.mode, { shouldDirty: true });
+            if (on) form.setValue("deploy_endpoint", false);
+          }}
+        />
         <SwitchField
           form={form}
           name="app.websockets"

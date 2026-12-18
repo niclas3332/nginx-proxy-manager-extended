@@ -1,32 +1,50 @@
-import { Ban, Boxes, Cable, CornerUpRight, FileCodeCorner, Gauge, Globe, LayoutPanelLeft, type LucideIcon } from "lucide-react";
+import {
+  Ban,
+  Boxes,
+  Cable,
+  CornerUpRight,
+  FileCodeCorner,
+  Gauge,
+  Globe,
+  LayoutPanelLeft,
+  type LucideIcon,
+} from "lucide-react";
 import type { Kind } from "./model";
 
 /** Name, icon and one-line explanation of each host kind (list badges, kind picker, page titles). */
-export const kindMeta: Record<Kind, { label: string; icon: LucideIcon; description: string }> = {
+export const kindMeta: Record<
+  Kind,
+  { label: string; icon: LucideIcon; description: string }
+> = {
   proxy: {
     label: "Proxy",
     icon: Globe,
-    description: "Forwards requests for your domains to a service, for example a container or a server in your network.",
+    description:
+      "Forwards requests for your domains to a service, for example a container or a server in your network.",
   },
   redirect: {
     label: "Redirect",
     icon: CornerUpRight,
-    description: "Sends visitors on to another domain, for example from an old name to a new one.",
+    description:
+      "Sends visitors on to another domain, for example from an old name to a new one.",
   },
   stream: {
     label: "Stream",
     icon: Cable,
-    description: "Forwards raw TCP or UDP traffic on a port, for example for SSH, a database or a game server.",
+    description:
+      "Forwards raw TCP or UDP traffic on a port, for example for SSH, a database or a game server.",
   },
   dead: {
     label: "404",
     icon: Ban,
-    description: "Answers every request with 404 Not Found, so a domain shows nothing.",
+    description:
+      "Answers every request with 404 Not Found, so a domain shows nothing.",
   },
   site: {
     label: "Static site",
     icon: FileCodeCorner,
-    description: "Serves a static website (for example a React or Vite build) that you upload or deploy from GitHub.",
+    description:
+      "Serves a static website (for example a React or Vite build) that you upload or deploy from GitHub.",
   },
   app: {
     label: "App",
@@ -36,11 +54,13 @@ export const kindMeta: Record<Kind, { label: string; icon: LucideIcon; descripti
   admin: {
     label: "Admin UI",
     icon: LayoutPanelLeft,
-    description: "Serves this admin UI through nginx under your own domain, always with HTTPS.",
+    description:
+      "Serves this admin UI through nginx under your own domain, always with HTTPS.",
   },
   status: {
     label: "Status page",
     icon: Gauge,
-    description: "Shows a public status page of your uptime monitors under your own domain.",
+    description:
+      "Shows a public status page of your uptime monitors under your own domain.",
   },
 };

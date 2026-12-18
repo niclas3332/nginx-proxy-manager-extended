@@ -1,4 +1,4 @@
-import { ExternalLink, Trash2 } from "lucide-react";
+import { ExternalLink, Rocket, Trash2 } from "lucide-react";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { Badge, type BadgeTone } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -6,13 +6,46 @@ import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
-import { useDeletePreview, type GitPreview } from "./api";
+import { useCan } from "../auth/useMe";
+import { useActivateAppVersion } from "../apps/api";
+import { useActivateVersion } from "../sites/api";
+import {
+  familyOf,
+  useDeletePreview,
+  type GitPreview,
+  type TargetKind,
+} from "./api";
 
-const tones: Record<string, BadgeTone> = { succeeded: "ok", running: "accent", queued: "accent", failed: "danger", skipped_limit: "warn", gone: "neutral", removed: "neutral" };
+const tones: Record<string, BadgeTone> = {
+  succeeded: "ok",
+  running: "accent",
+  queued: "accent",
+  failed: "danger",
+  skipped_limit: "warn",
+  gone: "neutral",
+  removed: "neutral",
+};
 
 /** Previews of a source: branch, address, newest build state, delete. */
-export function PreviewsTable({ sourceId, previews, canWrite }: { sourceId: string; previews: GitPreview[]; canWrite: boolean }) {
+export function PreviewsTable({
+  sourceId,
+  kind,
+  targetId,
+  previews,
+  canWrite,
+}: {
+  sourceId: string;
+  kind: TargetKind;
+  targetId: string;
+  previews: GitPreview[];
+  canWrite: boolean;
+}) {
   const del = useDeletePreview();
+  const can = useCan();
+  const activateSite = useActivateVersion();
+  const activateApp = useActivateAppVersion();
+  const promote = kind === "site" ? activateSite : activateApp;
+  const canPromote = can(`${familyOf(kind)}:deploy`, kind, targetId);
   return (
     <Table>
       <THead>
@@ -28,7 +61,9 @@ export function PreviewsTable({ sourceId, previews, canWrite }: { sourceId: stri
         {previews.map((p) => (
           <TR key={p.slug}>
             <TD>
-              <span className="font-mono text-[13px] break-all">{p.branch}</span>
+              <span className="font-mono text-[13px] break-all">
+                {p.branch}
+              </span>
             </TD>
             <TD>
               {(p.urls ?? []).length === 0 ? (
@@ -36,8 +71,16 @@ export function PreviewsTable({ sourceId, previews, canWrite }: { sourceId: stri
               ) : (
                 <div className="space-y-0.5">
                   {(p.urls ?? []).map((u) => (
-                    <a key={u} href={u.startsWith("https://") ? u : undefined} target="_blank" rel="noreferrer noopener" className="flex items-center gap-1 text-accent hover:underline">
-                      <span className="font-mono text-[13px] break-all">{u}</span>
+                    <a
+                      key={u}
+                      href={u.startsWith("https://") ? u : undefined}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="flex items-center gap-1 text-accent hover:underline"
+                    >
+                      <span className="font-mono text-[13px] break-all">
+                        {u}
+                      </span>
                       <ExternalLink className="size-3.5 shrink-0" aria-hidden />
                       <span className="sr-only">(opens in a new tab)</span>
                     </a>
@@ -46,30 +89,77 @@ export function PreviewsTable({ sourceId, previews, canWrite }: { sourceId: stri
               )}
             </TD>
             <TD>
-              <Badge tone={tones[p.status] ?? "neutral"}>{p.status || "–"}</Badge>
+              <Badge tone={tones[p.status] ?? "neutral"}>
+                {p.status || "–"}
+              </Badge>
             </TD>
             <TD>{p.updated_at ? formatRelative(p.updated_at) : "–"}</TD>
             <TD>
-              {canWrite && (
-                <ConfirmDialog
-                  trigger={
-                    <Button variant="ghost" size="icon" className="text-danger" aria-label={`Delete preview ${p.branch}`}>
-                      <Trash2 aria-hidden />
-                    </Button>
-                  }
-                  title={`Delete the preview of "${p.branch}"?`}
-                  description="Its version and address are removed. It comes back with the next commit on the branch."
-                  confirmLabel="Delete preview"
-                  destructive
-                  pending={del.isPending}
-                  problem={del.error ? toProblem(del.error) : null}
-                  onOpenChange={(o) => !o && del.reset()}
-                  onConfirm={async () => {
-                    await del.mutateAsync({ id: sourceId, slug: p.slug });
-                    toast({ title: "Preview deleted", description: p.branch });
-                  }}
-                />
-              )}
+              <div className="flex items-center justify-end gap-1">
+                {canPromote && p.version_id && p.status === "succeeded" && (
+                  <ConfirmDialog
+                    trigger={
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Promote preview ${p.branch}`}
+                      >
+                        <Rocket aria-hidden />
+                      </Button>
+                    }
+                    title={`Make the preview of "${p.branch}" live?`}
+                    description={`Its version replaces the live ${kind}. The next build of the production branch replaces it again.`}
+                    confirmLabel="Promote"
+                    pending={promote.isPending}
+                    problem={promote.error ? toProblem(promote.error) : null}
+                    onOpenChange={(o) => !o && promote.reset()}
+                    onConfirm={async () => {
+                      if (kind === "site")
+                        await activateSite.mutateAsync({
+                          siteId: targetId,
+                          versionId: p.version_id,
+                        });
+                      else
+                        await activateApp.mutateAsync({
+                          appId: targetId,
+                          versionId: p.version_id,
+                        });
+                      toast({
+                        title: "Preview promoted",
+                        description: p.branch,
+                      });
+                    }}
+                  />
+                )}
+                {canWrite && (
+                  <ConfirmDialog
+                    trigger={
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="text-danger"
+                        aria-label={`Delete preview ${p.branch}`}
+                      >
+                        <Trash2 aria-hidden />
+                      </Button>
+                    }
+                    title={`Delete the preview of "${p.branch}"?`}
+                    description="Its version and address are removed. It comes back with the next commit on the branch."
+                    confirmLabel="Delete preview"
+                    destructive
+                    pending={del.isPending}
+                    problem={del.error ? toProblem(del.error) : null}
+                    onOpenChange={(o) => !o && del.reset()}
+                    onConfirm={async () => {
+                      await del.mutateAsync({ id: sourceId, slug: p.slug });
+                      toast({
+                        title: "Preview deleted",
+                        description: p.branch,
+                      });
+                    }}
+                  />
+                )}
+              </div>
             </TD>
           </TR>
         ))}

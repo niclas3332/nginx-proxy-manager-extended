@@ -91,7 +91,7 @@ function Previews({ source, kind }: { source: GitSource; kind: TargetKind }) {
       />
       <CardContent className="space-y-3">
         {needsHost && <p className="text-[13px] text-muted">Previews need a host that serves preview versions under a wildcard domain, for example *.preview.example.com.</p>}
-        {list.length === 0 ? <p className="text-sm text-muted">No preview yet. They appear when a branch other than {source.branch} gets a commit.</p> : <PreviewsTable sourceId={source.id} previews={list} canWrite={write} />}
+        {list.length === 0 ? <p className="text-sm text-muted">No preview yet. They appear when a branch other than {source.branch} gets a commit.</p> : <PreviewsTable sourceId={source.id} kind={kind} targetId={source.target_id} previews={list} canWrite={write} />}
       </CardContent>
     </Card>
   );

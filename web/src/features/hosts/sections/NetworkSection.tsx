@@ -5,22 +5,64 @@ import { ListInput } from "../../../components/ListInput";
 import { RadioCards } from "../../../components/ui/radio-cards";
 import { Select } from "../../../components/ui/select";
 import type { Network } from "../api";
-import { CheckList, errorOf, invalidBlock, Section, type HostFormApi } from "./fields";
+import {
+  CheckList,
+  errorOf,
+  invalidBlock,
+  Section,
+  type HostFormApi,
+} from "./fields";
 
 const modes = [
-  { value: "everyone", title: "Everyone", description: "Anyone on the internet can reach it." },
-  { value: "local", title: "Local network only", description: "Only devices in your home or office network and this machine." },
-  { value: "vpn", title: "VPN only", description: "Only devices connected through Tailscale or another VPN in 100.64.0.0/10." },
-  { value: "custom", title: "Custom", description: "Only the networks and addresses you choose." },
+  {
+    value: "everyone",
+    title: "Everyone",
+    description: "Anyone on the internet can reach it.",
+  },
+  {
+    value: "local",
+    title: "Local network only",
+    description:
+      "Only devices in your home or office network and this machine.",
+  },
+  {
+    value: "vpn",
+    title: "VPN only",
+    description:
+      "Only devices connected through Tailscale or another VPN in 100.64.0.0/10.",
+  },
+  {
+    value: "custom",
+    title: "Custom",
+    description: "Only the networks and addresses you choose.",
+  },
 ];
 
 const denyOptions = [
-  { value: "403", label: "403 Forbidden", description: "Says that access is not allowed." },
-  { value: "404", label: "404 Not found", description: "Pretends the site does not exist." },
-  { value: "close", label: "Close the connection", description: "Sends no answer at all." },
+  {
+    value: "403",
+    label: "403 Forbidden",
+    description: "Says that access is not allowed.",
+  },
+  {
+    value: "404",
+    label: "404 Not found",
+    description: "Pretends the site does not exist.",
+  },
+  {
+    value: "close",
+    label: "Close the connection",
+    description: "Sends no answer at all.",
+  },
 ];
 
-export function NetworkSection({ form, networks }: { form: HostFormApi; networks: Network[] }) {
+export function NetworkSection({
+  form,
+  networks,
+}: {
+  form: HostFormApi;
+  networks: Network[];
+}) {
   const kind = form.watch("kind");
   const mode = form.watch("network.mode");
   return (
@@ -33,8 +75,17 @@ export function NetworkSection({ form, networks }: { form: HostFormApi; networks
         name="network.mode"
         render={({ field }) => (
           <div {...invalidBlock(errorOf(form, "network.mode"))}>
-            <RadioCards value={field.value} onValueChange={field.onChange} options={modes} aria-label="Who may reach this host" />
-            {errorOf(form, "network.mode") && <p className="mt-1.5 text-[13px] text-danger">{errorOf(form, "network.mode")}</p>}
+            <RadioCards
+              value={field.value}
+              onValueChange={field.onChange}
+              options={modes}
+              aria-label="Who may reach this host"
+            />
+            {errorOf(form, "network.mode") && (
+              <p className="mt-1.5 text-[13px] text-danger">
+                {errorOf(form, "network.mode")}
+              </p>
+            )}
           </div>
         )}
       />
@@ -52,15 +103,33 @@ export function NetworkSection({ form, networks }: { form: HostFormApi; networks
                     label="Named networks"
                     value={field.value}
                     onChange={field.onChange}
-                    options={networks.map((n) => ({ value: n.id, label: n.name, detail: <span className="font-mono">{(n.cidrs ?? []).join(", ")}</span> }))}
+                    options={networks.map((n) => ({
+                      value: n.id,
+                      label: n.name,
+                      detail: (
+                        <span className="font-mono">
+                          {(n.cidrs ?? []).join(", ")}
+                        </span>
+                      ),
+                    }))}
                   />
                 ) : (
-                  <p className="text-[13px] text-muted">No named networks yet.</p>
+                  <p className="text-[13px] text-muted">
+                    No named networks yet.
+                  </p>
                 )}
-                {errorOf(form, "network.network_ids") && <p className="mt-1.5 text-[13px] text-danger">{errorOf(form, "network.network_ids")}</p>}
+                {errorOf(form, "network.network_ids") && (
+                  <p className="mt-1.5 text-[13px] text-danger">
+                    {errorOf(form, "network.network_ids")}
+                  </p>
+                )}
                 <p className="mt-1.5 text-[13px] text-muted">
-                  Saved address ranges like "Office" that several hosts can share. Manage them on the{" "}
-                  <Link to="/networks" className="text-accent underline-offset-2 hover:underline">
+                  Saved address ranges like "Office" that several hosts can
+                  share. Manage them on the{" "}
+                  <Link
+                    to="/networks"
+                    className="text-accent underline-offset-2 hover:underline"
+                  >
                     Networks
                   </Link>{" "}
                   page.
@@ -77,27 +146,42 @@ export function NetworkSection({ form, networks }: { form: HostFormApi; networks
                 error={errorOf(form, "network.cidrs")}
                 help="IP ranges in CIDR form, for example 192.0.2.0/24 for a network or 192.0.2.7/32 for one address."
               >
-                <ListInput value={field.value} onChange={field.onChange} placeholder="192.0.2.0/24" />
+                <ListInput
+                  value={field.value}
+                  onChange={field.onChange}
+                  placeholder="192.0.2.0/24"
+                />
               </FormField>
             )}
           />
         </div>
       )}
-      {kind === "stream" ? (
-        mode !== "everyone" && <p className="text-[13px] text-muted">Streams close the connection for everyone else.</p>
-      ) : (
-        mode !== "everyone" && (
-          <Controller
-            control={form.control}
-            name="network.deny"
-            render={({ field }) => (
-              <FormField label="Answer for everyone else" help="What visitors from other addresses get." error={errorOf(form, "network.deny")}>
-                <Select value={field.value || "403"} onValueChange={field.onChange} options={denyOptions} className="sm:max-w-72" />
-              </FormField>
-            )}
-          />
-        )
-      )}
+      {kind === "stream"
+        ? mode !== "everyone" && (
+            <p className="text-[13px] text-muted">
+              Streams close the connection for everyone else.
+            </p>
+          )
+        : mode !== "everyone" && (
+            <Controller
+              control={form.control}
+              name="network.deny"
+              render={({ field }) => (
+                <FormField
+                  label="Answer for everyone else"
+                  help="What visitors from other addresses get."
+                  error={errorOf(form, "network.deny")}
+                >
+                  <Select
+                    value={field.value || "403"}
+                    onValueChange={field.onChange}
+                    options={denyOptions}
+                    className="sm:max-w-72"
+                  />
+                </FormField>
+              )}
+            />
+          )}
     </Section>
   );
 }

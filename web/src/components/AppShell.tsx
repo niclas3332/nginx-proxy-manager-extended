@@ -4,6 +4,7 @@ import {
   BookOpen,
   Bell,
   Boxes,
+  Hammer,
   ChevronsUpDown,
   FileKey2,
   FolderUp,
@@ -72,6 +73,7 @@ const nav: { group: string; items: NavItem[] }[] = [
     items: [
       { to: "/sites", label: "Sites", icon: FolderUp },
       { to: "/apps", label: "Apps", icon: Boxes },
+      { to: "/builds", label: "Builds", icon: Hammer },
     ],
   },
   {

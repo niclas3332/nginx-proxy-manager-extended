@@ -13,6 +13,7 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { formatDateTime } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { AppsSettingsCard } from "../apps/AppsSettingsCard";
+import { BuildsSettingsCard } from "../builds/BuildsSettingsCard";
 import { useCan, useMe } from "../auth/useMe";
 import { ErrorSettingsCard } from "../errors/ErrorSettingsCard";
 import { useUpdateStatus } from "../notifications/api";
@@ -133,6 +134,7 @@ export function SettingsPage() {
         {can("logs:read", "*") && <ErrorSettingsCard />}
         {can("logs:read", "*") && <ScannerSettingsCard />}
         {can("apps:read", "app", "*") && <AppsSettingsCard />}
+        <BuildsSettingsCard />
         {can("hosts:read") && <NginxStatusCard />}
         {can("hosts:snippets") && <NginxConfigViewer />}
         {session && can("settings:write") && <SetupWizardCard />}

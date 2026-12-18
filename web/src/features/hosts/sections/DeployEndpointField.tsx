@@ -13,9 +13,17 @@ export function DeployEndpointField({ form }: { form: HostFormApi }) {
         disabled={!certId}
         help={
           <>
-            Accepts deploys from GitHub Actions at <span className="font-mono wrap-anywhere">https://{domain}/api/deploy</span>. Needs a certificate. Only
-            this path is public; the admin UI stays internal.
-            {!certId && <span className="mt-1 block">Choose a certificate under HTTPS first.</span>}
+            Accepts deploys from GitHub Actions at{" "}
+            <span className="font-mono wrap-anywhere">
+              https://{domain}/api/deploy
+            </span>
+            . Needs a certificate. Only this path is public; the admin UI stays
+            internal.
+            {!certId && (
+              <span className="mt-1 block">
+                Choose a certificate under HTTPS first.
+              </span>
+            )}
           </>
         }
       />

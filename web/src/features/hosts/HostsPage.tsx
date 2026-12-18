@@ -1,4 +1,13 @@
-import { Globe, MoreHorizontal, Pencil, Plus, Power, PowerOff, Search, Trash2 } from "lucide-react";
+import {
+  Globe,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Power,
+  PowerOff,
+  Search,
+  Trash2,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -28,7 +37,13 @@ import { useSites } from "../sites/api";
 import { useMonitors } from "../uptime/api";
 import { worstState, type Monitor } from "../uptime/model";
 import { StateDot } from "../uptime/StateBadge";
-import { useCertificates, useDeleteHost, useHosts, useSetHostEnabled, type Host } from "./api";
+import {
+  useCertificates,
+  useDeleteHost,
+  useHosts,
+  useSetHostEnabled,
+  type Host,
+} from "./api";
 import { kindMeta } from "./kinds";
 import { isKind, kinds, sourceOf, targetOf, toForm, type Kind } from "./model";
 
@@ -39,7 +54,11 @@ function kindOf(h: Host): Kind {
 }
 
 /** HTTPS column: from the certificate of the host and its state in the certificate list. */
-function httpsState(h: Host, certs: Map<string, Certificate> | null, now: number): { tone: BadgeTone; text: string } | null {
+function httpsState(
+  h: Host,
+  certs: Map<string, Certificate> | null,
+  now: number,
+): { tone: BadgeTone; text: string } | null {
   if (h.kind === "stream") return null;
   if (!h.certificate_id) return { tone: "neutral", text: "HTTP only" };
   const c = certs?.get(h.certificate_id);
@@ -58,14 +77,29 @@ function httpsState(h: Host, certs: Map<string, Certificate> | null, now: number
   }
 }
 
-function matches(h: Host, q: string, siteNames: Map<string, string>, appNames: Map<string, string>): boolean {
+function matches(
+  h: Host,
+  q: string,
+  siteNames: Map<string, string>,
+  appNames: Map<string, string>,
+): boolean {
   if (!q) return true;
   const v = toForm(h);
-  return [h.name, ...sourceOf(v), targetOf(v, siteNames, appNames)].some((s) => s.toLowerCase().includes(q));
+  return [h.name, ...sourceOf(v), targetOf(v, siteNames, appNames)].some((s) =>
+    s.toLowerCase().includes(q),
+  );
 }
 
 /** Disabling the admin host can cut off the admin UI the user is on, so the list asks first (onDisableAdmin). */
-function RowMenu({ host, onDelete, onDisableAdmin }: { host: Host; onDelete: () => void; onDisableAdmin: () => void }) {
+function RowMenu({
+  host,
+  onDelete,
+  onDisableAdmin,
+}: {
+  host: Host;
+  onDelete: () => void;
+  onDisableAdmin: () => void;
+}) {
   const navigate = useNavigate();
   const can = useCan();
   const toggle = useSetHostEnabled();
@@ -74,7 +108,12 @@ function RowMenu({ host, onDelete, onDisableAdmin }: { host: Host; onDelete: () 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className="relative z-10 size-8" aria-label={`Actions for ${host.name}`}>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="relative z-10 size-8"
+          aria-label={`Actions for ${host.name}`}
+        >
           <MoreHorizontal aria-hidden />
         </Button>
       </DropdownMenuTrigger>
@@ -88,7 +127,10 @@ function RowMenu({ host, onDelete, onDisableAdmin }: { host: Host; onDelete: () 
             onSelect={() =>
               host.enabled && host.kind === "admin"
                 ? onDisableAdmin()
-                : toggle.mutate({ id: host.id, enabled: !host.enabled }, toggleFeedback(host.name, !host.enabled))
+                : toggle.mutate(
+                    { id: host.id, enabled: !host.enabled },
+                    toggleFeedback(host.name, !host.enabled),
+                  )
             }
           >
             {host.enabled ? <PowerOff aria-hidden /> : <Power aria-hidden />}
@@ -109,7 +151,13 @@ function RowMenu({ host, onDelete, onDisableAdmin }: { host: Host; onDelete: () 
   );
 }
 
-function EnabledSwitch({ host, onDisableAdmin }: { host: Host; onDisableAdmin: () => void }) {
+function EnabledSwitch({
+  host,
+  onDisableAdmin,
+}: {
+  host: Host;
+  onDisableAdmin: () => void;
+}) {
   const can = useCan();
   const toggle = useSetHostEnabled();
   // Shows the requested state while the request runs.
@@ -119,7 +167,12 @@ function EnabledSwitch({ host, onDisableAdmin }: { host: Host; onDisableAdmin: (
       checked={checked}
       disabled={!can("hosts:write", "host", host.id) || toggle.isPending}
       onCheckedChange={(enabled) =>
-        !enabled && host.kind === "admin" ? onDisableAdmin() : toggle.mutate({ id: host.id, enabled }, toggleFeedback(host.name, enabled))
+        !enabled && host.kind === "admin"
+          ? onDisableAdmin()
+          : toggle.mutate(
+              { id: host.id, enabled },
+              toggleFeedback(host.name, enabled),
+            )
       }
       aria-label={`${host.name} enabled`}
       className="relative z-10"
@@ -130,10 +183,19 @@ function EnabledSwitch({ host, onDisableAdmin }: { host: Host; onDisableAdmin: (
 /** Toasts after enabling or disabling a host from the list; errors show the problem detail and hint. */
 function toggleFeedback(name: string, enabled: boolean) {
   return {
-    onSuccess: () => toast({ title: enabled ? "Host enabled" : "Host disabled", description: name }),
+    onSuccess: () =>
+      toast({
+        title: enabled ? "Host enabled" : "Host disabled",
+        description: name,
+      }),
     onError: (e: unknown) => {
       const p = toProblem(e);
-      toast({ tone: "danger", title: p.detail ?? `Could not ${enabled ? "enable" : "disable"} ${name}`, description: p.hint });
+      toast({
+        tone: "danger",
+        title:
+          p.detail ?? `Could not ${enabled ? "enable" : "disable"} ${name}`,
+        description: p.hint,
+      });
     },
   };
 }
@@ -142,7 +204,9 @@ function toggleFeedback(name: string, enabled: boolean) {
 function UptimeDot({ monitors }: { monitors: Monitor[] | undefined }) {
   const worst = worstState((monitors ?? []).map((m) => m.state));
   if (!monitors || worst === null) return null;
-  const m = monitors.find((x) => x.state === worst && x.last_error) ?? monitors.find((x) => x.state === worst);
+  const m =
+    monitors.find((x) => x.state === worst && x.last_error) ??
+    monitors.find((x) => x.state === worst);
   return <StateDot state={worst} lastError={m?.last_error} />;
 }
 
@@ -196,7 +260,10 @@ function HostsTable({
             const from = sourceOf(v);
             const https = httpsState(h, certs, now);
             return (
-              <TR key={h.id} className={cn("relative", !h.enabled && "text-muted")}>
+              <TR
+                key={h.id}
+                className={cn("relative", !h.enabled && "text-muted")}
+              >
                 {monitors && (
                   <TD className="w-8 pr-0">
                     <UptimeDot monitors={monitors.get(h.id)} />
@@ -217,14 +284,33 @@ function HostsTable({
                   </span>
                 </TD>
                 <TD className="max-w-28 min-[400px]:max-w-36 sm:max-w-64">
-                  <span className="block truncate font-mono text-[12.5px]">{from[0] ?? "–"}</span>
-                  {from.length > 1 && <span className="text-xs text-muted">+{from.length - 1} more</span>}
+                  <span className="block truncate font-mono text-[12.5px]">
+                    {from[0] ?? "–"}
+                  </span>
+                  {from.length > 1 && (
+                    <span className="text-xs text-muted">
+                      +{from.length - 1} more
+                    </span>
+                  )}
                 </TD>
                 <TD className="hidden max-w-64 md:table-cell">
-                  <span className={cn("block truncate text-[12.5px]", kind === "proxy" || kind === "redirect" || kind === "stream" ? "font-mono" : "text-muted")}>
+                  <span
+                    className={cn(
+                      "block truncate text-[12.5px]",
+                      kind === "proxy" ||
+                        kind === "redirect" ||
+                        kind === "stream"
+                        ? "font-mono"
+                        : "text-muted",
+                    )}
+                  >
                     {targetOf(v, siteNames, appNames) || "–"}
                   </span>
-                  {kind === "redirect" && h.redirect && <span className="text-xs text-muted">{h.redirect.code}</span>}
+                  {kind === "redirect" && h.redirect && (
+                    <span className="text-xs text-muted">
+                      {h.redirect.code}
+                    </span>
+                  )}
                 </TD>
                 <TD className="hidden sm:table-cell">
                   {https ? (
@@ -236,10 +322,17 @@ function HostsTable({
                   )}
                 </TD>
                 <TD>
-                  <EnabledSwitch host={h} onDisableAdmin={() => setDisablingAdmin(h)} />
+                  <EnabledSwitch
+                    host={h}
+                    onDisableAdmin={() => setDisablingAdmin(h)}
+                  />
                 </TD>
                 <TD className="w-10 pr-2 text-right">
-                  <RowMenu host={h} onDelete={() => setDeleting(h)} onDisableAdmin={() => setDisablingAdmin(h)} />
+                  <RowMenu
+                    host={h}
+                    onDelete={() => setDeleting(h)}
+                    onDisableAdmin={() => setDisablingAdmin(h)}
+                  />
                 </TD>
               </TR>
             );
@@ -302,15 +395,26 @@ export function HostsPage() {
   const q = params.get("q") ?? "";
   const k = params.get("kind");
   const filter: Filter = isKind(k) ? k : "all";
-  const certMap = useMemo(() => (certs.data ? new Map(certs.data.map((c) => [c.id, c])) : null), [certs.data]);
+  const certMap = useMemo(
+    () => (certs.data ? new Map(certs.data.map((c) => [c.id, c])) : null),
+    [certs.data],
+  );
   // list-sites answers 403 without any sites:read grant; site hosts then show "a static site".
-  const readSites = useMe().data?.grants?.some((g) => g.scope === "sites:read") ?? false;
+  const readSites =
+    useMe().data?.grants?.some((g) => g.scope === "sites:read") ?? false;
   const sites = useSites(readSites);
-  const siteNames = useMemo(() => new Map((sites.data ?? []).map((s) => [s.id, s.name])), [sites.data]);
+  const siteNames = useMemo(
+    () => new Map((sites.data ?? []).map((s) => [s.id, s.name])),
+    [sites.data],
+  );
   // App hosts show "an app" without any apps:read grant.
-  const readApps = useMe().data?.grants?.some((g) => g.scope === "apps:read") ?? false;
+  const readApps =
+    useMe().data?.grants?.some((g) => g.scope === "apps:read") ?? false;
   const apps = useApps(readApps);
-  const appNames = useMemo(() => new Map((apps.data ?? []).map((a) => [a.id, a.name])), [apps.data]);
+  const appNames = useMemo(
+    () => new Map((apps.data ?? []).map((a) => [a.id, a.name])),
+    [apps.data],
+  );
   const canUptime = can("uptime:read");
   const monitors = useMonitors(canUptime);
   // The column shows while the monitors load, so the table does not shift when the dots arrive.
@@ -345,7 +449,11 @@ export function HostsPage() {
 
   return (
     <>
-      <PageHeader title="Hosts" description="Each host tells nginx what to do with requests for its domains or port." actions={addButton} />
+      <PageHeader
+        title="Hosts"
+        description="Each host tells nginx what to do with requests for its domains or port."
+        actions={addButton}
+      />
       <QueryState
         query={hosts}
         empty={
@@ -359,26 +467,47 @@ export function HostsPage() {
       >
         {(list) => {
           const counts = new Map<Filter, number>([["all", list.length]]);
-          for (const h of list) counts.set(kindOf(h), (counts.get(kindOf(h)) ?? 0) + 1);
+          for (const h of list)
+            counts.set(kindOf(h), (counts.get(kindOf(h)) ?? 0) + 1);
           const needle = q.trim().toLowerCase();
           const shown = list
-            .filter((h) => (filter === "all" || kindOf(h) === filter) && matches(h, needle, siteNames, appNames))
+            .filter(
+              (h) =>
+                (filter === "all" || kindOf(h) === filter) &&
+                matches(h, needle, siteNames, appNames),
+            )
             .sort((a, b) => a.name.localeCompare(b.name));
           return (
             <div className="space-y-4">
               <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                <Tabs value={filter} onValueChange={(v) => setParam("kind", v === "all" ? "" : v)}>
+                <Tabs
+                  value={filter}
+                  onValueChange={(v) => setParam("kind", v === "all" ? "" : v)}
+                >
                   <TabsList aria-label="Filter by kind">
                     {(["all", ...kinds] as Filter[]).map((f) => (
                       <TabsTrigger key={f} value={f}>
-                        {f === "all" ? "All" : f === "admin" ? "Admin" : f === "status" ? "Status" : f === "site" ? "Site" : kindMeta[f].label}
-                        <span className="text-xs text-muted tabular-nums">{counts.get(f) ?? 0}</span>
+                        {f === "all"
+                          ? "All"
+                          : f === "admin"
+                            ? "Admin"
+                            : f === "status"
+                              ? "Status"
+                              : f === "site"
+                                ? "Site"
+                                : kindMeta[f].label}
+                        <span className="text-xs text-muted tabular-nums">
+                          {counts.get(f) ?? 0}
+                        </span>
                       </TabsTrigger>
                     ))}
                   </TabsList>
                 </Tabs>
                 <div className="relative md:w-72">
-                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted" aria-hidden />
+                  <Search
+                    className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted"
+                    aria-hidden
+                  />
                   <Input
                     type="search"
                     value={q}
@@ -390,14 +519,23 @@ export function HostsPage() {
                 </div>
               </div>
               {shown.length > 0 ? (
-                <HostsTable hosts={shown} certs={certMap} monitors={monitorMap} siteNames={siteNames} appNames={appNames} />
+                <HostsTable
+                  hosts={shown}
+                  certs={certMap}
+                  monitors={monitorMap}
+                  siteNames={siteNames}
+                  appNames={appNames}
+                />
               ) : (
                 <EmptyState
                   icon={<Search />}
                   title="No matching hosts"
                   description="No host matches the search and filter."
                   action={
-                    <Button variant="secondary" onClick={() => setParams({}, { replace: true })}>
+                    <Button
+                      variant="secondary"
+                      onClick={() => setParams({}, { replace: true })}
+                    >
                       Show all hosts
                     </Button>
                   }

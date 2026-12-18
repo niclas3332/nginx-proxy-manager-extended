@@ -9,8 +9,17 @@ export function SnippetSection({ form }: { form: HostFormApi }) {
       title="Custom nginx configuration"
       description="For settings the form does not offer. Wrong directives stop the change: npme tests the configuration with nginx before saving."
     >
-      <FormField label="nginx snippet" help="Directives inside this host's server block, for example client_max_body_size 100m;" error={errorOf(form, "snippet")}>
-        <Textarea mono rows={6} placeholder="client_max_body_size 100m;" {...form.register("snippet")} />
+      <FormField
+        label="nginx snippet"
+        help="Directives inside this host's server block, for example client_max_body_size 100m;"
+        error={errorOf(form, "snippet")}
+      >
+        <Textarea
+          mono
+          rows={6}
+          placeholder="client_max_body_size 100m;"
+          {...form.register("snippet")}
+        />
       </FormField>
     </Section>
   );

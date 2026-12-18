@@ -14,20 +14,34 @@ export function portRule(required: boolean) {
   return (v: string) => {
     if (v.trim() === "") return required ? "Enter a port." : true;
     const n = Number(v);
-    return (Number.isInteger(n) && n >= 1 && n <= 65535) || "Use a port between 1 and 65535.";
+    return (
+      (Number.isInteger(n) && n >= 1 && n <= 65535) ||
+      "Use a port between 1 and 65535."
+    );
   };
 }
 
 export function ProxySection({ form }: { form: HostFormApi }) {
   return (
-    <Section title="Upstream" description="The service that answers the requests. npme passes every request for the domains on to it.">
+    <Section
+      title="Upstream"
+      description="The service that answers the requests. npme passes every request for the domains on to it."
+    >
       <div className="grid gap-4 sm:grid-cols-[7rem_1fr_7rem]">
         <Controller
           control={form.control}
           name="proxy.scheme"
           render={({ field }) => (
-            <FormField label="Scheme" help="How npme talks to it." error={errorOf(form, "proxy.scheme")}>
-              <Select value={field.value} onValueChange={field.onChange} options={schemeOptions} />
+            <FormField
+              label="Scheme"
+              help="How npme talks to it."
+              error={errorOf(form, "proxy.scheme")}
+            >
+              <Select
+                value={field.value}
+                onValueChange={field.onChange}
+                options={schemeOptions}
+              />
             </FormField>
           )}
         />
@@ -37,10 +51,28 @@ export function ProxySection({ form }: { form: HostFormApi }) {
           help="Container name, host name or IP address."
           error={errorOf(form, "proxy.forward_host")}
         >
-          <Input mono placeholder="shop" {...form.register("proxy.forward_host", { validate: (v) => v.trim() !== "" || "Enter the host." })} />
+          <Input
+            mono
+            placeholder="shop"
+            {...form.register("proxy.forward_host", {
+              validate: (v) => v.trim() !== "" || "Enter the host.",
+            })}
+          />
         </FormField>
-        <FormField label="Port" required help="Port of the service." error={errorOf(form, "proxy.forward_port")}>
-          <Input mono inputMode="numeric" placeholder="8080" {...form.register("proxy.forward_port", { validate: portRule(true) })} />
+        <FormField
+          label="Port"
+          required
+          help="Port of the service."
+          error={errorOf(form, "proxy.forward_port")}
+        >
+          <Input
+            mono
+            inputMode="numeric"
+            placeholder="8080"
+            {...form.register("proxy.forward_port", {
+              validate: portRule(true),
+            })}
+          />
         </FormField>
       </div>
       <div className="space-y-4 border-t border-line pt-4">

@@ -16,7 +16,10 @@ import { isKind, kinds, type Kind } from "./model";
 
 function BackLink() {
   return (
-    <Link to="/hosts" className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink">
+    <Link
+      to="/hosts"
+      className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink"
+    >
       <ArrowLeft className="size-4" aria-hidden />
       Hosts
     </Link>
@@ -43,10 +46,15 @@ function KindPicker() {
   const can = useCan();
   const hosts = useHosts();
   const adminExists = hosts.data?.some((h) => h.kind === "admin") ?? false;
-  const shown = kinds.filter((k) => k !== "admin" || can("settings:write", "host", "*"));
+  const shown = kinds.filter(
+    (k) => k !== "admin" || can("settings:write", "host", "*"),
+  );
   return (
     <>
-      <PageHeader title="Add host" description="What should nginx do with the requests?" />
+      <PageHeader
+        title="Add host"
+        description="What should nginx do with the requests?"
+      />
       <ul className="grid gap-3 sm:grid-cols-2">
         {shown.map((k) => {
           const { label, icon: Icon, description } = kindMeta[k];
@@ -57,14 +65,19 @@ function KindPicker() {
                 <Icon className="size-4.5" aria-hidden />
               </span>
               <span className="min-w-0">
-                <span className="block text-[15px] font-medium">{k === "dead" ? "404 host" : label}</span>
+                <span className="block text-[15px] font-medium">
+                  {k === "dead" ? "404 host" : label}
+                </span>
                 <span className="mt-0.5 block text-[13px] text-muted">
-                  {blocked ? "There is already an admin host. There can be only one; edit it in the list." : description}
+                  {blocked
+                    ? "There is already an admin host. There can be only one; edit it in the list."
+                    : description}
                 </span>
               </span>
             </>
           );
-          const cls = "flex h-full items-start gap-3 rounded-xl border border-line bg-surface p-4 text-left";
+          const cls =
+            "flex h-full items-start gap-3 rounded-xl border border-line bg-surface p-4 text-left";
           return (
             <li key={k}>
               {blocked ? (
@@ -72,7 +85,13 @@ function KindPicker() {
                   {body}
                 </div>
               ) : (
-                <Link to={`/hosts/new?kind=${k}`} className={cn(cls, "transition-colors hover:border-accent hover:bg-accent-soft/40")}>
+                <Link
+                  to={`/hosts/new?kind=${k}`}
+                  className={cn(
+                    cls,
+                    "transition-colors hover:border-accent hover:bg-accent-soft/40",
+                  )}
+                >
                   {body}
                 </Link>
               )}
@@ -97,16 +116,36 @@ const newTitle: Record<Kind, string> = {
 
 /**
  * siteId (?site=) preselects the site of a new site host (the "Add host" link of a site page), appId (?app=) the app
- * of a new app host (the "Create host for this app" link of an app page).
+ * of a new app host (the "Create host for this app" link of an app page); previews (?previews=1, the "Create preview host" link of a Git tab) starts a preview host.
  */
-function NewHost({ kind, siteId, appId }: { kind: Kind; siteId?: string; appId?: string }) {
+function NewHost({
+  kind,
+  siteId,
+  appId,
+  previews,
+}: {
+  kind: Kind;
+  siteId?: string;
+  appId?: string;
+  previews?: boolean;
+}) {
   const can = useCan();
   const meta = kindMeta[kind];
   return (
     <>
       <BackLink />
       <PageHeader title={newTitle[kind]} description={meta.description} />
-      {kind === "admin" && !can("settings:write", "host", "*") ? <NeedsSettingsWrite /> : <HostForm key={kind} kind={kind} siteId={siteId} appId={appId} />}
+      {kind === "admin" && !can("settings:write", "host", "*") ? (
+        <NeedsSettingsWrite />
+      ) : (
+        <HostForm
+          key={kind}
+          kind={kind}
+          siteId={siteId}
+          appId={appId}
+          previews={previews}
+        />
+      )}
     </>
   );
 }
@@ -159,11 +198,12 @@ function EditHost({ id }: { id: string }) {
               ) : (
                 <HostForm key={h.id} host={h} kind={kind} />
               )}
-              {(kind === "proxy" || kind === "stream") && can("uptime:read", "host", h.id) && (
-                <div className="mt-6">
-                  <HostUptimeSection hostId={h.id} />
-                </div>
-              )}
+              {(kind === "proxy" || kind === "stream") &&
+                can("uptime:read", "host", h.id) && (
+                  <div className="mt-6">
+                    <HostUptimeSection hostId={h.id} />
+                  </div>
+                )}
             </>
           );
         }}
@@ -178,5 +218,14 @@ export function HostEditPage() {
   const [params] = useSearchParams();
   if (id) return <EditHost id={id} />;
   const kind = params.get("kind");
-  return isKind(kind) ? <NewHost kind={kind} siteId={params.get("site") ?? undefined} appId={params.get("app") ?? undefined} /> : <KindPicker />;
+  return isKind(kind) ? (
+    <NewHost
+      kind={kind}
+      siteId={params.get("site") ?? undefined}
+      appId={params.get("app") ?? undefined}
+      previews={params.get("previews") === "1"}
+    />
+  ) : (
+    <KindPicker />
+  );
 }

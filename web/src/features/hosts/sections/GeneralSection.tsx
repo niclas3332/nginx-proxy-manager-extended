@@ -10,17 +10,26 @@ export function GeneralSection({ form }: { form: HostFormApi }) {
   const kind = form.watch("kind");
   return (
     <Section title="General">
-      <FormField label="Name" required help="Only shown in npme, to find the host again. Not visible to visitors." error={errorOf(form, "name")}>
+      <FormField
+        label="Name"
+        required
+        help="Only shown in npme, to find the host again. Not visible to visitors."
+        error={errorOf(form, "name")}
+      >
         <Input
           placeholder={kind === "stream" ? "SSH server" : "Shop"}
-          {...form.register("name", { validate: (v) => v.trim() !== "" || "Enter a name." })}
+          {...form.register("name", {
+            validate: (v) => v.trim() !== "" || "Enter a name.",
+          })}
         />
       </FormField>
       {kind !== "stream" && (
         <Controller
           control={form.control}
           name="domains"
-          rules={{ validate: (v) => v.length > 0 || "Enter at least one domain." }}
+          rules={{
+            validate: (v) => v.length > 0 || "Enter at least one domain.",
+          }}
           render={({ field }) => (
             <FormField
               label="Domains"
@@ -32,7 +41,11 @@ export function GeneralSection({ form }: { form: HostFormApi }) {
                   : "The names this host answers to. Press Enter after each one. *.example.com matches every subdomain."
               }
             >
-              <ListInput value={field.value} onChange={field.onChange} placeholder="shop.example.com" />
+              <ListInput
+                value={field.value}
+                onChange={field.onChange}
+                placeholder="shop.example.com"
+              />
             </FormField>
           )}
         />

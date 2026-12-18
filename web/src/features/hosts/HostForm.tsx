@@ -1,6 +1,11 @@
 import { Lock } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { useForm, useWatch, type Control, type FieldPath } from "react-hook-form";
+import {
+  useForm,
+  useWatch,
+  type Control,
+  type FieldPath,
+} from "react-hook-form";
 import { Link, useNavigate } from "react-router";
 import type { Problem } from "../../api/client";
 import { ChangePreviewDialog } from "../../components/ChangePreviewDialog";
@@ -23,7 +28,17 @@ import {
   type Host,
   type HostInput,
 } from "./api";
-import { formFieldErrors, hasField, hasSnippetSection, sourceOf, targetOf, toBody, toForm, type HostFormValues, type Kind } from "./model";
+import {
+  formFieldErrors,
+  hasField,
+  hasSnippetSection,
+  sourceOf,
+  targetOf,
+  toBody,
+  toForm,
+  type HostFormValues,
+  type Kind,
+} from "./model";
 import { AccessSection } from "./sections/AccessSection";
 import { AppSection } from "./sections/AppSection";
 import { GeneralSection } from "./sections/GeneralSection";
@@ -53,24 +68,50 @@ type MappedProblem = {
   alert: Problem | null;
 };
 
-function mapProblem(p: Problem, v: HostFormValues, canSnippets: boolean): MappedProblem {
+function mapProblem(
+  p: Problem,
+  v: HostFormValues,
+  canSnippets: boolean,
+): MappedProblem {
   const single = codeFields[p.code];
   if (single && hasField(single, v.kind, canSnippets)) {
-    return { fields: [{ name: single, message: [p.detail, p.hint].filter(Boolean).join(" ") }], alert: null };
+    return {
+      fields: [
+        { name: single, message: [p.detail, p.hint].filter(Boolean).join(" ") },
+      ],
+      alert: null,
+    };
   }
   const all = formFieldErrors(fieldErrors(p), v);
   const placed = all.filter((e) => hasField(e.name, v.kind, canSnippets));
-  const fields = placed.map((e) => ({ name: e.name as FieldPath<HostFormValues>, message: e.message }));
+  const fields = placed.map((e) => ({
+    name: e.name as FieldPath<HostFormValues>,
+    message: e.message,
+  }));
   if (all.length > 0 && placed.length === all.length) {
-    return { fields, alert: { status: p.status, code: p.code, detail: "Fix the fields marked in red, then preview again." } };
+    return {
+      fields,
+      alert: {
+        status: p.status,
+        code: p.code,
+        detail: "Fix the fields marked in red, then preview again.",
+      },
+    };
   }
   // Field errors that have no input stay in the alert's list; drop the ones shown at fields.
   const shown = new Set(placed.map((e) => e.raw));
-  const errors = p.errors?.filter((e) => !e.location || !shown.has(e.location.replace(/^body\.?/, "").replace(/\[(\d+)\]/g, ".$1")));
+  const errors = p.errors?.filter(
+    (e) =>
+      !e.location ||
+      !shown.has(
+        e.location.replace(/^body\.?/, "").replace(/\[(\d+)\]/g, ".$1"),
+      ),
+  );
   return { fields, alert: { ...p, errors } };
 }
 
-const focusable = 'input:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const focusable =
+  'input:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 /** Live summary at the top of the form: where requests come in and where npme sends them. */
 function RouteSummary({
@@ -92,19 +133,26 @@ function RouteSummary({
         {first ? (
           <>
             {first}
-            {from.length > 1 && <span className="text-muted"> +{from.length - 1}</span>}
+            {from.length > 1 && (
+              <span className="text-muted"> +{from.length - 1}</span>
+            )}
           </>
         ) : (
-          <span className="font-sans text-muted">{v.kind === "stream" ? "port" : "your domain"}</span>
+          <span className="font-sans text-muted">
+            {v.kind === "stream" ? "port" : "your domain"}
+          </span>
         )}
       </span>
       {/* The node in the middle is npme, as in the logo. */}
       <span aria-hidden className="relative h-px min-w-10 flex-1 bg-line">
         <span className="absolute top-1/2 left-1/2 size-2.5 -translate-1/2 rounded-full bg-accent ring-4 ring-surface" />
       </span>
-      <span className="min-w-0 truncate text-right">{to || <span className="font-sans text-muted">target</span>}</span>
+      <span className="min-w-0 truncate text-right">
+        {to || <span className="font-sans text-muted">target</span>}
+      </span>
       <span className="sr-only">
-        Requests for {from.join(", ") || "this host"} go to {to || "the target you enter below"}.
+        Requests for {from.join(", ") || "this host"} go to{" "}
+        {to || "the target you enter below"}.
       </span>
     </div>
   );
@@ -114,13 +162,28 @@ function RouteSummary({
  * Create or edit form of a host. kind is fixed for the life of the form; siteId preselects the site of a new site
  * host, appId the app of a new app host. Save flow: Preview changes (dry run) → nginx diff → Save.
  */
-export function HostForm({ host, kind, siteId, appId }: { host?: Host; kind: Kind; siteId?: string; appId?: string }) {
+export function HostForm({
+  host,
+  kind,
+  siteId,
+  appId,
+  previews,
+}: {
+  host?: Host;
+  kind: Kind;
+  siteId?: string;
+  appId?: string;
+  previews?: boolean;
+}) {
   const navigate = useNavigate();
   const can = useCan();
   const id = host?.id;
   const canSnippets = can("hosts:snippets", "host", id ?? "*");
   const canWrite = can("hosts:write", "host", id ?? "*");
-  const form = useForm<HostFormValues>({ defaultValues: toForm(host, kind, siteId, appId), shouldFocusError: false });
+  const form = useForm<HostFormValues>({
+    defaultValues: toForm(host, kind, siteId, appId, previews),
+    shouldFocusError: false,
+  });
 
   const certs = useCertificates();
   const accessLists = useAccessLists();
@@ -128,42 +191,66 @@ export function HostForm({ host, kind, siteId, appId }: { host?: Host; kind: Kin
   const profiles = useProxyProfiles();
   const analytics = useAnalyticsSettings();
   // list-sites answers 403 without any sites:read grant; the select then keeps the current choice.
-  const readSites = useMe().data?.grants?.some((g) => g.scope === "sites:read") ?? false;
+  const readSites =
+    useMe().data?.grants?.some((g) => g.scope === "sites:read") ?? false;
   const sites = useSites(kind === "site" && readSites);
-  const siteNames = useMemo(() => new Map((sites.data ?? []).map((s) => [s.id, s.name])), [sites.data]);
+  const siteNames = useMemo(
+    () => new Map((sites.data ?? []).map((s) => [s.id, s.name])),
+    [sites.data],
+  );
   // list-apps shows only the apps the caller has apps:read for; without any such grant the select keeps the choice.
-  const readApps = useMe().data?.grants?.some((g) => g.scope === "apps:read") ?? false;
+  const readApps =
+    useMe().data?.grants?.some((g) => g.scope === "apps:read") ?? false;
   const apps = useApps(kind === "app" && readApps);
-  const appNames = useMemo(() => new Map((apps.data ?? []).map((a) => [a.id, a.name])), [apps.data]);
+  const appNames = useMemo(
+    () => new Map((apps.data ?? []).map((a) => [a.id, a.name])),
+    [apps.data],
+  );
 
-  const send = useCallback((body: HostInput, dryRun: boolean) => saveHost(body, id, dryRun), [id]);
+  const send = useCallback(
+    (body: HostInput, dryRun: boolean) => saveHost(body, id, dryRun),
+    [id],
+  );
   const save = useDryRunSave(send);
-  const guard = useStaleGuard(form, host?.updated_at, () => toForm(host, kind, siteId, appId), save.pending);
+  const guard = useStaleGuard(
+    form,
+    host?.updated_at,
+    () => toForm(host, kind, siteId, appId, previews),
+    save.pending,
+  );
   const alertRef = useRef<HTMLDivElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   // Focuses the first marked field in page order (also list inputs, selects and groups, which take no ref). A block
   // without a focusable control is scrolled into view; with nothing marked, the alert is.
   const focusFirstError = useCallback(() => {
-    const el = formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"], [data-invalid]');
+    const el = formRef.current?.querySelector<HTMLElement>(
+      '[aria-invalid="true"], [data-invalid]',
+    );
     if (!el) {
       alertRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
       return;
     }
     const target = el.matches(focusable)
       ? el
-      : (el.querySelector<HTMLElement>('[aria-checked="true"]:not([disabled])') ?? el.querySelector<HTMLElement>(focusable));
+      : (el.querySelector<HTMLElement>(
+          '[aria-checked="true"]:not([disabled])',
+        ) ?? el.querySelector<HTMLElement>(focusable));
     if (target) target.focus();
     else el.scrollIntoView({ block: "center", behavior: "smooth" });
   }, []);
 
   const mapped = useMemo(
-    () => (save.problem ? mapProblem(save.problem, form.getValues(), canSnippets) : null),
+    () =>
+      save.problem
+        ? mapProblem(save.problem, form.getValues(), canSnippets)
+        : null,
     [save.problem, form, canSnippets],
   );
 
   useEffect(() => {
     if (!mapped) return;
-    for (const f of mapped.fields) form.setError(f.name, { type: "server", message: f.message });
+    for (const f of mapped.fields)
+      form.setError(f.name, { type: "server", message: f.message });
     if (mapped.fields.length === 0) {
       alertRef.current?.scrollIntoView({ block: "center", behavior: "smooth" });
       return;
@@ -177,7 +264,10 @@ export function HostForm({ host, kind, siteId, appId }: { host?: Host; kind: Kin
   const confirm = () =>
     save.confirm().then(
       (r) => {
-        toast({ title: id ? "Host saved" : "Host created", description: r.host.name });
+        toast({
+          title: id ? "Host saved" : "Host created",
+          description: r.host.name,
+        });
         navigate("/hosts");
       },
       (e) => {
@@ -198,12 +288,18 @@ export function HostForm({ host, kind, siteId, appId }: { host?: Host; kind: Kin
           return;
         }
         form.clearErrors();
-        return form.handleSubmit(onSubmit, () => requestAnimationFrame(focusFirstError))(e);
+        return form.handleSubmit(onSubmit, () =>
+          requestAnimationFrame(focusFirstError),
+        )(e);
       }}
       className="space-y-5"
     >
       {guard.stale && <StaleNote what="host" onReload={guard.reload} />}
-      <RouteSummary control={form.control} siteNames={siteNames} appNames={appNames} />
+      <RouteSummary
+        control={form.control}
+        siteNames={siteNames}
+        appNames={appNames}
+      />
       {!canWrite && (
         <p className="flex items-center gap-2 rounded-lg border border-line bg-raised/60 px-3.5 py-2.5 text-sm text-muted">
           <Lock className="size-4 shrink-0" aria-hidden />
@@ -213,7 +309,10 @@ export function HostForm({ host, kind, siteId, appId }: { host?: Host; kind: Kin
       {k === "status" && (
         <p className="rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px] text-muted">
           Choose the monitors under{" "}
-          <Link to="/uptime/status-pages" className="font-medium text-accent hover:underline">
+          <Link
+            to="/uptime/status-pages"
+            className="font-medium text-accent hover:underline"
+          >
             Uptime → Status pages
           </Link>
           .
@@ -223,16 +322,42 @@ export function HostForm({ host, kind, siteId, appId }: { host?: Host; kind: Kin
       <fieldset disabled={!canWrite} className="min-w-0 space-y-5">
         <GeneralSection form={form} />
         {k === "proxy" && <ProxySection form={form} />}
-        {k === "proxy" && <LocationsSection form={form} canSnippets={canSnippets} />}
+        {k === "proxy" && (
+          <LocationsSection form={form} canSnippets={canSnippets} />
+        )}
         {k === "redirect" && <RedirectSection form={form} />}
         {k === "stream" && <StreamSection form={form} />}
-        {k === "site" && <SiteSection form={form} sites={sites.data} sitesError={!readSites || sites.isError} />}
-        {k === "app" && <AppSection form={form} apps={apps.data} appsError={!readApps || apps.isError} />}
-        {http && <TLSSection form={form} certificates={certs.data ?? []} certsError={certs.isError} />}
-        {http && <AccessSection form={form} accessLists={accessLists.data ?? []} />}
+        {k === "site" && (
+          <SiteSection
+            form={form}
+            sites={sites.data}
+            sitesError={!readSites || sites.isError}
+          />
+        )}
+        {k === "app" && (
+          <AppSection
+            form={form}
+            apps={apps.data}
+            appsError={!readApps || apps.isError}
+          />
+        )}
+        {http && (
+          <TLSSection
+            form={form}
+            certificates={certs.data ?? []}
+            certsError={certs.isError}
+          />
+        )}
+        {http && (
+          <AccessSection form={form} accessLists={accessLists.data ?? []} />
+        )}
         <NetworkSection form={form} networks={networks.data ?? []} />
-        {k === "proxy" && <ProfilesSection form={form} profiles={profiles.data ?? []} />}
-        {http && k !== "admin" && <PrivacySection form={form} globalLevel={analytics.data?.privacy} />}
+        {k === "proxy" && (
+          <ProfilesSection form={form} profiles={profiles.data ?? []} />
+        )}
+        {http && k !== "admin" && (
+          <PrivacySection form={form} globalLevel={analytics.data?.privacy} />
+        )}
         {canSnippets && hasSnippetSection(k) && <SnippetSection form={form} />}
       </fieldset>
 
@@ -242,7 +367,9 @@ export function HostForm({ host, kind, siteId, appId }: { host?: Host; kind: Kin
 
       {canWrite && (
         <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-end gap-2 border-t border-line bg-canvas/95 px-4 py-3 backdrop-blur sm:mx-0 sm:rounded-xl sm:border sm:bg-surface/95">
-          <p className="mr-auto hidden text-[13px] text-muted sm:block">You see the nginx changes before anything is saved.</p>
+          <p className="mr-auto hidden text-[13px] text-muted sm:block">
+            You see the nginx changes before anything is saved.
+          </p>
           <Button asChild variant="secondary">
             <Link to="/hosts">Cancel</Link>
           </Button>

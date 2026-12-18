@@ -1,6 +1,15 @@
 import type { Host, HostInput } from "./api";
 
-export const kinds = ["proxy", "redirect", "stream", "dead", "site", "app", "admin", "status"] as const;
+export const kinds = [
+  "proxy",
+  "redirect",
+  "stream",
+  "dead",
+  "site",
+  "app",
+  "admin",
+  "status",
+] as const;
 export type Kind = (typeof kinds)[number];
 
 export function isKind(v: unknown): v is Kind {
@@ -34,35 +43,83 @@ export type HostFormValues = {
     caching: boolean;
     locations: LocationValues[];
   };
-  redirect: { scheme: string; domain: string; code: string; preserve_path: boolean };
-  stream: { port: string; protocol: string; forward_host: string; forward_port: string };
-  site: { site_id: string; spa: boolean; cache_assets: boolean };
-  app: { app_id: string; websockets: boolean };
+  redirect: {
+    scheme: string;
+    domain: string;
+    code: string;
+    preserve_path: boolean;
+  };
+  stream: {
+    port: string;
+    protocol: string;
+    forward_host: string;
+    forward_port: string;
+  };
+  site: {
+    site_id: string;
+    spa: boolean;
+    cache_assets: boolean;
+    previews: boolean;
+  };
+  app: { app_id: string; websockets: boolean; previews: boolean };
   /** POST /api/deploy of this host accepts deploys (kinds proxy, site, app and dead; needs a certificate). */
   deploy_endpoint: boolean;
   snippet: string;
   access_list_id: string;
   certificate_id: string;
-  tls: { force_https: boolean; http2: boolean; hsts: boolean; hsts_subdomains: boolean };
-  network: { mode: string; network_ids: string[]; cidrs: string[]; deny: string };
+  tls: {
+    force_https: boolean;
+    http2: boolean;
+    hsts: boolean;
+    hsts_subdomains: boolean;
+  };
+  network: {
+    mode: string;
+    network_ids: string[];
+    cidrs: string[];
+    deny: string;
+  };
   profiles: ProfilesMode;
   proxy_profile_ids: string[];
   privacy: string;
 };
+
+/** The empty wildcard entry a preview host starts with; the user completes it (for example *.preview.example.com). */
+export const previewDomain = "*.";
+
+/** Domains and network mode after the previews switch changed: on = one wildcard entry, "everyone" becomes "local". */
+export function withPreviews(
+  v: Pick<HostFormValues, "domains" | "network">,
+  on: boolean,
+): { domains: string[]; mode: string } {
+  if (!on) return { domains: v.domains, mode: v.network.mode };
+  return {
+    domains: [previewDomain],
+    mode: v.network.mode === "everyone" ? "local" : v.network.mode,
+  };
+}
 
 const portText = (n: number | undefined) => (n ? String(n) : "");
 const portNumber = (s: string) => Number(s.trim()) || 0;
 
 /** Kinds that can have a deploy endpoint. */
 export function hasDeployEndpoint(kind: Kind): boolean {
-  return kind === "proxy" || kind === "site" || kind === "app" || kind === "dead";
+  return (
+    kind === "proxy" || kind === "site" || kind === "app" || kind === "dead"
+  );
 }
 
 /**
  * Form values for a stored host, or the defaults of a new host of kind (default proxy). siteId preselects the site of
  * a new site host, appId the app of a new app host.
  */
-export function toForm(h?: Host, kind?: Kind, siteId = "", appId = ""): HostFormValues {
+export function toForm(
+  h?: Host,
+  kind?: Kind,
+  siteId = "",
+  appId = "",
+  previews = false,
+): HostFormValues {
   const k: Kind = h && isKind(h.kind) ? h.kind : (kind ?? "proxy");
   const p = h?.proxy;
   const r = h?.redirect;
@@ -70,10 +127,13 @@ export function toForm(h?: Host, kind?: Kind, siteId = "", appId = ""): HostForm
   const st = h?.site;
   const ap = h?.app;
   const ids = h?.proxy_profile_ids;
+  const preview = Boolean(st?.previews || ap?.previews);
   return {
     kind: k,
     name: h?.name ?? "",
-    domains: h?.domains ?? [],
+    domains:
+      h?.domains ??
+      (!h && previews && (k === "site" || k === "app") ? [previewDomain] : []),
     proxy: {
       scheme: p?.scheme ?? "http",
       forward_host: p?.forward_host ?? "",
@@ -102,8 +162,17 @@ export function toForm(h?: Host, kind?: Kind, siteId = "", appId = ""): HostForm
       forward_host: s?.forward_host ?? "",
       forward_port: portText(s?.forward_port),
     },
-    site: { site_id: st?.site_id ?? siteId, spa: st?.spa ?? false, cache_assets: st?.cache_assets ?? true },
-    app: { app_id: ap?.app_id ?? appId, websockets: ap?.websockets ?? true },
+    site: {
+      site_id: st?.site_id ?? siteId,
+      spa: st?.spa ?? false,
+      cache_assets: st?.cache_assets ?? true,
+      previews: st?.previews ?? (!h && k === "site" && previews),
+    },
+    app: {
+      app_id: ap?.app_id ?? appId,
+      websockets: ap?.websockets ?? true,
+      previews: ap?.previews ?? (!h && k === "app" && previews),
+    },
     deploy_endpoint: h?.deploy_endpoint ?? false,
     snippet: h?.snippet ?? "",
     access_list_id: h?.access_list_id ?? "",
@@ -115,7 +184,12 @@ export function toForm(h?: Host, kind?: Kind, siteId = "", appId = ""): HostForm
       hsts_subdomains: h?.tls?.hsts_subdomains ?? false,
     },
     network: {
-      mode: h?.network.mode ?? (k === "admin" ? "local" : "everyone"),
+      // A preview host stores an empty mode, which means local.
+      mode: h
+        ? h.network.mode || (preview ? "local" : "everyone")
+        : k === "admin" || (previews && (k === "site" || k === "app"))
+          ? "local"
+          : "everyone",
       network_ids: h?.network.network_ids ?? [],
       cidrs: h?.network.cidrs ?? [],
       deny: h?.network.deny || (k === "stream" ? "" : "403"),
@@ -134,13 +208,20 @@ export function toBody(v: HostFormValues, canSnippets = true): HostInput {
   const snippet = (s: string) => (canSnippets ? s : "");
   const stream = v.kind === "stream";
   const custom = v.network.mode === "custom";
+  const previewHost =
+    (v.kind === "site" && v.site.previews) ||
+    (v.kind === "app" && v.app.previews);
   const body: HostInput = {
     name: v.name.trim(),
     kind: v.kind,
     snippet: snippet(v.snippet),
     network: {
-      mode: v.network.mode,
-      ...(custom && { network_ids: v.network.network_ids, cidrs: v.network.cidrs }),
+      // A new preview host sends an empty mode (the server stores local, Ruling T11-1).
+      mode: previewHost && v.network.mode === "local" ? "" : v.network.mode,
+      ...(custom && {
+        network_ids: v.network.network_ids,
+        cidrs: v.network.cidrs,
+      }),
       deny: v.network.deny,
     },
     privacy: stream ? "" : v.privacy,
@@ -151,7 +232,8 @@ export function toBody(v: HostFormValues, canSnippets = true): HostInput {
     body.certificate_id = v.certificate_id;
     body.tls = { ...v.tls };
   }
-  if (hasDeployEndpoint(v.kind)) body.deploy_endpoint = v.deploy_endpoint;
+  if (hasDeployEndpoint(v.kind))
+    body.deploy_endpoint = previewHost ? false : v.deploy_endpoint;
   if (v.profiles === "none") body.proxy_profile_ids = [];
   else if (v.profiles === "pick") body.proxy_profile_ids = v.proxy_profile_ids;
 
@@ -166,17 +248,26 @@ export function toBody(v: HostFormValues, canSnippets = true): HostInput {
       caching: p.caching,
       locations: p.locations.map((l) => ({
         path: l.path.trim(),
-        ...(l.own_upstream && { scheme: l.scheme, forward_host: l.forward_host.trim(), forward_port: portNumber(l.forward_port) }),
+        ...(l.own_upstream && {
+          scheme: l.scheme,
+          forward_host: l.forward_host.trim(),
+          forward_port: portNumber(l.forward_port),
+        }),
         snippet: snippet(l.snippet),
       })),
     };
   } else if (v.kind === "redirect") {
     const r = v.redirect;
-    body.redirect = { scheme: r.scheme, domain: r.domain.trim(), code: Number(r.code), preserve_path: r.preserve_path };
+    body.redirect = {
+      scheme: r.scheme,
+      domain: r.domain.trim(),
+      code: Number(r.code),
+      preserve_path: r.preserve_path,
+    };
   } else if (v.kind === "site") {
-    body.site = { ...v.site };
+    body.site = { ...v.site, previews: v.site.previews || undefined };
   } else if (v.kind === "app") {
-    body.app = { ...v.app };
+    body.app = { ...v.app, previews: v.app.previews || undefined };
   } else if (stream) {
     const s = v.stream;
     body.stream = {
@@ -191,13 +282,24 @@ export function toBody(v: HostFormValues, canSnippets = true): HostInput {
 
 /** Kinds whose form has the server snippet editor (for users with hosts:snippets). */
 export function hasSnippetSection(kind: Kind): boolean {
-  return kind === "proxy" || kind === "redirect" || kind === "dead" || kind === "status" || kind === "site" || kind === "app";
+  return (
+    kind === "proxy" ||
+    kind === "redirect" ||
+    kind === "dead" ||
+    kind === "status" ||
+    kind === "site" ||
+    kind === "app"
+  );
 }
 
 /** Where requests come in: the domains, or ":2222/tcp" for a stream. */
 export function sourceOf(v: HostFormValues): string[] {
   if (v.kind !== "stream") return v.domains;
-  return v.stream.port ? [`:${v.stream.port}/${v.stream.protocol === "both" ? "tcp+udp" : v.stream.protocol}`] : [];
+  return v.stream.port
+    ? [
+        `:${v.stream.port}/${v.stream.protocol === "both" ? "tcp+udp" : v.stream.protocol}`,
+      ]
+    : [];
 }
 
 /**
@@ -205,18 +307,28 @@ export function sourceOf(v: HostFormValues): string[] {
  * host shows "site <name>" when siteNames (site ID → name) knows the site, else "a static site"; an app host "app <name>"
  * when appNames (app ID → name) knows the app, else "an app".
  */
-export function targetOf(v: HostFormValues, siteNames?: Map<string, string>, appNames?: Map<string, string>): string {
+export function targetOf(
+  v: HostFormValues,
+  siteNames?: Map<string, string>,
+  appNames?: Map<string, string>,
+): string {
   switch (v.kind) {
     case "proxy": {
       const p = v.proxy;
-      return p.forward_host ? `${p.scheme}://${p.forward_host}${p.forward_port ? ":" + p.forward_port : ""}` : "";
+      return p.forward_host
+        ? `${p.scheme}://${p.forward_host}${p.forward_port ? ":" + p.forward_port : ""}`
+        : "";
     }
     case "redirect": {
       const r = v.redirect;
-      return r.domain ? `${r.scheme === "auto" ? "" : r.scheme + "://"}${r.domain}` : "";
+      return r.domain
+        ? `${r.scheme === "auto" ? "" : r.scheme + "://"}${r.domain}`
+        : "";
     }
     case "stream":
-      return v.stream.forward_host ? `${v.stream.forward_host}${v.stream.forward_port ? ":" + v.stream.forward_port : ""}` : "";
+      return v.stream.forward_host
+        ? `${v.stream.forward_host}${v.stream.forward_port ? ":" + v.stream.forward_port : ""}`
+        : "";
     case "dead":
       return "404 Not Found";
     case "site": {
@@ -235,34 +347,72 @@ export function targetOf(v: HostFormValues, siteNames?: Map<string, string>, app
 }
 
 /** Fields that show a list of values in one input: an API error for "domains[2]" belongs to "domains". */
-const listFields = ["domains", "network.cidrs", "network.network_ids", "proxy_profile_ids"] as const;
+const listFields = [
+  "domains",
+  "network.cidrs",
+  "network.network_ids",
+  "proxy_profile_ids",
+] as const;
 
-export type FormFieldError = { /** name from fieldErrors */ raw: string; /** form field */ name: string; message: string };
+export type FormFieldError = {
+  /** name from fieldErrors */ raw: string;
+  /** form field */ name: string;
+  message: string;
+};
 
 /**
  * Maps the field errors of a problem (names as fieldErrors gives them, e.g. "network.cidrs.1") to form fields.
  * Errors of a list entry go to the list field and name the value: "192.0.2.300/24: not a valid CIDR".
  */
-export function formFieldErrors(errors: Record<string, string>, v: HostFormValues): FormFieldError[] {
+export function formFieldErrors(
+  errors: Record<string, string>,
+  v: HostFormValues,
+): FormFieldError[] {
   return Object.entries(errors).map(([raw, message]) => {
     const list = listFields.find((f) => raw.startsWith(f + "."));
     if (!list) return { raw, name: raw, message };
     const idx = Number(raw.slice(list.length + 1));
     const values =
-      list === "proxy_profile_ids" ? v.proxy_profile_ids : list === "network.cidrs" ? v.network.cidrs : v.network.network_ids;
+      list === "proxy_profile_ids"
+        ? v.proxy_profile_ids
+        : list === "network.cidrs"
+          ? v.network.cidrs
+          : v.network.network_ids;
     // The API sorts domains before it checks them, so an index into domains may not match the input order.
     const value = list === "domains" ? undefined : values[idx];
-    return { raw, name: list, message: value ? `${value}: ${message}` : message };
+    return {
+      raw,
+      name: list,
+      message: value ? `${value}: ${message}` : message,
+    };
   });
 }
 
 /** Reports whether the form shows an input for the field name (so its API error is shown there). */
-export function hasField(name: string, kind: Kind, canSnippets: boolean): boolean {
+export function hasField(
+  name: string,
+  kind: Kind,
+  canSnippets: boolean,
+): boolean {
   const stream = kind === "stream";
-  if (name === "name" || name === "network.mode" || name === "network.cidrs" || name === "network.network_ids") return true;
+  if ((kind === "site" || kind === "app") && name === `${kind}.previews`)
+    return true;
+  if (
+    name === "name" ||
+    name === "network.mode" ||
+    name === "network.cidrs" ||
+    name === "network.network_ids"
+  )
+    return true;
   if (name === "snippet") return canSnippets && hasSnippetSection(kind);
-  if (stream) return /^stream\.(port|protocol|forward_host|forward_port)$/.test(name);
-  if (["domains", "certificate_id", "access_list_id", "network.deny"].includes(name)) return true;
+  if (stream)
+    return /^stream\.(port|protocol|forward_host|forward_port)$/.test(name);
+  if (
+    ["domains", "certificate_id", "access_list_id", "network.deny"].includes(
+      name,
+    )
+  )
+    return true;
   if (name === "privacy") return kind !== "admin";
   if (name === "deploy_endpoint") return hasDeployEndpoint(kind);
   if (name.startsWith("tls.")) return kind !== "admin";
@@ -272,7 +422,10 @@ export function hasField(name: string, kind: Kind, canSnippets: boolean): boolea
   if (kind === "proxy") {
     if (name === "proxy_profile_ids") return true;
     if (/^proxy\.(scheme|forward_host|forward_port)$/.test(name)) return true;
-    const m = /^proxy\.locations\.\d+\.(path|scheme|forward_host|forward_port|snippet)$/.exec(name);
+    const m =
+      /^proxy\.locations\.\d+\.(path|scheme|forward_host|forward_port|snippet)$/.exec(
+        name,
+      );
     return m !== null && (m[1] !== "snippet" || canSnippets);
   }
   return false;

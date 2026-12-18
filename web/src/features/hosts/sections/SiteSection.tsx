@@ -3,7 +3,14 @@ import { Link } from "react-router";
 import { FormField } from "../../../components/FormField";
 import { Select, type SelectOption } from "../../../components/ui/select";
 import type { Site } from "../../sites/api";
-import { errorOf, invalidBlock, Section, SwitchField, type HostFormApi } from "./fields";
+import { withPreviews } from "../model";
+import {
+  errorOf,
+  invalidBlock,
+  Section,
+  SwitchField,
+  type HostFormApi,
+} from "./fields";
 
 function siteOptions(sites: Site[]): SelectOption[] {
   return [...sites]
@@ -11,7 +18,9 @@ function siteOptions(sites: Site[]): SelectOption[] {
     .map((s) => ({
       value: s.id,
       label: s.name,
-      description: s.active_version ? `Version #${s.active_version.number} live` : "Nothing live yet",
+      description: s.active_version
+        ? `Version #${s.active_version.number} live`
+        : "Nothing live yet",
     }));
 }
 
@@ -19,26 +28,48 @@ function siteOptions(sites: Site[]): SelectOption[] {
  * The static site a host of kind site serves, and how it is served. sites is undefined while the list loads;
  * sitesError means the user may not list sites (the current choice is kept).
  */
-export function SiteSection({ form, sites, sitesError }: { form: HostFormApi; sites: Site[] | undefined; sitesError: boolean }) {
+export function SiteSection({
+  form,
+  sites,
+  sitesError,
+}: {
+  form: HostFormApi;
+  sites: Site[] | undefined;
+  sitesError: boolean;
+}) {
   const siteId = form.watch("site.site_id");
   const error = errorOf(form, "site.site_id");
   const options = siteOptions(sites ?? []);
   // Shown once the list is known (or cannot be read), so it does not flash while the list loads.
   const known = sites !== undefined || sitesError;
-  if (siteId && known && !options.some((o) => o.value === siteId)) options.push({ value: siteId, label: "Site not visible to you", description: siteId });
+  if (siteId && known && !options.some((o) => o.value === siteId))
+    options.push({
+      value: siteId,
+      label: "Site not visible to you",
+      description: siteId,
+    });
   const empty = !sitesError && sites !== undefined && options.length === 0;
   return (
-    <Section title="Static site" description="This host serves the live version of the site. When another version goes live, the host serves it at once.">
+    <Section
+      title="Static site"
+      description="This host serves the live version of the site. When another version goes live, the host serves it at once."
+    >
       <Controller
         control={form.control}
         name="site.site_id"
         rules={{ validate: (v) => v !== "" || "Choose a site." }}
         render={({ field }) =>
           empty ? (
-            <div {...invalidBlock(error)} className="rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px]">
+            <div
+              {...invalidBlock(error)}
+              className="rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px]"
+            >
               <p className="text-muted">
                 There are no sites yet.{" "}
-                <Link to="/sites" className="font-medium text-accent hover:underline">
+                <Link
+                  to="/sites"
+                  className="font-medium text-accent hover:underline"
+                >
                   Create a site first
                 </Link>
                 , then come back to add the host.
@@ -56,7 +87,10 @@ export function SiteSection({ form, sites, sitesError }: { form: HostFormApi; si
                 ) : (
                   <>
                     Upload versions and set up deploys on the{" "}
-                    <Link to="/sites" className="text-accent underline-offset-2 hover:underline">
+                    <Link
+                      to="/sites"
+                      className="text-accent underline-offset-2 hover:underline"
+                    >
                       Sites
                     </Link>{" "}
                     page.
@@ -68,7 +102,11 @@ export function SiteSection({ form, sites, sitesError }: { form: HostFormApi; si
                 value={field.value || undefined}
                 onValueChange={field.onChange}
                 options={options}
-                placeholder={sites === undefined && !sitesError ? "Loading sites…" : "Choose a site"}
+                placeholder={
+                  sites === undefined && !sitesError
+                    ? "Loading sites…"
+                    : "Choose a site"
+                }
                 disabled={sitesError}
                 className="sm:max-w-96"
               />
@@ -77,7 +115,24 @@ export function SiteSection({ form, sites, sitesError }: { form: HostFormApi; si
         }
       />
       <div className="space-y-4 border-t border-line pt-4">
-        <SwitchField form={form} name="site.spa" label="Single-page app" help="Unknown paths show index.html, so the app's own router handles them." />
+        <SwitchField
+          form={form}
+          name="site.previews"
+          label="Serve previews"
+          help="This host shows the preview versions of the site (one per branch) instead of the live one: https://<branch>.<your domain>/. Use one wildcard domain such as *.preview.example.com and a wildcard certificate."
+          onChanged={(on) => {
+            const n = withPreviews(form.getValues(), on);
+            if (on) form.setValue("domains", n.domains, { shouldDirty: true });
+            form.setValue("network.mode", n.mode, { shouldDirty: true });
+            if (on) form.setValue("deploy_endpoint", false);
+          }}
+        />
+        <SwitchField
+          form={form}
+          name="site.spa"
+          label="Single-page app"
+          help="Unknown paths show index.html, so the app's own router handles them."
+        />
         <SwitchField
           form={form}
           name="site.cache_assets"
