@@ -80,10 +80,10 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Uptime**: monitors, incidents and status pages (see [Uptime monitoring](#uptime-monitoring)). The hosts list shows a status dot per host and the dashboard an uptime card.
 - **Errors**: groups, raw errors and spike incidents (see [Error reporting](#error-reporting)).
 - **Blocked IPs**: blocked addresses, manual block and unblock (see [Scanner blocker](#scanner-blocker)).
-- **Tokens**: API tokens with scopes and resource grants.
+- **Tokens**: API tokens with scopes and resource grants, and the grants of MCP clients that connected with OAuth (marked "OAuth"; revoke them here, see [Connect with OAuth](#connect-with-oauth)).
 - **Audit log**: who changed what and when.
-- **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), uptime settings (default checks, result retention, ping state), error reporting (spike detection) and scanner blocker settings, security scanning, apps (memory guard, build timeout), git builds (timeout, disk and cache limits), the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
-- **Account**: change the password, turn two-factor login (TOTP) on or off, passkeys (on the admin domain).
+- **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), uptime settings (default checks, result retention, ping state), error reporting (spike detection) and scanner blocker settings, security scanning, single sign-on (OIDC), MCP clients (OAuth), CrowdSec, apps (memory guard, build timeout), git builds (timeout, disk and cache limits), the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
+- **Account**: change the password, turn two-factor login (TOTP) on or off, passkeys and linked single sign-on accounts (on the admin domain).
 - **API docs**: the OpenAPI reference, where you can also send requests.
 
 Light and dark mode follow the system; switch between system, light and dark in the account menu (or on the login page). The browser stores only this choice; the login is an HttpOnly session cookie.
@@ -1099,7 +1099,7 @@ Rules:
 
 ## Metrics
 
-`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the site metrics (`npme_site_deploys_total{source,result}` with source `upload`, `upload_url`, `push`, `release` or `git` and result `ok` or `failed`, `npme_site_release_checks_total{result}` with result `not_modified`, `unchanged`, `deployed`, `failed`, `rate_limited` or `skipped`, `npme_site_storage_bytes` for the stored versions of all sites), the app metrics (`npme_app_up{app}` is 1 while the app runs and is healthy, `npme_app_memory_bytes{app}`, `npme_app_cpu_ratio{app}` in cores, `npme_app_processes{app}`, `npme_app_restarts_total{app,reason}` with reason `crash`, `start_timeout`, `unhealthy` or `memory`, `npme_app_builds_total{result}` with result `ok` or `failed`, `npme_app_guard_stops_total`; `app` is the app name), the git build metrics (`npme_builds_total{target,result}` with target `site` or `app` and result `succeeded`, `failed`, `cancelled` or `superseded`, `npme_build_duration_seconds{target}` (histogram), `npme_build_queue_length`, `npme_git_polls_total{result}` with result `unchanged`, `changed` or `failed`, `npme_git_webhooks_total{result}` with result `accepted`, `ignored`, `bad_signature`, `unknown` or `rate_limited`, `npme_previews{target}`), the container memory (`npme_container_memory_working_set_bytes`, and `npme_container_memory_limit_bytes` when the container has a memory limit; cgroup v2 only), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`), the backup metrics (`npme_backup_last_success_timestamp_seconds`, `npme_backup_last_size_bytes`, `npme_backup_runs_total{kind,result}`, `npme_backups_bytes`, see [Backups and restore](#backups-and-restore)), the security metrics (`npme_security_findings{severity}`, `npme_security_scans_total{result}` with result `ok` or `failed`, `npme_security_last_success_timestamp_seconds`, see [Security scanning](#security-scanning)) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
+`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the site metrics (`npme_site_deploys_total{source,result}` with source `upload`, `upload_url`, `push`, `release` or `git` and result `ok` or `failed`, `npme_site_release_checks_total{result}` with result `not_modified`, `unchanged`, `deployed`, `failed`, `rate_limited` or `skipped`, `npme_site_storage_bytes` for the stored versions of all sites), the app metrics (`npme_app_up{app}` is 1 while the app runs and is healthy, `npme_app_memory_bytes{app}`, `npme_app_cpu_ratio{app}` in cores, `npme_app_processes{app}`, `npme_app_restarts_total{app,reason}` with reason `crash`, `start_timeout`, `unhealthy` or `memory`, `npme_app_builds_total{result}` with result `ok` or `failed`, `npme_app_guard_stops_total`; `app` is the app name), the git build metrics (`npme_builds_total{target,result}` with target `site` or `app` and result `succeeded`, `failed`, `cancelled` or `superseded`, `npme_build_duration_seconds{target}` (histogram), `npme_build_queue_length`, `npme_git_polls_total{result}` with result `unchanged`, `changed` or `failed`, `npme_git_webhooks_total{result}` with result `accepted`, `ignored`, `bad_signature`, `unknown` or `rate_limited`, `npme_previews{target}`), the container memory (`npme_container_memory_working_set_bytes`, and `npme_container_memory_limit_bytes` when the container has a memory limit; cgroup v2 only), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`), the backup metrics (`npme_backup_last_success_timestamp_seconds`, `npme_backup_last_size_bytes`, `npme_backup_runs_total{kind,result}`, `npme_backups_bytes`, see [Backups and restore](#backups-and-restore)), the security metrics (`npme_security_findings{severity}`, `npme_security_scans_total{result}` with result `ok` or `failed`, `npme_security_last_success_timestamp_seconds`, see [Security scanning](#security-scanning)) the identity metrics (`npme_oauth_tokens_issued_total{grant_type}` with grant type `authorization_code` or `refresh_token`, `npme_crowdsec_syncs_total{result}` with result `ok` or `failed`, `npme_crowdsec_skipped_total{reason}` with reason `unsupported_type`, `unsupported_scope`, `invalid_value`, `range_too_large`, `protected` or `limit`, `npme_crowdsec_decisions{scope}` with scope `ip`, `range` or `other`, `npme_crowdsec_blocked_addresses`, `npme_crowdsec_last_success_timestamp_seconds`, see [CrowdSec](#crowdsec)) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
 
 `/metrics` needs a session or a token with the `metrics:read` scope on all resources (included in the `analytics-readonly` preset). `NPME_METRICS_PUBLIC=1` serves it without authentication on the admin port only (`NPME_ADMIN_ALLOW` still applies); through an admin host, `/metrics` always needs `metrics:read`. When the admin port is limited to this machine (see [Security](#security)), scrape `https://<admin domain>/metrics` with a token instead.
 
@@ -1159,6 +1159,8 @@ A rule connects event types, an optional host filter and one or more channels. A
 | `git.source_failed` | Git repository unreachable | warning | yes (hosts that serve the site or app) | git source ID |
 | `security.vulnerabilities_found` | New vulnerabilities found | critical, warning or info (the worst new finding) | yes (hosts that serve the site or app) | target and scan |
 | `backup.failed` | Backup failed | warning | no | `backup` |
+| `oauth.client_authorized` | MCP client authorized | warning | no | grant ID |
+| `crowdsec.lapi_unreachable` | CrowdSec not reachable | warning | no | `lapi` |
 
 - **Certificate order failed** covers issuing and renewal. **Certificate expiring** is checked every 6 hours; the **Notifications** card on the **Settings** page sets how many days before expiry it starts (1 to 60, default 14). Let's Encrypt certificates renew about 30 days before expiry, so this event means renewal has failed for weeks. Uploaded certificates are never renewed, so for them it is the main warning.
 - **Login from a new IP address** is sent when a user signs in from an address that this user has not used before (IPv6: another /64). The first login of a user and the first login after the upgrade are recorded without a message. Addresses unused for 365 days are forgotten.
@@ -1167,6 +1169,8 @@ A rule connects event types, an optional host filter and one or more channels. A
 - **App crashed** is sent when an app exits, does not get healthy in time or stays unhealthy, and is restarted after a delay; it stops after 10 minutes healthy. **App crash loop** is sent after 5 crashes within 10 minutes (no more restarts until you start the app again); it stops with the next healthy start. **App memory limit** has the field `level`: `warn` (above `memory_warn_mb`, stops 10 % below), `limit` (restarted at `memory_limit_mb`) or `container` (stopped by the memory guard, stops when the app runs again). **App deployed** is sent for every version that goes live (also when a stopped app only gets a new active version). **App deploy failed** (stage `extract`, `build`, `start`, `health` or `switch`, or for a git build of the production branch `fetch`, `prepare`, `runtime`, `install`, `build`, `package` or `deploy` with `build_id`, `build_number`, `branch` and `commit`) says which version serves traffic now; it stops when the next deploy or restart of this app works. See [Apps](#apps-nodejs-and-php).
 - **Git repository unreachable** is sent when npme could not read the repository of a git source 3 times in a row (network, credentials, host key or a deleted branch); the next successful poll ends it. Preview builds send no events. See [Deploying from Git](#deploying-from-git).
 - **Error spike**, **Error spike ended** and **IP addresses blocked** are described under [Error reporting](#spike-detection-and-incidents) and [Scanner blocker](#event-and-privacy).
+- **MCP client authorized** is sent when an MCP client gets a new grant through OAuth (fields: client name, client ID, kind, redirect host, scopes, expiry). The name is chosen by the client and is not verified; the message marks it as such. Revoke the grant on the Tokens page if you did not approve it. See [Connect with OAuth](#connect-with-oauth).
+- **CrowdSec not reachable** is sent when the syncs with the CrowdSec Local API failed for 5 minutes in a row, or when it rejected the bouncer key. The current blocks stay. The next successful sync ends it. See [CrowdSec](#crowdsec).
 - A host filter only applies to event types that belong to hosts. Other events never match a rule that has a host filter. A rule whose hosts were all deleted matches nothing.
 
 **Repeat:** the first event of a key is sent at once. The same key is sent again only after the rule's repeat time (15 minutes to 30 days, `0` = never; the UI suggests 1 day). In between, the event is stored as suppressed. When the problem is solved (the next certificate order works, nginx loads a configuration), the key is reset and the next occurrence is sent at once.
@@ -1438,11 +1442,55 @@ A period starts with the first automatic block and lasts 60 minutes; the event i
 
 Privacy: a block stores the blocked IP address (nginx needs it) at **every** privacy level: for the block duration plus 90 days of history. The scoring keeps addresses only in memory and forgets them after the window. The error rows never contain a client IP.
 
+## CrowdSec
+
+npme can act as a CrowdSec bouncer: it takes the ban decisions of a CrowdSec instance (the community blocklist, decisions from your other machines, decisions you add with `cscli`) and closes the connection of those addresses, like the [Scanner blocker](#scanner-blocker). npme only reads decisions. It does not send anything to CrowdSec and does not give its logs to CrowdSec (reporting npme's blocks is on the [Roadmap](#roadmap)).
+
+Setup:
+
+1. Run CrowdSec where npme can reach its Local API (LAPI), for example in the same Compose network:
+
+```yaml
+services:
+  crowdsec:
+    image: crowdsecurity/crowdsec:latest
+    restart: unless-stopped
+    volumes:
+      - crowdsec-data:/var/lib/crowdsec/data
+      - crowdsec-config:/etc/crowdsec
+volumes:
+  crowdsec-data:
+  crowdsec-config:
+```
+
+2. Create a key for npme: `docker exec crowdsec cscli bouncers add npme`. The key is shown once.
+3. Settings → **CrowdSec**: turn on **Block addresses from CrowdSec**, enter the Local API URL (`http://crowdsec:8080`) and the bouncer key, and press **Save**. Saving checks the Local API with the key before CrowdSec turns on. The key is stored encrypted and never shown again. A warning appears when an `http` address points to a public host name or address: then the key crosses the network in plain text.
+
+Settings: **Seconds between syncs** (10 to 300, default 10) and **Decision origins** (`crowdsec`, `cscli`, `CAPI`, `lists`, `console`; none ticked = all). The card shows the state (`ok`, `failing`), how many addresses are blocked from how many decisions, the last success and the skipped decisions, and has **Sync now** (6 times per minute at most) and the list of the current decisions.
+
+What is blocked:
+
+- Decisions of type `ban` with the scope `Ip` or `Range`. A range must be at least a /24 (IPv4) or /120 (IPv6), because every address of a range becomes one block; larger ranges are skipped (`range_too_large`). Other types (for example captcha) and other scopes are skipped too.
+- At most 100 000 addresses; more are skipped (`limit`). Every blocked address is an empty marker file in `<RunDir>/blocks-cs`, so up to 100 000 addresses can mean up to 200 000 files (IPv4 and the `::ffff:` form), about 200 MB of inodes in a RAM disk (the default `NPME_RUN_DIR` is in `/tmp`, which is RAM with `--tmpfs /tmp`). Set `NPME_RUN_DIR=/data/run` on a small machine.
+- Addresses that the scanner blocker never blocks are never blocked here either (loopback, trusted proxies, your own allow list, private addresses while "never block private" is on). They are counted as skipped (`protected`).
+
+How: nginx answers requests of a blocked address with 444 (no answer) in every HTTP server block except the admin host, and in the default server. nginx is not reloaded for a block. TCP and UDP stream hosts are not covered, and neither is the admin host. The scanner blocker and CrowdSec are independent: an address that both block stays blocked until both release it.
+
+If the Local API is not reachable, npme keeps the current blocks and tries again with a growing delay (up to 5 minutes). After 5 minutes the event `crowdsec.lapi_unreachable` is sent. A key that the Local API rejects (403) stops the syncs until you save a new key. After a restart npme first removes the blocks that are no longer allowed and then asks the Local API for all decisions; an empty answer without the `new` and `deleted` keys is treated as an error.
+
+Troubleshooting:
+
+- **Saving says the key was rejected (403)**: create the key again with `cscli bouncers add npme` (or `cscli bouncers delete npme` first) and enter it with **Replace**.
+- **The Local API is not reachable**: check the URL and that both containers are in the same Docker network. Use the container name, not `localhost`.
+- **An address is not blocked**: look at the skipped list in the card (`protected`, `range_too_large`, `limit`) and at Settings → CrowdSec → decisions.
+
+Metrics: `npme_crowdsec_*` (see [Metrics](#metrics)). The audit log records `settings.crowdsec_updated` and `crowdsec.sync_requested`. The MCP tools are `get_crowdsec_status`, `get_crowdsec_settings`, `update_crowdsec_settings`, `sync_crowdsec` and `list_crowdsec_decisions`; they need `logs:read` (read), `settings:write` (settings) and `scanner:write` (sync).
+
 ## MCP server (AI agents)
 
 npme serves the Model Context Protocol at `/mcp` (Streamable HTTP, stateless, JSON responses, POST only), on the admin port and through the admin host. Every tool runs one REST operation in process, so permissions, validation, errors and the audit log are the same as for the REST API.
 
-npme has 166 tools. Tools by group (an agent only sees the tools its token allows):
+npme has 179 tools. Tools by group (an agent only sees the tools its token allows):
 
 | Group | Tools |
 |---|---|
@@ -1463,9 +1511,12 @@ npme has 166 tools. Tools by group (an agent only sees the tools its token allow
 | Backups | `list_backups`, `get_backup`, `create_backup`, `delete_backup`, `get_backup_settings`, `update_backup_settings` |
 | Config (YAML) | `export_config`, `import_config` |
 | Scanner | `get_scanner_status`, `list_scanner_blocks`, `block_ip`, `unblock_ip`, `get_scanner_settings`, `update_scanner_settings` |
+| Single sign-on (OIDC) | `get_oidc_settings`, `update_oidc_settings`, `list_oidc_links`, `delete_oidc_link` |
+| MCP clients (OAuth) | `get_oauth_settings`, `update_oauth_settings`, `list_oauth_clients`, `delete_oauth_client` |
+| CrowdSec | `get_crowdsec_status`, `get_crowdsec_settings`, `update_crowdsec_settings`, `sync_crowdsec`, `list_crowdsec_decisions` |
 | System | `list_audit`, `nginx_status`, `nginx_config`, `get_me`, `list_token_scopes` |
 
-Not available through MCP: tokens, login and sessions, the live view, CSV export, backup download, upload and restore, the NPM importer, the accesslog-collector import and Web Push subscriptions (they need a browser or a file). Archive uploads (use `create_site_upload_url` or `create_app_upload_url` and let the agent upload with `curl`), the live app log and the live build log are not tools. Trusting an SSH host key needs the web UI (a logged-in user); a new webhook secret needs the web UI or REST.
+Not available through MCP: tokens, login and sessions, the OIDC sign-in and linking, the OAuth consent, the live view, CSV export, backup download, upload and restore, the NPM importer, the accesslog-collector import and Web Push subscriptions (they need a browser or a file). Archive uploads (use `create_site_upload_url` or `create_app_upload_url` and let the agent upload with `curl`), the live app log and the live build log are not tools. Trusting an SSH host key needs the web UI (a logged-in user); a new webhook secret needs the web UI or REST.
 
 ### Token
 
@@ -1473,7 +1524,7 @@ Create a token on the Tokens page with the preset "AI agent". It has no sensitiv
 
 ### URL
 
-Use `https://<admin domain>/mcp` (the admin host has a trusted certificate). If the admin host has an access list with users and passwords, nginx asks for Basic auth and removes the `Authorization` header before it reaches npme, so the Bearer token never arrives: for MCP through the admin host, use an access list with IP rules only (or none). On the admin port, `https://<server>:8081/mcp` uses the self-signed certificate. Node-based clients then need `NODE_EXTRA_CA_CERTS=<data>/tls/admin.crt` and a hostname from `NPME_ADMIN_HOSTNAMES`. If a name in `NPME_ADMIN_HOSTNAMES` is missing from the self-signed admin certificate, npme generates a new certificate at the next start (the new fingerprint is logged).
+Use `https://<admin domain>/mcp` (the admin host has a trusted certificate). If the admin host has an access list with users and passwords, nginx asks for Basic auth and removes the `Authorization` header before it reaches npme, so the Bearer token never arrives: for MCP through the admin host, use an access list with IP rules only (or none). This is true for OAuth too: a client that connects through an admin host with a Basic auth access list cannot use its OAuth token either. On the admin port, `https://<server>:8081/mcp` uses the self-signed certificate. Node-based clients then need `NODE_EXTRA_CA_CERTS=<data>/tls/admin.crt` and a hostname from `NPME_ADMIN_HOSTNAMES`. If a name in `NPME_ADMIN_HOSTNAMES` is missing from the self-signed admin certificate, npme generates a new certificate at the next start (the new fingerprint is logged).
 
 ### Client setup
 
@@ -1524,12 +1575,43 @@ Other clients that read `.mcp.json`:
 }
 ```
 
+### Connect with OAuth
+
+Instead of a pasted token, an MCP client can connect with a sign-in and a consent page (OAuth 2.1 with PKCE). Use the MCP URL `https://<admin domain>/mcp`, for example `https://npme.example.com/mcp`.
+
+1. The client calls `/mcp`, gets 401 with a pointer to the metadata, and discovers npme (`/.well-known/oauth-protected-resource/mcp` and `/.well-known/oauth-authorization-server`).
+2. The client opens your browser on npme. If you are not signed in, you sign in first (password, TOTP, passkey or single sign-on).
+3. npme shows the consent page "Connect an MCP client": the client name (marked "name not verified"), the verified host of a client that is identified by a metadata document, the host the browser returns to, the permissions (the scopes the client asked for; sensitive scopes are unticked by default) and how long the access lasts (1 day to 1 year, default 90 days). You tick what you allow and press **Approve**, or **Deny**.
+4. The client gets an access token (valid 1 hour) and a refresh token. The refresh token is replaced at every use; a refresh token that is used twice ends the whole grant.
+
+Each approval creates a grant. It appears on the **Tokens** page with the label "OAuth" and the client name and host; revoke it there. **Settings → MCP clients (OAuth)** lists the known clients; deleting a client revokes all its grants. A grant never has more permissions than you had when you approved it, and it gives them on all resources. Grants live at most 365 days, there can be at most 100 active grants, and the event `oauth.client_authorized` ([Notifications](#notifications)) tells you when one is created. The audit log records `oauth.grant_approved`, `oauth.grant_denied`, `oauth.grant_revoked_reuse`, `oauth.client_registered`, `oauth.client_deleted` and `settings.oauth_updated`.
+
+Settings → **MCP clients (OAuth)** has three switches:
+
+- **Allow MCP clients to connect with OAuth**: off = every OAuth endpoint answers 404 and OAuth access tokens stop working.
+- **Clients identified by a metadata document** (client ID metadata documents): the client's ID is an https address and npme fetches the document there. Only the host of that address is verified, not the name in the document.
+- **Clients may register themselves** (dynamic client registration, RFC 7591, `POST /oauth/register` with `application/json`): for older MCP clients. Their names are never verified. At most 200 registered clients are kept; registrations are limited per address.
+
+Rules:
+
+- OAuth works only through the admin domain (the admin host). On port 8081 the endpoints answer 404 and the consent page asks you to open npme through the admin domain.
+- The client must reach the admin domain from where it runs. A connector in a cloud service (for example in claude.ai) needs an admin domain that is reachable from the internet; if yours is not, use a [token](#token) with a client on your network.
+- An admin host with a Basic auth access list removes the `Authorization` header: OAuth (and Bearer tokens) do not work through it, see [URL](#url).
+- Errors found before you act on the consent page (unknown client, bad redirect address) show an error page and never redirect to the client. Only **Approve** and **Deny** send the browser back.
+- A client only gets scopes that npme knows and that you tick; unknown scope values are ignored.
+
+| Client | How to connect |
+|---|---|
+| Claude Code | `claude mcp add --transport http npme https://npme.example.com/mcp`, then `/mcp` in Claude Code and choose to authenticate |
+| claude.ai, Claude Desktop | Add a custom connector with the URL `https://npme.example.com/mcp` and approve in the browser |
+| Others | Any client that supports MCP authorization (OAuth 2.1, metadata discovery) with the MCP URL |
+
 ### Safety
 
 - The server instructions tell agents to call changing tools with `dry_run=true` first. For hosts, access lists, networks and proxy profiles the result is the nginx config diff.
 - `update_*` replaces the whole object: the agent must read it first and send every field. `update_host` requires `privacy` (`""` keeps the global level).
 - Errors carry a `code` and a `hint`, as in the REST API.
-- Limits: request body 1 MiB, 5 requests per second per token with bursts of 30, 55 seconds per request. JSON-RPC batches and `subscriptions/listen` are rejected (400 `invalid_input`). Cookies are not accepted (Bearer tokens only), and browser requests from another origin are rejected (403 `origin_not_allowed`).
+- Limits: request body 1 MiB, 5 requests per second per token with bursts of 30, 55 seconds per request. Requests with a wrong or expired token are limited per address (429 with `Retry-After`); a valid token is never slowed by this. JSON-RPC batches and `subscriptions/listen` are rejected (400 `invalid_input`). Cookies are not accepted (Bearer tokens only), and browser requests from another origin are rejected (403 `origin_not_allowed`).
 - Every change is in the audit log with the token as actor.
 
 ## Recovery
@@ -1540,7 +1622,7 @@ Forgot the password, lost the TOTP device or the passkeys? Run on the server:
 docker exec -it npme npme reset-admin
 ```
 
-It prints a new random password once (only to your terminal, never to a log), turns TOTP off, deletes all passkeys, ends all sessions and opens the admin port to the network again (`NPME_ADMIN_ALLOW`). If the login then answers 429, wait 15 minutes or restart the container. API tokens are not changed: review them on the Tokens page. The reset is recorded in the audit log (`auth.admin_reset`).
+It prints a new random password once (only to your terminal, never to a log), turns TOTP off, deletes all passkeys and all single sign-on links, ends all sessions and opens the admin port to the network again (`NPME_ADMIN_ALLOW`). If the login then answers 429, wait 15 minutes or restart the container. API tokens are not changed: review them on the Tokens page. The reset is recorded in the audit log (`auth.admin_reset`).
 
 ```sh
 docker exec npme npme reset-admin --admin-port-only
@@ -1563,6 +1645,27 @@ Before the instance is claimed, there is nothing to reset: restart the container
 - With `-p 8081:8081`, Docker may present clients (especially over IPv6, or with Docker Desktop or rootless Docker) with an internal address inside `172.16.0.0/12`, which the default allowlist accepts. On a server that is reachable from the internet, bind the port to a LAN or VPN IP or to 127.0.0.1 (`-p 192.168.1.10:8081:8081` / `-p 127.0.0.1:8081:8081`) and set `NPME_ADMIN_ALLOW`. The active allowlist is logged at startup.
 - A token created with an API token must have an expiry, and it can't expire later than the token that created it. Revoking a token does not revoke tokens it created; they expire no later than it.
 - Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
+### Single sign-on (OIDC)
+
+The admin can sign in with an OpenID Connect provider (for example Authelia, Authentik, Keycloak or Google) instead of the password. npme has one admin: the provider only proves who signs in, it does not create accounts.
+
+- Link first: sign in with your password, open **Account → Single sign-on** and press **Link <button label>**. npme stores the issuer and subject (`iss` and `sub`) of that sign-in. The e-mail address is never used to find the account. After that the login page shows **Sign in with <button label>**. **Delete** next to a link removes it.
+- Settings → **Single sign-on (OIDC)**: issuer URL (npme loads `<issuer>/.well-known/openid-configuration`; the issuer in it must match exactly), client ID, client secret (optional: leave it empty for a public client, npme always uses PKCE with S256) and the button label. Saving with the switch on checks the provider. Changing the issuer deletes the links of the old provider.
+- Register this redirect URI at the provider: `https://<admin domain>/api/v1/auth/oidc/callback`. Settings shows the exact address with a copy button. Scopes: `openid profile email`.
+- It works only through the admin domain over HTTPS, never on port 8081.
+- Two-factor login stays: with TOTP on, npme asks for the 6-digit code after the provider sign-in. You can try up to 5 times within 5 minutes; after the 5th wrong code, or when the time is over, sign in with the provider again.
+- The password and the passkeys stay valid. `npme reset-admin` deletes the OIDC links too (see [Recovery](#recovery)).
+- The audit log records `auth.login` with the method `oidc`, `auth.oidc_linked`, `auth.oidc_unlinked` and `settings.oidc_updated`.
+
+Examples (menu names depend on the version of your provider):
+
+| Provider | Issuer URL | Client type |
+|---|---|---|
+| Authelia | `https://auth.example.com` | OpenID Connect client, confidential (with secret) or public with PKCE |
+| Authentik | `https://auth.example.com/application/o/<slug>/` | OAuth2/OpenID provider, client type confidential or public; redirect URI mode "Strict" |
+| Keycloak | `https://auth.example.com/realms/<realm>` | OpenID Connect client; "Client authentication" on (confidential) or off with PKCE S256 |
+| Google | `https://accounts.google.com` | OAuth client of type "Web application" (confidential) |
 
 ## Configuration
 
@@ -1674,7 +1777,8 @@ Every GitHub release also has the SBOM of that image attached (`npme-X.Y.Z-sbom.
 
 Planned:
 
-- OIDC login, OAuth 2.1 for MCP and CrowdSec
+- CrowdSec: report npme's scanner blocks to CrowdSec, read npme's logs with CrowdSec (acquisition), AppSec and captcha
+- OIDC-only mode (turn the password login off) and OAuth clients that you register yourself
 - YAML export and import for more areas (notifications, uptime, status pages, sites, apps, git sources, feature settings)
 - App files in backups, and remote backup targets (S3, SFTP)
 - Security scanning: CVSS 4 scores, reachability and dev information for yarn and bun, and scanning of previews

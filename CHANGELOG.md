@@ -44,9 +44,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - NPM import from the API of a running Nginx Proxy Manager 2 (URL and login), next to archive, folder and database. The API does not return keys of uploaded certificates, DNS credentials and access list passwords.
 - Import of request history from an accesslog-collector into the analytics (days before npme's own data, day by day, resumable).
 - Event `backup.failed`, metrics `npme_backup_*` and `npme_backups_bytes`, and 8 MCP tools for backups and config (166 tools in total). The web UI has the pages **Backups** and **Export / import** (Administration); the page **Import from NPM** is now called **Import**.
+- OIDC login: the admin can sign in with an OpenID Connect provider (Authelia, Authentik, Keycloak, Google and others). Link the account on the Account page first; npme binds it to the issuer and subject, never to an e-mail address. It works only through the admin domain, keeps the two-factor code and leaves the password and passkeys valid. New Settings card "Single sign-on (OIDC)".
+- OAuth 2.1 for the MCP endpoint: clients such as Claude Code or a claude.ai connector discover npme (protected resource and authorization server metadata), identify themselves with a client ID metadata document or register themselves, and connect through a sign-in and a consent page with scopes and lifetime. Access tokens last 1 hour, refresh tokens are rotated, grants last at most 365 days (100 at most), appear on the Tokens page and can be revoked there. New Settings card "MCP clients (OAuth)" and the event `oauth.client_authorized`.
+- CrowdSec bouncer: npme takes ban decisions (IP addresses and ranges from /24 or /120) from the CrowdSec Local API and closes the connection of those addresses like the scanner blocker (answer 444, no reload). Never-block rules apply, an unreachable Local API keeps the current blocks and sends the event `crowdsec.lapi_unreachable`. New Settings card "CrowdSec". npme does not send anything to CrowdSec.
+- Metrics `npme_oauth_tokens_issued_total` and `npme_crowdsec_*`, and 13 MCP tools for single sign-on, OAuth clients and CrowdSec (179 tools in total).
 
 ### Changed
 
+- Requests to `/mcp` with a wrong or expired token are rate-limited per address (429 with `Retry-After`). A valid token is never slowed down.
+- `npme reset-admin` also deletes the OIDC links.
+- The Tokens page also lists the grants of OAuth clients (marked "OAuth"). No new scopes and no new environment variables; the Compose files and the Unraid template stay as they are.
+- Notification rules with the event type `*` (all events) also match `oauth.client_authorized` and `crowdsec.lapi_unreachable`.
 - The scopes `config:export` and `config:export-secrets` are used now (they existed before without an operation): `config:export` lists and creates backups and exports YAML without secrets, `config:export-secrets` downloads backups and exports YAML with secrets. `config:export` is in the `ai-agent` preset.
 - Notification rules with the event type `*` (all events) also match `security.vulnerabilities_found`.
 - The GitHub Actions workflow that npme generates for a site copies the lockfiles into `.npme/` of the output folder (served as 404), so the security scan sees them. Regenerate the workflow in the site's Deploy tab.

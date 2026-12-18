@@ -225,7 +225,7 @@ A passkey signs you in with the fingerprint, face or PIN of your device instead 
 
 ### Account page
 
-On the **Account** page you change your password, turn two-factor login on or off, and manage your passkeys. Changing the password logs out every other browser.
+On the **Account** page you change your password, turn two-factor login on or off, and manage your passkeys and linked sign-in accounts. Changing the password logs out every other browser.
 
 ### Close port 8081 completely
 
@@ -255,6 +255,32 @@ Open **Errors** to see every failed request (status 500 or higher) with its caus
 ### Security scans
 
 npme checks the packages of your sites and apps (from their lockfiles, for example `package-lock.json` or `composer.lock`) for known vulnerabilities, once a day and after every deploy. Open **Security** in the menu to see the findings, with the severity and the version that fixes them; sites and apps show a badge too, and the dashboard has a card. Only the name and version of each package go to OSV.dev, never the names of your sites, apps or hosts. Settings → **Security scanning** sets from which severity you are notified (send `New vulnerabilities found` to a channel in **Notifications**) and lists packages that are never checked, for example your private `@your-company/*` packages. A static site needs its lockfile in a `.npme` folder (the generated GitHub Actions workflow and `npme deploy --lockfile` do this). Details are in the [README](../README.md#security-scanning).
+
+### Sign in with your identity provider
+
+If you already use an identity provider (for example Authelia, Authentik, Keycloak or Google), you can sign in to npme with it instead of the password. npme has one admin account; the provider only proves who you are.
+
+1. At your provider, create a client (an "OpenID Connect" or "OAuth" application). As redirect URI enter the address that npme shows in **Settings → Single sign-on (OIDC)**, for example `https://npme.example.com/api/v1/auth/oidc/callback`. Note the client ID and, if the provider gives one, the client secret.
+2. In npme open **Settings → Single sign-on (OIDC)**, turn on **Sign in with a provider**, enter the **Issuer URL** (for example `https://auth.example.com`), the **Client ID**, the **Client secret** (leave it empty for a public client) and a **Button label**, and press **Save**. npme checks the provider when you save.
+3. Open the **Account** page, find **Single sign-on** and press **Link** (the button carries your button label). Sign in at the provider. Back in npme you see "Account linked".
+4. Sign out. The login page now shows **Sign in with** and your button label. If two-factor login is on, npme still asks for the 6-digit code after the provider.
+
+This works only on your admin domain over HTTPS, not on port 8081. Your password and passkeys keep working. If something goes wrong, `npme reset-admin` deletes the links (see [troubleshooting](#i-forgot-my-password-lost-my-phone-two-factor-login-or-my-passkey)). Details are in the [README](../README.md#single-sign-on-oidc).
+
+### Connect an AI agent (MCP) with OAuth
+
+An AI client such as Claude Code or a connector in claude.ai can use npme without a pasted token.
+
+1. Take the MCP address of npme: your admin domain plus `/mcp`, for example `https://npme.example.com/mcp`. Settings → **MCP clients (OAuth)** shows it.
+2. Add it in the client. Claude Code: `claude mcp add --transport http npme https://npme.example.com/mcp`, then authenticate with `/mcp`. claude.ai and Claude Desktop: add a custom connector with this address.
+3. The browser opens npme. Sign in if needed. The page **Connect an MCP client** shows who asks and what for. Tick the permissions you allow, choose **Access lasts** and press **Approve**.
+4. You can revoke access at any time on the **Tokens** page (the entry marked "OAuth"), and **Settings → MCP clients (OAuth)** lists the known clients.
+
+The client must be able to reach your admin domain: a connector in a cloud service needs an admin domain that is reachable from the internet. If the admin host has an access list with users and passwords, it removes the login header and OAuth does not work through it. Details and limits are in the [README](../README.md#connect-with-oauth).
+
+### Block addresses with CrowdSec (optional)
+
+If you run CrowdSec, npme can close the connection of addresses that CrowdSec bans. Create a key with `docker exec crowdsec cscli bouncers add npme`, then enter the Local API address (for example `http://crowdsec:8080`) and the key in **Settings → CrowdSec**. npme only reads the decisions. Details are in the [README](../README.md#crowdsec).
 
 ### Put a website online
 
@@ -362,7 +388,7 @@ docker exec -it npme npme reset-admin
 
 On Unraid: **Docker** tab → npme icon → **Console**, then run `npme reset-admin`.
 
-It prints a new password once (it is not stored in any log, so copy it now). It also turns two-factor login off, deletes all passkeys, logs out every browser and opens port 8081 for your network again. Log in with the new password and change it on the **Account** page.
+It prints a new password once (it is not stored in any log, so copy it now). It also turns two-factor login off, deletes all passkeys and single sign-on links, logs out every browser and opens port 8081 for your network again. Log in with the new password and change it on the **Account** page.
 
 - If the login then answers "too many attempts" (HTTP 429), wait 15 minutes or restart the container.
 - API tokens are not changed. Check them on the **Tokens** page and revoke the ones you do not know.
