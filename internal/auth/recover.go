@@ -11,9 +11,18 @@ import (
 
 // ResetAdmin gives the admin account (the only user: the oldest by created_at) a new password, turns TOTP off,
 // deletes its passkeys, OIDC links and ends all its sessions, and revokes every OAuth grant (MCP clients) with
-// its access and refresh tokens, in one transaction. API tokens stay. It returns ErrNotFound when no user exists.
+// its access and refresh tokens, in one transaction. API tokens stay unless o.RevokeTokens is set. With
+// o.AdminPortOnly nothing of the account changes (password is ignored, the returned User is empty): only the
+// tokens are revoked when o.RevokeTokens is set. It returns ErrNotFound when no user exists.
 // It needs no master key: the sealed TOTP secret is deleted, not decrypted.
-func ResetAdmin(ctx context.Context, s *store.Store, password string) (User, error) {
+func ResetAdmin(ctx context.Context, s *store.Store, password string, o ResetOptions) (User, error) {
+	if o.AdminPortOnly {
+		if o.RevokeTokens {
+			err := revokeAPITokens(ctx, s)
+			return User{}, err
+		}
+		return User{}, nil
+	}
 	if err := checkPassword(password); err != nil {
 		return User{}, err
 	}
@@ -67,8 +76,28 @@ func ResetAdmin(ctx context.Context, s *store.Store, password string) (User, err
 	if _, err := tx.ExecContext(ctx, "DELETE FROM oauth_tokens"); err != nil {
 		return User{}, err
 	}
+	if o.RevokeTokens {
+		if _, err := tx.ExecContext(ctx, s.Rebind("UPDATE api_tokens SET revoked_at = ? WHERE kind = 'api' AND revoked_at IS NULL"),
+			time.Now().UTC().UnixMilli()); err != nil {
+			return User{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return User{}, err
 	}
 	return u, nil
+}
+
+// ResetOptions are the opt-in parts of ResetAdmin.
+type ResetOptions struct {
+	// AdminPortOnly leaves the account alone (no new password, TOTP, passkeys, links, sessions or grants).
+	AdminPortOnly bool
+	// RevokeTokens also revokes every API token (kind "api"; OAuth grants are revoked by a full reset anyway).
+	RevokeTokens bool
+}
+
+func revokeAPITokens(ctx context.Context, s *store.Store) error {
+	_, err := s.DB.ExecContext(ctx, s.Rebind("UPDATE api_tokens SET revoked_at = ? WHERE kind = 'api' AND revoked_at IS NULL"),
+		time.Now().UTC().UnixMilli())
+	return err
 }

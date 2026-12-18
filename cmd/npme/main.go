@@ -129,7 +129,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: npme <serve|genkey|openapi|healthcheck|reset-admin [--admin-port-only]|backup [--analytics]|"+
+	fmt.Fprintln(os.Stderr, "usage: npme <serve|genkey|openapi|healthcheck|reset-admin [--admin-port-only] [--revoke-tokens]|backup [--analytics]|"+
 		"restore <file> [--analytics] [--yes]|deploy --site <site>|--app <app> <folder|archive>|version>")
 }
 
@@ -161,17 +161,21 @@ func genkey(w io.Writer) error {
 	return err
 }
 
-// resetAdmin is "npme reset-admin [--admin-port-only]". It works while npme runs (a second process on the same
+// resetAdmin is "npme reset-admin [--admin-port-only] [--revoke-tokens]". It works while npme runs (a second process on the same
 // database) and while it is stopped. It always sets the admin port access to network (the server re-reads it
 // within 30 s). Without --admin-port-only it also gives the admin a new random password, which it writes to out
 // only (never to a log or the audit log), turns TOTP off, deletes all passkeys and ends all sessions.
 func resetAdmin(ctx context.Context, getenv func(string) string, args []string, out io.Writer) error {
-	portOnly := false
+	portOnly, revokeTokens := false, false
 	for _, a := range args {
-		if a != "--admin-port-only" && a != "-admin-port-only" {
-			return fmt.Errorf("unknown argument %q (usage: npme reset-admin [--admin-port-only])", a)
+		switch a {
+		case "--admin-port-only", "-admin-port-only":
+			portOnly = true
+		case "--revoke-tokens", "-revoke-tokens":
+			revokeTokens = true
+		default:
+			return fmt.Errorf("unknown argument %q (usage: npme reset-admin [--admin-port-only] [--revoke-tokens])", a)
 		}
-		portOnly = true
 	}
 	cfg, err := config.Load(getenv)
 	if err != nil {
@@ -209,6 +213,7 @@ func resetAdmin(ctx context.Context, getenv func(string) string, args []string, 
 	}
 
 	// record writes the audit entry; it never contains the password.
+	var revoked int
 	record := func(userID string, loginReset bool) error {
 		targetKind := ""
 		if userID != "" {
@@ -216,7 +221,7 @@ func resetAdmin(ctx context.Context, getenv func(string) string, args []string, 
 		}
 		actor := authz.Principal{Kind: authz.PrincipalSystem, Label: "npme reset-admin"}
 		return audit.NewLogger(st, time.Now).Record(ctx, actor, "local", "auth.admin_reset", targetKind, userID,
-			map[string]any{"admin_port": string(adminnet.AccessNetwork), "login_reset": loginReset})
+			map[string]any{"admin_port": string(adminnet.AccessNetwork), "login_reset": loginReset, "revoked_tokens": revoked})
 	}
 	const portLine = "Port 8081 accepts your local network again (within 30 seconds)."
 
@@ -233,12 +238,18 @@ func resetAdmin(ctx context.Context, getenv func(string) string, args []string, 
 	if err := adminnet.SaveAccess(ctx, st, adminnet.AccessNetwork); err != nil {
 		return fmt.Errorf("reset the admin port access: %w", err)
 	}
+	if revokeTokens {
+		// Counted just before the revocation (the audit entry names the number, never the tokens).
+		if err := st.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM api_tokens WHERE kind = 'api' AND revoked_at IS NULL").Scan(&revoked); err != nil {
+			return fmt.Errorf("count the API tokens: %w", err)
+		}
+	}
 	if !portOnly {
 		password, err := randomString(resetPasswordLength)
 		if err != nil {
 			return err
 		}
-		user, err = auth.ResetAdmin(ctx, st, password)
+		user, err = auth.ResetAdmin(ctx, st, password, auth.ResetOptions{RevokeTokens: revokeTokens})
 		if err != nil {
 			// The admin port is reset already: say so and record it.
 			_, _ = fmt.Fprintln(out, portLine)
@@ -256,8 +267,15 @@ func resetAdmin(ctx context.Context, getenv func(string) string, args []string, 
 			"Two-factor login, passkeys and single sign-on links were removed; all sessions ended.\n"+
 			"All OAuth grants (MCP clients) were revoked; approve the clients again.\n"+
 			"If sign-in answers 429, wait 15 minutes or restart npme.\n"+
-			"API tokens were not changed; review them under Tokens.\n",
-			user.Username, password); err != nil {
+			"%s\n",
+			user.Username, password, tokenLine(revokeTokens, revoked)); err != nil {
+			return err
+		}
+	} else if revokeTokens {
+		if _, err := auth.ResetAdmin(ctx, st, "", auth.ResetOptions{AdminPortOnly: true, RevokeTokens: true}); err != nil {
+			return fmt.Errorf("revoke the API tokens: %w", err)
+		}
+		if _, err := fmt.Fprintln(out, tokenLine(true, revoked)); err != nil {
 			return err
 		}
 	}
@@ -268,6 +286,13 @@ func resetAdmin(ctx context.Context, getenv func(string) string, args []string, 
 		return fmt.Errorf("the reset is done, but the audit entry could not be stored: %w", err)
 	}
 	return nil
+}
+
+func tokenLine(revoked bool, n int) string {
+	if revoked {
+		return fmt.Sprintf("%d API token(s) were revoked.", n)
+	}
+	return "API tokens were not changed; review them under Tokens."
 }
 
 // dataDirEnv is NPME_DATA_DIR (default /data), read before config.Load for the privilege drop.

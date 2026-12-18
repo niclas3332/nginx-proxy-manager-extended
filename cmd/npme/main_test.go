@@ -90,6 +90,7 @@ func newLockedOutDB(t *testing.T, withUser bool) string {
 		"INSERT INTO api_tokens (id, name, secret_hash, created_by, created_at, kind, oauth_client_id) VALUES ('grant-1', 'OAuth: client', 'h1', ?, 0, 'oauth', 'client-1')",
 		"INSERT INTO oauth_tokens (id, grant_id, kind, secret_hash, resource, created_at, expires_at) VALUES ('rt-1', 'grant-1', 'refresh', 'h2', 'https://npme.example.com/mcp', 0, 9999999999999)",
 		"INSERT INTO api_tokens (id, name, secret_hash, created_by, created_at) VALUES ('api-1', 'deploy', 'h3', ?, 0)",
+		"INSERT INTO api_tokens (id, name, secret_hash, created_by, created_at) VALUES ('api-2', 'ci', 'h4', ?, 0)",
 	} {
 		args := []any{}
 		if strings.Contains(q, "?") {
@@ -154,8 +155,8 @@ func TestResetAdmin(t *testing.T) {
 		if count(t, st, "SELECT COUNT(*) FROM api_tokens WHERE kind = 'oauth' AND revoked_at IS NULL") != 0 || count(t, st, "SELECT COUNT(*) FROM oauth_tokens") != 0 {
 			t.Error("an OAuth grant or its tokens are left")
 		}
-		if count(t, st, "SELECT COUNT(*) FROM api_tokens WHERE kind = 'api' AND revoked_at IS NULL") != 1 {
-			t.Error("the API token was revoked")
+		if count(t, st, "SELECT COUNT(*) FROM api_tokens WHERE kind = 'api' AND revoked_at IS NULL") != 2 {
+			t.Error("an API token was revoked")
 		}
 		if a := access(t, st); a != adminnet.AccessNetwork {
 			t.Errorf("access %q", a)
@@ -186,6 +187,31 @@ func TestResetAdmin(t *testing.T) {
 		}
 		if count(t, st, "SELECT COUNT(*) FROM users") != 0 {
 			t.Error("a user was created")
+		}
+	})
+
+	t.Run("revoke tokens", func(t *testing.T) {
+		for _, portOnly := range []bool{false, true} {
+			dir := newLockedOutDB(t, true)
+			args := []string{"--revoke-tokens"}
+			if portOnly {
+				args = append(args, "--admin-port-only")
+			}
+			if err := resetAdmin(ctx, testEnv(dir, testMasterKey), args, &bytes.Buffer{}); err != nil {
+				t.Fatal(err)
+			}
+			st := openTestStore(t, dir)
+			if n := count(t, st, "SELECT COUNT(*) FROM api_tokens WHERE kind = 'api' AND revoked_at IS NULL"); n != 0 {
+				t.Errorf("portOnly=%v: %d API tokens left", portOnly, n)
+			}
+			var details string
+			if err := st.DB.QueryRowContext(ctx, "SELECT details_json FROM audit_log WHERE action = 'auth.admin_reset'").Scan(&details); err != nil || !strings.Contains(details, `"revoked_tokens":2`) {
+				t.Errorf("portOnly=%v: audit %s %v", portOnly, details, err)
+			}
+			if portOnly && count(t, st, "SELECT COUNT(*) FROM sessions") != 1 {
+				t.Error("admin port only ended the sessions")
+			}
+			st.Close()
 		}
 	})
 

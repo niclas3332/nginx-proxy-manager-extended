@@ -32,8 +32,23 @@ describe("tarHeader", () => {
     expect(text(h, 0, 48)).toBe("ä".repeat(24));
   });
 
-  it("rejects a path that fits neither field", () => {
-    const path = "x".repeat(300);
+  it("writes a pax path for a 300-byte name", () => {
+    const path = "d/" + "x".repeat(298);
+    const enc = new TextEncoder();
+    const b = tarBytes([{ path, data: enc.encode("hello") }], 0);
+    expect(b[156]).toBe(0x78); // "x"
+    const len = parseInt(text(b, 124, 135), 8);
+    const record = text(b, 512, 512 + len);
+    expect(record).toBe(`${len} path=${path}\n`);
+    expect(parseInt(record, 10)).toBe(len);
+    // Record block, then the real header (typeflag 0) and its data.
+    expect(b[1024 + 156]).toBe(0x30);
+    expect(text(b, 1536, 1541)).toBe("hello");
+    expect(b.length).toBe(1536 + 512 + 1024);
+  });
+
+  it("rejects a path above 4096 bytes", () => {
+    const path = "x".repeat(4097);
     expect(() => tarHeader(path, 0, 0)).toThrow(path);
   });
 });
