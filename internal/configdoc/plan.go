@@ -603,7 +603,7 @@ func (p *planner) host(dh Host) {
 		TLS: hosts.TLSOptions{
 			ForceHTTPS: dh.TLS.ForceHTTPS, HTTP2: dh.TLS.HTTP2, HSTS: dh.TLS.HSTS, HSTSSubdomains: dh.TLS.HSTSSubdomains,
 		},
-		Privacy: dh.Privacy, DeployEndpoint: dh.DeployEndpoint, Snippet: dh.Snippet,
+		Privacy: dh.Privacy, DeployEndpoint: dh.DeployEndpoint, SecurityHeaders: dh.SecurityHeaders, Snippet: dh.Snippet,
 	}
 	if dp := dh.Proxy; dp != nil {
 		h.Proxy = &hosts.ProxyConfig{

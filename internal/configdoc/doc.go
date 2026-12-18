@@ -112,22 +112,23 @@ type Certificate struct {
 // means all enabled profiles, an empty list none. SnippetOmitted: the export left out the snippets (server and
 // location snippets); the import then keeps the stored ones.
 type Host struct {
-	Name           string          `yaml:"name"`
-	Kind           string          `yaml:"kind"`
-	Enabled        *bool           `yaml:"enabled,omitempty"`
-	Domains        []string        `yaml:"domains,omitempty"`
-	Proxy          *ProxyConfig    `yaml:"proxy,omitempty"`
-	Redirect       *RedirectConfig `yaml:"redirect,omitempty"`
-	Stream         *StreamConfig   `yaml:"stream,omitempty"`
-	AccessList     string          `yaml:"access_list,omitempty"`
-	Network        NetworkPolicy   `yaml:"network"`
-	ProxyProfiles  *[]string       `yaml:"proxy_profiles,omitempty"`
-	Certificate    string          `yaml:"certificate,omitempty"`
-	TLS            TLSOptions      `yaml:"tls,omitempty"`
-	Privacy        string          `yaml:"privacy,omitempty"`
-	DeployEndpoint bool            `yaml:"deploy_endpoint,omitempty"`
-	Snippet        string          `yaml:"snippet,omitempty"`
-	SnippetOmitted bool            `yaml:"snippet_omitted,omitempty"`
+	Name            string          `yaml:"name"`
+	Kind            string          `yaml:"kind"`
+	Enabled         *bool           `yaml:"enabled,omitempty"`
+	Domains         []string        `yaml:"domains,omitempty"`
+	Proxy           *ProxyConfig    `yaml:"proxy,omitempty"`
+	Redirect        *RedirectConfig `yaml:"redirect,omitempty"`
+	Stream          *StreamConfig   `yaml:"stream,omitempty"`
+	AccessList      string          `yaml:"access_list,omitempty"`
+	Network         NetworkPolicy   `yaml:"network"`
+	ProxyProfiles   *[]string       `yaml:"proxy_profiles,omitempty"`
+	Certificate     string          `yaml:"certificate,omitempty"`
+	TLS             TLSOptions      `yaml:"tls,omitempty"`
+	Privacy         string          `yaml:"privacy,omitempty"`
+	DeployEndpoint  bool            `yaml:"deploy_endpoint,omitempty"`
+	SecurityHeaders string          `yaml:"security_headers,omitempty"` // basic or strict; empty = none
+	Snippet         string          `yaml:"snippet,omitempty"`
+	SnippetOmitted  bool            `yaml:"snippet_omitted,omitempty"`
 }
 
 // ProxyConfig forwards requests to an upstream.

@@ -207,7 +207,7 @@ func exportHost(h hosts.Host, names map[string]string, secrets bool) (Host, erro
 		TLS: TLSOptions{
 			ForceHTTPS: h.TLS.ForceHTTPS, HTTP2: h.TLS.HTTP2, HSTS: h.TLS.HSTS, HSTSSubdomains: h.TLS.HSTSSubdomains,
 		},
-		Privacy: h.Privacy, DeployEndpoint: h.DeployEndpoint, Snippet: h.Snippet,
+		Privacy: h.Privacy, DeployEndpoint: h.DeployEndpoint, SecurityHeaders: h.SecurityHeaders, Snippet: h.Snippet,
 	}
 	var err error
 	if h.AccessListID != "" {
