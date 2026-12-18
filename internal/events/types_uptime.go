@@ -9,7 +9,7 @@ func init() {
 	Register(Type{
 		ID: MonitorDown, Name: "Monitor down", Severity: Warning, HostScoped: true,
 		Description: "An uptime monitor is down.",
-		Fields:      []string{"monitor_id", "monitor_name", "monitor_type", "cause", "started_at"},
+		Fields:      []string{"monitor_id", "monitor_name", "monitor_type", "cause", "started_at", "reminder"},
 	})
 	Register(Type{
 		ID: MonitorUp, Name: "Monitor up again", Severity: Info, HostScoped: true,

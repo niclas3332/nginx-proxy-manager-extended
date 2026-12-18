@@ -21,7 +21,8 @@ const (
 	retryAfter    = 30 * time.Second // next check while 0 < failures < threshold (at most the interval)
 	firstRunMax   = 60 * time.Second // first check after start or resume within min(interval, 60 s)
 	flapTickEvery = 30 * time.Second
-	maxWait       = time.Minute // the loop wakes up at least this often
+	reminderEvery = 15 * time.Minute // the smallest repeat_minutes of a rule; the rule decides the real cadence
+	maxWait       = time.Minute      // the loop wakes up at least this often
 )
 
 type entry struct {
@@ -33,6 +34,7 @@ type entry struct {
 	running          bool
 	idle             chan struct{} // closed when the running check ends
 	lastDownNotified time.Time     // memory only (Ruling 15)
+	lastReminder     time.Time     // memory only: last down event or reminder of the open incident, or the load
 	hostDisabled     bool
 	applied          uint64  // outcomes applied so far
 	lastRes          Result  // of the last applied outcome
@@ -185,7 +187,7 @@ func (s *scheduler) load(ctx context.Context) error {
 		if s.states[m.ID] != nil { // added by upsert meanwhile
 			continue
 		}
-		e := &entry{m: m, st: monitorState{State: m.State, Since: m.StateSince, Failures: m.Failures}, next: s.firstRun(now, m.Interval)}
+		e := &entry{m: m, st: monitorState{State: m.State, Since: m.StateSince, Failures: m.Failures}, next: s.firstRun(now, m.Interval), lastReminder: now}
 		if inc, ok := attached[m.ID]; ok {
 			e.st.IncidentID, e.st.Notified, e.cause = inc.ID, inc.Notified, inc.Cause
 		}
@@ -453,7 +455,7 @@ func (s *scheduler) apply(e *entry, o Outcome, at time.Time) Result {
 		st.IncidentID = uuid.Must(uuid.NewV7()).String()
 		inc := &Incident{ID: st.IncidentID, MonitorID: id, StartedAt: at, Cause: o.Error}
 		if e.lastDownNotified.IsZero() || at.Sub(e.lastDownNotified) >= flapGuard {
-			st.Notified, inc.Notified, e.lastDownNotified = true, true, at
+			st.Notified, inc.Notified, e.lastDownNotified, e.lastReminder = true, true, at, at
 			r.Resolve = [][2]string{{events.MonitorUp, id}}
 			r.Publish = []events.Event{downEvent(e.m, at, o.Error, at)}
 		}
@@ -509,20 +511,28 @@ func (s *scheduler) apply(e *entry, o Outcome, at time.Time) Result {
 }
 
 // flapTick publishes the down event of an open, not notified incident once the last down event of its monitor is
-// at least 15 minutes old (Ruling 15).
+// at least 15 minutes old (Ruling 15). For a notified open incident it publishes a reminder every 15 minutes; the
+// notification rules decide which reminders are sent.
 func (s *scheduler) flapTick(_ context.Context) {
 	now := s.stamp()
 	defer s.drain()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, e := range s.states {
-		if e.st.State != StateDown || e.st.IncidentID == "" || e.st.Notified {
+		if e.st.State != StateDown || e.st.IncidentID == "" {
+			continue
+		}
+		if e.st.Notified {
+			if now.Sub(e.lastReminder) >= reminderEvery {
+				e.lastReminder = now
+				s.queue(record{Monitor: e.m, Publish: []events.Event{reminderEvent(e.m, e.st.Since, e.cause, now)}})
+			}
 			continue
 		}
 		if !e.lastDownNotified.IsZero() && now.Sub(e.lastDownNotified) < flapGuard {
 			continue
 		}
-		e.st.Notified, e.lastDownNotified = true, now
+		e.st.Notified, e.lastDownNotified, e.lastReminder = true, now, now
 		s.queue(record{
 			Monitor: e.m, NotifyID: e.st.IncidentID,
 			Resolve: [][2]string{{events.MonitorUp, e.m.ID}},
@@ -553,7 +563,7 @@ func downEvent(m Monitor, since time.Time, cause string, at time.Time) events.Ev
 		Message: m.Name + " is down since " + utcText(since) + ": " + cause + ".",
 		Fields: map[string]string{
 			"monitor_id": m.ID, "monitor_name": m.Name, "monitor_type": string(m.Type), "cause": cause,
-			"started_at": since.UTC().Format(time.RFC3339),
+			"started_at": since.UTC().Format(time.RFC3339), "reminder": "false",
 		},
 		Path: "/uptime/monitors/" + m.ID,
 		Time: at,
@@ -561,6 +571,16 @@ func downEvent(m Monitor, since time.Time, cause string, at time.Time) events.Ev
 	if m.HostID != "" {
 		e.HostIDs = []string{m.HostID}
 	}
+	return e
+}
+
+// reminderEvent builds the uptime.monitor_down reminder of an outage that is still open at at.
+func reminderEvent(m Monitor, since time.Time, cause string, at time.Time) events.Event {
+	e := downEvent(m, since, cause, at)
+	e.Repeat = true
+	e.Title = "Still down: " + m.Name
+	e.Message = m.Name + " is down since " + utcText(since) + " (" + at.Sub(since).Round(time.Second).String() + "): " + cause + "."
+	e.Fields["reminder"] = "true"
 	return e
 }
 

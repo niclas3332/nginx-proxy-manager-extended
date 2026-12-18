@@ -430,6 +430,49 @@ func TestScheduler(t *testing.T) {
 	})
 }
 
+// TestUptimeReminder: a monitor that stays down gets a reminder every 15 minutes, none after it is up again.
+func TestUptimeReminder(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+		clock := &fakeClock{t: t0}
+		e := &schedEnv{t: t, ctx: context.Background(), st: st, repo: NewRepo(st, clock.now), clock: clock, sc: &script{t: t, q: map[string][]Outcome{}}}
+		m1 := e.monitor(schedMonitor("m1", "h1", 1))
+		pub := &recPub{}
+		s, w := e.newScheduler(pub, nil)
+		if err := s.load(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+		e.checkAt(s, w, t0, m1.ID, Outcome{MS: 12, StatusCode: 503, Error: "HTTP 503"})
+		if _, evs := pub.take(); len(evs) != 1 || evs[0].Repeat || evs[0].Fields["reminder"] != "false" {
+			t.Fatalf("down event: %+v", evs)
+		}
+		tick := func(at time.Time) []events.Event {
+			t.Helper()
+			e.clock.set(at)
+			s.flapTick(e.ctx)
+			e.flush(w)
+			_, evs := pub.take()
+			return evs
+		}
+		if evs := tick(t0.Add(14 * time.Minute)); len(evs) != 0 {
+			t.Fatalf("reminder before 15 min: %+v", evs)
+		}
+		evs := tick(t0.Add(15 * time.Minute))
+		if len(evs) != 1 || !evs[0].Repeat || evs[0].Type != events.MonitorDown || evs[0].Key != m1.ID ||
+			evs[0].Title != "Still down: m1" || evs[0].Fields["reminder"] != "true" ||
+			evs[0].Message != "m1 is down since 2026-12-17 10:00:00 UTC (15m0s): HTTP 503." {
+			t.Fatalf("reminder: %+v", evs)
+		}
+		e.checkAt(s, w, t0.Add(16*time.Minute), m1.ID, Outcome{OK: true, MS: 20, StatusCode: 200})
+		if _, evs := pub.take(); len(evs) != 1 || evs[0].Type != events.MonitorUp {
+			t.Fatalf("up: %+v", evs)
+		}
+		if evs := tick(t0.Add(31 * time.Minute)); len(evs) != 0 {
+			t.Fatalf("reminder after up: %+v", evs)
+		}
+	})
+}
+
 // TestSchedulerLoad: a monitor stored as paused never makes the loop wait for a past time, and load closes stray
 // open incidents.
 func TestSchedulerLoad(t *testing.T) {

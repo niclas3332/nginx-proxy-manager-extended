@@ -281,7 +281,12 @@ func minuteOfDay(hhmm string) (int, bool) {
 	return h*60 + m, true
 }
 
-// handle stores an event with its deliveries in one transaction, or clears the deduplication of a resolve.
+// errRepeatNotSent rolls back a repeat event that no rule sends.
+var errRepeatNotSent = errors.New("repeat event not sent")
+
+// handle stores an event with its deliveries in one transaction, or clears the deduplication of a resolve. A
+// repeat event (a reminder of an open condition) is stored only when a rule sends it, and only with the deliveries
+// of the sending rules.
 func (s *Service) handle(ctx context.Context, op queued) error {
 	if op.resolve {
 		return s.repo.ClearDedup(ctx, s.st.DB, op.typ, op.key)
@@ -331,8 +336,12 @@ func (s *Service) handle(ctx context.Context, op queued) error {
 			if err != nil {
 				return err
 			}
+			send := decide(r, last, found, now)
+			if op.event.Repeat && !send {
+				continue
+			}
 			status, reason, next := "suppressed", "duplicate", time.Time{}
-			if decide(r, last, found, now) {
+			if send {
 				if err := s.repo.MarkSent(ctx, tx, r.ID, ev.Type, ev.Key, now); err != nil {
 					return err
 				}
@@ -356,8 +365,14 @@ func (s *Service) handle(ctx context.Context, op queued) error {
 				}
 			}
 		}
+		if op.event.Repeat && !pending {
+			return errRepeatNotSent
+		}
 		return nil
 	})
+	if errors.Is(err, errRepeatNotSent) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}

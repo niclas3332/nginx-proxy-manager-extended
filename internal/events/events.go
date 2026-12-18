@@ -49,6 +49,8 @@ type Event struct {
 	Fields   map[string]string // values cut to 1000 characters; never secrets
 	Path     string            // admin UI path ("/certificates/<id>"), "" for none
 	Time     time.Time         // zero = now
+	// Repeat marks a reminder of a condition that is still open: it is stored only when a rule sends it.
+	Repeat bool
 }
 
 // QueueSize is the length of the publisher queue: Publish and Resolve never block, a full queue drops. 2048 holds

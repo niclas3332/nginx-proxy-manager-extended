@@ -378,6 +378,72 @@ func TestDispatch(t *testing.T) {
 	})
 }
 
+// TestRepeatEventStoredOnlyWhenSent: a repeat event that no rule sends leaves no row; one that a rule sends is
+// stored with its pending delivery.
+func TestRepeatEventStoredOnlyWhenSent(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		box, err := secretbox.New([]byte("0123456789abcdef0123456789abcdef"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t0 := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+		clk := &testClock{t: t0}
+		svc := New(Options{
+			Store: s, Box: box, Audit: audit.NewLogger(s, clk.now), Location: time.UTC, Version: "1.0.0", Now: clk.now,
+			Hosts: fakeHostLister{{ID: "h1", Name: "One", Kind: hosts.KindProxy}, {ID: "h2", Name: "Two", Kind: hosts.KindProxy}},
+			Log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		ch, err := svc.CreateChannel(ctx, dispatchActor, Channel{Name: "a", Type: "webhook", Enabled: true,
+			Config: map[string]string{"format": "json"}, Secrets: map[string]string{"url": "https://hooks.example.test/a"}}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rule := func(name, hostID string, repeat int) Rule {
+			r, err := svc.CreateRule(ctx, dispatchActor, Rule{Name: name, Enabled: true, EventTypes: []string{events.MonitorDown},
+				HostIDs: []string{hostID}, ChannelIDs: []string{ch.ID}, RepeatMinutes: repeat}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return r
+		}
+		r0, r15 := rule("never", "h1", 0), rule("quarter", "h2", 15)
+		if err := svc.repo.MarkSent(ctx, s.DB, r0.ID, events.MonitorDown, "m1", t0); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.repo.MarkSent(ctx, s.DB, r15.ID, events.MonitorDown, "m2", t0); err != nil {
+			t.Fatal(err)
+		}
+		count := func(table string) int {
+			t.Helper()
+			var n int
+			if err := s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			return n
+		}
+		clk.set(t0.Add(16 * time.Minute))
+		reminder := func(key, hostID string) {
+			t.Helper()
+			svc.Publish(events.Event{Type: events.MonitorDown, Key: key, Title: "Still down", HostIDs: []string{hostID}, Repeat: true})
+			if err := svc.handle(ctx, <-svc.queue); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		reminder("m1", "h1")
+		if ev, d := count("notify_events"), count("notify_deliveries"); ev != 0 || d != 0 {
+			t.Fatalf("not sent: %d events, %d deliveries", ev, d)
+		}
+		reminder("m2", "h2")
+		list, err := svc.ListEvents(ctx, 10, nil, "")
+		if err != nil || len(list) != 1 || len(list[0].Deliveries) != 1 || list[0].Deliveries[0].RuleID != r15.ID ||
+			list[0].Deliveries[0].Status != "pending" {
+			t.Fatalf("sent: %+v %v", list, err)
+		}
+	})
+}
+
 // A channel whose sealed secrets cannot be opened blocks nothing: events are stored, other channels deliver,
 // its own delivery fails, and it can be listed and deleted.
 func TestUnreadableChannelSecrets(t *testing.T) {

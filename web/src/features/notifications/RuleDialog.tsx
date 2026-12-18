@@ -359,7 +359,7 @@ function RuleForm({
         render={({ field }) => (
           <FormField
             label="Repeat"
-            help="How often the same event notifies again while it lasts. Never: once per event."
+            help="Sends the event again while the problem lasts, for example while a monitor stays down."
           >
             <Select
               value={field.value}
