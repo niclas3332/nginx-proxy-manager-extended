@@ -391,8 +391,9 @@ func TestRepeatEventStoredOnlyWhenSent(t *testing.T) {
 		clk := &testClock{t: t0}
 		svc := New(Options{
 			Store: s, Box: box, Audit: audit.NewLogger(s, clk.now), Location: time.UTC, Version: "1.0.0", Now: clk.now,
-			Hosts: fakeHostLister{{ID: "h1", Name: "One", Kind: hosts.KindProxy}, {ID: "h2", Name: "Two", Kind: hosts.KindProxy}},
-			Log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+			Hosts: fakeHostLister{{ID: "h1", Name: "One", Kind: hosts.KindProxy}, {ID: "h2", Name: "Two", Kind: hosts.KindProxy},
+				{ID: "h3", Name: "Three", Kind: hosts.KindProxy}},
+			Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		})
 		ch, err := svc.CreateChannel(ctx, dispatchActor, Channel{Name: "a", Type: "webhook", Enabled: true,
 			Config: map[string]string{"format": "json"}, Secrets: map[string]string{"url": "https://hooks.example.test/a"}}, false)
@@ -440,6 +441,28 @@ func TestRepeatEventStoredOnlyWhenSent(t *testing.T) {
 		if err != nil || len(list) != 1 || len(list[0].Deliveries) != 1 || list[0].Deliveries[0].RuleID != r15.ID ||
 			list[0].Deliveries[0].Status != "pending" {
 			t.Fatalf("sent: %+v %v", list, err)
+		}
+
+		// Reminders inside the rule's quiet hours are dropped, not held for the quiet end; the first one after
+		// the quiet end is sent.
+		rq, err := svc.CreateRule(ctx, dispatchActor, Rule{Name: "quiet", Enabled: true, EventTypes: []string{events.MonitorDown},
+			HostIDs: []string{"h3"}, ChannelIDs: []string{ch.ID}, RepeatMinutes: 15, QuietStart: "10:00", QuietEnd: "12:00"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.repo.MarkSent(ctx, s.DB, rq.ID, events.MonitorDown, "m3", t0); err != nil {
+			t.Fatal(err)
+		}
+		reminder("m3", "h3")
+		clk.set(t0.Add(32 * time.Minute))
+		reminder("m3", "h3")
+		if ev, d := count("notify_events"), count("notify_deliveries"); ev != 1 || d != 1 {
+			t.Fatalf("quiet hours: %d events, %d deliveries", ev, d)
+		}
+		clk.set(t0.Add(2*time.Hour + 5*time.Minute))
+		reminder("m3", "h3")
+		if ev, d := count("notify_events"), count("notify_deliveries"); ev != 2 || d != 2 {
+			t.Fatalf("after quiet hours: %d events, %d deliveries", ev, d)
 		}
 	})
 }

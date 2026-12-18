@@ -340,16 +340,25 @@ func (s *Service) handle(ctx context.Context, op queued) error {
 			if op.event.Repeat && !send {
 				continue
 			}
+			// Critical events ignore quiet hours; a reminder has the severity of its first event.
+			var quietEnd time.Time
+			quiet := false
+			if send && r.QuietStart != "" && ev.Severity != events.Critical {
+				quietEnd, quiet = quietUntil(r.QuietStart, r.QuietEnd, now, s.loc)
+			}
+			if op.event.Repeat && quiet {
+				// A reminder inside the rule's quiet hours is dropped, not held: held reminders would all go out at
+				// the quiet end. The first reminder after the quiet end is sent (nothing was marked sent).
+				continue
+			}
 			status, reason, next := "suppressed", "duplicate", time.Time{}
 			if send {
 				if err := s.repo.MarkSent(ctx, tx, r.ID, ev.Type, ev.Key, now); err != nil {
 					return err
 				}
 				status, reason, next = "pending", "", now
-				if r.QuietStart != "" && ev.Severity != events.Critical {
-					if until, quiet := quietUntil(r.QuietStart, r.QuietEnd, now, s.loc); quiet {
-						reason, next = "quiet_hours", until
-					}
+				if quiet {
+					reason, next = "quiet_hours", quietEnd
 				}
 			}
 			for _, c := range targets {
