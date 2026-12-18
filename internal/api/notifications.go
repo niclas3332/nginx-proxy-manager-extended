@@ -34,7 +34,7 @@ func notifyError(ctx context.Context, log *slog.Logger, err error) error {
 	case errors.Is(err, hosts.ErrNameTaken):
 		return Err(http.StatusConflict, "name_taken", "The name is already taken.", "Choose another name.")
 	case errors.Is(err, notify.ErrInUse):
-		return Err(http.StatusConflict, "in_use", err.Error(), "Remove it from the rules that use it first.")
+		return Err(http.StatusConflict, "in_use", "A rule uses this channel.", "Remove it from the rules that use it first.")
 	case errors.Is(err, notify.ErrRateLimited):
 		return huma.ErrorWithHeaders(
 			Err(http.StatusTooManyRequests, "rate_limited", "Too many test messages: at most 10 per minute.",

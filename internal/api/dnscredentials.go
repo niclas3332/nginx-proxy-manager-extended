@@ -49,7 +49,7 @@ func certsError(ctx context.Context, log *slog.Logger, err error) error {
 		return Err(http.StatusNotFound, "not_found", "Not found.",
 			"List the objects with the matching GET endpoint to find the ID.")
 	case errors.Is(err, certs.ErrInUse):
-		return Err(http.StatusConflict, "in_use", err.Error(),
+		return Err(http.StatusConflict, "in_use", "It is still in use.",
 			"Remove it from the hosts or certificates that use it first.")
 	case errors.Is(err, hosts.ErrConflict):
 		return Err(http.StatusConflict, "conflict", err.Error(), "Load the object again and repeat the change.")
