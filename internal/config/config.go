@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -52,6 +53,8 @@ type Config struct {
 	Apps bool // NPME_APPS=on: apps mode (Node.js and PHP apps); default off
 
 	SecurityScan bool // false (NPME_SECURITY_SCAN=off): no request to OSV.dev, wins over the stored setting
+
+	BackupDir string // NPME_BACKUP_DIR: absolute, default <data>/backups
 }
 
 const defaultStreamModule = "/usr/lib/nginx/modules/ngx_stream_module.so"
@@ -84,6 +87,9 @@ func Load(getenv func(string) string) (Config, error) {
 
 	var err error
 	if cfg.DBDSN, err = fileOrEnv(getenv, "NPME_DB_DSN"); err != nil {
+		return Config{}, err
+	}
+	if cfg.BackupDir, err = loadBackupDir(getenv("NPME_BACKUP_DIR"), cfg.DataDir, cfg.RunDir); err != nil {
 		return Config{}, err
 	}
 	if cfg.HTTPPort, err = loadPort(getenv, "NPME_HTTP_PORT", "8080"); err != nil {
@@ -207,6 +213,36 @@ func firstNameserver(path string) string {
 		}
 	}
 	return ""
+}
+
+// loadBackupDir returns NPME_BACKUP_DIR, default <data>/backups. Another folder must be absolute and outside the data
+// folder and NPME_RUN_DIR: npme removes or replaces folders there (import, restore, sites) and the run dir is often RAM.
+func loadBackupDir(v, dataDir, runDir string) (string, error) {
+	data, err := filepath.Abs(dataDir)
+	if err != nil {
+		return "", fmt.Errorf("NPME_DATA_DIR: %w", err)
+	}
+	def := filepath.Join(data, "backups")
+	if v == "" {
+		return def, nil
+	}
+	if !filepath.IsAbs(v) {
+		return "", fmt.Errorf("invalid NPME_BACKUP_DIR %q (use an absolute path)", v)
+	}
+	dir := filepath.Clean(v)
+	if dir == def {
+		return dir, nil
+	}
+	run, err := filepath.Abs(runDir)
+	if err != nil {
+		return "", fmt.Errorf("NPME_RUN_DIR: %w", err)
+	}
+	for _, base := range []string{data, run} {
+		if rel, err := filepath.Rel(base, dir); err == nil && filepath.IsLocal(rel) {
+			return "", fmt.Errorf("invalid NPME_BACKUP_DIR %q (use %s or a folder outside NPME_DATA_DIR and NPME_RUN_DIR)", v, def)
+		}
+	}
+	return dir, nil
 }
 
 // loadSwitch reads an on|off env var; empty means on.

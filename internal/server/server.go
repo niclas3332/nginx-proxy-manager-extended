@@ -31,6 +31,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/backup"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/buildq"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
@@ -79,6 +80,10 @@ const (
 )
 
 var cloudflareClient = &http.Client{Timeout: 30 * time.Second}
+
+// ErrRestart is returned by Run after a normal shutdown that a confirmed restore asked for: npme serve applies the
+// restore and calls Run again in the same process.
+var ErrRestart = errors.New("server: restart requested")
 
 // Run starts the admin server and blocks until ctx is done or the server fails.
 // The bound address is sent on ready (if not nil) once the listener is open.
@@ -241,11 +246,15 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// Analytics: the database closes after the analytics service has stored its last rows (this defer runs after
 	// the background defer below). The hooks are set before the first Apply (startNginx).
 	m := metrics.New()
-	an, adb := openAnalytics(ctx, cfg, dataDir, st, auditLog, m, log)
+	an, adb, geo := openAnalytics(ctx, cfg, dataDir, st, auditLog, m, log)
 	if adb != nil {
 		defer func() {
 			if err := adb.Close(); err != nil {
 				log.Error("close analytics database", "error", err)
+			}
+			// a restart (ErrRestart) runs Run again: the GeoIP files of this run are closed
+			if err := geo.Close(); err != nil {
+				log.Error("close GeoIP databases", "error", err)
 			}
 		}()
 	}
@@ -371,6 +380,23 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if err := buildsSvc.Load(ctx); err != nil {
 		log.Error("git builds: files could not be prepared", "dir", buildsDir, "error", err)
 	}
+	// Backups (P16a): the backup folder exists and the spool of an earlier run is gone before any request (an upload
+	// spools there). A confirmed restore calls Restart: the main wait below ends this run like a stop, Run returns
+	// ErrRestart and npme serve applies the restore before it calls Run again. Backup events go to notify directly.
+	backupEng, err := BackupEngine(cfg, log)
+	if err != nil {
+		return err
+	}
+	backupEng.DB.AnalyticsEnabled = adb != nil
+	if err := prepareBackupDir(backupEng); err != nil {
+		log.Error("backups: the backup folder cannot be prepared (check NPME_BACKUP_DIR)", "dir", backupEng.Paths.BackupDir, "error", err)
+	}
+	restart := make(chan struct{})
+	var restartOnce sync.Once
+	backupSvc := backup.NewService(backup.Options{
+		Engine: backupEng, Store: st, Audit: auditLog, Events: notifySvc, Metrics: m,
+		Restart: func() { restartOnce.Do(func() { close(restart) }) }, Now: now, Log: log,
+	})
 	// The error service turns reload and certificate events into system error rows; notify sends them.
 	pub := events.Tee(notifySvc, errs)
 	svc.SetEvents(pub)
@@ -415,7 +441,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// worker and the session sweeper stop. Then the uptime service stops its checks and its writer stores the queued
 	// records and publishes their events, then the other event producers stop (spike evaluation, scanner block worker,
 	// which publishes an open aggregate, the sites release poller and upload URL sweeper, which cancel a running
-	// release download, and the apps supervisors, build queue and memory monitor), then the notification service
+	// release download, the apps supervisors, build queue and memory monitor, and the backup scheduler, which cancels a
+	// running backup and removes its part file), then the notification service
 	// stores its queued events (the producers have stopped), then the access log and error log readers stop (nginx
 	// sends no more lines), then the error service stores its held and buffered rows, then the analytics service,
 	// whose writer stores the queued rows before the analytics database closes.
@@ -465,6 +492,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	prodWG.Go(func() { errs.Run(prodCtx) })
 	prodWG.Go(func() { scan.Run(prodCtx) })
 	prodWG.Go(func() { sitesSvc.Run(prodCtx) })
+	prodWG.Go(func() { backupSvc.Run(prodCtx) })
 	if cfg.Nginx {
 		// Run prepares today's visitor salt first, so the socket reader does not create it.
 		select {
@@ -541,6 +569,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Runtimes: rt,
 		Builds:   buildsSvc,
 		Security: secSvc,
+		Backups:  backupSvc,
 		LoginIPs: loginIPs,
 		Now:      now,
 		Log:      log,
@@ -672,9 +701,13 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 
 	var serveErr error
+	restarting := false
 	select {
 	case serveErr = <-errCh:
 	case <-ctx.Done():
+	case <-restart:
+		restarting = true
+		log.Info("npme restarts to apply a restore")
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
@@ -687,6 +720,13 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 		return serveErr
+	}
+	if restarting {
+		// Shutdown closed the listeners in any case, so the next Run can bind again.
+		if err := errors.Join(shutdownErrs...); err != nil {
+			log.Warn("shutdown before the restart", "error", err)
+		}
+		return ErrRestart // the deferred shutdown runs first: every service stops, both databases close
 	}
 	return errors.Join(shutdownErrs...)
 }
@@ -1011,17 +1051,55 @@ func AnalyticsDSN(cfg config.Config) string {
 	return "file:" + filepath.Join(dir, "analytics.db")
 }
 
+// BackupEngine is the backup engine of cfg, used by Run, npme backup and npme restore: data folder, backup folder
+// (<data>/backups when cfg.BackupDir is empty), both databases and the master key text. AnalyticsEnabled follows
+// NPME_ANALYTICS; Run also turns it off when the analytics database cannot be opened.
+func BackupEngine(cfg config.Config, log *slog.Logger) (*backup.Engine, error) {
+	secret, err := secretbox.LoadMasterSecret(cfg)
+	if err != nil {
+		return nil, err
+	}
+	dataDir, err := filepath.Abs(cfg.DataDir)
+	if err != nil {
+		return nil, fmt.Errorf("NPME_DATA_DIR: %w", err)
+	}
+	dir := cfg.BackupDir
+	if dir == "" {
+		dir = filepath.Join(dataDir, "backups")
+	}
+	return &backup.Engine{
+		Paths:     backup.Paths{DataDir: dataDir, BackupDir: dir},
+		DB:        backup.DBConfig{Driver: cfg.DBDriver, DSN: cfg.DBDSN, AnalyticsDSN: AnalyticsDSN(cfg), AnalyticsEnabled: cfg.Analytics},
+		MasterKey: secret,
+		Log:       log,
+	}, nil
+}
+
+// prepareBackupDir creates the backup folder and its spool folder .tmp (both 0700; .tmp holds plaintext table data
+// while a backup runs) and removes the spool files and part files an earlier run left.
+func prepareBackupDir(e *backup.Engine) error {
+	tmp := filepath.Join(e.Paths.BackupDir, ".tmp")
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o700); err != nil { // MkdirAll keeps the mode of an existing directory
+		return err
+	}
+	return e.CleanTmp()
+}
+
 // openAnalytics opens the analytics database (unless NPME_ANALYTICS=off) and builds the analytics service. If
 // the database or the stored analytics settings cannot be loaded, it logs the error and returns a service
-// without storage (db nil): the proxy never stops because of analytics, and the metrics still count.
+// without storage (db nil): the proxy never stops because of analytics, and the metrics still count. The GeoIP
+// readers (nil without storage) are closed by the caller after the database.
 func openAnalytics(ctx context.Context, cfg config.Config, dataDir string, st *store.Store, auditLog *audit.Logger,
-	m *metrics.Metrics, log *slog.Logger) (*analytics.Service, *analytics.DB) {
-	metricsOnly := func() (*analytics.Service, *analytics.DB) {
+	m *metrics.Metrics, log *slog.Logger) (*analytics.Service, *analytics.DB, *analytics.GeoIP) {
+	metricsOnly := func() (*analytics.Service, *analytics.DB, *analytics.GeoIP) {
 		an, err := analytics.NewService(ctx, analytics.Options{Metrics: m, Log: log}) // fails only on the config store
 		if err != nil {
 			panic(err)
 		}
-		return an, nil
+		return an, nil, nil
 	}
 	if !cfg.Analytics {
 		log.Warn("NPME_ANALYTICS=off: requests are not stored, only the metrics count them")
@@ -1054,16 +1132,18 @@ func openAnalytics(ctx context.Context, cfg config.Config, dataDir string, st *s
 	if cfg.GeoIP {
 		updater = &analytics.GeoUpdater{Dir: geoDir, Log: log, MaxMindAccount: cfg.MaxMindAccountID, MaxMindKey: cfg.MaxMindLicenseKey}
 	}
+	geo := analytics.NewGeoIP()
 	an, err := analytics.NewService(ctx, analytics.Options{
 		DB: adb, Config: st, Audit: auditLog, Metrics: m,
-		GeoIP: analytics.NewGeoIP(), GeoUpdater: updater, GeoDir: geoDir, Log: log,
+		GeoIP: geo, GeoUpdater: updater, GeoDir: geoDir, Log: log,
 	})
 	if err != nil {
 		_ = adb.Close()
+		_ = geo.Close()
 		log.Error("analytics cannot start: requests are not stored, only the metrics count them", "error", err)
 		return metricsOnly()
 	}
-	return an, adb
+	return an, adb, geo
 }
 
 // registerMetrics adds the scrape-time metrics: certificate expiry, nginx state and database sizes.
@@ -1381,8 +1461,8 @@ type noTest struct{}
 func (noTest) Test(context.Context, string) error { return nil }
 
 // bodyLimit rejects request bodies over 1 MiB on /api/ routes with 413 and
-// marks all /api/ responses as not cacheable. The archive uploads (NPM import, site versions, upload URLs) have their
-// own limit (256 MiB, set by their handlers).
+// marks all /api/ responses as not cacheable. The uploads (api.IsUploadPath) have their own limit, set by their
+// handlers: archives (NPM import, site and app versions, upload URLs) 256 MiB, backups 8 GiB, the config import 4 MiB.
 func bodyLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {

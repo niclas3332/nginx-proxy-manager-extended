@@ -33,17 +33,25 @@ const SiteUploadsPath = "/api/v1/site-uploads"
 // AppUploadsPath is the app upload with a one-time upload URL.
 const AppUploadsPath = "/api/v1/app-uploads"
 
+// BackupUploadPath is the backup upload (up to 8 GiB, limited by its handler).
+const BackupUploadPath = "/api/v1/backups/upload"
+
+// ConfigImportPath is the YAML config import (up to 4 MiB, limited by its handler).
+const ConfigImportPath = "/api/v1/config/import"
+
 // versionsPath matches the site and app upload paths (upload-site-version, upload-app-version).
 var versionsPath = regexp.MustCompile(`^/api/v1/(?:sites|apps)/[^/]+/versions$`)
 
-// IsUploadPath reports whether a request is one of the archive uploads (NPM import, site or app version, upload
-// URL), to which the admin server's 1 MiB body limit does not apply. The admin host's nginx location lists the same
-// paths.
+// IsUploadPath reports whether a request is one of the uploads (NPM import, site or app version, upload URL, backup,
+// config import), to which the admin server's 1 MiB body limit does not apply: their handlers set their own limit.
+// The admin host's nginx config has an upload location for the archives and the backup; the config import fits its
+// default location (16 MiB).
 func IsUploadPath(method, path string) bool {
 	if method != http.MethodPost {
 		return false
 	}
-	return path == NPMImportUploadPath || path == SiteUploadsPath || path == AppUploadsPath || versionsPath.MatchString(path)
+	return path == NPMImportUploadPath || path == SiteUploadsPath || path == AppUploadsPath || versionsPath.MatchString(path) ||
+		path == BackupUploadPath || path == ConfigImportPath
 }
 
 const (

@@ -160,6 +160,24 @@ func TestLoadSecurityScan(t *testing.T) {
 	}
 }
 
+func TestLoadBackupDir(t *testing.T) {
+	cfg, err := Load(env(nil))
+	if err != nil || cfg.BackupDir != "/data/backups" {
+		t.Errorf("unset: BackupDir = %q, err = %v", cfg.BackupDir, err)
+	}
+	for _, v := range []string{"/backups", "/data/backups", "/mnt/backups/npme/"} {
+		cfg, err := Load(env(map[string]string{"NPME_BACKUP_DIR": v}))
+		if err != nil || cfg.BackupDir != filepath.Clean(v) {
+			t.Errorf("%s: BackupDir = %q, err = %v", v, cfg.BackupDir, err)
+		}
+	}
+	for _, v := range []string{"relative/x", "/data", "/data/sites/x", "/data/other", "/tmp/npme/backups"} {
+		if _, err := Load(env(map[string]string{"NPME_BACKUP_DIR": v})); err == nil {
+			t.Errorf("%s: Load succeeded, want an error", v)
+		}
+	}
+}
+
 func TestLoadApps(t *testing.T) {
 	cfg, err := Load(env(nil))
 	if err != nil || cfg.Apps {

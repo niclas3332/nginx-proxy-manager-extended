@@ -584,13 +584,10 @@ func (s *Service) CancelRestore() error {
 	return s.o.Engine.DiscardStage(st)
 }
 
-// Run removes leftover spool files and runs the schedule until ctx ends; then it cancels running jobs (they remove
-// their part files and record "interrupted by shutdown") and waits for them. An unconfirmed stage stays on disk
-// until ApplyPending removes it at the next start.
+// Run runs the schedule until ctx ends; then it cancels running jobs (they remove their part files and record
+// "interrupted by shutdown") and waits for them. An unconfirmed stage stays on disk until ApplyPending removes it at
+// the next start. The server calls Engine.CleanTmp once before it serves (an upload spool may be in flight later).
 func (s *Service) Run(ctx context.Context) {
-	if err := s.o.Engine.CleanTmp(); err != nil {
-		s.o.Log.Warn("backup: clean spool folder", "err", err)
-	}
 	s.refreshBytes()
 	tick := time.NewTicker(tickEvery)
 	bytes := time.NewTicker(bytesEvery)

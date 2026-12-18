@@ -21,6 +21,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/backup"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
@@ -97,6 +98,8 @@ type Deps struct {
 	Builds *builds.Service
 	// Security serves the security scan overview, findings, packages and settings; nil answers with 503 (OpenAPI export).
 	Security *security.Service
+	// Backups serves the backups, the backup settings and the restore flow.
+	Backups *backup.Service
 	// BuildLogs holds the git build logs (the LogStore of Builds); nil: logs are empty.
 	BuildLogs *builds.LogStore
 	// Metrics counts the git webhook deliveries of the deploy socket (npme_git_webhooks_total); nil counts nothing.

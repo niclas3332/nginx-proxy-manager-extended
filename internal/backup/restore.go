@@ -397,6 +397,12 @@ func (e *Engine) DiscardStage(st *Stage) error {
 	return os.RemoveAll(dir)
 }
 
+// HasPending reports whether a confirmed restore waits in pending.json. A pending.json that cannot be checked counts.
+func (e *Engine) HasPending() bool {
+	ok, err := exists(e.pendingPath())
+	return ok || err != nil
+}
+
 // WritePending stores the confirmed restore of a prepared stage in <data>/restore/pending.json (0600, written to a
 // temp file and renamed).
 func (e *Engine) WritePending(p Pending) error {

@@ -23,6 +23,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/backup"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/privdrop"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
@@ -87,6 +88,27 @@ func main() {
 			fmt.Fprintln(os.Stderr, "reset-admin:", err)
 			os.Exit(1)
 		}
+	case "backup", "restore":
+		// like reset-admin: in apps mode `docker exec` runs as root, and backups, database and site files must keep the
+		// data owner
+		if os.Getenv("NPME_APPS") == "on" && os.Geteuid() == 0 {
+			if _, err := privdrop.ToDataOwner(dataDirEnv(), nil); err != nil {
+				fmt.Fprintln(os.Stderr, os.Args[1]+":", err)
+				os.Exit(1)
+			}
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		var err error
+		if os.Args[1] == "backup" {
+			err = backupCmd(ctx, os.Getenv, os.Args[2:], os.Stdout)
+		} else {
+			err = restoreCmd(ctx, os.Getenv, os.Args[2:], os.Stdin, os.Stdout, stdinIsTerminal())
+		}
+		stop()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, os.Args[1]+":", err)
+			os.Exit(1)
+		}
 	case "sandbox-exec":
 		os.Exit(sandbox.ExecMain(os.Args[2:]))
 	case "deploy":
@@ -104,7 +126,14 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: npme <serve|genkey|openapi|healthcheck|reset-admin [--admin-port-only]|deploy --site <site>|--app <app> <folder|archive>|version>")
+	fmt.Fprintln(os.Stderr, "usage: npme <serve|genkey|openapi|healthcheck|reset-admin [--admin-port-only]|backup [--analytics]|"+
+		"restore <file> [--analytics] [--yes]|deploy --site <site>|--app <app> <folder|archive>|version>")
+}
+
+// stdinIsTerminal reports whether stdin is a terminal (npme restore asks there instead of needing --yes).
+func stdinIsTerminal() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
 }
 
 // randomString returns n random characters from keyAlphabet ([A-Za-z0-9]).
@@ -261,9 +290,27 @@ func serve() error {
 		return err
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	// One npme per data folder: npme restore takes the same lock. The lock stays for every Run of the loop.
+	lock, err := backup.Lock(cfg.DataDir)
+	switch {
+	case errors.Is(err, backup.ErrLocked):
+		return fmt.Errorf("another npme serve (or npme restore) uses %s", cfg.DataDir)
+	case errors.Is(err, backup.ErrLockUnsupported):
+		log.Warn("the data folder has no file locks: npme cannot detect a second npme on it; stop npme before npme restore",
+			"dir", cfg.DataDir, "error", err)
+	case err != nil:
+		return err
+	}
+	defer lock.Release()
+	eng, err := server.BackupEngine(cfg, log)
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return server.Run(ctx, cfg, log, nil)
+	return serveLoop(ctx,
+		func(ctx context.Context) error { return server.Run(ctx, cfg, log, nil) },
+		func(ctx context.Context) error { return applyRestore(ctx, eng, log) })
 }
 
 // healthcheck calls /healthz on the local admin port. The certificate is
