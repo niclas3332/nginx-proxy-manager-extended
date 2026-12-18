@@ -49,7 +49,12 @@ function DeployTokenButton({ site }: { site: Site }) {
   const create = async () => {
     setPending(true);
     try {
-      setCreated(await createToken({ name: `deploy ${site.name}`, preset: "deploy-site", preset_resource_id: site.id }));
+      setCreated(await createToken({
+          name: `deploy ${site.name}`,
+          preset: "deploy-site",
+          preset_resource_id: site.id,
+          expires_at: new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString(),
+        }));
     } catch (e) {
       const p = toProblem(e);
       toast({ tone: "danger", title: p.detail ?? "Could not create the token", description: p.hint });
@@ -63,7 +68,7 @@ function DeployTokenButton({ site }: { site: Site }) {
         <KeyRound aria-hidden />
         Create deploy token
       </Button>
-      <TokenCreatedDialog token={created} onClose={() => setCreated(null)} />
+      <TokenCreatedDialog token={created} deploy onClose={() => setCreated(null)} />
     </>
   );
 }
@@ -122,7 +127,7 @@ export function WorkflowCard({ site }: { site: Site }) {
   const set = <K extends keyof Inputs>(k: K, v: Inputs[K]) => setInputs((cur) => ({ ...cur, [k]: v }));
   const hosts = useHosts();
   const endpointHosts = useMemo(
-    () => (hosts.data ?? []).filter((h) => h.deploy_endpoint && h.certificate_id && endpointKinds.has(h.kind)).sort((a, b) => a.name.localeCompare(b.name)),
+    () => (hosts.data ?? []).filter((h) => h.enabled && h.deploy_endpoint && h.certificate_id && endpointKinds.has(h.kind)).sort((a, b) => a.name.localeCompare(b.name)),
     [hosts.data],
   );
   const hostId = endpointHosts.some((h) => h.id === inputs.hostId) ? inputs.hostId : (endpointHosts[0]?.id ?? "");

@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { ProblemAlert } from "../../components/ProblemAlert";
@@ -45,7 +45,9 @@ export function OidcLinks() {
   const [params, setParams] = useSearchParams();
   const name = info.data?.display_name || "Single sign-on";
   const linked = params.get("oidc") === "linked";
-  const error = params.get("oidc_error");
+  const errorParam = params.get("oidc_error");
+  // Read once at mount and shown from state, so the code can leave the URL (a reload must not show the old error again).
+  const [error] = useState(errorParam);
 
   // The callback returns here with ?oidc=linked; show the toast once and clean the URL.
   useEffect(() => {
@@ -55,6 +57,13 @@ export function OidcLinks() {
     next.delete("oidc");
     setParams(next, { replace: true });
   }, [linked, params, setParams]);
+
+  useEffect(() => {
+    if (!errorParam) return;
+    const next = new URLSearchParams(params);
+    next.delete("oidc_error");
+    setParams(next, { replace: true });
+  }, [errorParam, params, setParams]);
 
   const list = links.data ?? [];
   if (!info.data) return null;

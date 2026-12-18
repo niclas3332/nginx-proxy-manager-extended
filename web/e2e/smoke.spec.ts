@@ -630,7 +630,7 @@ test.describe.serial("smoke", () => {
 
     // npme restarts; the dialog waits and then sends the user to the login.
     await expect(page).toHaveURL(/\/login\?restored=1&next=%2Fbackups$/, { timeout: 6 * 60_000 });
-    await expect(page.getByText("The restore has run. Log in with an account from the backup to see its result on the Backups page.")).toBeVisible();
+    await expect(page.getByText("npme restarted, or your session ended. Log in (with an account from the backup after a restore) to see the result on the Backups page.")).toBeVisible();
     await login(page);
 
     const hosts = (await (await page.request.get("/api/v1/hosts")).json()).hosts as { name: string }[];

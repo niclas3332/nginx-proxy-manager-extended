@@ -89,7 +89,7 @@ export function AnalyticsPage() {
     return `${kept}, and the {filter} filter needs them. Choose a range within the last ${days ?? "few"} days to filter by it.`;
   };
 
-  if (!can("analytics:read")) {
+  if (!can("analytics:read", "any")) {
     return (
       <>
         <PageHeader title="Analytics" />

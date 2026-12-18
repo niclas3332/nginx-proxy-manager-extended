@@ -16,7 +16,8 @@ import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { formatBytes, formatDateTime } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
-import { useMe } from "../auth/useMe";
+import { useCan, useMe } from "../auth/useMe";
+import { useAnalyticsSettings } from "../hosts/api";
 import {
   backupDownloadPath,
   uploadBackup,
@@ -42,6 +43,10 @@ const kindMeta: Record<Backup["kind"], { label: string; tone: BadgeTone }> = {
 function CreateCard({ running }: { running: BackupList["running"] }) {
   const create = useCreateBackup();
   const [withAnalytics, setWithAnalytics] = useState(false);
+  const can = useCan();
+  // Analytics off (or not stored) answers analytics_unavailable; a backup with analytics would fail with 503.
+  const analytics = useAnalyticsSettings(can("analytics:read", "any"));
+  const analyticsOff = analytics.isError && toProblem(analytics.error).code === "analytics_unavailable";
   const id = useId();
   const busy = create.isPending || running !== null;
   return (
@@ -49,14 +54,15 @@ function CreateCard({ running }: { running: BackupList["running"] }) {
       <CardHeader title="Create a backup" description="A backup holds the whole configuration, all secrets and the site files. The file is encrypted with the master key of this instance." />
       <CardContent className="space-y-3">
         <div className="flex items-center gap-2">
-          <Checkbox id={id} checked={withAnalytics} onCheckedChange={(c) => setWithAnalytics(c === true)} disabled={busy} />
+          <Checkbox id={id} checked={withAnalytics} onCheckedChange={(c) => setWithAnalytics(c === true)} disabled={busy || analyticsOff} />
           <label htmlFor={id} className="text-sm">
             Include analytics (can be large; needs analytics storage to be on)
+            {analyticsOff && <span className="block text-[13px] text-muted">Analytics storage is off, so there is nothing to include.</span>}
           </label>
         </div>
         <ProblemAlert problem={create.error ? toProblem(create.error) : null} />
         <div className="flex flex-wrap items-center gap-3">
-          <Button onClick={() => create.mutate(withAnalytics)} disabled={busy} pending={create.isPending}>
+          <Button onClick={() => create.mutate(withAnalytics && !analyticsOff)} disabled={busy} pending={create.isPending}>
             Create backup
           </Button>
           {running && (

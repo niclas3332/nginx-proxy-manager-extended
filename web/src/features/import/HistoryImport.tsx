@@ -77,7 +77,7 @@ function MappingStep({ session }: { session: AccesslogSession }) {
     [hosts.data],
   );
   const [map, setMap] = useState<Record<string, string>>(() =>
-    Object.fromEntries((session.hosts ?? []).map((h) => [h.host, h.suggested_host_id || skip])),
+    Object.fromEntries((session.hosts ?? []).map((h) => [h.host || h.server_name, h.suggested_host_id || skip])),
   );
   const firstDay = day(session.from);
   const lastDay = dayBefore(session.to);
@@ -130,18 +130,18 @@ function MappingStep({ session }: { session: AccesslogSession }) {
               </THead>
               <TBody>
                 {(session.hosts ?? []).map((h) => (
-                  <TR key={h.host}>
-                    <TD className="font-mono text-[13px] break-all">{h.host}</TD>
+                  <TR key={h.host || h.server_name}>
+                    <TD className="font-mono text-[13px] break-all">{h.host || "(none)"}</TD>
                     <TD className="break-all">{h.server_name}</TD>
                     <TD className="text-right tabular-nums">{formatNumber(h.requests)}</TD>
                     <TD className="whitespace-nowrap">{formatDateTime(h.first_seen)}</TD>
                     <TD className="whitespace-nowrap">{formatDateTime(h.last_seen)}</TD>
                     <TD className="min-w-44">
                       <Select
-                        value={map[h.host]}
-                        onValueChange={(v) => setMap((o) => ({ ...o, [h.host]: v }))}
+                        value={map[h.host || h.server_name]}
+                        onValueChange={(v) => setMap((o) => ({ ...o, [h.host || h.server_name]: v }))}
                         options={hostOptions}
-                        aria-label={`npme host for ${h.host}`}
+                        aria-label={`npme host for ${h.host || h.server_name}`}
                       />
                     </TD>
                   </TR>

@@ -49,7 +49,7 @@ function TokenValue({ token }: { token: string }) {
  * onClose, so the plaintext is gone from memory afterwards (it never enters the query cache).
  * A click outside does not close it: losing the token by a stray click would mean creating a new one.
  */
-export function TokenCreatedDialog({ token, onClose }: { token: CreatedToken | null; onClose: () => void }) {
+export function TokenCreatedDialog({ token, onClose, deploy = false }: { token: CreatedToken | null; onClose: () => void; deploy?: boolean }) {
   return (
     <Dialog open={token !== null} onOpenChange={(o) => !o && onClose()}>
       <DialogContent
@@ -68,13 +68,22 @@ export function TokenCreatedDialog({ token, onClose }: { token: CreatedToken | n
               </p>
             </div>
             <TokenValue token={token.token} />
-            <p className="text-[13px] text-muted">
-              Programs send it in the header <span className="font-mono text-ink">Authorization: Bearer &lt;token&gt;</span>.
-            </p>
-            <p className="text-[13px] text-muted">
-              AI agents (MCP clients) use the same header with the URL{' '}
-              <span className="font-mono text-ink">{window.location.origin}/mcp</span>. The README explains the client setup.
-            </p>
+            {deploy ? (
+              <p className="text-[13px] text-muted">
+                Add it to the repository as secret <span className="font-mono text-ink">NPME_DEPLOY_TOKEN</span>, or set it as{" "}
+                <span className="font-mono text-ink">NPME_TOKEN</span> for <span className="font-mono text-ink">npme deploy</span>.
+              </p>
+            ) : (
+              <>
+                <p className="text-[13px] text-muted">
+                  Programs send it in the header <span className="font-mono text-ink">Authorization: Bearer &lt;token&gt;</span>.
+                </p>
+                <p className="text-[13px] text-muted">
+                  AI agents (MCP clients) use the same header with the URL{' '}
+                  <span className="font-mono text-ink">{window.location.origin}/mcp</span>. The README explains the client setup.
+                </p>
+              </>
+            )}
           </div>
         )}
         <DialogFooter>

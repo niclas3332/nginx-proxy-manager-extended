@@ -94,7 +94,15 @@ export function LoginPage() {
   const oidc = useOidcInfo();
   const oidcName = oidc.data?.display_name || "Single sign-on";
   const beginOidc = useBeginOidcLogin();
-  const oidcError = params.get("oidc_error");
+  const oidcErrorParam = params.get("oidc_error");
+  // Read once at mount and kept in state, so the code can leave the URL (a reload must not show the old error again).
+  const [oidcError] = useState(oidcErrorParam);
+  useEffect(() => {
+    if (!oidcErrorParam) return;
+    const next = new URLSearchParams(params);
+    next.delete("oidc_error");
+    setParams(next, { replace: true });
+  }, [oidcErrorParam, params, setParams]);
   const oidcTotp = useMutation({
     mutationFn: async (v: LoginValues) => unwrap(await api.POST("/api/v1/auth/oidc/totp", { body: { totp_code: v.totp_code.trim() } })),
     onSuccess: () => {
@@ -167,7 +175,7 @@ export function LoginPage() {
       )}
       {params.get("restored") === "1" && (
         <p role="status" className="mb-4 rounded-lg border border-line bg-surface px-3.5 py-2.5 text-sm">
-          The restore has run. Log in with an account from the backup to see its result on the Backups page.
+          npme restarted, or your session ended. Log in (with an account from the backup after a restore) to see the result on the Backups page.
         </p>
       )}
       <form onSubmit={handleSubmit((v) => (step === "oidc_totp" ? oidcTotp.mutate(v) : login.mutate(v)))} className="space-y-4" noValidate>

@@ -8,7 +8,8 @@ export function pushNewest<T>(list: T[], item: T, max: number): T[] {
  * them in front of list once.
  */
 export function pushNewestMany<T>(list: T[], items: T[], max: number): T[] {
-  const n = Math.max(max, 0);
+  if (max <= 0) return [];
+  const n = max;
   const newest = items.slice(-n).reverse();
   const out = newest.concat(list.slice(0, Math.max(n - newest.length, 0)));
   return out;

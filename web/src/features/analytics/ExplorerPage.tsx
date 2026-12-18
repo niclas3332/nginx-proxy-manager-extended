@@ -176,7 +176,7 @@ export function ExplorerPage() {
 
   const header = <PageHeader title="Requests" description="Single stored requests, newest first. Click a value to filter by it, or the time to see every detail." actions={<AnalyticsViews state={state} />} />;
 
-  if (!can("analytics:read")) {
+  if (!can("analytics:read", "any")) {
     return (
       <>
         {header}

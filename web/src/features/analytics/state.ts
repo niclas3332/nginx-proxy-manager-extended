@@ -77,7 +77,23 @@ function ipv6(addr: string): boolean {
   }
 }
 
-/** An IPv4 or IPv6 address, optionally with a CIDR prefix length (0..32 or 0..128). */
+/** The address as a number (valid IPv4 or IPv6 syntax only): to check that no bit after the prefix is set. */
+function addrValue(addr: string, v6: boolean): bigint {
+  if (!v6) return addr.split(".").reduce((n, p) => (n << 8n) | BigInt(p), 0n);
+  let a = addr;
+  const tail = a.match(/(\d+\.\d+\.\d+\.\d+)$/);
+  if (tail) {
+    const [b0, b1, b2, b3] = tail[1].split(".").map(Number);
+    a = a.slice(0, -tail[1].length) + ((b0 << 8) | b1).toString(16) + ":" + ((b2 << 8) | b3).toString(16);
+  }
+  const [head, rest] = a.split("::");
+  const h = head ? head.split(":") : [];
+  const t = rest === undefined ? [] : rest ? rest.split(":") : [];
+  const groups = rest === undefined ? h : [...h, ...Array<string>(8 - h.length - t.length).fill("0"), ...t];
+  return groups.reduce((n, g) => (n << 16n) | BigInt(`0x${g}`), 0n);
+}
+
+/** An IPv4 or IPv6 address, optionally with a CIDR prefix length (0..32 or 0..128) and no host bits set after it. */
 function validIP(v: string): boolean {
   const [addr, bits, ...rest] = v.split("/");
   if (rest.length > 0) return false;
@@ -85,7 +101,10 @@ function validIP(v: string): boolean {
   if (ipv4.test(addr)) max = 32;
   else if (ipv6(addr)) max = 128;
   else return false;
-  return bits === undefined || (/^\d{1,3}$/.test(bits) && Number(bits) <= max);
+  if (bits === undefined) return true;
+  if (!/^\d{1,3}$/.test(bits) || Number(bits) > max) return false;
+  const hostBits = BigInt(max - Number(bits));
+  return (addrValue(addr, max === 128) & ((1n << hostBits) - 1n)) === 0n;
 }
 
 const filterRules: Record<FilterKey, (v: string) => boolean> = {

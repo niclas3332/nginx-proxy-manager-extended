@@ -14,10 +14,10 @@ describe("analytics URL state", () => {
   });
 
   it("invalid IP filters are dropped, valid ones kept", () => {
-    for (const ip of ["1:2", ":::", "1::2::3", "999.1.1.1", "203.0.113.0/33", "2001:db8::/129"]) {
+    for (const ip of ["1:2", ":::", "1::2::3", "999.1.1.1", "203.0.113.0/33", "2001:db8::/129", "10.0.0.1/24", "2001:db8::1/64"]) {
       expect(parse(`ip=${encodeURIComponent(ip)}`).filters.ip).toBeUndefined();
     }
-    for (const ip of ["203.0.113.5", "203.0.113.0/24", "2001:db8::1", "2001:db8::/48", "::"]) {
+    for (const ip of ["203.0.113.5", "203.0.113.0/24", "2001:db8::1", "2001:db8::/48", "::", "10.0.0.0/24", "2001:db8::/64", "::ffff:10.0.0.0/120"]) {
       expect(parse(`ip=${encodeURIComponent(ip)}`).filters.ip).toBe(ip);
     }
   });

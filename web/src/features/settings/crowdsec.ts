@@ -49,3 +49,22 @@ export function useCrowdSecDecisions(ip: string) {
       unwrap(await api.GET("/api/v1/crowdsec/decisions", { params: { query: { ...(ip && { ip }), limit: 200 } } })),
   });
 }
+
+/** Same rule as crowdsec.InsecureTransport in Go: http to a public host name or address (the key crosses the network in plain text). */
+export function insecureTransport(raw: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "http:") return false;
+  const h = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return !(a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127));
+  }
+  if (h.includes(":")) return !(h === "::1" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h));
+  return h.includes(".") && !/\.(local|internal|lan)$/.test(h) && !h.endsWith(".home.arpa");
+}

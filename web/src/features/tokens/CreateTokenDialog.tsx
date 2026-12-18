@@ -85,7 +85,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
   const presets = useTokenPresets();
   const scopes = useTokenScopes();
   const hosts = useHosts();
-  const sites = useSites();
+  const sites = useSites(can(own, "sites:read", "any"));
   const apps = useApps();
 
   const [now] = useState(() => Date.now());

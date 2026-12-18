@@ -51,8 +51,8 @@ export function DNSCredentialsPage() {
   const del = useDeleteDNSCredential();
   const [editing, setEditing] = useState<DNSCredential | "new" | null>(null);
   const [deleting, setDeleting] = useState<DNSCredential | null>(null);
-  const write = can("certs:write");
-  const remove = can("certs:delete");
+  const write = can("certs:write", "*");
+  const remove = can("certs:delete", "*");
   const providerName = (code: string) => providers.data?.find((p) => p.code === code)?.name ?? code;
   const usersOf = (id: string) => certs.data?.filter((c) => c.dns_credential_id === id);
   // The newest stored version, so the dialog notices a change made elsewhere while it is open.

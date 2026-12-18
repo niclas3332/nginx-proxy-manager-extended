@@ -13,7 +13,9 @@ import { formatDateTime, formatRelative } from "../../lib/format";
 import type { Grant } from "../../lib/grants";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { useApps, type App } from "../apps/api";
 import { useHosts, type Host } from "../hosts/api";
+import { useSites, type Site } from "../sites/api";
 import { hostScopes, useRevokeToken, useTokens, useTokenScopes, type CreatedToken, type ScopeInfo, type Token } from "./api";
 import { CreateTokenDialog } from "./CreateTokenDialog";
 import { TokenCreatedDialog } from "./TokenCreatedDialog";
@@ -73,7 +75,19 @@ function LastUsed({ token, now }: { token: Token; now: number }) {
 }
 
 /** Every grant of a token, grouped by where it applies (host names instead of IDs); sensitive scopes marked. */
-function GrantList({ grants, scopes, hosts }: { grants: Grant[]; scopes: ScopeInfo[] | undefined; hosts: Host[] | undefined }) {
+function GrantList({
+  grants,
+  scopes,
+  hosts,
+  sites,
+  apps,
+}: {
+  grants: Grant[];
+  scopes: ScopeInfo[] | undefined;
+  hosts: Host[] | undefined;
+  sites: Site[] | undefined;
+  apps: App[] | undefined;
+}) {
   const sensitive = new Set(scopes?.filter((s) => s.sensitive).map((s) => s.scope));
   const where = (g: Grant) => {
     if (g.kind === "*") return "All resources";
@@ -81,7 +95,9 @@ function GrantList({ grants, scopes, hosts }: { grants: Grant[]; scopes: ScopeIn
       if (g.id === "*") return "All hosts";
       return `Host ${hosts?.find((h) => h.id === g.id)?.name ?? g.id}`;
     }
-    return g.id === "*" ? `All ${g.kind}s` : `${g.kind[0].toUpperCase()}${g.kind.slice(1)} ${g.id}`;
+    if (g.id === "*") return `All ${g.kind}s`;
+    const list: { id: string; name: string }[] | undefined = g.kind === "site" ? sites : g.kind === "app" ? apps : undefined;
+    return `${g.kind[0].toUpperCase()}${g.kind.slice(1)} ${list?.find((r) => r.id === g.id)?.name ?? g.id.slice(0, 8)}`;
   };
   const groups = new Map<string, string[]>();
   for (const g of grants) groups.set(where(g), [...(groups.get(where(g)) ?? []), g.scope]);
@@ -112,6 +128,8 @@ export function TokensPage() {
   const tokens = useTokens();
   const scopes = useTokenScopes();
   const hosts = useHosts();
+  const sites = useSites(can("sites:read", "any"));
+  const apps = useApps(can("apps:read", "any"));
   const revoke = useRevokeToken();
   const [creating, setCreating] = useState(false);
   // The new token with its plaintext; only while the "created" dialog is open.
@@ -246,7 +264,7 @@ export function TokensPage() {
                                 </dd>
                               </div>
                             </dl>
-                            <GrantList grants={grants} scopes={scopes.data} hosts={hosts.data} />
+                            <GrantList grants={grants} scopes={scopes.data} hosts={hosts.data} sites={sites.data} apps={apps.data} />
                           </td>
                         </tr>
                       )}

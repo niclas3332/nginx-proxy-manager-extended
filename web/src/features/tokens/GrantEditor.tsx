@@ -173,7 +173,8 @@ function ScopeRow({
   const ownSites = perSite && own.some((g) => g.scope === info.scope && g.kind === "site");
   const ownApps = perApp && own.some((g) => g.scope === info.scope && g.kind === "app");
   const canSome = canAll || ownHosts || ownSites || ownApps;
-  const kindsLabel = [perHost && "Hosts", perSite && "sites", perApp && "apps"].filter(Boolean).join(" or ");
+  const kindWords = [perHost && "Hosts", perSite && "sites", perApp && "apps"].filter(Boolean);
+  const kindsLabel = kindWords.length > 1 ? `${kindWords.slice(0, -1).join(", ")} or ${kindWords[kindWords.length - 1]}` : kindWords.join("");
   return (
     <li className={cn("px-3 py-2.5", choice && "bg-accent-soft/40")}>
       <div className="flex items-start gap-3">
@@ -230,14 +231,17 @@ function ScopeRow({
             )}
           </RadioGroup.Root>
           {choice.mode === "sites" && (
-            <ResourcePicker
-              scope={info.scope}
-              kind="site"
-              query={sites}
-              picked={choice.sites}
-              own={own}
-              onChange={(ids) => onChange({ ...choice, sites: ids })}
-            />
+            <>
+              <ResourcePicker
+                scope={info.scope}
+                kind="site"
+                query={sites}
+                picked={choice.sites}
+                own={own}
+                onChange={(ids) => onChange({ ...choice, sites: ids })}
+              />
+              {info.scope === "sites:write" && <p className="text-xs text-muted">Creating sites needs “All sites”.</p>}
+            </>
           )}
           {choice.mode === "apps" && (
             <ResourcePicker

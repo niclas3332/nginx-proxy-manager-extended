@@ -209,7 +209,7 @@ export function LivePage() {
   const key = new URLSearchParams(params).toString();
   const header = <PageHeader title="Live" description="Requests to your hosts as nginx answers them, newest at the top. Click a row for all its details." actions={<AnalyticsViews state={state} />} />;
 
-  if (!can("analytics:read")) {
+  if (!can("analytics:read", "any")) {
     return (
       <>
         {header}

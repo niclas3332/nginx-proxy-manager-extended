@@ -704,8 +704,8 @@ function InlineError({ query }: { query: UseQueryResult<unknown> }) {
 /** Start page: traffic of the last 24 h, what needs attention, uptime, apps, hosts, nginx and the busiest domains. */
 export function DashboardPage() {
   const can = useCan();
-  const canAnalytics = can("analytics:read");
-  const canHosts = can("hosts:read");
+  const canAnalytics = can("analytics:read", "any");
+  const canHosts = can("hosts:read", "any");
   return (
     <>
       <PageHeader title="Dashboard" />

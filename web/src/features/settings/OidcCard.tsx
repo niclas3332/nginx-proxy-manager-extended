@@ -96,7 +96,7 @@ function OidcForm({ saved, readOnly }: { saved: OidcSettings; readOnly: boolean 
             <Input mono autoComplete="off" {...form.register("client_id")} />
           </FormField>
           <FormField label="Button label" error={errors.display_name?.message ?? server.display_name} help="Shown as “Sign in with …”. Empty = Single sign-on.">
-            <Input autoComplete="off" maxLength={64} {...form.register("display_name")} />
+            <Input autoComplete="off" maxLength={40} {...form.register("display_name")} />
           </FormField>
           <div>
             <p className="mb-1.5 text-sm font-medium">Client secret</p>
@@ -188,7 +188,7 @@ function OidcForm({ saved, readOnly }: { saved: OidcSettings; readOnly: boolean 
 /** Settings card "Single sign-on (OIDC)". */
 export function OidcCard() {
   const can = useCan();
-  const allowed = can("tokens:read");
+  const allowed = can("tokens:read", "*");
   const settings = useOidcSettings(allowed);
   if (!allowed) return null;
   return (
@@ -199,7 +199,7 @@ export function OidcCard() {
       />
       <CardContent>
         <QueryState query={settings} loading={<Skeleton className="h-40" />}>
-          {(s) => <OidcForm saved={s} readOnly={!can("settings:write")} />}
+          {(s) => <OidcForm saved={s} readOnly={!can("settings:write", "*")} />}
         </QueryState>
       </CardContent>
     </Card>

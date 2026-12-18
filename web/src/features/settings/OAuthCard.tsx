@@ -106,7 +106,7 @@ function Clients() {
                     {c.last_used_at ? `last used ${formatDateTime(c.last_used_at)}` : "never used"}
                   </p>
                 </div>
-                {can("tokens:write") && <DeleteClient client={c} />}
+                {can("tokens:write", "*") && <DeleteClient client={c} />}
               </li>
             ))}
           </ul>
@@ -166,7 +166,7 @@ function OAuthForm({ saved, readOnly }: { saved: OAuthSettings; readOnly: boolea
 /** Settings card "MCP clients (OAuth)". */
 export function OAuthCard() {
   const can = useCan();
-  const allowed = can("tokens:read");
+  const allowed = can("tokens:read", "*");
   const settings = useOAuthSettings(allowed);
   if (!allowed) return null;
   return (
@@ -177,7 +177,7 @@ export function OAuthCard() {
       />
       <CardContent className="space-y-6">
         <QueryState query={settings} loading={<Skeleton className="h-40" />}>
-          {(s) => <OAuthForm saved={s} readOnly={!can("settings:write")} />}
+          {(s) => <OAuthForm saved={s} readOnly={!can("settings:write", "*")} />}
         </QueryState>
         <Clients />
       </CardContent>

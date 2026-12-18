@@ -65,7 +65,7 @@ export function ErrorsPage() {
   // The range is clipped to the raw retention (else 422 range_outside_raw_retention). Without analytics:read it uses
   // the server default; a shorter stored retention then shows the server's error with its hint. With analytics:read
   // the reports wait for the settings, so the first request already has the right range.
-  const canAnalytics = can("analytics:read");
+  const canAnalytics = can("analytics:read", "any");
   const analytics = useAnalyticsSettings(canAnalytics);
   const days = canAnalytics ? analytics.data?.raw_retention_days : undefined;
   const ready = !canAnalytics || !analytics.isPending;

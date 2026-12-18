@@ -131,7 +131,7 @@ export function SettingsPage() {
         description="Analytics privacy and retention, notification, uptime, error reporting, scanner blocker, apps and security scanning settings, the admin port, the state of nginx, the setup wizard, the version of this npme and the update status."
       />
       <div className="space-y-6">
-        {can("analytics:read") && <AnalyticsSettingsForm />}
+        {can("analytics:read", "any") && <AnalyticsSettingsForm />}
         {can("settings:write") && <AdminPortCard />}
         {can("notifications:read") && <NotificationSettingsCard />}
         {can("uptime:read", "*") && <UptimeSettingsCard />}

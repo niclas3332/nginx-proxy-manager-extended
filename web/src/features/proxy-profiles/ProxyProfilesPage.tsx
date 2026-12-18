@@ -33,7 +33,7 @@ export function ProxyProfilesPage() {
   const [editing, setEditing] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<ProxyProfile | null>(null);
   // Profiles decide which client addresses nginx trusts: only administrators change them.
-  const write = can("settings:write");
+  const write = can("settings:write", "*");
 
   const addButton = write && (
     <Button onClick={() => setEditing("new")}>

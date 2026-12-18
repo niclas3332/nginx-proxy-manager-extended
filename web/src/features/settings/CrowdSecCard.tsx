@@ -1,5 +1,5 @@
 import { TriangleAlert } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import type { Problem } from "../../api/client";
 import { FormField } from "../../components/FormField";
@@ -17,7 +17,7 @@ import { formatDateTime } from "../../lib/format";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
-import { saveCrowdSecSettings, useCrowdSecSettings, useCrowdSecStatus, useSyncCrowdSec, type CrowdSecSettings, type CrowdSecStatus } from "./crowdsec";
+import { insecureTransport, saveCrowdSecSettings, useCrowdSecSettings, useCrowdSecStatus, useSyncCrowdSec, type CrowdSecSettings, type CrowdSecStatus } from "./crowdsec";
 import { CrowdSecDecisionsDialog } from "./CrowdSecDecisionsDialog";
 
 const origins = ["crowdsec", "cscli", "CAPI", "lists", "console"];
@@ -85,7 +85,8 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
   const enabled = useWatch({ control: form.control, name: "enabled" });
   const status = useCrowdSecStatus(saved.enabled);
   const sync = useSyncCrowdSec();
-  const [warn, setWarn] = useState(saved.insecure_transport);
+  const lapiUrl = useWatch({ control: form.control, name: "lapi_url" });
+  const warn = insecureTransport(lapiUrl);
   const submit = form.handleSubmit(async (v) => {
     setProblem(null);
     setPending(true);
@@ -97,7 +98,6 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
         origins: v.origins,
         key: v.key_action === "replace" ? v.key : v.key_action === "remove" ? "" : undefined,
       });
-      setWarn(res.insecure_transport);
       // Drop the key from the form state right after the request.
       form.reset(toValues(res));
       toast({ title: "CrowdSec settings saved" });
@@ -113,7 +113,7 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
       {saved.enabled && <QueryState query={status} loading={<Skeleton className="h-10" />}>{(s) => <StatusLine s={s} />}</QueryState>}
       {saved.enabled && (
         <div className="flex flex-wrap gap-2">
-          {can("scanner:write") && (
+          {can("scanner:write", "*") && (
             <Button
               variant="secondary"
               pending={sync.isPending}
@@ -269,6 +269,10 @@ export function CrowdSecCard() {
   const can = useCan();
   const allowed = can("logs:read", "*");
   const settings = useCrowdSecSettings(allowed);
+  // The page loads lazily, so the browser's own anchor jump has nothing to jump to yet.
+  useEffect(() => {
+    if (allowed && window.location.hash === "#crowdsec") document.getElementById("crowdsec")?.scrollIntoView();
+  }, [allowed]);
   if (!allowed) return null;
   return (
     <Card id="crowdsec" className="scroll-mt-20">
@@ -278,7 +282,7 @@ export function CrowdSecCard() {
       />
       <CardContent>
         <QueryState query={settings} loading={<Skeleton className="h-40" />}>
-          {(s) => <CrowdSecForm saved={s} readOnly={!can("settings:write")} />}
+          {(s) => <CrowdSecForm saved={s} readOnly={!can("settings:write", "*")} />}
         </QueryState>
       </CardContent>
     </Card>
