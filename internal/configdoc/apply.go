@@ -28,12 +28,12 @@ type ItemFailure struct {
 	Err        error
 }
 
-func (e *ItemFailure) Error() string { return fmt.Sprintf("%s %q: %v", label(e.Kind), e.Name, e.Err) }
+func (e *ItemFailure) Error() string { return fmt.Sprintf("%s %q: %v", Label(e.Kind), e.Name, e.Err) }
 
 func (e *ItemFailure) Unwrap() error { return e.Err }
 
 // Label names the object for a message, for example `host "shop"`.
-func (e *ItemFailure) Label() string { return fmt.Sprintf("%s %q", label(e.Kind), e.Name) }
+func (e *ItemFailure) Label() string { return fmt.Sprintf("%s %q", Label(e.Kind), e.Name) }
 
 // services is the Source of a running instance.
 type services struct {

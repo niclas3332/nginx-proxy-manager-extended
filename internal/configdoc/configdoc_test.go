@@ -376,6 +376,9 @@ func TestBuildPlan(t *testing.T) {
 			{Name: "lab", CIDRs: []string{"198.51.100.0/25"}},  // changed, used by the admin host
 			{Name: "branch", CIDRs: []string{"203.0.113.0/26"}},
 		},
+		ProxyProfiles: []ProxyProfile{ // the admin host uses every enabled profile
+			{Name: "cdn", Kind: "generic", Header: "X-Real-IP", CIDRs: []string{"203.0.113.0/24"}, Enabled: false},
+		},
 		AccessLists: []AccessList{
 			{Name: "staff", Satisfy: "any", PassAuth: true, Users: []AccessUser{{Username: "alice"}, {Username: "bob"}},
 				Rules: []IPRule{{Action: "deny", CIDR: "192.0.2.0/24"}}}, // changed client rule
@@ -413,6 +416,7 @@ func TestBuildPlan(t *testing.T) {
 		"network/office":         {StatusUnchanged, ""},
 		"network/lab":            {StatusBlocked, "admin_host_dependency"},
 		"network/branch":         {StatusNew, ""},
+		"proxy_profile/cdn":      {StatusBlocked, "admin_host_dependency"},
 		"access_list/staff":      {StatusUpdate, ""},
 		"access_list/guests":     {StatusBlocked, "access_list_password_missing"},
 		"access_list/slow":       {StatusBlocked, "invalid"},
@@ -443,7 +447,7 @@ func TestBuildPlan(t *testing.T) {
 			t.Errorf("%s %q: status %s codes %v, want %s %s", it.Kind, it.Name, it.Status, codes, w.status, w.code)
 		}
 	}
-	if !plan.Blocked || plan.Counts[StatusBlocked] != 8 || plan.Counts[StatusNew] != 3 || plan.Counts[StatusUpdate] != 3 {
+	if !plan.Blocked || plan.Counts[StatusBlocked] != 9 || plan.Counts[StatusNew] != 3 || plan.Counts[StatusUpdate] != 3 {
 		t.Errorf("blocked %v counts %v", plan.Blocked, plan.Counts)
 	}
 

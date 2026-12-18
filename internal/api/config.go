@@ -151,7 +151,7 @@ func configBlocked(p configdoc.Plan) error {
 				codes = append(codes, m.Code)
 			}
 		}
-		named = append(named, fmt.Sprintf("%s %q (%s)", strings.ReplaceAll(it.Kind, "_", " "), it.Name, strings.Join(codes, ", ")))
+		named = append(named, fmt.Sprintf("%s %q (%s)", configdoc.Label(it.Kind), it.Name, strings.Join(codes, ", ")))
 	}
 	n := p.Counts[configdoc.StatusBlocked]
 	detail := fmt.Sprintf("%d items of the document are blocked: %s", n, strings.Join(named, "; "))

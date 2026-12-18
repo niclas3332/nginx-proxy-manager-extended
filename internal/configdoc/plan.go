@@ -105,8 +105,10 @@ type planner struct {
 	ch    Changes
 	err   error
 	refs  map[string]map[string]ref // kind → document name → resolution
-	admin map[string]bool           // IDs of networks, access lists and certificates an admin host uses
-	owner map[string]hosts.Host     // stored domain → its host (stored domains are normalized)
+	admin map[string]bool           // IDs of networks, access lists, certificates and proxy profiles an admin host uses
+	// adminAllProfiles: an admin host uses every enabled proxy profile (ProxyProfileIDs nil)
+	adminAllProfiles bool
+	owner            map[string]hosts.Host // stored domain → its host (stored domains are normalized)
 	// listens: stored stream listen ("tcp/2222") → its host; match: hostKey → stored host
 	listens, match map[string]hosts.Host
 	// docDomains, docListens: domain or listen → name of the document host that takes it (new, update or unchanged)
@@ -142,6 +144,13 @@ func BuildPlan(d Doc, cur Current) (Plan, Changes, error) {
 		}
 		p.admin[h.AccessListID], p.admin[h.CertificateID] = true, true
 		for _, id := range h.Network.NetworkIDs {
+			p.admin[id] = true
+		}
+		// proxy profiles decide the client address the admin host's network policy checks
+		if h.ProxyProfileIDs == nil {
+			p.adminAllProfiles = true
+		}
+		for _, id := range h.ProxyProfileIDs {
 			p.admin[id] = true
 		}
 	}
@@ -195,7 +204,7 @@ func (p *planner) begin(kind, name string) (*Item, bool) {
 	}
 	_, dup := p.refs[kind][name]
 	if dup {
-		it.add(SeverityBlocking, "duplicate_name", "Another %s of this document has the name %q.", label(kind), name)
+		it.add(SeverityBlocking, "duplicate_name", "Another %s of this document has the name %q.", Label(kind), name)
 	}
 	return it, dup
 }
@@ -219,7 +228,7 @@ func (p *planner) finish(it *Item, status, id string, dup bool) bool {
 func (p *planner) resolve(it *Item, kind, name string) string {
 	if r, ok := p.refs[kind][name]; ok {
 		if r.blocked {
-			it.add(SeverityBlocking, "reference_blocked", "%s %q is blocked in this import.", capital(label(kind)), name)
+			it.add(SeverityBlocking, "reference_blocked", "%s %q is blocked in this import.", capital(Label(kind)), name)
 			return ""
 		}
 		return r.id
@@ -241,9 +250,9 @@ func (p *planner) resolve(it *Item, kind, name string) string {
 	case 1:
 		return ids[0]
 	case 0:
-		it.add(SeverityBlocking, "reference_missing", "%s %q is neither in the document nor in npme.", capital(label(kind)), name)
+		it.add(SeverityBlocking, "reference_missing", "%s %q is neither in the document nor in npme.", capital(Label(kind)), name)
 	default:
-		it.add(SeverityBlocking, "reference_missing", "More than one %s in npme is named %q: add it to the document.", label(kind), name)
+		it.add(SeverityBlocking, "reference_missing", "More than one %s in npme is named %q: add it to the document.", Label(kind), name)
 	}
 	return ""
 }
@@ -265,12 +274,17 @@ func (p *planner) invalid(it *Item, err error) {
 // adminCheck blocks a change of an object an admin host uses.
 func (p *planner) adminCheck(it *Item, id string) {
 	if p.admin[id] {
-		it.add(SeverityBlocking, "admin_host_dependency",
-			"The admin host uses this %s; change it in npme instead (an import never changes what the admin host depends on).", label(it.Kind))
+		p.adminBlock(it)
 	}
 }
 
-func label(kind string) string {
+func (p *planner) adminBlock(it *Item) {
+	it.add(SeverityBlocking, "admin_host_dependency",
+		"The admin host uses this %s; change it in npme instead (an import never changes what the admin host depends on).", Label(it.Kind))
+}
+
+// Label is the text of an item kind in messages: "DNS credential", "access list", "proxy profile", ...
+func Label(kind string) string {
 	if kind == KindDNSCredential {
 		return "DNS credential"
 	}
@@ -354,9 +368,16 @@ func (p *planner) profile(dp ProxyProfile) {
 		if old.Kind != pp.Kind || old.Header != pp.Header || !sameCIDRs(old.CIDRs, pp.CIDRs) ||
 			old.Enabled != pp.Enabled || old.AutoUpdate != pp.AutoUpdate {
 			status = StatusUpdate
+			if p.admin[old.ID] || p.adminAllProfiles && (old.Enabled || pp.Enabled) {
+				p.adminBlock(it)
+			}
 		}
 	} else {
 		pp.ID = p.newID()
+		if p.adminAllProfiles && pp.Enabled {
+			it.add(SeverityBlocking, "admin_host_dependency",
+				"The admin host uses every enabled proxy profile, so a new enabled profile would change it; create it in npme instead (an import never changes what the admin host depends on).")
+		}
 	}
 	if p.finish(it, status, pp.ID, dup) {
 		switch status {
