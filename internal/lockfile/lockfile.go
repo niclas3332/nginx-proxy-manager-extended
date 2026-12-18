@@ -40,6 +40,9 @@ type File struct {
 	// Refused is the refusal text of a commit-tree candidate that FindFS did not read (Data is empty): a git build
 	// whose tree lockfiles were all refused hands them over, so the inventory shows why nothing was scanned.
 	Refused string
+	// Manifest is the package.json next to a yarn.lock (≤ 1 MiB), nil when absent or unreadable; it tells
+	// dev from prod dependencies. It does not count against the lockfile budget.
+	Manifest []byte
 }
 
 // Info describes one lockfile of an inventory.
@@ -67,6 +70,17 @@ const bunBinaryMessage = "bun.lockb is binary and cannot be read. Run bun instal
 // Parse dispatches by base name ("node_modules/.package-lock.json" is npm).
 // For an unknown name the kind is empty.
 func Parse(p string, data []byte) (kind string, pkgs []Package, err error) {
+	kind, pkgs, _, err = parse(p, data, nil)
+	return kind, pkgs, err
+}
+
+// ParseFile is Parse for a File: a yarn.lock uses File.Manifest to mark dev dependencies. The note says why
+// dev information is missing.
+func ParseFile(f File) (kind string, pkgs []Package, note string, err error) {
+	return parse(f.Path, f.Data, f.Manifest)
+}
+
+func parse(p string, data, manifest []byte) (kind string, pkgs []Package, note string, err error) {
 	base := path.Base(p)
 	switch base {
 	case "package-lock.json", "npm-shrinkwrap.json", ".package-lock.json":
@@ -83,10 +97,10 @@ func Parse(p string, data []byte) (kind string, pkgs []Package, err error) {
 	case "composer.lock":
 		kind = "composer"
 	default:
-		return "", nil, fail("lockfile", "unknown lockfile name")
+		return "", nil, "", fail("lockfile", "unknown lockfile name")
 	}
 	if len(data) > MaxFileBytes {
-		return kind, nil, errors.New("lockfile is larger than 32 MiB")
+		return kind, nil, "", errors.New("lockfile is larger than 32 MiB")
 	}
 	switch kind {
 	case "npm":
@@ -94,20 +108,20 @@ func Parse(p string, data []byte) (kind string, pkgs []Package, err error) {
 	case "pnpm":
 		pkgs, err = parsePnpm(data)
 	case "yarn", "yarn-berry":
-		pkgs, err = parseYarn(data)
+		pkgs, note, err = parseYarn(data, manifest)
 	case "bun":
 		if base == "bun.lockb" {
-			return kind, nil, errors.New(bunBinaryMessage)
+			return kind, nil, "", errors.New(bunBinaryMessage)
 		}
-		pkgs, err = parseBun(data)
+		pkgs, note, err = parseBun(data)
 	case "composer":
 		pkgs, err = parseComposer(data)
 	}
 	if err != nil {
-		return kind, nil, err
+		return kind, nil, "", err
 	}
 	sortPackages(pkgs)
-	return kind, pkgs, nil
+	return kind, pkgs, note, nil
 }
 
 // fail builds a parser error that carries the kind and the parser message only, at most 200 characters.

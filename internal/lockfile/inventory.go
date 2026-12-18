@@ -30,15 +30,19 @@ func BuildInventory(files []File, refused []Info, publicNote bool) Inventory {
 			inv.Lockfiles = append(inv.Lockfiles, Info{Path: f.Path, Error: f.Refused})
 			continue
 		}
-		kind, pkgs, err := Parse(f.Path, f.Data)
+		kind, pkgs, note, err := ParseFile(f)
 		info := Info{Path: f.Path, Kind: kind, Packages: len(pkgs)}
 		if err != nil {
 			info.Error = err.Error()
 			info.Packages = 0
 			pkgs = nil
 		}
+		info.Note = note
 		if publicNote && !strings.HasPrefix(f.Path, ".npme/") {
-			info.Note = publicLockfileNote
+			if info.Note != "" {
+				info.Note += "; "
+			}
+			info.Note += publicLockfileNote
 		}
 		inv.Lockfiles = append(inv.Lockfiles, info)
 		for _, p := range pkgs {

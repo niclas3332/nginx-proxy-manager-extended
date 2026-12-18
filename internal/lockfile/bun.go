@@ -6,15 +6,43 @@ import (
 	"strings"
 )
 
-func parseBun(data []byte) ([]Package, error) {
+type bunWorkspace struct {
+	Dependencies         map[string]json.RawMessage `json:"dependencies"`
+	OptionalDependencies map[string]json.RawMessage `json:"optionalDependencies"`
+	PeerDependencies     map[string]json.RawMessage `json:"peerDependencies"`
+	DevDependencies      map[string]json.RawMessage `json:"devDependencies"`
+}
+
+// bunKeyParent drops the last segment of a nested package key ("@scope/a/b" -> "@scope/a", "a" -> "").
+func bunKeyParent(k string) string {
+	i := strings.LastIndexByte(k, '/')
+	if i < 0 {
+		return ""
+	}
+	// the last segment is "@scope/name" when the part before the slash starts a scope
+	if j := strings.LastIndexByte(k[:i], '/'); strings.HasPrefix(k[j+1:i], "@") {
+		if j < 0 {
+			return ""
+		}
+		return k[:j]
+	}
+	return k[:i]
+}
+
+func parseBun(data []byte) ([]Package, string, error) {
 	var l struct {
-		Packages map[string]json.RawMessage `json:"packages"`
+		Packages   map[string]json.RawMessage `json:"packages"`
+		Workspaces map[string]bunWorkspace    `json:"workspaces"`
 	}
 	if err := json.Unmarshal(stripJSONC(data), &l); err != nil {
-		return nil, jsonErr("bun", err)
+		return nil, "", jsonErr("bun", err)
 	}
 	var out []Package
-	for _, raw := range l.Packages {
+	var nodes []devNode
+	idx := map[string]int{}
+	var nodeKeys []string
+	for k, raw := range l.Packages {
+		node := devNode{pkg: -1}
 		var entry []json.RawMessage
 		if json.Unmarshal(raw, &entry) != nil || len(entry) == 0 {
 			continue // a malformed entry is skipped, the others are read
@@ -23,23 +51,59 @@ func parseBun(data []byte) ([]Package, error) {
 		if json.Unmarshal(entry[0], &spec) != nil {
 			continue
 		}
-		name, res, ok := splitNameAtVersion(spec)
-		if !ok {
-			continue
-		}
-		if rest, isAlias := strings.CutPrefix(res, "npm:"); isAlias { // alias@npm:real@1.2.3
-			if name, res, ok = splitNameAtVersion(rest); !ok {
-				continue
+		if len(entry) > 2 {
+			var meta bunWorkspace
+			if json.Unmarshal(entry[2], &meta) == nil {
+				for _, m := range []map[string]json.RawMessage{meta.Dependencies, meta.OptionalDependencies, meta.PeerDependencies} {
+					for d := range m {
+						node.deps = append(node.deps, d)
+					}
+				}
 			}
 		}
-		if validNpmVersion(res) {
-			out = append(out, Package{Ecosystem: NPM, Name: name, Version: res})
-			if len(out) > MaxPackages {
-				return nil, ErrTooManyPackages
+		if name, res, ok := splitNameAtVersion(spec); ok {
+			if rest, isAlias := strings.CutPrefix(res, "npm:"); isAlias { // alias@npm:real@1.2.3
+				name, res, ok = splitNameAtVersion(rest)
+			}
+			if ok && validNpmVersion(res) {
+				node.pkg = len(out)
+				out = append(out, Package{Ecosystem: NPM, Name: name, Version: res})
+				if len(out) > MaxPackages {
+					return nil, "", ErrTooManyPackages
+				}
+			}
+		}
+		idx[k] = len(nodes)
+		nodes = append(nodes, node)
+		nodeKeys = append(nodeKeys, k)
+	}
+	resolve := func(from int, dep string) (int, bool) {
+		for k := nodeKeys[from]; k != ""; k = bunKeyParent(k) {
+			if i, ok := idx[k+"/"+dep]; ok {
+				return i, true
+			}
+		}
+		i, ok := idx[dep]
+		return i, ok
+	}
+	var prod, dev []int
+	add := func(dst *[]int, m map[string]json.RawMessage) {
+		for d := range m {
+			if i, ok := idx[d]; ok {
+				*dst = append(*dst, i)
 			}
 		}
 	}
-	return out, nil
+	for _, w := range l.Workspaces {
+		add(&prod, w.Dependencies)
+		add(&prod, w.OptionalDependencies)
+		add(&prod, w.PeerDependencies)
+		add(&dev, w.DevDependencies)
+	}
+	if !markDev(out, nodes, resolve, prod, dev) {
+		return out, noteDevTooLarge, nil
+	}
+	return out, "", nil
 }
 
 // stripJSONC removes // and /* */ comments and trailing commas outside strings.

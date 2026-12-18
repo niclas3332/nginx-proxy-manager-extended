@@ -413,3 +413,62 @@ func TestLockfileEdgeCases(t *testing.T) {
 		t.Run(c.name, c.run)
 	}
 }
+
+func devFixture(t *testing.T, dir, lock string, withManifest bool) File {
+	t.Helper()
+	f := File{Path: lock, Data: readFixture(t, dir+"/"+lock)}
+	if withManifest {
+		f.Manifest = readFixture(t, dir+"/package.json")
+	}
+	return f
+}
+
+func TestYarnClassicDev(t *testing.T) {
+	kind, pkgs, note, err := ParseFile(devFixture(t, "dev-yarn-classic", "yarn.lock", true))
+	if err != nil || kind != "yarn" || note != "" {
+		t.Fatalf("%q %q %v", kind, note, err)
+	}
+	expect(t, "yarn classic", pkgs, "jest@29.0.0!dev", "lodash@4.17.21", "loose-envify@1.4.0", "pretty-format@29.0.1!dev", "react@18.2.0")
+
+	_, pkgs, note, _ = ParseFile(devFixture(t, "dev-yarn-classic", "yarn.lock", false))
+	if !strings.Contains(note, "package.json is missing") {
+		t.Errorf("note %q", note)
+	}
+	for _, p := range pkgs {
+		if p.Dev {
+			t.Errorf("%s marked dev without manifest", p.Name)
+		}
+	}
+}
+
+func TestYarnBerryDev(t *testing.T) {
+	kind, pkgs, note, err := ParseFile(devFixture(t, "dev-yarn-berry", "yarn.lock", true))
+	if err != nil || kind != "yarn-berry" || note != "" {
+		t.Fatalf("%q %q %v", kind, note, err)
+	}
+	expect(t, "yarn berry", pkgs, "jest@29.0.0!dev", "lodash@4.17.21", "loose-envify@1.4.0", "pretty-format@29.0.1!dev", "react@18.2.0")
+}
+
+func TestBunDev(t *testing.T) {
+	kind, pkgs, note, err := ParseFile(devFixture(t, "dev-bun", "bun.lock", false))
+	if err != nil || kind != "bun" || note != "" {
+		t.Fatalf("%q %q %v", kind, note, err)
+	}
+	// jest/ansi-styles (5.2.0) is only reached from jest; the top-level ansi-styles (4.3.0) from react.
+	expect(t, "bun", pkgs, "ansi-styles@4.3.0", "ansi-styles@5.2.0!dev", "jest@29.0.0!dev", "lodash@4.17.21", "loose-envify@1.4.0", "pretty-format@29.0.1!dev", "react@18.2.0")
+}
+
+func TestYarnWorkspacesNoDev(t *testing.T) {
+	_, pkgs, note, err := ParseFile(devFixture(t, "dev-yarn-workspaces", "yarn.lock", true))
+	if err != nil || !strings.Contains(note, "yarn workspaces") {
+		t.Fatalf("%q %v", note, err)
+	}
+	if len(pkgs) == 0 {
+		t.Fatal("no packages")
+	}
+	for _, p := range pkgs {
+		if p.Dev {
+			t.Errorf("%s marked dev", p.Name)
+		}
+	}
+}

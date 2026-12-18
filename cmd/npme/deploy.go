@@ -33,7 +33,8 @@ const deployUsage = `usage: npme deploy --site <name|id> [options] <folder|archi
 
 --lockfile <file> (only with --site and a folder, repeatable, at most 5) adds a lockfile as .npme/<name> for the
 security scan; .npme/ is never served. Allowed names: package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml,
-yarn.lock, bun.lock, composer.lock. The folder needs index.html at its top.
+yarn.lock, bun.lock, composer.lock, and package.json (tells dev from prod
+dependencies for yarn.lock). The folder needs index.html at its top.
 
 The token comes from NPME_TOKEN or --token-file (never from an argument). The address of the admin UI comes
 from NPME_URL or --url; --deploy-url <https://domain/api/deploy> uses the public deploy endpoint of a site host
@@ -526,13 +527,14 @@ func checkLockfileArgs(lockfiles []string) error {
 	seen := map[string]bool{}
 	for _, l := range lockfiles {
 		base := filepath.Base(l)
-		if base == "bun.lockb" || !slices.Contains(lockfile.Names, base) {
+		if base == "bun.lockb" || (base != "package.json" && !slices.Contains(lockfile.Names, base)) {
 			var allowed []string
 			for _, n := range lockfile.Names {
 				if n != "bun.lockb" {
 					allowed = append(allowed, n)
 				}
 			}
+			allowed = append(allowed, "package.json")
 			return fmt.Errorf("--lockfile %s: the file name must be one of %s", base, strings.Join(allowed, ", "))
 		}
 		if seen[base] {

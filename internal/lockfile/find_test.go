@@ -176,3 +176,18 @@ func TestBuildInventory(t *testing.T) {
 		t.Fatalf("truncated=%v n=%d", inv.Truncated, len(inv.Packages))
 	}
 }
+
+func TestFindDirManifest(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, ".npme", "yarn.lock"), "# yarn lockfile v1\n")
+	write(t, filepath.Join(root, ".npme", "package.json"), `{"name":"x"}`)
+	files, _, err := FindDir(root, false)
+	if err != nil || len(files) != 1 || string(files[0].Manifest) != `{"name":"x"}` {
+		t.Fatalf("%v %+v", err, files)
+	}
+	write(t, filepath.Join(root, ".npme", "package.json"), strings.Repeat("x", 2<<20))
+	files, _, _ = FindDir(root, false)
+	if len(files) != 1 || files[0].Manifest != nil {
+		t.Fatalf("2 MiB manifest read: %+v", files)
+	}
+}

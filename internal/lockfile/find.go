@@ -9,6 +9,9 @@ import (
 	"syscall"
 )
 
+// maxManifestBytes caps the package.json read next to a yarn.lock.
+const maxManifestBytes = 1 << 20
+
 const (
 	errNotRegular = "not a regular file"
 	errHardLinks  = "has several hard links"
@@ -161,7 +164,33 @@ func readRootFile(r *os.Root, p string, b *budget) (file *File, info *Info, exis
 	if !ok {
 		return refuse(errTooLarge)
 	}
-	return &File{Path: p, Data: data}, nil, true
+	file = &File{Path: p, Data: data}
+	if path.Base(p) == "yarn.lock" {
+		file.Manifest = readRootManifest(r, path.Join(path.Dir(p), "package.json"))
+	}
+	return file, nil, true
+}
+
+// readRootManifest reads a regular, single-link package.json of at most 1 MiB; nil otherwise.
+func readRootManifest(r *os.Root, p string) []byte {
+	fi, err := r.Lstat(p)
+	if err != nil || !fi.Mode().IsRegular() || linkCount(fi) > 1 || fi.Size() > maxManifestBytes {
+		return nil
+	}
+	f, err := r.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	fi2, err := f.Stat()
+	if err != nil || !fi2.Mode().IsRegular() || linkCount(fi2) > 1 {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxManifestBytes+1))
+	if err != nil || len(data) > maxManifestBytes {
+		return nil
+	}
+	return data
 }
 
 // FindFS reads lockfiles (Names) from the given folders of a read-only tree (git commit, P14); duplicate folders
@@ -226,8 +255,30 @@ func FindFS(fsys fs.FS, dirs ...string) ([]File, []Info, error) {
 				refuse(errTooLarge)
 				continue
 			}
-			files = append(files, File{Path: p, Data: data})
+			nf := File{Path: p, Data: data}
+			if name == "yarn.lock" {
+				nf.Manifest = readFSManifest(fsys, path.Join(d, "package.json"))
+			}
+			files = append(files, nf)
 		}
 	}
 	return files, infos, nil
+}
+
+// readFSManifest is readRootManifest for a read-only tree.
+func readFSManifest(fsys fs.FS, p string) []byte {
+	fi, err := fs.Lstat(fsys, p)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxManifestBytes {
+		return nil
+	}
+	f, err := fsys.Open(p)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxManifestBytes+1))
+	if err != nil || len(data) > maxManifestBytes {
+		return nil
+	}
+	return data
 }

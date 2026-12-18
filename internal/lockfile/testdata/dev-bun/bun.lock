@@ -1,0 +1,19 @@
+{
+  "lockfileVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "demo",
+      "dependencies": { "react": "^18.0.0", "lodash": "^4.17.21" },
+      "devDependencies": { "jest": "^29.0.0", "lodash": "^4.17.21" },
+    },
+  },
+  "packages": {
+    "jest": ["jest@29.0.0", "", { "dependencies": { "pretty-format": "^29.0.0", "ansi-styles": "^5.0.0", "lodash": "^4.17.21" } }, "sha512-fake"],
+    "jest/ansi-styles": ["ansi-styles@5.2.0", "", {}, "sha512-fake"],
+    "ansi-styles": ["ansi-styles@4.3.0", "", {}, "sha512-fake"],
+    "lodash": ["lodash@4.17.21", "", {}, "sha512-fake"],
+    "loose-envify": ["loose-envify@1.4.0", "", {}, "sha512-fake"],
+    "pretty-format": ["pretty-format@29.0.1", "", {}, "sha512-fake"],
+    "react": ["react@18.2.0", "", { "dependencies": { "loose-envify": "^1.1.0", "ansi-styles": "^4.0.0" } }, "sha512-fake"],
+  },
+}
