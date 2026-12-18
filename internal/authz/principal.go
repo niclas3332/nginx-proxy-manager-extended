@@ -23,7 +23,7 @@ type Principal struct {
 	// created by a session). Live-stream slots are counted per root token.
 	RootTokenID string
 	Label       string
-	Grants  []Grant
+	Grants      []Grant
 	// ExpiresAt is the expiry of the token for token principals; nil means no expiry.
 	ExpiresAt *time.Time
 }
