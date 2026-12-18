@@ -152,11 +152,11 @@ func (s *Supervisor) waitReady() (*os.Process, error) {
 	}
 }
 
-// isReady reports whether nginx set its signal handlers: it writes its pid file (nginx.conf: pid <RunDir>/nginx.pid)
+// isReady reports whether nginx set its signal handlers: it writes its pid file (nginx.conf: pid PIDFile(<RunDir>))
 // and forks its workers only after that. Where the children cannot be read (no /proc, development only) a started
 // process counts as ready, as before.
 func (s *Supervisor) isReady(pid int) bool {
-	if b, err := os.ReadFile(filepath.Join(s.runDir, "nginx.pid")); err == nil && strings.TrimSpace(string(b)) == strconv.Itoa(pid) {
+	if b, err := os.ReadFile(PIDFile(s.runDir)); err == nil && strings.TrimSpace(string(b)) == strconv.Itoa(pid) {
 		return true
 	}
 	children, ok := childPIDs(pid)
