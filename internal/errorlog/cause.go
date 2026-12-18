@@ -9,7 +9,7 @@ var causes = []Cause{
 	{"upstream_timeout", "Upstream timeout", "The upstream server did not answer in time.", "error_log"},
 	{"upstream_refused", "Connection refused", "The upstream server refused the connection. It is probably not running or listens on another port.", "error_log"},
 	{"upstream_unreachable", "Upstream unreachable", "There is no network route to the upstream server, or the server is down.", "error_log"},
-	{"dns_failed", "DNS resolution failed", "The upstream host name could not be resolved.", "error_log"},
+	{"dns_failed", "Upstream not found", "The upstream host name could not be resolved. For a Docker container name: the container is stopped or not in a Docker network shared with npme.", "error_log"},
 	{"upstream_tls", "Upstream TLS or certificate error", "The TLS handshake with the upstream server failed or its certificate was rejected.", "error_log"},
 	{"upstream_closed", "Upstream closed the connection", "The upstream server closed or reset the connection before it answered.", "error_log"},
 	{"upstream_unavailable", "No live upstream", "All upstream servers are marked as unavailable.", "error_log"},
