@@ -310,8 +310,10 @@ func (r *Runner) run(ctx context.Context, s sandbox.Spec, stdin *os.File, out io
 	filter := &launcherLines{out: sw, goMode: s.Mode != sandbox.ModeBuild}
 	waitDelay := 5 * time.Second
 	if s.Mode == sandbox.ModePack {
-		// The tar must reach out completely: no deadline for the copy (pack has no child that could hold stdout open).
-		filter.out, waitDelay = PackNotes(out), 0
+		// Another process of the uid can hold the launcher's stdout open (/proc/<pid>/fd/1): the copy of the tar ends
+		// at the latest 30 s after the exit, and a cut copy fails the run below (a tar cut at a header boundary
+		// would extract without an error).
+		filter.out, waitDelay = PackNotes(out), 30*time.Second
 	}
 	c, err := r.launch(s, stdin, sw, filter, waitDelay)
 	if err != nil {
@@ -328,6 +330,10 @@ func (r *Runner) run(ctx context.Context, s sandbox.Spec, stdin *os.File, out io
 	filter.flush()
 	if cancelled != nil {
 		return c.exit, cancelled
+	}
+	var exitErr *exec.ExitError
+	if s.Mode == sandbox.ModePack && c.waitErr != nil && !errors.As(c.waitErr, &exitErr) {
+		return c.exit, fmt.Errorf("apps: the packed output is incomplete: %w", c.waitErr)
 	}
 	if filter.errText == "" && c.exit.Code == sandbox.ExitExec {
 		filter.errText = filter.execErr // build mode: the exec of the build command failed
@@ -347,7 +353,7 @@ func (r *Runner) checkGrants(a App, s sandbox.Spec) error {
 	return r.grantsWithin(s, r.Layout.AppDir(a.ID))
 }
 
-// checkBuildGrants is checkGrants of a site build uid: everything it writes is below Layout.BuildsDir.
+// checkBuildGrants is checkGrants of a site build uid: everything it writes is inside a build workspace.
 func (r *Runner) checkBuildGrants(s sandbox.Spec) error {
 	if r.Layout.BuildsDir == "" {
 		return errors.New("apps: no build folder")
@@ -355,11 +361,9 @@ func (r *Runner) checkBuildGrants(s sandbox.Spec) error {
 	return r.grantsWithin(s, "")
 }
 
-// grantsWithin refuses write grants (also the mode's own paths) that are neither in own ("" = none) nor below
-// Layout.BuildsDir (never the folder itself: it holds every build workspace), and read grants outside those, the
-// runtimes and ExtraRODirs.
+// grantsWithin refuses write grants (also the mode's own paths) that are neither in own ("" = none) nor inside a
+// build workspace (inWorkspace), and read grants outside those, the runtimes and ExtraRODirs.
 func (r *Runner) grantsWithin(s sandbox.Spec, own string) error {
-	builds := r.Layout.BuildsDir
 	rw := slices.Concat(s.RWDirs, s.RWFiles)
 	for _, p := range []string{s.ExtractDst, s.Target, s.KeepStorage} {
 		if p != "" {
@@ -367,17 +371,35 @@ func (r *Runner) grantsWithin(s sandbox.Spec, own string) error {
 		}
 	}
 	for _, p := range rw {
-		if !within(p, own) && (!within(p, builds) || filepath.Clean(p) == filepath.Clean(builds)) {
+		if !within(p, own) && !r.inWorkspace(p) {
 			return fmt.Errorf("apps: the sandbox may not write %s", p)
 		}
 	}
-	roots := append([]string{own, builds, r.Layout.RuntimesDir}, r.ExtraRODirs...)
-	for _, p := range slices.Concat(s.RODirs, s.ROFiles) {
-		if !slices.ContainsFunc(roots, func(root string) bool { return within(p, root) }) {
+	ro := slices.Concat(s.RODirs, s.ROFiles)
+	if s.Mode == sandbox.ModePack {
+		ro = append(ro, s.Dir) // Landlock grants Dir read-only in mode pack
+	}
+	roots := append([]string{own, r.Layout.RuntimesDir}, r.ExtraRODirs...)
+	for _, p := range ro {
+		if !slices.ContainsFunc(roots, func(root string) bool { return within(p, root) }) && !r.inWorkspace(p) {
 			return fmt.Errorf("apps: the sandbox may not read %s", p)
 		}
 	}
 	return nil
+}
+
+// inWorkspace reports whether p is a folder of one build workspace or below it: <BuildsDir>/<source id>/<name>…,
+// never BuildsDir or a workspace itself, .tmp or logs.
+func (r *Runner) inWorkspace(p string) bool {
+	if r.Layout.BuildsDir == "" {
+		return false
+	}
+	rel, err := filepath.Rel(filepath.Clean(r.Layout.BuildsDir), filepath.Clean(p))
+	if err != nil || !filepath.IsLocal(rel) {
+		return false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	return len(parts) >= 2 && !strings.HasPrefix(parts[0], ".") && parts[0] != "logs"
 }
 
 // within reports whether p is dir or below it (dir "" contains nothing).
@@ -465,8 +487,9 @@ type child struct {
 	stopping     bool // Stop runs: the waiter keeps the leader unreaped until release is closed
 	release      chan struct{}
 
-	exited chan struct{} // closed after the reap; exit is set then
-	exit   Exit
+	exited  chan struct{} // closed after the reap; exit and waitErr are set then
+	exit    Exit
+	waitErr error // of cmd.Wait: exec.ErrWaitDelay when an output copy was cut, or a failed write to out
 }
 
 // launch starts the launcher with spec s. stdout and stderr are pipes (Start) or writers (RunMode; waitDelay bounds
@@ -508,9 +531,9 @@ func (c *child) wait() {
 		c.mu.Lock()
 		c.groupOpen = false
 		c.mu.Unlock()
-		_ = c.cmd.Wait()
+		c.waitErr = c.cmd.Wait()
 	} else { // no waitid (not Linux): the group is open until the reap
-		_ = c.cmd.Wait()
+		c.waitErr = c.cmd.Wait()
 		c.mu.Lock()
 		c.leaderExited, c.groupOpen = true, false
 		c.mu.Unlock()

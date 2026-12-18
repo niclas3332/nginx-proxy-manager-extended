@@ -39,7 +39,7 @@ func TestPackMode(t *testing.T) {
 	}
 
 	var out, notes bytes.Buffer
-	if err := RunGoMode(context.Background(), Spec{Mode: ModePack, Target: dir}, nil, &out, &notes); err != nil {
+	if err := RunGoMode(context.Background(), Spec{Mode: ModePack, Dir: dir, Target: dir}, nil, &out, &notes); err != nil {
 		t.Fatal(err)
 	}
 	got := map[string]*tar.Header{}
@@ -66,6 +66,18 @@ func TestPackMode(t *testing.T) {
 	}
 	if got["bad"] != nil || !strings.Contains(notes.String(), `"bad"`) {
 		t.Errorf("link to /etc/passwd: packed %v, notes %q", got["bad"] != nil, notes.String())
+	}
+
+	// A symlink between Dir and Target (an output folder the build replaced) cannot lead out of Dir.
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, "dist")); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunGoMode(context.Background(), Spec{Mode: ModePack, Dir: dir, Target: filepath.Join(dir, "dist")}, nil, io.Discard, io.Discard); err == nil {
+		t.Error("packed a folder outside Dir through a symlink")
+	}
+	if err := os.Remove(filepath.Join(dir, "dist")); err != nil {
+		t.Fatal(err)
 	}
 
 	// The tar extracts with the limits of git builds; a tree whose only top folder is public/ keeps it (NoStrip).
@@ -99,7 +111,7 @@ func TestPackMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := RunGoMode(context.Background(), Spec{Mode: ModePack, Target: only}, nil, &out, io.Discard); err != nil {
+	if err := RunGoMode(context.Background(), Spec{Mode: ModePack, Dir: only, Target: only}, nil, &out, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(extract(out.Bytes()), "public/index.html")); err != nil {

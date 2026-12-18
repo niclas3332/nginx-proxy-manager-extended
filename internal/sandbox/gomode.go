@@ -42,7 +42,7 @@ func RunGoMode(ctx context.Context, s Spec, stdin *os.File, stdout, stderr io.Wr
 	var u Usage
 	switch s.Mode {
 	case ModePack:
-		return pack(ctx, s.Target, stdout, stderr)
+		return pack(ctx, s.Dir, s.Target, stdout, stderr)
 	case ModeExtract:
 		if stdin == nil {
 			return errors.New("mode extract needs the archive on stdin")
@@ -158,25 +158,24 @@ func du(dir string) (Usage, error) {
 	return u, err
 }
 
-// pack writes a tar of dir to w (mode pack, Ruling 10); notes gets one line per skipped entry. dir must be a folder,
-// not a symlink. Every access goes through an os.Root on dir, so a tree that changes during the walk cannot make
-// pack read outside dir.
-func pack(ctx context.Context, dir string, w, notes io.Writer) error {
-	fi, err := os.Lstat(dir)
+// pack writes a tar of the folder dir to w (mode pack, Ruling 10); notes gets one line per skipped entry. dir is
+// opened through an os.Root on base (the trusted folder above it, Spec.Dir), so a symlink anywhere between base and
+// dir cannot lead outside base, and every read of the walk goes through an os.Root on dir.
+func pack(ctx context.Context, base, dir string, w, notes io.Writer) error {
+	rel, err := filepath.Rel(base, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return fmt.Errorf("%s is not inside %s", dir, base)
+	}
+	broot, err := os.OpenRoot(base)
 	if err != nil {
 		return err
 	}
-	if !fi.IsDir() {
-		return fmt.Errorf("%s is not a folder", dir)
-	}
-	root, err := os.OpenRoot(dir)
+	defer broot.Close()
+	root, err := broot.OpenRoot(rel)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
-	if rfi, err := root.Stat("."); err != nil || !os.SameFile(fi, rfi) {
-		return fmt.Errorf("%s changed while it was opened", dir)
-	}
 	skip := func(p, why string) { fmt.Fprintf(notes, "pack: skipped %q (%s)\n", p, why) }
 	tw := tar.NewWriter(w)
 	err = fs.WalkDir(root.FS(), ".", func(p string, _ fs.DirEntry, err error) error {
@@ -223,9 +222,10 @@ func pack(ctx context.Context, dir string, w, notes io.Writer) error {
 	return tw.Close()
 }
 
-// packLink returns the target of the symlink p (relative to the packed folder dir) for the tar, or why it is skipped:
-// an absolute target inside dir becomes the equivalent relative target (php artisan storage:link writes absolute
-// links into the build folder), other absolute targets and relative targets that leave dir are skipped.
+// packLink returns the target of the symlink p (relative to the packed folder dir) for the tar in clean form, or why
+// it is skipped: an absolute target inside dir becomes the equivalent relative target (php artisan storage:link
+// writes absolute links into the build folder), other absolute targets, relative targets that leave dir and links
+// to their own folder are skipped.
 func packLink(dir, p, target string) (link, why string) {
 	if filepath.IsAbs(target) {
 		t := filepath.Clean(target)
@@ -236,18 +236,21 @@ func packLink(dir, p, target string) (link, why string) {
 		if err != nil {
 			return "", "outside the packed folder"
 		}
-		return filepath.ToSlash(rel), ""
-	}
-	if r := path.Join(path.Dir(p), target); r == ".." || strings.HasPrefix(r, "../") {
+		target = filepath.ToSlash(rel)
+	} else if r := path.Join(path.Dir(p), target); r == ".." || strings.HasPrefix(r, "../") {
 		return "", "leaves the packed folder"
+	}
+	// sites.Extract refuses "." and ".." after a name ("./x", "a/../b"): the clean form points to the same place.
+	if target = path.Clean(target); target == "." {
+		return "", "points to its own folder"
 	}
 	return target, ""
 }
 
 // packFile writes the regular file p: the header size and mode come from the opened file, and exactly that many bytes
-// are written (a file that shrinks meanwhile fails the pack).
+// are written (a file that shrinks meanwhile fails the pack). O_NONBLOCK: a file swapped for a FIFO does not block.
 func packFile(tw *tar.Writer, root *os.Root, p string, h *tar.Header) error {
-	f, err := root.Open(p)
+	f, err := root.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return err
 	}

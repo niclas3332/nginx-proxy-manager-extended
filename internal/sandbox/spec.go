@@ -5,6 +5,7 @@ package sandbox
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 )
@@ -21,6 +22,8 @@ const (
 	// ModePack writes a tar of Target to stdout: regular files (0755 when any x bit is set, else 0644), folders,
 	// symlinks (an absolute target inside Target becomes the equivalent relative one; other absolute or escaping
 	// links are skipped and named on stderr), hard links as regular copies; other file types are skipped and named.
+	// Target is opened from Dir, a folder whose parent the build cannot change (the build's src): symlinks between
+	// Dir and Target cannot lead outside Dir, and Landlock grants Dir read-only.
 	ModePack Mode = "pack"
 )
 
@@ -93,9 +96,13 @@ func (s Spec) Validate() error {
 		if s.ExtractLimits.MaxFiles <= 0 || s.ExtractLimits.MaxBytes <= 0 {
 			return fmt.Errorf("mode extract needs file and size limits")
 		}
-	case ModeClean, ModeDU, ModePack:
+	case ModeClean, ModeDU:
 		if s.Target == "" {
 			return fmt.Errorf("mode %s needs a target", s.Mode)
+		}
+	case ModePack:
+		if s.Dir == "" || s.Target == "" || (s.Target != s.Dir && !strings.HasPrefix(s.Target, s.Dir+"/")) {
+			return fmt.Errorf("mode pack needs a folder Dir and a target inside it")
 		}
 	default:
 		return fmt.Errorf("unknown mode %q", s.Mode)
