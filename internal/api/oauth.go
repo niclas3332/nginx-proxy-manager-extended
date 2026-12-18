@@ -17,8 +17,8 @@ import (
 type oauthRequestClient struct {
 	ID            string `json:"id" doc:"Client ID: a UUID for a registered client, the https URL of its metadata document otherwise"`
 	Kind          string `json:"kind" enum:"dcr,cimd" doc:"dcr = registered itself (name not verified), cimd = client metadata document at the client's own URL"`
-	Name          string `json:"name" doc:"Client name; for kind dcr given by the client and not verified"`
-	Verified      bool   `json:"verified" doc:"True for metadata documents: the client is identified by its own URL"`
+	Name          string `json:"name" doc:"Client name, given by the client and never verified (also for kind cimd)"`
+	VerifiedHost  string `json:"verified_host" example:"client.example.com" doc:"Host of the client's metadata document URL (kind cimd), the only verified part of the client; empty for kind dcr"`
 	ClientURI     string `json:"client_uri" doc:"Home page given by the client; empty when none"`
 	RedirectURI   string `json:"redirect_uri" doc:"Where the browser goes after the decision"`
 	RedirectHost  string `json:"redirect_host" example:"127.0.0.1:33418" doc:"Host of the redirect URI (the scheme for native app schemes)"`
@@ -90,8 +90,8 @@ type updateOAuthSettingsOutput struct {
 type oauthClientItem struct {
 	ID            string     `json:"id" doc:"Client ID: a UUID for a registered client, the https URL of its metadata document otherwise"`
 	Kind          string     `json:"kind" enum:"dcr,cimd"`
-	Name          string     `json:"name"`
-	Verified      bool       `json:"verified" doc:"True for metadata documents: the client is identified by its own URL"`
+	Name          string     `json:"name" doc:"Client name, given by the client and never verified"`
+	VerifiedHost  string     `json:"verified_host" doc:"Host of the client's metadata document URL (kind cimd), the only verified part; empty for kind dcr"`
 	ClientURI     string     `json:"client_uri"`
 	RedirectURIs  []string   `json:"redirect_uris"`
 	RedirectHosts []string   `json:"redirect_hosts"`
@@ -101,7 +101,7 @@ type oauthClientItem struct {
 }
 
 func oauthClientItemOf(c oauth.Client) oauthClientItem {
-	b := oauthClientItem{ID: c.ID, Kind: c.Kind, Name: c.Name, Verified: c.Verified, ClientURI: c.ClientURI,
+	b := oauthClientItem{ID: c.ID, Kind: c.Kind, Name: c.Name, VerifiedHost: c.VerifiedHost(), ClientURI: c.ClientURI,
 		RedirectURIs: c.RedirectURIs, RedirectHosts: oauth.RedirectHosts(c.RedirectURIs), CreatedAt: c.CreatedAt,
 		ActiveGrants: c.ActiveGrants}
 	if b.RedirectURIs == nil {
@@ -233,7 +233,7 @@ func registerOAuth(h huma.API, d Deps) {
 		out := &oauthRequestOutput{}
 		b := &out.Body
 		b.ID, b.Resource, b.ExpiresAt = r.ID, r.Resource, r.ExpiresAt.UTC()
-		b.Client = oauthRequestClient{ID: r.Client.ID, Kind: r.Client.Kind, Name: r.Client.Name, Verified: r.Client.Verified,
+		b.Client = oauthRequestClient{ID: r.Client.ID, Kind: r.Client.Kind, Name: r.Client.Name, VerifiedHost: r.Client.VerifiedHost(),
 			ClientURI: r.Client.ClientURI, RedirectURI: r.RedirectURI, RedirectHost: oauth.RedirectHost(r.RedirectURI),
 			LocalhostOnly: oauth.LocalhostOnly(r.Client.RedirectURIs)}
 		b.RequestedScopes, b.UnknownScopes = append([]string{}, r.Requested...), append([]string{}, r.Unknown...)

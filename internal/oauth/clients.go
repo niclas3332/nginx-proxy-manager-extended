@@ -37,7 +37,28 @@ type Client struct {
 	RedirectURIs              []string
 	CreatedAt, LastUsedAt     time.Time
 	ActiveGrants              int
-	Verified                  bool // cimd: name comes from a document at the client's own URL
+	Verified                  bool // cimd: identified by its own URL; only the URL host is verified, never the name
+}
+
+// VerifiedHost is the host of a CIMD client's ID URL, the only verified part of a client; "" for DCR clients.
+func (c Client) VerifiedHost() string {
+	if c.Kind != KindCIMD {
+		return ""
+	}
+	p, err := url.Parse(c.ID)
+	if err != nil {
+		return ""
+	}
+	return p.Host
+}
+
+// DisplayLabel is the client name marked as not verified, with the verified host for CIMD clients:
+// "Name (name not verified)" or "Name (name not verified, client host example.com)".
+func (c Client) DisplayLabel() string {
+	if h := c.VerifiedHost(); h != "" {
+		return c.Name + " (name not verified, client host " + h + ")"
+	}
+	return c.Name + " (name not verified)"
 }
 
 var (

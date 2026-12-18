@@ -7293,11 +7293,12 @@ export interface components {
              * @description Last token request of the client; null when never used
              */
             last_used_at: string | null;
+            /** @description Client name, given by the client and never verified */
             name: string;
             redirect_hosts: string[] | null;
             redirect_uris: string[] | null;
-            /** @description True for metadata documents: the client is identified by its own URL */
-            verified: boolean;
+            /** @description Host of the client's metadata document URL (kind cimd), the only verified part; empty for kind dcr */
+            verified_host: string;
         };
         OauthClientsOutputBody: {
             /**
@@ -7330,7 +7331,7 @@ export interface components {
             kind: "dcr" | "cimd";
             /** @description Every redirect URI of the client is on this computer: approve only a connection you started here */
             localhost_only: boolean;
-            /** @description Client name; for kind dcr given by the client and not verified */
+            /** @description Client name, given by the client and never verified (also for kind cimd) */
             name: string;
             /**
              * @description Host of the redirect URI (the scheme for native app schemes)
@@ -7339,8 +7340,11 @@ export interface components {
             redirect_host: string;
             /** @description Where the browser goes after the decision */
             redirect_uri: string;
-            /** @description True for metadata documents: the client is identified by its own URL */
-            verified: boolean;
+            /**
+             * @description Host of the client's metadata document URL (kind cimd), the only verified part of the client; empty for kind dcr
+             * @example client.example.com
+             */
+            verified_host: string;
         };
         OauthRequestOutputBody: {
             /**

@@ -214,7 +214,7 @@ func TestMCPOAuth(t *testing.T) {
 		t.Fatalf("OAuth token without admin request: %d %v %s", res.StatusCode, res.Header, b)
 	}
 	res2, b := send("POST", "/mcp", tok.AccessToken, map[string]string{"X-Test-Host": "other.example.test"})
-	if want := `Bearer realm="npme", resource_metadata="https://other.example.test/.well-known/oauth-protected-resource/mcp"`; res2.StatusCode != 401 ||
+	if want := `Bearer realm="npme", error="invalid_token", resource_metadata="https://other.example.test/.well-known/oauth-protected-resource/mcp"`; res2.StatusCode != 401 ||
 		res2.Header.Get("WWW-Authenticate") != want {
 		t.Fatalf("OAuth token for another host: %d %q %s", res2.StatusCode, res2.Header.Get("WWW-Authenticate"), b)
 	}
@@ -232,15 +232,48 @@ func TestMCPOAuth(t *testing.T) {
 		t.Fatalf("npme token on /api/v1: %d %s", res.StatusCode, b)
 	}
 
-	// 30 failed Bearer attempts from one address, then 429 for 15 minutes.
+	// 30 failed Bearer attempts from one address, then 429 for invalid values; a valid token is still served.
 	bad := map[string]string{"X-Test-IP": "192.0.2.7"}
 	for i := range 30 {
-		if res, b := send("POST", "/mcp", "npme_garbage", bad); res.StatusCode != 401 {
-			t.Fatalf("bad bearer %d: %d %s", i, res.StatusCode, b)
+		if res, b := send("POST", "/mcp", "npme_garbage", bad); res.StatusCode != 401 ||
+			!strings.Contains(res.Header.Get("WWW-Authenticate"), `error="invalid_token"`) {
+			t.Fatalf("bad bearer %d: %d %v %s", i, res.StatusCode, res.Header, b)
 		}
 	}
-	res3, b := send("POST", "/mcp", plain, bad)
+	res3, b := send("POST", "/mcp", "npme_garbage", bad)
 	if res3.StatusCode != 429 || !strings.Contains(b, `"too_many_attempts"`) || res3.Header.Get("Retry-After") == "" {
-		t.Fatalf("31st attempt: %d %v %s", res3.StatusCode, res3.Header, b)
+		t.Fatalf("31st bad attempt: %d %v %s", res3.StatusCode, res3.Header, b)
+	}
+	if res, b := send("POST", "/mcp", plain, bad); res.StatusCode != 200 {
+		t.Fatalf("valid token from a throttled address: %d %s", res.StatusCode, b)
+	}
+
+	// The same at /oauth/token: after 20 failed requests a failing one gets 429, a valid refresh is served.
+	tokenReq := func(refresh string) (*http.Response, string) {
+		t.Helper()
+		form := url.Values{"grant_type": {"refresh_token"}, "client_id": {cimdURL}, "refresh_token": {refresh},
+			"resource": {srv.URL + "/mcp"}}
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+oauth.PathToken, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("X-Test-IP", "192.0.2.8")
+		res, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res, string(b)
+	}
+	for i := range 20 {
+		if res, b := tokenReq("npmor_garbage"); res.StatusCode != 400 || !strings.Contains(b, `"invalid_grant"`) {
+			t.Fatalf("bad refresh %d: %d %s", i, res.StatusCode, b)
+		}
+	}
+	if res, b := tokenReq("npmor_garbage"); res.StatusCode != 429 || !strings.Contains(b, `"temporarily_unavailable"`) ||
+		res.Header.Get("Retry-After") == "" {
+		t.Fatalf("21st bad refresh: %d %v %s", res.StatusCode, res.Header, b)
+	}
+	if res, b := tokenReq(tok.RefreshToken); res.StatusCode != 200 || !strings.Contains(b, `"access_token"`) {
+		t.Fatalf("valid refresh from a throttled address: %d %s", res.StatusCode, b)
 	}
 }

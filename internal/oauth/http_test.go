@@ -160,6 +160,28 @@ func TestOAuthHTTP(t *testing.T) {
 	if _, err := svc.Authenticate(ctx, tr.AccessToken, srv.URL+"/mcp", "192.0.2.10"); err == nil {
 		t.Fatal("access token still valid after the refresh token was revoked")
 	}
+
+	// A client secret in HTTP Basic is refused with a Basic challenge.
+	res, b = do("POST", PathToken, form.Encode(), "application/x-www-form-urlencoded",
+		map[string]string{"Authorization": "Basic " + basicAuth(url.QueryEscape(reg.ClientID), "secret")})
+	if res.StatusCode != 401 || oauthErr(b) != "invalid_client" || res.Header.Get("WWW-Authenticate") != `Basic realm="npme"` {
+		t.Fatalf("token with a client secret: %d %v %s", res.StatusCode, res.Header, b)
+	}
+
+	// Registration needs a JSON body; the 11th registration of an hour gets 429 with Retry-After.
+	regBody := `{"redirect_uris":["https://app.example.com/cb"]}`
+	if res, b := do("POST", PathRegister, regBody, "text/plain", nil); res.StatusCode != 415 || oauthErr(b) != "invalid_client_metadata" {
+		t.Fatalf("register as text/plain: %d %s", res.StatusCode, b)
+	}
+	for i := range 9 {
+		if res, b := do("POST", PathRegister, regBody, "application/json", nil); res.StatusCode != 201 {
+			t.Fatalf("register %d: %d %s", i, res.StatusCode, b)
+		}
+	}
+	res, b = do("POST", PathRegister, regBody, "application/json", nil)
+	if res.StatusCode != 429 || oauthErr(b) != "temporarily_unavailable" || res.Header.Get("Retry-After") == "" {
+		t.Fatalf("11th registration: %d %v %s", res.StatusCode, res.Header, b)
+	}
 }
 
 func basicAuth(user, pass string) string {

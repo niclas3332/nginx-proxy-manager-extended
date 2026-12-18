@@ -91,7 +91,7 @@ func TestOAuthEndpoints(t *testing.T) {
 		str(m["unknown_scopes"]) != `["other:thing"]` || m["resource"] != resource {
 		t.Fatalf("request: %d %s", rec.Code, rec.Body)
 	}
-	if c := m["client"].(map[string]any); c["kind"] != "dcr" || c["verified"] != false || c["redirect_host"] != "app.example.com" || c["localhost_only"] != false {
+	if c := m["client"].(map[string]any); c["kind"] != "dcr" || c["verified_host"] != "" || c["redirect_host"] != "app.example.com" || c["localhost_only"] != false {
 		t.Fatalf("client: %v", c)
 	}
 

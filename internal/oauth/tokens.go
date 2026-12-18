@@ -116,17 +116,18 @@ func clientIDOf(form url.Values, basic Basic) (string, *Error) {
 
 // Token answers the token endpoint (authorization_code with PKCE, refresh_token with rotation; Ruling 20). Every
 // check that does not need the code or refresh token runs before it is taken. Failed requests count per address;
-// at 20 in 15 minutes the answer is 429 temporarily_unavailable.
+// a failed request from an address with 20 failures in 15 minutes is answered 429 temporarily_unavailable. A valid
+// request is always served, so a broken client cannot lock out the other clients of its address.
 func (s *Service) Token(ctx context.Context, resource string, form url.Values, basic Basic, ip string) (TokenResponse, *Error) {
-	now := s.now()
-	if wait, full := s.tokenFails.full(ip, now); full {
-		e := oerr(http.StatusTooManyRequests, "temporarily_unavailable", "Too many failed token requests from this address.")
-		e.RetryAfter = wait
-		return TokenResponse{}, e
-	}
 	tr, e := s.token(ctx, resource, form, basic, ip)
 	if e != nil && e.Status >= 400 && e.Status < 500 && e.Status != http.StatusNotFound {
+		now := s.now()
+		wait, full := s.tokenFails.full(ip, now)
 		s.tokenFails.add(ip, now)
+		if full {
+			e = oerr(http.StatusTooManyRequests, "temporarily_unavailable", "Too many failed token requests from this address.")
+			e.RetryAfter = wait
+		}
 	}
 	return tr, e
 }
@@ -251,10 +252,11 @@ func (s *Service) exchange(ctx context.Context, clientID, resource string, form 
 		"expires_at": cc.grantExpiry.UTC().Format(time.RFC3339),
 	})
 	redirectHost := RedirectHost(cc.redirectURI)
+	label := cc.client.DisplayLabel()
 	s.events.Publish(events.Event{
-		Type: EventClientAuthorized, Key: grantID, Title: "MCP client authorized: " + cc.client.Name,
+		Type: EventClientAuthorized, Key: grantID, Title: "MCP client authorized: " + label,
 		Message: fmt.Sprintf("%s (redirect to %s) can now use the MCP endpoint with the scopes %s until %s. Revoke it on the Tokens page if you did not approve it.",
-			cc.client.Name, redirectHost, scopes, cc.grantExpiry.UTC().Format(time.RFC3339)),
+			label, redirectHost, scopes, cc.grantExpiry.UTC().Format(time.RFC3339)),
 		Fields: map[string]string{"client_name": cc.client.Name, "client_id": cc.client.ID, "client_kind": cc.client.Kind,
 			"redirect_host": redirectHost, "scopes": scopes, "expires_at": cc.grantExpiry.UTC().Format(time.RFC3339)},
 		Path: "/tokens",

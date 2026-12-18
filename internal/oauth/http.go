@@ -144,6 +144,11 @@ func (s *Service) serveHTTP(w http.ResponseWriter, r *http.Request, originOf fun
 		writeJSON(w, http.StatusOK, tr)
 	case PathRegister:
 		w.Header().Set("Cache-Control", "no-store")
+		// RFC 7591 §3.1: a JSON body. Refusing other media types also stops "simple" cross-site form posts.
+		if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
+			fail(oerr(http.StatusUnsupportedMediaType, "invalid_client_metadata", "The body must be application/json."))
+			return
+		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, maxRegistrationBytes+1))
 		if err != nil {
 			fail(oerr(http.StatusBadRequest, "invalid_request", "The request body cannot be read."))

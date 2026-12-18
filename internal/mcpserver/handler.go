@@ -140,20 +140,24 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 
 	token, ok := api.BearerToken(r.Header.Get("Authorization"))
 	if !ok {
-		h.writeUnauthenticated(w, r)
+		h.writeUnauthenticated(w, r, false)
 		return
 	}
+	// The token is checked first: a valid token is always served, so a broken client or an attacker sharing the
+	// address cannot lock out working clients. Only invalid values are throttled.
 	ip := hostOf(r.RemoteAddr)
-	if wait, blocked := h.fails.blocked(ip, time.Now()); blocked {
-		w.Header().Set("Retry-After", strconv.Itoa(max(int(math.Ceil(wait.Seconds())), 1)))
-		api.WriteProblem(w, api.Err(http.StatusTooManyRequests, "too_many_attempts",
-			"Too many failed token attempts from this address.", "Wait before trying again, and check the token the client sends."))
-		return
-	}
 	p, viaOAuth, err := h.authenticate(r, token, ip)
 	if errors.Is(err, authz.ErrTokenInvalid) {
-		h.fails.add(ip, time.Now())
-		h.writeUnauthenticated(w, r)
+		now := time.Now()
+		wait, blocked := h.fails.blocked(ip, now)
+		h.fails.add(ip, now)
+		if blocked {
+			w.Header().Set("Retry-After", strconv.Itoa(max(int(math.Ceil(wait.Seconds())), 1)))
+			api.WriteProblem(w, api.Err(http.StatusTooManyRequests, "too_many_attempts",
+				"Too many failed token attempts from this address.", "Wait before trying again, and check the token the client sends."))
+			return
+		}
+		h.writeUnauthenticated(w, r, true)
 		return
 	}
 	if err != nil {
@@ -382,10 +386,14 @@ func (h *handler) origin(r *http.Request) (string, bool) {
 	return h.o.Origin(r)
 }
 
-// writeUnauthenticated answers 401. On an admin request with OAuth on, WWW-Authenticate names the protected
-// resource metadata (RFC 9728 §5.1), so MCP clients can start the OAuth flow.
-func (h *handler) writeUnauthenticated(w http.ResponseWriter, r *http.Request) {
+// writeUnauthenticated answers 401. rejected: a Bearer value was sent and refused (error="invalid_token", RFC 6750
+// §3.1). On an admin request with OAuth on, WWW-Authenticate names the protected resource metadata (RFC 9728 §5.1),
+// so MCP clients can start the OAuth flow.
+func (h *handler) writeUnauthenticated(w http.ResponseWriter, r *http.Request, rejected bool) {
 	challenge := api.WWWAuthenticate
+	if rejected {
+		challenge += `, error="invalid_token"`
+	}
 	if origin, ok := h.origin(r); ok && !strings.ContainsAny(origin, "\"\\") && h.o.OAuth != nil && h.o.OAuth.Enabled(r.Context()) {
 		challenge += `, resource_metadata="` + origin + oauth.PathProtectedResource + `"`
 	}

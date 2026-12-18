@@ -6832,6 +6832,7 @@ components:
             - string
             - "null"
         name:
+          description: Client name, given by the client and never verified
           type: string
         redirect_hosts:
           items:
@@ -6845,14 +6846,14 @@ components:
           type:
             - array
             - "null"
-        verified:
-          description: "True for metadata documents: the client is identified by its own URL"
-          type: boolean
+        verified_host:
+          description: Host of the client's metadata document URL (kind cimd), the only verified part; empty for kind dcr
+          type: string
       required:
         - id
         - kind
         - name
-        - verified
+        - verified_host
         - client_uri
         - redirect_uris
         - redirect_hosts
@@ -6914,7 +6915,7 @@ components:
           description: "Every redirect URI of the client is on this computer: approve only a connection you started here"
           type: boolean
         name:
-          description: Client name; for kind dcr given by the client and not verified
+          description: Client name, given by the client and never verified (also for kind cimd)
           type: string
         redirect_host:
           description: Host of the redirect URI (the scheme for native app schemes)
@@ -6924,14 +6925,16 @@ components:
         redirect_uri:
           description: Where the browser goes after the decision
           type: string
-        verified:
-          description: "True for metadata documents: the client is identified by its own URL"
-          type: boolean
+        verified_host:
+          description: Host of the client's metadata document URL (kind cimd), the only verified part of the client; empty for kind dcr
+          examples:
+            - client.example.com
+          type: string
       required:
         - id
         - kind
         - name
-        - verified
+        - verified_host
         - client_uri
         - redirect_uri
         - redirect_host
