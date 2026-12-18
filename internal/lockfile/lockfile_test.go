@@ -198,25 +198,48 @@ func TestPnpm(t *testing.T) {
 }
 
 func TestLimits(t *testing.T) {
-	const n = 60000
 	// C-1: big YAML maps must parse in linear time (yaml.v3 map decoding is quadratic)
-	var pn, yb bytes.Buffer
-	pn.WriteString("lockfileVersion: '6.0'\npackages:\n")
-	yb.WriteString("__metadata:\n  version: 8\n")
-	for i := 0; i < n; i++ {
-		fmt.Fprintf(&pn, "  /pkg%d@1.0.0:\n    dev: false\n", i)
-		fmt.Fprintf(&yb, "\"pkg%d@npm:^1.0.0\":\n  version: 1.0.0\n  resolution: \"pkg%d@npm:1.0.0\"\n", i, i)
+	build := func(n int) (pn, yb []byte) {
+		var p, y bytes.Buffer
+		p.WriteString("lockfileVersion: '6.0'\npackages:\n")
+		y.WriteString("__metadata:\n  version: 8\n")
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&p, "  /pkg%d@1.0.0:\n    dev: false\n", i)
+			fmt.Fprintf(&y, "\"pkg%d@npm:^1.0.0\":\n  version: 1.0.0\n  resolution: \"pkg%d@npm:1.0.0\"\n", i, i)
+		}
+		return p.Bytes(), y.Bytes()
 	}
+	// fastest of 3 runs: a shared CI runner with -race makes single wall-clock values unreliable
+	parseTime := func(name string, data []byte) time.Duration {
+		best := time.Duration(1<<63 - 1)
+		for range 3 {
+			start := time.Now()
+			if _, _, err := Parse(name, data); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	pnSmall, ybSmall := build(5000)
+	pnBig, ybBig := build(20000)
+	for _, c := range []struct {
+		name       string
+		small, big []byte
+	}{{"pnpm-lock.yaml", pnSmall, pnBig}, {"yarn.lock", ybSmall, ybBig}} {
+		// 4x the entries: linear parsing takes about 4x the time, quadratic parsing 16x
+		small, big := parseTime(c.name, c.small), parseTime(c.name, c.big)
+		if big > 8*small {
+			t.Errorf("%s: 4x the entries took %v instead of %v (not linear)", c.name, big, small)
+		}
+	}
+	const n = 60000
+	pn, yb := build(n)
 	for _, c := range []struct {
 		name string
 		data []byte
-	}{{"pnpm-lock.yaml", pn.Bytes()}, {"yarn.lock", yb.Bytes()}} {
-		start := time.Now()
-		_, _, err := Parse(c.name, c.data)
-		if d := time.Since(start); d > 5*time.Second {
-			t.Errorf("%s: took %v", c.name, d)
-		}
-		if err != ErrTooManyPackages {
+	}{{"pnpm-lock.yaml", pn}, {"yarn.lock", yb}} {
+		if _, _, err := Parse(c.name, c.data); err != ErrTooManyPackages {
 			t.Errorf("%s: err %v, want the package cap error", c.name, err)
 		}
 	}
