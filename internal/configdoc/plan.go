@@ -666,6 +666,9 @@ func (p *planner) host(dh Host) {
 	if sh := dh.SecurityHeaders; sh != nil && *sh != securityHeadersNone {
 		h.SecurityHeaders = *sh
 	}
+	if dh.CrowdSecAppSec != nil {
+		h.CrowdSecAppSec = *dh.CrowdSecAppSec
+	}
 	later := false // the host uses a site or app this import creates
 	if ds := dh.Site; ds != nil {
 		id, pending := p.target(it, KindSite, ds.Site)
@@ -736,6 +739,9 @@ func (p *planner) host(dh Host) {
 		it.ExistingID = old.ID
 		if dh.SecurityHeaders == nil {
 			h.SecurityHeaders = old.SecurityHeaders // a v1 document, or a v2 document without the field
+		}
+		if dh.CrowdSecAppSec == nil {
+			h.CrowdSecAppSec = old.CrowdSecAppSec
 		}
 	}
 	p.conflicts(it, h, old.ID)

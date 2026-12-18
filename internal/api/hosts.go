@@ -101,6 +101,7 @@ type HostFields struct {
 	Privacy         string   `json:"privacy,omitempty" doc:"Analytics privacy level: \"\" (use the global setting), full, anonymize_after, anonymous, no_ip or off. Stream hosts: only \"\"."`
 	SecurityHeaders string   `json:"security_headers,omitempty" enum:"none,basic,strict" doc:"Security headers nginx adds to every response (replacing the upstream's own). none (default); basic: X-Content-Type-Options nosniff, X-Frame-Options SAMEORIGIN, Referrer-Policy strict-origin-when-cross-origin; strict: X-Content-Type-Options nosniff, X-Frame-Options DENY, Referrer-Policy no-referrer, Permissions-Policy (camera, microphone, geolocation, payment, usb off), Cross-Origin-Opener-Policy same-origin, X-Permitted-Cross-Domain-Policies none. No Content-Security-Policy (add one with a snippet). Kinds proxy, site and app. Update: omitted means none."`
 	DeployEndpoint  bool     `json:"deploy_endpoint" required:"false" doc:"Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only) and git webhooks at https://<domain>/api/hooks/git/<webhook id> (POST, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id; not allowed on a preview host."`
+	CrowdSecAppSec  bool     `json:"crowdsec_appsec,omitempty" doc:"Check every request with the CrowdSec AppSec component first (method, URI and headers; never the body): AppSec rejects → 403; AppSec unreachable, an error or no answer within 500 ms → allowed (fail open). The AppSec URL is set in the CrowdSec settings. Kinds proxy, site and app; not with an access list that is satisfied by any rule (satisfy any). Update: omitted means off."`
 }
 
 // hostInputBody is the body of create and update. ID and timestamps are not writable.
@@ -183,6 +184,7 @@ func hostModel(b hostInputBody, enabled bool) hosts.Host {
 		Privacy:         b.Privacy,
 		SecurityHeaders: securityHeadersModel(b.SecurityHeaders),
 		DeployEndpoint:  b.DeployEndpoint,
+		CrowdSecAppSec:  b.CrowdSecAppSec,
 	}
 	if st := b.Site; st != nil {
 		h.Site = &hosts.SiteConfig{SiteID: st.SiteID, SPA: st.SPA, CacheAssets: st.CacheAssets == nil || *st.CacheAssets, Previews: st.Previews}
@@ -252,6 +254,7 @@ func hostResponse(p authz.Principal, h hosts.Host) hostBody {
 			Privacy:         h.Privacy,
 			SecurityHeaders: securityHeadersBody(h.SecurityHeaders),
 			DeployEndpoint:  h.DeployEndpoint,
+			CrowdSecAppSec:  h.CrowdSecAppSec,
 		},
 	}
 	if st := h.Site; st != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +25,21 @@ type CrowdSecSettingsBody struct {
 	KeySet            bool     `json:"key_set" doc:"True when a bouncer key is stored; the key is never returned"`
 	InsecureTransport bool     `json:"insecure_transport" doc:"True when lapi_url is http with a public host name or address: the key then crosses the network in plain text"`
 	StoredInvalid     bool     `json:"stored_invalid" doc:"true when the stored settings could not be read: CrowdSec is off until valid settings are saved; always false after a save"`
+	CrowdSecExtraFields
+	MachinePasswordSet bool   `json:"machine_password_set" doc:"True when a machine password is stored; it is never returned"`
+	CaptchaSecretSet   bool   `json:"captcha_secret_set" doc:"True when a captcha secret is stored; it is never returned"`
+	AppSecEffectiveURL string `json:"appsec_effective_url" doc:"The AppSec URL npme uses: appsec_url, or http://<LAPI host>:7422/"`
+	AccessLogPath      string `json:"access_log_path" doc:"Path of the access log file inside the container"`
+}
+
+// CrowdSecExtraFields are the P18 settings: alert push, AppSec, access log file and captcha.
+type CrowdSecExtraFields struct {
+	MachineID           string `json:"machine_id" maxLength:"255" doc:"Machine name for the alert push (cscli machines add npme --password …); with machine_password every automatic scanner block is pushed to the LAPI as an alert with a ban decision (scenario npme/scanner). Empty: no push."`
+	AppSecURL           string `json:"appsec_url" maxLength:"512" example:"http://crowdsec:7422" doc:"URL of the CrowdSec AppSec component for hosts with crowdsec_appsec; empty: http://<LAPI host>:7422/"`
+	AccessLogFile       bool   `json:"access_log_file" doc:"Write every request to <data>/logs/access.log (nginx combined format with the host in front, like NPM) for CrowdSec log acquisition; rotated at 50 MiB, 3 files. Works also while enabled is false."`
+	CaptchaProvider     string `json:"captcha_provider" enum:"none,turnstile,hcaptcha" doc:"Provider of the captcha page for CrowdSec captcha decisions: none (captcha decisions are skipped), turnstile (Cloudflare) or hcaptcha"`
+	CaptchaSiteID       string `json:"captcha_site_id" maxLength:"255" doc:"Public site key of the captcha provider (Turnstile and hCaptcha call it sitekey); required with a provider"`
+	CaptchaGraceMinutes int    `json:"captcha_grace_minutes" minimum:"0" maximum:"10080" doc:"Minutes a solved captcha is not asked again (5..10080; 0 = 240)"`
 }
 
 type crowdsecSettingsOutput struct{ Body CrowdSecSettingsBody }
@@ -37,6 +53,15 @@ type updateCrowdSecSettingsInput struct {
 		PollSeconds int      `json:"poll_seconds,omitempty" example:"10" doc:"Seconds between two syncs (10..300); 0 or absent = 10"`
 		Origins     []string `json:"origins,omitempty" maxItems:"5" doc:"Decision origins to pull: crowdsec, cscli, CAPI, lists, console; empty or absent = all"`
 		Key         *string  `json:"key,omitempty" maxLength:"512" doc:"Bouncer key from cscli bouncers add npme. Absent: keep the stored key; empty: remove it; required when enabled"`
+		// P18 fields: absent = off/empty (the PUT replaces the settings), secrets absent = keep
+		MachineID           string  `json:"machine_id,omitempty" maxLength:"255" doc:"Machine name for the alert push; empty or absent: no push"`
+		MachinePassword     *string `json:"machine_password,omitempty" maxLength:"512" doc:"Machine password. Absent: keep; empty: remove; required with machine_id"`
+		AppSecURL           string  `json:"appsec_url,omitempty" maxLength:"512" example:"http://crowdsec:7422" doc:"AppSec URL; empty or absent: http://<LAPI host>:7422/"`
+		AccessLogFile       bool    `json:"access_log_file,omitempty" doc:"Write <data>/logs/access.log for CrowdSec log acquisition"`
+		CaptchaProvider     string  `json:"captcha_provider,omitempty" enum:"none,turnstile,hcaptcha" doc:"none (default), turnstile or hcaptcha"`
+		CaptchaSiteID       string  `json:"captcha_site_id,omitempty" maxLength:"255" doc:"Public site key of the captcha provider; required with a provider"`
+		CaptchaSecret       *string `json:"captcha_secret,omitempty" maxLength:"512" doc:"Secret key of the captcha provider. Absent: keep; empty: remove; required with a provider"`
+		CaptchaGraceMinutes int     `json:"captcha_grace_minutes,omitempty" minimum:"0" maximum:"10080" doc:"Minutes a solved captcha is not asked again (5..10080); 0 or absent: 240"`
 	}
 }
 
@@ -53,8 +78,12 @@ type CrowdSecStatusBody struct {
 	LastSuccessAt time.Time      `json:"last_success_at,omitzero" doc:"Last successful sync; absent before the first"`
 	LastError     string         `json:"last_error" doc:"Reason of the last failed sync: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response, bouncer key rejected bouncer key unreadable; save the key again, or response too large; empty after a success"`
 	Decisions     int            `json:"decisions" doc:"Current decisions"`
-	Addresses     int            `json:"addresses" doc:"Blocked addresses (at most 100000)"`
-	Skipped       map[string]int `json:"skipped" doc:"Current decisions that block nothing, by reason: unsupported_type (not ban), unsupported_scope (not ip or range), invalid_value, range_too_large (IPv4 shorter than /24, IPv6 shorter than /120), protected (never blocked: loopback, trusted proxy, allow list, private network), limit (100000 addresses reached)"`
+	Addresses     int            `json:"addresses" doc:"Blocked addresses (at most 100000 together with captcha)"`
+	Ranges        int            `json:"ranges" doc:"Blocked ranges too large to expand (in nginx's range file, at most 10000)"`
+	Captcha       int            `json:"captcha" doc:"Addresses that get the captcha page"`
+	Alerts        string         `json:"alerts" doc:"Alert push: off (no machine credentials or CrowdSec off), ok or failing"`
+	AlertError    string         `json:"alert_error" doc:"Reason of the last failed alert push; empty when ok"`
+	Skipped       map[string]int `json:"skipped" doc:"Current decisions that block nothing, by reason: unsupported_type (not ban), unsupported_scope (not ip or range), invalid_value, range_too_large (a ban range shorter than IPv4 /16 or IPv6 /48, a captcha range shorter than IPv4 /24 or IPv6 /120), protected (never blocked: loopback, trusted proxy, allow list, private network), limit (100000 addresses reached)"`
 }
 
 type crowdsecStatusOutput struct{ Body CrowdSecStatusBody }
@@ -72,12 +101,16 @@ type syncCrowdSecOutput struct {
 }
 
 type listCrowdSecDecisionsInput struct {
-	IP    string `query:"ip" maxLength:"64" example:"203.0.113.9" doc:"Only decisions that cover this address"`
-	Limit int    `query:"limit" default:"200" minimum:"1" maximum:"1000" doc:"Maximum number of decisions"`
+	IP     string `query:"ip" maxLength:"64" example:"203.0.113.9" doc:"Only decisions that cover this address"`
+	Scope  string `query:"scope" enum:"ip,range,other" doc:"Only decisions of this scope (other: any scope besides ip and range)"`
+	Type   string `query:"type" enum:"ban,captcha,other" doc:"Only decisions of this type"`
+	Limit  int    `query:"limit" default:"200" minimum:"1" maximum:"1000" doc:"Maximum number of decisions"`
+	Cursor string `query:"cursor" maxLength:"20" doc:"next_cursor of the previous page"`
 }
 
 type crowdsecDecisionBody struct {
 	ID         int64     `json:"id" doc:"Decision ID at the LAPI"`
+	Type       string    `json:"type" example:"ban" doc:"ban, captcha or another type (only ban and, with a captcha provider, captcha apply)"`
 	Origin     string    `json:"origin" example:"CAPI"`
 	Scenario   string    `json:"scenario" example:"crowdsecurity/ssh-bf"`
 	Scope      string    `json:"scope" example:"Ip"`
@@ -89,8 +122,9 @@ type crowdsecDecisionBody struct {
 
 type listCrowdSecDecisionsOutput struct {
 	Body struct {
-		Decisions []crowdsecDecisionBody `json:"decisions" doc:"Newest (highest ID) first"`
-		Truncated bool                   `json:"truncated" doc:"True when more decisions match than limit"`
+		Decisions  []crowdsecDecisionBody `json:"decisions" doc:"Newest (highest ID) first"`
+		Truncated  bool                   `json:"truncated" doc:"True when more decisions match than limit"`
+		NextCursor string                 `json:"next_cursor" doc:"Pass as cursor to get the next page; empty on the last page"`
 	}
 }
 
@@ -104,8 +138,14 @@ func crowdsecDisabled() error {
 		"Turn it on in Settings → CrowdSec (update-crowdsec-settings with enabled=true).")
 }
 
+func crowdsecDecisionOf(x crowdsec.DecisionView) crowdsecDecisionBody {
+	return crowdsecDecisionBody{ID: x.ID, Type: x.Type, Origin: x.Origin, Scenario: x.Scenario, Scope: x.Scope, Value: x.Value,
+		Until: time.UnixMilli(x.Until).UTC(), Applied: x.Applied, SkipReason: x.SkipReason}
+}
+
 func crowdsecStatusOf(s crowdsec.Status) CrowdSecStatusBody {
-	b := CrowdSecStatusBody{State: s.State, LastError: s.LastError, Decisions: s.Decisions, Addresses: s.Addresses, Skipped: s.Skipped}
+	b := CrowdSecStatusBody{State: s.State, LastError: s.LastError, Decisions: s.Decisions, Addresses: s.Addresses, Skipped: s.Skipped,
+		Ranges: s.Ranges, Captcha: s.Captcha, Alerts: s.Alerts, AlertError: s.AlertError}
 	if s.LastSyncAt > 0 {
 		b.LastSyncAt = time.UnixMilli(s.LastSyncAt).UTC()
 	}
@@ -118,9 +158,17 @@ func crowdsecStatusOf(s crowdsec.Status) CrowdSecStatusBody {
 	return b
 }
 
-func crowdsecSettingsOf(s crowdsec.Settings, keySet, storedInvalid bool) CrowdSecSettingsBody {
+func crowdsecSettingsOf(d Deps, s crowdsec.Settings, sec crowdsec.SecretsSet, storedInvalid bool) CrowdSecSettingsBody {
+	provider := s.CaptchaProvider
+	if provider == "" {
+		provider = crowdsec.CaptchaNone
+	}
 	return CrowdSecSettingsBody{Enabled: s.Enabled, LAPIURL: s.LAPIURL, PollSeconds: s.PollSeconds, Origins: orEmpty(s.Origins),
-		KeySet: keySet, InsecureTransport: crowdsec.InsecureTransport(s.LAPIURL), StoredInvalid: storedInvalid}
+		KeySet: sec.Key, InsecureTransport: crowdsec.InsecureTransport(s.LAPIURL), StoredInvalid: storedInvalid,
+		CrowdSecExtraFields: CrowdSecExtraFields{MachineID: s.MachineID, AppSecURL: s.AppSecURL, AccessLogFile: s.AccessLogFile,
+			CaptchaProvider: provider, CaptchaSiteID: s.CaptchaSiteID, CaptchaGraceMinutes: s.Grace()},
+		MachinePasswordSet: sec.MachinePassword, CaptchaSecretSet: sec.CaptchaSecret, AppSecEffectiveURL: s.EffectiveAppSecURL(),
+		AccessLogPath: d.CrowdSecAccessLogPath}
 }
 
 func registerCrowdSec(h huma.API, d Deps) {
@@ -153,19 +201,25 @@ func registerCrowdSec(h huma.API, d Deps) {
 		if d.CrowdSec == nil {
 			return nil, noCrowdSec()
 		}
-		s, keySet, storedInvalid, err := d.CrowdSec.SettingsState(ctx)
+		s, _, storedInvalid, err := d.CrowdSec.SettingsState(ctx)
 		if err != nil {
 			d.Log.Error("read crowdsec settings", "error", err)
 			return nil, internalError()
 		}
-		return &crowdsecSettingsOutput{Body: crowdsecSettingsOf(s, keySet, storedInvalid)}, nil
+		sec, err := d.CrowdSec.StoredSecrets(ctx)
+		if err != nil {
+			d.Log.Error("read crowdsec settings", "error", err)
+			return nil, internalError()
+		}
+		return &crowdsecSettingsOutput{Body: crowdsecSettingsOf(d, s, sec, storedInvalid)}, nil
 	})
 
 	Register(h, huma.Operation{
 		OperationID: "update-crowdsec-settings", Method: http.MethodPut, Path: "/api/v1/settings/crowdsec",
 		Summary: "Change the CrowdSec bouncer settings", Tags: []string{tag},
 		Description: "Replaces the settings. With enabled=true npme first calls GET <lapi_url>/v1/decisions?ip=192.0.2.1 with the key " +
-			"(422 crowdsec_unreachable with the reason). A saved change starts a full sync; turning CrowdSec off removes its blocks. " +
+			"and, with machine_id, logs in at <lapi_url>/v1/watchers/login (422 crowdsec_unreachable with the reason). Secrets (key, " +
+			"machine_password, captcha_secret): absent keeps, empty removes. A saved change starts a full sync; turning CrowdSec off removes its blocks. " +
 			"nginx is never reloaded. With dry_run=true it only validates and checks. Recorded in the audit log as " +
 			"settings.crowdsec_updated (never the key).",
 	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateCrowdSecSettingsInput) (*updateCrowdSecSettingsOutput, error) {
@@ -176,8 +230,10 @@ func registerCrowdSec(h huma.API, d Deps) {
 			return nil, noCrowdSec()
 		}
 		b := in.Body
-		before, after, keyChanged, err := d.CrowdSec.SaveSettings(ctx, crowdsec.Settings{Enabled: b.Enabled, LAPIURL: b.LAPIURL,
-			PollSeconds: b.PollSeconds, Origins: b.Origins}, b.Key, true, in.DryRun)
+		before, after, changed, err := d.CrowdSec.Save(ctx, crowdsec.Settings{Enabled: b.Enabled, LAPIURL: b.LAPIURL,
+			PollSeconds: b.PollSeconds, Origins: b.Origins, MachineID: b.MachineID, AppSecURL: b.AppSecURL, AccessLogFile: b.AccessLogFile,
+			CaptchaProvider: b.CaptchaProvider, CaptchaSiteID: b.CaptchaSiteID, CaptchaGraceMinutes: b.CaptchaGraceMinutes},
+			crowdsec.Secrets{Key: b.Key, MachinePassword: b.MachinePassword, CaptchaSecret: b.CaptchaSecret}, true, in.DryRun)
 		var verr *hosts.ValidationError
 		var cerr *crowdsec.CheckError
 		switch {
@@ -188,6 +244,9 @@ func registerCrowdSec(h huma.API, d Deps) {
 			if cerr.Class == crowdsec.ErrKeyRejected.Error() {
 				hint = "Create a bouncer key with cscli bouncers add npme and send it as key."
 			}
+			if cerr.Class == crowdsec.ErrMachineRejected.Error() {
+				hint = "Create the machine with cscli machines add <machine_id> --password <password> and send both."
+			}
 			return nil, Err(http.StatusUnprocessableEntity, "crowdsec_unreachable",
 				"The CrowdSec Local API check failed ("+cerr.Class+").", hint)
 		case err != nil:
@@ -196,21 +255,29 @@ func registerCrowdSec(h huma.API, d Deps) {
 			}
 			return nil, internalError()
 		}
-		_, keySet, err := d.CrowdSec.Settings(ctx)
+		sec, err := d.CrowdSec.StoredSecrets(ctx)
 		if err != nil {
 			d.Log.Error("update crowdsec settings: read back", "error", err)
 			return nil, internalError()
 		}
-		if in.DryRun && b.Key != nil {
-			keySet = strings.TrimSpace(*b.Key) != ""
+		if in.DryRun {
+			for _, x := range []struct {
+				in  *string
+				dst *bool
+			}{{b.Key, &sec.Key}, {b.MachinePassword, &sec.MachinePassword}, {b.CaptchaSecret, &sec.CaptchaSecret}} {
+				if x.in != nil {
+					*x.dst = strings.TrimSpace(*x.in) != ""
+				}
+			}
 		}
 		if !in.DryRun {
 			p, _ := authz.FromContext(ctx)
 			d.record(ctx, p, in.ip, "settings.crowdsec_updated", "settings", "crowdsec",
-				map[string]any{"before": before, "after": after, "key_changed": keyChanged})
+				map[string]any{"before": before, "after": after, "key_changed": changed.Key,
+					"machine_password_changed": changed.MachinePassword, "captcha_secret_changed": changed.CaptchaSecret})
 		}
 		out := &updateCrowdSecSettingsOutput{}
-		out.Body.CrowdSecSettingsBody, out.Body.DryRun = crowdsecSettingsOf(after, keySet, false), in.DryRun
+		out.Body.CrowdSecSettingsBody, out.Body.DryRun = crowdsecSettingsOf(d, after, sec, false), in.DryRun
 		return out, nil
 	})
 
@@ -258,8 +325,8 @@ func registerCrowdSec(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "list-crowdsec-decisions", Method: http.MethodGet, Path: "/api/v1/crowdsec/decisions",
 		Summary: "List the current CrowdSec decisions, newest first", Tags: []string{tag},
-		Description: "The decisions of the last sync with whether each blocks an address and why not. Filter by an address with ip. " +
-			"Needs logs:read on all resources.",
+		Description: "The decisions of the last sync (kept in memory) with whether each applies and why not. Filter by an address " +
+			"(ip), scope and type; page with cursor. Needs logs:read on all resources.",
 	}, OpMeta{Scope: read}, func(ctx context.Context, in *listCrowdSecDecisionsInput) (*listCrowdSecDecisionsOutput, error) {
 		if err := requireGlobal(ctx, read); err != nil {
 			return nil, err
@@ -275,14 +342,24 @@ func registerCrowdSec(h huma.API, d Deps) {
 			}
 			ip = a.WithZone("").Unmap().String()
 		}
-		list, truncated := d.CrowdSec.Decisions(ip, in.Limit)
+		f := crowdsec.DecisionFilter{IP: ip, Scope: in.Scope, Type: in.Type, Limit: in.Limit}
+		if in.Cursor != "" {
+			n, err := strconv.ParseInt(in.Cursor, 10, 64)
+			if err != nil || n < 1 {
+				return nil, invalidAnalyticsInput("cursor", "must be next_cursor of the previous page")
+			}
+			f.Before = n
+		}
+		list, truncated := d.CrowdSec.List(f)
 		out := &listCrowdSecDecisionsOutput{}
 		out.Body.Decisions = make([]crowdsecDecisionBody, len(list))
 		for i, x := range list {
-			out.Body.Decisions[i] = crowdsecDecisionBody{ID: x.ID, Origin: x.Origin, Scenario: x.Scenario, Scope: x.Scope, Value: x.Value,
-				Until: time.UnixMilli(x.Until).UTC(), Applied: x.Applied, SkipReason: x.SkipReason}
+			out.Body.Decisions[i] = crowdsecDecisionOf(x)
 		}
 		out.Body.Truncated = truncated
+		if truncated && len(list) > 0 {
+			out.Body.NextCursor = strconv.FormatInt(list[len(list)-1].ID, 10)
+		}
 		return out, nil
 	})
 }

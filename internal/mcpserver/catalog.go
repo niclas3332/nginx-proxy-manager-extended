@@ -31,7 +31,7 @@ type Tool struct {
 // Notes appended to tool descriptions as a last paragraph.
 const (
 	noteReplace   = "This replaces the whole object: read it with the matching get tool first, change the fields and send every field back. Omitted fields are reset, except secrets (passwords, DNS values, keys), which stay when omitted."
-	noteHost      = "For hosts this resets privacy to the global level, proxy_profile_ids to all enabled profiles, turns deploy_endpoint off, resets site (spa off, cache_assets on), resets app (websockets on), resets security_headers to none and removes certificate_id, access_list_id and locations when omitted. privacy is required here: send \"\" to keep the global level."
+	noteHost      = "For hosts this resets privacy to the global level, proxy_profile_ids to all enabled profiles, turns deploy_endpoint off, resets site (spa off, cache_assets on), resets app (websockets on), resets security_headers to none, turns crowdsec_appsec off and removes certificate_id, access_list_id and locations when omitted. privacy is required here: send \"\" to keep the global level."
 	noteDelete    = "This cannot be undone. Call it with dry_run=true first."
 	notePoll      = "ACME certificates are ordered in the background: poll get_certificate until status is valid or failed."
 	noteLongList  = "The list is long (180+ providers). Use get_dns_provider with a code when you know the provider."
@@ -39,7 +39,7 @@ const (
 	noteUpload    = "Upload the archive with the returned curl command (zip or tar.gz of the build folder, index.html at the top). Never send file contents through MCP."
 	noteAppUpload = "Upload the archive with the returned curl command (zip or tar.gz of the app folder, package.json at the top for Node.js). Never send file contents through MCP."
 	noteResults   = "Returns up to limit rows (default 500): use a small limit such as 20, and page back by setting to to the time of the oldest row."
-	noteDecisions = "Returns up to limit decisions (default 200, at most 1000), newest first; filter with ip. truncated = more decisions exist."
+	noteDecisions = "Returns up to limit decisions (default 200, at most 1000), newest first; filter with ip, scope and type. truncated = more decisions exist: pass next_cursor as cursor for the next page."
 	noteStartCmd  = "apply_start_command=true writes the start command into the app's config (it changes the app); without start_command npme reads the repository to detect it."
 	noteImport    = "The import merges: it never deletes, and every matched object with status update is replaced as a whole like an update tool would do it, so send complete objects (export_config gives them). Call it with dry_run=true first and read the items and the diff. Through MCP the request body is at most 1 MiB (the REST upload takes 4 MiB)."
 
@@ -154,6 +154,7 @@ var catalog = []catalogEntry{
 	{op: "list-scanner-blocks", notes: []string{noteRows}},
 	{op: "block-ip"},
 	{op: "unblock-ip"},
+	{op: "check-ip-block"},
 	{op: "get-scanner-settings"},
 	{op: "update-scanner-settings", notes: []string{noteReplace}},
 	{op: "list-sites"},

@@ -93,6 +93,14 @@ func planSettings(ctx context.Context, p *Planner, d Doc) error {
 				it.add(SeverityBlocking, "secret_missing",
 					"CrowdSec is on in the document but npme has no bouncer key: add key to this setting or set the key in npme first.")
 			}
+			if hasText(body["machine_id"]) && cur["machine_password_set"] != true && !hasText(doc["machine_password"]) {
+				it.add(SeverityBlocking, "secret_missing",
+					"The document sets a CrowdSec machine_id but npme has no machine password: add machine_password to this setting or set it in npme first.")
+			}
+			if prov, _ := body["captcha_provider"].(string); prov != "" && prov != "none" && cur["captcha_secret_set"] != true && !hasText(doc["captcha_secret"]) {
+				it.add(SeverityBlocking, "secret_missing",
+					"The document sets a captcha provider but npme has no captcha secret: add captcha_secret to this setting or set it in npme first.")
+			}
 		case "oidc":
 			if old, _ := cur["issuer"].(string); old != "" && doc["issuer"] != nil && doc["issuer"] != old {
 				it.add(SeverityWarning, "oidc_issuer_change",

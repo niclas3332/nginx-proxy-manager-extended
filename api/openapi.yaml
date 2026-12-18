@@ -2332,7 +2332,7 @@ components:
           minimum: 0
           type: integer
         ip:
-          description: IPv4 or IPv6 address (no CIDR)
+          description: IPv4 or IPv6 address, or a CIDR range of at most an IPv4 /16 or an IPv6 /48 (no host bits). A range block reloads nginx within 10 seconds.
           examples:
             - 203.0.113.9
           maxLength: 64
@@ -2770,6 +2770,54 @@ components:
       required:
         - current_password
         - new_password
+      type: object
+    CheckIPBlockOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CheckIPBlockOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        blocked:
+          description: "True when nginx closes the address's connections: an active scanner block or an applied CrowdSec ban covers it"
+          type: boolean
+        captcha:
+          description: True when an applied CrowdSec captcha decision shows the address the captcha page
+          type: boolean
+        crowdsec:
+          description: Current CrowdSec decisions that cover the address, newest first (empty while CrowdSec is off)
+          items:
+            $ref: "#/components/schemas/CrowdsecDecisionBody"
+          type:
+            - array
+            - "null"
+        crowdsec_blocked:
+          description: True when an applied CrowdSec ban blocks the address
+          type: boolean
+        ip:
+          description: The checked address (canonical form)
+          type: string
+        never_blocked:
+          description: True when the address is never blocked (loopback, trusted proxy, allow list or, while never_block_private is on, private)
+          type: boolean
+        scanner:
+          description: Active scanner blocks that cover the address (its own block and range blocks), newest first
+          items:
+            $ref: "#/components/schemas/ScannerBlockBody"
+          type:
+            - array
+            - "null"
+      required:
+        - ip
+        - blocked
+        - never_blocked
+        - scanner
+        - crowdsec
+        - crowdsec_blocked
+        - captcha
       type: object
     CheckReleaseOutputBody:
       additionalProperties: false
@@ -3404,6 +3452,41 @@ components:
           format: uri
           readOnly: true
           type: string
+        access_log_file:
+          description: Write every request to <data>/logs/access.log (nginx combined format with the host in front, like NPM) for CrowdSec log acquisition; rotated at 50 MiB, 3 files. Works also while enabled is false.
+          type: boolean
+        access_log_path:
+          description: Path of the access log file inside the container
+          type: string
+        appsec_effective_url:
+          description: "The AppSec URL npme uses: appsec_url, or http://<LAPI host>:7422/"
+          type: string
+        appsec_url:
+          description: "URL of the CrowdSec AppSec component for hosts with crowdsec_appsec; empty: http://<LAPI host>:7422/"
+          examples:
+            - http://crowdsec:7422
+          maxLength: 512
+          type: string
+        captcha_grace_minutes:
+          description: Minutes a solved captcha is not asked again (5..10080; 0 = 240)
+          format: int64
+          maximum: 10080
+          minimum: 0
+          type: integer
+        captcha_provider:
+          description: "Provider of the captcha page for CrowdSec captcha decisions: none (captcha decisions are skipped), turnstile (Cloudflare) or hcaptcha"
+          enum:
+            - none
+            - turnstile
+            - hcaptcha
+          type: string
+        captcha_secret_set:
+          description: True when a captcha secret is stored; it is never returned
+          type: boolean
+        captcha_site_id:
+          description: Public site key of the captcha provider (Turnstile and hCaptcha call it sitekey); required with a provider
+          maxLength: 255
+          type: string
         enabled:
           description: Pull ban decisions from the CrowdSec Local API and block their addresses
           type: boolean
@@ -3418,6 +3501,13 @@ components:
           examples:
             - http://crowdsec:8080
           type: string
+        machine_id:
+          description: "Machine name for the alert push (cscli machines add npme --password …); with machine_password every automatic scanner block is pushed to the LAPI as an alert with a ban decision (scenario npme/scanner). Empty: no push."
+          maxLength: 255
+          type: string
+        machine_password_set:
+          description: True when a machine password is stored; it is never returned
+          type: boolean
         origins:
           description: "Decision origins to pull: crowdsec, cscli, CAPI, lists, console; empty = all"
           examples:
@@ -3445,6 +3535,16 @@ components:
         - key_set
         - insecure_transport
         - stored_invalid
+        - machine_password_set
+        - captcha_secret_set
+        - appsec_effective_url
+        - access_log_path
+        - machine_id
+        - appsec_url
+        - access_log_file
+        - captcha_provider
+        - captcha_site_id
+        - captcha_grace_minutes
       type: object
     CrowdSecStatusBody:
       additionalProperties: false
@@ -3457,7 +3557,17 @@ components:
           readOnly: true
           type: string
         addresses:
-          description: Blocked addresses (at most 100000)
+          description: Blocked addresses (at most 100000 together with captcha)
+          format: int64
+          type: integer
+        alert_error:
+          description: Reason of the last failed alert push; empty when ok
+          type: string
+        alerts:
+          description: "Alert push: off (no machine credentials or CrowdSec off), ok or failing"
+          type: string
+        captcha:
+          description: Addresses that get the captcha page
           format: int64
           type: integer
         decisions:
@@ -3475,11 +3585,15 @@ components:
           description: Last sync attempt; absent before the first
           format: date-time
           type: string
+        ranges:
+          description: Blocked ranges too large to expand (in nginx's range file, at most 10000)
+          format: int64
+          type: integer
         skipped:
           additionalProperties:
             format: int64
             type: integer
-          description: "Current decisions that block nothing, by reason: unsupported_type (not ban), unsupported_scope (not ip or range), invalid_value, range_too_large (IPv4 shorter than /24, IPv6 shorter than /120), protected (never blocked: loopback, trusted proxy, allow list, private network), limit (100000 addresses reached)"
+          description: "Current decisions that block nothing, by reason: unsupported_type (not ban), unsupported_scope (not ip or range), invalid_value, range_too_large (a ban range shorter than IPv4 /16 or IPv6 /48, a captcha range shorter than IPv4 /24 or IPv6 /120), protected (never blocked: loopback, trusted proxy, allow list, private network), limit (100000 addresses reached)"
           type: object
         state:
           description: off, starting (no sync yet), ok or failing (the current blocks stay)
@@ -3489,6 +3603,10 @@ components:
         - last_error
         - decisions
         - addresses
+        - ranges
+        - captcha
+        - alerts
+        - alert_error
         - skipped
       type: object
     CrowdsecDecisionBody:
@@ -3516,6 +3634,11 @@ components:
         skip_reason:
           description: Why nothing is blocked (see skipped of the status); empty when applied
           type: string
+        type:
+          description: ban, captcha or another type (only ban and, with a captcha provider, captcha apply)
+          examples:
+            - ban
+          type: string
         until:
           description: When the decision ends
           format: date-time
@@ -3526,6 +3649,7 @@ components:
           type: string
       required:
         - id
+        - type
         - origin
         - scenario
         - scope
@@ -5291,6 +5415,9 @@ components:
         created_at:
           format: date-time
           type: string
+        crowdsec_appsec:
+          description: "Check every request with the CrowdSec AppSec component first (method, URI and headers; never the body): AppSec rejects → 403; AppSec unreachable, an error or no answer within 500 ms → allowed (fail open). The AppSec URL is set in the CrowdSec settings. Kinds proxy, site and app; not with an access list that is satisfied by any rule (satisfy any). Update: omitted means off."
+          type: boolean
         deploy_endpoint:
           description: Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only) and git webhooks at https://<domain>/api/hooks/git/<webhook id> (POST, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id; not allowed on a preview host.
           type: boolean
@@ -5412,6 +5539,9 @@ components:
         certificate_id:
           description: Certificate for HTTPS. Not allowed for stream hosts, required for admin hosts. The host is HTTP-only until the certificate has been issued (an admin host answers 503 until then).
           type: string
+        crowdsec_appsec:
+          description: "Check every request with the CrowdSec AppSec component first (method, URI and headers; never the body): AppSec rejects → 403; AppSec unreachable, an error or no answer within 500 ms → allowed (fail open). The AppSec URL is set in the CrowdSec settings. Kinds proxy, site and app; not with an access list that is satisfied by any rule (satisfy any). Update: omitted means off."
+          type: boolean
         deploy_endpoint:
           description: Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only) and git webhooks at https://<domain>/api/hooks/git/<webhook id> (POST, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id; not allowed on a preview host.
           type: boolean
@@ -6047,12 +6177,16 @@ components:
           type:
             - array
             - "null"
+        next_cursor:
+          description: Pass as cursor to get the next page; empty on the last page
+          type: string
         truncated:
           description: True when more decisions match than limit
           type: boolean
       required:
         - decisions
         - truncated
+        - next_cursor
       type: object
     ListDNSCredentialsOutputBody:
       additionalProperties: false
@@ -9358,6 +9492,7 @@ components:
           description: Empty in a dry run of a new block
           type: string
         ip:
+          description: The blocked address, or the blocked range in CIDR notation
           examples:
             - 203.0.113.9
           type: string
@@ -9436,6 +9571,12 @@ components:
         escalate:
           description: Double the duration for every automatic block of the same address in the last 30 days, at most 30 days
           type: boolean
+        ipv6_prefix_block:
+          description: "off (default) or 64: an automatic block of an IPv6 address blocks its whole /64 (unless the /64 holds a never-blocked address). Absent: off."
+          enum:
+            - "off"
+            - "64"
+          type: string
         never_block_private:
           description: Never block private, link-local and CGNAT (100.64.0.0/10) addresses
           type: boolean
@@ -9519,6 +9660,12 @@ components:
         escalate:
           description: Double the duration for every automatic block of the same address in the last 30 days, at most 30 days
           type: boolean
+        ipv6_prefix_block:
+          description: "off (default) or 64: an automatic block of an IPv6 address blocks its whole /64 (unless the /64 holds a never-blocked address). Absent: off."
+          enum:
+            - "off"
+            - "64"
+          type: string
         never_block_private:
           description: Never block private, link-local and CGNAT (100.64.0.0/10) addresses
           type: boolean
@@ -10431,7 +10578,17 @@ components:
           readOnly: true
           type: string
         addresses:
-          description: Blocked addresses (at most 100000)
+          description: Blocked addresses (at most 100000 together with captcha)
+          format: int64
+          type: integer
+        alert_error:
+          description: Reason of the last failed alert push; empty when ok
+          type: string
+        alerts:
+          description: "Alert push: off (no machine credentials or CrowdSec off), ok or failing"
+          type: string
+        captcha:
+          description: Addresses that get the captcha page
           format: int64
           type: integer
         decisions:
@@ -10452,11 +10609,15 @@ components:
           description: Last sync attempt; absent before the first
           format: date-time
           type: string
+        ranges:
+          description: Blocked ranges too large to expand (in nginx's range file, at most 10000)
+          format: int64
+          type: integer
         skipped:
           additionalProperties:
             format: int64
             type: integer
-          description: "Current decisions that block nothing, by reason: unsupported_type (not ban), unsupported_scope (not ip or range), invalid_value, range_too_large (IPv4 shorter than /24, IPv6 shorter than /120), protected (never blocked: loopback, trusted proxy, allow list, private network), limit (100000 addresses reached)"
+          description: "Current decisions that block nothing, by reason: unsupported_type (not ban), unsupported_scope (not ip or range), invalid_value, range_too_large (a ban range shorter than IPv4 /16 or IPv6 /48, a captcha range shorter than IPv4 /24 or IPv6 /120), protected (never blocked: loopback, trusted proxy, allow list, private network), limit (100000 addresses reached)"
           type: object
         state:
           description: off, starting (no sync yet), ok or failing (the current blocks stay)
@@ -10467,6 +10628,10 @@ components:
         - last_error
         - decisions
         - addresses
+        - ranges
+        - captcha
+        - alerts
+        - alert_error
         - skipped
       type: object
     TestBackupRemoteInputBody:
@@ -10971,6 +11136,36 @@ components:
           format: uri
           readOnly: true
           type: string
+        access_log_file:
+          description: Write <data>/logs/access.log for CrowdSec log acquisition
+          type: boolean
+        appsec_url:
+          description: "AppSec URL; empty or absent: http://<LAPI host>:7422/"
+          examples:
+            - http://crowdsec:7422
+          maxLength: 512
+          type: string
+        captcha_grace_minutes:
+          description: "Minutes a solved captcha is not asked again (5..10080); 0 or absent: 240"
+          format: int64
+          maximum: 10080
+          minimum: 0
+          type: integer
+        captcha_provider:
+          description: none (default), turnstile or hcaptcha
+          enum:
+            - none
+            - turnstile
+            - hcaptcha
+          type: string
+        captcha_secret:
+          description: "Secret key of the captcha provider. Absent: keep; empty: remove; required with a provider"
+          maxLength: 512
+          type: string
+        captcha_site_id:
+          description: Public site key of the captcha provider; required with a provider
+          maxLength: 255
+          type: string
         enabled:
           description: Pull ban decisions from the CrowdSec Local API and block their addresses
           type: boolean
@@ -10982,6 +11177,14 @@ components:
           description: URL of the CrowdSec Local API (http or https, optional path prefix, no user, query or fragment); required when enabled
           examples:
             - http://crowdsec:8080
+          maxLength: 512
+          type: string
+        machine_id:
+          description: "Machine name for the alert push; empty or absent: no push"
+          maxLength: 255
+          type: string
+        machine_password:
+          description: "Machine password. Absent: keep; empty: remove; required with machine_id"
           maxLength: 512
           type: string
         origins:
@@ -11012,6 +11215,41 @@ components:
           format: uri
           readOnly: true
           type: string
+        access_log_file:
+          description: Write every request to <data>/logs/access.log (nginx combined format with the host in front, like NPM) for CrowdSec log acquisition; rotated at 50 MiB, 3 files. Works also while enabled is false.
+          type: boolean
+        access_log_path:
+          description: Path of the access log file inside the container
+          type: string
+        appsec_effective_url:
+          description: "The AppSec URL npme uses: appsec_url, or http://<LAPI host>:7422/"
+          type: string
+        appsec_url:
+          description: "URL of the CrowdSec AppSec component for hosts with crowdsec_appsec; empty: http://<LAPI host>:7422/"
+          examples:
+            - http://crowdsec:7422
+          maxLength: 512
+          type: string
+        captcha_grace_minutes:
+          description: Minutes a solved captcha is not asked again (5..10080; 0 = 240)
+          format: int64
+          maximum: 10080
+          minimum: 0
+          type: integer
+        captcha_provider:
+          description: "Provider of the captcha page for CrowdSec captcha decisions: none (captcha decisions are skipped), turnstile (Cloudflare) or hcaptcha"
+          enum:
+            - none
+            - turnstile
+            - hcaptcha
+          type: string
+        captcha_secret_set:
+          description: True when a captcha secret is stored; it is never returned
+          type: boolean
+        captcha_site_id:
+          description: Public site key of the captcha provider (Turnstile and hCaptcha call it sitekey); required with a provider
+          maxLength: 255
+          type: string
         dry_run:
           description: true when the settings were only validated and checked, not saved
           type: boolean
@@ -11029,6 +11267,13 @@ components:
           examples:
             - http://crowdsec:8080
           type: string
+        machine_id:
+          description: "Machine name for the alert push (cscli machines add npme --password …); with machine_password every automatic scanner block is pushed to the LAPI as an alert with a ban decision (scenario npme/scanner). Empty: no push."
+          maxLength: 255
+          type: string
+        machine_password_set:
+          description: True when a machine password is stored; it is never returned
+          type: boolean
         origins:
           description: "Decision origins to pull: crowdsec, cscli, CAPI, lists, console; empty = all"
           examples:
@@ -11057,6 +11302,16 @@ components:
         - key_set
         - insecure_transport
         - stored_invalid
+        - machine_password_set
+        - captcha_secret_set
+        - appsec_effective_url
+        - access_log_path
+        - machine_id
+        - appsec_url
+        - access_log_file
+        - captcha_provider
+        - captcha_site_id
+        - captcha_grace_minutes
       type: object
     UpdateErrorSettingsOutputBody:
       additionalProperties: false
@@ -11502,6 +11757,12 @@ components:
         escalate:
           description: Double the duration for every automatic block of the same address in the last 30 days, at most 30 days
           type: boolean
+        ipv6_prefix_block:
+          description: "off (default) or 64: an automatic block of an IPv6 address blocks its whole /64 (unless the /64 holds a never-blocked address). Absent: off."
+          enum:
+            - "off"
+            - "64"
+          type: string
         never_block_private:
           description: Never block private, link-local and CGNAT (100.64.0.0/10) addresses
           type: boolean
@@ -16592,7 +16853,7 @@ paths:
         - config
   /api/v1/crowdsec/decisions:
     get:
-      description: The decisions of the last sync with whether each blocks an address and why not. Filter by an address with ip. Needs logs:read on all resources.
+      description: The decisions of the last sync (kept in memory) with whether each applies and why not. Filter by an address (ip), scope and type; page with cursor. Needs logs:read on all resources.
       operationId: list-crowdsec-decisions
       parameters:
         - description: Only decisions that cover this address
@@ -16605,6 +16866,28 @@ paths:
               - 203.0.113.9
             maxLength: 64
             type: string
+        - description: "Only decisions of this scope (other: any scope besides ip and range)"
+          explode: false
+          in: query
+          name: scope
+          schema:
+            description: "Only decisions of this scope (other: any scope besides ip and range)"
+            enum:
+              - ip
+              - range
+              - other
+            type: string
+        - description: Only decisions of this type
+          explode: false
+          in: query
+          name: type
+          schema:
+            description: Only decisions of this type
+            enum:
+              - ban
+              - captcha
+              - other
+            type: string
         - description: Maximum number of decisions
           explode: false
           in: query
@@ -16616,6 +16899,14 @@ paths:
             maximum: 1000
             minimum: 1
             type: integer
+        - description: next_cursor of the previous page
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: next_cursor of the previous page
+            maxLength: 20
+            type: string
       responses:
         "200":
           content:
@@ -19675,12 +19966,12 @@ paths:
             default: active
             description: active (default), released or all
             type: string
-        - description: Only blocks of this address
+        - description: Only blocks of exactly this address or CIDR range (check-ip-block lists the blocks that cover an address)
           explode: false
           in: query
           name: ip
           schema:
-            description: Only blocks of this address
+            description: Only blocks of exactly this address or CIDR range (check-ip-block lists the blocks that cover an address)
             examples:
               - 203.0.113.9
             maxLength: 64
@@ -19724,7 +20015,7 @@ paths:
       tags:
         - scanner
     post:
-      description: "nginx closes every connection of the address (status 444) on all hosts except the admin host, from the next request on; nginx is not reloaded. Blocking an address that is already blocked gives that block the new duration and note (replaced). Loopback, trusted proxy addresses, the allow list and (while never_block_private is on) private addresses are never blocked: 422 ip_not_blockable. Recorded in the audit log as scanner.ip_blocked. Needs scanner:write on all resources."
+      description: "nginx closes every connection of the address (status 444) on all hosts except the admin host, from the next request on; nginx is not reloaded. A CIDR range (IPv4 /16 or longer, IPv6 /48 or longer) is blocked after an nginx reload within 10 seconds; a range that contains a never-blocked address is refused (422 ip_not_blockable). Blocking an address that is already blocked gives that block the new duration and note (replaced). Loopback, trusted proxy addresses, the allow list and (while never_block_private is on) private addresses are never blocked: 422 ip_not_blockable. Recorded in the audit log as scanner.ip_blocked. Needs scanner:write on all resources."
       operationId: block-ip
       parameters:
         - description: Validate the block without storing it
@@ -19794,6 +20085,41 @@ paths:
         - bearer: []
         - session: []
       summary: Unblock an IP address
+      tags:
+        - scanner
+  /api/v1/scanner/check:
+    get:
+      description: The active scanner blocks (address and range blocks) and the current CrowdSec decisions that cover the address, and whether it is never blocked. Needs logs:read on all resources.
+      operationId: check-ip-block
+      parameters:
+        - description: The address to check
+          explode: false
+          in: query
+          name: ip
+          required: true
+          schema:
+            description: The address to check
+            examples:
+              - 203.0.113.9
+            maxLength: 64
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CheckIPBlockOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Check whether an address is blocked
       tags:
         - scanner
   /api/v1/scanner/status:
@@ -20418,7 +20744,7 @@ paths:
       tags:
         - crowdsec
     put:
-      description: Replaces the settings. With enabled=true npme first calls GET <lapi_url>/v1/decisions?ip=192.0.2.1 with the key (422 crowdsec_unreachable with the reason). A saved change starts a full sync; turning CrowdSec off removes its blocks. nginx is never reloaded. With dry_run=true it only validates and checks. Recorded in the audit log as settings.crowdsec_updated (never the key).
+      description: "Replaces the settings. With enabled=true npme first calls GET <lapi_url>/v1/decisions?ip=192.0.2.1 with the key and, with machine_id, logs in at <lapi_url>/v1/watchers/login (422 crowdsec_unreachable with the reason). Secrets (key, machine_password, captcha_secret): absent keeps, empty removes. A saved change starts a full sync; turning CrowdSec off removes its blocks. nginx is never reloaded. With dry_run=true it only validates and checks. Recorded in the audit log as settings.crowdsec_updated (never the key)."
       operationId: update-crowdsec-settings
       parameters:
         - description: Validate the settings and check the LAPI without saving

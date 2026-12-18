@@ -251,6 +251,11 @@ func exportHost(h hosts.Host, names map[string]string, targets *Names, secrets b
 			sh = securityHeadersNone
 		}
 		out.SecurityHeaders = &sh
+		if h.CrowdSecAppSec {
+			// written only when on, so documents of hosts without AppSec stay as before (absent keeps the stored value)
+			on := true
+			out.CrowdSecAppSec = &on
+		}
 	}
 	if s := h.Site; s != nil {
 		name, _ := targets.targetName(h)

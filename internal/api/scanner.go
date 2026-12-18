@@ -5,19 +5,21 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 )
 
 type scannerBlockBody struct {
 	ID         string    `json:"id" doc:"Empty in a dry run of a new block"`
-	IP         string    `json:"ip" example:"203.0.113.9"`
+	IP         string    `json:"ip" example:"203.0.113.9" doc:"The blocked address, or the blocked range in CIDR notation"`
 	Reason     string    `json:"reason" doc:"auto (the scanner blocker) or manual"`
 	Note       string    `json:"note"`
 	Patterns   []string  `json:"patterns" doc:"Patterns the address hit, the most hits first (automatic blocks)"`
@@ -52,7 +54,7 @@ type getScannerStatusOutput struct {
 
 type listScannerBlocksInput struct {
 	State  string `query:"state" default:"active" doc:"active (default), released or all"`
-	IP     string `query:"ip" maxLength:"64" example:"203.0.113.9" doc:"Only blocks of this address"`
+	IP     string `query:"ip" maxLength:"64" example:"203.0.113.9" doc:"Only blocks of exactly this address or CIDR range (check-ip-block lists the blocks that cover an address)"`
 	Limit  int    `query:"limit" default:"100" minimum:"1" maximum:"500" doc:"Maximum number of blocks"`
 	Cursor string `query:"cursor" maxLength:"100" doc:"next_cursor of the previous page"`
 }
@@ -68,7 +70,7 @@ type blockIPInput struct {
 	clientInfo
 	DryRun bool `query:"dry_run" doc:"Validate the block without storing it"`
 	Body   struct {
-		IP              string `json:"ip" maxLength:"64" example:"203.0.113.9" doc:"IPv4 or IPv6 address (no CIDR)"`
+		IP              string `json:"ip" maxLength:"64" example:"203.0.113.9" doc:"IPv4 or IPv6 address, or a CIDR range of at most an IPv4 /16 or an IPv6 /48 (no host bits). A range block reloads nginx within 10 seconds."`
 		DurationMinutes int    `json:"duration_minutes,omitempty" minimum:"0" maximum:"525600" doc:"0 (default): until unblocked"`
 		Note            string `json:"note,omitempty" maxLength:"200" doc:"Why the address is blocked"`
 	}
@@ -107,6 +109,7 @@ type ScannerSettingsBody struct {
 	AllowCIDRs        []string `json:"allow_cidrs" example:"[\"198.51.100.0/24\"]" doc:"Addresses and CIDRs that are never blocked (at most 100). Loopback and the addresses of enabled proxy profiles are never blocked anyway."`
 	BuiltinPatterns   bool     `json:"builtin_patterns" doc:"Use the built-in patterns (builtin)"`
 	CustomPatterns    []string `json:"custom_patterns" example:"[\"/backup.zip\"]" doc:"Own patterns (at most 100): lowercase, start with / or *, * only as the first and/or last character, 2..200 characters. /a exact, /a* prefix, *a suffix, *a* contains."`
+	IPv6PrefixBlock   string   `json:"ipv6_prefix_block,omitempty" enum:"off,64" doc:"off (default) or 64: an automatic block of an IPv6 address blocks its whole /64 (unless the /64 holds a never-blocked address). Absent: off."`
 }
 
 // ScannerSettingsOutputBody are the scanner blocker settings with the read state and the built-in patterns.
@@ -153,7 +156,7 @@ func scannerError(ctx context.Context, d Deps, err error) error {
 
 func blockResponse(b scanner.Block, now time.Time) scannerBlockBody {
 	return scannerBlockBody{
-		ID: b.ID, IP: b.IP.String(), Reason: b.Reason, Note: b.Note, Patterns: orEmpty(b.Patterns), HostIDs: orEmpty(b.HostIDs),
+		ID: b.ID, IP: b.Target(), Reason: b.Reason, Note: b.Note, Patterns: orEmpty(b.Patterns), HostIDs: orEmpty(b.HostIDs),
 		Hits: b.Hits, CreatedAt: b.CreatedAt, CreatedBy: b.CreatedBy, ExpiresAt: b.ExpiresAt, ReleasedAt: b.ReleasedAt,
 		ReleasedBy: b.ReleasedBy, Active: b.Active(now),
 	}
@@ -201,8 +204,8 @@ func registerScanner(h huma.API, d Deps) {
 		}
 		f := scanner.BlockFilter{State: in.State, Limit: in.Limit}
 		if in.IP != "" {
-			if _, err := netip.ParseAddr(in.IP); err != nil {
-				return nil, invalidAnalyticsInput("ip", "must be an IP address")
+			if _, _, err := scanner.ParseTarget(in.IP); err != nil {
+				return nil, invalidAnalyticsInput("ip", "must be an IP address or a CIDR range")
 			}
 			f.IP = in.IP
 		}
@@ -233,7 +236,8 @@ func registerScanner(h huma.API, d Deps) {
 		OperationID: "block-ip", Method: http.MethodPost, Path: "/api/v1/scanner/blocks", DefaultStatus: http.StatusCreated,
 		Summary: "Block an IP address", Tags: []string{tag},
 		Description: "nginx closes every connection of the address (status 444) on all hosts except the admin host, from the next request on; " +
-			"nginx is not reloaded. Blocking an address that is already blocked gives that block the new duration and note (replaced). " +
+			"nginx is not reloaded. A CIDR range (IPv4 /16 or longer, IPv6 /48 or longer) is blocked after an nginx reload within 10 seconds; " +
+			"a range that contains a never-blocked address is refused (422 ip_not_blockable). Blocking an address that is already blocked gives that block the new duration and note (replaced). " +
 			"Loopback, trusted proxy addresses, the allow list and (while never_block_private is on) private addresses are never blocked: 422 ip_not_blockable. " +
 			"Recorded in the audit log as scanner.ip_blocked. Needs scanner:write on all resources.",
 	}, OpMeta{Scope: write}, func(ctx context.Context, in *blockIPInput) (*blockIPOutput, error) {
@@ -297,6 +301,70 @@ func registerScanner(h huma.API, d Deps) {
 		}
 		out := &updateScannerSettingsOutput{}
 		out.Body.ScannerSettingsOutputBody, out.Body.DryRun = scannerSettingsResponse(saved, false), in.DryRun
+		return out, nil
+	})
+}
+
+type checkIPBlockInput struct {
+	IP string `query:"ip" required:"true" maxLength:"64" example:"203.0.113.9" doc:"The address to check"`
+}
+
+type checkIPBlockOutput struct {
+	Body struct {
+		IP              string                 `json:"ip" doc:"The checked address (canonical form)"`
+		Blocked         bool                   `json:"blocked" doc:"True when nginx closes the address's connections: an active scanner block or an applied CrowdSec ban covers it"`
+		NeverBlocked    bool                   `json:"never_blocked" doc:"True when the address is never blocked (loopback, trusted proxy, allow list or, while never_block_private is on, private)"`
+		Scanner         []scannerBlockBody     `json:"scanner" doc:"Active scanner blocks that cover the address (its own block and range blocks), newest first"`
+		CrowdSec        []crowdsecDecisionBody `json:"crowdsec" doc:"Current CrowdSec decisions that cover the address, newest first (empty while CrowdSec is off)"`
+		CrowdSecBlocked bool                   `json:"crowdsec_blocked" doc:"True when an applied CrowdSec ban blocks the address"`
+		Captcha         bool                   `json:"captcha" doc:"True when an applied CrowdSec captcha decision shows the address the captcha page"`
+	}
+}
+
+// registerBlockCheck adds check-ip-block: why an address is blocked (scanner and CrowdSec).
+func registerBlockCheck(h huma.API, d Deps) {
+	read := authz.ScopeLogsRead
+	Register(h, huma.Operation{
+		OperationID: "check-ip-block", Method: http.MethodGet, Path: "/api/v1/scanner/check",
+		Summary: "Check whether an address is blocked", Tags: []string{"scanner"},
+		Description: "The active scanner blocks (address and range blocks) and the current CrowdSec decisions that cover the address, " +
+			"and whether it is never blocked. Needs logs:read on all resources.",
+	}, OpMeta{Scope: read}, func(ctx context.Context, in *checkIPBlockInput) (*checkIPBlockOutput, error) {
+		if err := requireGlobal(ctx, read); err != nil {
+			return nil, err
+		}
+		a, err := netip.ParseAddr(in.IP)
+		if err != nil {
+			return nil, invalidAnalyticsInput("ip", "must be an IP address")
+		}
+		a = a.WithZone("").Unmap()
+		blocks, never, err := d.Scanner.Covering(ctx, a)
+		if err != nil {
+			return nil, scannerError(ctx, d, err)
+		}
+		out := &checkIPBlockOutput{}
+		b := &out.Body
+		b.IP, b.NeverBlocked = a.String(), never
+		now := d.Now()
+		b.Scanner = make([]scannerBlockBody, len(blocks))
+		for i, x := range blocks {
+			b.Scanner[i] = blockResponse(x, now)
+			b.Blocked = b.Blocked || x.Active(now)
+		}
+		b.CrowdSec = []crowdsecDecisionBody{}
+		if d.CrowdSec != nil {
+			list, _ := d.CrowdSec.List(crowdsec.DecisionFilter{IP: a.String(), Limit: 100})
+			for _, x := range list {
+				b.CrowdSec = append(b.CrowdSec, crowdsecDecisionOf(x))
+				if x.Applied && strings.EqualFold(x.Type, crowdsec.TypeBan) {
+					b.CrowdSecBlocked = true
+				}
+				if x.Applied && strings.EqualFold(x.Type, crowdsec.TypeCaptcha) {
+					b.Captcha = true
+				}
+			}
+		}
+		b.Blocked = b.Blocked || b.CrowdSecBlocked
 		return out, nil
 	})
 }

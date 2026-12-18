@@ -101,6 +101,8 @@ type Deps struct {
 	Scanner *scanner.Service
 	// CrowdSec serves the CrowdSec bouncer: status, settings, decisions and sync; nil answers with 503 (OpenAPI export).
 	CrowdSec *crowdsec.Service
+	// CrowdSecAccessLogPath is the path of the access log file for CrowdSec (shown in the settings).
+	CrowdSecAccessLogPath string
 	// Sites serves the static sites, their versions, upload URLs, release sources and workflows.
 	Sites *sites.Service
 	// Apps serves the apps, their versions, logs and settings; outside apps mode it answers apps_disabled.
@@ -184,6 +186,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerErrors(h, d)
 	registerScanner(h, d)
 	registerCrowdSec(h, d)
+	registerBlockCheck(h, d)
 	registerSites(h, d)
 	registerSitesSettings(h, d)
 	registerApps(h, d)

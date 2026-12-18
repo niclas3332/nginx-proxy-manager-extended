@@ -32,6 +32,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/backup"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/blocknet"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/buildq"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
@@ -68,7 +69,7 @@ import (
 
 const (
 	maxBodyBytes = 1 << 20
-	// shutdownTimeout bounds the shutdown of the four HTTP servers: servers 5 s + builds 15 s + apps 65 s = 85 s of
+	// shutdownTimeout bounds the shutdown of the HTTP servers: servers 5 s + builds 15 s + apps 65 s = 85 s of
 	// the 90 s stop grace, 5 s are left for nginx, uptime, notify, RunStore and the analytics flush.
 	shutdownTimeout = 5 * time.Second
 
@@ -184,6 +185,11 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	deploySocket := filepath.Join(runDir, "deploy", "deploy.sock")
 	blockDir := filepath.Join(runDir, "blocks")
 	csBlockDir := filepath.Join(runDir, "blocks-cs") // CrowdSec marker files; the scanner removes files it does not own
+	// P18 g3a: range blocks (geo file, an nginx reload), CrowdSec captcha markers and the captcha and AppSec sockets
+	blockNetFile := filepath.Join(runDir, "blocks-net.conf")
+	captchaDir := filepath.Join(runDir, "blocks-captcha")
+	captchaSocket := filepath.Join(runDir, "captcha", "captcha.sock")
+	appsecSocket := filepath.Join(runDir, "appsec", "appsec.sock")
 
 	repo := hosts.NewRepo(st, now)
 	if err := seedDefaults(ctx, st, repo); err != nil {
@@ -220,12 +226,16 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		SitesDir: sitesDir, DeploySocket: deploySocket, // also with NPME_NGINX=off: renders of site hosts need them
 		// also outside apps mode: an app host left from apps mode must still render
 		AppsDir: appsDir, AppMarkerDir: appMarkerDir,
+		// also with NPME_NGINX=off: a host with CrowdSec AppSec must render
+		AppSecSocket: appsecSocket,
 	}
 	if cfg.Nginx {
 		opts.AccessLogSocket = accessLogSocket // streams are not tracked; the ingest runs only with nginx
 		opts.ErrorLogSocket = errorLogSocket
 		opts.BlockDir = blockDir
 		opts.CrowdSecBlockDir = csBlockDir // always rendered: turning CrowdSec on or off never reloads nginx
+		opts.BlockNetFile = blockNetFile   // written by blockNets before nginx starts
+		opts.CaptchaDir, opts.CaptchaSocket = captchaDir, captchaSocket
 		h3, err := nginx.HasHTTP3(ctx, cfg.NginxBin)
 		switch {
 		case err != nil:
@@ -333,8 +343,36 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if err := errs.Load(ctx); err != nil {
 		log.Error("error reporting: load settings and open incidents", "error", err)
 	}
+	// Range blocks (P18 g3a #6): the scanner and CrowdSec hand their ranges to the range file; it is written before nginx
+	// starts and then at most every 10 s with an nginx reload. Without nginx nothing is written.
+	var blockNets *blocknet.File
+	if cfg.Nginx {
+		blockNets = blocknet.New(blockNetFile, func() error {
+			if ctl == nil || ctl.Supervisor == nil {
+				return nil
+			}
+			if err := ctl.Supervisor.Reload(); err != nil && !errors.Is(err, nginx.ErrNotRunning) {
+				return err
+			}
+			return nil
+		}, log)
+		if err := blockNets.Load(); err != nil {
+			log.Error("range blocks: the range file cannot be written (check NPME_RUN_DIR)", "file", blockNetFile, "error", err)
+		}
+	}
+	var netSink blocknet.Sink
+	var csNetSink crowdsec.NetSink
+	if blockNets != nil {
+		netSink, csNetSink = blockNets, blockNets
+	}
+	// CrowdSec access log file (P18 g3a #3): written by its own goroutine, fed by the analytics pipeline.
+	accessLogFile := crowdsec.NewAccessLog(filepath.Join(dataDir, "logs", "access.log"), m, log)
+	// The CrowdSec service exists before the scanner: the scanner pushes its auto blocks to it (alert push).
+	csSvc := crowdsec.New(crowdsec.Options{Store: st, Box: box, Dir: csBlockDir, CaptchaDir: captchaDir, Nets: csNetSink,
+		AccessLog: accessLogFile, Events: notifySvc, Metrics: m, Version: version.Version, Now: now, Log: log})
 	// Scanner blocker: Load creates the block directory and its marker files before nginx starts.
-	scan := scanner.New(scanner.Options{Store: st, Audit: auditLog, Events: notifySvc, Metrics: m, BlockDir: blockDir, Now: now, Log: log})
+	scan := scanner.New(scanner.Options{Store: st, Audit: auditLog, Events: notifySvc, Metrics: m, BlockDir: blockDir,
+		Nets: netSink, Alerts: csSvc, Now: now, Log: log})
 	if startStateErr == nil {
 		errs.SetHosts(startState)
 		scan.SetHosts(startState) // the never-block set must be there before the first access log line
@@ -346,12 +384,19 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	// The CrowdSec block directory exists before nginx starts, with the mode of the scanner's (0700). Load empties
 	// it while CrowdSec is off and keeps the files of the last run while it is on (fail closed until the first sync).
-	csSvc := crowdsec.New(crowdsec.Options{Store: st, Box: box, Dir: csBlockDir, Blocker: scan, Events: notifySvc, Metrics: m,
-		Version: version.Version, Now: now, Log: log})
+	csSvc.SetBlocker(scan)
 	if err := ensureSocketDir(csBlockDir); err != nil {
 		log.Error("crowdsec: the block directory cannot be created (check NPME_RUN_DIR)", "dir", csBlockDir, "error", err)
+	} else if err := ensureSocketDir(captchaDir); err != nil {
+		log.Error("crowdsec: the captcha directory cannot be created (check NPME_RUN_DIR)", "dir", captchaDir, "error", err)
 	} else if err := csSvc.Load(ctx); err != nil {
 		log.Error("crowdsec: the block directory cannot be prepared", "dir", csBlockDir, "error", err)
+	}
+	if blockNets != nil {
+		// the scanner's and CrowdSec's ranges of this start, before nginx reads the file
+		if err := blockNets.Flush(); err != nil {
+			log.Error("range blocks: the range file cannot be written (check NPME_RUN_DIR)", "file", blockNetFile, "error", err)
+		}
 	}
 	scan.SetOnSettingsSaved(csSvc.Nudge) // an allow-list change lifts CrowdSec blocks at once (non-blocking send)
 	// P16b Ruling 32: the identity services come after the scanner and the token store.
@@ -477,7 +522,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	an.Pipeline().SetUpstreamObserver(up.Tracker())
 	// proxyHints: requests with a forwarding header from addresses no enabled proxy profile trusts (suggestions).
 	proxyHints := analytics.NewProxyHints(now)
-	an.Pipeline().SetRequestObservers(errs, scan, proxyHints)
+	an.Pipeline().SetRequestObservers(errs, scan, proxyHints, accessLogFile)
 	m.RegisterErrorSpikes(errs.OpenSpikes)
 	m.RegisterScannerBlocked(scan.ActiveCount)
 	m.RegisterUptime(up.MetricsStates)
@@ -559,8 +604,13 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	notifyWG.Go(func() { notifySvc.Run(notifyCtx) })
 	bg.Go(func() { sweepSessions(bgCtx, sessions, loginIPs, now, log) })
 	bg.Go(func() { refreshAdminAccess(bgCtx, st, gate, log) })
-	bg.Go(func() { oauthSvc.Run(bgCtx) }) // hourly prune; stops before notify (it publishes events)
-	bg.Go(func() { csSvc.Run(bgCtx) })    // P16b Ruling 32: decision sync; stops before notify (it publishes events)
+	bg.Go(func() { oauthSvc.Run(bgCtx) })    // hourly prune; stops before notify (it publishes events)
+	bg.Go(func() { csSvc.Run(bgCtx) })       // P16b Ruling 32: decision sync; stops before notify (it publishes events)
+	bg.Go(func() { csSvc.RunAlerts(bgCtx) }) // P18: alert push of scanner blocks (unsent alerts are dropped at stop)
+	if blockNets != nil {
+		bg.Go(func() { blockNets.Run(bgCtx) }) // range file writes and reloads, every 10 s at most
+	}
+	storeWG.Go(func() { accessLogFile.Run(storeCtx) }) // after the access log reader: the queued lines are written out
 	anWG.Go(func() { an.Run(anCtx) })
 	storeWG.Go(func() { errs.RunStore(storeCtx) })
 	prodWG.Go(func() { errs.Run(prodCtx) })
@@ -667,6 +717,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		BuildLogs: buildLogs, // the LogStore of buildsSvc
 		Metrics:   m,
 
+		CrowdSecAccessLogPath: accessLogFile.Path(), // shown in the CrowdSec settings
+
 		AdminGate:  gate,
 		AdminAllow: allow.CIDRs(),
 
@@ -756,6 +808,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// Hosts with a deploy endpoint proxy https://<domain>/api/deploy to this socket. Only a Bearer token counts there;
 	// its failed attempts have their own limiter, so a broken CI never locks the admin login.
 	deploySrv := newHTTPServer(securityHeaders(socketClientIP("deploy socket", api.DeployHandler(deps, auth.NewLoginLimiter(now)))))
+	// CrowdSec captcha page and AppSec checks (P18 g3a): only nginx connects (sockets 0600 in RunDir).
+	captchaSrv := newHTTPServer(csSvc.CaptchaHandler(nil))
+	appsecSrv := newHTTPServer(csSvc.AppSecHandler(nil))
 	// Shutdown does not cancel running requests: end the live streams, so the shutdown is not stuck on them.
 	if l := an.Live(); l != nil {
 		srv.RegisterOnShutdown(l.Close)
@@ -776,7 +831,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	log.Info("admin server listening", "addr", ln.Addr().String(), "socket", adminSocket)
 
-	errCh := make(chan error, 4) // one slot per server goroutine
+	errCh := make(chan error, 6) // one slot per server goroutine
 	go func() { errCh <- srv.ServeTLS(ln, "", "") }()
 	go func() { errCh <- sockSrv.Serve(sockLn) }()
 	// Without the status socket npme runs on; status hosts then answer 502.
@@ -790,6 +845,17 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		log.Error("deploy endpoint unavailable (check NPME_RUN_DIR)", "socket", deploySocket, "error", err)
 	} else {
 		go func() { errCh <- deploySrv.Serve(deployLn) }()
+	}
+	// Without the captcha socket captcha pages answer 502; without the AppSec socket hosts with AppSec answer 500.
+	if captchaLn, err := listenUnixSocket(captchaSocket); err != nil {
+		log.Error("captcha socket: the CrowdSec captcha page is unavailable (check NPME_RUN_DIR)", "socket", captchaSocket, "error", err)
+	} else {
+		go func() { errCh <- captchaSrv.Serve(captchaLn) }()
+	}
+	if appsecLn, err := listenUnixSocket(appsecSocket); err != nil {
+		log.Error("appsec socket: hosts with CrowdSec AppSec fail (check NPME_RUN_DIR)", "socket", appsecSocket, "error", err)
+	} else {
+		go func() { errCh <- appsecSrv.Serve(appsecLn) }()
 	}
 	if ready != nil {
 		select {
@@ -810,7 +876,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	var shutdownErrs []error
-	for _, s := range []*http.Server{srv, sockSrv, statusSrv, deploySrv} {
+	for _, s := range []*http.Server{srv, sockSrv, statusSrv, deploySrv, captchaSrv, appsecSrv} {
 		if err := s.Shutdown(sctx); err != nil {
 			_ = s.Close()
 			shutdownErrs = append(shutdownErrs, fmt.Errorf("shutdown: %w", err))
