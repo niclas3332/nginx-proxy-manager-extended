@@ -34,8 +34,11 @@ type Supervisor struct {
 	conf        func() string
 	log         *slog.Logger
 
-	// timing, shortened by tests
+	// timing, shortened by tests. reloadWatch is the fixed wait of a reload where the worker generation cannot be
+	// read (no /proc); reloadTimeout bounds the wait for a new worker generation; reloadSettle is the time a new
+	// generation waits for an [emerg] line that is still in the stderr pipe.
 	minBackoff, maxBackoff, healthyAfter, stopTimeout, reloadWatch, readyTimeout time.Duration
+	reloadTimeout, reloadSettle                                                  time.Duration
 
 	reloadMu sync.Mutex // one Reload at a time
 	mu       sync.Mutex
@@ -45,6 +48,7 @@ type Supervisor struct {
 	// a reload once it is ready (reloadWhenReady).
 	pendingReload bool
 	proc          *os.Process
+	ready         bool // proc set its signal handlers (pid file written or workers started); SIGHUP is safe
 	status        Status
 	emerg         chan string // receives [emerg] lines of nginx while a reload is watched; nil otherwise
 }
@@ -53,7 +57,8 @@ func NewSupervisor(bin, runDir string, conf func() string, log *slog.Logger) *Su
 	return &Supervisor{
 		bin: bin, runDir: runDir, conf: conf, log: log.With("component", "nginx"),
 		minBackoff: time.Second, maxBackoff: 30 * time.Second, healthyAfter: 60 * time.Second, stopTimeout: 10 * time.Second,
-		reloadWatch: 2 * time.Second, readyTimeout: 60 * time.Second,
+		reloadWatch: 2 * time.Second, readyTimeout: 60 * time.Second, reloadTimeout: 15 * time.Second,
+		reloadSettle: 100 * time.Millisecond,
 	}
 }
 
@@ -67,44 +72,131 @@ func (s *Supervisor) Status() Status {
 // ErrNotRunning is returned by Reload when nginx is not running.
 var ErrNotRunning = errors.New("nginx is not running")
 
-// Reload sends SIGHUP to the running nginx and watches its stderr for an [emerg] line for up to 2 s.
-// nginx keeps the old config when the reload fails (for example a port it cannot bind); then Reload returns
-// an error with that line. A successful reload logs nothing at level warn, so Reload always waits the full time.
+// Reload sends SIGHUP to the running nginx and waits for the result.
+//
+// A Reload while nginx starts is not sent before nginx is ready (it wrote its pid file or started its workers):
+// before that nginx has no SIGHUP handler and the signal would end it. A Reload before the process exists is
+// pending (ErrNotRunning) and sent by reloadWhenReady; a Reload after that waits here until nginx is ready.
+//
+// On Linux the master's children are read before and after the signal: a child that was not there before is the new
+// worker generation, so the reload succeeded (after reloadSettle for an [emerg] line still in the pipe). An [emerg]
+// line means nginx kept the old config (for example a port it cannot bind); no new generation within reloadTimeout
+// means the same. Where the children cannot be read, Reload watches stderr for the fixed reloadWatch.
 func (s *Supervisor) Reload() error {
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
 
+	proc, err := s.waitReady()
+	if err != nil {
+		return err
+	}
+	before, generations := childPIDs(proc.Pid)
+
 	s.mu.Lock()
-	if s.proc == nil {
-		if s.starting {
-			s.pendingReload = true
-		}
+	if s.proc != proc {
 		s.mu.Unlock()
 		return ErrNotRunning
 	}
 	ch := make(chan string, 1)
 	s.emerg = ch
-	if err := s.proc.Signal(syscall.SIGHUP); err != nil {
+	if err := proc.Signal(syscall.SIGHUP); err != nil {
 		s.emerg = nil
 		s.mu.Unlock()
 		return fmt.Errorf("reload nginx: %w", err)
 	}
 	s.mu.Unlock()
 
-	var line string
-	select {
-	case line = <-ch:
-	case <-time.After(s.reloadWatch):
-	}
+	line, timedOut := s.watchReload(proc.Pid, before, generations, ch)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.emerg = nil
-	if line != "" {
+	switch {
+	case line != "":
 		s.status.LastReloadError = line
 		return fmt.Errorf("nginx rejected the reload: %s", line)
+	case timedOut:
+		s.status.LastReloadError = fmt.Sprintf("nginx did not start new workers within %s", s.reloadTimeout)
+		return errors.New("nginx rejected the reload: " + s.status.LastReloadError)
 	}
 	s.status.LastReload, s.status.LastReloadError = time.Now(), ""
 	return nil
+}
+
+// waitReady returns the running process once it is ready for a SIGHUP. ErrNotRunning when nginx is not running or
+// stops while Reload waits; a Reload while the process is being started is marked pending.
+func (s *Supervisor) waitReady() (*os.Process, error) {
+	deadline := time.Now().Add(s.readyTimeout)
+	for {
+		s.mu.Lock()
+		proc, ready := s.proc, s.ready
+		if proc == nil && s.starting {
+			s.pendingReload = true
+		}
+		s.mu.Unlock()
+		if proc == nil {
+			return nil, ErrNotRunning
+		}
+		if ready || s.isReady(proc.Pid) {
+			s.mu.Lock()
+			if s.proc == proc {
+				s.ready = true
+			}
+			s.mu.Unlock()
+			return proc, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("reload nginx: nginx did not get ready in time")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// isReady reports whether nginx set its signal handlers: it writes its pid file (nginx.conf: pid <RunDir>/nginx.pid)
+// and forks its workers only after that. Where the children cannot be read (no /proc, development only) a started
+// process counts as ready, as before.
+func (s *Supervisor) isReady(pid int) bool {
+	if b, err := os.ReadFile(filepath.Join(s.runDir, "nginx.pid")); err == nil && strings.TrimSpace(string(b)) == strconv.Itoa(pid) {
+		return true
+	}
+	children, ok := childPIDs(pid)
+	return !ok || len(children) > 0
+}
+
+// watchReload waits for the outcome of a SIGHUP: an [emerg] line, a new worker generation, or the timeout.
+func (s *Supervisor) watchReload(pid int, before map[int]bool, generations bool, ch <-chan string) (line string, timedOut bool) {
+	if !generations {
+		select {
+		case line = <-ch:
+		case <-time.After(s.reloadWatch):
+		}
+		return line, false
+	}
+	timeout := time.NewTimer(s.reloadTimeout)
+	defer timeout.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case line = <-ch:
+			return line, false
+		case <-timeout.C:
+			return "", true
+		case <-tick.C:
+		}
+		after, ok := childPIDs(pid)
+		if !ok {
+			continue
+		}
+		for c := range after {
+			if !before[c] { // a new generation: give an [emerg] line still in the pipe a moment
+				select {
+				case line = <-ch:
+				case <-time.After(s.reloadSettle):
+				}
+				return line, false
+			}
+		}
+	}
 }
 
 // watchLine passes an [emerg] line of nginx to a running Reload.
@@ -186,7 +278,7 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 		return err
 	}
 	s.mu.Lock()
-	s.proc = cmd.Process
+	s.proc, s.ready = cmd.Process, false
 	s.status.Running, s.status.PID, s.status.StartedAt = true, cmd.Process.Pid, time.Now()
 	pending := s.pendingReload
 	s.starting, s.pendingReload = false, false
@@ -229,7 +321,7 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 		w.(*lineLogger).flush()
 	}
 	s.mu.Lock()
-	s.proc = nil
+	s.proc, s.ready = nil, false
 	s.status.Running, s.status.PID = false, 0
 	s.mu.Unlock()
 	return err
