@@ -211,6 +211,14 @@ var catalog = []catalogEntry{
 	{op: "get-build-settings"},
 	{op: "update-build-settings", notes: []string{noteReplace}},
 
+	{op: "get-security-overview"},
+	{op: "list-security-findings"},
+	{op: "get-security-finding"},
+	{op: "list-security-packages"},
+	{op: "scan-security"},
+	{op: "get-security-settings"},
+	{op: "update-security-settings", notes: []string{noteReplace}},
+
 	{op: "list-audit"},
 	{op: "nginx-status"},
 	{op: "nginx-config"},
@@ -219,7 +227,7 @@ var catalog = []catalogEntry{
 }
 
 // openWorld are the operations that talk to an outside system (ACME CA, DNS provider, notification channel,
-// the target of an uptime monitor, GitHub, nodejs.org or a git repository).
+// the target of an uptime monitor, GitHub, nodejs.org, a git repository or OSV.dev).
 var openWorld = map[string]bool{
 	"create-certificate":        true,
 	"update-certificate":        true,
@@ -235,6 +243,7 @@ var openWorld = map[string]bool{
 	"detect-git-source":         true,
 	"create-git-source":         true,
 	"trigger-build":             true,
+	"scan-security":             true,
 }
 
 type goOp struct {

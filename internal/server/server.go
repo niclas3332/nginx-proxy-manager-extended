@@ -540,6 +540,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Apps:     appsSvc,
 		Runtimes: rt,
 		Builds:   buildsSvc,
+		Security: secSvc,
 		LoginIPs: loginIPs,
 		Now:      now,
 		Log:      log,

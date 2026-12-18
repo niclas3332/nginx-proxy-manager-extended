@@ -3187,6 +3187,76 @@ components:
         - tracked_ips
         - suspects
       type: object
+    GetSecurityFindingOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetSecurityFindingOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        finding:
+          $ref: "#/components/schemas/SecurityFindingBody"
+        osv_url:
+          examples:
+            - https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm
+          type: string
+        vulnerability:
+          description: The OSV.dev record; null when it is not cached
+          oneOf:
+            - $ref: "#/components/schemas/SecurityVulnBody"
+            - type: "null"
+      required:
+        - finding
+        - vulnerability
+        - osv_url
+      type: object
+    GetSecurityOverviewOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetSecurityOverviewOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        counts:
+          $ref: "#/components/schemas/SecurityCountsBody"
+          description: Open findings of the listed targets by severity
+        enabled:
+          description: Scanning runs (setting on and not turned off by NPME_SECURITY_SCAN)
+          type: boolean
+        forced_off:
+          description: Turned off by NPME_SECURITY_SCAN=off
+          type: boolean
+        last_success_at:
+          description: Newest successful scan of the listed targets
+          format: date-time
+          type: string
+        stale:
+          description: The last successful scan of a listed target is older than 3 days
+          type: boolean
+        stored_invalid:
+          description: "The stored settings could not be read: scanning is off until valid settings are saved"
+          type: boolean
+        targets:
+          description: Sites first, then apps, by name
+          items:
+            $ref: "#/components/schemas/SecurityTargetBody"
+          type:
+            - array
+            - "null"
+      required:
+        - enabled
+        - forced_off
+        - stored_invalid
+        - stale
+        - counts
+        - targets
+      type: object
     GetSiteOutputBody:
       additionalProperties: false
       properties:
@@ -4757,6 +4827,69 @@ components:
         - blocks
         - next_cursor
       type: object
+    ListSecurityFindingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListSecurityFindingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        findings:
+          description: "Worst first: severity, score, package"
+          items:
+            $ref: "#/components/schemas/SecurityFindingBody"
+          type:
+            - array
+            - "null"
+        truncated:
+          description: "More findings matched than limit: filter by target, severity or package"
+          type: boolean
+      required:
+        - findings
+        - truncated
+      type: object
+    ListSecurityPackagesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListSecurityPackagesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        lockfiles:
+          items:
+            $ref: "#/components/schemas/SecurityLockfileBody"
+          type:
+            - array
+            - "null"
+        origin:
+          description: files (read from the version) or build (read from the repository by a git build); empty when no inventory is recorded
+          type: string
+        packages:
+          description: Sorted by ecosystem, name and version
+          items:
+            $ref: "#/components/schemas/SecurityPackageBody"
+          type:
+            - array
+            - "null"
+        truncated:
+          description: More packages matched than limit
+          type: boolean
+        version_id:
+          description: The live version; empty when nothing is deployed
+          type: string
+      required:
+        - version_id
+        - origin
+        - lockfiles
+        - packages
+        - truncated
+      type: object
     ListSiteVersionsOutputBody:
       additionalProperties: false
       properties:
@@ -5758,6 +5891,48 @@ components:
       required:
         - path
       type: object
+    OsvEventBody:
+      additionalProperties: false
+      properties:
+        fixed:
+          type: string
+        introduced:
+          type: string
+        last_affected:
+          type: string
+      required:
+        - introduced
+        - fixed
+        - last_affected
+      type: object
+    OsvRangeBody:
+      additionalProperties: false
+      properties:
+        events:
+          items:
+            $ref: "#/components/schemas/OsvEventBody"
+          type:
+            - array
+            - "null"
+        type:
+          description: SEMVER or ECOSYSTEM
+          type: string
+      required:
+        - type
+        - events
+      type: object
+    OsvReferenceBody:
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+        url:
+          description: "From OSV.dev: not checked by npme"
+          type: string
+      required:
+        - type
+        - url
+      type: object
     PasskeyBody:
       additionalProperties: false
       properties:
@@ -6713,6 +6888,50 @@ components:
         - kind
         - version
       type: object
+    ScanSecurityInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ScanSecurityInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        targets:
+          description: site:<id or name> or app:<id or name>; empty = every site and app the caller may deploy
+          examples:
+            - - site:shop
+          items:
+            type: string
+          maxItems: 100
+          type:
+            - array
+            - "null"
+      type: object
+    ScanSecurityOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ScanSecurityOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        targets:
+          description: The targets that are scanned
+          items:
+            $ref: "#/components/schemas/SecurityTargetRefBody"
+          type:
+            - array
+            - "null"
+      required:
+        - targets
+        - dry_run
+      type: object
     ScannerBlockBody:
       additionalProperties: false
       properties:
@@ -7019,6 +7238,382 @@ components:
             - "null"
       required:
         - scopes
+      type: object
+    SecurityCountsBody:
+      additionalProperties: false
+      properties:
+        critical:
+          format: int64
+          type: integer
+        high:
+          format: int64
+          type: integer
+        low:
+          format: int64
+          type: integer
+        medium:
+          format: int64
+          type: integer
+        unknown:
+          description: No severity known (counts like medium for events)
+          format: int64
+          type: integer
+      required:
+        - critical
+        - high
+        - medium
+        - low
+        - unknown
+      type: object
+    SecurityFindingBody:
+      additionalProperties: false
+      properties:
+        aliases:
+          examples:
+            - - CVE-2021-23337
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        dev:
+          description: Only a development dependency
+          type: boolean
+        ecosystem:
+          description: npm or Packagist
+          type: string
+        first_seen_at:
+          format: date-time
+          type: string
+        fixed_version:
+          description: Smallest version that fixes it for the highest installed version; empty when no fix is known
+          type: string
+        id:
+          type: string
+        last_seen_at:
+          format: date-time
+          type: string
+        lockfiles:
+          description: Lockfiles that list the package
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        malicious:
+          description: A malicious package (MAL- record)
+          type: boolean
+        package:
+          type: string
+        published_at:
+          format: date-time
+          type: string
+        resolved_at:
+          description: Absent while the finding is open
+          format: date-time
+          type: string
+        score:
+          description: CVSS 3 base score; 0 when none
+          format: double
+          type: number
+        severity:
+          description: critical, high, medium, low or unknown
+          type: string
+        summary:
+          type: string
+        target:
+          $ref: "#/components/schemas/SecurityTargetRefBody"
+        versions:
+          description: Installed versions that are affected
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        vulnerability_id:
+          examples:
+            - GHSA-35jh-r3h4-6jhm
+          type: string
+      required:
+        - id
+        - target
+        - ecosystem
+        - package
+        - versions
+        - vulnerability_id
+        - aliases
+        - summary
+        - severity
+        - score
+        - fixed_version
+        - malicious
+        - dev
+        - lockfiles
+        - first_seen_at
+        - last_seen_at
+      type: object
+    SecurityLockfileBody:
+      additionalProperties: false
+      properties:
+        error:
+          description: Why it could not be read; empty when it was read
+          type: string
+        kind:
+          description: npm, pnpm, yarn, yarn-berry, bun or composer
+          type: string
+        note:
+          description: A hint, for example that the site serves the lockfile publicly
+          type: string
+        packages:
+          description: Registry packages read from it
+          format: int64
+          type: integer
+        path:
+          description: Relative to the version folder (or the repository for git builds)
+          examples:
+            - .npme/package-lock.json
+          type: string
+      required:
+        - path
+        - kind
+        - packages
+        - error
+        - note
+      type: object
+    SecurityPackageBody:
+      additionalProperties: false
+      properties:
+        dev:
+          description: Only a development dependency
+          type: boolean
+        ecosystem:
+          description: npm or Packagist
+          type: string
+        lockfiles:
+          description: Lockfiles that list it
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        name:
+          type: string
+        version:
+          type: string
+      required:
+        - ecosystem
+        - name
+        - version
+        - dev
+        - lockfiles
+      type: object
+    SecuritySettingsBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/SecuritySettingsBody.json
+          format: uri
+          readOnly: true
+          type: string
+        enabled:
+          description: Check the packages of the live versions against OSV.dev (NPME_SECURITY_SCAN=off wins)
+          type: boolean
+        event_dev:
+          description: Findings in development-only packages create events too
+          type: boolean
+        event_min_severity:
+          description: Lowest severity of a new finding that creates a security.vulnerabilities_found event (unknown counts as medium)
+          enum:
+            - low
+            - medium
+            - high
+            - critical
+          type: string
+        exclude_packages:
+          description: Package name patterns (path.Match, 1–200 characters each, at most 50) that are never sent to OSV.dev and never reported
+          examples:
+            - - "@octo-org/*"
+          items:
+            type: string
+          maxItems: 50
+          type:
+            - array
+            - "null"
+      required:
+        - enabled
+        - event_min_severity
+        - event_dev
+        - exclude_packages
+      type: object
+    SecuritySettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/SecuritySettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        enabled:
+          description: Check the packages of the live versions against OSV.dev (NPME_SECURITY_SCAN=off wins)
+          type: boolean
+        event_dev:
+          description: Findings in development-only packages create events too
+          type: boolean
+        event_min_severity:
+          description: Lowest severity of a new finding that creates a security.vulnerabilities_found event (unknown counts as medium)
+          enum:
+            - low
+            - medium
+            - high
+            - critical
+          type: string
+        exclude_packages:
+          description: Package name patterns (path.Match, 1–200 characters each, at most 50) that are never sent to OSV.dev and never reported
+          examples:
+            - - "@octo-org/*"
+          items:
+            type: string
+          maxItems: 50
+          type:
+            - array
+            - "null"
+        forced_off:
+          description: "NPME_SECURITY_SCAN=off: nothing is sent to OSV.dev, whatever enabled says"
+          type: boolean
+        stored_invalid:
+          description: "The stored settings could not be read: scanning is off until valid settings are saved"
+          type: boolean
+      required:
+        - forced_off
+        - stored_invalid
+        - enabled
+        - event_min_severity
+        - event_dev
+        - exclude_packages
+      type: object
+    SecurityTargetBody:
+      additionalProperties: false
+      properties:
+        counts:
+          $ref: "#/components/schemas/SecurityCountsBody"
+          description: Open findings by severity
+        id:
+          type: string
+        kind:
+          description: site or app
+          type: string
+        last_error:
+          description: "Error class of the last failed scan: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response or version files unreadable"
+          type: string
+        last_scan_at:
+          format: date-time
+          type: string
+        last_success_at:
+          format: date-time
+          type: string
+        lockfiles:
+          description: Lockfiles of the live version
+          items:
+            $ref: "#/components/schemas/SecurityLockfileBody"
+          type:
+            - array
+            - "null"
+        name:
+          type: string
+        next_scan_at:
+          format: date-time
+          type: string
+        note:
+          type: string
+        packages:
+          description: Packages of the live version
+          format: int64
+          type: integer
+        status:
+          description: pending, ok, no_version, no_lockfile, failed or disabled
+          type: string
+        version_id:
+          description: The live version; empty when nothing is deployed
+          type: string
+        version_label:
+          examples:
+            - "#3 first release"
+          type: string
+      required:
+        - kind
+        - id
+        - name
+        - version_id
+        - version_label
+        - status
+        - note
+        - packages
+        - lockfiles
+        - counts
+        - last_error
+      type: object
+    SecurityTargetRefBody:
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        kind:
+          description: site or app
+          type: string
+        name:
+          description: Empty when the target no longer exists
+          type: string
+      required:
+        - kind
+        - id
+        - name
+      type: object
+    SecurityVulnBody:
+      additionalProperties: false
+      properties:
+        affected_ranges:
+          description: Ranges of the finding's package
+          items:
+            $ref: "#/components/schemas/OsvRangeBody"
+          type:
+            - array
+            - "null"
+        aliases:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        details:
+          description: Plain text (Markdown from OSV.dev), at most 20 000 characters
+          type: string
+        id:
+          type: string
+        modified:
+          format: date-time
+          type: string
+        published:
+          format: date-time
+          type: string
+        references:
+          items:
+            $ref: "#/components/schemas/OsvReferenceBody"
+          type:
+            - array
+            - "null"
+        summary:
+          type: string
+      required:
+        - id
+        - summary
+        - details
+        - aliases
+        - references
+        - affected_ranges
       type: object
     SessionOutputBody:
       additionalProperties: false
@@ -7931,6 +8526,58 @@ components:
         - allow_cidrs
         - builtin_patterns
         - custom_patterns
+      type: object
+    UpdateSecuritySettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateSecuritySettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          description: true when the settings were only validated and not saved
+          type: boolean
+        enabled:
+          description: Check the packages of the live versions against OSV.dev (NPME_SECURITY_SCAN=off wins)
+          type: boolean
+        event_dev:
+          description: Findings in development-only packages create events too
+          type: boolean
+        event_min_severity:
+          description: Lowest severity of a new finding that creates a security.vulnerabilities_found event (unknown counts as medium)
+          enum:
+            - low
+            - medium
+            - high
+            - critical
+          type: string
+        exclude_packages:
+          description: Package name patterns (path.Match, 1–200 characters each, at most 50) that are never sent to OSV.dev and never reported
+          examples:
+            - - "@octo-org/*"
+          items:
+            type: string
+          maxItems: 50
+          type:
+            - array
+            - "null"
+        forced_off:
+          description: "NPME_SECURITY_SCAN=off: nothing is sent to OSV.dev, whatever enabled says"
+          type: boolean
+        stored_invalid:
+          description: "The stored settings could not be read: scanning is off until valid settings are saved"
+          type: boolean
+      required:
+        - dry_run
+        - forced_off
+        - stored_invalid
+        - enabled
+        - event_min_severity
+        - event_dev
+        - exclude_packages
       type: object
     UpdateSiteInputBody:
       additionalProperties: false
@@ -14751,6 +15398,241 @@ paths:
       summary: Get the scanner blocker status
       tags:
         - scanner
+  /api/v1/security:
+    get:
+      description: The sites and apps the caller has sites:read or apps:read on, with the scan state, the lockfiles and the open findings by severity of their live version, and the totals of these targets. npme checks the packages of the live versions against OSV.dev once a day, 10 s after a deploy and on scan-security.
+      operationId: get-security-overview
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetSecurityOverviewOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the security scan overview
+      tags:
+        - security
+  /api/v1/security/findings:
+    get:
+      description: Known vulnerabilities in the packages of the live versions, worst first. Lists the findings of the sites and apps the caller has sites:read or apps:read on; a target filter the caller cannot see is 404 site_not_found or app_not_found.
+      operationId: list-security-findings
+      parameters:
+        - description: "Only findings of this target: site:<id or name> or app:<id or name>"
+          explode: false
+          in: query
+          name: target
+          schema:
+            description: "Only findings of this target: site:<id or name> or app:<id or name>"
+            examples:
+              - site:shop
+            maxLength: 200
+            type: string
+        - description: Lowest severity (unknown counts as medium)
+          explode: false
+          in: query
+          name: min_severity
+          schema:
+            description: Lowest severity (unknown counts as medium)
+            enum:
+              - low
+              - medium
+              - high
+              - critical
+            type: string
+        - description: open (default), resolved (kept 90 days) or all
+          explode: false
+          in: query
+          name: status
+          schema:
+            default: open
+            description: open (default), resolved (kept 90 days) or all
+            enum:
+              - open
+              - resolved
+              - all
+            type: string
+        - description: Include findings in development-only packages (default true)
+          explode: false
+          in: query
+          name: include_dev
+          schema:
+            default: true
+            description: Include findings in development-only packages (default true)
+            type: boolean
+        - description: Only packages whose name contains this text (case-insensitive)
+          explode: false
+          in: query
+          name: package
+          schema:
+            description: Only packages whose name contains this text (case-insensitive)
+            maxLength: 214
+            type: string
+        - description: Maximum number of findings
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 500
+            description: Maximum number of findings
+            format: int64
+            maximum: 1000
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListSecurityFindingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List vulnerability findings
+      tags:
+        - security
+  /api/v1/security/findings/{id}:
+    get:
+      description: The finding with its OSV.dev record (summary, details, aliases, references and the affected ranges of the package). Needs sites:read or apps:read on its target; otherwise 404 finding_not_found.
+      operationId: get-security-finding
+      parameters:
+        - description: Finding ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Finding ID
+            maxLength: 64
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetSecurityFindingOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get a vulnerability finding
+      tags:
+        - security
+  /api/v1/security/scan:
+    post:
+      description: "Makes the targets due and starts a scan in the background (at most 10 requests per minute: 429 rate_limited). Sends the ecosystem, name and version of each package to OSV.dev. Needs sites:deploy or apps:deploy on each target; without targets every site and app the caller may deploy is scanned. 409 security_scan_disabled while scanning is off. get-security-overview shows the result."
+      operationId: scan-security
+      parameters:
+        - description: Check the request without starting a scan
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the request without starting a scan
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScanSecurityInputBody"
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ScanSecurityOutputBody"
+          description: Accepted
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Scan sites and apps now
+      tags:
+        - security
+  /api/v1/security/targets/{kind}/{id}/packages:
+    get:
+      description: The lockfiles and registry packages npme read for the live version (only these are checked). Needs sites:read on the site or apps:read on the app.
+      operationId: list-security-packages
+      parameters:
+        - in: path
+          name: kind
+          required: true
+          schema:
+            enum:
+              - site
+              - app
+            type: string
+        - description: ID or name of the site or app
+          in: path
+          name: id
+          required: true
+          schema:
+            description: ID or name of the site or app
+            maxLength: 64
+            type: string
+        - description: Only packages whose name contains this text (case-insensitive)
+          explode: false
+          in: query
+          name: q
+          schema:
+            description: Only packages whose name contains this text (case-insensitive)
+            maxLength: 214
+            type: string
+        - description: Maximum number of packages
+          explode: false
+          in: query
+          name: limit
+          schema:
+            default: 1000
+            description: Maximum number of packages
+            format: int64
+            maximum: 5000
+            minimum: 1
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListSecurityPackagesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List the packages of a site or app
+      tags:
+        - security
   /api/v1/settings/admin-port:
     get:
       description: "Returns who may use the admin port (8081): network (NPME_ADMIN_ALLOW) or loopback (only this machine)."
@@ -15153,6 +16035,65 @@ paths:
       summary: Change the scanner blocker settings
       tags:
         - scanner
+  /api/v1/settings/security:
+    get:
+      description: Whether scanning runs, which new findings create events and the packages that are never checked. Needs sites:read on all sites or apps:read on all apps.
+      operationId: get-security-settings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SecuritySettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the security scanning settings
+      tags:
+        - security
+    put:
+      description: Replaces all settings and returns the saved settings; with dry_run=true it only validates them. A change of exclude_packages or turning scanning on scans every target again. Recorded in the audit log as settings.security_updated.
+      operationId: update-security-settings
+      parameters:
+        - description: Validate the settings without saving them
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the settings without saving them
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SecuritySettingsBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateSecuritySettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Change the security scanning settings
+      tags:
+        - security
   /api/v1/settings/uptime:
     get:
       operationId: get-uptime-settings

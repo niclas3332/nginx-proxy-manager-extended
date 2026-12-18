@@ -31,12 +31,15 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/gitsrc"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/lockfile"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/osv"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/runtimes"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/security"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
@@ -134,8 +137,9 @@ func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixtur
 	}
 	d.Import = npmimport.New(npmimport.Deps{Proxy: d.Proxy, Certs: d.Certs, Audit: d.Audit,
 		WorkDir: filepath.Join(t.TempDir(), "import"), ImportPath: t.TempDir(), Now: now, Log: log})
+	sitesDir := t.TempDir()
 	d.Sites = sites.New(sites.Options{Store: s, Box: box, Audit: d.Audit, Events: d.Events, Hosts: d.Proxy,
-		Dir: t.TempDir(), Now: now, Log: log})
+		Dir: sitesDir, Now: now, Log: log})
 	if err := d.Sites.Load(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -151,6 +155,8 @@ func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixtur
 	if err := d.Builds.Load(ctx); err != nil {
 		t.Fatal(err)
 	}
+	d.Security = security.New(security.Options{Store: s, Audit: d.Audit, Events: d.Events, OSV: fixtureOSV{},
+		Targets: &fixtureSecTargets{sites: d.Sites, apps: d.Apps, sitesDir: sitesDir, appsDir: appsOpt.Layout.AppsDir}, Now: now, Log: log})
 	h, a := New(d)
 	ok := func(context.Context, *struct{}) (*testOut, error) { return &testOut{}, nil }
 	Register(a, huma.Operation{OperationID: "test-read", Method: http.MethodGet, Path: "/api/v1/test/audit"},
@@ -254,6 +260,66 @@ func fixtureBuilds(t *testing.T, s *store.Store, box *secretbox.Box, d Deps, log
 		Targets:   &fixtureTargets{sites: d.Sites, apps: d.Apps},
 		BuildsDir: dir, AllowFileURLs: false, Log: log,
 	}
+}
+
+// fixtureSecTargets lists the fixture's sites and apps with their live version folders for the security service
+// (preflight R8: the server's secTargets is not reachable from package api).
+type fixtureSecTargets struct {
+	sites             *sites.Service
+	apps              *apps.Service
+	sitesDir, appsDir string
+}
+
+func (t *fixtureSecTargets) ListTargets(ctx context.Context) ([]security.Target, error) {
+	sl, err := t.sites.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	al, err := t.apps.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []security.Target
+	for _, s := range sl {
+		tg := security.Target{Kind: "site", ID: s.ID, Name: s.Name}
+		if s.Active != nil {
+			tg.VersionID, tg.Dir = s.Active.ID, filepath.Join(t.sitesDir, s.ID, "versions", s.Active.ID)
+		}
+		out = append(out, tg)
+	}
+	for _, a := range al {
+		tg := security.Target{Kind: "app", ID: a.ID, Name: a.Name}
+		if a.Active != nil {
+			tg.VersionID, tg.Dir = a.Active.ID, filepath.Join(apps.Layout{AppsDir: t.appsDir}.VersionDir(a.ID, a.Active.ID), "app")
+		}
+		out = append(out, tg)
+	}
+	return out, nil
+}
+
+// fixtureOSV answers like OSV.dev with one record: GHSA-35jh-r3h4-6jhm for npm lodash below 4.17.21.
+type fixtureOSV struct{}
+
+func (fixtureOSV) QueryBatch(_ context.Context, qs []osv.Query) ([][]osv.Ref, error) {
+	out := make([][]osv.Ref, len(qs))
+	for i, q := range qs {
+		if q.Ecosystem == "npm" && q.Name == "lodash" && lockfile.CompareVersions(q.Version, "4.17.21") < 0 {
+			out[i] = []osv.Ref{{ID: "GHSA-35jh-r3h4-6jhm", Modified: "2024-01-01T00:00:00Z"}}
+		}
+	}
+	return out, nil
+}
+
+func (fixtureOSV) Vuln(_ context.Context, id string) (osv.Vuln, error) {
+	if id != "GHSA-35jh-r3h4-6jhm" {
+		return osv.Vuln{}, osv.ErrNotFound
+	}
+	v := osv.Vuln{ID: id, Summary: "Command Injection in lodash", Aliases: []string{"CVE-2021-23337"}, DatabaseSeverity: "HIGH",
+		Published: time.Date(2021, 2, 15, 0, 0, 0, 0, time.UTC), Modified: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)}
+	a := osv.Affected{Ranges: []osv.Range{{Type: "SEMVER", Events: []osv.Event{{Introduced: "0"}, {Fixed: "4.17.21"}}}}}
+	a.Package.Ecosystem, a.Package.Name = "npm", "lodash"
+	v.Affected = []osv.Affected{a}
+	return v, nil
 }
 
 // fixtureNode is the Node.js version the fixture's runtime table has installed (and the fake index lists).

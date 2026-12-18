@@ -509,6 +509,9 @@ func (s *Service) ScanNow(ctx context.Context, a Actor, refs []TargetRef, dryRun
 	return nil
 }
 
+// ForcedOff reports whether NPME_SECURITY_SCAN=off turned scanning off.
+func (s *Service) ForcedOff() bool { return s.forcedOff }
+
 // Settings returns the stored settings; invalid is true when they are unreadable (defaults with scanning off are
 // returned, stored_invalid).
 func (s *Service) Settings(ctx context.Context) (set Settings, invalid bool, err error) {

@@ -32,6 +32,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/runtimes"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/security"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
@@ -94,6 +95,8 @@ type Deps struct {
 	Runtimes *runtimes.Manager
 	// Builds serves the git sources, builds and previews; nil answers git operations with 503 (OpenAPI export).
 	Builds *builds.Service
+	// Security serves the security scan overview, findings, packages and settings; nil answers with 503 (OpenAPI export).
+	Security *security.Service
 	// BuildLogs holds the git build logs (the LogStore of Builds); nil: logs are empty.
 	BuildLogs *builds.LogStore
 	// Metrics counts the git webhook deliveries of the deploy socket (npme_git_webhooks_total); nil counts nothing.
@@ -160,6 +163,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerApps(h, d)
 	registerGitSources(h, d)
 	registerBuilds(h, d)
+	registerSecurity(h, d)
 	registerNPMImport(h, d)
 	registerAdminPort(h, d)
 	registerWizard(h, d)

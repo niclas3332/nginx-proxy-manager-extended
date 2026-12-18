@@ -1975,6 +1975,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/security": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the security scan overview
+         * @description The sites and apps the caller has sites:read or apps:read on, with the scan state, the lockfiles and the open findings by severity of their live version, and the totals of these targets. npme checks the packages of the live versions against OSV.dev once a day, 10 s after a deploy and on scan-security.
+         */
+        get: operations["get-security-overview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/security/findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List vulnerability findings
+         * @description Known vulnerabilities in the packages of the live versions, worst first. Lists the findings of the sites and apps the caller has sites:read or apps:read on; a target filter the caller cannot see is 404 site_not_found or app_not_found.
+         */
+        get: operations["list-security-findings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/security/findings/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a vulnerability finding
+         * @description The finding with its OSV.dev record (summary, details, aliases, references and the affected ranges of the package). Needs sites:read or apps:read on its target; otherwise 404 finding_not_found.
+         */
+        get: operations["get-security-finding"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/security/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Scan sites and apps now
+         * @description Makes the targets due and starts a scan in the background (at most 10 requests per minute: 429 rate_limited). Sends the ecosystem, name and version of each package to OSV.dev. Needs sites:deploy or apps:deploy on each target; without targets every site and app the caller may deploy is scanned. 409 security_scan_disabled while scanning is off. get-security-overview shows the result.
+         */
+        post: operations["scan-security"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/security/targets/{kind}/{id}/packages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the packages of a site or app
+         * @description The lockfiles and registry packages npme read for the live version (only these are checked). Needs sites:read on the site or apps:read on the app.
+         */
+        get: operations["list-security-packages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/admin-port": {
         parameters: {
             query?: never;
@@ -2130,6 +2230,30 @@ export interface paths {
          * @description Replaces all settings and returns the saved settings (patterns lowercased, allow_cidrs canonical); with dry_run=true it only validates them and saves nothing. Takes effect at once. Recorded in the audit log as settings.scanner_updated.
          */
         put: operations["update-scanner-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/security": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the security scanning settings
+         * @description Whether scanning runs, which new findings create events and the packages that are never checked. Needs sites:read on all sites or apps:read on all apps.
+         */
+        get: operations["get-security-settings"];
+        /**
+         * Change the security scanning settings
+         * @description Replaces all settings and returns the saved settings; with dry_run=true it only validates them. A change of exclude_packages or turning scanning on scans every target again. Recorded in the audit log as settings.security_updated.
+         */
+        put: operations["update-security-settings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -4738,6 +4862,44 @@ export interface components {
              */
             tracked_ips: number;
         };
+        GetSecurityFindingOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetSecurityFindingOutputBody.json
+             */
+            readonly $schema?: string;
+            finding: components["schemas"]["SecurityFindingBody"];
+            /** @example https://osv.dev/vulnerability/GHSA-35jh-r3h4-6jhm */
+            osv_url: string;
+            /** @description The OSV.dev record; null when it is not cached */
+            vulnerability: components["schemas"]["SecurityVulnBody"] | null;
+        };
+        GetSecurityOverviewOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetSecurityOverviewOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Open findings of the listed targets by severity */
+            counts: components["schemas"]["SecurityCountsBody"];
+            /** @description Scanning runs (setting on and not turned off by NPME_SECURITY_SCAN) */
+            enabled: boolean;
+            /** @description Turned off by NPME_SECURITY_SCAN=off */
+            forced_off: boolean;
+            /**
+             * Format: date-time
+             * @description Newest successful scan of the listed targets
+             */
+            last_success_at?: string;
+            /** @description The last successful scan of a listed target is older than 3 days */
+            stale: boolean;
+            /** @description The stored settings could not be read: scanning is off until valid settings are saved */
+            stored_invalid: boolean;
+            /** @description Sites first, then apps, by name */
+            targets: components["schemas"]["SecurityTargetBody"][] | null;
+        };
         GetSiteOutputBody: {
             /**
              * Format: uri
@@ -5500,6 +5662,35 @@ export interface components {
             /** @description Pass as cursor to get the next page; empty when this page has fewer blocks than limit */
             next_cursor: string;
         };
+        ListSecurityFindingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListSecurityFindingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Worst first: severity, score, package */
+            findings: components["schemas"]["SecurityFindingBody"][] | null;
+            /** @description More findings matched than limit: filter by target, severity or package */
+            truncated: boolean;
+        };
+        ListSecurityPackagesOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListSecurityPackagesOutputBody.json
+             */
+            readonly $schema?: string;
+            lockfiles: components["schemas"]["SecurityLockfileBody"][] | null;
+            /** @description files (read from the version) or build (read from the repository by a git build); empty when no inventory is recorded */
+            origin: string;
+            /** @description Sorted by ecosystem, name and version */
+            packages: components["schemas"]["SecurityPackageBody"][] | null;
+            /** @description More packages matched than limit */
+            truncated: boolean;
+            /** @description The live version; empty when nothing is deployed */
+            version_id: string;
+        };
         ListSiteVersionsOutputBody: {
             /**
              * Format: uri
@@ -5995,6 +6186,21 @@ export interface components {
             readonly $schema?: string;
             /** @description Folder relative to NPME_IMPORT_PATH; empty for NPME_IMPORT_PATH itself */
             path: string;
+        };
+        OsvEventBody: {
+            fixed: string;
+            introduced: string;
+            last_affected: string;
+        };
+        OsvRangeBody: {
+            events: components["schemas"]["OsvEventBody"][] | null;
+            /** @description SEMVER or ECOSYSTEM */
+            type: string;
+        };
+        OsvReferenceBody: {
+            type: string;
+            /** @description From OSV.dev: not checked by npme */
+            url: string;
         };
         PasskeyBody: {
             /**
@@ -6495,6 +6701,32 @@ export interface components {
             /** @example 24.11.0 */
             version: string;
         };
+        ScanSecurityInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ScanSecurityInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description site:<id or name> or app:<id or name>; empty = every site and app the caller may deploy
+             * @example [
+             *       "site:shop"
+             *     ]
+             */
+            targets?: string[] | null;
+        };
+        ScanSecurityOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ScanSecurityOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            /** @description The targets that are scanned */
+            targets: components["schemas"]["SecurityTargetRefBody"][] | null;
+        };
         ScannerBlockBody: {
             /** @description Not released and not expired */
             active: boolean;
@@ -6679,6 +6911,196 @@ export interface components {
             readonly $schema?: string;
             /** @description Every scope, normal ones first */
             scopes: components["schemas"]["ScopeBody"][] | null;
+        };
+        SecurityCountsBody: {
+            /** Format: int64 */
+            critical: number;
+            /** Format: int64 */
+            high: number;
+            /** Format: int64 */
+            low: number;
+            /** Format: int64 */
+            medium: number;
+            /**
+             * Format: int64
+             * @description No severity known (counts like medium for events)
+             */
+            unknown: number;
+        };
+        SecurityFindingBody: {
+            /**
+             * @example [
+             *       "CVE-2021-23337"
+             *     ]
+             */
+            aliases: string[] | null;
+            /** @description Only a development dependency */
+            dev: boolean;
+            /** @description npm or Packagist */
+            ecosystem: string;
+            /** Format: date-time */
+            first_seen_at: string;
+            /** @description Smallest version that fixes it for the highest installed version; empty when no fix is known */
+            fixed_version: string;
+            id: string;
+            /** Format: date-time */
+            last_seen_at: string;
+            /** @description Lockfiles that list the package */
+            lockfiles: string[] | null;
+            /** @description A malicious package (MAL- record) */
+            malicious: boolean;
+            package: string;
+            /** Format: date-time */
+            published_at?: string;
+            /**
+             * Format: date-time
+             * @description Absent while the finding is open
+             */
+            resolved_at?: string;
+            /**
+             * Format: double
+             * @description CVSS 3 base score; 0 when none
+             */
+            score: number;
+            /** @description critical, high, medium, low or unknown */
+            severity: string;
+            summary: string;
+            target: components["schemas"]["SecurityTargetRefBody"];
+            /** @description Installed versions that are affected */
+            versions: string[] | null;
+            /** @example GHSA-35jh-r3h4-6jhm */
+            vulnerability_id: string;
+        };
+        SecurityLockfileBody: {
+            /** @description Why it could not be read; empty when it was read */
+            error: string;
+            /** @description npm, pnpm, yarn, yarn-berry, bun or composer */
+            kind: string;
+            /** @description A hint, for example that the site serves the lockfile publicly */
+            note: string;
+            /**
+             * Format: int64
+             * @description Registry packages read from it
+             */
+            packages: number;
+            /**
+             * @description Relative to the version folder (or the repository for git builds)
+             * @example .npme/package-lock.json
+             */
+            path: string;
+        };
+        SecurityPackageBody: {
+            /** @description Only a development dependency */
+            dev: boolean;
+            /** @description npm or Packagist */
+            ecosystem: string;
+            /** @description Lockfiles that list it */
+            lockfiles: string[] | null;
+            name: string;
+            version: string;
+        };
+        SecuritySettingsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SecuritySettingsBody.json
+             */
+            readonly $schema?: string;
+            /** @description Check the packages of the live versions against OSV.dev (NPME_SECURITY_SCAN=off wins) */
+            enabled: boolean;
+            /** @description Findings in development-only packages create events too */
+            event_dev: boolean;
+            /**
+             * @description Lowest severity of a new finding that creates a security.vulnerabilities_found event (unknown counts as medium)
+             * @enum {string}
+             */
+            event_min_severity: "low" | "medium" | "high" | "critical";
+            /**
+             * @description Package name patterns (path.Match, 1–200 characters each, at most 50) that are never sent to OSV.dev and never reported
+             * @example [
+             *       "@octo-org/*"
+             *     ]
+             */
+            exclude_packages: string[] | null;
+        };
+        SecuritySettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SecuritySettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Check the packages of the live versions against OSV.dev (NPME_SECURITY_SCAN=off wins) */
+            enabled: boolean;
+            /** @description Findings in development-only packages create events too */
+            event_dev: boolean;
+            /**
+             * @description Lowest severity of a new finding that creates a security.vulnerabilities_found event (unknown counts as medium)
+             * @enum {string}
+             */
+            event_min_severity: "low" | "medium" | "high" | "critical";
+            /**
+             * @description Package name patterns (path.Match, 1–200 characters each, at most 50) that are never sent to OSV.dev and never reported
+             * @example [
+             *       "@octo-org/*"
+             *     ]
+             */
+            exclude_packages: string[] | null;
+            /** @description NPME_SECURITY_SCAN=off: nothing is sent to OSV.dev, whatever enabled says */
+            forced_off: boolean;
+            /** @description The stored settings could not be read: scanning is off until valid settings are saved */
+            stored_invalid: boolean;
+        };
+        SecurityTargetBody: {
+            /** @description Open findings by severity */
+            counts: components["schemas"]["SecurityCountsBody"];
+            id: string;
+            /** @description site or app */
+            kind: string;
+            /** @description Error class of the last failed scan: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response or version files unreadable */
+            last_error: string;
+            /** Format: date-time */
+            last_scan_at?: string;
+            /** Format: date-time */
+            last_success_at?: string;
+            /** @description Lockfiles of the live version */
+            lockfiles: components["schemas"]["SecurityLockfileBody"][] | null;
+            name: string;
+            /** Format: date-time */
+            next_scan_at?: string;
+            note: string;
+            /**
+             * Format: int64
+             * @description Packages of the live version
+             */
+            packages: number;
+            /** @description pending, ok, no_version, no_lockfile, failed or disabled */
+            status: string;
+            /** @description The live version; empty when nothing is deployed */
+            version_id: string;
+            /** @example #3 first release */
+            version_label: string;
+        };
+        SecurityTargetRefBody: {
+            id: string;
+            /** @description site or app */
+            kind: string;
+            /** @description Empty when the target no longer exists */
+            name: string;
+        };
+        SecurityVulnBody: {
+            /** @description Ranges of the finding's package */
+            affected_ranges: components["schemas"]["OsvRangeBody"][] | null;
+            aliases: string[] | null;
+            /** @description Plain text (Markdown from OSV.dev), at most 20 000 characters */
+            details: string;
+            id: string;
+            /** Format: date-time */
+            modified?: string;
+            /** Format: date-time */
+            published?: string;
+            references: components["schemas"]["OsvReferenceBody"][] | null;
+            summary: string;
         };
         SessionOutputBody: {
             /**
@@ -7212,6 +7634,36 @@ export interface components {
              * @example 10
              */
             window_minutes: number;
+        };
+        UpdateSecuritySettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateSecuritySettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description true when the settings were only validated and not saved */
+            dry_run: boolean;
+            /** @description Check the packages of the live versions against OSV.dev (NPME_SECURITY_SCAN=off wins) */
+            enabled: boolean;
+            /** @description Findings in development-only packages create events too */
+            event_dev: boolean;
+            /**
+             * @description Lowest severity of a new finding that creates a security.vulnerabilities_found event (unknown counts as medium)
+             * @enum {string}
+             */
+            event_min_severity: "low" | "medium" | "high" | "critical";
+            /**
+             * @description Package name patterns (path.Match, 1–200 characters each, at most 50) that are never sent to OSV.dev and never reported
+             * @example [
+             *       "@octo-org/*"
+             *     ]
+             */
+            exclude_packages: string[] | null;
+            /** @description NPME_SECURITY_SCAN=off: nothing is sent to OSV.dev, whatever enabled says */
+            forced_off: boolean;
+            /** @description The stored settings could not be read: scanning is off until valid settings are saved */
+            stored_invalid: boolean;
         };
         UpdateSiteInputBody: {
             /**
@@ -12587,6 +13039,183 @@ export interface operations {
             };
         };
     };
+    "get-security-overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetSecurityOverviewOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-security-findings": {
+        parameters: {
+            query?: {
+                /** @description Only findings of this target: site:<id or name> or app:<id or name> */
+                target?: string;
+                /** @description Lowest severity (unknown counts as medium) */
+                min_severity?: "low" | "medium" | "high" | "critical";
+                /** @description open (default), resolved (kept 90 days) or all */
+                status?: "open" | "resolved" | "all";
+                /** @description Include findings in development-only packages (default true) */
+                include_dev?: boolean;
+                /** @description Only packages whose name contains this text (case-insensitive) */
+                package?: string;
+                /** @description Maximum number of findings */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListSecurityFindingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-security-finding": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Finding ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetSecurityFindingOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "scan-security": {
+        parameters: {
+            query?: {
+                /** @description Check the request without starting a scan */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ScanSecurityInputBody"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanSecurityOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-security-packages": {
+        parameters: {
+            query?: {
+                /** @description Only packages whose name contains this text (case-insensitive) */
+                q?: string;
+                /** @description Maximum number of packages */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                kind: "site" | "app";
+                /** @description ID or name of the site or app */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListSecurityPackagesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "get-admin-port-settings": {
         parameters: {
             query?: never;
@@ -13026,6 +13655,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateScannerSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-security-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecuritySettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-security-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate the settings without saving them */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecuritySettingsBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateSecuritySettingsOutputBody"];
                 };
             };
             /** @description Error */
