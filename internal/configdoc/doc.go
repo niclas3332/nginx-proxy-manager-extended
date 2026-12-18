@@ -1,0 +1,293 @@
+// Package configdoc is the YAML config document of npme (apiVersion npme/v1, kind Config): the export of networks,
+// proxy profiles, access lists, DNS credentials, certificates and hosts, its strict parser and the import plan that
+// matches the document objects to the stored ones by natural keys. References between objects use names, never IDs.
+// Field names are the snake_case JSON names of the REST bodies.
+package configdoc
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+)
+
+const (
+	APIVersion, KindConfig = "npme/v1", "Config"
+	// MaxBytes is the largest document Parse accepts.
+	MaxBytes = 4 << 20
+)
+
+// Doc is one config document. Without Secrets it holds no secret value, no password hash, no private key, no
+// certificate PEM and no snippet text; the *_omitted flags say what was left out.
+type Doc struct {
+	APIVersion     string          `yaml:"apiVersion"`
+	Kind           string          `yaml:"kind"`
+	ExportedAt     time.Time       `yaml:"exported_at"`
+	NPMEVersion    string          `yaml:"npme_version"`
+	Secrets        bool            `yaml:"secrets"`
+	Networks       []Network       `yaml:"networks,omitempty"`
+	ProxyProfiles  []ProxyProfile  `yaml:"proxy_profiles,omitempty"`
+	AccessLists    []AccessList    `yaml:"access_lists,omitempty"`
+	DNSCredentials []DNSCredential `yaml:"dns_credentials,omitempty"`
+	Certificates   []Certificate   `yaml:"certificates,omitempty"`
+	Hosts          []Host          `yaml:"hosts,omitempty"`
+	// Skipped lists what the export left out, one line each (for example hosts of kinds YAML v1 does not carry).
+	Skipped []string `yaml:"skipped,omitempty"`
+}
+
+// Network is a named set of CIDRs.
+type Network struct {
+	Name  string   `yaml:"name"`
+	CIDRs []string `yaml:"cidrs,omitempty"`
+}
+
+// ProxyProfile describes trusted proxies in front of npme.
+type ProxyProfile struct {
+	Name       string   `yaml:"name"`
+	Kind       string   `yaml:"kind"`
+	Header     string   `yaml:"header"`
+	CIDRs      []string `yaml:"cidrs,omitempty"`
+	Enabled    bool     `yaml:"enabled"`
+	AutoUpdate bool     `yaml:"auto_update,omitempty"`
+}
+
+// AccessList is HTTP basic auth plus IP rules.
+type AccessList struct {
+	Name     string       `yaml:"name"`
+	Satisfy  string       `yaml:"satisfy"`
+	PassAuth bool         `yaml:"pass_auth,omitempty"`
+	Users    []AccessUser `yaml:"users,omitempty"`
+	Rules    []IPRule     `yaml:"rules,omitempty"`
+}
+
+// AccessUser is one basic auth user. Password is plain text (import only, hashed by npme); PasswordHash is the
+// bcrypt hash as stored (exports with secrets). Without both, the import keeps the stored hash of the same username.
+type AccessUser struct {
+	Username     string `yaml:"username"`
+	Password     string `yaml:"password,omitempty"`
+	PasswordHash string `yaml:"password_hash,omitempty"`
+}
+
+// IPRule allows or denies a CIDR.
+type IPRule struct {
+	Action string `yaml:"action"`
+	CIDR   string `yaml:"cidr"`
+}
+
+// DNSCredential holds the settings of one DNS provider. Values are only in exports with secrets.
+type DNSCredential struct {
+	Name          string            `yaml:"name"`
+	Provider      string            `yaml:"provider"`
+	Values        map[string]string `yaml:"values,omitempty"`
+	ValuesOmitted bool              `yaml:"values_omitted,omitempty"`
+}
+
+// Certificate is an ACME or custom certificate. DNSCredential names the credential of the dns challenge. CertPEM and
+// KeyPEM are only in exports with secrets; NotAfter is informational.
+type Certificate struct {
+	Name          string     `yaml:"name"`
+	Source        string     `yaml:"source"`
+	Domains       []string   `yaml:"domains,omitempty"`
+	Challenge     string     `yaml:"challenge,omitempty"`
+	DNSCredential string     `yaml:"dns_credential,omitempty"`
+	Email         string     `yaml:"email,omitempty"`
+	Staging       bool       `yaml:"staging,omitempty"`
+	KeyType       string     `yaml:"key_type,omitempty"`
+	NotAfter      *time.Time `yaml:"not_after,omitempty"`
+	CertPEM       string     `yaml:"cert_pem,omitempty"`
+	KeyPEM        string     `yaml:"key_pem,omitempty"`
+	PEMOmitted    bool       `yaml:"pem_omitted,omitempty"`
+}
+
+// Host is one nginx host of kind proxy, redirect, dead or stream. Enabled absent means true. ProxyProfiles absent
+// means all enabled profiles, an empty list none. SnippetOmitted: the export left out the snippets (server and
+// location snippets); the import then keeps the stored ones.
+type Host struct {
+	Name           string          `yaml:"name"`
+	Kind           string          `yaml:"kind"`
+	Enabled        *bool           `yaml:"enabled,omitempty"`
+	Domains        []string        `yaml:"domains,omitempty"`
+	Proxy          *ProxyConfig    `yaml:"proxy,omitempty"`
+	Redirect       *RedirectConfig `yaml:"redirect,omitempty"`
+	Stream         *StreamConfig   `yaml:"stream,omitempty"`
+	AccessList     string          `yaml:"access_list,omitempty"`
+	Network        NetworkPolicy   `yaml:"network"`
+	ProxyProfiles  *[]string       `yaml:"proxy_profiles,omitempty"`
+	Certificate    string          `yaml:"certificate,omitempty"`
+	TLS            TLSOptions      `yaml:"tls,omitempty"`
+	Privacy        string          `yaml:"privacy,omitempty"`
+	DeployEndpoint bool            `yaml:"deploy_endpoint,omitempty"`
+	Snippet        string          `yaml:"snippet,omitempty"`
+	SnippetOmitted bool            `yaml:"snippet_omitted,omitempty"`
+}
+
+// ProxyConfig forwards requests to an upstream.
+type ProxyConfig struct {
+	Scheme        string     `yaml:"scheme"`
+	ForwardHost   string     `yaml:"forward_host"`
+	ForwardPort   int        `yaml:"forward_port"`
+	Websockets    bool       `yaml:"websockets,omitempty"`
+	BlockExploits bool       `yaml:"block_exploits,omitempty"`
+	Caching       bool       `yaml:"caching,omitempty"`
+	Locations     []Location `yaml:"locations,omitempty"`
+}
+
+// Location overrides the upstream or adds a snippet for one path.
+type Location struct {
+	Path        string `yaml:"path"`
+	Scheme      string `yaml:"scheme,omitempty"`
+	ForwardHost string `yaml:"forward_host,omitempty"`
+	ForwardPort int    `yaml:"forward_port,omitempty"`
+	Snippet     string `yaml:"snippet,omitempty"`
+}
+
+// RedirectConfig redirects to Domain.
+type RedirectConfig struct {
+	Scheme       string `yaml:"scheme"`
+	Domain       string `yaml:"domain"`
+	Code         int    `yaml:"code"`
+	PreservePath bool   `yaml:"preserve_path,omitempty"`
+}
+
+// StreamConfig forwards a TCP/UDP port.
+type StreamConfig struct {
+	Port        int    `yaml:"port"`
+	Protocol    string `yaml:"protocol"`
+	ForwardHost string `yaml:"forward_host"`
+	ForwardPort int    `yaml:"forward_port"`
+}
+
+// NetworkPolicy says who may reach a host. Networks are network names.
+type NetworkPolicy struct {
+	Mode     string   `yaml:"mode"`
+	Networks []string `yaml:"networks,omitempty"`
+	CIDRs    []string `yaml:"cidrs,omitempty"`
+	Deny     string   `yaml:"deny,omitempty"`
+}
+
+// TLSOptions are the HTTPS settings of a host.
+type TLSOptions struct {
+	ForceHTTPS     bool `yaml:"force_https,omitempty"`
+	HTTP2          bool `yaml:"http2,omitempty"`
+	HSTS           bool `yaml:"hsts,omitempty"`
+	HSTSSubdomains bool `yaml:"hsts_subdomains,omitempty"`
+}
+
+// Marshal writes the document as YAML with two-space indentation.
+func Marshal(d Doc) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	if err := enc.Encode(d); err != nil {
+		return nil, err
+	}
+	if err := enc.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// ParseError is a document Parse rejects. Line is 1-based, 0 when unknown.
+type ParseError struct {
+	Line int
+	Msg  string
+}
+
+func (e *ParseError) Error() string {
+	if e.Line > 0 {
+		return fmt.Sprintf("line %d: %s", e.Line, e.Msg)
+	}
+	return e.Msg
+}
+
+var (
+	lineRe     = regexp.MustCompile(`^(?:yaml: )?line (\d+): (.*)$`)
+	notFoundRe = regexp.MustCompile(`^field (\S+) not found in type \S+$`)
+)
+
+// Parse reads one document of at most MaxBytes: exactly one YAML document, apiVersion npme/v1, kind Config and only
+// known fields. Every error is a *ParseError.
+func Parse(b []byte) (Doc, error) {
+	if len(b) > MaxBytes {
+		return Doc{}, &ParseError{Msg: "the document is larger than 4 MiB"}
+	}
+	// first pass: syntax, the number of documents and the header, with line numbers
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	var root yaml.Node
+	if err := dec.Decode(&root); err != nil {
+		if errors.Is(err, io.EOF) {
+			return Doc{}, &ParseError{Msg: "the document is empty"}
+		}
+		return Doc{}, yamlError(err)
+	}
+	var next yaml.Node
+	if err := dec.Decode(&next); err == nil {
+		return Doc{}, &ParseError{Line: next.Line, Msg: "more than one YAML document: send exactly one"}
+	} else if !errors.Is(err, io.EOF) {
+		return Doc{}, yamlError(err)
+	}
+	if err := checkHeader(&root); err != nil {
+		return Doc{}, err
+	}
+	// second pass: decode with unknown fields rejected
+	dec = yaml.NewDecoder(bytes.NewReader(b))
+	dec.KnownFields(true)
+	var d Doc
+	if err := dec.Decode(&d); err != nil {
+		return Doc{}, yamlError(err)
+	}
+	return d, nil
+}
+
+// checkHeader checks apiVersion and kind before the fields are decoded, so a document of another version gets a
+// version error instead of unknown-field errors.
+func checkHeader(root *yaml.Node) error {
+	if root.Kind != yaml.DocumentNode || len(root.Content) != 1 || root.Content[0].Kind != yaml.MappingNode {
+		return &ParseError{Line: root.Line, Msg: "the document must be a mapping with apiVersion: " + APIVersion + " and kind: " + KindConfig}
+	}
+	m := root.Content[0]
+	want := map[string]string{"apiVersion": APIVersion, "kind": KindConfig}
+	for _, key := range []string{"apiVersion", "kind"} {
+		var val *yaml.Node
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			if m.Content[i].Value == key {
+				val = m.Content[i+1]
+				break
+			}
+		}
+		if val == nil {
+			return &ParseError{Line: m.Line, Msg: fmt.Sprintf("%s is missing: it must be %s", key, want[key])}
+		}
+		if val.Kind != yaml.ScalarNode || val.Value != want[key] {
+			return &ParseError{Line: val.Line, Msg: fmt.Sprintf("%s must be %s", key, want[key])}
+		}
+	}
+	return nil
+}
+
+// yamlError turns an error of the YAML package into a *ParseError with the line of the first problem.
+func yamlError(err error) error {
+	msg, more := err.Error(), 0
+	var te *yaml.TypeError
+	if errors.As(err, &te) && len(te.Errors) > 0 {
+		msg, more = te.Errors[0], len(te.Errors)-1
+	}
+	pe := &ParseError{Msg: strings.TrimPrefix(msg, "yaml: ")}
+	if m := lineRe.FindStringSubmatch(pe.Msg); m != nil {
+		pe.Line, _ = strconv.Atoi(m[1])
+		pe.Msg = m[2]
+	}
+	if m := notFoundRe.FindStringSubmatch(pe.Msg); m != nil {
+		pe.Msg = "unknown field " + strconv.Quote(m[1])
+	}
+	if more > 0 {
+		pe.Msg += " (and " + strconv.Itoa(more) + " more problems)"
+	}
+	return pe
+}

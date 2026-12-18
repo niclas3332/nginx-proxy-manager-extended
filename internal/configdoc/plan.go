@@ -1,0 +1,706 @@
+package configdoc
+
+import (
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+)
+
+// Item statuses.
+const (
+	StatusNew       = "new"
+	StatusUpdate    = "update"
+	StatusUnchanged = "unchanged"
+	StatusBlocked   = "blocked"
+)
+
+// Message severities. A blocking message sets the item status to blocked.
+const (
+	SeverityInfo     = "info"
+	SeverityWarning  = "warning"
+	SeverityBlocking = "blocking"
+)
+
+// Item kinds, in plan order.
+const (
+	KindNetwork       = "network"
+	KindProxyProfile  = "proxy_profile"
+	KindAccessList    = "access_list"
+	KindDNSCredential = "dns_credential"
+	KindCertificate   = "certificate"
+	KindHost          = "host"
+)
+
+// Message is one finding about an item: Severity info, warning or blocking; Code a stable snake_case identifier;
+// Text short plain English without secrets.
+type Message struct{ Severity, Code, Text string }
+
+// Item is one document object and what the import does with it. ExistingID is the matched npme object (update,
+// unchanged, or blocked when matched).
+type Item struct {
+	Kind, Name, Status, ExistingID string
+	Messages                       []Message
+}
+
+func (it *Item) add(severity, code, format string, a ...any) {
+	it.Messages = append(it.Messages, Message{Severity: severity, Code: code, Text: fmt.Sprintf(format, a...)})
+}
+
+func (it *Item) blocked() bool {
+	return slices.ContainsFunc(it.Messages, func(m Message) bool { return m.Severity == SeverityBlocking })
+}
+
+// Plan is the import plan. Items are in the order networks, proxy profiles, access lists, DNS credentials,
+// certificates, hosts, each in document order. Counts are by status; Blocked is true when any item is blocked.
+type Plan struct {
+	Items   []Item
+	Counts  map[string]int
+	Blocked bool
+}
+
+// Current is the stored state the plan compares with. AccessLists list users by name; AccessListHashes maps an access
+// list ID to username → bcrypt hash (proxy.Service.AccessListHashes). DNS credential values are not needed. The
+// objects an admin host uses (its networks, access list and certificate) are taken from Hosts.
+type Current struct {
+	Networks         []hosts.Network
+	ProxyProfiles    []hosts.ProxyProfile
+	AccessLists      []hosts.AccessList
+	DNSCredentials   []certs.DNSCredential
+	Certificates     []certs.Certificate
+	Hosts            []hosts.Host
+	AccessListHashes map[string]map[string]string
+}
+
+// Changes is what applying the plan writes: new credentials and certificates (certs.Service.Import) and the batch of
+// creates and updates (proxy.Service.ImportBatch). New objects have UUIDv7 IDs; blocked items are left out. Access
+// list users carry a plain Password or a bcrypt PasswordHash (Batch.KeepHashes is set).
+type Changes struct {
+	Credentials  []certs.DNSCredential
+	Certificates []certs.Certificate
+	Batch        proxy.Batch
+}
+
+// ref is how a document name resolves: the ID of the new or matched object, or blocked (a new object that is not
+// created).
+type ref struct {
+	id      string
+	blocked bool
+}
+
+type planner struct {
+	cur   Current
+	plan  Plan
+	ch    Changes
+	err   error
+	refs  map[string]map[string]ref // kind → document name → resolution
+	admin map[string]bool           // IDs of networks, access lists and certificates an admin host uses
+	owner map[string]hosts.Host     // stored domain → its host (stored domains are normalized)
+}
+
+// BuildPlan matches every document object to a stored one by its natural key (Ruling 16): networks, proxy profiles,
+// access lists and DNS credentials by name; certificates by name when exactly one stored certificate has it, else by
+// source and domains; HTTP hosts by kind and domain set; streams by port and protocol. It merges and never deletes.
+// The error is only set when IDs cannot be generated.
+func BuildPlan(d Doc, cur Current) (Plan, Changes, error) {
+	p := &planner{cur: cur, refs: map[string]map[string]ref{}, admin: map[string]bool{}, owner: map[string]hosts.Host{}}
+	p.ch.Batch.KeepHashes = true
+	for _, h := range cur.Hosts {
+		for _, d := range h.Domains {
+			p.owner[d] = h
+		}
+		if h.Kind != hosts.KindAdmin {
+			continue
+		}
+		p.admin[h.AccessListID], p.admin[h.CertificateID] = true, true
+		for _, id := range h.Network.NetworkIDs {
+			p.admin[id] = true
+		}
+	}
+	delete(p.admin, "")
+
+	for _, n := range d.Networks {
+		p.network(n)
+	}
+	for _, pp := range d.ProxyProfiles {
+		p.profile(pp)
+	}
+	for _, al := range d.AccessLists {
+		p.accessList(al)
+	}
+	for _, c := range d.DNSCredentials {
+		p.credential(c)
+	}
+	for _, c := range d.Certificates {
+		p.certificate(c)
+	}
+	for _, h := range d.Hosts {
+		p.host(h)
+	}
+	if p.err != nil {
+		return Plan{}, Changes{}, p.err
+	}
+	p.plan.Counts = map[string]int{StatusNew: 0, StatusUpdate: 0, StatusUnchanged: 0, StatusBlocked: 0}
+	for _, it := range p.plan.Items {
+		p.plan.Counts[it.Status]++
+	}
+	p.plan.Blocked = p.plan.Counts[StatusBlocked] > 0
+	return p.plan, p.ch, nil
+}
+
+func (p *planner) newID() string {
+	u, err := uuid.NewV7()
+	if err != nil {
+		if p.err == nil {
+			p.err = err
+		}
+		return ""
+	}
+	return u.String()
+}
+
+// begin starts an item; a second object of the same kind and name in the document is blocked.
+func (p *planner) begin(kind, name string) (*Item, bool) {
+	it := &Item{Kind: kind, Name: name}
+	if p.refs[kind] == nil {
+		p.refs[kind] = map[string]ref{}
+	}
+	_, dup := p.refs[kind][name]
+	if dup {
+		it.add(SeverityBlocking, "duplicate_name", "Another %s of this document has the name %q.", label(kind), name)
+	}
+	return it, dup
+}
+
+// finish sets the status, records how the name resolves (unless it is a duplicate) and adds the item. It reports
+// whether the item goes into Changes.
+func (p *planner) finish(it *Item, status, id string, dup bool) bool {
+	blocked := it.blocked()
+	if !dup && it.Name != "" && it.Kind != KindHost {
+		p.refs[it.Kind][it.Name] = ref{id: id, blocked: blocked && it.ExistingID == ""}
+	}
+	it.Status = status
+	if blocked {
+		it.Status = StatusBlocked
+	}
+	p.plan.Items = append(p.plan.Items, *it)
+	return !blocked
+}
+
+// resolve maps a document reference to an ID: an object of the document first, else a stored one by name.
+func (p *planner) resolve(it *Item, kind, name string) string {
+	if r, ok := p.refs[kind][name]; ok {
+		if r.blocked {
+			it.add(SeverityBlocking, "reference_blocked", "%s %q is blocked in this import.", capital(label(kind)), name)
+			return ""
+		}
+		return r.id
+	}
+	var ids []string
+	switch kind {
+	case KindNetwork:
+		ids = idsByName(p.cur.Networks, func(n hosts.Network) (string, string) { return n.ID, n.Name }, name)
+	case KindProxyProfile:
+		ids = idsByName(p.cur.ProxyProfiles, func(n hosts.ProxyProfile) (string, string) { return n.ID, n.Name }, name)
+	case KindAccessList:
+		ids = idsByName(p.cur.AccessLists, func(n hosts.AccessList) (string, string) { return n.ID, n.Name }, name)
+	case KindDNSCredential:
+		ids = idsByName(p.cur.DNSCredentials, func(n certs.DNSCredential) (string, string) { return n.ID, n.Name }, name)
+	case KindCertificate:
+		ids = idsByName(p.cur.Certificates, func(n certs.Certificate) (string, string) { return n.ID, n.Name }, name)
+	}
+	switch len(ids) {
+	case 1:
+		return ids[0]
+	case 0:
+		it.add(SeverityBlocking, "reference_missing", "%s %q is neither in the document nor in npme.", capital(label(kind)), name)
+	default:
+		it.add(SeverityBlocking, "reference_missing", "More than one %s in npme is named %q: add it to the document.", label(kind), name)
+	}
+	return ""
+}
+
+func idsByName[T any](list []T, key func(T) (string, string), name string) []string {
+	var out []string
+	for _, x := range list {
+		if id, n := key(x); n == name {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func (p *planner) invalid(it *Item, err error) {
+	it.add(SeverityBlocking, "invalid", "%s", err.Error())
+}
+
+// adminCheck blocks a change of an object an admin host uses.
+func (p *planner) adminCheck(it *Item, id string) {
+	if p.admin[id] {
+		it.add(SeverityBlocking, "admin_host_dependency",
+			"The admin host uses this %s; change it in npme instead (an import never changes what the admin host depends on).", label(it.Kind))
+	}
+}
+
+func label(kind string) string {
+	if kind == KindDNSCredential {
+		return "DNS credential"
+	}
+	return strings.ReplaceAll(kind, "_", " ")
+}
+
+func capital(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
+func find[T any](list []T, match func(T) bool) (T, bool) {
+	i := slices.IndexFunc(list, match)
+	if i < 0 {
+		var zero T
+		return zero, false
+	}
+	return list[i], true
+}
+
+// ---- networks, proxy profiles, access lists ----
+
+func (p *planner) network(dn Network) {
+	n := hosts.Network{Name: dn.Name, CIDRs: slices.Clone(dn.CIDRs)}
+	verr := n.Validate()
+	it, dup := p.begin(KindNetwork, n.Name)
+	if verr != nil {
+		p.invalid(it, verr)
+	}
+	status := StatusNew
+	if old, ok := find(p.cur.Networks, func(x hosts.Network) bool { return x.Name == n.Name }); ok {
+		n.ID, it.ExistingID, status = old.ID, old.ID, StatusUnchanged
+		if !slices.Equal(old.CIDRs, n.CIDRs) {
+			status = StatusUpdate
+			p.adminCheck(it, old.ID)
+		}
+	} else {
+		n.ID = p.newID()
+	}
+	if p.finish(it, status, n.ID, dup) {
+		switch status {
+		case StatusNew:
+			p.ch.Batch.Networks = append(p.ch.Batch.Networks, n)
+		case StatusUpdate:
+			p.ch.Batch.Update.Networks = append(p.ch.Batch.Update.Networks, n)
+		}
+	}
+}
+
+func (p *planner) profile(dp ProxyProfile) {
+	pp := hosts.ProxyProfile{
+		Name: dp.Name, Kind: dp.Kind, Header: dp.Header, CIDRs: slices.Clone(dp.CIDRs), Enabled: dp.Enabled, AutoUpdate: dp.AutoUpdate,
+	}
+	verr := pp.Validate()
+	it, dup := p.begin(KindProxyProfile, pp.Name)
+	if verr != nil {
+		p.invalid(it, verr)
+	}
+	status := StatusNew
+	if old, ok := find(p.cur.ProxyProfiles, func(x hosts.ProxyProfile) bool { return x.Name == pp.Name }); ok {
+		pp.ID, it.ExistingID, status = old.ID, old.ID, StatusUnchanged
+		if old.Kind != pp.Kind || old.Header != pp.Header || !slices.Equal(old.CIDRs, pp.CIDRs) ||
+			old.Enabled != pp.Enabled || old.AutoUpdate != pp.AutoUpdate {
+			status = StatusUpdate
+		}
+	} else {
+		pp.ID = p.newID()
+	}
+	if p.finish(it, status, pp.ID, dup) {
+		switch status {
+		case StatusNew:
+			p.ch.Batch.Profiles = append(p.ch.Batch.Profiles, pp)
+		case StatusUpdate:
+			p.ch.Batch.Update.Profiles = append(p.ch.Batch.Update.Profiles, pp)
+		}
+	}
+}
+
+// accessList: a user without password and password_hash keeps the stored hash of the same username; a new user
+// without one blocks the item.
+func (p *planner) accessList(da AccessList) {
+	al := hosts.AccessList{Name: strings.Trim(da.Name, " "), Satisfy: da.Satisfy, PassAuth: da.PassAuth}
+	for _, u := range da.Users {
+		al.Users = append(al.Users, hosts.BasicUser{Username: u.Username, Password: u.Password, PasswordHash: u.PasswordHash})
+	}
+	for _, r := range da.Rules {
+		al.Rules = append(al.Rules, hosts.IPRule{Action: r.Action, CIDR: r.CIDR})
+	}
+	it, dup := p.begin(KindAccessList, al.Name)
+	old, found := find(p.cur.AccessLists, func(x hosts.AccessList) bool { return x.Name == al.Name })
+	var hashes map[string]string
+	if found {
+		hashes = p.cur.AccessListHashes[old.ID]
+	}
+	var missing []int
+	for i := range al.Users {
+		u := &al.Users[i]
+		switch {
+		case u.Password != "":
+		case u.PasswordHash != "":
+			if _, err := bcrypt.Cost([]byte(u.PasswordHash)); err != nil {
+				it.add(SeverityBlocking, "invalid", "User %q: password_hash is not a bcrypt hash.", u.Username)
+			}
+		case hashes[u.Username] != "":
+			u.PasswordHash = hashes[u.Username]
+		default:
+			it.add(SeverityBlocking, "access_list_password_missing",
+				"User %q is new and has no password or password_hash: set one in the document.", u.Username)
+			missing = append(missing, i)
+		}
+	}
+	check := al
+	check.Users = slices.Clone(al.Users)
+	for _, i := range missing {
+		check.Users[i].PasswordHash = "-" // placeholder, so Validate checks the rest
+	}
+	if err := check.Validate(); err != nil {
+		p.invalid(it, err)
+	}
+	status := StatusNew
+	if found {
+		al.ID, it.ExistingID, status = old.ID, old.ID, StatusUnchanged
+		if !sameAccessList(old, al, hashes) {
+			status = StatusUpdate
+			p.adminCheck(it, old.ID)
+		}
+	} else {
+		al.ID = p.newID()
+	}
+	if p.finish(it, status, al.ID, dup) {
+		switch status {
+		case StatusNew:
+			p.ch.Batch.AccessLists = append(p.ch.Batch.AccessLists, al)
+		case StatusUpdate:
+			p.ch.Batch.Update.AccessLists = append(p.ch.Batch.Update.AccessLists, al)
+		}
+	}
+}
+
+// sameAccessList compares the stored list (users by name, hashes by username) with the document's version.
+func sameAccessList(old, al hosts.AccessList, hashes map[string]string) bool {
+	if old.Satisfy != al.Satisfy || old.PassAuth != al.PassAuth || !slices.Equal(old.Rules, al.Rules) || len(old.Users) != len(al.Users) {
+		return false
+	}
+	for i, u := range al.Users {
+		stored := hashes[u.Username]
+		if old.Users[i].Username != u.Username || stored == "" {
+			return false
+		}
+		if u.Password != "" {
+			if bcrypt.CompareHashAndPassword([]byte(stored), []byte(u.Password)) != nil {
+				return false
+			}
+		} else if u.PasswordHash != stored {
+			return false
+		}
+	}
+	return true
+}
+
+// ---- DNS credentials and certificates (create only) ----
+
+func (p *planner) credential(dc DNSCredential) {
+	c := certs.DNSCredential{Name: strings.TrimSpace(dc.Name), Provider: dc.Provider, Values: maps.Clone(dc.Values)}
+	it, dup := p.begin(KindDNSCredential, c.Name)
+	if old, ok := find(p.cur.DNSCredentials, func(x certs.DNSCredential) bool { return x.Name == c.Name }); ok {
+		it.ExistingID = old.ID
+		if old.Provider != c.Provider || (len(c.Values) > 0 && !slices.Equal(slices.Sorted(maps.Keys(old.Values)), slices.Sorted(maps.Keys(c.Values)))) {
+			it.add(SeverityWarning, "dns_credential_differs",
+				"A DNS credential with this name exists in npme with other settings; it stays as it is (an import never changes DNS credentials).")
+		}
+		p.finish(it, StatusUnchanged, old.ID, dup)
+		return
+	}
+	c.ID = p.newID()
+	if len(c.Values) == 0 {
+		it.add(SeverityBlocking, "dns_credential_values_missing",
+			"The document has no values for this new DNS credential: export with secrets, or create it in npme first.")
+	} else if err := c.Validate(); err != nil {
+		p.invalid(it, err)
+	}
+	if p.finish(it, StatusNew, c.ID, dup) {
+		p.ch.Credentials = append(p.ch.Credentials, c)
+	}
+}
+
+func (p *planner) certificate(dc Certificate) {
+	c := certs.Certificate{
+		Name: strings.TrimSpace(dc.Name), Source: dc.Source, Domains: slices.Clone(dc.Domains), Challenge: dc.Challenge,
+		Email: dc.Email, Staging: dc.Staging, KeyType: dc.KeyType, CertPEM: dc.CertPEM, KeyPEM: dc.KeyPEM,
+	}
+	it, dup := p.begin(KindCertificate, c.Name)
+	if dc.DNSCredential != "" {
+		c.DNSCredentialID = p.resolve(it, KindDNSCredential, dc.DNSCredential)
+	}
+	if old, ok := p.matchCertificate(c); ok {
+		it.ExistingID = old.ID
+		if diff := certDiff(old, c, dc.DNSCredential != ""); len(diff) > 0 {
+			it.add(SeverityWarning, "certificate_differs",
+				"The certificate exists in npme and stays as it is (an import never changes certificates); different: %s.", strings.Join(diff, ", "))
+		}
+		p.finish(it, StatusUnchanged, old.ID, dup)
+		return
+	}
+	c.ID = p.newID()
+	switch {
+	case c.CertPEM != "":
+	case c.Source == certs.SourceCustom:
+		it.add(SeverityBlocking, "certificate_unavailable",
+			"The document has no PEM for this uploaded certificate: export with secrets, or upload the certificate in npme.")
+	default:
+		it.add(SeverityWarning, "cert_reissue", "The document has no PEM for this certificate: npme orders it after the import.")
+	}
+	if !it.blocked() {
+		if _, err := certs.PrepareImportCertificate(c, time.Time{}); err != nil {
+			p.invalid(it, err)
+		}
+	}
+	if p.finish(it, StatusNew, c.ID, dup) {
+		p.ch.Certificates = append(p.ch.Certificates, c)
+	}
+}
+
+// matchCertificate: by name when exactly one stored certificate has it, else the first one with the same source and
+// domain set.
+func (p *planner) matchCertificate(c certs.Certificate) (certs.Certificate, bool) {
+	var byName []certs.Certificate
+	for _, x := range p.cur.Certificates {
+		if x.Name == c.Name {
+			byName = append(byName, x)
+		}
+	}
+	if len(byName) == 1 {
+		return byName[0], true
+	}
+	want := domainSet(c.Domains)
+	return find(p.cur.Certificates, func(x certs.Certificate) bool {
+		return x.Source == c.Source && slices.Equal(domainSet(x.Domains), want)
+	})
+}
+
+// certDiff names the document fields that differ from the stored certificate.
+func certDiff(old, c certs.Certificate, hasCred bool) []string {
+	var out []string
+	add := func(differs bool, name string) {
+		if differs {
+			out = append(out, name)
+		}
+	}
+	add(old.Name != c.Name, "name")
+	add(old.Source != c.Source, "source")
+	add(len(c.Domains) > 0 && !slices.Equal(domainSet(old.Domains), domainSet(c.Domains)), "domains")
+	if c.Source == certs.SourceACME {
+		add(old.Challenge != c.Challenge, "challenge")
+		add(hasCred && c.DNSCredentialID != "" && old.DNSCredentialID != c.DNSCredentialID, "dns_credential")
+		add(old.Email != c.Email, "email")
+		add(old.Staging != c.Staging, "staging")
+		add(c.KeyType != "" && old.KeyType != c.KeyType, "key_type")
+	}
+	add(c.CertPEM != "" && old.CertPEM != c.CertPEM, "cert_pem")
+	return out
+}
+
+// domainSet normalizes, sorts and deduplicates domains (an invalid one is kept lowercased).
+func domainSet(ds []string) []string {
+	out := make([]string, 0, len(ds))
+	for _, d := range ds {
+		n, err := hosts.NormalizeDomain("domains", d)
+		if err != nil {
+			n = strings.ToLower(d)
+		}
+		out = append(out, n)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// ---- hosts ----
+
+func (p *planner) host(dh Host) {
+	it, _ := p.begin(KindHost, dh.Name)
+	kind := hosts.Kind(dh.Kind)
+	if !supportedKind(kind) {
+		it.add(SeverityBlocking, "kind_not_supported", "Host kind %q is not supported in YAML v1 (proxy, redirect, dead and stream are).", dh.Kind)
+		p.finish(it, StatusNew, "", true)
+		return
+	}
+	h := hosts.Host{
+		Name: dh.Name, Kind: kind, Enabled: dh.Enabled == nil || *dh.Enabled, Domains: slices.Clone(dh.Domains),
+		Network: hosts.NetworkPolicy{Mode: dh.Network.Mode, CIDRs: slices.Clone(dh.Network.CIDRs), Deny: dh.Network.Deny},
+		TLS: hosts.TLSOptions{
+			ForceHTTPS: dh.TLS.ForceHTTPS, HTTP2: dh.TLS.HTTP2, HSTS: dh.TLS.HSTS, HSTSSubdomains: dh.TLS.HSTSSubdomains,
+		},
+		Privacy: dh.Privacy, DeployEndpoint: dh.DeployEndpoint, Snippet: dh.Snippet,
+	}
+	if dp := dh.Proxy; dp != nil {
+		h.Proxy = &hosts.ProxyConfig{
+			Scheme: dp.Scheme, Host: dp.ForwardHost, Port: dp.ForwardPort,
+			Websockets: dp.Websockets, BlockExploits: dp.BlockExploits, Caching: dp.Caching,
+		}
+		for _, l := range dp.Locations {
+			h.Proxy.Locations = append(h.Proxy.Locations, hosts.Location{
+				Path: l.Path, Scheme: l.Scheme, Host: l.ForwardHost, Port: l.ForwardPort, Snippet: l.Snippet,
+			})
+		}
+	}
+	if r := dh.Redirect; r != nil {
+		h.Redirect = &hosts.RedirectConfig{Scheme: r.Scheme, Domain: r.Domain, Code: r.Code, PreservePath: r.PreservePath}
+	}
+	if s := dh.Stream; s != nil {
+		h.Stream = &hosts.StreamConfig{Port: s.Port, Protocol: s.Protocol, Host: s.ForwardHost, ForwardPort: s.ForwardPort}
+	}
+	if dh.AccessList != "" {
+		h.AccessListID = p.resolve(it, KindAccessList, dh.AccessList)
+	}
+	if dh.Certificate != "" {
+		h.CertificateID = p.resolve(it, KindCertificate, dh.Certificate)
+	}
+	for _, n := range dh.Network.Networks {
+		h.Network.NetworkIDs = append(h.Network.NetworkIDs, p.resolve(it, KindNetwork, n))
+	}
+	if dh.ProxyProfiles != nil {
+		h.ProxyProfileIDs = []string{}
+		for _, n := range *dh.ProxyProfiles {
+			h.ProxyProfileIDs = append(h.ProxyProfileIDs, p.resolve(it, KindProxyProfile, n))
+		}
+	}
+	if it.blocked() {
+		p.finish(it, StatusNew, "", true)
+		return
+	}
+	if err := h.Normalize(); err != nil {
+		p.invalid(it, err)
+		p.finish(it, StatusNew, "", true)
+		return
+	}
+
+	old, found := p.matchHost(h)
+	if found {
+		it.ExistingID = old.ID
+	}
+	p.conflicts(it, h, old.ID)
+	if dh.SnippetOmitted {
+		if found {
+			keepSnippets(&h, old)
+		} else {
+			h.Snippet = ""
+			if h.Proxy != nil {
+				for i := range h.Proxy.Locations {
+					h.Proxy.Locations[i].Snippet = ""
+				}
+			}
+			it.add(SeverityWarning, "snippet_not_imported", "The document has no snippets (exported without secrets): the new host gets none.")
+		}
+	}
+	status := StatusNew
+	if found {
+		h.ID, status = old.ID, StatusUnchanged
+		if !reflect.DeepEqual(comparable(old), comparable(h)) {
+			status = StatusUpdate
+		}
+	} else {
+		h.ID = p.newID()
+	}
+	if p.finish(it, status, h.ID, true) {
+		switch status {
+		case StatusNew:
+			p.ch.Batch.Hosts = append(p.ch.Batch.Hosts, h)
+		case StatusUpdate:
+			p.ch.Batch.Update.Hosts = append(p.ch.Batch.Update.Hosts, h)
+		}
+	}
+}
+
+// matchHost finds the stored host of the same kind and domain set, or for streams the one with the same port and
+// protocol.
+func (p *planner) matchHost(h hosts.Host) (hosts.Host, bool) {
+	return find(p.cur.Hosts, func(x hosts.Host) bool {
+		if x.Kind != h.Kind {
+			return false
+		}
+		if h.Kind == hosts.KindStream {
+			return x.Stream != nil && x.Stream.Port == h.Stream.Port && x.Stream.Protocol == h.Stream.Protocol
+		}
+		return slices.Equal(x.Domains, h.Domains)
+	})
+}
+
+// conflicts blocks a host whose domains or stream listen overlap a stored host other than its match (matchedID) or
+// an earlier host of the document.
+func (p *planner) conflicts(it *Item, h hosts.Host, matchedID string) {
+	if h.Kind == hosts.KindStream {
+		for _, x := range p.cur.Hosts {
+			if x.ID != matchedID && x.Kind == hosts.KindStream && x.Stream != nil && x.Stream.Port == h.Stream.Port &&
+				protocolsOverlap(x.Stream.Protocol, h.Stream.Protocol) {
+				it.add(SeverityBlocking, "port_conflict", "Port %d/%s is used by the stream host %q.", h.Stream.Port, x.Stream.Protocol, x.Name)
+			}
+		}
+		for _, x := range p.ch.Batch.Hosts {
+			if x.Kind == hosts.KindStream && x.Stream.Port == h.Stream.Port && protocolsOverlap(x.Stream.Protocol, h.Stream.Protocol) {
+				it.add(SeverityBlocking, "port_conflict", "Port %d/%s is used by the stream host %q of this document.", h.Stream.Port, x.Stream.Protocol, x.Name)
+			}
+		}
+		return
+	}
+	for _, d := range h.Domains {
+		if x, ok := p.owner[d]; ok && x.ID != matchedID {
+			it.add(SeverityBlocking, "domain_conflict", "The domain %s belongs to the host %q.", d, x.Name)
+		}
+		for _, x := range slices.Concat(p.ch.Batch.Hosts, p.ch.Batch.Update.Hosts) {
+			if slices.Contains(x.Domains, d) {
+				it.add(SeverityBlocking, "domain_conflict", "The domain %s is also used by the host %q of this document.", d, x.Name)
+			}
+		}
+	}
+}
+
+func protocolsOverlap(a, b string) bool { return a == b || a == "both" || b == "both" }
+
+// keepSnippets gives h the stored snippets of old: the server snippet and every location snippet by path.
+func keepSnippets(h *hosts.Host, old hosts.Host) {
+	h.Snippet = old.Snippet
+	if h.Proxy == nil {
+		return
+	}
+	stored := map[string]string{}
+	if old.Proxy != nil {
+		for _, l := range old.Proxy.Locations {
+			stored[l.Path] = l.Snippet
+		}
+	}
+	for i := range h.Proxy.Locations {
+		h.Proxy.Locations[i].Snippet = stored[h.Proxy.Locations[i].Path]
+	}
+}
+
+// comparable is h without ID and timestamps and with empty lists as nil (nil vs empty ProxyProfileIDs stays: all
+// vs none).
+func comparable(h hosts.Host) hosts.Host {
+	h.ID, h.CreatedAt, h.UpdatedAt = "", time.Time{}, time.Time{}
+	h.Domains, h.Network.NetworkIDs, h.Network.CIDRs = list(h.Domains), list(h.Network.NetworkIDs), list(h.Network.CIDRs)
+	if h.Proxy != nil {
+		px := *h.Proxy
+		if len(px.Locations) == 0 {
+			px.Locations = nil
+		}
+		h.Proxy = &px
+	}
+	return h
+}

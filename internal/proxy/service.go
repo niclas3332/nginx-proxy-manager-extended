@@ -762,6 +762,20 @@ func (s *Service) GetAccessList(ctx context.Context, id string) (hosts.AccessLis
 	return scrub(al), err
 }
 
+// AccessListHashes returns the stored bcrypt hash of every user of the access list, by username. Only for the
+// config export with config:export-secrets and for the config import plan; never log or return the hashes elsewhere.
+func (s *Service) AccessListHashes(ctx context.Context, id string) (map[string]string, error) {
+	al, err := s.repo.GetAccessList(ctx, s.s.DB, id)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(al.Users))
+	for _, u := range al.Users {
+		out[u.Username] = u.PasswordHash
+	}
+	return out, nil
+}
+
 // ---- networks ----
 
 func (s *Service) CreateNetwork(ctx context.Context, a Actor, n hosts.Network, dryRun bool) (Result[hosts.Network], error) {
@@ -936,23 +950,48 @@ func sameCIDRs(a, b []string) bool {
 
 // ---- batch import ----
 
-// Batch is a set of new access lists and hosts that is validated, written, rendered and tested together.
-// Every object has its ID set by the caller (lower-case UUID); hosts may refer to access lists of the batch
-// and to certificates that Pre inserts.
+// Batch is a set of new and changed networks, proxy profiles, access lists and hosts that is validated, written,
+// rendered and tested together. Every new object has its ID set by the caller (lower-case UUID); hosts may refer to
+// objects of the batch and to certificates that Pre inserts.
 type Batch struct {
+	// Creates.
+	Networks    []hosts.Network
+	Profiles    []hosts.ProxyProfile
 	AccessLists []hosts.AccessList // users with plain-text Password, hashed like CreateAccessList
 	Hosts       []hosts.Host
+	// Update replaces existing objects (by ID), like the single updates do.
+	Update BatchUpdate
+	// KeepHashes: access-list users with a bcrypt PasswordHash and no Password keep that hash.
+	KeepHashes bool
 	// Pre runs first inside the transaction (certs.Service.Import inserts credentials and certificates). Only tx may be used.
 	Pre func(ctx context.Context, tx *sql.Tx) error
 }
 
+// BatchUpdate holds the existing objects a Batch replaces, each with its stored ID.
+type BatchUpdate struct {
+	Networks    []hosts.Network
+	Profiles    []hosts.ProxyProfile
+	AccessLists []hosts.AccessList
+	Hosts       []hosts.Host
+}
+
+// empty reports whether the update changes nothing.
+func (u BatchUpdate) empty() bool {
+	return len(u.Networks) == 0 && len(u.Profiles) == 0 && len(u.AccessLists) == 0 && len(u.Hosts) == 0
+}
+
 // BatchResult is the outcome of ImportBatch.
 type BatchResult struct {
+	Networks    []hosts.Network
+	Profiles    []hosts.ProxyProfile
 	AccessLists []hosts.AccessList // without passwords and hashes
 	Hosts       []hosts.Host
 	Diff        string
 	DryRun      bool
 }
+
+// errBatchUnsupported: ImportBatch does not write networks, proxy profiles, updates or kept hashes yet.
+var errBatchUnsupported = errors.New("import batch: networks, proxy profiles, updates and kept hashes are not supported yet")
 
 // ItemError names the failing object of a batch: Kind "access_list" or "host", Index its position.
 type ItemError struct {
@@ -996,6 +1035,9 @@ func CheckAccessList(al hosts.AccessList) (hosts.AccessList, error) {
 // Like CreateHost, Normalize writes through the pointer fields of the hosts (Proxy, Redirect, Stream, Proxy.Locations),
 // so the caller's structs are normalized too.
 func (s *Service) ImportBatch(ctx context.Context, a Actor, b Batch, dryRun bool) (BatchResult, error) {
+	if len(b.Networks) > 0 || len(b.Profiles) > 0 || !b.Update.empty() || b.KeepHashes {
+		return BatchResult{}, errBatchUnsupported // never drop parts of a batch silently
+	}
 	idRequired := &hosts.ValidationError{Field: "id", Reason: "required"}
 	lists := make([]hosts.AccessList, len(b.AccessLists))
 	for i, al := range b.AccessLists {

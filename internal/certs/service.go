@@ -480,6 +480,18 @@ func (s *Service) GetCertificate(ctx context.Context, id string) (Certificate, e
 	return withoutKey(c), err
 }
 
+// CertificateKeyPEM returns the unsealed private key of the certificate ("" when it has none). Only for the config
+// export with config:export-secrets; never log it or return it anywhere else.
+func (s *Service) CertificateKeyPEM(ctx context.Context, id string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err := s.repo.GetCertificate(ctx, s.s.DB, id)
+	if err != nil {
+		return "", err
+	}
+	return c.KeyPEM, nil
+}
+
 // ---- worker ----
 
 // Sync rewrites the certificate files from the database and removes unknown ones. Call it at start, before nginx.
@@ -795,6 +807,18 @@ func (s *Service) GetDNSCredential(ctx context.Context, id string) (DNSCredentia
 		return DNSCredential{}, err
 	}
 	return redact(d), nil
+}
+
+// DNSCredentialValues returns the unsealed values of the credential. Only for the config export with
+// config:export-secrets; never log them or return them anywhere else.
+func (s *Service) DNSCredentialValues(ctx context.Context, id string) (map[string]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.repo.GetDNSCredential(ctx, s.s.DB, id)
+	if err != nil {
+		return nil, err
+	}
+	return d.Values, nil
 }
 
 // ---- import ----
