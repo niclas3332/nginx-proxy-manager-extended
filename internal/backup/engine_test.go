@@ -1,0 +1,181 @@
+package backup
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+)
+
+const (
+	engKey  = "npme-test-master-key-0123456789abcdef"
+	engSite = "0190a000-0000-7000-8000-0000000000a1"
+	engVer  = "0190a000-0000-7000-8000-0000000000b1"
+	engOrph = "0190a000-0000-7000-8000-0000000000d1"
+	secret  = "fake-secret-value-123"
+)
+
+func newEngine(t *testing.T) (*Engine, *time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	data := t.TempDir()
+	dsn := "file:" + filepath.Join(data, "config.db")
+	st, err := store.Open(ctx, config.DriverSQLite, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	k, _ := secretbox.KeyFromSecret(engKey)
+	box, _ := secretbox.New(k)
+	sealed, err := box.Seal([]byte(secret), "notify_channel:c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, st, `INSERT INTO notify_channels (id, name, type, enabled, config_json, secrets_sealed, last_success_at, last_error, last_error_at, created_at, updated_at) VALUES ('c1', 'chat', 'webhook', 1, '{}', ?, 0, '', 0, 1, 1)`, sealed)
+	mustExec(t, st, `INSERT INTO users (id, username, password_hash, totp_secret_enc, totp_enabled, totp_last_step, created_at, updated_at) VALUES ('u1', 'admin', 'hash', NULL, 0, 0, 1, 1)`)
+	mustExec(t, st, `INSERT INTO sessions (id, token_hash, user_id, ip, user_agent, created_at, last_seen_at, expires_at) VALUES ('s1', 'th', 'u1', '192.0.2.1', 'ua', 1, 1, 2)`)
+	mustExec(t, st, `INSERT INTO sites (id, name, keep_versions, active_version_id, previous_version_id, next_number, created_at, updated_at) VALUES (?, 'blog', 10, ?, '', 2, 1, 1)`, engSite, engVer)
+	sd := filepath.Join(data, "sites", engSite)
+	for p, body := range map[string]string{
+		"versions/" + engVer + "/index.html": "<h1>site</h1>",
+		".tmp/junk":                          "junk",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(sd, p)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sd, p), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("versions/"+engVer, filepath.Join(sd, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(data, "sites", engOrph), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
+	e := &Engine{Paths: Paths{DataDir: data, BackupDir: filepath.Join(data, "backups")},
+		DB: DBConfig{Driver: config.DriverSQLite, DSN: dsn}, MasterKey: engKey}
+	e.Now = func() time.Time { return now }
+	return e, &now
+}
+
+func TestCreateBackup(t *testing.T) {
+	ctx := context.Background()
+	e, now := newEngine(t)
+
+	// leftovers of a crashed run hold plaintext and are removed
+	if err := os.MkdirAll(e.tmpDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"stream-123", "npme-x.npmebak.part"} {
+		if err := os.WriteFile(filepath.Join(e.tmpDir(), n), []byte("plain"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.CleanTmp(); err != nil {
+		t.Fatal(err)
+	}
+	if ents, _ := os.ReadDir(e.tmpDir()); len(ents) != 0 {
+		t.Fatalf("leftovers: %v", ents)
+	}
+
+	info, err := e.Create(ctx, CreateOptions{Kind: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := e.Path(info.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(p); fi.Mode().Perm() != 0o600 || fi.Size() != info.SizeBytes {
+		t.Fatalf("file: %v %d", fi.Mode(), info.SizeBytes)
+	}
+	got, err := e.Get(info.Name)
+	if err != nil || !got.Valid || got.SHA256 != info.SHA256 || got.Sites.Sites != 1 {
+		t.Fatalf("get: %+v %v", got, err)
+	}
+	raw, _ := os.ReadFile(p)
+	side, _ := os.ReadFile(e.sidecarPath(info.Name))
+	for _, b := range [][]byte{raw, side} {
+		if strings.Contains(string(b), secret) || strings.Contains(string(b), "v1.") {
+			t.Fatal("secret in backup or sidecar")
+		}
+	}
+
+	f, _ := os.Open(p)
+	defer f.Close()
+	dst := t.TempDir()
+	m, err := Extract(f, engKey, dst, bigFree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Tables["config/notify_channels"] != 1 {
+		t.Fatalf("tables: %v", m.Tables)
+	}
+	if _, ok := m.Tables["config/sessions"]; ok {
+		t.Fatal("sessions dumped")
+	}
+	if _, err := os.Stat(filepath.Join(dst, "config", "sessions.jsonl")); err == nil {
+		t.Fatal("sessions.jsonl exists")
+	}
+	site := filepath.Join(dst, "files", "sites", engSite)
+	if tgt, err := os.Readlink(filepath.Join(site, "current")); err != nil || tgt != "versions/"+engVer {
+		t.Fatalf("current: %q %v", tgt, err)
+	}
+	if _, err := os.Stat(filepath.Join(site, ".tmp")); err == nil {
+		t.Fatal(".tmp archived")
+	}
+	if _, err := os.Stat(filepath.Join(dst, "files", "sites", engOrph)); err == nil {
+		t.Fatal("site without a row archived")
+	}
+
+	// retention: only the oldest scheduled backup goes
+	for i := 0; i < 3; i++ {
+		*now = now.Add(time.Hour)
+		if _, err := e.Create(ctx, CreateOptions{Kind: "scheduled"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	*now = now.Add(time.Hour)
+	if _, err := e.Create(ctx, CreateOptions{Kind: "manual"}); err != nil {
+		t.Fatal(err)
+	}
+	gone, err := e.Prune(2)
+	if err != nil || len(gone) != 1 || !strings.Contains(gone[0], "T040000Z-scheduled") {
+		t.Fatalf("prune: %v %v", gone, err)
+	}
+	if all, _ := e.List(); len(all) != 4 || all[0].Kind != "manual" {
+		t.Fatalf("list: %+v", all)
+	}
+
+	// adopt installs an uploaded file with a free name
+	up := filepath.Join(e.tmpDir(), "upload.part")
+	if err := os.WriteFile(up, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ad, err := e.Adopt(up, m)
+	if err != nil || ad.Kind != "uploaded" || !ad.Valid {
+		t.Fatalf("adopt: %+v %v", ad, err)
+	}
+
+	// storage full leaves nothing behind
+	e.Free = func(string) (int64, error) { return 1 << 20, nil }
+	if _, err := e.Create(ctx, CreateOptions{Kind: "manual"}); !errors.Is(err, ErrStorageFull) {
+		t.Fatalf("err = %v", err)
+	}
+	if ents, _ := os.ReadDir(e.tmpDir()); len(ents) != 0 {
+		t.Fatalf("part left: %v", ents)
+	}
+
+	if _, err := e.Path("../x"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+}
