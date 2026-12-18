@@ -41,7 +41,7 @@ docker run -d --name npme \
 
 Values passed with `-e` are visible in `docker inspect`. To avoid this, put the key in a file (a Docker secret or a mounted file) and set `NPME_MASTER_KEY_FILE` to its path instead, for example `-e NPME_MASTER_KEY_FILE=/run/secrets/npme_master_key`.
 
-The container runs as uid 10001. If you use a bind mount instead of a named volume, the directory must be writable for this user: `chown -R 10001:10001 <dir>`. (The Unraid template runs the container as 99:100 with `/mnt/user/appdata/nginx-proxy-manager-extended`, which already fits.) A new named volume gets the owner of the image's `/data` (10001): with `--user 99:100` (or another user) on a new named volume npme cannot write to it, so use a bind mount or `chown` the volume first.
+The container runs as uid 10001. If you use a bind mount instead of a named volume, the directory must be writable for this user: `chown -R 10001:10001 <dir>`. (The Unraid template starts the container with `--user 0:0` and `NPME_PUID=99`/`NPME_PGID=100`, so npme takes over a new appdata folder `/mnt/user/appdata/nginx-proxy-manager-extended` itself, see [below](#start-as-root-with-npme_puid-and-npme_pgid).) A new named volume gets the owner of the image's `/data` (10001): with `--user 99:100` (or another user) on a new named volume npme cannot write to it, so use a bind mount or `chown` the volume first.
 
 On first start, `npme` prints a one-time setup code. Read it with:
 
@@ -64,6 +64,18 @@ The admin UI uses a self-signed certificate on port 8081. A browser warning is e
 By default only loopback, private and link-local addresses can reach the admin port. Change this with `NPME_ADMIN_ALLOW`. Once the admin domain works, you can limit the admin port to the container itself (see [Security](#security)).
 
 `npme healthcheck` probes `https://127.0.0.1:<port>/healthz`. The image uses it as its Docker `HEALTHCHECK`.
+
+### Start as root with NPME_PUID and NPME_PGID
+
+Docker creates a missing bind-mount folder as `root:root`, and npme as 99:100 then stops with "permission denied". To skip the `chown`, start the container as root with three capabilities and name the user:
+
+```
+--user 0:0 --cap-add CHOWN --cap-add SETUID --cap-add SETGID -e NPME_PUID=99 -e NPME_PGID=100
+```
+
+Before it reads any file, npme checks `/data`: when it belongs to root, npme gives `/data` itself and the root-owned entries directly in it to `NPME_PUID:NPME_PGID` (never recursive; on a new folder there are none). Then it switches to the owner of `/data` and drops every capability, so npme and nginx run as that user without capabilities, like with `--user 99:100`. With apps on (`NPME_APPS=on`) add `--cap-add KILL`: npme then keeps the four capabilities apps need (see [Apps](#apps-nodejs-and-php)). The first log line names the path: `gave the root-owned data folder ... to NPME_PUID:NPME_PGID` or `switched to the owner of the data folder`. When `/data` already belongs to another user, npme runs as that owner and logs a warning. `npme reset-admin`, `npme backup` and `npme restore` through `docker exec` (which runs as root) switch the same way, so no file gets a root owner.
+
+Rules: set both or neither; numbers from 1 to 2147483647, not 0 and not 199000 to 219999 (reserved for nginx and the apps). Without `--user 0:0` the two variables are ignored (logged). `--user 99:100` without the variables keeps working as before.
 
 ## Web UI
 
@@ -132,7 +144,7 @@ Proxy profiles tell nginx which addresses may send the real client IP (for examp
 - `X-Forwarded-Proto` is trusted from the ranges of all enabled proxy profiles, for every host (also hosts that use other profiles). It only decides whether `force_https` redirects a plain HTTP request.
 - Only trust addresses that really are your proxy. A generic `X-Forwarded-For` profile with a broad range (your whole LAN, all Docker networks) lets any client in that range fake its IP. Behind Cloudflare, prefer Cloudflare Tunnel or Authenticated Origin Pulls; the Cloudflare IP list alone is not proof that a request came through your account.
 - **Untrusted proxy hint**: when one address sends at least 50 requests in 24 hours with `CF-Connecting-IP` or `X-Forwarded-For` while no enabled profile trusts it (for example cloudflared on a LAN address), npme logs that address instead of your visitors. The Proxy profiles page and the dashboard then show: "Requests from `<address>` carry a Cloudflare header (CF-Connecting-IP), but no proxy profile trusts this address ... Is this your cloudflared / proxy?". **Trust this proxy** creates an enabled profile for exactly this address (`/32` or `/128`; kind `cloudflare_tunnel` with `CF-Connecting-IP`, or `generic` with `X-Forwarded-For`). npme never trusts an address by itself. nginx logs only whether the header was there, never its value; the counts live in memory (at most 1000 addresses) and start again after a restart. REST `GET /api/v1/proxy-profiles/suggestions` (`hosts:read`), MCP `list_proxy_profile_suggestions`.
-- Custom nginx snippets (scope `hosts:snippets`) are full trust: nginx runs as the same user as npme, so a snippet can read every file the `npme` user can read, including the database and the master key file. Treat `hosts:snippets` like full admin (see [Known limits](#known-limits-1)).
+- Custom nginx snippets (scope `hosts:snippets`) are full trust: outside apps mode nginx runs as the same user as npme, so a snippet can read every file the `npme` user can read, including the database and the master key file. In apps mode nginx runs as its own user and cannot read them, but a snippet can still reach npme's sockets. Treat `hosts:snippets` like full admin (see [Known limits](#known-limits-1)).
 - The image runs `tini` as PID 1: it forwards stop signals to `npme` and cleans up leftover processes.
 
 ## Certificates and HTTPS
@@ -373,7 +385,7 @@ With PostgreSQL use `-f compose.postgres.yaml -f compose.apps.yaml` and run the 
 --user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout 90 -e NPME_APPS=on
 ```
 
-**Unraid**: edit the container in advanced view. In Extra Parameters replace `--user 99:100 --stop-timeout=30` with the line below, then set the variable `NPME_APPS` to `on` and apply. If your container has no `NPME_APPS` variable (installed from an older template), add it with **Add another Path, Port, Variable, Label or Device** (type Variable, key `NPME_APPS`, value `on`).
+**Unraid**: edit the container in advanced view. In Extra Parameters replace the whole line (`--user 0:0 --cap-add CHOWN --cap-add SETUID --cap-add SETGID --stop-timeout=30` in the current template, `--user 99:100 --stop-timeout=30` in older ones) with the line below; it adds `--cap-add KILL` and the longer stop timeout. Then set the variable `NPME_APPS` to `on` and apply. Keep `NPME_PUID` 99 and `NPME_PGID` 100 if the container has them. If your container has no `NPME_APPS` variable (installed from an older template), add it with **Add another Path, Port, Variable, Label or Device** (type Variable, key `NPME_APPS`, value `on`).
 
 ```
 --user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout=90
@@ -387,7 +399,7 @@ What the flags do:
 - The stop timeout of 90 seconds lets a running git build end first and then gives every app up to 60 seconds (`stop_timeout_seconds`) to stop when the container stops.
 - Optional: a memory limit on the container (`docker run --memory 4g`, Compose `mem_limit: 4g`, Unraid `--memory=4g` in Extra Parameters) turns on the [memory guard](#memory).
 
-npme refuses to start when the container runs as root without `SETUID` and `SETGID` (it never keeps running as root), and when `/data` belongs to root (`chown` it to 10001:10001, on Unraid 99:100). Do not start the container as root with `NPME_APPS` off: npme then runs as root, logs a warning, and the admin host answers 502.
+npme refuses to start when the container runs as root without `SETUID` and `SETGID` (it never keeps running as root), and when `/data` belongs to root and `NPME_PUID`/`NPME_PGID` are not set (`chown` it to 10001:10001, on Unraid 99:100, or set the two variables, see [Start as root with NPME_PUID and NPME_PGID](#start-as-root-with-npme_puid-and-npme_pgid); in apps mode the flags are the four above). Do not start the container as root with `NPME_APPS` off and without `NPME_PUID`/`NPME_PGID`: npme then runs as root, logs a warning, and the admin host answers 502.
 
 npme checks more at start. If one check fails, npme runs without apps and shows the reason on the **Apps** page, in `GET /api/v1/system/apps` and in the log line `apps ready` (`available=false`):
 
@@ -414,11 +426,12 @@ Unraid: apps work as they are, also with `/data` on `/mnt/user` (the Unraid shar
   - The container's `/tmp` is never allowed (it holds npme's sockets); `TMPDIR` points to the app's own `tmp`.
 - **Landlock network rules**: an app may listen only on its own TCP port and connect only to TCP port 53 (DNS) and the ports in `connect_ports` (default 80 and 443; the admin port is refused). UDP is limited to DNS (port 53) on kernels with Landlock ABI 10.
 - **Landlock scoping**: an app cannot send signals to processes outside its sandbox or connect to their abstract unix sockets.
-- **Seccomp filter** (on top of Docker's own filter): `link`, `linkat` (no hard links), `ptrace`, `process_vm_readv`/`process_vm_writev`, `mount` and the new mount system calls, `umount2`, `pivot_root`, `chroot`, `swapon`/`swapoff`, `reboot`, `kexec_load`/`kexec_file_load`, loading kernel modules, `acct`, `quotactl`, `setns`, `unshare`, the kernel keyring (`keyctl`, `add_key`, `request_key`), `bpf`, `perf_event_open`, `userfaultfd`, `io_uring`, `open_by_handle_at`, `name_to_handle_at`, `syslog` and `vhangup` fail with `EPERM`. `clone` with namespace flags fails with `EPERM`, `clone3` with `ENOSYS` (programs then use `clone`), and MPTCP and SCTP sockets (Landlock does not cover them) with `EPERM`. A system call of another architecture (also x32 on amd64) ends the process.
+- **Seccomp filter** (on top of Docker's own filter): `link`, `linkat` (no hard links), `ptrace`, `process_vm_readv`/`process_vm_writev`, `mount` and the new mount system calls, `umount2`, `pivot_root`, `chroot`, `swapon`/`swapoff`, `reboot`, `kexec_load`/`kexec_file_load`, loading kernel modules, `acct`, `quotactl`, `setns`, `unshare`, the kernel keyring (`keyctl`, `add_key`, `request_key`), `bpf`, `perf_event_open`, `userfaultfd`, `io_uring`, `open_by_handle_at`, `name_to_handle_at`, `syslog` and `vhangup` fail with `EPERM`. `clone` with namespace flags fails with `EPERM`, `clone3` with `ENOSYS` (programs then use `clone`). `socket` and `socketpair` allow only the families `AF_UNIX`, `AF_INET`, `AF_INET6` and `AF_NETLINK` with protocol `NETLINK_ROUTE` (programs read the network interfaces through it); every other family (packet, Bluetooth, VSOCK, ALG, other netlink protocols and so on) and MPTCP and SCTP sockets (Landlock does not cover them) fail with `EPERM`. A system call of another architecture (also x32 on amd64) ends the process.
 - **Resource limits** per app (config `limits`): processes 256 (counted per app user), open files 4096 per process, largest file 1024 MiB, no core dumps. Builds have the same limits and run with nice 10.
 - **Out of memory**: apps have `oom_score_adj` 800, builds and extractions 1000, npme and nginx 0, so the kernel ends apps first when the container runs out of memory.
 - **nginx routes only to healthy apps**: a marker file per app (`<NPME_RUN_DIR>/apps/<app id>.up`) exists while the app is healthy. Without it, nginx answers 503 (no reload needed). For PHP apps only `.php` requests are gated; static files are still served.
-- **No symlink tricks**: a PHP host serves files with `disable_symlinks if_not_owner from=/data/apps`. Below the apps folder, nginx (which runs as npme's user) follows a symbolic link only when the link and its target have the same owner. So an app cannot make nginx serve npme's database or keys through a link. Hard links: the seccomp filter denies `link` and `linkat` for every app process, so an app cannot hard-link npme's files or another app's files into its folder (also without Landlock).
+- **nginx under its own user**: in apps mode nginx (master and workers) runs as uid and gid 199000 (no passwd entry, no capabilities). Its group may read the rendered config (`/data/nginx`), the certificate files (`/data/certs`, folders 0750, files 0640), the ACME webroot, the app version folders (group 199000, so nginx serves the static files of PHP apps; the code of Node.js apps is readable to it too) and the `data` folders of apps (pass through only); static sites are readable for everyone as before, may connect to npme's sockets (0660) and may check the marker files of blocks and healthy apps (folders 0710, files 0640: on site and PHP hosts `disable_symlinks` makes nginx open a marker instead of a stat). It cannot read the database, the master key, backups, sealed data or the files of the apps' `home` and `tmp`. npme keeps 199000 as a supplementary group to read the version folders (lockfile scans). A start in apps mode gives existing version folders the group 199000 (only the group changes). nginx binds 80 and 443 inside the container without a capability because Docker sets `net.ipv4.ip_unprivileged_port_start=0`; if a bind fails with "Permission denied", npme logs which ports or sysctl to use. Outside apps mode nginx runs as npme's user, as before.
+- **No symlink tricks**: a PHP host serves files with `disable_symlinks if_not_owner from=/data/apps`. Below the apps folder, nginx follows a symbolic link only when the link and its target have the same owner. So an app cannot make nginx serve npme's database or keys through a link. Hard links: the seccomp filter denies `link` and `linkat` for every app process, so an app cannot hard-link npme's files or another app's files into its folder (also without Landlock).
 - **PHP**: one php-fpm per app instance, running as the app's user, with `open_basedir` set to the version's app folder, `data` and `tmp`.
 - npme itself is not dumpable in apps mode (no core dumps, other users cannot read its `/proc` entries).
 
@@ -504,6 +517,9 @@ App settings (`config`; omitted fields get their defaults, `PUT /api/v1/apps/{ap
 | `memory_limit_mb` | 0 (off) | Restart the app when it stays above this memory use, 32 to 65536 MiB. Node.js gets `--max-old-space-size` of 75 % (unless `NODE_OPTIONS` already sets it). |
 | `memory_limit_seconds` | 30 | How long the app may stay above `memory_limit_mb`, 5 to 600. |
 | `keep_versions` | 5 | Versions kept, 1 to 20. |
+| `max_body_mb` | 1 | Node.js: largest request body that nginx passes to the app, 1 to 10240 MiB (`client_max_body_size`). PHP apps use `php.upload_max_mb`. |
+| `preview_memory_mb` | 0 | Memory limit of every preview instance (git branch previews, see [Deploying from Git](#deploying-from-git)), 32 to 65536 MiB; 0 = `memory_limit_mb` of the app. A preview above it is restarted after `memory_limit_seconds` (no event). |
+| `preview_connect_ports` | none | TCP ports previews and preview builds may connect to, like `connect_ports` (at most 32, never the admin port); empty = the app's `connect_ports`. |
 | `php.document_root` | `public` | Folder that nginx serves, relative to the app folder (`""` = the whole app folder). |
 | `php.max_children` | 5 | php-fpm workers, 1 to 50 (started on demand). |
 | `php.memory_limit_mb` | 256 | PHP `memory_limit`, 16 to 4096 MiB. |
@@ -549,7 +565,7 @@ All deploys end in the same version list, and every upload is in the audit log.
   ```
 
   The answer comes after the upload (201, status `building` or `ready`); the build and the switch continue in the background. `deploy` in `GET /api/v1/apps/{app}` shows the progress: `stage` is `queued`, `building`, `starting`, `health`, `switching`, `done` or `failed`.
-- **`npme deploy --app`**: uploads a folder or archive, waits for the build and the switch and prints `Deployed version 7 ("v1.4.0") of app shop: built in 42s, live on port 20003.` A failed build prints the last lines of the build log and exits with an error.
+- **`npme deploy --app`**: uploads a folder or archive, waits for the build and the switch and prints `Deployed version 7 ("v1.4.0") of app shop: built in 42s, live on port 20003.` A failed build prints the last lines of the build log and exits with an error. When the app was stopped while the new version started, it prints `active, but stopped` instead of the port. When a newer deploy replaced the version before the CLI saw the end, it reports the real result of that version's deploy (`deploy` in `GET /api/v1/apps/{app}/versions`).
 
   ```
   npme deploy --app <name|id> [--label <text>] [--no-activate] [--dry-run] [--no-wait] [--timeout 15m] <folder|archive>
@@ -604,7 +620,8 @@ npme measures every app every 5 seconds from `/proc`: the memory (`VmRSS`), CPU 
 
 - `memory_warn_mb`: above it, npme sends `app.memory_limit` (level `warn`); the event stops when the app is 10 % below the value.
 - `memory_limit_mb`: when the app stays above it for `memory_limit_seconds`, npme stops it and starts it again (level `limit`, restart reason `memory`). Node.js gets `--max-old-space-size` of 75 % of the value.
-- **Container memory guard** (Settings → Apps; on by default at 90 %, 50 to 99): when the container's memory reaches this share of its memory limit, npme stops the app that uses the most memory (level `container`, stop reason `memory_guard`), at most once per 30 seconds. The app stays stopped until you start, restart or deploy it. If that app has a build or extraction running, the guard cancels that first. The guard needs a memory limit on the container (`--memory`, `mem_limit`) and cgroup v2; without them it does nothing, and the Protections tab says so.
+- **Previews**: every preview of the app (its own user) is measured on its own too and listed on the **Resources** tab (`previews` in `GET /api/v1/apps/{app}/resources`); the app's memory includes its previews. `preview_memory_mb` (0 = `memory_limit_mb`) restarts a preview that stays above it for `memory_limit_seconds` (no event, a line in the app log; not while a preview build runs).
+- **Container memory guard** (Settings → Apps; on by default at 90 %, 50 to 99): when the container's memory reaches this share of its memory limit, npme stops the app that uses the most memory (level `container`, stop reason `memory_guard`), at most once per 30 seconds. The app stays stopped until you start, restart or deploy it. If that app has a build, preview build or extraction running, the guard cancels that first; then it stops the app's previews before the app itself. The guard needs a memory limit on the container (`--memory`, `mem_limit`) and cgroup v2; without them it does nothing, and the Protections tab says so.
 
 ### Files, users and ports
 
@@ -1841,14 +1858,14 @@ only opens the admin port to the network again (after it was limited to this mac
 
 Both forms also turn **Only sign in with OIDC** off, so password sign-in works again when the identity provider is down (`--admin-port-only` keeps your password, TOTP and passkeys). The output says so, and the audit entry has `oidc_only_disabled: true`.
 
-With [apps](#apps-nodejs-and-php) on, `docker exec` runs as root: `npme reset-admin` then switches to the owner of `/data` before it opens the database, so no file gets a root owner.
+With [apps](#apps-nodejs-and-php) on, or with `NPME_PUID`/`NPME_PGID` set, `docker exec` runs as root: `npme reset-admin` then switches to the owner of `/data` before it opens the database, so no file gets a root owner.
 
 Before the instance is claimed, there is nothing to reset: restart the container and use the new setup code from the log. On Unraid the container is named `nginx-proxy-manager-extended`; use that name, or run `npme reset-admin` in the container's console. More in the [setup guide](docs/setup.md#12-troubleshooting), including what to do without the master key.
 
 ## Security
 
 - Notification secrets (SMTP password, Pushover keys, webhook URLs and header values, ntfy topic and token, Gotify and Telegram tokens, Web Push subscriptions) are stored encrypted like DNS credentials, never returned by the API and never written to the log or the audit log. See [Notifications](#notifications) for the outbound rules.
-- Apps mode (`NPME_APPS=on`, off by default) starts the container as root with the capabilities `SETUID`, `SETGID`, `KILL` and `CHOWN`; npme switches to the owner of `/data` at once and keeps only these four, nginx and the apps have none. See [Apps](#apps-nodejs-and-php) for the sandbox and its known limits.
+- Apps mode (`NPME_APPS=on`, off by default) starts the container as root with the capabilities `SETUID`, `SETGID`, `KILL` and `CHOWN`; npme switches to the owner of `/data` at once and keeps only these four; nginx (as its own user, uid 199000) and the apps have none. `NPME_PUID`/`NPME_PGID` with `--user 0:0` and `CHOWN`, `SETUID`, `SETGID` work the same way without apps and keep no capability (see [Start as root with NPME_PUID and NPME_PGID](#start-as-root-with-npme_puid-and-npme_pgid)). See [Apps](#apps-nodejs-and-php) for the sandbox and its known limits.
 - Hardened container: npme writes only to `/data` and `/tmp`, so it runs with `--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges` (Docker 20.10 or newer; ports below 1024 in macvlan mode need no capability). The Compose files and the Unraid template use these flags, and the CI end-to-end tests run the image this way. The nginx proxy cache lives in `NPME_RUN_DIR` (`/tmp/npme`), which is RAM with `--tmpfs /tmp`; set `NPME_RUN_DIR=/data/run` for a cache on disk.
 - Admin port access: once an admin host with a valid certificate works, limit port 8081 to this machine (setup wizard step 6, Settings → Admin port 8081, or `PUT /api/v1/settings/admin-port` with `{"access":"loopback"}`; needs `settings:write` and a login session). Inside Docker, "this machine" means the inside of the container (Docker health check, `docker exec`): the Docker host is blocked too, because Docker changes the source address of published ports, and Prometheus can no longer scrape `/metrics` on port 8081 (scrape through the admin domain with a token). The switch to `loopback` works only from the admin domain or from the container itself, else 409 `admin_host_required`. npme re-reads the setting every 30 seconds; `npme reset-admin --admin-port-only` sets it back to `network` (see [Recovery](#recovery)). To close the port completely, also remove the port mapping.
 - Password login (`POST /api/v1/auth/login`), the claim (`POST /api/v1/setup/claim`) and the passkey sign-in (`/api/v1/auth/passkey-login/options`, `/api/v1/auth/passkey-login`) need the header `X-NPME-Request: 1` (else 403 `csrf_header_missing`), like every other request with the session cookie that changes something. The web UI sends it. Scripts should use API tokens (`Authorization: Bearer ...`) instead of a password login.
@@ -1859,7 +1876,7 @@ Before the instance is claimed, there is nothing to reset: restart the container
 
 ### Known limits
 
-- nginx runs as the same user as npme. A separate user for the nginx workers is not possible without root or extra capabilities, which the default container (`--cap-drop ALL`, Unraid `--user 99:100`) does not have. So custom snippets (scope `hosts:snippets`) can read the database and the master key: treat `hosts:snippets` like full admin. An exploit of an nginx worker could read them too.
+- Outside apps mode nginx runs as the same user as npme. A separate user for nginx needs `SETUID` and `SETGID`, which only apps mode keeps (there nginx runs as uid 199000, see [Security model](#security-model)). So without apps, custom snippets (scope `hosts:snippets`) can read the database and the master key: treat `hosts:snippets` like full admin. An exploit of an nginx worker could read them too.
 - A custom snippet that adds its own `add_header` in a location drops the server's headers there: HSTS, `Alt-Svc` (HTTP/3) and the security headers. Add the ones you need in the snippet.
 - The admin host does not use HTTP/3 (see [Admin host](#admin-host)).
 - The limits of apps and their sandbox are in [Apps → Known limits](#known-limits).
@@ -1920,6 +1937,7 @@ Examples (menu names depend on the version of your provider):
 | `NPME_BACKUP_DIR` | `/data/backups` | Folder for backups, absolute, outside `NPME_DATA_DIR` and `NPME_RUN_DIR` (or the default). See [Backups and restore](#backups-and-restore). |
 | `NPME_APPS` | `off` | `on` runs Node.js and PHP apps. Needs the container flags of [Apps](#apps-nodejs-and-php) (`--user 0:0` and four `--cap-add`). |
 | `NPME_SECURITY_SCAN` | `on` | `off` never contacts OSV.dev (no vulnerability scans). Wins over the setting in the UI. See [Security scanning](#security-scanning). |
+| `NPME_PUID`, `NPME_PGID` | none | With `--user 0:0`: the user and group npme gives a root-owned `/data` to and runs as (both or neither; not 0, not 199000 to 219999). See [Start as root with NPME_PUID and NPME_PGID](#start-as-root-with-npme_puid-and-npme_pgid). |
 
 An empty value means the default. `TZ` sets the time zone (quiet hours, backup schedule, daily uptime values). `npme deploy` reads `NPME_URL` and `NPME_TOKEN` (see [`npme deploy`](#npme-deploy)). HTTP/3 has no variable: it is on when nginx has the module.
 
@@ -2002,6 +2020,7 @@ Not in 1.1, possible later:
 - CrowdSec: request bodies for AppSec; captcha grace that survives a restart.
 - Security scanning: real reachability analysis (does your code call the vulnerable function). OSV.dev has no function data for npm and Composer packages, so npme shows whether your code imports the package (the import check).
 - Apps: a UDP limit to DNS before the kernel offers Landlock ABI 10 (see [Known limits](#known-limits-1)).
+- A separate user for nginx outside apps mode (apps mode has one; see [Known limits](#known-limits-1)).
 
 ## Third-party data
 

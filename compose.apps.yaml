@@ -11,8 +11,9 @@
 #
 # Everything else of the base file stays: read_only, cap_drop ALL and no-new-privileges. The container starts as root
 # only so that npme can give every app its own user. npme switches at once to the owner of /data (10001:10001 with
-# the volume npme-data) and keeps only the four capabilities below; nginx and the apps get none. A /data owned by root
-# stops npme with an error. On Docker Desktop keep /data a named volume: Landlock denies every access on its bind
+# the volume npme-data) and keeps only the four capabilities below; nginx (as its own user, uid 199000) and the apps
+# get none. A /data owned by root stops npme with an error, unless NPME_PUID and NPME_PGID name the user npme gives it
+# to (README → "Start as root with NPME_PUID and NPME_PGID"). On Docker Desktop keep /data a named volume: Landlock denies every access on its bind
 # mounts of host folders (bind mounts on a Linux host work).
 
 services:

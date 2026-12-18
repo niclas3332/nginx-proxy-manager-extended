@@ -77,6 +77,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Captcha decisions: with a captcha provider (Cloudflare Turnstile or hCaptcha, site key and secret in the CrowdSec settings) addresses with a CrowdSec `captcha` decision get a check page on proxy, site and app hosts; after they solve it, they are not asked again for `captcha_grace_minutes` (default 240). Without a provider captcha decisions stay skipped. Metric `npme_crowdsec_captcha_total{result}`.
 - Range blocks: a manual block takes a CIDR range (IPv4 /16 or smaller, IPv6 /48 or smaller); the scanner setting `ipv6_prefix_block: "64"` makes automatic blocks of an IPv6 address block its /64. A range that contains a never-blocked address is refused (422 `ip_not_blockable`). CrowdSec ban ranges larger than IPv4 /24 or IPv6 /120 (down to /16 and /48) are now blocked instead of skipped. Ranges live in one nginx `geo` file; a change reloads nginx within 10 seconds.
 
+### Apps and privileges
+
+- `NPME_PUID` and `NPME_PGID`: start the container as root (`--user 0:0 --cap-add CHOWN --cap-add SETUID --cap-add SETGID`) and npme gives a root-owned `/data` (as Docker creates a missing bind-mount folder) to that user, switches to it and drops every capability (apps mode keeps its four; add `--cap-add KILL`). `--user 99:100` works as before. The log says which path npme took.
+- Apps mode: nginx runs as its own user (uid and gid 199000) without capabilities. It reads only the rendered config, the certificates, the ACME webroot, static sites and the app version folders, and can no longer read the database, the master key or backups. Existing app version folders get the group 199000 at the next start.
+- Apps sandbox: `socket` and `socketpair` allow only `AF_UNIX`, `AF_INET`, `AF_INET6` and `AF_NETLINK` with `NETLINK_ROUTE`; every other socket family fails with `EPERM`.
+- App previews have their own limits: `preview_memory_mb` (0 = the app's limit) and `preview_connect_ports` (empty = the app's ports), used by preview instances and preview builds. The memory of every preview is measured on its own and shown on the app's **Resources** tab; a preview above its limit is restarted.
+- Node.js app hosts: `max_body_mb` (1 to 10240, default 1) sets the largest request body (`client_max_body_size`).
+- `npme deploy --app` says "active, but stopped" for an app stopped while its new version started, and reports the real result of a deploy that a newer deploy replaced (`list-app-versions` has the field `deploy`, the deploy state the field `stopped`).
+
+### Fixed (apps)
+
+- A healthy start of an app no longer resolves `app.deploy_failed` every time: only once after a failed deploy.
+- The memory guard stops the previews of the chosen app before the app itself, also when it falls back to the biggest app, and cancels preview builds too.
+- Removing a failed preview while the app is busy is retried every 15 seconds instead of being given up.
+
 ## [1.0.0] - 2026-12-18
 
 npme 1.0 adds notifications, uptime monitoring, error reporting, static sites, apps, git deploys, security scanning, backups, single sign-on, OAuth for MCP clients, CrowdSec and HTTP/3 to 0.1.0. Read the upgrade notes at the end of this section first.

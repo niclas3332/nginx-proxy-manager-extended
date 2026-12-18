@@ -27,11 +27,18 @@ services:
       - npme-data:/data
       # Optional, for the NPM importer: your Nginx Proxy Manager folder, read-only.
       # - /path/to/npm:/import:ro
+    # A bind mount instead of the volume (./data:/data) that Docker creates as root: start as root with three
+    # capabilities and name the user; npme gives /data to it and drops every capability (README → "Start as root
+    # with NPME_PUID and NPME_PGID"). Uncomment these lines and NPME_PUID/NPME_PGID below.
+    # user: "0:0"
+    # cap_add: [CHOWN, SETUID, SETGID]
     secrets:
       - npme_master_key
     environment:
       NPME_MASTER_KEY_FILE: /run/secrets/npme_master_key
       TZ: Etc/UTC
+      # NPME_PUID: "10001"
+      # NPME_PGID: "10001"
     read_only: true
     tmpfs:
       - /tmp

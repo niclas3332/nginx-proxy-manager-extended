@@ -60,7 +60,7 @@ You can follow the guide without the DNS record and the port forwarding: the wiz
 
 Own IP address instead (advanced): set **Network type** to **Custom: br0** and give npme its own IP address, for example `192.0.2.20`. Then set the variables `NPME_HTTP_PORT` to `80` and `NPME_HTTPS_PORT` to `443`, and forward ports 80 and 443 (and UDP 443 for HTTP/3) on the router to `192.0.2.20`. The admin page is then at `https://192.0.2.20:8081`. By default, Unraid itself cannot reach containers with their own IP address (see **Settings → Docker → Host access to custom networks**).
 
-The template runs npme as the Unraid user `nobody` (99:100) with a read-only system, so npme can write only to its app data folder and to temporary memory.
+The template runs npme as the Unraid user `nobody` (99:100) with a read-only system, so npme can write only to its app data folder and to temporary memory. The container starts as root (`--user 0:0` with the capabilities `CHOWN`, `SETUID` and `SETGID`) only for its first moment: Unraid creates a new app data folder for the root user, so npme gives that folder to `nobody` (the variables `NPME_PUID` 99 and `NPME_PGID` 100), switches to `nobody` and drops every capability before it reads any file. You do not need to change folder owners yourself.
 
 On Unraid, the container is called `nginx-proxy-manager-extended`. Where this guide writes `docker logs npme` or `docker exec npme ...`, use that name instead of `npme`, or use the buttons described in each step.
 
@@ -309,7 +309,7 @@ npme can also run Node.js and PHP apps, each as its own user in a sandbox. Apps 
      ```
 
      Use both files in later commands too (`docker compose -f compose.yaml -f compose.apps.yaml pull`), or put `COMPOSE_FILE=compose.yaml:compose.apps.yaml` into a file `.env` next to them.
-   - Unraid: **Docker** tab → npme icon → **Edit**, switch to **Advanced View**. In **Extra Parameters** replace `--user 99:100 --stop-timeout=30` with `--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout=90`, set the variable `NPME_APPS` to `on` and click **Apply**. Nothing else is needed. The Unraid kernel has no Landlock, so apps run with their own users, the seccomp filter (also no hard links), `no_new_privs` and the limits, but without Landlock file and port rules (see the [README](../README.md#turn-apps-on)).
+   - Unraid: **Docker** tab → npme icon → **Edit**, switch to **Advanced View**. In **Extra Parameters** replace the whole line (`--user 0:0 --cap-add CHOWN --cap-add SETUID --cap-add SETGID --stop-timeout=30`, or `--user 99:100 --stop-timeout=30` in older templates) with `--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout=90`, set the variable `NPME_APPS` to `on` and click **Apply**. Nothing else is needed. The Unraid kernel has no Landlock, so apps run with their own users, the seccomp filter (also no hard links), `no_new_privs` and the limits, but without Landlock file and port rules (see the [README](../README.md#turn-apps-on)).
 
    Open **Apps**. If it still says "Apps cannot run on this instance", the page shows the reason and what to change.
 2. Install a runtime: **Apps → Runtimes**, then **Install** next to a Node.js or PHP version. It downloads in the background and shows **Installed** when it is ready.
