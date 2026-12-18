@@ -452,6 +452,7 @@ func (s *Service) lookup(ctx context.Context, queries []osv.Query) ([][]osv.Ref,
 		return nil, nil, nil, err
 	}
 	for id, v := range fetched {
+		v.ID = id // cached under the requested ID, so the next pass finds it even when OSV answers with another ID
 		if err := s.repo.PutVuln(ctx, s.st.DB, v, modified[id], s.now()); err != nil {
 			return nil, nil, nil, err
 		}
