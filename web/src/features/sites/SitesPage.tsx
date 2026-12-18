@@ -10,6 +10,7 @@ import { formatBytes, formatDateTime, formatRelative } from "../../lib/format";
 import { useCan } from "../auth/useMe";
 import { useSites, type Site } from "./api";
 import { NewSiteDialog } from "./NewSiteDialog";
+import { SecurityBadge } from "../security/SecurityBadge";
 import { ReleaseBadge } from "./ReleaseSourceCard";
 
 /** "#3 · label" and since when it is live. */
@@ -97,6 +98,7 @@ export function SitesPage() {
                       <span className="block text-xs text-muted">
                         {s.versions_count} {s.versions_count === 1 ? "version" : "versions"}, {formatBytes(s.storage_bytes)}
                       </span>
+                      <SecurityBadge kind="site" id={s.id} />
                     </TD>
                     <TD className="max-w-48">
                       <LiveVersion site={s} />

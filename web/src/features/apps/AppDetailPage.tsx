@@ -7,6 +7,7 @@ import { QueryState } from "../../components/QueryState";
 import { Button } from "../../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { GitTab } from "../git/GitTab";
+import { SecurityBadge } from "../security/SecurityBadge";
 import { useApp, useAppsSystem, type App } from "./api";
 import { StateBadge } from "./AppsPage";
 import { EnvTab } from "./EnvTab";
@@ -67,6 +68,7 @@ function Details({ app }: { app: App }) {
             <StateBadge app={app} />
             <span>{runtimeLabel(app.runtime)}</span>
             {app.active_version ? <span>version #{app.active_version.number} live</span> : <span>nothing live yet</span>}
+            <SecurityBadge kind="app" id={app.id} />
           </span>
         }
       />

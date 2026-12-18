@@ -11,6 +11,7 @@ import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { useCan } from "../auth/useMe";
+import { SecurityBadge } from "../security/SecurityBadge";
 import { useApps, useAppsSystem, type App } from "./api";
 import { AppsDisabled } from "./AppsDisabled";
 import { badgeTone, formatBytes, runtimeLabel, stateLabel, stateTone } from "./model";
@@ -73,6 +74,7 @@ function AppsTable({ apps }: { apps: App[] }) {
                     {a.name}
                   </Link>
                   <span className="block text-xs text-muted">{runtimeLabel(a.runtime)}</span>
+                  <SecurityBadge kind="app" id={a.id} />
                 </TD>
                 <TD>
                   <StateBadge app={a} />

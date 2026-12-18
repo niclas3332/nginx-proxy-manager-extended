@@ -151,7 +151,12 @@ export function VersionsTab({ site }: { site: Site }) {
   };
   return (
     <div className="space-y-6">
-      {can("sites:deploy", "site", site.id) && <UploadDropZone name={site.name} upload={upload} />}
+      {can("sites:deploy", "site", site.id) && (
+        <div className="space-y-2">
+          <UploadDropZone name={site.name} upload={upload} />
+          <p className="text-[13px] text-muted">Add your lockfile in a .npme folder to get security scans; see README → Security scanning.</p>
+        </div>
+      )}
       <section className="space-y-3">
         <h2 className="text-[15px] font-semibold">Versions</h2>
         <p className="text-[13px] text-muted">

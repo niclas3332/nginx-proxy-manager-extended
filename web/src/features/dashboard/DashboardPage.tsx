@@ -40,6 +40,7 @@ import { formatRate, type ErrorIncident } from "../errors/model";
 import { useHosts, type Host } from "../hosts/api";
 import { kindMeta } from "../hosts/kinds";
 import { kinds } from "../hosts/model";
+import { SecurityCard } from "../security/SecurityCard";
 import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
 import { isNginxNotManaged, NginxNotManaged, useNginxStatus, type NginxStatus } from "../settings/NginxStatusCard";
 import { UptimeCard } from "../uptime/UptimeCard";
@@ -715,6 +716,7 @@ export function DashboardPage() {
             <AttentionCard canCerts={can("certs:read")} canHosts={canHosts} canLogs={can("logs:read", "*")} />
             {can("uptime:read", "*") && <UptimeCard />}
             {can("apps:read", "app", "*") && <AppsCard />}
+            {(can("sites:read") || can("apps:read")) && <SecurityCard />}
             {canAnalytics && <TopDomainsCard />}
           </div>
           {canHosts && (

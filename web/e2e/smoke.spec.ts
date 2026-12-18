@@ -326,6 +326,70 @@ test.describe.serial("smoke", () => {
     }
   });
 
+  // Needs network: the scan asks the real OSV.dev (CI has network, as the runtime installs of the apps tests).
+  test("security", async ({ page }) => {
+    test.setTimeout(120_000);
+    await login(page);
+    const api = page.request;
+    const headers = { "X-NPME-Request": "1" };
+    const SEC_HOST = "sec.e2e.test";
+
+    const created = await api.post("/api/v1/sites", { headers, data: { name: "sec-e2e" } });
+    expect(created.status()).toBe(201);
+    const siteId: string = (await created.json()).site.id;
+    let hostId = "";
+    try {
+      const text = new TextEncoder();
+      const lockfile = JSON.stringify({
+        name: "sec-e2e",
+        version: "1.0.0",
+        lockfileVersion: 3,
+        packages: {
+          "": { name: "sec-e2e", version: "1.0.0", dependencies: { lodash: "4.17.15" } },
+          "node_modules/lodash": { version: "4.17.15" },
+        },
+      });
+      const archive = gzipSync(
+        tarBytes(
+          [
+            { path: "index.html", data: text.encode("<h1>security</h1>") },
+            { path: ".npme/package-lock.json", data: text.encode(lockfile) },
+          ],
+          Math.floor(Date.now() / 1000),
+        ),
+      );
+      const uploaded = await api.post("/api/v1/sites/sec-e2e/versions", {
+        headers: { ...headers, "Content-Type": "application/octet-stream" },
+        data: archive,
+      });
+      expect(uploaded.status()).toBe(201);
+
+      const host = await api.post("/api/v1/hosts", {
+        headers,
+        data: { kind: "site", name: "E2E security", domains: [SEC_HOST], network: { mode: "everyone" }, site: { site_id: siteId } },
+      });
+      expect(host.status()).toBe(201);
+      hostId = (await host.json()).host.id;
+
+      // The lockfile is never served.
+      expect((await request("/", SEC_HOST)).status).toBe(200);
+      expect((await request("/.npme/package-lock.json", SEC_HOST)).status).toBe(404);
+
+      await page.goto("/security");
+      await expect(page.getByRole("heading", { level: 1, name: "Security" })).toBeVisible();
+      await page.getByRole("button", { name: "Scan now" }).click();
+      const finding = page.getByRole("row").filter({ hasText: "lodash" }).filter({ hasText: "GHSA-35jh-r3h4-6jhm" });
+      await expect(finding).toBeVisible({ timeout: 60_000 });
+
+      await page.goto("/sites");
+      const row = page.getByRole("row").filter({ has: page.getByRole("link", { name: "sec-e2e", exact: true }) });
+      await expect(row.getByText(/\d+ vulnerabilit(y|ies)/)).toBeVisible();
+    } finally {
+      if (hostId) expect((await api.delete(`/api/v1/hosts/${hostId}`, { headers })).ok()).toBe(true);
+      expect((await api.delete(`/api/v1/sites/${siteId}`, { headers })).ok()).toBe(true);
+    }
+  });
+
   // Needs gitserve (make gitserve-up, started by make e2e-test): the container reaches it as host.docker.internal.
   test("git site without build", async ({ page }) => {
     test.setTimeout(120_000);

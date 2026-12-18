@@ -14,6 +14,7 @@ import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { useRollbackSite, useSite, useSiteVersions, type Site } from "./api";
 import { GitTab } from "../git/GitTab";
+import { SecurityBadge } from "../security/SecurityBadge";
 import { DeployTab } from "./DeployTab";
 import { SiteSettingsTab } from "./SiteSettingsTab";
 import { VersionsTab } from "./VersionsTab";
@@ -41,6 +42,7 @@ function Summary({ site }: { site: Site }) {
         <Badge>Nothing live yet</Badge>
       )}
       {v && <span>since {formatRelative(v.activated_at ?? v.created_at)}</span>}
+      <SecurityBadge kind="site" id={site.id} />
       {domains.map((d) =>
         d.startsWith("*") ? (
           <span key={d} className="font-mono text-[13px]">
