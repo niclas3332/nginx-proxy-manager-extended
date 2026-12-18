@@ -9,6 +9,7 @@ import {
   FileKey2,
   FolderUp,
   Globe,
+  Heart,
   HeartPulse,
   Import,
   ArchiveRestore,
@@ -162,6 +163,11 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
+const sponsorLinks = [
+  { href: "https://github.com/sponsors/niclas3332", label: "GitHub Sponsors" },
+  { href: "https://www.paypal.com/paypalme/niclas3332", label: "PayPal" },
+];
+
 function UserMenu({ me, compact }: { me: Me; compact?: boolean }) {
   const navigate = useNavigate();
   const theme = useTheme();
@@ -212,6 +218,17 @@ function UserMenu({ me, compact }: { me: Me; compact?: boolean }) {
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel>Support npme</DropdownMenuLabel>
+        {sponsorLinks.map(({ href, label }) => (
+          <DropdownMenuItem key={href} asChild>
+            <a href={href} target="_blank" rel="noreferrer noopener">
+              <Heart aria-hidden />
+              {label}
+              <span className="sr-only"> (opens in a new tab)</span>
+            </a>
+          </DropdownMenuItem>
+        ))}
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => logout.mutate()} disabled={logout.isPending}>
           <LogOut aria-hidden />
