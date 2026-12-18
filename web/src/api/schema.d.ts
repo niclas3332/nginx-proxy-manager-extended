@@ -1600,6 +1600,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/import/accesslog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the access log history import
+         * @description Returns the current session and the running or last job (each null when there is none). Needs settings:write on all resources.
+         */
+        get: operations["get-accesslog-import"];
+        put?: never;
+        /**
+         * Open an accesslog-collector
+         * @description Reads the hosts of an accesslog-collector API and replaces the session. Only requests before native_start (the first day with npme analytics data) can be imported. Needs settings:write on all resources.
+         */
+        post: operations["open-accesslog-import"];
+        /**
+         * Cancel the access log import
+         * @description Cancels the running job (its unfinished day is removed; a later job imports it again) and drops the session. Needs settings:write on all resources.
+         */
+        delete: operations["delete-accesslog-import"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/import/accesslog/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import access log history
+         * @description Starts a job in the background that imports the mapped collector hosts day by day (poll get-accesslog-import). Rows pass the target host's privacy level. Days imported before are skipped; a cancelled or interrupted job resumes with its unfinished day. Needs settings:write on all resources.
+         */
+        post: operations["run-accesslog-import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/import/npm": {
         parameters: {
             query?: never;
@@ -3286,6 +3334,115 @@ export interface components {
             password?: string;
             /** @example alice */
             username: string;
+        };
+        AccesslogHostBody: {
+            /** @description Timestamp text of the collector */
+            first_seen: string;
+            /** @description http_host of the collector's documents */
+            host: string;
+            /** @description Timestamp text of the collector */
+            last_seen: string;
+            /** Format: int64 */
+            requests: number;
+            server_name: string;
+            /** @description npme host with this domain (exact match, else wildcard); empty when none matches */
+            suggested_host_id: string;
+        };
+        AccesslogJobBody: {
+            /**
+             * Format: int64
+             * @description Windows of days that were imported before
+             */
+            already_imported: number;
+            /**
+             * Format: int64
+             * @description UTC days whose visitors and top lists were computed
+             */
+            days_closed: number;
+            /** @description Why the job failed; empty otherwise */
+            error: string;
+            /** Format: date-time */
+            finished_at?: string;
+            /**
+             * Format: int64
+             * @description Rows handed to the analytics writer; a failed write drops rows (npme_ingest_dropped_total)
+             */
+            queued: number;
+            /**
+             * Format: int64
+             * @description Documents not stored: privacy level off, dropped bots or unreadable documents
+             */
+            skipped: number;
+            /** Format: date-time */
+            started_at: string;
+            /** @enum {string} */
+            state: "running" | "done" | "failed" | "cancelled";
+            /**
+             * Format: int64
+             * @description Documents of collector hosts without an npme host
+             */
+            unmapped: number;
+            /** Format: int64 */
+            windows_done: number;
+            /**
+             * Format: int64
+             * @description One-hour windows of the collector: 50 per UTC day
+             */
+            windows_total: number;
+        };
+        AccesslogJobOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AccesslogJobOutputBody.json
+             */
+            readonly $schema?: string;
+            job: components["schemas"]["AccesslogJobBody"];
+        };
+        AccesslogMappingBody: {
+            /** @description npme host (not a stream); empty = not imported */
+            host_id: string;
+            /** @description host of a collector host (its server_name when host is empty) */
+            source_host: string;
+        };
+        AccesslogSessionBody: {
+            /** @description End of the last imported day of this collector (RFC 3339); empty when none. Earlier days are not imported again */
+            done_until: string;
+            /** Format: date-time */
+            expires_at: string;
+            /**
+             * Format: date-time
+             * @description Start of the UTC day of the earliest request (not before days another collector address imported)
+             */
+            from: string;
+            hosts: components["schemas"]["AccesslogHostBody"][] | null;
+            id: string;
+            /**
+             * Format: date-time
+             * @description Start of the first UTC day with npme analytics data: requests from then on are counted by npme and are not imported
+             */
+            native_start: string;
+            /** @description Limits of the range, for example days imported from another collector address */
+            notes: string[] | null;
+            /**
+             * @description scheme://host:port of the collector
+             * @example http://collector.example.test:3200
+             */
+            source: string;
+            /**
+             * Format: date-time
+             * @description Same as native_start
+             */
+            to: string;
+        };
+        AccesslogSessionOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AccesslogSessionOutputBody.json
+             */
+            readonly $schema?: string;
+            session: components["schemas"]["AccesslogSessionBody"];
         };
         AddPushSubscriptionInputBody: {
             /**
@@ -5199,6 +5356,18 @@ export interface components {
             readonly $schema?: string;
             access_list: components["schemas"]["AccessListBody"];
         };
+        GetAccesslogImportOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetAccesslogImportOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description The running or last job; null before the first */
+            job: components["schemas"]["AccesslogJobBody"] | null;
+            /** @description The current session; null when there is none */
+            session: components["schemas"]["AccesslogSessionBody"] | null;
+        };
         GetAppOutputBody: {
             /**
              * Format: uri
@@ -6688,6 +6857,19 @@ export interface components {
             /** Format: date-time */
             last_success_at?: string;
         };
+        OpenAccesslogImportInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/OpenAccesslogImportInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description Address of the accesslog-collector API
+             * @example http://collector.example.test:3200
+             */
+            url: string;
+        };
         OpenNPMImportAPIInputBody: {
             /**
              * Format: uri
@@ -7232,6 +7414,26 @@ export interface components {
             /** @description The new secret: shown only now; empty in a dry run */
             secret: string;
             urls: string[] | null;
+        };
+        RunAccesslogImportInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/RunAccesslogImportInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: date-time
+             * @description Cut to the start of its UTC day; default: the session's from
+             */
+            from?: string;
+            mappings: components["schemas"]["AccesslogMappingBody"][] | null;
+            session_id: string;
+            /**
+             * Format: date-time
+             * @description Cut to the end of its UTC day and to native_start; default: native_start
+             */
+            to?: string;
         };
         RunAsBody: {
             /** Format: int64 */
@@ -12652,6 +12854,128 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HostChangeBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-accesslog-import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetAccesslogImportOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "open-accesslog-import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenAccesslogImportInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccesslogSessionOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-accesslog-import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "run-accesslog-import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunAccesslogImportInputBody"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccesslogJobOutputBody"];
                 };
             };
             /** @description Error */

@@ -26,6 +26,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/histimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
@@ -100,6 +101,8 @@ type Deps struct {
 	Security *security.Service
 	// Backups serves the backups, the backup settings and the restore flow.
 	Backups *backup.Service
+	// History imports access log history from an accesslog-collector; nil (analytics storage off) answers 503.
+	History *histimport.Service
 	// BuildLogs holds the git build logs (the LogStore of Builds); nil: logs are empty.
 	BuildLogs *builds.LogStore
 	// Metrics counts the git webhook deliveries of the deploy socket (npme_git_webhooks_total); nil counts nothing.
@@ -170,6 +173,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerBackups(h, d)
 	registerConfig(h, d)
 	registerNPMImport(h, d)
+	registerHistoryImport(h, d)
 	registerAdminPort(h, d)
 	registerWizard(h, d)
 	registerDocs(mux)

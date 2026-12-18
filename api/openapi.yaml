@@ -122,6 +122,189 @@ components:
       required:
         - username
       type: object
+    AccesslogHostBody:
+      additionalProperties: false
+      properties:
+        first_seen:
+          description: Timestamp text of the collector
+          type: string
+        host:
+          description: http_host of the collector's documents
+          type: string
+        last_seen:
+          description: Timestamp text of the collector
+          type: string
+        requests:
+          format: int64
+          type: integer
+        server_name:
+          type: string
+        suggested_host_id:
+          description: npme host with this domain (exact match, else wildcard); empty when none matches
+          type: string
+      required:
+        - host
+        - server_name
+        - requests
+        - first_seen
+        - last_seen
+        - suggested_host_id
+      type: object
+    AccesslogJobBody:
+      additionalProperties: false
+      properties:
+        already_imported:
+          description: Windows of days that were imported before
+          format: int64
+          type: integer
+        days_closed:
+          description: UTC days whose visitors and top lists were computed
+          format: int64
+          type: integer
+        error:
+          description: Why the job failed; empty otherwise
+          type: string
+        finished_at:
+          format: date-time
+          type: string
+        queued:
+          description: Rows handed to the analytics writer; a failed write drops rows (npme_ingest_dropped_total)
+          format: int64
+          type: integer
+        skipped:
+          description: "Documents not stored: privacy level off, dropped bots or unreadable documents"
+          format: int64
+          type: integer
+        started_at:
+          format: date-time
+          type: string
+        state:
+          enum:
+            - running
+            - done
+            - failed
+            - cancelled
+          type: string
+        unmapped:
+          description: Documents of collector hosts without an npme host
+          format: int64
+          type: integer
+        windows_done:
+          format: int64
+          type: integer
+        windows_total:
+          description: "One-hour windows of the collector: 50 per UTC day"
+          format: int64
+          type: integer
+      required:
+        - state
+        - windows_done
+        - windows_total
+        - queued
+        - skipped
+        - unmapped
+        - already_imported
+        - days_closed
+        - error
+        - started_at
+      type: object
+    AccesslogJobOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AccesslogJobOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        job:
+          $ref: "#/components/schemas/AccesslogJobBody"
+      required:
+        - job
+      type: object
+    AccesslogMappingBody:
+      additionalProperties: false
+      properties:
+        host_id:
+          description: npme host (not a stream); empty = not imported
+          maxLength: 64
+          type: string
+        source_host:
+          description: host of a collector host (its server_name when host is empty)
+          maxLength: 1024
+          type: string
+      required:
+        - source_host
+        - host_id
+      type: object
+    AccesslogSessionBody:
+      additionalProperties: false
+      properties:
+        done_until:
+          description: End of the last imported day of this collector (RFC 3339); empty when none. Earlier days are not imported again
+          type: string
+        expires_at:
+          format: date-time
+          type: string
+        from:
+          description: Start of the UTC day of the earliest request (not before days another collector address imported)
+          format: date-time
+          type: string
+        hosts:
+          items:
+            $ref: "#/components/schemas/AccesslogHostBody"
+          type:
+            - array
+            - "null"
+        id:
+          type: string
+        native_start:
+          description: "Start of the first UTC day with npme analytics data: requests from then on are counted by npme and are not imported"
+          format: date-time
+          type: string
+        notes:
+          description: Limits of the range, for example days imported from another collector address
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        source:
+          description: scheme://host:port of the collector
+          examples:
+            - http://collector.example.test:3200
+          type: string
+        to:
+          description: Same as native_start
+          format: date-time
+          type: string
+      required:
+        - id
+        - source
+        - hosts
+        - native_start
+        - from
+        - to
+        - done_until
+        - notes
+        - expires_at
+      type: object
+    AccesslogSessionOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AccesslogSessionOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        session:
+          $ref: "#/components/schemas/AccesslogSessionBody"
+      required:
+        - session
+      type: object
     AddPushSubscriptionInputBody:
       additionalProperties: false
       properties:
@@ -3393,6 +3576,30 @@ components:
       required:
         - access_list
       type: object
+    GetAccesslogImportOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetAccesslogImportOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        job:
+          description: The running or last job; null before the first
+          oneOf:
+            - $ref: "#/components/schemas/AccesslogJobBody"
+            - type: "null"
+        session:
+          description: The current session; null when there is none
+          oneOf:
+            - $ref: "#/components/schemas/AccesslogSessionBody"
+            - type: "null"
+      required:
+        - session
+        - job
+      type: object
     GetAppOutputBody:
       additionalProperties: false
       properties:
@@ -6371,6 +6578,26 @@ components:
         - endpoint_hash
         - created_at
       type: object
+    OpenAccesslogImportInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/OpenAccesslogImportInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        url:
+          description: Address of the accesslog-collector API
+          examples:
+            - http://collector.example.test:3200
+          maxLength: 2048
+          minLength: 1
+          type: string
+      required:
+        - url
+      type: object
     OpenNPMImportAPIInputBody:
       additionalProperties: false
       properties:
@@ -7426,6 +7653,37 @@ components:
         - secret
         - urls
         - dry_run
+      type: object
+    RunAccesslogImportInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/RunAccesslogImportInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        from:
+          description: "Cut to the start of its UTC day; default: the session's from"
+          format: date-time
+          type: string
+        mappings:
+          items:
+            $ref: "#/components/schemas/AccesslogMappingBody"
+          maxItems: 10000
+          type:
+            - array
+            - "null"
+        session_id:
+          type: string
+        to:
+          description: "Cut to the end of its UTC day and to native_start; default: native_start"
+          format: date-time
+          type: string
+      required:
+        - session_id
+        - mappings
       type: object
     RunAsBody:
       additionalProperties: false
@@ -15137,6 +15395,104 @@ paths:
       summary: Enable a host
       tags:
         - hosts
+  /api/v1/import/accesslog:
+    delete:
+      description: Cancels the running job (its unfinished day is removed; a later job imports it again) and drops the session. Needs settings:write on all resources.
+      operationId: delete-accesslog-import
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Cancel the access log import
+      tags:
+        - import
+    get:
+      description: Returns the current session and the running or last job (each null when there is none). Needs settings:write on all resources.
+      operationId: get-accesslog-import
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetAccesslogImportOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the access log history import
+      tags:
+        - import
+    post:
+      description: Reads the hosts of an accesslog-collector API and replaces the session. Only requests before native_start (the first day with npme analytics data) can be imported. Needs settings:write on all resources.
+      operationId: open-accesslog-import
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/OpenAccesslogImportInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccesslogSessionOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Open an accesslog-collector
+      tags:
+        - import
+  /api/v1/import/accesslog/run:
+    post:
+      description: Starts a job in the background that imports the mapped collector hosts day by day (poll get-accesslog-import). Rows pass the target host's privacy level. Days imported before are skipped; a cancelled or interrupted job resumes with its unfinished day. Needs settings:write on all resources.
+      operationId: run-accesslog-import
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunAccesslogImportInputBody"
+        required: true
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccesslogJobOutputBody"
+          description: Accepted
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Import access log history
+      tags:
+        - import
   /api/v1/import/npm:
     delete:
       operationId: delete-npm-import

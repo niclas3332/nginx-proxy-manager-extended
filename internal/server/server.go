@@ -39,6 +39,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/gitsrc"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/histimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/mcpserver"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
@@ -397,6 +398,13 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Engine: backupEng, Store: st, Audit: auditLog, Events: notifySvc, Metrics: m,
 		Restart: func() { restartOnce.Do(func() { close(restart) }) }, Now: now, Log: log,
 	})
+	// History import from an accesslog-collector: only with analytics storage (nil answers 503 analytics_unavailable).
+	// Its Run stops with the producers, before the analytics writer, and wipes the unfinished day of a running job.
+	var histSvc *histimport.Service
+	if adb != nil {
+		histSvc = histimport.New(histimport.Options{Deps: an.History(), Audit: auditLog, Now: now, Log: log,
+			Hosts: func(ctx context.Context) (hosts.State, error) { return repo.LoadState(ctx, st.DB) }})
+	}
 	// The error service turns reload and certificate events into system error rows; notify sends them.
 	pub := events.Tee(notifySvc, errs)
 	svc.SetEvents(pub)
@@ -442,7 +450,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// records and publishes their events, then the other event producers stop (spike evaluation, scanner block worker,
 	// which publishes an open aggregate, the sites release poller and upload URL sweeper, which cancel a running
 	// release download, the apps supervisors, build queue and memory monitor, and the backup scheduler, which cancels a
-	// running backup and removes its part file), then the notification service
+	// running backup and removes its part file, and the access log history import, which wipes the unfinished day of a
+	// running job), then the notification service
 	// stores its queued events (the producers have stopped), then the access log and error log readers stop (nginx
 	// sends no more lines), then the error service stores its held and buffered rows, then the analytics service,
 	// whose writer stores the queued rows before the analytics database closes.
@@ -493,6 +502,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	prodWG.Go(func() { scan.Run(prodCtx) })
 	prodWG.Go(func() { sitesSvc.Run(prodCtx) })
 	prodWG.Go(func() { backupSvc.Run(prodCtx) })
+	if histSvc != nil {
+		prodWG.Go(func() { histSvc.Run(prodCtx) })
+	}
 	if cfg.Nginx {
 		// Run prepares today's visitor salt first, so the socket reader does not create it.
 		select {
@@ -570,6 +582,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Builds:   buildsSvc,
 		Security: secSvc,
 		Backups:  backupSvc,
+		History:  histSvc,
 		LoginIPs: loginIPs,
 		Now:      now,
 		Log:      log,

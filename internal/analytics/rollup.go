@@ -237,6 +237,35 @@ func (j *Jobs) CloseDay(ctx context.Context, day time.Time) error {
 	return j.closeDay(ctx, time.UnixMilli(alignDown(day.UnixMilli(), dayMS)).UTC(), true)
 }
 
+// WipeDay deletes the raw rows, the minute, hour and day rollup buckets and
+// the visitors and top lists of the UTC day of day, so a history import can
+// import that day again whole after an interrupted run. Only for days that
+// hold history rows only (before the first day of live data). It runs Rollup
+// first, so raw rows and their buckets go together. The caller holds Lock.
+func (j *Jobs) WipeDay(ctx context.Context, day time.Time) error {
+	from := alignDown(day.UnixMilli(), dayMS)
+	to := from + dayMS
+	if err := j.Rollup(ctx); err != nil {
+		return err
+	}
+	limit := " LIMIT " + strconv.Itoa(jobChunk) + ")"
+	if _, err := j.execChunks(ctx, "DELETE FROM an_requests WHERE id IN (SELECT id FROM an_requests WHERE ts >= ? AND ts < ?"+limit,
+		[]any{from, to}, nil); err != nil {
+		return fmt.Errorf("wipe day raw rows: %w", err)
+	}
+	k := j.db.rowKey()
+	for _, t := range []struct{ table, col string }{
+		{"an_rollup_minute", "bucket"}, {"an_rollup_hour", "bucket"}, {"an_rollup_day", "bucket"},
+		{"an_visitors_day", "day"}, {"an_top_day", "day"},
+	} {
+		if _, err := j.execChunks(ctx, "DELETE FROM "+t.table+" WHERE "+k+" IN (SELECT "+k+" FROM "+t.table+
+			" WHERE "+t.col+" >= ? AND "+t.col+" < ?"+limit, []any{from, to}, nil); err != nil {
+			return fmt.Errorf("wipe day %s: %w", t.table, err)
+		}
+	}
+	return nil
+}
+
 // closeDay replaces the visitors and top lists of day. The periodic close
 // never revises a closed day: rows that arrive after the close are in the
 // rollups but not in the visitors and top lists of their day (only a history
