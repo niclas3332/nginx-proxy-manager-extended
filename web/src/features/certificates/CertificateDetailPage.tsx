@@ -221,6 +221,25 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
       />
 
       <StatusNotice cert={cert} now={now} />
+      {acme && cert.challenge === "dns" && cred?.check.state === "invalid" && (
+        <div role="alert" className="flex gap-3 rounded-lg border border-danger/30 bg-danger-soft px-3.5 py-3 text-sm">
+          <CircleAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <p className="font-medium">
+              The DNS credential "{cred.name}" does not work, so this certificate will fail to renew.
+            </p>
+            <p className="mt-0.5 text-[13px] text-muted">
+              {cred.check.checked_at ? `Tested ${formatDateTime(cred.check.checked_at)}. ` : ""}
+              Fix the values on the{" "}
+              <Link to="/dns-credentials" className="text-accent underline-offset-2 hover:underline">
+                DNS credentials
+              </Link>{" "}
+              page and test it again.
+            </p>
+            {cred.check.error && <p className="mt-1.5 font-mono text-[12.5px] break-words">{cred.check.error}</p>}
+          </div>
+        </div>
+      )}
       {cert.staging && (
         <div className="flex gap-3 rounded-lg border border-warn/30 bg-warn-soft px-3.5 py-3 text-sm">
           <TestTube className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />

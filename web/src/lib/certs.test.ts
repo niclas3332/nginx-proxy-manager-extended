@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { certState, type Certificate } from "./certs";
+import { certState, uncoveredDomains, type Certificate } from "./certs";
 
 const now = Date.parse("2026-12-16T12:00:00Z");
 const day = 24 * 3600 * 1000;
@@ -29,5 +29,18 @@ describe("certState", () => {
     expect(certState(cert("valid", now + 80 * day), now)).toBe("valid");
     expect(certState(cert("valid", now + 10 * day), now)).toBe("expiring");
     expect(certState(cert("valid", now - day), now)).toBe("expired");
+  });
+});
+
+describe("uncoveredDomains", () => {
+  it("a wildcard covers exactly one more label, like the server", () => {
+    const c = ["*.example.com", "shop.example.org"];
+    expect(uncoveredDomains(c, ["a.example.com", "A.Example.com", "*.example.com", "shop.example.org", ""])).toEqual([]);
+    expect(uncoveredDomains(c, ["example.com", "b.a.example.com", "www.example.org", "*.example.org"])).toEqual([
+      "example.com",
+      "b.a.example.com",
+      "www.example.org",
+      "*.example.org",
+    ]);
   });
 });

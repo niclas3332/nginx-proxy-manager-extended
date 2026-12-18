@@ -1,4 +1,4 @@
-import { FileKey2, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
+import { FileKey2, FlaskConical, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -13,6 +13,7 @@ import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { useCertificateList, type Certificate } from "../certificates/api";
 import { useDeleteDNSCredential, useDNSCredentials, useDNSProviders, type DNSCredential } from "./api";
+import { CheckBadge, CheckSummary, TestCredentialDialog } from "./CredentialCheck";
 import { DNSCredentialDialog } from "./DNSCredentialDialog";
 
 function UsedBy({ certs }: { certs: Certificate[] | undefined }) {
@@ -51,6 +52,7 @@ export function DNSCredentialsPage() {
   const del = useDeleteDNSCredential();
   const [editing, setEditing] = useState<DNSCredential | "new" | null>(null);
   const [deleting, setDeleting] = useState<DNSCredential | null>(null);
+  const [testing, setTesting] = useState<DNSCredential | null>(null);
   const write = can("certs:write", "*");
   const remove = can("certs:delete", "*");
   const providerName = (code: string) => providers.data?.find((p) => p.code === code)?.name ?? code;
@@ -90,6 +92,7 @@ export function DNSCredentialsPage() {
               <tr>
                 <TH>Name</TH>
                 <TH className="hidden sm:table-cell">Provider</TH>
+                <TH>Status</TH>
                 <TH className="hidden md:table-cell">Settings stored</TH>
                 <TH className="hidden sm:table-cell">Used by</TH>
                 <TH>
@@ -117,6 +120,14 @@ export function DNSCredentialsPage() {
                       <span className="mt-0.5 block truncate text-xs text-muted sm:hidden">{providerName(c.provider)}</span>
                     </TD>
                     <TD className="hidden sm:table-cell">{providerName(c.provider)}</TD>
+                    <TD className="max-w-64">
+                      <span className="lg:hidden">
+                        <CheckBadge check={c.check} />
+                      </span>
+                      <span className="hidden lg:block">
+                        <CheckSummary check={c.check} />
+                      </span>
+                    </TD>
                     <TD className="hidden md:table-cell">
                       <FieldList fields={c.fields ?? []} />
                     </TD>
@@ -136,6 +147,12 @@ export function DNSCredentialsPage() {
                               <DropdownMenuItem onSelect={() => setEditing(c)}>
                                 <Pencil aria-hidden />
                                 Edit
+                              </DropdownMenuItem>
+                            )}
+                            {write && (
+                              <DropdownMenuItem onSelect={() => setTesting(c)}>
+                                <FlaskConical aria-hidden />
+                                Test
                               </DropdownMenuItem>
                             )}
                             {remove && (
@@ -163,6 +180,7 @@ export function DNSCredentialsPage() {
         onOpenChange={(o) => !o && setEditing(null)}
         credential={editedCredential}
       />
+      <TestCredentialDialog credential={testing} onOpenChange={(o) => !o && setTesting(null)} />
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(o) => {

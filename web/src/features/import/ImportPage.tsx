@@ -17,6 +17,7 @@ import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
 import { Select } from "../../components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../components/ui/tabs";
+import { Textarea } from "../../components/ui/textarea";
 import { toast } from "../../components/ui/toast";
 import { cn } from "../../lib/cn";
 import { formatBytes, formatRelative } from "../../lib/format";
@@ -198,6 +199,16 @@ const engines = [
 ];
 const defaultPort: Record<string, string> = { mysql: "3306", postgres: "5432" };
 
+// "auto" = no tls field: off for a private address, verify otherwise (decided by the server).
+const tlsModes = [
+  { value: "auto", label: "Automatic", description: "Off for a private address or a container name, checked TLS otherwise." },
+  { value: "off", label: "Off", description: "MySQL without TLS; PostgreSQL tries TLS without checking it." },
+  { value: "verify", label: "TLS, checked", description: "The server certificate must be trusted by the system and match the host." },
+  { value: "ca", label: "TLS with my CA", description: "The server certificate must be signed by the CA you paste below." },
+  { value: "skip_verify", label: "TLS, not checked (insecure)", description: "Encrypted, but anyone on the network path could pretend to be the server." },
+];
+const maxCAPEM = 64 * 1024;
+
 function DatabaseCard({
   highlight,
   busy,
@@ -210,8 +221,8 @@ function DatabaseCard({
   problem: Problem | null;
 }) {
   // The password lives only in this state; it is sent once and never cached.
-  const [v, setV] = useState({ engine: "mysql" as NPMDatabaseInput["engine"], host: "", port: "3306", user: "", password: "", name: "" });
-  const [errors, setErrors] = useState<{ host?: string; port?: string }>({});
+  const [v, setV] = useState({ engine: "mysql" as NPMDatabaseInput["engine"], host: "", port: "3306", user: "", password: "", name: "", tls: "auto", ca: "" });
+  const [errors, setErrors] = useState<{ host?: string; port?: string; ca?: string }>({});
   const set = (k: keyof typeof v) => (e: { target: { value: string } }) => setV((o) => ({ ...o, [k]: e.target.value }));
 
   const submit = (e: FormEvent) => {
@@ -220,10 +231,30 @@ function DatabaseCard({
     const errs = {
       host: v.host.trim() ? undefined : "Enter the host name or address of the database server.",
       port: Number.isInteger(port) && port >= 1 && port <= 65535 ? undefined : "Enter a port from 1 to 65535.",
+      ca:
+        v.tls !== "ca"
+          ? undefined
+          : !v.ca.includes("-----BEGIN CERTIFICATE-----")
+            ? "Paste the CA certificate in PEM (-----BEGIN CERTIFICATE----- …)."
+            : v.ca.length > maxCAPEM
+              ? "The CA certificate must be at most 64 KiB."
+              : undefined,
     };
     setErrors(errs);
-    if (errs.host || errs.port) return;
-    onOpen(() => openNPMImportDatabase({ engine: v.engine, host: v.host.trim(), port, user: v.user, password: v.password, name: v.name.trim() }));
+    if (errs.host || errs.port || errs.ca) return;
+    const tls = v.tls === "auto" ? undefined : (v.tls as NPMDatabaseInput["tls"]);
+    onOpen(() =>
+      openNPMImportDatabase({
+        engine: v.engine,
+        host: v.host.trim(),
+        port,
+        user: v.user,
+        password: v.password,
+        name: v.name.trim(),
+        tls,
+        ca_pem: v.tls === "ca" ? v.ca : undefined,
+      }),
+    );
   };
 
   return (
@@ -267,6 +298,26 @@ function DatabaseCard({
             <FormField label="Database name">
               <Input mono value={v.name} onChange={set("name")} placeholder="npm" autoComplete="off" />
             </FormField>
+            <FormField label="TLS" help="How npme encrypts the connection to the database server.">
+              <Select value={v.tls} onValueChange={(tls) => setV((o) => ({ ...o, tls }))} options={tlsModes} disabled={busy !== null} />
+            </FormField>
+            {v.tls === "ca" && (
+              <FormField
+                label="CA certificate (PEM)"
+                required
+                error={errors.ca}
+                help="The certificate of the CA that signed the database server's certificate. Used for this connection only."
+                className="sm:col-span-2"
+              >
+                <Textarea mono rows={6} value={v.ca} onChange={set("ca")} placeholder="-----BEGIN CERTIFICATE-----" />
+              </FormField>
+            )}
+            {v.tls === "skip_verify" && (
+              <p className="flex gap-2 text-[13px] text-warn sm:col-span-2">
+                <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+                Insecure: the connection is encrypted, but npme does not check who answers. Use it only on a network you trust.
+              </p>
+            )}
           </fieldset>
           <ProblemAlert problem={problem} />
           <Button type="submit" disabled={busy !== null} pending={busy === "database"}>

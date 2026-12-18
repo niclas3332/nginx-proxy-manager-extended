@@ -268,6 +268,9 @@ export function HostForm({
           title: id ? "Host saved" : "Host created",
           description: r.host.name,
         });
+        // certificate_mismatch: saved, but browsers will show a certificate error for some domains
+        for (const w of r.warnings ?? [])
+          toast({ title: "Check the certificate", description: w.message, tone: "danger" });
         navigate("/hosts");
       },
       (e) => {

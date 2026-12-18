@@ -1,9 +1,11 @@
+import { TriangleAlert } from "lucide-react";
 import { Link } from "react-router";
 import { Controller } from "react-hook-form";
 import { FormField } from "../../../components/FormField";
 import { Select, type SelectOption } from "../../../components/ui/select";
 import {
   certState,
+  uncoveredDomains,
   type Certificate,
   type CertState,
 } from "../../../lib/certs";
@@ -74,7 +76,11 @@ export function TLSSection({
   const admin = kind === "admin";
   const certId = form.watch("certificate_id");
   const hsts = form.watch("tls.hsts");
-  const known = certificates.some((c) => c.id === certId);
+  const domains = form.watch("domains");
+  const chosen = certificates.find((c) => c.id === certId);
+  const known = chosen !== undefined;
+  // The server checks the same on save and answers with a certificate_mismatch warning.
+  const uncovered = chosen ? uncoveredDomains(chosen.domains ?? [], domains ?? []) : [];
   const options = certOptions(certificates, !admin);
   if (certId && !known)
     options.push({
@@ -142,6 +148,16 @@ export function TLSSection({
           </FormField>
         )}
       />
+      {uncovered.length > 0 && (
+        <p role="status" className="flex gap-2 rounded-lg border border-warn/30 bg-warn-soft px-3.5 py-2.5 text-[13px]">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
+          <span>
+            The certificate does not cover <span className="font-mono">{uncovered.join(", ")}</span>. Browsers show a certificate error for{" "}
+            {uncovered.length === 1 ? "this domain" : "these domains"}: add {uncovered.length === 1 ? "it" : "them"} to the certificate or pick
+            another one. You can still save.
+          </span>
+        </p>
+      )}
       {!admin && (
         <div className="space-y-4 border-t border-line pt-4">
           <SwitchField

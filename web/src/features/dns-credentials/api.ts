@@ -14,10 +14,33 @@ function invalidate() {
   return queryClient.invalidateQueries({ queryKey: qk.dnsCredentials });
 }
 
+export type DNSCredentialCheck = DNSCredential["check"];
+
+/** A background test runs after a save with values: poll while one is waiting (untested, no reason, saved recently). */
+function testPending(list: DNSCredential[] | undefined): boolean {
+  const recent = Date.now() - 2 * 60_000;
+  return (list ?? []).some((c) => c.check.state === "untested" && !c.check.error && Date.parse(c.updated_at) > recent);
+}
+
 export function useDNSCredentials() {
   return useQuery({
     queryKey: qk.dnsCredentials,
     queryFn: async (): Promise<DNSCredential[]> => unwrap(await api.GET("/api/v1/dns-credentials")).dns_credentials ?? [],
+    refetchInterval: (q) => (testPending(q.state.data) ? 5000 : false),
+  });
+}
+
+/** Creates and removes a TXT record with the stored values (at most 10 per minute). A refused value is state invalid. */
+export function useTestDNSCredential() {
+  return useMutation({
+    mutationFn: async ({ id, domain }: { id: string; domain: string }): Promise<DNSCredentialCheck> =>
+      unwrap(
+        await api.POST("/api/v1/dns-credentials/{id}/test", {
+          params: { path: { id } },
+          body: domain.trim() ? { domain: domain.trim() } : {},
+        }),
+      ).check,
+    onSettled: invalidate,
   });
 }
 
