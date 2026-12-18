@@ -12,6 +12,7 @@ export type SiteWorkflow = components["schemas"]["SiteWorkflowOutputBody"];
 export type WorkflowParams = operations["get-site-workflow"]["parameters"]["query"];
 export type UploadResult = components["schemas"]["UploadBody"];
 export type CheckResult = components["schemas"]["CheckReleaseOutputBody"];
+export type SitesSettings = components["schemas"]["SitesSettingsOutputBody"];
 
 /** Largest archive the API accepts (256 MiB). */
 export const maxUploadBytes = 256 * 1024 * 1024;
@@ -63,6 +64,24 @@ export function useReleaseSource(id: string) {
     },
     refetchInterval,
   });
+}
+
+/** The sites quota and the storage in use (needs sites:read on all sites). */
+export function useSitesSettings(enabled: boolean) {
+  return useQuery({
+    queryKey: qk.sitesSettings,
+    enabled,
+    queryFn: async (): Promise<SitesSettings> => unwrap(await api.GET("/api/v1/settings/sites")),
+    refetchInterval,
+  });
+}
+
+export async function saveSitesSettings(quotaMB: number): Promise<void> {
+  try {
+    unwrap(await api.PUT("/api/v1/settings/sites", { body: { sites_quota_mb: quotaMB } }));
+  } finally {
+    await queryClient.invalidateQueries({ queryKey: qk.sitesSettings });
+  }
 }
 
 /** The generated workflow; keeps the last answer while new inputs load, so the YAML does not flicker. */

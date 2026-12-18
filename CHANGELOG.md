@@ -49,6 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Webhooks: GitLab signing tokens (Standard Webhooks `webhook-signature`, ±5 minutes) and Bitbucket Cloud (`X-Hub-Signature` with `sha256=`, `repo:push`). `webhook_secret` sets your own secret, for example GitLab's `whsec_…` token; the Git tab lists the steps for Bitbucket.
 - `create-git-source` with `apply_start_command`: when setting the start command fails after the source was saved, the answer is now 201 with the one-time webhook secret and a `warning` (before it was an error and the secret was lost).
 
+### Sites, nginx and config import
+
+- Sites quota: `sites_quota_mb` limits the size of all stored site versions; a deploy over it fails with 507 `storage_full`. The Sites page shows the use. REST `GET`/`PUT /api/v1/settings/sites`, MCP `get_sites_settings`, `update_sites_settings`, audit `settings.sites_updated`.
+
 ## [1.0.0] - 2026-12-18
 
 npme 1.0 adds notifications, uptime monitoring, error reporting, static sites, apps, git deploys, security scanning, backups, single sign-on, OAuth for MCP clients, CrowdSec and HTTP/3 to 0.1.0. Read the upgrade notes at the end of this section first.

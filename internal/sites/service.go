@@ -151,6 +151,7 @@ type Service struct {
 	locks map[string]*sync.Mutex // site ID → short mutex
 
 	storage atomic.Int64
+	quotaMu sync.Mutex // quota check → version row → storage gauge of a deploy (taken under a site's short mutex)
 
 	beforeDelete func(ctx context.Context, kind, id string) error // set once before serving (SetBeforeDelete)
 	lockHook     lockfile.Hook                                    // set once before serving (SetLockfileHook)
@@ -801,6 +802,9 @@ func (s *Service) storeVersion(ctx context.Context, a Actor, site Site, f *os.Fi
 	}
 	if o.DryRun {
 		os.RemoveAll(work)
+		if err := s.checkQuota(ctx, site, v, o.Activate); err != nil {
+			return DeployResult{}, stage, err
+		}
 		v.ID = ""
 		return DeployResult{Version: v, Activated: o.Activate, DryRun: true}, stage, nil
 	}
@@ -817,6 +821,19 @@ func (s *Service) storeVersion(ctx context.Context, a Actor, site Site, f *os.Fi
 
 	lk := s.siteLock(site.ID)
 	lk.Lock()
+	s.quotaMu.Lock()
+	if cur, err := s.repo.Get(ctx, s.st.DB, site.ID); err != nil {
+		err = fmt.Errorf("sites: read site: %w", err)
+		s.quotaMu.Unlock()
+		lk.Unlock()
+		os.RemoveAll(final)
+		return DeployResult{}, stageExtract, err
+	} else if err := s.checkQuota(ctx, cur, v, o.Activate); err != nil {
+		s.quotaMu.Unlock()
+		lk.Unlock()
+		os.RemoveAll(final)
+		return DeployResult{}, stageExtract, err
+	}
 	err = s.write(ctx, false, func(tx *sql.Tx) error {
 		cur, err := s.repo.Get(ctx, tx, site.ID)
 		if err != nil {
@@ -833,6 +850,7 @@ func (s *Service) storeVersion(ctx context.Context, a Actor, site Site, f *os.Fi
 		return s.repo.SetActive(ctx, tx, site.ID, v.ID, cur.ActiveVersionID, v.ActivatedAt)
 	})
 	if err != nil {
+		s.quotaMu.Unlock()
 		lk.Unlock()
 		os.RemoveAll(final)
 		return DeployResult{}, stage, err
@@ -840,6 +858,7 @@ func (s *Service) storeVersion(ctx context.Context, a Actor, site Site, f *os.Fi
 	// The version is stored: prune and the event's host list must not stop when the request ends now.
 	ctx = context.WithoutCancel(ctx)
 	s.storage.Add(v.SizeBytes)
+	s.quotaMu.Unlock()
 	// Production and preview versions (P17b); Dir only when the deploy brought no lockfiles of its own. Queued right
 	// after the commit (the hooks only enqueue), so a scan pass never sees the new live version without its
 	// inventory while current is swapped and old versions are pruned.

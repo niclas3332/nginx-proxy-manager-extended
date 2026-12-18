@@ -32,6 +32,7 @@ func siteError(ctx context.Context, log *slog.Logger, err error) error {
 	var archErr *sites.ArchiveError
 	var tooBig *http.MaxBytesError
 	var verr *hosts.ValidationError
+	var quotaErr *sites.QuotaError
 	switch {
 	case errors.As(err, &archErr):
 		return Err(http.StatusUnprocessableEntity, "site_archive_invalid", archErr.Reason, archiveHint)
@@ -40,6 +41,9 @@ func siteError(ctx context.Context, log *slog.Logger, err error) error {
 			"Leave large media and source maps out of the build, or serve them from another host.")
 	case errors.Is(err, sites.ErrUploadInterrupted):
 		return Err(http.StatusBadRequest, "invalid_input", "The upload ended before the archive was complete.", "Send the archive again.")
+	case errors.As(err, &quotaErr):
+		return Err(http.StatusInsufficientStorage, "storage_full", "The sites quota is reached: "+quotaErr.Error()+".",
+			"Delete old versions or lower keep_versions of your sites, or raise sites_quota_mb in the sites settings.")
 	case errors.Is(err, sites.ErrStorageFull):
 		return Err(http.StatusInsufficientStorage, "storage_full", "The data volume is full.",
 			"Free space on the data volume or lower keep_versions.")

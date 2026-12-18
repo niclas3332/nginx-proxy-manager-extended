@@ -2955,6 +2955,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/sites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the sites settings
+         * @description The disk quota of all static sites and how much is in use. Needs sites:read on all sites.
+         */
+        get: operations["get-sites-settings"];
+        /**
+         * Change the sites settings
+         * @description Replaces the settings. A lower quota deletes nothing: the next deploy that does not fit is refused (507 storage_full). Recorded in the audit log as settings.sites_updated.
+         */
+        put: operations["update-sites-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/uptime": {
         parameters: {
             query?: never;
@@ -8939,6 +8963,37 @@ export interface components {
             steps: string[] | null;
             yaml: string;
         };
+        SitesSettingsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SitesSettingsBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Largest extracted size of all stored site versions (previews included) in MiB; a deploy that would exceed it fails with 507 storage_full. 0 = no limit
+             */
+            sites_quota_mb: number;
+        };
+        SitesSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SitesSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Largest extracted size of all stored site versions in MiB; 0 = no limit
+             */
+            sites_quota_mb: number;
+            /**
+             * Format: int64
+             * @description Extracted size of all stored site versions now
+             */
+            used_bytes: number;
+        };
         StatusOutputBody: {
             /**
              * Format: uri
@@ -9750,6 +9805,20 @@ export interface components {
              * @example shop
              */
             name: string;
+        };
+        UpdateSitesSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateSitesSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            /**
+             * Format: int64
+             * @description Largest extracted size of all stored site versions in MiB; 0 = no limit
+             */
+            sites_quota_mb: number;
         };
         UpdateStatusOutputBody: {
             /**
@@ -17252,6 +17321,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateSecuritySettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-sites-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SitesSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-sites-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate the settings without saving them */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SitesSettingsBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateSitesSettingsOutputBody"];
                 };
             };
             /** @description Error */

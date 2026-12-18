@@ -68,6 +68,8 @@ export const qk = {
   siteVersions: (id: string) => ["sites", id, "versions"] as const,
   siteRelease: (id: string) => ["sites", id, "release"] as const,
   siteWorkflow: (id: string, params: Record<string, string>) => ["sites", id, "workflow", params] as const,
+  /** Under the sites prefix (site IDs are UUIDs), so a deploy refreshes the storage use too. */
+  sitesSettings: ["sites", "settings"] as const,
   /** Prefix of every app query (list, app, versions, logs, resources). */
   apps: ["apps"] as const,
   app: (id: string) => ["apps", id] as const,

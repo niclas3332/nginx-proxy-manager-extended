@@ -213,6 +213,8 @@ At most one version is **live** (the `current` version). A new upload becomes li
 
 `keep_versions` (1 to 100, default 10) is the number of versions npme stores. After each upload, the oldest versions beyond this number are deleted. The live version and the previous live version are never deleted, so with `keep_versions` 1 up to three versions can exist. You can delete a version yourself, except the live one (409 `version_active`). A version reference in paths and the CLI is the version ID or its number.
 
+**Sites quota**: `sites_quota_mb` (Settings of the **Sites** page or `PUT /api/v1/settings/sites`, needs `settings:write`; 0 = no limit, the default) limits the extracted size of all stored site versions together, previews included. A deploy that would make them larger fails with 507 `storage_full`, and the detail names the size of the new version, the quota and the use; what the deploy's cleanup by `keep_versions` frees counts. A lower quota deletes nothing. The Sites page shows the use (`GET /api/v1/settings/sites`, needs `sites:read` on all sites). Apps and builds do not count.
+
 ### What is served
 
 - `index.html` is the start page. Clean URLs work: `/about` serves `about.html` or `about/index.html`.
@@ -1596,7 +1598,7 @@ Metrics: `npme_crowdsec_*` (see [Metrics](#metrics)). The audit log records `set
 
 npme serves the Model Context Protocol at `/mcp` (Streamable HTTP, stateless, JSON responses, POST only), on the admin port and through the admin host. Every tool runs one REST operation in process, so permissions, validation, errors and the audit log are the same as for the REST API.
 
-npme has 181 tools. Tools by group (an agent only sees the tools its token allows):
+npme has 183 tools. Tools by group (an agent only sees the tools its token allows):
 
 | Group | Tools |
 |---|---|
@@ -1610,7 +1612,7 @@ npme has 181 tools. Tools by group (an agent only sees the tools its token allow
 | Notifications | `list_notification_event_types`, `list_notification_channel_types`, `list_notification_channels`, `get_notification_channel`, `create_notification_channel`, `update_notification_channel`, `delete_notification_channel`, `test_notification_channel`, `list_notification_rules`, `get_notification_rule`, `create_notification_rule`, `update_notification_rule`, `delete_notification_rule`, `list_notification_events`, `get_notification_settings`, `update_notification_settings`, `get_update_status` |
 | Uptime | `list_uptime_monitors`, `get_uptime_monitor`, `create_uptime_monitor`, `update_uptime_monitor`, `delete_uptime_monitor`, `pause_uptime_monitor`, `resume_uptime_monitor`, `check_uptime_monitor`, `list_uptime_results`, `get_uptime_history`, `list_uptime_incidents`, `get_uptime_overview`, `get_uptime_settings`, `update_uptime_settings`, `list_status_pages`, `get_status_page`, `create_status_page`, `update_status_page`, `delete_status_page` |
 | Errors | `list_error_groups`, `list_errors`, `get_error_timeseries`, `list_error_incidents`, `get_error_settings`, `update_error_settings` |
-| Sites | `list_sites`, `get_site`, `create_site`, `update_site`, `delete_site`, `list_site_versions`, `activate_site_version`, `rollback_site`, `delete_site_version`, `create_site_upload_url`, `get_site_release_source`, `put_site_release_source`, `delete_site_release_source`, `check_site_release`, `get_site_workflow` |
+| Sites | `list_sites`, `get_site`, `create_site`, `update_site`, `delete_site`, `list_site_versions`, `activate_site_version`, `rollback_site`, `delete_site_version`, `create_site_upload_url`, `get_site_release_source`, `put_site_release_source`, `delete_site_release_source`, `check_site_release`, `get_site_workflow`, `get_sites_settings`, `update_sites_settings` |
 | Apps | `list_apps`, `get_app`, `create_app`, `update_app`, `delete_app`, `start_app`, `stop_app`, `restart_app`, `get_app_logs`, `put_app_env`, `list_app_versions`, `create_app_upload_url`, `build_app_version`, `get_app_build_log`, `activate_app_version`, `rollback_app`, `delete_app_version`, `get_app_resources`, `get_app_workflow`, `get_apps_system`, `get_apps_settings`, `update_apps_settings`, `list_runtimes`, `install_runtime`, `delete_runtime` |
 | Git builds | `list_git_sources`, `get_git_source`, `create_git_source`, `update_git_source`, `delete_git_source`, `rotate_git_source_key`, `test_git_source`, `detect_git_source`, `trigger_build`, `list_builds`, `get_build`, `get_build_log`, `cancel_build`, `list_previews`, `delete_preview`, `clear_build_cache`, `get_build_settings`, `update_build_settings` |
 | Security | `get_security_overview`, `list_security_findings`, `get_security_finding`, `list_security_packages`, `scan_security`, `get_security_settings`, `update_security_settings` |

@@ -170,6 +170,8 @@ var catalog = []catalogEntry{
 	{op: "delete-site-release-source", notes: []string{noteDelete}},
 	{op: "check-site-release"},
 	{op: "get-site-workflow"},
+	{op: "get-sites-settings"},
+	{op: "update-sites-settings", notes: []string{noteReplace}},
 
 	{op: "list-apps"},
 	{op: "get-app"},
