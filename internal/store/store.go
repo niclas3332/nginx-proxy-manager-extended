@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -27,10 +28,17 @@ var migrationsFS embed.FS
 type Store struct {
 	DB      *sql.DB
 	Dialect config.DBDriver
+
+	provider *goose.Provider
 }
 
 // Open connects to the database, pings it and applies all pending migrations.
 func Open(ctx context.Context, driver config.DBDriver, dsn string) (*Store, error) {
+	return OpenAt(ctx, driver, dsn, 0)
+}
+
+// OpenAt is [Open] that migrates only up to version (0 = all). [Store.MigrateUp] applies the rest.
+func OpenAt(ctx context.Context, driver config.DBDriver, dsn string, version int64) (*Store, error) {
 	var (
 		db      *sql.DB
 		err     error
@@ -73,11 +81,41 @@ func Open(ctx context.Context, driver config.DBDriver, dsn string) (*Store, erro
 		_ = db.Close()
 		return nil, fmt.Errorf("create migration provider: %w", err)
 	}
-	if _, err := provider.Up(ctx); err != nil {
+	if version > 0 {
+		_, err = provider.UpTo(ctx, version)
+	} else {
+		_, err = provider.Up(ctx)
+	}
+	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("run migrations: %w", err)
 	}
-	return &Store{DB: db, Dialect: driver}, nil
+	return &Store{DB: db, Dialect: driver, provider: provider}, nil
+}
+
+// MigrateUp applies all pending migrations.
+func (s *Store) MigrateUp(ctx context.Context) error {
+	if _, err := s.provider.Up(ctx); err != nil {
+		return fmt.Errorf("run migrations: %w", err)
+	}
+	return nil
+}
+
+var versionTable = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+
+// SchemaVersion returns the highest applied migration version in the goose table (0 = none).
+func SchemaVersion(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, table string) (int64, error) {
+	if !versionTable.MatchString(table) {
+		return 0, fmt.Errorf("invalid table name %q", table)
+	}
+	var v int64
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(version_id), 0) FROM "`+table+`" WHERE is_applied`).Scan(&v)
+	if err != nil {
+		return 0, fmt.Errorf("read schema version: %w", err)
+	}
+	return v, nil
 }
 
 func (s *Store) Close() error { return s.DB.Close() }

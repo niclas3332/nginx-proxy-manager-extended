@@ -32,10 +32,16 @@ type DB struct {
 	Dialect config.DBDriver
 
 	sqlitePath string
+	provider   *goose.Provider
 }
 
 // Open connects, applies the analytics migrations on W and opens the reader.
 func Open(ctx context.Context, driver config.DBDriver, dsn string) (*DB, error) {
+	return OpenAt(ctx, driver, dsn, 0)
+}
+
+// OpenAt is [Open] that migrates only up to version (0 = all). [DB.MigrateUp] applies the rest.
+func OpenAt(ctx context.Context, driver config.DBDriver, dsn string, version int64) (*DB, error) {
 	d := &DB{Dialect: driver}
 	var gd database.Dialect
 	switch driver {
@@ -90,7 +96,12 @@ func Open(ctx context.Context, driver config.DBDriver, dsn string) (*DB, error) 
 			slog.Info("one-time rebuild of the analytics tables, can take minutes; nginx starts afterwards")
 		}
 	}
-	results, err := provider.Up(ctx)
+	var results []*goose.MigrationResult
+	if version > 0 {
+		results, err = provider.UpTo(ctx, version)
+	} else {
+		results, err = provider.Up(ctx)
+	}
 	if err != nil {
 		_ = d.W.Close()
 		return nil, fmt.Errorf("run analytics migrations: %w", err)
@@ -117,7 +128,16 @@ func Open(ctx context.Context, driver config.DBDriver, dsn string) (*DB, error) 
 		r.SetMaxOpenConns(4)
 		d.R = r
 	}
+	d.provider = provider
 	return d, nil
+}
+
+// MigrateUp applies all pending migrations on the writer.
+func (d *DB) MigrateUp(ctx context.Context) error {
+	if _, err := d.provider.Up(ctx); err != nil {
+		return fmt.Errorf("run analytics migrations: %w", err)
+	}
+	return nil
 }
 
 // Rebind converts `?` placeholders for the database dialect.
