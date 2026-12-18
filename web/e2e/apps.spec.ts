@@ -487,8 +487,9 @@ test.describe.serial("apps", () => {
       expect((await request("/probe", previewHost)).body).toBe("EACCES");
 
       // Owners and modes on the real kernel: the preview folders belong to the preview uid (not the app uid; data
-      // with npme's group 10001 and 0710 like the app's), and the instance wrote into its own home and tmp (Landlock
-      // grants). The files inside the 0700 folders are checked as the preview uid.
+      // with group G = the nginx group 199000 (P18: nginx runs as its own user in apps mode) and 0710 like the app's),
+      // and the instance wrote into its own home and tmp (Landlock grants). The files inside the 0700 folders are
+      // checked as the preview uid.
       const stat = (paths: string[], user = "0") =>
         inContainer(`stat -c '%u %g %a' ${paths.join(" ")}`, user)
           .trim()
@@ -500,7 +501,7 @@ test.describe.serial("apps", () => {
       const previewUID = Number(dirs[0].split(" ")[0]);
       expect(previewUID).toBeGreaterThan(200000);
       expect(previewUID).not.toBe(appUID);
-      expect(dirs).toEqual([`${previewUID} 10001 710`, `${previewUID} ${previewUID} 700`, `${previewUID} ${previewUID} 700`]);
+      expect(dirs).toEqual([`${previewUID} 199000 710`, `${previewUID} ${previewUID} 700`, `${previewUID} ${previewUID} 700`]);
       expect(stat([`${previewDir}/home/started`, `${previewDir}/tmp/started`], String(previewUID)).map((l) => l.split(" ")[0])).toEqual([
         String(previewUID),
         String(previewUID),

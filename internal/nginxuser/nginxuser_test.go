@@ -16,15 +16,15 @@ func TestPlan(t *testing.T) {
 		MarkerDirs: []string{"/run/npme/blocks", ""},
 	})
 	want := []Entry{
-		{"/run/npme", Traverse, false},
-		{"/run/npme/nginx", WriteDir, false},
-		{"/data/nginx", ReadDir, true},
-		{"/data/certs", ReadDir, true},
-		{"/data/acme", ReadDir, false},
-		{"/run/npme/log", Traverse, false},
-		{"/run/npme/log", Traverse, false},
-		{"/run/npme/log/access.sock", Socket, false},
-		{"/run/npme/blocks", Traverse, false},
+		{"/run/npme", Traverse, false, false},
+		{"/run/npme/nginx", WriteDir, false, false},
+		{"/data/nginx", ReadDir, true, false},
+		{"/data/certs", ReadDir, true, false},
+		{"/data/acme", ReadDir, false, false},
+		{"/run/npme/log", Traverse, false, false},
+		{"/run/npme/log", Traverse, false, false},
+		{"/run/npme/log/access.sock", Socket, false, false},
+		{"/run/npme/blocks", Traverse, false, true},
 	}
 	if !slices.Equal(plan, want) {
 		t.Fatalf("plan:\n got %v\nwant %v", plan, want)

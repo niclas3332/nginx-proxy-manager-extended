@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginxuser"
 )
 
 // Hooks connect a Supervisor to the apps service. Every hook may be nil except Start.
@@ -428,6 +429,9 @@ func (s *Supervisor) apply(acts []Action) {
 		case ActMarkUp:
 			if err := os.WriteFile(s.marker, nil, 0o600); err != nil {
 				s.log.Error("app health marker not created", "err", err)
+			} else if err := nginxuser.Grant(s.marker, nginxuser.ReadFile); err != nil {
+				// apps mode: nginx opens the marker (disable_symlinks of PHP hosts opens instead of stat)
+				s.log.Error("app health marker not given to the nginx group", "err", err)
 			}
 		case ActMarkDown:
 			s.markDown()

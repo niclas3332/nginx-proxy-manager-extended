@@ -88,14 +88,18 @@ type Paths struct {
 	ACMEDir    string   // <data>/acme: HTTP-01 challenge files (read; lego writes world-readable files below it)
 	SocketDirs []string // folders of the sockets nginx uses: traverse
 	Sockets    []string // sockets nginx connects or sends to
-	MarkerDirs []string // folders nginx checks files in (blocks, CrowdSec blocks, app markers): traverse
+	// MarkerDirs are folders nginx checks files in (blocks, CrowdSec blocks, app markers): traverse, and the files in
+	// them ReadFile (with disable_symlinks, site and PHP hosts, nginx opens a file for "-f" instead of a stat)
+	MarkerDirs []string
 }
 
-// Entry is one step of the plan: Path gets Access; Tree: also every folder (ReadDir) and file (ReadFile) below it.
+// Entry is one step of the plan: Path gets Access; Tree: also every folder (ReadDir) and file (ReadFile) below it;
+// Files: also every regular file directly in it (ReadFile).
 type Entry struct {
 	Path   string
 	Access Access
 	Tree   bool
+	Files  bool
 }
 
 // Plan lists what nginx needs at start: every path of p with its access. Apply gives it.
@@ -104,6 +108,11 @@ func Plan(p Paths) []Entry {
 	add := func(path string, a Access, tree bool) {
 		if path != "" {
 			out = append(out, Entry{Path: path, Access: a, Tree: tree})
+		}
+	}
+	addFiles := func(path string) {
+		if path != "" {
+			out = append(out, Entry{Path: path, Access: Traverse, Files: true})
 		}
 	}
 	add(p.RunDir, Traverse, false)
@@ -118,13 +127,14 @@ func Plan(p Paths) []Entry {
 		add(s, Socket, false)
 	}
 	for _, d := range p.MarkerDirs {
-		add(d, Traverse, false)
+		addFiles(d)
 	}
 	return out
 }
 
 // Apply gives every entry of the plan (missing paths are skipped: their writers grant them when they create them).
-// A tree gives every folder below ReadDir and every regular file ReadFile; links are left alone. It works also while
+// A tree gives every folder below ReadDir and every regular file ReadFile, Files every regular file directly in the
+// folder ReadFile; links are left alone. It works also while
 // the nginx user is off (for tests); the caller runs it only when Enabled.
 func Apply(plan []Entry) error {
 	var errs []error
@@ -138,6 +148,10 @@ func Apply(plan []Entry) error {
 			continue
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
+			continue
+		}
+		if e.Files {
+			errs = append(errs, grant(e.Path, e.Access), grantFiles(e.Path))
 			continue
 		}
 		if !e.Tree {
@@ -155,6 +169,24 @@ func Apply(plan []Entry) error {
 			}
 			return nil
 		}))
+	}
+	return errors.Join(errs...)
+}
+
+// grantFiles gives every regular file directly in dir ReadFile (a file removed meanwhile is skipped).
+func grantFiles(dir string) error {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range ents {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		if err := grant(filepath.Join(dir, e.Name()), ReadFile); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }

@@ -92,11 +92,15 @@ func removeFiles(dir string, ip netip.Addr) error {
 	return errors.Join(errs...)
 }
 
-// touch creates an empty file with mode 0600 (an existing file is kept as it is).
+// touch creates an empty file with mode 0600 (an existing file is kept as it is). In apps mode the file gets group
+// nginx and mode 0640: with disable_symlinks (site and PHP hosts) nginx opens the file for "-f" instead of a stat.
 func touch(path string) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
 	}
-	return f.Close()
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return nginxuser.Grant(path, nginxuser.ReadFile)
 }
