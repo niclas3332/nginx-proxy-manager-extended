@@ -328,7 +328,7 @@ services:
     cap_add: [SETUID, SETGID, KILL, CHOWN]
     environment:
       NPME_APPS: "on"
-    stop_grace_period: 75s
+    stop_grace_period: 90s
 ```
 
 ```sh
@@ -339,16 +339,16 @@ docker compose -f compose.yaml -f compose.apps.yaml up -d
 
 With PostgreSQL use `-f compose.postgres.yaml -f compose.apps.yaml` and run the same `chown` and `chmod` for `secrets/db_dsn`. Name both files in every later `docker compose` command, or put `COMPOSE_FILE=compose.yaml:compose.apps.yaml` into a `.env` file next to them.
 
-**docker run**: add these flags (and keep the others). `--stop-timeout 75` replaces `--stop-timeout 30`.
+**docker run**: add these flags (and keep the others). `--stop-timeout 90` replaces `--stop-timeout 30`.
 
 ```
---user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout 75 -e NPME_APPS=on
+--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout 90 -e NPME_APPS=on
 ```
 
 **Unraid**: edit the container in advanced view. In Extra Parameters replace `--user 99:100 --stop-timeout=30` with the line below, then set the variable `NPME_APPS` to `on` and apply. If your container has no `NPME_APPS` variable (installed from an older template), add it with **Add another Path, Port, Variable, Label or Device** (type Variable, key `NPME_APPS`, value `on`).
 
 ```
---user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout=75
+--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout=90
 ```
 
 What the flags do:
@@ -356,7 +356,7 @@ What the flags do:
 - `--user 0:0`: the container starts as root. Before it reads any file, `npme serve` switches to the owner of `/data` (10001:10001 with the volume of the image, 99:100 on Unraid) and keeps only the four capabilities below. npme then runs as that user, like without apps. nginx and every app process have no capabilities at all.
 - `SETUID` and `SETGID` start each app as its own user, `KILL` stops app processes, `CHOWN` gives new, empty app folders to the app's user (never recursive over app content).
 - `--read-only`, `--tmpfs /tmp`, `--cap-drop ALL` and `no-new-privileges` stay. Nothing in apps mode needs set-user-ID programs or file capabilities.
-- The stop timeout of 75 seconds gives every app up to 60 seconds (`stop_timeout_seconds`) to stop when the container stops.
+- The stop timeout of 90 seconds lets a running git build end first and then gives every app up to 60 seconds (`stop_timeout_seconds`) to stop when the container stops.
 - Optional: a memory limit on the container (`docker run --memory 4g`, Compose `mem_limit: 4g`, Unraid `--memory=4g` in Extra Parameters) turns on the [memory guard](#memory).
 
 npme refuses to start when the container runs as root without `SETUID` and `SETGID` (it never keeps running as root), and when `/data` belongs to root (`chown` it to 10001:10001, on Unraid 99:100). Do not start the container as root with `NPME_APPS` off: npme then runs as root, logs a warning, and the admin host answers 502.

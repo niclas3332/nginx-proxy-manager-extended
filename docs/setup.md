@@ -270,7 +270,7 @@ npme can also run Node.js and PHP apps, each as its own user in a sandbox. Apps 
      ```
 
      Use both files in later commands too (`docker compose -f compose.yaml -f compose.apps.yaml pull`), or put `COMPOSE_FILE=compose.yaml:compose.apps.yaml` into a file `.env` next to them.
-   - Unraid: **Docker** tab → npme icon → **Edit**, switch to **Advanced View**. In **Extra Parameters** replace `--user 99:100 --stop-timeout=30` with `--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout=75`, set the variable `NPME_APPS` to `on` and click **Apply**. Nothing else is needed. The Unraid kernel has no Landlock, so apps run with their own users, the seccomp filter (also no hard links), `no_new_privs` and the limits, but without Landlock file and port rules (see the [README](../README.md#turn-apps-on)).
+   - Unraid: **Docker** tab → npme icon → **Edit**, switch to **Advanced View**. In **Extra Parameters** replace `--user 99:100 --stop-timeout=30` with `--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout=90`, set the variable `NPME_APPS` to `on` and click **Apply**. Nothing else is needed. The Unraid kernel has no Landlock, so apps run with their own users, the seccomp filter (also no hard links), `no_new_privs` and the limits, but without Landlock file and port rules (see the [README](../README.md#turn-apps-on)).
 
    Open **Apps**. If it still says "Apps cannot run on this instance", the page shows the reason and what to change.
 2. Install a runtime: **Apps → Runtimes**, then **Install** next to a Node.js or PHP version. It downloads in the background and shows **Installed** when it is ready.

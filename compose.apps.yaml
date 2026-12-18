@@ -21,6 +21,6 @@ services:
     cap_add: [SETUID, SETGID, KILL, CHOWN] # SETUID/SETGID: run each app as its own user, KILL: stop app processes, CHOWN: give new app folders to the app user
     environment:
       NPME_APPS: "on" # apps are off without it
-    stop_grace_period: 75s # apps get up to 60 s to stop (stop_timeout_seconds), plus a margin
+    stop_grace_period: 90s # apps get up to 60 s to stop (stop_timeout_seconds), a running build stops first, plus a margin
     # Optional: a memory limit turns on the container memory guard (it stops the app with the most memory at 90 %).
     # mem_limit: 4g

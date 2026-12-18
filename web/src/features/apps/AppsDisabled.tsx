@@ -11,14 +11,14 @@ services:
     cap_add: [SETUID, SETGID, KILL, CHOWN]
     environment:
       NPME_APPS: "on"
-    stop_grace_period: 75s`;
+    stop_grace_period: 90s`;
 
 const composeUp = "docker compose -f compose.yaml -f compose.apps.yaml up -d";
 
 const dockerRunFlags =
-  "--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout 75 -e NPME_APPS=on";
+  "--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout 90 -e NPME_APPS=on";
 
-const unraidFlags = "--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout=75";
+const unraidFlags = "--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN --stop-timeout=90";
 
 function Step({ n, title, children }: { n: number; title: string; children: ReactNode }) {
   return (
@@ -69,7 +69,7 @@ export function AppsDisabled({ system }: { system: AppsSystem }) {
             <CodeBlock text={composeUp} copy />
           </Step>
           <Step n={2} title="docker run: add these flags (and keep the others)">
-            <p className="text-[13px] text-muted">--stop-timeout 75 replaces --stop-timeout 30.</p>
+            <p className="text-[13px] text-muted">--stop-timeout 90 replaces --stop-timeout 30.</p>
             <CodeBlock text={dockerRunFlags} copy />
           </Step>
           <Step n={3} title="Unraid: edit the container in advanced view">
