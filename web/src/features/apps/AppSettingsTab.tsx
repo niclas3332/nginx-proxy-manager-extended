@@ -34,6 +34,9 @@ type Values = {
   memory_warn_mb: number;
   memory_limit_mb: number;
   memory_limit_seconds: number;
+  max_body_mb: number;
+  preview_memory_mb: number;
+  preview_connect_ports: string[];
   limits: { processes: number; open_files: number; file_size_mb: number };
   php: { document_root: string; max_children: number; max_execution_seconds: number; memory_limit_mb: number; upload_max_mb: number };
 };
@@ -54,6 +57,9 @@ function toValues(a: App): Values {
     memory_warn_mb: c.memory_warn_mb,
     memory_limit_mb: c.memory_limit_mb,
     memory_limit_seconds: c.memory_limit_seconds,
+    max_body_mb: c.max_body_mb || 1,
+    preview_memory_mb: c.preview_memory_mb,
+    preview_connect_ports: (c.preview_connect_ports ?? []).map(String),
     limits: { ...c.limits },
     php: { ...c.php },
   };
@@ -66,7 +72,7 @@ function toBody(a: App, v: Values): AppInput {
     name: v.name.trim(),
     runtime: { kind: a.runtime.kind, version: v.runtime },
     config: {
-      ...(php ? {} : { start_command: v.start_command, health_path: v.health_path.trim() }),
+      ...(php ? {} : { start_command: v.start_command, health_path: v.health_path.trim(), max_body_mb: v.max_body_mb }),
       build_command: v.build_command,
       restart_policy: v.restart_policy,
       start_timeout_seconds: v.start_timeout_seconds,
@@ -76,6 +82,8 @@ function toBody(a: App, v: Values): AppInput {
       memory_warn_mb: v.memory_warn_mb,
       memory_limit_mb: v.memory_limit_mb,
       memory_limit_seconds: v.memory_limit_seconds,
+      preview_memory_mb: v.preview_memory_mb,
+      preview_connect_ports: v.preview_connect_ports.map(Number),
       limits: { ...v.limits },
       ...(php && { php: { ...v.php, document_root: v.php.document_root.trim() } }),
     },
@@ -107,7 +115,10 @@ function place(p: Problem, fields: ReadonlySet<string>): { fields: [FieldPath<Va
   const placed: [FieldPath<Values>, string][] = [];
   let other = false;
   for (const [k, msg] of Object.entries(fieldErrors(p))) {
-    const name = k.replace(/^config\./, "").replace(/^runtime\..*/, "runtime").replace(/^connect_ports\.\d+$/, "connect_ports");
+    const name = k
+      .replace(/^config\./, "")
+      .replace(/^runtime\..*/, "runtime")
+      .replace(/^(preview_)?connect_ports\.\d+$/, "$1connect_ports");
     if (fields.has(name)) placed.push([name as FieldPath<Values>, msg]);
     else other = true;
   }
@@ -182,12 +193,14 @@ function SettingsForm({ app }: { app: App }) {
         "memory_warn_mb",
         "memory_limit_mb",
         "memory_limit_seconds",
+        "preview_memory_mb",
+        "preview_connect_ports",
         "limits.processes",
         "limits.open_files",
         "limits.file_size_mb",
         ...(php
           ? ["php.document_root", "php.max_children", "php.max_execution_seconds", "php.memory_limit_mb", "php.upload_max_mb"]
-          : ["start_command", "health_path"]),
+          : ["start_command", "health_path", "max_body_mb"]),
       ]),
     [php],
   );
@@ -329,6 +342,16 @@ function SettingsForm({ app }: { app: App }) {
               render={({ field }) => <ListInput value={field.value} onChange={field.onChange} placeholder="443" />}
             />
           </FormField>
+          {!php && (
+            <NumberField
+              form={form}
+              name="max_body_mb"
+              label="Largest request body"
+              unit="MiB"
+              help="nginx answers larger requests (uploads, form posts) with 413. 1 to 10240; 1 is nginx's default."
+              rule={intRule(1, 10240)}
+            />
+          )}
         </Section>
 
         <Section title="Memory" description="npme measures the memory of all processes of the app user every 5 seconds.">
@@ -342,6 +365,29 @@ function SettingsForm({ app }: { app: App }) {
             rule={intRule(32, 65536, true)}
           />
           <NumberField form={form} name="memory_limit_seconds" label="Above the limit for" unit="seconds" help="How long the app may stay above the restart limit, 5 to 600." rule={intRule(5, 600)} />
+        </Section>
+
+        <Section title="Previews" description="Every preview runs as its own user. These limits apply with the next start of a preview and to preview builds.">
+          <NumberField
+            form={form}
+            name="preview_memory_mb"
+            label="Preview restart above"
+            unit="MiB"
+            help="Restarts a preview that stays above this for the time set under Memory. 0 = the app's restart limit, else 32 to 65536."
+            rule={intRule(32, 65536, true)}
+          />
+          <FormField
+            label="Preview outgoing ports"
+            error={errorOf("preview_connect_ports")}
+            help="TCP ports previews and preview builds may connect to. Empty: the same as the app."
+          >
+            <Controller
+              control={form.control}
+              name="preview_connect_ports"
+              rules={{ validate: portsRule }}
+              render={({ field }) => <ListInput value={field.value} onChange={field.onChange} placeholder="same as the app" />}
+            />
+          </FormField>
         </Section>
 
         <Section title="Limits" description="Per app user; they apply with the next restart.">

@@ -84,6 +84,33 @@ function Stat({ label, value, sub, tone }: { label: string; value: string; sub?:
   );
 }
 
+/** The last measurement of every preview instance; each preview runs as its own user and counts toward the app. */
+function PreviewsCard({ app, previews }: { app: App; previews: NonNullable<AppResources["previews"]> }) {
+  const limit = (app.config.preview_memory_mb || app.config.memory_limit_mb) * mib;
+  return (
+    <Card>
+      <CardHeader
+        title="Previews"
+        description={`The last measurement of every preview (its own user). The charts below include them.${limit > 0 ? ` A preview restarts above ${formatBytes(limit)}.` : ""}`}
+      />
+      <CardContent>
+        <ul className="divide-y divide-line text-sm">
+          {previews.map((p) => (
+            <li key={p.slug} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2">
+              <span className="min-w-0 truncate font-mono text-[13px]">{p.slug}</span>
+              <span className="flex gap-4 text-[13px] text-muted tabular-nums">
+                <span className={cn(limit > 0 && p.rss >= limit && "text-danger")}>{p.processes > 0 ? formatBytes(p.rss) : "not running"}</span>
+                {p.processes > 0 && <span>{percent(p.cpu_ratio * 100)} CPU</span>}
+                {p.processes > 0 && <span>{formatNumber(p.processes)} processes</span>}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
+  );
+}
+
 /**
  * Resources tab: memory (average and highest RSS of all processes of the app user) and CPU over 1 h, 24 h or 7 days,
  * with the warning and restart limits of the app as lines; refetched every 10 s, the last 5 s samples are added live.
@@ -140,6 +167,8 @@ export function ResourcesTab({ app }: { app: App }) {
           )}
         </CardContent>
       </Card>
+
+      {(res.data?.previews ?? []).length > 0 && <PreviewsCard app={app} previews={res.data?.previews ?? []} />}
 
       <Card>
         <CardHeader

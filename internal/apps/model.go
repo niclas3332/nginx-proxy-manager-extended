@@ -47,6 +47,16 @@ type Config struct {
 	MemoryLimitMB      int `json:"memory_limit_mb"` // 0 = off
 	MemoryLimitSeconds int `json:"memory_limit_seconds"`
 
+	// MaxBodyMB is the largest request body nginx passes to a Node.js app (client_max_body_size), 1–10240 MiB; 1 is
+	// nginx's default. Node only (PHP uses php.upload_max_mb); an app stored before v1.1 reads 0 = 1.
+	MaxBodyMB int `json:"max_body_mb"`
+
+	// PreviewMemoryMB is the memory limit of every preview instance of the app; 0 = memory_limit_mb of the app.
+	PreviewMemoryMB int `json:"preview_memory_mb"`
+	// PreviewConnectPorts are the outgoing TCP ports of preview instances and preview builds; nil or empty = the
+	// app's connect_ports.
+	PreviewConnectPorts []int `json:"preview_connect_ports"`
+
 	PHP struct {
 		DocumentRoot        string `json:"document_root"` // relative to the app folder; "" = the app folder itself
 		MaxChildren         int    `json:"max_children"`
@@ -214,6 +224,9 @@ func (c *Config) applyDefaults(kind RuntimeKind) {
 	def(&c.Limits.OpenFiles, 4096)
 	def(&c.Limits.FileSizeMB, 1024)
 	def(&c.MemoryLimitSeconds, 30)
+	if kind == RuntimeNode {
+		def(&c.MaxBodyMB, 1)
+	}
 	if kind == RuntimePHP {
 		def(&c.PHP.MaxChildren, 5)
 		def(&c.PHP.MemoryLimitMB, 256)
@@ -235,7 +248,7 @@ func (c *Config) Normalize(kind RuntimeKind, adminPort int) error {
 	case RuntimeNode:
 		c.PHP = Config{}.PHP
 	case RuntimePHP:
-		c.StartCommand, c.HealthPath = "", ""
+		c.StartCommand, c.HealthPath, c.MaxBodyMB = "", "", 0
 	default:
 		return &hosts.ValidationError{Field: "runtime", Reason: "must be node or php"}
 	}
@@ -269,7 +282,11 @@ func (c *Config) Normalize(kind RuntimeKind, adminPort int) error {
 		{"memory_warn_mb", c.MemoryWarnMB, 1, 65536, true},
 		{"memory_limit_mb", c.MemoryLimitMB, 32, 65536, true},
 		{"memory_limit_seconds", c.MemoryLimitSeconds, 5, 600, false},
+		{"preview_memory_mb", c.PreviewMemoryMB, 32, 65536, true},
 		{"keep_versions", c.KeepVersions, 1, 20, false},
+	}
+	if kind == RuntimeNode {
+		ranges = append(ranges, intRange{"max_body_mb", c.MaxBodyMB, 1, 10240, false})
 	}
 	if kind == RuntimePHP {
 		ranges = append(ranges,
@@ -306,6 +323,26 @@ func (c *Config) Normalize(kind RuntimeKind, adminPort int) error {
 	ports := slices.Clone(c.ConnectPorts)
 	slices.Sort(ports)
 	c.ConnectPorts = slices.Compact(ports)
+
+	if len(c.PreviewConnectPorts) == 0 {
+		c.PreviewConnectPorts = nil // the app's connect_ports
+	}
+	if len(c.PreviewConnectPorts) > 32 {
+		return &hosts.ValidationError{Field: "preview_connect_ports", Reason: "must list at most 32 ports"}
+	}
+	for _, p := range c.PreviewConnectPorts {
+		if p < 1 || p > 65535 {
+			return &hosts.ValidationError{Field: "preview_connect_ports", Reason: "ports must be between 1 and 65535"}
+		}
+		if adminPort > 0 && p == adminPort {
+			return &hosts.ValidationError{Field: "preview_connect_ports", Reason: fmt.Sprintf("must not contain the admin port %d", adminPort)}
+		}
+	}
+	if c.PreviewConnectPorts != nil {
+		ports = slices.Clone(c.PreviewConnectPorts)
+		slices.Sort(ports)
+		c.PreviewConnectPorts = slices.Compact(ports)
+	}
 
 	if kind == RuntimePHP && c.PHP.DocumentRoot != "" {
 		d := c.PHP.DocumentRoot

@@ -3,6 +3,7 @@ package apps
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -187,5 +188,50 @@ func testConfigAndEnv(t *testing.T) {
 	}
 	if err := ValidateEnv([]EnvVar{{Name: "GREETING", Value: `say "hi"`}}, RuntimeNode); err != nil {
 		t.Errorf("node value with a quote: %v", err)
+	}
+}
+
+// TestPreviewLimits: preview_memory_mb and preview_connect_ports replace the app's limits for previews only; 0 and an
+// empty list keep the app's; max_body_mb exists for Node.js only.
+func TestPreviewLimits(t *testing.T) {
+	c := DefaultConfig(RuntimeNode)
+	c.MemoryLimitMB, c.ConnectPorts, c.PreviewConnectPorts = 512, []int{443}, []int{}
+	if err := c.Normalize(RuntimeNode, 8081); err != nil {
+		t.Fatal(err)
+	}
+	if c.MaxBodyMB != 1 || c.PreviewConnectPorts != nil {
+		t.Fatalf("defaults: max_body_mb %d, preview_connect_ports %v", c.MaxBodyMB, c.PreviewConnectPorts)
+	}
+	a := App{UID: 200001, Config: c}
+	if pa := previewApp(a, Preview{UID: 200002}); pa.UID != 200002 || pa.Config.MemoryLimitMB != 512 || !slices.Equal(pa.Config.ConnectPorts, []int{443}) {
+		t.Fatalf("preview without own limits: uid %d, memory %d, ports %v", pa.UID, pa.Config.MemoryLimitMB, pa.Config.ConnectPorts)
+	}
+	a.Config.PreviewMemoryMB, a.Config.PreviewConnectPorts = 128, []int{80}
+	if pa := previewApp(a, Preview{UID: 200002}); pa.Config.MemoryLimitMB != 128 || !slices.Equal(pa.Config.ConnectPorts, []int{80}) {
+		t.Fatalf("preview with own limits: memory %d, ports %v", pa.Config.MemoryLimitMB, pa.Config.ConnectPorts)
+	}
+	if a.Config.MemoryLimitMB != 512 {
+		t.Fatal("previewApp changed the app")
+	}
+
+	var ve *hosts.ValidationError
+	for _, tc := range []struct {
+		field string
+		set   func(*Config)
+	}{
+		{"preview_memory_mb", func(c *Config) { c.PreviewMemoryMB = 16 }},
+		{"preview_connect_ports", func(c *Config) { c.PreviewConnectPorts = []int{8081} }},
+		{"max_body_mb", func(c *Config) { c.MaxBodyMB = 10241 }},
+	} {
+		c := DefaultConfig(RuntimeNode)
+		tc.set(&c)
+		if err := c.Normalize(RuntimeNode, 8081); !errors.As(err, &ve) || ve.Field != tc.field {
+			t.Errorf("%s: %v", tc.field, err)
+		}
+	}
+	php := DefaultConfig(RuntimePHP)
+	php.MaxBodyMB = 50
+	if err := php.Normalize(RuntimePHP, 8081); err != nil || php.MaxBodyMB != 0 {
+		t.Fatalf("php: max_body_mb %d, %v", php.MaxBodyMB, err)
 	}
 }

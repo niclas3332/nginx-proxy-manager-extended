@@ -139,12 +139,14 @@ type AppConfig struct {
 
 // AppTarget is what nginx needs of an app (table apps): the port of its active instance (0 = none), the runtime
 // (node or php), the active version ("" = none) and, for PHP, the document root relative to the version's app
-// folder and the upload limit in MiB. Previews are the app's previews with a port and a version, by slug (P14).
+// folder and the upload limit in MiB, for Node.js the largest request body in MiB (MaxBodyMB, 0 = nginx's default
+// of 1). Previews are the app's previews with a port and a version, by slug (P14).
 type AppTarget struct {
 	Port                    int
 	Runtime                 string
 	VersionID, DocumentRoot string
 	UploadMaxMB             int
+	MaxBodyMB               int
 	Previews                []AppPreview
 }
 

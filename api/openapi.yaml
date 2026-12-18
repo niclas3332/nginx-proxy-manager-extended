@@ -980,6 +980,10 @@ components:
           type: integer
         limits:
           $ref: "#/components/schemas/AppLimitsBody"
+        max_body_mb:
+          description: Node.js only; 0 for PHP
+          format: int64
+          type: integer
         memory_limit_mb:
           format: int64
           type: integer
@@ -991,6 +995,18 @@ components:
           type: integer
         php:
           $ref: "#/components/schemas/AppPHPBody"
+        preview_connect_ports:
+          description: Empty = the app's connect_ports
+          items:
+            format: int64
+            type: integer
+          type:
+            - array
+            - "null"
+        preview_memory_mb:
+          description: 0 = memory_limit_mb of the app
+          format: int64
+          type: integer
         restart_policy:
           type: string
         start_command:
@@ -1013,6 +1029,9 @@ components:
         - memory_warn_mb
         - memory_limit_mb
         - memory_limit_seconds
+        - max_body_mb
+        - preview_memory_mb
+        - preview_connect_ports
         - php
         - keep_versions
       type: object
@@ -1039,6 +1058,10 @@ components:
           type: integer
         limits:
           $ref: "#/components/schemas/AppLimitsInputBody"
+        max_body_mb:
+          description: "Node.js: largest request body nginx passes to the app in MiB, 1–10240. Default 1 (nginx's default). Ignored for PHP (php.upload_max_mb)."
+          format: int64
+          type: integer
         memory_limit_mb:
           description: Restart the app when it stays above this memory use in MiB; 0 = off (default), else 32–65536. Node.js gets --max-old-space-size of 75 %.
           format: int64
@@ -1054,6 +1077,18 @@ components:
         php:
           $ref: "#/components/schemas/AppPHPInputBody"
           description: PHP only; ignored for Node.js
+        preview_connect_ports:
+          description: "Outgoing TCP ports of preview instances and preview builds (DNS on 53 always works). Omitted or empty: the app's connect_ports. Never the admin port."
+          items:
+            format: int64
+            type: integer
+          type:
+            - array
+            - "null"
+        preview_memory_mb:
+          description: Memory limit of every preview instance in MiB (restart above it for memory_limit_seconds); 0 = memory_limit_mb of the app (default), else 32–65536.
+          format: int64
+          type: integer
         restart_policy:
           description: "always (default) or on-failure: restart only after a crash."
           enum:
@@ -1359,6 +1394,31 @@ components:
           format: int64
           type: integer
       type: object
+    AppPreviewSampleBody:
+      additionalProperties: false
+      properties:
+        cpu_ratio:
+          format: double
+          type: number
+        processes:
+          format: int64
+          type: integer
+        rss:
+          description: Memory of the processes of the preview's own user in bytes
+          format: int64
+          type: integer
+        slug:
+          type: string
+        time:
+          format: date-time
+          type: string
+      required:
+        - slug
+        - time
+        - rss
+        - cpu_ratio
+        - processes
+      type: object
     AppResourcesBody:
       additionalProperties: false
       properties:
@@ -1391,14 +1451,21 @@ components:
         container:
           $ref: "#/components/schemas/AppsContainerBody"
         points:
-          description: Stored minutes of the range, oldest first (kept 7 days)
+          description: Stored minutes of the range, oldest first (kept 7 days); with the previews
           items:
             $ref: "#/components/schemas/AppMetricPointBody"
           type:
             - array
             - "null"
+        previews:
+          description: The last sample of every preview instance (its own user), by slug
+          items:
+            $ref: "#/components/schemas/AppPreviewSampleBody"
+          type:
+            - array
+            - "null"
         recent:
-          description: The last samples (every 5 s, up to 60), oldest first
+          description: The last samples (every 5 s, up to 60), oldest first; with the previews
           items:
             $ref: "#/components/schemas/AppSampleBody"
           type:
@@ -1407,6 +1474,7 @@ components:
       required:
         - points
         - recent
+        - previews
         - container
       type: object
     AppRuntimeBody:
@@ -14678,7 +14746,7 @@ paths:
         - apps
   /api/v1/apps/{id}/resources:
     get:
-      description: Memory (RSS of all processes of the app user) and CPU history of the range, the last samples and the container memory.
+      description: Memory (RSS of all processes of the app user and its preview users) and CPU history of the range, the last samples, the last sample of every preview and the container memory.
       operationId: get-app-resources
       parameters:
         - description: App ID or name

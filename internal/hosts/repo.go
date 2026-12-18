@@ -744,7 +744,7 @@ func (r *Repo) AppExists(ctx context.Context, q DBTX, id string) (bool, error) {
 }
 
 // AppTargets returns the nginx targets of all apps by app ID with their previews that have a port and a version. Of
-// config_json it reads only php.document_root and php.upload_max_mb (the json tags of apps.Config; hosts must not
+// config_json it reads only php.document_root, php.upload_max_mb and max_body_mb (the json tags of apps.Config; hosts must not
 // import apps). An app whose config_json cannot be read is logged and left out (its hosts answer 503, its preview
 // hosts 404), so one bad row does not stop every host from rendering.
 func (r *Repo) AppTargets(ctx context.Context, q DBTX) (map[string]AppTarget, error) {
@@ -759,7 +759,8 @@ func (r *Repo) AppTargets(ctx context.Context, q DBTX) (map[string]AppTarget, er
 			id, cfgJSON string
 			t           AppTarget
 			cfg         struct {
-				PHP struct {
+				MaxBodyMB int `json:"max_body_mb"`
+				PHP       struct {
 					DocumentRoot string `json:"document_root"`
 					UploadMaxMB  int    `json:"upload_max_mb"`
 				} `json:"php"`
@@ -772,7 +773,7 @@ func (r *Repo) AppTargets(ctx context.Context, q DBTX) (map[string]AppTarget, er
 			slog.Error("app config is unreadable: its hosts answer 503", "app", id, "error", err)
 			continue
 		}
-		t.DocumentRoot, t.UploadMaxMB = cfg.PHP.DocumentRoot, cfg.PHP.UploadMaxMB
+		t.DocumentRoot, t.UploadMaxMB, t.MaxBodyMB = cfg.PHP.DocumentRoot, cfg.PHP.UploadMaxMB, cfg.MaxBodyMB
 		out[id] = t
 	}
 	if err := rows.Err(); err != nil {

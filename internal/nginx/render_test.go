@@ -612,6 +612,12 @@ func TestRenderAppHost(t *testing.T) {
 	mustContain(t, "node app", text, "proxy_pass http://127.0.0.1:20001;", "if (!-f /run/npme/apps/"+appID+".up) { return 503; }",
 		"proxy_set_header Upgrade $http_upgrade;", "proxy_set_header X-NPME-Proxied 1;", "proxy_set_header X-Forwarded-Proto $npme_proto;")
 
+	if strings.Contains(text, "client_max_body_size") {
+		t.Errorf("node app with the default body size sets client_max_body_size:\n%s", text)
+	}
+	big := hosts.State{Hosts: []hosts.Host{h}, Apps: map[string]hosts.AppTarget{appID: {Port: 20001, Runtime: "node", VersionID: vid, MaxBodyMB: 200}}}
+	mustContain(t, "node app max_body_mb", string(mustRender(t, big, o)["http/"+idA+".conf"]), "client_max_body_size 200m;")
+
 	noWS := h
 	noWS.App = &hosts.AppConfig{AppID: appID}
 	if text := string(mustRender(t, hosts.State{Hosts: []hosts.Host{noWS}, Apps: node.Apps}, o)["http/"+idA+".conf"]); strings.Contains(text, "Upgrade") {

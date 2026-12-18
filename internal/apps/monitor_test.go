@@ -454,4 +454,22 @@ func TestMonitor(t *testing.T) {
 	if r := stopReason(blog); calls != 2 || r != StopMemoryGuard {
 		t.Fatalf("build guard without a site build: calls %d, blog %q", calls, r)
 	}
+
+	// A preview runs as its own uid: it has a sample of its own and counts toward its app.
+	pv := Preview{AppID: blog.ID, Slug: "feature-x", Branch: "feature/x"}
+	if err := svc.write(ctx, false, func(tx *sql.Tx) error { return svc.repo.PutPreview(ctx, tx, &pv) }); err != nil {
+		t.Fatal(err)
+	}
+	pv, err = svc.findPreview(ctx, blog.ID, "feature-x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proc(105, pv.UID, 40*MiB, 0)
+	tick(60)
+	if ps := m.Previews(blog.ID); len(ps) != 1 || ps[0].Slug != "feature-x" || ps[0].RSS != 40*MiB || ps[0].Processes != 1 {
+		t.Fatalf("preview samples: %+v", ps)
+	}
+	if s := last(blog); s.RSS != 60*MiB || s.Processes != 2 {
+		t.Fatalf("blog sample with its preview: %+v", s)
+	}
 }

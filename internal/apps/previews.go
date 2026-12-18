@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -30,9 +31,23 @@ import (
 // previewKey is the key of preview slug of app appID in the service's maps (ports, locks, mode runs, supervisors).
 func previewKey(appID, slug string) string { return appID + "~" + slug }
 
-// previewApp is app a as preview p runs it: the preview's own uid and only the variables marked preview.
+// previewMemoryLimitMB is the memory limit of the preview instances of an app with config c: preview_memory_mb,
+// else memory_limit_mb (0 = none).
+func previewMemoryLimitMB(c Config) int {
+	if c.PreviewMemoryMB > 0 {
+		return c.PreviewMemoryMB
+	}
+	return c.MemoryLimitMB
+}
+
+// previewApp is app a as preview p runs it: the preview's own uid, only the variables marked preview, and the
+// preview limits (preview_memory_mb as memory limit, preview_connect_ports as connect ports) where the app sets them.
 func previewApp(a App, p Preview) App {
 	a.UID = p.UID
+	a.Config.MemoryLimitMB = previewMemoryLimitMB(a.Config)
+	if len(a.Config.PreviewConnectPorts) > 0 {
+		a.Config.ConnectPorts = slices.Clone(a.Config.PreviewConnectPorts)
+	}
 	var env []EnvVar
 	for _, e := range a.Env {
 		if e.Preview {
@@ -326,7 +341,7 @@ func (s *Service) ReleaseFailedPreview(ctx context.Context, appID, slug string) 
 
 // RunPreviewBuild is RunBuild for a git build of preview slug of app appID: it runs as the preview uid under the
 // preview's key (the preview's tmp is not emptied and its uid not swept meanwhile; the memory guard of the preview
-// cancels it).
+// cancels it). A build command connects to the app's preview_connect_ports when it sets them.
 func (s *Service) RunPreviewBuild(ctx context.Context, appID, slug string, spec sandbox.Spec, stdin *os.File, out io.Writer) (Exit, error) {
 	if !s.available {
 		return Exit{}, ErrDisabled
@@ -348,6 +363,12 @@ func (s *Service) RunPreviewBuild(ctx context.Context, appID, slug string, spec 
 	p, err := s.findPreview(ctx, appID, slug)
 	if err != nil {
 		return Exit{}, err
+	}
+	if spec.Mode == sandbox.ModeBuild && len(a.Config.PreviewConnectPorts) > 0 {
+		// the build pipeline set the app's connect_ports; a preview build connects to the preview's (DNS stays)
+		ports := append(slices.Clone(a.Config.PreviewConnectPorts), 53)
+		slices.Sort(ports)
+		spec.ConnectPorts = slices.Compact(ports)
 	}
 	return s.runModeAs(ctx, previewKey(appID, slug), previewApp(a, p), spec, stdin, out)
 }
@@ -613,6 +634,24 @@ func (s *Service) previewRunsOf(appID string) []*appRun {
 		}
 	}
 	return out
+}
+
+// cancelPreviewHeavy cancels the running builds and extractions of the previews of an app (their own uids) with
+// ErrMemoryGuard and returns how many.
+func (s *Service) cancelPreviewHeavy(appID string) int {
+	s.mu.Lock()
+	var keys []string
+	for key := range s.heavy {
+		if strings.HasPrefix(key, appID+"~") {
+			keys = append(keys, key)
+		}
+	}
+	s.mu.Unlock()
+	n := 0
+	for _, key := range keys {
+		n += s.cancelHeavy(key)
+	}
+	return n
 }
 
 // stopPreviews asks every preview of an app to stop and returns the channels that close once they have.

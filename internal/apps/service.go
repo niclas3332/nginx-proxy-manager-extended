@@ -1451,7 +1451,7 @@ func (s *Service) update(ctx context.Context, actor Actor, ref string, in AppInp
 			return s.repo.Update(ctx, tx, a)
 		})
 	case nginxChange(old, a):
-		// nginx renders app hosts from the runtime kind, php.document_root and php.upload_max_mb: store them through
+		// nginx renders app hosts from the runtime kind, php.document_root, php.upload_max_mb and max_body_mb: store them through
 		// ChangeApps, so nginx follows at once (lock order s.mu → proxy).
 		err = s.hosts.ChangeApps(ctx, "app "+a.Name+" update", func(ctx context.Context, tx *sql.Tx, _ hosts.State) error {
 			if err := s.repo.Update(ctx, tx, a); err != nil {
@@ -1544,7 +1544,7 @@ func (s *Service) updated(ctx context.Context, ref string, in AppInput) (old, a 
 // nginxChange reports whether the change from old to a changes the nginx config of the app's hosts.
 func nginxChange(old, a App) bool {
 	return old.Runtime != a.Runtime || old.Config.PHP.DocumentRoot != a.Config.PHP.DocumentRoot ||
-		old.Config.PHP.UploadMaxMB != a.Config.PHP.UploadMaxMB
+		old.Config.PHP.UploadMaxMB != a.Config.PHP.UploadMaxMB || old.Config.MaxBodyMB != a.Config.MaxBodyMB
 }
 
 // idleLocked reports whether no instance of the app runs, starts or lingers (supervisor stopped or crashed). s.mu is

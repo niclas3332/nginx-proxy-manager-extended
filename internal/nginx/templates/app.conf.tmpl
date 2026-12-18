@@ -76,6 +76,10 @@ server {
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
     }
 {{- else}}
+{{- if gt .MaxBodyMB 1}}
+
+    client_max_body_size {{.MaxBodyMB}}m;
+{{- end}}
 
     location / {
 {{- template "previewgate" .}}

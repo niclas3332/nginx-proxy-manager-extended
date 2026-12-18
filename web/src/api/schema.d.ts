@@ -308,7 +308,7 @@ export interface paths {
         };
         /**
          * Get the memory and CPU use of an app
-         * @description Memory (RSS of all processes of the app user) and CPU history of the range, the last samples and the container memory.
+         * @description Memory (RSS of all processes of the app user and its preview users) and CPU history of the range, the last samples, the last sample of every preview and the container memory.
          */
         get: operations["get-app-resources"];
         put?: never;
@@ -4464,6 +4464,11 @@ export interface components {
             /** Format: int64 */
             keep_versions: number;
             limits: components["schemas"]["AppLimitsBody"];
+            /**
+             * Format: int64
+             * @description Node.js only; 0 for PHP
+             */
+            max_body_mb: number;
             /** Format: int64 */
             memory_limit_mb: number;
             /** Format: int64 */
@@ -4471,6 +4476,13 @@ export interface components {
             /** Format: int64 */
             memory_warn_mb: number;
             php: components["schemas"]["AppPHPBody"];
+            /** @description Empty = the app's connect_ports */
+            preview_connect_ports: number[] | null;
+            /**
+             * Format: int64
+             * @description 0 = memory_limit_mb of the app
+             */
+            preview_memory_mb: number;
             restart_policy: string;
             start_command: string;
             /** Format: int64 */
@@ -4493,6 +4505,11 @@ export interface components {
             limits?: components["schemas"]["AppLimitsInputBody"];
             /**
              * Format: int64
+             * @description Node.js: largest request body nginx passes to the app in MiB, 1–10240. Default 1 (nginx's default). Ignored for PHP (php.upload_max_mb).
+             */
+            max_body_mb?: number;
+            /**
+             * Format: int64
              * @description Restart the app when it stays above this memory use in MiB; 0 = off (default), else 32–65536. Node.js gets --max-old-space-size of 75 %.
              */
             memory_limit_mb?: number;
@@ -4508,6 +4525,13 @@ export interface components {
             memory_warn_mb?: number;
             /** @description PHP only; ignored for Node.js */
             php?: components["schemas"]["AppPHPInputBody"];
+            /** @description Outgoing TCP ports of preview instances and preview builds (DNS on 53 always works). Omitted or empty: the app's connect_ports. Never the admin port. */
+            preview_connect_ports?: number[] | null;
+            /**
+             * Format: int64
+             * @description Memory limit of every preview instance in MiB (restart above it for memory_limit_seconds); 0 = memory_limit_mb of the app (default), else 32–65536.
+             */
+            preview_memory_mb?: number;
             /**
              * @description always (default) or on-failure: restart only after a crash.
              * @enum {string}
@@ -4701,6 +4725,20 @@ export interface components {
              */
             upload_max_mb?: number;
         };
+        AppPreviewSampleBody: {
+            /** Format: double */
+            cpu_ratio: number;
+            /** Format: int64 */
+            processes: number;
+            /**
+             * Format: int64
+             * @description Memory of the processes of the preview's own user in bytes
+             */
+            rss: number;
+            slug: string;
+            /** Format: date-time */
+            time: string;
+        };
         AppResourcesBody: {
             /**
              * Format: double
@@ -4723,9 +4761,11 @@ export interface components {
              */
             readonly $schema?: string;
             container: components["schemas"]["AppsContainerBody"];
-            /** @description Stored minutes of the range, oldest first (kept 7 days) */
+            /** @description Stored minutes of the range, oldest first (kept 7 days); with the previews */
             points: components["schemas"]["AppMetricPointBody"][] | null;
-            /** @description The last samples (every 5 s, up to 60), oldest first */
+            /** @description The last sample of every preview instance (its own user), by slug */
+            previews: components["schemas"]["AppPreviewSampleBody"][] | null;
+            /** @description The last samples (every 5 s, up to 60), oldest first; with the previews */
             recent: components["schemas"]["AppSampleBody"][] | null;
         };
         AppRuntimeBody: {

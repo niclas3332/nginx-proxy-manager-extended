@@ -237,6 +237,9 @@ type appConfigInputBody struct {
 	MemoryWarnMB        int                `json:"memory_warn_mb" required:"false" doc:"Notify above this memory use in MiB; 0 = off (default), else 1–65536."`
 	MemoryLimitMB       int                `json:"memory_limit_mb" required:"false" doc:"Restart the app when it stays above this memory use in MiB; 0 = off (default), else 32–65536. Node.js gets --max-old-space-size of 75 %."`
 	MemoryLimitSeconds  int                `json:"memory_limit_seconds" required:"false" doc:"How long the app may stay above memory_limit_mb, 5–600. Default 30."`
+	MaxBodyMB           int                `json:"max_body_mb" required:"false" doc:"Node.js: largest request body nginx passes to the app in MiB, 1–10240. Default 1 (nginx's default). Ignored for PHP (php.upload_max_mb)."`
+	PreviewMemoryMB     int                `json:"preview_memory_mb" required:"false" doc:"Memory limit of every preview instance in MiB (restart above it for memory_limit_seconds); 0 = memory_limit_mb of the app (default), else 32–65536."`
+	PreviewConnectPorts []int              `json:"preview_connect_ports" required:"false" doc:"Outgoing TCP ports of preview instances and preview builds (DNS on 53 always works). Omitted or empty: the app's connect_ports. Never the admin port."`
 	PHP                 appPHPInputBody    `json:"php" required:"false" doc:"PHP only; ignored for Node.js"`
 	KeepVersions        int                `json:"keep_versions" required:"false" doc:"Versions kept, 1–20. Default 5. The live and the previous version are never removed."`
 }
@@ -268,16 +271,23 @@ type appConfigBody struct {
 	MemoryWarnMB        int           `json:"memory_warn_mb"`
 	MemoryLimitMB       int           `json:"memory_limit_mb"`
 	MemoryLimitSeconds  int           `json:"memory_limit_seconds"`
+	MaxBodyMB           int           `json:"max_body_mb" doc:"Node.js only; 0 for PHP"`
+	PreviewMemoryMB     int           `json:"preview_memory_mb" doc:"0 = memory_limit_mb of the app"`
+	PreviewConnectPorts []int         `json:"preview_connect_ports" doc:"Empty = the app's connect_ports"`
 	PHP                 appPHPBody    `json:"php"`
 	KeepVersions        int           `json:"keep_versions"`
 }
 
-func appConfigResponse(c apps.Config) appConfigBody {
+func appConfigResponse(c apps.Config, kind apps.RuntimeKind) appConfigBody {
+	if kind == apps.RuntimeNode && c.MaxBodyMB == 0 {
+		c.MaxBodyMB = 1 // stored before max_body_mb existed
+	}
 	return appConfigBody{
 		StartCommand: c.StartCommand, BuildCommand: c.BuildCommand, HealthPath: c.HealthPath, RestartPolicy: c.RestartPolicy,
 		StartTimeoutSeconds: c.StartTimeoutSeconds, StopTimeoutSeconds: c.StopTimeoutSeconds,
 		ConnectPorts: append([]int{}, c.ConnectPorts...), Limits: appLimitsBody(c.Limits),
 		MemoryWarnMB: c.MemoryWarnMB, MemoryLimitMB: c.MemoryLimitMB, MemoryLimitSeconds: c.MemoryLimitSeconds,
+		MaxBodyMB: c.MaxBodyMB, PreviewMemoryMB: c.PreviewMemoryMB, PreviewConnectPorts: append([]int{}, c.PreviewConnectPorts...),
 		PHP: appPHPBody(c.PHP), KeepVersions: c.KeepVersions,
 	}
 }
@@ -405,7 +415,7 @@ func appDeployResponse(dp apps.Deploy) appDeployBody {
 func appResponse(p authz.Principal, v apps.AppView, hl []hosts.Host) appBody {
 	b := appBody{
 		ID: v.ID, Name: v.Name, UID: v.UID, Runtime: appRuntimeBody{Kind: string(v.Runtime), Version: v.RuntimeVersion},
-		Config: appConfigResponse(v.Config), Env: make([]appEnvNameBody, 0, len(v.Env)),
+		Config: appConfigResponse(v.Config, v.Runtime), Env: make([]appEnvNameBody, 0, len(v.Env)),
 		State: string(v.State.State), StateSince: v.State.Since, DesiredState: v.DesiredState, StopReason: v.StopReason,
 		Restarts: v.State.Restarts, Port: v.Port, NextRestartAt: v.State.NextRestartAt, PreviousVersionID: v.PreviousVersionID,
 		Hosts: []appHostRefBody{}, DiskBytes: v.DiskBytes, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt,
@@ -692,11 +702,20 @@ func containerResponse(c apps.CgroupSample, prot sandbox.Protections) appsContai
 	return b
 }
 
+type appPreviewSampleBody struct {
+	Slug      string    `json:"slug"`
+	Time      time.Time `json:"time"`
+	RSS       int64     `json:"rss" doc:"Memory of the processes of the preview's own user in bytes"`
+	CPURatio  float64   `json:"cpu_ratio"`
+	Processes int       `json:"processes"`
+}
+
 type appResourcesOutput struct {
 	Body struct {
-		Points    []appMetricPointBody `json:"points" doc:"Stored minutes of the range, oldest first (kept 7 days)"`
-		Recent    []appSampleBody      `json:"recent" doc:"The last samples (every 5 s, up to 60), oldest first"`
-		Container appsContainerBody    `json:"container"`
+		Points    []appMetricPointBody   `json:"points" doc:"Stored minutes of the range, oldest first (kept 7 days); with the previews"`
+		Recent    []appSampleBody        `json:"recent" doc:"The last samples (every 5 s, up to 60), oldest first; with the previews"`
+		Previews  []appPreviewSampleBody `json:"previews" doc:"The last sample of every preview instance (its own user), by slug"`
+		Container appsContainerBody      `json:"container"`
 	}
 }
 
@@ -1353,7 +1372,7 @@ func registerApps(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "get-app-resources", Method: http.MethodGet, Path: "/api/v1/apps/{id}/resources",
 		Summary: "Get the memory and CPU use of an app", Tags: []string{tag},
-		Description: "Memory (RSS of all processes of the app user) and CPU history of the range, the last samples and the container memory.",
+		Description: "Memory (RSS of all processes of the app user and its preview users) and CPU history of the range, the last samples, the last sample of every preview and the container memory.",
 	}, OpMeta{Scope: read}, func(ctx context.Context, in *appResourcesInput) (*appResourcesOutput, error) {
 		a, err := appFor(ctx, d, in.ID, read)
 		if err != nil {
@@ -1371,6 +1390,10 @@ func registerApps(h huma.API, d Deps) {
 		out.Body.Recent = make([]appSampleBody, 0, len(rv.Recent))
 		for _, s := range rv.Recent {
 			out.Body.Recent = append(out.Body.Recent, appSampleBody(s))
+		}
+		out.Body.Previews = make([]appPreviewSampleBody, 0, len(rv.Previews))
+		for _, p := range rv.Previews {
+			out.Body.Previews = append(out.Body.Previews, appPreviewSampleBody{Slug: p.Slug, Time: p.Time, RSS: p.RSS, CPURatio: p.CPURatio, Processes: p.Processes})
 		}
 		_, _, prot := d.Apps.Status()
 		out.Body.Container = containerResponse(rv.Container, prot)

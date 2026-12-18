@@ -313,6 +313,7 @@ type appView struct {
 	AppsDir             string // PHP: symlinks below it are checked (disable_symlinks from=)
 	Websockets          bool
 	UploadMaxMB         int
+	MaxBodyMB           int  // Node: client_max_body_size in MiB; 0 or 1 = nginx's default (no line)
 	ClearAuth, CFHeader bool // as in locationView
 	Preview             *previewView
 }
@@ -664,6 +665,9 @@ func (r *renderer) appHostView(h hosts.Host, v serverView) (appView, error) {
 	av.Target = "127.0.0.1:" + strconv.Itoa(t.Port)
 	switch t.Runtime {
 	case "node":
+		if err := nodeView(&av, t); err != nil {
+			return appView{}, err
+		}
 	case "php":
 		if err := r.phpView(&av, t); err != nil {
 			return appView{}, err
@@ -690,6 +694,9 @@ func (r *renderer) appPreviewView(h hosts.Host, v serverView) (appView, error) {
 	}
 	switch t.Runtime {
 	case "node":
+		if err := nodeView(&av, t); err != nil {
+			return appView{}, err
+		}
 	case "php":
 		if err := r.phpView(&av, t); err != nil {
 			return appView{}, err
@@ -725,6 +732,15 @@ func previewMap(h hosts.Host) previewView {
 		Var:         "npme_pv_" + strings.ReplaceAll(h.ID, "-", ""),
 		DomainRegex: regexp.QuoteMeta(strings.TrimPrefix(h.Domains[0], "*.")),
 	}
+}
+
+// nodeView sets the Node.js fields of an app host view: the largest request body (app max_body_mb, 1–10240 MiB).
+func nodeView(av *appView, t hosts.AppTarget) error {
+	if t.MaxBodyMB < 0 || t.MaxBodyMB > 10240 {
+		return &hosts.ValidationError{Field: "app.max_body_mb", Reason: "must be between 1 and 10240"}
+	}
+	av.MaxBodyMB = t.MaxBodyMB
+	return nil
 }
 
 // phpView sets the PHP fields of an app host view and checks the document root (the caller adds it to Root).
