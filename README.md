@@ -726,7 +726,7 @@ Limits:
 
 ## Import from Nginx Proxy Manager
 
-npme can import your Nginx Proxy Manager (NPM) setup. Open the **Import** page in the web UI. NPM itself is never changed.
+npme can import your Nginx Proxy Manager (NPM) setup. Open the **Import** page (Administration) in the web UI. NPM itself is never changed.
 
 The import needs the scopes `settings:write`, `hosts:write`, `hosts:snippets` and `certs:write` (a user with full admin has them). It is not available through MCP.
 
@@ -747,7 +747,7 @@ Disabled objects stay disabled. Hosts get their first domain as name, streams ar
 
 ### Get your data into npme
 
-Choose one of three sources.
+Choose one of four sources.
 
 1. **Archive.** Stop NPM, create the archive, then start NPM again. Run this in NPM's appdata folder (the folder that holds `data` and `letsencrypt`):
 
@@ -765,7 +765,13 @@ Choose one of three sources.
    `/import` is the default; change it with `NPME_IMPORT_PATH`.
 3. **Database.** If NPM uses MySQL, MariaDB or PostgreSQL, enter host, port, user, password and database name. The password is used once and not stored. The connection uses no verified TLS: PostgreSQL uses TLS without certificate checks when the server offers it, MySQL/MariaDB uses none. Use it inside a trusted network (for example NPM's Docker network). Certificate files still come from an archive or the folder.
 
-Stop NPM before you copy its folder or database, or use an archive made while NPM is stopped. A copy of a running database may miss the last changes.
+4. **NPM API.** npme logs in to the admin interface of a running NPM 2 and reads its configuration. Enter the URL (the address of NPM's admin interface, usually `http://<host>:81`, optionally with a path prefix), the e-mail and the password of an NPM admin, and the 2FA code when NPM asks for it. The login is used for this one request only and not stored. NPM does not need to be stopped. npme follows no redirects (use the direct address of NPM, not an address behind another proxy), checks TLS certificates normally, and refuses an address that does not answer like NPM 2. The limits of NPM's API:
+   - **Uploaded (custom) certificates are blocked:** the API does not return their private key. Upload the certificate in npme after the import, or use the database or folder source.
+   - **Let's Encrypt certificates** come with their chain and key. If the download fails for one, npme orders it again like for a certificate without files.
+   - **DNS-challenge certificates** are imported as uploaded certificates (warning `dns_credentials_not_exported`): the API does not return the DNS credentials. Create a DNS credential in npme and switch the certificate to DNS validation before it expires.
+   - **Access list passwords** are not returned: the users are skipped with a warning (`user_skipped`); set their passwords in npme.
+
+For the first three sources, stop NPM before you copy its folder or database, or use an archive made while NPM is stopped. A copy of a running database may miss the last changes.
 
 If the Import page shows that files could not be read, give npme read access to NPM's `letsencrypt` folder (it is root-only by default), or upload an archive.
 
@@ -804,6 +810,204 @@ Custom nginx snippets are imported as they are. NPM paths and variables that npm
 2. Test npme on its own IP address or on other ports. Streams on ports that NPM still holds are blocked.
 3. Switch traffic: stop NPM and forward ports 80 and 443 to npme (or change the router). After NPM is stopped, open the source on the Import page again to import the blocked streams.
 4. To go back, switch the traffic back to NPM.
+
+## Backups and restore
+
+npme backs itself up. A backup is one file (`npme-<date>T<time>Z-<kind>.npmebak`) in the backup folder (`/data/backups`, or `NPME_BACKUP_DIR`). Open **Backups** (Administration) in the web UI to create, download, upload, delete and restore backups and to set the schedule.
+
+**A backup can only be read with the master key it was made with.** Keep the master key (or its file) somewhere other than the backup folder, for example in your password manager. If you lose the master key, every backup is useless: nobody can open it, not even you.
+
+### What is in a backup
+
+In the backup:
+
+- The whole configuration: hosts, certificates with their keys, DNS credentials, access lists, networks, proxy profiles, users, passkeys, API tokens, settings, notification channels and rules, uptime monitors and status pages, sites, apps (their settings, not their files), git sources, builds, the audit log and the security findings. Secrets stay encrypted inside the file, like in the database.
+- The files of your static sites (all versions).
+- Optional: the analytics data (requests, rollups, errors). It can be large, so it is off by default. The daily salts of the visitor counts are never included.
+
+Not in a backup:
+
+- App files, app data and runtimes. A backup keeps the app records, but not what lies in `/data/apps` and `/data/runtimes`. Copy the folders `apps/*/data` of your data folder (the data of your apps) yourself, for example with `rsync`. After a restore on a new instance, apps whose files are missing are stopped and their versions are marked failed: deploy them again (git sources build again with one click) and install the runtimes again.
+- Sessions (everybody logs in again), the raw uptime check results (the hourly values and incidents are kept), the notification history and send queue (a restored queue would send old messages again), certificate files on disk (npme writes them again from the database), downloaded GeoIP files, build caches and the backup folder itself.
+
+### Encryption
+
+Every backup is encrypted with [age](https://age-encryption.org) (passphrase mode); the passphrase is your master key. Nothing in the file is readable without it, and the file name says nothing about the content. To look inside a backup without npme, install `age` and run
+
+```sh
+age -d npme-20261218T033000Z-scheduled.npmebak | tar -tz
+```
+
+Enter the master key when `age` asks for the passphrase. The archive holds `config/<table>.jsonl`, `analytics/<table>.jsonl`, `files/sites/...` and `manifest.json` (the last entry; a file without it was cut off and is refused).
+
+### Schedule and retention
+
+Default: a backup every night at 03:30 (server time zone), the newest 7 scheduled backups are kept, analytics not included. Change it on the Backups page (Schedule: off, daily or weekly; time; weekday; keep 1 to 365; include analytics) or with `PUT /api/v1/settings/backups`. After a scheduled backup succeeded, npme deletes the scheduled backups beyond the keep count. Manual backups, backups made before a restore and uploaded backups are never deleted by npme: delete them yourself. If npme was down at the planned time and the last scheduled backup is older than the period plus one hour, it makes a backup 5 minutes after the start.
+
+Disk space: before a backup npme estimates its size (database files plus site files, a bit more than the compressed result) and needs that much plus 256 MiB free in the backup folder; otherwise the backup is refused (507 `storage_full`) and the event `backup.failed` is sent. The backups page shows the used and free space. Only one backup or restore preparation runs at a time (409 `backup_busy`).
+
+### Backup folder (`NPME_BACKUP_DIR`)
+
+By default backups are in `/data/backups`, on the same disk as the data: a broken disk takes both. Put them on another disk with `NPME_BACKUP_DIR`: an absolute path inside the container, outside `NPME_DATA_DIR` and `NPME_RUN_DIR`, writable for the npme user (uid 10001 in the Compose files). Compose example with a second volume:
+
+```yaml
+services:
+  npme:
+    volumes:
+      - npme-data:/data
+      - /srv/npme-backups:/backups   # the folder must be writable for uid 10001
+    environment:
+      NPME_BACKUP_DIR: /backups
+```
+
+On Unraid, add a Path (container path `/backups`, for example to a share on the array) and set the variable `NPME_BACKUP_DIR` to `/backups`.
+
+Download the backups you care about and keep them off the server too. Download needs the scope `config:export-secrets` (the file holds every secret, encrypted with the master key).
+
+### Command line
+
+```sh
+docker exec npme npme backup              # manual backup of the running instance, prints the file name
+docker exec npme npme backup --analytics  # with analytics
+```
+
+### Restore
+
+A restore replaces the whole configuration of the instance, including users, API tokens and passkeys, with the content of the backup. Before it starts, npme makes a backup of the current state (kind "Before restore"). Port 8081 goes back to `NPME_ADMIN_ALLOW` (so you cannot lock yourself out), and everybody logs in again.
+
+**From the web UI.** Backups → **Restore** next to the file. npme checks the backup (it needs the master key of this instance and must not come from a newer npme), shows what it contains, and asks you to type `restore`. Then it makes the safety backup, stops its own server and starts again in the same container (no restart policy needed). The page waits and sends you to the login page. A restore needs a login session with `settings:write`: API tokens and MCP cannot restore, because a restore replaces the tokens. If the restored configuration fails the nginx test, nginx keeps running with its last working configuration; check the log.
+
+**From the command line** (npme stopped, for example when the web UI does not start). Stop the container and run the image once with the volumes of the container. The image starts `npme`, so the argument is `restore`:
+
+```sh
+docker stop npme
+docker run --rm --volumes-from npme --user 10001 \
+  -v "$PWD/secrets/master_key:/run/secrets/npme_master_key:ro" \
+  -e NPME_MASTER_KEY_FILE=/run/secrets/npme_master_key \
+  ghcr.io/niclas3332/nginx-proxy-manager-extended:latest \
+  restore npme-20261218T033000Z-scheduled.npmebak --yes
+docker start npme
+```
+
+- `--user` must be the owner of `/data`: 10001 with the Compose files, `99:100` on Unraid (container `nginx-proxy-manager-extended`). Give the file name from the backup folder, or a path inside the container.
+- Without `--yes` the command asks `Type "restore" to continue:` and needs a terminal (`-it`). With `--yes` it does not ask.
+- With `NPME_BACKUP_DIR`, add `-e NPME_BACKUP_DIR=/backups`. `--volumes-from` also mounts the backup volume.
+- With PostgreSQL, also set the database like the container does: `-e NPME_DB_DRIVER=postgres`, the DSN file (`-v "$PWD/secrets/db_dsn:/run/secrets/npme_db_dsn:ro" -e NPME_DB_DSN_FILE=/run/secrets/npme_db_dsn`) and the Compose network of the database (`--network <project>_default`).
+- Add `--analytics` to restore the analytics data too (the backup must contain it).
+- The command takes the lock `/data/npme.lock`. While npme runs, it refuses and says so.
+
+A restore that was confirmed in the web UI but did not finish (npme was stopped) is finished first, at the next start of npme or by `npme restore`.
+
+**On a new instance.** Start the new instance with the same master key as the old one, claim it with the setup code (Compose and Unraid steps: [setup guide](docs/setup.md)), upload the backup file on the Backups page and restore it (or copy the file into the backup folder and run the command above). The users, tokens and passkeys of the backup replace the account you just created; log in with the old account. There is no restore before the claim: it would be an upload endpoint without login.
+
+**Other versions and databases.** A backup of an older npme is migrated while it is restored. A backup from a newer npme is refused (`backup_version_unsupported`): update npme first. Backups also move between SQLite and PostgreSQL in both directions: restore a SQLite backup into an instance that uses PostgreSQL and the other way round.
+
+### REST, scopes, errors
+
+| Operation | Needs |
+| --- | --- |
+| List and show backups, read the schedule, create a backup | `config:export` |
+| Download a backup | `config:export-secrets` |
+| Upload (up to 8 GiB) and delete a backup, change the schedule | `settings:write` |
+| Prepare, confirm, cancel and show a restore | `settings:write` and a login session (no tokens) |
+
+Paths: `GET`/`POST /api/v1/backups`, `GET`/`DELETE /api/v1/backups/{name}`, `GET /api/v1/backups/{name}/download`, `POST /api/v1/backups/upload`, `GET`/`PUT /api/v1/settings/backups`, `POST /api/v1/backups/{name}/restore-preparation`, `GET`/`DELETE /api/v1/backups/restore`, `POST /api/v1/backups/restore/confirm`. Error codes: `backup_not_found` (404), `backup_busy` (409), `backup_invalid` (422, damaged or cut-off file), `backup_key_mismatch` (422, wrong master key), `backup_version_unsupported` (422), `restore_not_prepared` (409), `storage_full` (507), `analytics_unavailable` (503). Audit actions: `backup.created`, `backup.deleted`, `backup.downloaded`, `backup.uploaded`, `backup.restore_requested`, `backup.restored`, `settings.backups_updated`. If a scheduled or manual backup fails, npme sends the event `backup.failed` (see [Notifications](#rules)); the next successful backup ends it. Metrics: `npme_backup_last_success_timestamp_seconds` (0 = never), `npme_backup_last_size_bytes`, `npme_backup_runs_total{kind,result}` (kind `manual`, `scheduled` or `pre_restore`, result `success` or `failed`) and `npme_backups_bytes` (total size of the backup folder). Alert when no backup succeeded for two days:
+
+```yaml
+- alert: NpmeBackupOld
+  expr: time() - npme_backup_last_success_timestamp_seconds > 2 * 86400
+```
+
+The tools `list_backups`, `get_backup`, `create_backup`, `delete_backup`, `get_backup_settings` and `update_backup_settings` are in the [MCP server](#mcp-server-ai-agents); download, upload and restore are not.
+
+## Config export and import (YAML)
+
+For a readable copy of your hosts (to keep in version control, to compare, or to move hosts to another instance) npme exports and imports one YAML file. It is not a backup: it has no users, tokens, settings or sites. Use backups for a full copy. In the web UI: **Export / import** (Administration).
+
+What the file contains (`apiVersion: npme/v1`, `kind: Config`): networks, proxy profiles, access lists, DNS credentials, certificates and hosts of the kinds `proxy`, `redirect`, `dead` (404) and `stream`. Not included: users, tokens, passkeys, the audit log, notifications, uptime, status pages, sites, apps, git sources and feature settings, and hosts of the kinds `site`, `app`, `admin` and `status` (they depend on objects that YAML does not carry; the export lists them under `skipped`). Backups do carry them.
+
+```yaml
+apiVersion: npme/v1
+kind: Config
+exported_at: 2026-12-18T09:30:00Z
+npme_version: 0.1.0
+secrets: false
+access_lists:
+  - name: office
+    satisfy: any
+    users:
+      - username: alice
+    rules:
+      - action: allow
+        cidr: 192.0.2.0/24
+dns_credentials:
+  - name: cloudflare-main
+    provider: cloudflare
+    values_omitted: true
+certificates:
+  - name: example-wildcard
+    source: acme
+    domains: ["*.example.test", "example.test"]
+    challenge: dns
+    dns_credential: cloudflare-main
+    pem_omitted: true
+hosts:
+  - name: app
+    kind: proxy
+    domains: ["app.example.test"]
+    proxy:
+      scheme: http
+      forward_host: 192.0.2.10
+      forward_port: 3000
+      websockets: true
+    access_list: office
+    certificate: example-wildcard
+    network:
+      mode: everyone
+    tls:
+      force_https: true
+      http2: true
+    snippet_omitted: true
+```
+
+Field names are the names of the REST API. Objects refer to each other by **name**, never by ID (`access_list: office`). A host with `proxy_profiles` absent uses all enabled profiles, `proxy_profiles: []` none.
+
+### Secrets
+
+The default export holds no secret: DNS credentials have `values_omitted: true`, certificates `pem_omitted: true` (only `not_after` stays), access-list users have no password hash and snippets are left out (`snippet_omitted: true`). With `secrets=true` the file contains DNS values, certificate PEM and private keys, bcrypt password hashes and snippets **in plain text**; this needs `config:export-secrets`, and you must treat the file like the master key. The export of any kind is written to the audit log (`config.exported`), never the content.
+
+### Import rules
+
+The import only merges: it never deletes anything. Each object of the file is matched to an existing one:
+
+| Object | Matched by |
+| --- | --- |
+| Networks, proxy profiles, access lists, DNS credentials | name |
+| Certificates | name; else source and domains |
+| Proxy, redirect and 404 hosts | kind and domains |
+| Streams | listen port and protocol |
+
+Every item gets a status: `new`, `update` (the object is replaced as a whole, like a `PUT`), `unchanged` or `blocked`. Snippets that the file leaves out (`snippet_omitted`) and access-list users without a password keep what npme has stored. Certificates and DNS credentials are only created, never changed: a difference is a warning (`certificate_differs`, `dns_credential_differs`). A new ACME certificate without PEM is ordered after the import (`cert_reissue`).
+
+Blocking items (the whole import then answers 422 `config_import_blocked` and nothing is saved): `domain_conflict` (the domains overlap another host), `reference_missing` (a name that is neither in the file nor in npme), `access_list_password_missing` (a new user without password), `dns_credential_values_missing` (a new credential without values), `certificate_unavailable` (a new uploaded certificate without PEM), `admin_host_dependency` (the change touches the network, access list or certificate that the admin host uses), `kind_not_supported`, `duplicate_name`, `port_conflict` and `reference_blocked`. Everything that is not blocked is saved in one change with one nginx test and one reload; if the nginx test fails, nothing is saved. The result of `dry_run=true` lists every item and shows the nginx config diff. A document is at most 4 MiB, must be one YAML document and may not use anchors or aliases.
+
+Needs `settings:write`, `hosts:write`, `hosts:snippets` and `certs:write` (all resources). Audit: `config.imported` and one entry per object.
+
+```sh
+# export (the YAML is in the field "yaml" of the JSON answer)
+curl -sS -H "Authorization: Bearer $NPME_TOKEN" \
+  "https://npme.example.test/api/v1/config/export" | jq -r .yaml > npme-config.yaml
+# a single host: ?host_id=<id>; with secrets: ?secrets=true (needs config:export-secrets)
+
+# check an import without saving anything
+jq -Rs '{yaml: .}' npme-config.yaml | curl -sS -X POST -H "Authorization: Bearer $NPME_TOKEN" \
+  -H "Content-Type: application/json" --data @- \
+  "https://npme.example.test/api/v1/config/import?dry_run=true"
+
+# apply it: the same call without dry_run
+```
+
+The MCP tools `export_config` and `import_config` do the same (see [MCP server](#mcp-server-ai-agents)); agents should always call `import_config` with `dry_run=true` first.
 
 ## Tracking and analytics
 
@@ -870,9 +1074,27 @@ curl -sk -H 'Authorization: Bearer npme_...' 'https://<host>:8081/api/v1/analyti
 
 IP geolocation by DB-IP, https://db-ip.com, licensed CC BY 4.0. `npme` downloads the free DB-IP Lite city and ASN databases to `<data>/geoip` at start and checks once a day for a new monthly release (only while analytics storage is on). To use MaxMind GeoLite2 instead, set `NPME_MAXMIND_ACCOUNT_ID` and `NPME_MAXMIND_LICENSE_KEY` (free MaxMind account). `NPME_GEOIP=off` turns the downloads off; databases that are already in `<data>/geoip` (`city.mmdb`, `asn.mmdb`, MaxMind DB format) are still used. Without a database, the geo fields stay empty.
 
+### Importing history from accesslog-collector
+
+If an accesslog-collector instance has the request history of your old setup, npme can add it to the analytics, so charts reach back before npme. Open **Import** (Administration) and use the card **Accesslog-collector**.
+
+1. Enter the URL of the collector's API. npme reads its hosts through that API (`GET /api/hosts`, `GET /api/logs`); it never touches the collector's database.
+2. Match every collector host to an npme host (npme suggests hosts with the same domain) or choose **Skip**. The matching lives for one hour.
+3. Choose the days (whole UTC days) and start. The import runs in the background, one UTC day at a time; the page shows the progress.
+
+Rules:
+
+- **Only days before npme's own data are imported.** The day on which npme stored its first request, and every later day, are never imported: they would be counted twice. The page shows the first day that is already counted.
+- **The start date decides what is possible later.** npme remembers how far it imported each source. Days before the start date you chose cannot be imported later for that source: a skipped range stays a gap. The default start date is the first day of the collector's data.
+- Each row goes through the privacy level of the npme host it is stored for (`off` skips it, `anonymous` and `no_ip` shorten or drop the address; with the level "anonymize after" the address is shortened after that time), and bots are dropped when your settings say so. Visitor counts per day work; the salt for them is kept in memory during the import and never stored.
+- The counts shown (**queued**) are rows npme handed to its writer, not a guarantee that each one is stored. Rows the page calls skipped have no matching host, an unusable timestamp or the privacy level `off`.
+- Imported rows do not go to the live view or to the request metrics. Raw rows are kept for the raw retention (default 30 days); the daily values stay.
+- One import runs at a time (409 `accesslog_import_running`), and one range per instance: a day that an earlier import already covered is not imported again, also not from another collector. Cancel stops after the current day; start again to continue. After a restart, npme removes the unfinished day and imports it again whole.
+- Needs `settings:write`. Audit: `accesslog_import.completed`. It is not available through MCP. Paths: `POST`/`GET`/`DELETE /api/v1/import/accesslog` (open, show, discard) and `POST /api/v1/import/accesslog/run`.
+
 ## Metrics
 
-`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the site metrics (`npme_site_deploys_total{source,result}` with source `upload`, `upload_url`, `push`, `release` or `git` and result `ok` or `failed`, `npme_site_release_checks_total{result}` with result `not_modified`, `unchanged`, `deployed`, `failed`, `rate_limited` or `skipped`, `npme_site_storage_bytes` for the stored versions of all sites), the app metrics (`npme_app_up{app}` is 1 while the app runs and is healthy, `npme_app_memory_bytes{app}`, `npme_app_cpu_ratio{app}` in cores, `npme_app_processes{app}`, `npme_app_restarts_total{app,reason}` with reason `crash`, `start_timeout`, `unhealthy` or `memory`, `npme_app_builds_total{result}` with result `ok` or `failed`, `npme_app_guard_stops_total`; `app` is the app name), the git build metrics (`npme_builds_total{target,result}` with target `site` or `app` and result `succeeded`, `failed`, `cancelled` or `superseded`, `npme_build_duration_seconds{target}` (histogram), `npme_build_queue_length`, `npme_git_polls_total{result}` with result `unchanged`, `changed` or `failed`, `npme_git_webhooks_total{result}` with result `accepted`, `ignored`, `bad_signature`, `unknown` or `rate_limited`, `npme_previews{target}`), the container memory (`npme_container_memory_working_set_bytes`, and `npme_container_memory_limit_bytes` when the container has a memory limit; cgroup v2 only), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`), the security metrics (`npme_security_findings{severity}`, `npme_security_scans_total{result}` with result `ok` or `failed`, `npme_security_last_success_timestamp_seconds`, see [Security scanning](#security-scanning)) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
+`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the site metrics (`npme_site_deploys_total{source,result}` with source `upload`, `upload_url`, `push`, `release` or `git` and result `ok` or `failed`, `npme_site_release_checks_total{result}` with result `not_modified`, `unchanged`, `deployed`, `failed`, `rate_limited` or `skipped`, `npme_site_storage_bytes` for the stored versions of all sites), the app metrics (`npme_app_up{app}` is 1 while the app runs and is healthy, `npme_app_memory_bytes{app}`, `npme_app_cpu_ratio{app}` in cores, `npme_app_processes{app}`, `npme_app_restarts_total{app,reason}` with reason `crash`, `start_timeout`, `unhealthy` or `memory`, `npme_app_builds_total{result}` with result `ok` or `failed`, `npme_app_guard_stops_total`; `app` is the app name), the git build metrics (`npme_builds_total{target,result}` with target `site` or `app` and result `succeeded`, `failed`, `cancelled` or `superseded`, `npme_build_duration_seconds{target}` (histogram), `npme_build_queue_length`, `npme_git_polls_total{result}` with result `unchanged`, `changed` or `failed`, `npme_git_webhooks_total{result}` with result `accepted`, `ignored`, `bad_signature`, `unknown` or `rate_limited`, `npme_previews{target}`), the container memory (`npme_container_memory_working_set_bytes`, and `npme_container_memory_limit_bytes` when the container has a memory limit; cgroup v2 only), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`), the backup metrics (`npme_backup_last_success_timestamp_seconds`, `npme_backup_last_size_bytes`, `npme_backup_runs_total{kind,result}`, `npme_backups_bytes`, see [Backups and restore](#backups-and-restore)), the security metrics (`npme_security_findings{severity}`, `npme_security_scans_total{result}` with result `ok` or `failed`, `npme_security_last_success_timestamp_seconds`, see [Security scanning](#security-scanning)) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
 
 `/metrics` needs a session or a token with the `metrics:read` scope on all resources (included in the `analytics-readonly` preset). `NPME_METRICS_PUBLIC=1` serves it without authentication on the admin port only (`NPME_ADMIN_ALLOW` still applies); through an admin host, `/metrics` always needs `metrics:read`. When the admin port is limited to this machine (see [Security](#security)), scrape `https://<admin domain>/metrics` with a token instead.
 
@@ -931,6 +1153,7 @@ A rule connects event types, an optional host filter and one or more channels. A
 | `app.deploy_failed` | App deploy failed | warning | yes (hosts that serve the app) | app ID |
 | `git.source_failed` | Git repository unreachable | warning | yes (hosts that serve the site or app) | git source ID |
 | `security.vulnerabilities_found` | New vulnerabilities found | critical, warning or info (the worst new finding) | yes (hosts that serve the site or app) | target and scan |
+| `backup.failed` | Backup failed | warning | no | `backup` |
 
 - **Certificate order failed** covers issuing and renewal. **Certificate expiring** is checked every 6 hours; the **Notifications** card on the **Settings** page sets how many days before expiry it starts (1 to 60, default 14). Let's Encrypt certificates renew about 30 days before expiry, so this event means renewal has failed for weeks. Uploaded certificates are never renewed, so for them it is the main warning.
 - **Login from a new IP address** is sent when a user signs in from an address that this user has not used before (IPv6: another /64). The first login of a user and the first login after the upgrade are recorded without a message. Addresses unused for 365 days are forgotten.
@@ -1214,7 +1437,7 @@ Privacy: a block stores the blocked IP address (nginx needs it) at **every** pri
 
 npme serves the Model Context Protocol at `/mcp` (Streamable HTTP, stateless, JSON responses, POST only), on the admin port and through the admin host. Every tool runs one REST operation in process, so permissions, validation, errors and the audit log are the same as for the REST API.
 
-Tools by group (an agent only sees the tools its token allows):
+npme has 166 tools. Tools by group (an agent only sees the tools its token allows):
 
 | Group | Tools |
 |---|---|
@@ -1237,11 +1460,11 @@ Tools by group (an agent only sees the tools its token allows):
 | Scanner | `get_scanner_status`, `list_scanner_blocks`, `block_ip`, `unblock_ip`, `get_scanner_settings`, `update_scanner_settings` |
 | System | `list_audit`, `nginx_status`, `nginx_config`, `get_me`, `list_token_scopes` |
 
-Not available through MCP: tokens, login and sessions, the live view, CSV export, backup download, upload and restore, the NPM importer and Web Push subscriptions (they need a browser or a file). Archive uploads (use `create_site_upload_url` or `create_app_upload_url` and let the agent upload with `curl`), the live app log and the live build log are not tools. Trusting an SSH host key needs the web UI (a logged-in user); a new webhook secret needs the web UI or REST.
+Not available through MCP: tokens, login and sessions, the live view, CSV export, backup download, upload and restore, the NPM importer, the accesslog-collector import and Web Push subscriptions (they need a browser or a file). Archive uploads (use `create_site_upload_url` or `create_app_upload_url` and let the agent upload with `curl`), the live app log and the live build log are not tools. Trusting an SSH host key needs the web UI (a logged-in user); a new webhook secret needs the web UI or REST.
 
 ### Token
 
-Create a token on the Tokens page with the preset "AI agent". It has no sensitive scopes. It does include `scanner:write`, so the agent can block and unblock IP addresses, `logs:read`, so it can read errors, error incidents and the scanner state, and `sites:write`, so it can create and change sites and their GitHub release source (`sites:deploy` is included too: it can upload, activate and roll back versions; `sites:delete` is sensitive and not included). It also has `apps:read`, `apps:write` and `apps:deploy`: with apps on, it can create, change, start and deploy apps and install runtimes, so it can run code inside the app sandbox (`apps:delete` is sensitive and not included). Grant sensitive scopes (for example `hosts:delete`, `certs:delete`, `hosts:snippets` or `settings:write`) only on purpose. `get_me` shows what the token may do.
+Create a token on the Tokens page with the preset "AI agent". It has no sensitive scopes. It does include `scanner:write`, so the agent can block and unblock IP addresses, `logs:read`, so it can read errors, error incidents and the scanner state, and `sites:write`, so it can create and change sites and their GitHub release source (`sites:deploy` is included too: it can upload, activate and roll back versions; `sites:delete` is sensitive and not included). It also has `apps:read`, `apps:write` and `apps:deploy`: with apps on, it can create, change, start and deploy apps and install runtimes, so it can run code inside the app sandbox (`apps:delete` is sensitive and not included). `config:export` is included too: the agent can export the YAML configuration without secrets and can list, show and create backups (downloading a backup needs the sensitive `config:export-secrets`). Grant sensitive scopes (for example `hosts:delete`, `certs:delete`, `hosts:snippets` or `settings:write`) only on purpose. `get_me` shows what the token may do.
 
 ### URL
 
@@ -1366,6 +1589,7 @@ Before the instance is claimed, there is nothing to reset: restart the container
 | `NPME_METRICS_PUBLIC` | `0` | `1` serves `/metrics` without authentication (the admin allowlist still applies). |
 | `NPME_UPDATE_CHECK` | `on` | `off` never contacts GitHub for new releases (see [Notifications](#update-check)). Wins over the setting in the UI. |
 | `NPME_IMPORT_PATH` | `/import` | Folder the NPM importer reads when you choose "Server folder". Mount NPM's folder there read-only. |
+| `NPME_BACKUP_DIR` | `/data/backups` | Folder for backups, absolute, outside `NPME_DATA_DIR` and `NPME_RUN_DIR` (or the default). See [Backups and restore](#backups-and-restore). |
 | `NPME_APPS` | `off` | `on` runs Node.js and PHP apps. Needs the container flags of [Apps](#apps-nodejs-and-php) (`--user 0:0` and four `--cap-add`). |
 | `NPME_SECURITY_SCAN` | `on` | `off` never contacts OSV.dev (no vulnerability scans). Wins over the setting in the UI. See [Security scanning](#security-scanning). |
 
@@ -1443,11 +1667,11 @@ Every GitHub release also has the SBOM of that image attached (`npme-X.Y.Z-sbom.
 
 ## Roadmap
 
-Planned for phase 2:
+Planned:
 
-- Backups
-- OIDC login
-- Config export and import (YAML)
+- OIDC login, OAuth 2.1 for MCP and CrowdSec
+- YAML export and import for more areas (notifications, uptime, status pages, sites, apps, git sources, feature settings)
+- App files in backups, and remote backup targets (S3, SFTP)
 - Security scanning: CVSS 4 scores, reachability and dev information for yarn and bun, and scanning of previews
 
 ## Third-party data

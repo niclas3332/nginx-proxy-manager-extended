@@ -39,8 +39,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `npme deploy --site <site> --lockfile <file> <folder>` adds a lockfile as `.npme/<name>` to the upload. The folder `.npme/` is never served.
 - Signed images: every image is signed with cosign (keyless, GitHub identity), the SBOM of each release is attached to its GitHub release, and CI scans the image with Trivy (a CRITICAL vulnerability with a fix stops the release). How to verify: README, Releases.
 
+- Backups: encrypted backups (age with your master key) of the whole configuration, users, tokens, secrets and site files, optionally the analytics. Schedule (default daily at 03:30, keep 7), retention, upload and download, and restore from the web UI (npme restarts in place) or the command line. New commands `npme backup` and `npme restore` and the environment variable `NPME_BACKUP_DIR` (default `/data/backups`). A backup can only be opened with the master key it was made with: keep the master key outside the backup folder. App files, app data and runtimes are not in backups. Backups move between SQLite and PostgreSQL and between npme versions.
+- Config export and import as YAML (`GET /api/v1/config/export`, `POST /api/v1/config/import`, dry run with nginx diff): proxy, redirect, 404 and stream hosts with their networks, proxy profiles, access lists, DNS credentials and certificates; secrets only on request.
+- NPM import from the API of a running Nginx Proxy Manager 2 (URL and login), next to archive, folder and database. The API does not return keys of uploaded certificates, DNS credentials and access list passwords.
+- Import of request history from an accesslog-collector into the analytics (days before npme's own data, day by day, resumable).
+- Event `backup.failed`, metrics `npme_backup_*` and `npme_backups_bytes`, and 8 MCP tools for backups and config (166 tools in total). The web UI has the pages **Backups** and **Export / import** (Administration); the page **Import from NPM** is now called **Import**.
+
 ### Changed
 
+- The scopes `config:export` and `config:export-secrets` are used now (they existed before without an operation): `config:export` lists and creates backups and exports YAML without secrets, `config:export-secrets` downloads backups and exports YAML with secrets. `config:export` is in the `ai-agent` preset.
 - Notification rules with the event type `*` (all events) also match `security.vulnerabilities_found`.
 - The GitHub Actions workflow that npme generates for a site copies the lockfiles into `.npme/` of the output folder (served as 404), so the security scan sees them. Regenerate the workflow in the site's Deploy tab.
 - New scopes `notifications:read` and `notifications:delete`. The `ai-agent` token preset includes `notifications:read`.

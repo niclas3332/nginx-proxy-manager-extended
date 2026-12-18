@@ -300,9 +300,13 @@ Instead of uploading, npme can fetch your repository, build it and deploy every 
 
 npme checks the production branch for new commits every 2 minutes; nothing has to be reachable from the internet. To build right when you push, turn on **Build on push (webhook)** in the wizard's triggers step, or later on the Git tab (**Edit**). This needs a host with a certificate and the **Deploy endpoint** switch on (**Hosts** → the host → **Deploy endpoint**). npme then shows the webhook URL and the secret once, with the steps for your provider. Details, including previews, are in the [README](../README.md#deploying-from-git).
 
+### Backups
+
+npme makes a backup every night at 03:30 and keeps the newest 7. The backups are in `/data/backups` (the same disk as your data), encrypted with your master key. Open **Backups** to make one now, download it, change the schedule or restore one. **Keep your master key somewhere else than the backup folder: a backup can only be opened with the master key it was made with, and without it all backups are useless.** Download a backup now and then and keep it off the server. App files and app data are not in backups. Details and the command line restore are in the [README](../README.md#backups-and-restore).
+
 ### Next steps
 
-Create your first proxy host on the **Hosts** page, or move your hosts from Nginx Proxy Manager on the **Import from NPM** page. See the [README](../README.md) for all features.
+Create your first proxy host on the **Hosts** page, or move your hosts from Nginx Proxy Manager on the **Import** page. See the [README](../README.md) for all features.
 
 ## 12. Troubleshooting
 
@@ -369,7 +373,7 @@ Why this is safe: only someone with access to the server (Docker) can run the co
 
 The master key cannot be recovered. Without it, npme cannot decrypt the stored passwords, DNS logins and certificate keys, and it does not start (the log says `master key does not match this database`).
 
-Start fresh: stop npme, delete its data (Docker Compose: `docker compose down -v` deletes the volume `npme-data`, with PostgreSQL `docker compose -f compose.postgres.yaml down -v` also deletes `npme-pg`; Unraid: delete the app data folder; with PostgreSQL also delete the database volume `npme-pg`), create a new master key and start again. If you came from Nginx Proxy Manager, import your hosts again on the **Import from NPM** page.
+Start fresh: stop npme, delete its data (Docker Compose: `docker compose down -v` deletes the volume `npme-data`, with PostgreSQL `docker compose -f compose.postgres.yaml down -v` also deletes `npme-pg`; Unraid: delete the app data folder; with PostgreSQL also delete the database volume `npme-pg`), create a new master key and start again. If you came from Nginx Proxy Manager, import your hosts again on the **Import** page.
 
 ### The container does not start with a read-only system
 
