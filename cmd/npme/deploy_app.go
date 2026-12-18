@@ -37,6 +37,8 @@ type appDeployVersion struct {
 	Status string `json:"status"`
 	Stage  string `json:"stage"`
 	Error  string `json:"error"`
+	// ActivatedAt is the last activation; set once the version went live.
+	ActivatedAt time.Time `json:"activated_at"`
 }
 
 // deployApp uploads a folder or archive as a new version of an app and, unless told not to, waits for the build.
@@ -137,6 +139,9 @@ func (c *deployClient) pollApp(ctx context.Context, a appDeployArgs, v appDeploy
 			fmt.Fprintf(c.out, "Uploaded version %d of app %s: built, not activated.\n", cur.Number, clean(a.app, 100))
 			return nil
 		case d == nil && newest != v.ID && cur.Status != "building" && cur.Status != "extracting":
+			if !cur.ActivatedAt.IsZero() { // it went live; a newer deploy started between two polls
+				return c.finishApp(ctx, a, cur, &appDeployState{VersionID: v.ID, Stage: "done"}, 0, true)
+			}
 			return fmt.Errorf("another deploy of app %s replaced version %d before it went live; see the app in the admin UI",
 				clean(a.app, 100), cur.Number)
 		}

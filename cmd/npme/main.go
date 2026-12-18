@@ -238,20 +238,15 @@ func resetAdmin(ctx context.Context, getenv func(string) string, args []string, 
 	if err := adminnet.SaveAccess(ctx, st, adminnet.AccessNetwork); err != nil {
 		return fmt.Errorf("reset the admin port access: %w", err)
 	}
-	if revokeTokens {
-		// Counted just before the revocation (the audit entry names the number, never the tokens).
-		if err := st.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM api_tokens WHERE kind = 'api' AND revoked_at IS NULL").Scan(&revoked); err != nil {
-			return fmt.Errorf("count the API tokens: %w", err)
-		}
-	}
+	// The audit entry names the number of revoked tokens (never the tokens); it counts only what was revoked.
 	if !portOnly {
 		password, err := randomString(resetPasswordLength)
 		if err != nil {
 			return err
 		}
-		user, err = auth.ResetAdmin(ctx, st, password, auth.ResetOptions{RevokeTokens: revokeTokens})
+		user, revoked, err = auth.ResetAdmin(ctx, st, password, auth.ResetOptions{RevokeTokens: revokeTokens})
 		if err != nil {
-			// The admin port is reset already: say so and record it.
+			// The admin port is reset already (the account and the tokens are not): say so and record it.
 			_, _ = fmt.Fprintln(out, portLine)
 			if errors.Is(err, auth.ErrNotFound) {
 				err = errors.New("no admin account yet: restart npme and use the setup code from its log")
@@ -272,8 +267,15 @@ func resetAdmin(ctx context.Context, getenv func(string) string, args []string, 
 			return err
 		}
 	} else if revokeTokens {
-		if _, err := auth.ResetAdmin(ctx, st, "", auth.ResetOptions{AdminPortOnly: true, RevokeTokens: true}); err != nil {
-			return fmt.Errorf("revoke the API tokens: %w", err)
+		var err error
+		if _, revoked, err = auth.ResetAdmin(ctx, st, "", auth.ResetOptions{AdminPortOnly: true, RevokeTokens: true}); err != nil {
+			// The admin port is reset already: say so and record it, like the full reset.
+			_, _ = fmt.Fprintln(out, portLine)
+			err = fmt.Errorf("revoke the API tokens: %w", err)
+			if aerr := record("", false); aerr != nil {
+				err = errors.Join(err, fmt.Errorf("store the audit entry: %w", aerr))
+			}
+			return err
 		}
 		if _, err := fmt.Fprintln(out, tokenLine(true, revoked)); err != nil {
 			return err
