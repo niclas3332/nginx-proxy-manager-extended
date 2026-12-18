@@ -41,6 +41,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Live streams (analytics live view, app logs, build logs): tokens created by a token now share the 3 slots of the token at the top of their chain.
 - Analytics: WebSocket upgrades and server-sent events no longer distort response times. They still count as requests and bytes, but averages, "Slowest pages", the response-time chart, the request duration metric and the passive uptime check leave them out; the request detail shows "Connection open for 5 min (WebSocket)" instead of a response time. Raw requests have the new field `long_lived` (also in the CSV export). Requests stored before count as timed.
 
+### Git builds
+
+- Git submodules: the submodules listed in `.gitmodules` are fetched at their commit (relative URLs like git, up to 3 levels, at most 50); the source's credentials are used only on the same host and owner. Setting `submodules` per source, on by default.
+- Git LFS: pointer files are replaced by their files from the LFS batch API (https; SSH sources use `git-lfs-authenticate`), checked by SHA-256 and size and counted against `repo_max_mb`. Setting `lfs` per source, on by default.
+- Build commands can use `git` and `ssh` (now part of the image) for `git+https`/`git+ssh` dependencies and Composer `vcs` repositories; builds may connect to port 22. The README shows how to give private dependency repositories a token.
+- Webhooks: GitLab signing tokens (Standard Webhooks `webhook-signature`, ±5 minutes) and Bitbucket Cloud (`X-Hub-Signature` with `sha256=`, `repo:push`). `webhook_secret` sets your own secret, for example GitLab's `whsec_…` token; the Git tab lists the steps for Bitbucket.
+- `create-git-source` with `apply_start_command`: when setting the start command fails after the source was saved, the answer is now 201 with the one-time webhook secret and a `warning` (before it was an error and the secret was lost).
+
 ## [1.0.0] - 2026-12-18
 
 npme 1.0 adds notifications, uptime monitoring, error reporting, static sites, apps, git deploys, security scanning, backups, single sign-on, OAuth for MCP clients, CrowdSec and HTTP/3 to 0.1.0. Read the upgrade notes at the end of this section first.

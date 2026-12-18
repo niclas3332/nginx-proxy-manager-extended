@@ -447,7 +447,7 @@ The panel also shows the seccomp filter and its hard link block, `no_new_privs`,
 - `npme_app_guard_stops_total` counts every action of the memory guard: stopped apps and cancelled builds or extractions.
 - When you promote a Laravel (PHP) preview before production has its kept `storage` folder (no production version with `storage` yet), the promoted version keeps its own `storage` folder, which is not kept across deploys. Deploy to production once first.
 - The PHP versions follow the builds of static-php-cli, which can be some patch releases behind php.net.
-- Builds have no `git` (the image has none); install dependencies from registries instead.
+- Git over SSH in a build command (for example a `git+ssh://` dependency) needs a key and a `known_hosts` file that you provide yourself; https with a token is simpler (see [Dependencies fetched with Git](#dependencies-fetched-with-git)).
 - An app that writes its secrets to stdout or stderr puts them into its log, which every token with `apps:read` on the app can read.
 - Memory is the sum of `VmRSS` of the app's processes: memory that processes share (for example after a fork) is counted more than once. Exact numbers (PSS) would need ptrace.
 - The memory of an app includes its running builds and extractions. When the guard picks such an app, it cancels the build or extraction first.
@@ -623,7 +623,7 @@ Events: `app.crashed`, `app.crash_loop`, `app.memory_limit`, `app.deployed` and 
 
 npme can deploy a static site or an app straight from a Git repository: connect the repository once, and every new commit on the production branch is fetched, built in the sandbox and deployed like an upload. Open the site or app, tab **Git**, and follow **Connect a repository** (repository, access, test, build, triggers, previews). **Builds** in the menu lists all builds with their live logs.
 
-- npme reads repositories with its own Git client (go-git). There is no `git` program in the image, npme never checks out a work tree and never runs anything from the repository as its own user. It fetches only the newest commit of the branch (a shallow fetch) into `/data/builds/.tmp` and unpacks the files with the same checks as an upload.
+- npme reads repositories with its own Git client (go-git). The image has a `git` program only for build commands (see [Dependencies fetched with Git](#dependencies-fetched-with-git)); npme never checks out a work tree and never runs anything from the repository as its own user. It fetches only the newest commit of the branch (a shallow fetch) into `/data/builds/.tmp` and unpacks the files with the same checks as an upload.
 - A repository that needs no install and no build step (for example an `index.html` at the top and no `package.json`) is deployed as it is. This works without apps mode.
 - Everything else (installing packages, running a build) runs repository code and needs the app sandbox, so it needs [apps mode](#turn-apps-on). Without it, such a build fails with 409 `apps_disabled`.
 - Sites get every commit of the production branch as a new version (source `git`, with a label such as `main@1a2b3c4: Fix the menu`); apps get a new version that goes live with a zero-downtime switch.
@@ -632,7 +632,7 @@ npme can deploy a static site or an app straight from a Git repository: connect 
 
 - **Public repository**: the URL is enough (`https://github.com/octo-org/octo-site`).
 - **Deploy key** (SSH URLs such as `git@github.com:octo-org/octo-site.git` or `ssh://git@git.example.com:2222/octo-org/octo-site.git`): npme creates an Ed25519 key for the source and shows its public key. Add it to the repository as a read-only deploy key: GitHub **Settings → Deploy keys → Add deploy key** (leave "Allow write access" off), GitLab **Settings → Repository → Deploy keys**, Gitea and Forgejo **Settings → Deploy Keys**. **Rotate key** creates a new key; replace the old one in the repository.
-- **Access token** (https URLs): GitHub: a fine-grained personal access token for only this repository with **Contents: Read-only** (user name `x-access-token`). GitLab: a project access token or a deploy token with `read_repository` (a deploy token needs its user name). Gitea and Forgejo: a token with `read:repository` (your user name).
+- **Access token** (https URLs): GitHub: a fine-grained personal access token for only this repository with **Contents: Read-only** (user name `x-access-token`). GitLab: a project access token or a deploy token with `read_repository` (a deploy token needs its user name). Gitea and Forgejo: a token with `read:repository` (your user name). Bitbucket Cloud: a repository access token with **Repositories: Read** (user name `x-token-auth`).
 - Keys and tokens are stored encrypted and never shown again (only the public key). A URL must not contain a user name or password.
 
 ### SSH host keys
@@ -645,9 +645,16 @@ The host keys of `github.com`, `gitlab.com`, `bitbucket.org` and `codeberg.org` 
 - **Webhook** ("Build on push"): the build starts at once when you push. The webhook URL is `https://<domain>/api/hooks/git/<id>` on every host that has the **Deploy endpoint** switch on (a proxy, static site, app or 404 host with a certificate). npme shows the URL and the secret once after saving; **Rotate webhook secret** makes a new one. Add it at your provider:
   - GitHub: repository **Settings → Webhooks → Add webhook**, Payload URL, content type `application/json`, the secret, "Just the push event".
   - GitLab: project **Settings → Webhooks → Add new webhook**, URL, the secret as **Secret token**, trigger "Push events". GitLab sends the token as it is (header `X-Gitlab-Token`), so keep the URL on HTTPS.
+  - GitLab with a signing token (the body is signed, safer than the plain token): leave **Secret token** empty, click **Generate signing token**, copy the `whsec_…` token and paste it on the Git tab under **Use a secret from your git provider** (REST: `webhook_secret` of `update-git-source`). npme checks the signature and that the delivery is at most 5 minutes old.
   - Gitea and Forgejo: **Settings → Webhooks → Add Webhook**, target URL, method POST, content type `application/json`, the secret, trigger "Push events".
-- npme checks `X-Hub-Signature-256` (GitHub), `X-Gitea-Signature` and `X-Forgejo-Signature` (HMAC-SHA256) or `X-Gitlab-Token`; a wrong or missing signature answers 401 `webhook_signature_invalid`. A webhook is only a trigger: npme never builds the commit named in the payload, it fetches the branch head itself. At most 30 deliveries per source and minute are accepted (429 `rate_limited`), a body may have 5 MiB.
+  - Bitbucket Cloud: repository **Repository settings → Webhooks → Add webhook**, URL, the secret as **Secret**, trigger **Repository push**.
+- npme checks `X-Hub-Signature-256` (GitHub), `X-Hub-Signature` with `sha256=` (Bitbucket Cloud), `X-Gitea-Signature` and `X-Forgejo-Signature` (HMAC-SHA256), `webhook-signature` (Standard Webhooks, GitLab signing tokens; `webhook-timestamp` within 5 minutes) or `X-Gitlab-Token`, the first one present; a wrong or missing signature answers 401 `webhook_signature_invalid`. `webhook_secret` sets your own secret (16 to 200 characters; a `whsec_` secret is base64 after the prefix) instead of the one npme generates. A webhook is only a trigger: npme never builds the commit named in the payload, it fetches the branch head itself. At most 30 deliveries per source and minute are accepted (429 `rate_limited`), a body may have 5 MiB.
 - **Build now** on the Git tab (`POST /api/v1/git-sources/{id}/builds`) builds the current head at once.
+
+### Submodules and Git LFS
+
+- **Submodules** (on by default, "Fetch submodules" on the Git tab, `submodules` in the API): every submodule that `.gitmodules` lists is fetched at the commit the repository points to and placed into its folder, also submodules of submodules up to 3 levels, at most 50 in total. A relative URL (`../lib.git`) is resolved against the repository URL like git does; other URLs must be `https://`, `ssh://` or `user@host:path`. The source's token or deploy key is used only for a submodule on the same host and owner (the first part of the path, for example `octo-org`); other submodules are fetched without credentials, so they must be public (or use a relative URL). SSH submodules follow the same host key rules as the source. npme asks the server for the exact commit; a server that does not allow that gets one more try with its default branch, which must have that commit as its newest one, else the build fails and names the submodule. Gitlinks that `.gitmodules` does not list are skipped (the log says so). Submodules count against `repo_max_mb` and the file limits of the commit. Off: submodules are left out, as before.
+- **Git LFS** (on by default, "Fetch Git LFS files", `lfs`): when a `.gitattributes` file marks files with `filter=lfs`, npme replaces each pointer file by its file from the LFS server (batch API, https only; SSH sources get the address with `git-lfs-authenticate` over SSH). Every file is checked against its SHA-256 and size and counts against `repo_max_mb` and the file limits. A file the server does not have fails the build with its path. Off: the pointer files are deployed. Detection (the build step of the wizard) never downloads LFS files.
 
 ### What npme detects
 
@@ -683,12 +690,27 @@ A project that needs a server cannot be a static site: connect it to an app inst
 - **Preview builds never share anything with production builds**: the preview builds of a site run as a second build user of the source (its production uid plus 5000) in `/data/builds/<source id>/preview`; the build of an app preview runs as that preview's own user in the preview's folder (`/data/apps/<app id>/previews/<slug>/build`, removed with the preview). A branch can therefore not change the package cache or files that a production build uses.
 - **Unraid**: builds work without Landlock: the build user, the seccomp filter (also no hard links) and the limits keep a build away from npme's data and other sources. pnpm and Bun copy files instead of hard-linking them, because hard links are blocked.
 - **One build at a time** in the whole instance, shared with app upload builds. Production builds run before preview builds; at most 50 git builds wait (503 `build_busy`). Builds run with nice 10 and are the first processes the kernel ends when memory runs out. The [memory guard](#memory) cancels a running site build before it stops an app.
-- **Network**: site builds may connect to ports 80, 443 and 53 (registries and DNS), app builds to the app's `connect_ports`.
+- **Network**: site builds may connect to ports 80, 443 and 53 (registries and DNS), app builds to the app's `connect_ports`; all builds may also connect to port 22 (git over SSH).
 - **Environment**: `CI=true`, `NPME_BUILD=1`, `NPME_GIT_SHA`, `NPME_GIT_BRANCH`, `NPME_PREVIEW` (`1` in preview builds), `HOME`, `TMPDIR` and `PATH` with the runtime. Sites get their own build variables on the Git tab (**Build environment**, secret values are write-only); apps build with the app's environment.
 - **Limits** (Settings → Git builds): `timeout_minutes` 30 (1 to 180), `workspace_max_mb` 4096 (512 to 65536), `cache_max_mb` 2048 (0 to 65536; `home` is emptied after a build above it, or when a folder in it cannot be measured; **Clear cache** on the Git tab empties it at once; a running build is stopped when its files, `tmp` and `home` together use more than `workspace_max_mb` + `cache_max_mb`), `repo_max_mb` 1024 (64 to 16384; the fetched commit). A single file in the repository may have at most 256 MiB, a commit at most 200 000 files, 200 000 folders, 2 GiB and 64 folder levels. A repository may list at most 50 000 branches (32 MiB). With less than 1 GiB free on the data volume a build fails at `fetch`.
-- **Not supported**: Git submodules (skipped, the log says so), Git LFS (the pointer files are deployed) and dependencies fetched with Git (`git+https://…` in `package.json`, Composer `vcs` repositories): the sandbox has no `git`. Use registry packages instead.
 - After every build npme stops leftover processes of a site build or a preview build and empties `src` and `tmp`. The last 100 builds of each source are kept.
 - **Restarts**: a build that npme's restart interrupted is built again once. When the same commit is interrupted a second time (it may crash npme), it stays failed with `site.deploy_failed` or `app.deploy_failed` until a new commit arrives or you start a build by hand.
+
+### Dependencies fetched with Git
+
+Build commands can use `git` (and `ssh`) from the image, so `git+https://…` and `git+ssh://…` dependencies in `package.json` and Composer `vcs` repositories work. Git runs as the build user with `HOME` = the build's home folder, `GIT_TERMINAL_PROMPT=0` (it never waits for a password) and `GIT_CONFIG_NOSYSTEM=1`.
+
+A **private** dependency repository needs a token in the build environment (sites: **Build environment** on the Git tab; apps build with the app's environment, so the app sees the variables too). Git reads extra settings from `GIT_CONFIG_*` variables, so no command has to change. For GitHub (a fine-grained token with **Contents: Read-only** on the dependency repositories):
+
+| Name | Value | Secret |
+|---|---|---|
+| `GIT_CONFIG_COUNT` | `2` | no |
+| `GIT_CONFIG_KEY_0` | `url.https://x-access-token:<token>@github.com/.insteadOf` | yes |
+| `GIT_CONFIG_VALUE_0` | `https://github.com/` | no |
+| `GIT_CONFIG_KEY_1` | `url.https://x-access-token:<token>@github.com/.insteadOf` | yes |
+| `GIT_CONFIG_VALUE_1` | `ssh://git@github.com/` | no |
+
+Git then fetches `https://github.com/…` and `git+ssh://git@github.com/…` dependencies over https with the token. For GitLab use `oauth2:<token>@gitlab.com`. Composer also reads a token from `COMPOSER_AUTH` (for example `{"github-oauth":{"github.com":"<token>"}}`, secret). Git over SSH needs a key and `known_hosts` that you provide yourself (for example with `GIT_SSH_COMMAND`); https with a token is simpler.
 
 ### Live logs and secrets
 
@@ -1890,7 +1912,6 @@ Not in 1.0, possible later:
 - CrowdSec: report npme's blocks to CrowdSec, read npme's logs with CrowdSec (acquisition), AppSec and captcha decisions, and CrowdSec decisions listed on the Blocked IPs page.
 - Scanner blocker: blocks of CIDR ranges and whole IPv6 /64 networks.
 - Sign-in: an OIDC-only mode with group mapping; OAuth clients that you register yourself with a secret.
-- Git builds: submodules, Git LFS, dependencies fetched with Git (a `git` program in the sandbox), GitLab and Bitbucket webhook signatures.
 - Security scanning: reachability analysis (does your code call the vulnerable function).
 - A separate user for the nginx workers (see [Known limits](#known-limits-1)).
 - Uptime: custom headers, basic auth and API keys for HTTP monitors; a traffic baseline per host.
