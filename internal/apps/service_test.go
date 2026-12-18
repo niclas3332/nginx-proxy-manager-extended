@@ -875,6 +875,25 @@ func TestAppsService(t *testing.T) {
 	if _, err := os.Stat(layout.AppDir(shop.ID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("app folder left: %v", err)
 	}
+	// A deleted app whose files could not be removed keeps its uid slot: the next app gets another one.
+	if os.Geteuid() != 0 {
+		gone, err := svc.Create(ctx, actor, apps.AppInput{Name: "gone", Runtime: apps.RuntimeNode, RuntimeVersion: "24.11.0"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stuck := layout.AppDir(gone.ID) // npme cannot unlink its folders (the clean as the app uid empties only them)
+		if err := os.Chmod(stuck, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(stuck, 0o700) })
+		if _, err := svc.Delete(ctx, actor, "gone", false); err != nil {
+			t.Fatal(err)
+		}
+		next, err := svc.Create(ctx, actor, apps.AppInput{Name: "next", Runtime: apps.RuntimeNode, RuntimeVersion: "24.11.0"}, false)
+		if err != nil || next.UID == gone.UID {
+			t.Fatalf("uid of a deleted app with files left reused: %d %d %v", next.UID, gone.UID, err)
+		}
+	}
 
 	// Outside apps mode every change is refused.
 	off := apps.New(opts(false))

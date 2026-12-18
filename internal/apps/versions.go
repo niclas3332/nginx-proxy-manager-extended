@@ -728,13 +728,16 @@ func (s *Service) removeVersionFiles(ctx context.Context, a App, vid string) {
 	s.removeOwned(ctx, a, s.layout.VersionDir(a.ID, vid), true)
 }
 
-// removeAppFiles removes everything of an app: the app-owned folders are emptied as the app uid first, the folders
-// of each preview as the preview's uid (the owner of its data folder).
-func (s *Service) removeAppFiles(ctx context.Context, a App) {
+// removeAppFiles removes everything of an app: the folders of each preview as the preview's uid (previewUIDs, else
+// the owner of its folders), then the app-owned folders as the app uid.
+func (s *Service) removeAppFiles(ctx context.Context, a App, previewUIDs map[string]int) {
 	dir := s.layout.AppDir(a.ID)
 	if ents, err := os.ReadDir(filepath.Join(dir, "previews")); err == nil {
 		for _, e := range ents {
-			uid, _ := ownerUID(filepath.Join(s.layout.PreviewDir(a.ID, e.Name()), "data"))
+			uid := previewUIDs[e.Name()]
+			if uid == 0 {
+				uid = dirUID(s.layout.PreviewDir(a.ID, e.Name()))
+			}
 			s.removePreviewFiles(ctx, a, e.Name(), uid)
 		}
 	}

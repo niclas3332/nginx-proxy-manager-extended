@@ -258,6 +258,11 @@ type Service struct {
 	previewRuns     map[string]*appRun     // previewKey → the supervisor of a preview
 
 	beforeDelete func(ctx context.Context, kind, id string) error // set once before serving (SetBeforeDelete)
+
+	// heldUIDs are uid slots of deleted apps and previews whose processes or files are not gone yet: Create and new
+	// previews never pick them (Repo.held). Own mutex: freeUID asks with s.mu held.
+	uidMu    sync.Mutex
+	heldUIDs map[int]bool
 }
 
 // SetBeforeDelete sets the function Delete calls (kind "app", the app ID) after resolving the app and before it
@@ -297,8 +302,9 @@ func New(o Options) *Service {
 		runs: map[string]*appRun{}, busy: map[string]string{}, live: map[int]*liveInst{},
 		deploys: map[string]*Deploy{}, deployCh: map[string]chan struct{}{}, restartRequired: map[string]bool{},
 		modes: map[string]int{}, heavy: map[string]map[int]context.CancelCauseFunc{}, appLocks: map[string]*sync.Mutex{}, lingering: map[string]*Instance{},
-		previewRuns: map[string]*appRun{},
+		previewRuns: map[string]*appRun{}, heldUIDs: map[int]bool{},
 	}
+	s.repo.held = s.uidHeld
 	s.opCtx, s.opCancel = context.WithCancel(context.Background())
 	s.mon = newMonitor("/proc", "/sys/fs/cgroup", s)
 	return s
@@ -401,8 +407,13 @@ func (s *Service) Load(ctx context.Context) error {
 			continue
 		}
 		s.log.Info("removing the files of a deleted app", "app", e.Name())
-		uid, _ := ownerUID(filepath.Join(s.layout.AppsDir, e.Name(), "data"))
-		s.removeAppFiles(ctx, App{ID: e.Name(), UID: uid})
+		a := App{ID: e.Name(), UID: dirUID(filepath.Join(s.layout.AppsDir, e.Name()))}
+		previews := s.previewDirUIDs(a.ID)
+		s.holdUID(a.UID)
+		for _, uid := range previews {
+			s.holdUID(uid)
+		}
+		s.purgeApp(ctx, a, previews)
 	}
 	return nil
 }
@@ -694,11 +705,12 @@ func (s *Service) startOn(ctx context.Context, key string, a App, v Version, rt 
 
 // sweepIfAlone sweeps the app uid when no instance of the app runs or starts and no build, extraction or clean of
 // the app runs (they run as the app uid; Ruling 18, carry T7-2 a). A skipped sweep is caught by the next one. Two
-// sweeps may run at once (the supervisor's shutdown and a watch): killing a process twice is harmless.
-func (s *Service) sweepIfAlone(appID string, uid int) {
+// sweeps may run at once (the supervisor's shutdown and a watch): killing a process twice is harmless. It reports
+// whether the uid is swept (also true without a sweeper, the in-process test executor).
+func (s *Service) sweepIfAlone(appID string, uid int) bool {
 	sw, ok := s.exec.(uidSweeper)
 	if !ok {
-		return
+		return true
 	}
 	// The app lock is held across the check and the sweep: no instance start, build or extraction of the app begins
 	// in between (launch and runMode take it before they spawn).
@@ -709,10 +721,91 @@ func (s *Service) sweepIfAlone(appID string, uid int) {
 	alone := s.aloneLocked(appID, 0)
 	s.mu.Unlock()
 	if !alone {
-		return
+		return false
 	}
-	if n, err := sw.SweepUID(uid); err != nil || n > 0 {
+	n, err := sw.SweepUID(uid)
+	if err != nil || n > 0 {
 		s.log.Info("app uid swept", "app_id", appID, "killed", n, "error", err)
+	}
+	return err == nil
+}
+
+// holdUID keeps uid slots out of Create and new previews until releaseUID: a deleted app's or preview's slot is used
+// again only after its processes are swept and its files are gone (else the next holder could end the clean of the old
+// files, or read what is left). Uids outside the app range are ignored.
+func (s *Service) holdUID(uids ...int) {
+	s.uidMu.Lock()
+	defer s.uidMu.Unlock()
+	for _, uid := range uids {
+		if appUID(uid) {
+			s.heldUIDs[uid] = true
+		}
+	}
+}
+
+func (s *Service) releaseUID(uid int) {
+	s.uidMu.Lock()
+	delete(s.heldUIDs, uid)
+	s.uidMu.Unlock()
+}
+
+func (s *Service) uidHeld(uid int) bool {
+	s.uidMu.Lock()
+	defer s.uidMu.Unlock()
+	return s.heldUIDs[uid]
+}
+
+func appUID(uid int) bool { return uid > UIDBase && uid <= UIDBase+maxSlot }
+
+// gone reports whether path no longer exists.
+func gone(path string) bool {
+	_, err := os.Lstat(path)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// dirUID returns the app-range owner of the data, home or tmp folder of an app or preview folder (0 = none).
+func dirUID(dir string) int {
+	for _, sub := range []string{"data", "home", "tmp"} {
+		if uid, ok := ownerUID(filepath.Join(dir, sub)); ok && appUID(uid) {
+			return uid
+		}
+	}
+	return 0
+}
+
+// previewDirUIDs returns slug → owner uid of the preview folders of an app (dirUID; also folders without a row).
+func (s *Service) previewDirUIDs(appID string) map[string]int {
+	out := map[string]int{}
+	ents, err := os.ReadDir(filepath.Join(s.layout.AppDir(appID), "previews"))
+	if err != nil {
+		return out
+	}
+	for _, e := range ents {
+		out[e.Name()] = dirUID(s.layout.PreviewDir(appID, e.Name()))
+	}
+	return out
+}
+
+// purgeApp sweeps the uids of a deleted app (a.UID 0 = unknown) and of its previews (slug → uid), removes their files
+// and releases each held uid whose sweep ran and whose folder is gone; the rest stays held until the next start.
+func (s *Service) purgeApp(ctx context.Context, a App, previews map[string]int) {
+	swept := map[int]bool{}
+	for slug, uid := range previews {
+		swept[uid] = appUID(uid) && s.sweepIfAlone(previewKey(a.ID, slug), uid)
+	}
+	appSwept := appUID(a.UID) && s.sweepIfAlone(a.ID, a.UID)
+	s.removeAppFiles(ctx, a, previews)
+	for slug, uid := range previews {
+		if swept[uid] && gone(s.layout.PreviewDir(a.ID, slug)) {
+			s.releaseUID(uid)
+		} else if appUID(uid) {
+			s.log.Warn("the uid of a deleted app preview stays reserved until its files are removed (tried again at the next start)", "app_id", a.ID, "preview", slug, "uid", uid)
+		}
+	}
+	if appSwept && gone(s.layout.AppDir(a.ID)) {
+		s.releaseUID(a.UID)
+	} else if appUID(a.UID) {
+		s.log.Warn("the uid of a deleted app stays reserved until its files are removed (tried again at the next start)", "app_id", a.ID, "uid", a.UID)
 	}
 }
 
@@ -1413,8 +1506,21 @@ func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bo
 	for _, pr := range prs {
 		<-pr.sup.Stop(0)
 	}
+	// The uid slots are held before the rows go (the preview rows cascade): no new app or preview gets one of them
+	// before purgeApp has swept it and removed its files.
+	held := []int{a.UID}
+	for _, p := range previews {
+		held = append(held, p.UID)
+	}
+	s.holdUID(held...)
 	if err := s.hosts.ChangeApps(ctx, "app "+a.Name+" delete", guard); err != nil {
-		if cur, gerr := s.repo.Get(ctx, s.st.DB, a.ID); gerr == nil && cur.DesiredState == DesiredRunning && cur.StopReason == "" {
+		cur, gerr := s.repo.Get(ctx, s.st.DB, a.ID)
+		if gerr == nil {
+			for _, uid := range held {
+				s.releaseUID(uid) // the rows are still there
+			}
+		}
+		if gerr == nil && cur.DesiredState == DesiredRunning && cur.StopReason == "" {
 			if r != nil && cur.ActiveVersionID != "" {
 				r.sup.Start()
 			}
@@ -1437,9 +1543,6 @@ func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bo
 		pr.cancel()
 		<-pr.done
 	}
-	for _, p := range previews {
-		s.sweepIfAlone(previewKey(a.ID, p.Slug), p.UID)
-	}
 	s.mu.Lock()
 	delete(s.runs, a.ID)
 	delete(s.deploys, a.ID)
@@ -1450,8 +1553,11 @@ func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bo
 	if old != nil {
 		old.Stop(stopTimeoutOf(a))
 	}
-	s.sweepIfAlone(a.ID, a.UID)
-	s.removeAppFiles(ctx, a)
+	purge := s.previewDirUIDs(a.ID) // also folders of earlier deleted previews whose removal failed
+	for _, p := range previews {
+		purge[p.Slug] = p.UID
+	}
+	s.purgeApp(ctx, a, purge)
 	s.mu.Lock()
 	delete(s.appLocks, a.ID)
 	for _, p := range previews {

@@ -28,6 +28,10 @@ type Repo struct {
 	s   *store.Store
 	box *secretbox.Box
 	now func() time.Time
+
+	// held reports uids whose slot has no row but must not be picked yet: their processes or files are not gone
+	// (set once by the apps service; nil = none).
+	held func(uid int) bool
 }
 
 func NewRepo(s *store.Store, box *secretbox.Box, now func() time.Time) *Repo {
@@ -125,7 +129,7 @@ func (r *Repo) scanApp(sc scanner) (App, error) {
 }
 
 // freeUID returns UIDBase + the smallest slot used neither by an app nor by an app preview (every preview runs as
-// its own uid, Ruling P14-U). Apps and previews together are limited to MaxApps; field names the input that the
+// its own uid, Ruling P14-U) nor held (a deleted app or preview whose processes or files are not gone yet). Apps and previews together are limited to MaxApps; field names the input that the
 // *hosts.ValidationError points at. The pick is not atomic: callers serialize (the apps service mutex).
 func (r *Repo) freeUID(ctx context.Context, q hosts.DBTX, field string) (int, error) {
 	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT uid FROM apps UNION ALL SELECT uid FROM app_previews ORDER BY uid"))
@@ -148,14 +152,13 @@ func (r *Repo) freeUID(ctx context.Context, q hosts.DBTX, field string) (int, er
 	if len(used) >= MaxApps {
 		return 0, &hosts.ValidationError{Field: field, Reason: fmt.Sprintf("at most %d apps and app previews can exist together; delete one first", MaxApps)}
 	}
+	taken := make(map[int]bool, len(used))
+	for _, u := range used {
+		taken[u] = true
+	}
 	uid := UIDBase + 1
-	for _, u := range used { // sorted: the first gap is the smallest free slot
-		if u > uid {
-			break
-		}
-		if u == uid {
-			uid++
-		}
+	for uid <= UIDBase+maxSlot && (taken[uid] || (r.held != nil && r.held(uid))) {
+		uid++
 	}
 	if uid > UIDBase+maxSlot {
 		return 0, &hosts.ValidationError{Field: field, Reason: "no free app uid slot"}

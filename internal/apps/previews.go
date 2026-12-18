@@ -325,9 +325,11 @@ func (s *Service) dropPreviewVersion(ctx context.Context, a App, p Preview, vid 
 }
 
 // dropPreview stops preview p, removes its files as its uid, then its row (nginx follows when it served) and its
-// version (dropPreviewVersion). The uid slot is free only after the files are gone.
+// version (dropPreviewVersion). The uid slot is held until its processes are swept and its files are gone; when that
+// fails it stays held until the next start (Load).
 func (s *Service) dropPreview(ctx context.Context, a App, p Preview) error {
 	key := previewKey(a.ID, p.Slug)
+	s.holdUID(p.UID)
 	s.mu.Lock()
 	r := s.previewRuns[key]
 	delete(s.previewRuns, key)
@@ -337,8 +339,13 @@ func (s *Service) dropPreview(ctx context.Context, a App, p Preview) error {
 		r.cancel()
 		<-r.done
 	}
-	s.sweepIfAlone(key, p.UID)
+	swept := s.sweepIfAlone(key, p.UID)
 	s.removePreviewFiles(ctx, a, p.Slug, p.UID)
+	if swept && gone(s.layout.PreviewDir(a.ID, p.Slug)) {
+		defer s.releaseUID(p.UID) // after the row is gone (or kept: then the row holds the slot)
+	} else {
+		s.log.Warn("the uid of a deleted app preview stays reserved until its files are removed (tried again at the next start)", "app", a.Name, "preview", p.Slug, "uid", p.UID)
+	}
 	_ = os.Remove(s.layout.PreviewMarkerPath(a.ID, p.Slug))
 	del := func(ctx context.Context, tx *sql.Tx) error { return s.repo.DeletePreview(ctx, tx, a.ID, p.Slug) }
 	var err error
@@ -421,8 +428,14 @@ func (s *Service) loadPreviews(ctx context.Context, a App) error {
 	if ents, err := os.ReadDir(filepath.Join(s.layout.AppDir(a.ID), "previews")); err == nil {
 		for _, e := range ents {
 			if !known[e.Name()] {
-				uid, _ := ownerUID(filepath.Join(s.layout.PreviewDir(a.ID, e.Name()), "data"))
+				dir := s.layout.PreviewDir(a.ID, e.Name())
+				uid := dirUID(dir)
+				s.holdUID(uid)
+				swept := appUID(uid) && s.sweepIfAlone(previewKey(a.ID, e.Name()), uid)
 				s.removePreviewFiles(ctx, a, e.Name(), uid)
+				if swept && gone(dir) {
+					s.releaseUID(uid)
+				}
 			}
 		}
 	}
