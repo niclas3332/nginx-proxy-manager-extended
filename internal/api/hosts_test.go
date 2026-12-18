@@ -11,15 +11,34 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 )
 
-type fakeApplier struct{ err error }
+type fakeApplier struct {
+	err error
+	// render: the diff of a prepared config is rendered for real against the last activated state.
+	render bool
+	active hosts.State
+	// activated counts the activations (reloads).
+	activated int
+}
 
-type fakePending struct{}
+type fakePending struct {
+	a    *fakeApplier
+	st   hosts.State
+	diff string
+}
 
-func (a *fakeApplier) Prepare(context.Context, hosts.State) (proxy.Pending, error) {
+func (a *fakeApplier) Prepare(_ context.Context, st hosts.State) (proxy.Pending, error) {
 	if a.err != nil {
 		return nil, a.err
 	}
-	return fakePending{}, nil
+	p := fakePending{a: a, st: st, diff: "fake diff"}
+	if a.render {
+		d, err := a.RedactedDiff(a.active, st)
+		if err != nil {
+			return nil, err
+		}
+		p.diff = d
+	}
+	return p, nil
 }
 
 // RedactedDiff renders for real so that tests can check what the diff shows.
@@ -30,9 +49,13 @@ func (a *fakeApplier) RedactedDiff(before, after hosts.State) (string, error) {
 	return c.RedactedDiff(before, after)
 }
 
-func (fakePending) Diff() string    { return "fake diff" }
-func (fakePending) Activate() error { return nil }
-func (fakePending) Discard()        {}
+func (p fakePending) Diff() string { return p.diff }
+func (p fakePending) Activate() error {
+	p.a.activated++
+	p.a.active = p.st
+	return nil
+}
+func (fakePending) Discard() {}
 
 func hostJSON(name, domain, extra string) string {
 	return `{"name":"` + name + `","kind":"proxy","domains":["` + domain + `"],` +

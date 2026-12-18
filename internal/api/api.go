@@ -168,6 +168,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerBuilds(h, d)
 	registerSecurity(h, d)
 	registerBackups(h, d)
+	registerConfig(h, d)
 	registerNPMImport(h, d)
 	registerAdminPort(h, d)
 	registerWizard(h, d)

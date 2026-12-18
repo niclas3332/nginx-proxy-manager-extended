@@ -2320,6 +2320,111 @@ components:
       required:
         - code
       type: object
+    ConfigCountsBody:
+      additionalProperties: false
+      properties:
+        access_lists:
+          format: int64
+          type: integer
+        certificates:
+          format: int64
+          type: integer
+        dns_credentials:
+          format: int64
+          type: integer
+        hosts:
+          format: int64
+          type: integer
+        networks:
+          format: int64
+          type: integer
+        proxy_profiles:
+          format: int64
+          type: integer
+      required:
+        - networks
+        - proxy_profiles
+        - access_lists
+        - dns_credentials
+        - certificates
+        - hosts
+      type: object
+    ConfigItemBody:
+      additionalProperties: false
+      properties:
+        existing_id:
+          description: The matched npme object; empty for a new one
+          type: string
+        kind:
+          enum:
+            - network
+            - proxy_profile
+            - access_list
+            - dns_credential
+            - certificate
+            - host
+          type: string
+        messages:
+          items:
+            $ref: "#/components/schemas/ConfigMessageBody"
+          type:
+            - array
+            - "null"
+        name:
+          type: string
+        status:
+          enum:
+            - new
+            - update
+            - unchanged
+            - blocked
+          type: string
+      required:
+        - kind
+        - name
+        - status
+        - existing_id
+        - messages
+      type: object
+    ConfigMessageBody:
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+        severity:
+          enum:
+            - info
+            - warning
+            - blocking
+          type: string
+        text:
+          type: string
+      required:
+        - severity
+        - code
+        - text
+      type: object
+    ConfigPlanCountsBody:
+      additionalProperties: false
+      properties:
+        blocked:
+          format: int64
+          type: integer
+        new:
+          format: int64
+          type: integer
+        unchanged:
+          format: int64
+          type: integer
+        update:
+          format: int64
+          type: integer
+      required:
+        - new
+        - update
+        - unchanged
+        - blocked
+      type: object
     ConfirmRestoreInputBody:
       additionalProperties: false
       properties:
@@ -3194,6 +3299,34 @@ components:
         - min_rate_percent
         - factor
         - window_minutes
+      type: object
+    ExportConfigOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ExportConfigOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        counts:
+          $ref: "#/components/schemas/ConfigCountsBody"
+          description: Objects in the document
+        skipped:
+          description: What the export left out, one line each (for example hosts of kinds YAML v1 does not carry)
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        yaml:
+          description: The YAML document (apiVersion npme/v1, kind Config)
+          type: string
+      required:
+        - yaml
+        - counts
+        - skipped
       type: object
     FinishPasskeyLoginInputBody:
       additionalProperties: false
@@ -4398,6 +4531,53 @@ components:
         - ok
         - diff
         - problem
+      type: object
+    ImportConfigInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ImportConfigInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        yaml:
+          description: The YAML document from export-config, at most 4 MiB
+          type: string
+      required:
+        - yaml
+      type: object
+    ImportConfigOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ImportConfigOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        counts:
+          $ref: "#/components/schemas/ConfigPlanCountsBody"
+          description: Items by status
+        diff:
+          description: nginx config diff of the changes; empty when nothing changes
+          type: string
+        dry_run:
+          type: boolean
+        items:
+          description: Every document object in the order networks, proxy profiles, access lists, DNS credentials, certificates, hosts
+          items:
+            $ref: "#/components/schemas/ConfigItemBody"
+          type:
+            - array
+            - "null"
+      required:
+        - dry_run
+        - items
+        - counts
+        - diff
       type: object
     ImportCountsBody:
       additionalProperties: false
@@ -13449,6 +13629,82 @@ paths:
       summary: Renew a certificate now
       tags:
         - certificates
+  /api/v1/config/export:
+    get:
+      description: Returns networks, proxy profiles, access lists, DNS credentials, certificates and hosts (kinds proxy, redirect, dead, stream) as one YAML document; references between objects use names. With host_id only that host and the objects it uses (404 host_not_found for an unknown ID). Without secrets the document holds no secret value, password hash, private key, certificate PEM or snippet text; secrets=true includes them in plain text and needs config:export-secrets. Recorded in the audit log as config.exported.
+      operationId: export-config
+      parameters:
+        - description: Export only this host and the objects it uses
+          explode: false
+          in: query
+          name: host_id
+          schema:
+            description: Export only this host and the objects it uses
+            maxLength: 64
+            type: string
+        - description: Include DNS credential values, certificate PEM and private keys, password hashes and snippets in plain text (needs config:export-secrets)
+          explode: false
+          in: query
+          name: secrets
+          schema:
+            description: Include DNS credential values, certificate PEM and private keys, password hashes and snippets in plain text (needs config:export-secrets)
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExportConfigOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Export the configuration as YAML
+      tags:
+        - config
+  /api/v1/config/import:
+    post:
+      description: "Merges a document from export-config into npme; nothing is ever deleted. Each object is matched to an existing one by its natural key (networks, proxy profiles, access lists and DNS credentials by name; certificates by name, else by source and domains; hosts by kind and domains, streams by port and protocol) and gets a status: new, update (replaced like a PUT), unchanged or blocked (the messages say why). DNS credentials and certificates are only created, never changed. Access-list users without password keep their stored password; snippets left out of an export without secrets stay as stored. Everything is written in one change with one nginx test and one reload. With dry_run=true nothing is saved and the result shows the plan and the nginx config diff; without it, any blocked item answers 422 config_import_blocked. 422 config_invalid for a document that is not valid YAML of this format (the detail names the line). Needs settings:write, hosts:write, hosts:snippets and certs:write on all resources. Recorded in the audit log per object and as config.imported."
+      operationId: import-config
+      parameters:
+        - description: Plan the import and check it with nginx without saving anything
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Plan the import and check it with nginx without saving anything
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ImportConfigInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportConfigOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Import a YAML configuration
+      tags:
+        - config
   /api/v1/dns-credentials:
     get:
       operationId: list-dns-credentials

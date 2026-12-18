@@ -499,3 +499,89 @@ func TestImportBatch(t *testing.T) {
 		}
 	})
 }
+
+func TestImportBatchUpdates(t *testing.T) {
+	newID := func() string { return uuid.Must(uuid.NewV7()).String() }
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		svc, ap, al := setup(t, s)
+
+		list, err := svc.CreateAccessList(ctx, actor, hosts.AccessList{Name: "team", Satisfy: "all",
+			Users: []hosts.BasicUser{{Username: "bob", Password: "fake-pw-1"}}}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		host, err := svc.CreateHost(ctx, actor, proxyHost("web", "web.example.test"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldHash := func() string {
+			stored, err := svc.repo.GetAccessList(ctx, s.DB, list.Item.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return stored.Users[0].PasswordHash
+		}()
+		carolHash := "$2a$04$" + strings.Repeat("a", 53) // a bcrypt hash of cost 4 (format only)
+
+		network := hosts.Network{ID: newID(), Name: "office", CIDRs: []string{"192.0.2.0/24"}}
+		h := host.Item
+		h.Network = hosts.NetworkPolicy{Mode: "custom", NetworkIDs: []string{network.ID}, Deny: "403"}
+		b := Batch{
+			Networks: []hosts.Network{network},
+			Update: BatchUpdate{
+				AccessLists: []hosts.AccessList{{ID: list.Item.ID, Name: "team", Satisfy: "any",
+					Users: []hosts.BasicUser{{Username: "bob"}, {Username: "carol", PasswordHash: carolHash}}}},
+				Hosts: []hosts.Host{h},
+			},
+			KeepHashes: true,
+		}
+		entries, _ := al.List(ctx, 50, nil)
+		auditBefore := len(entries)
+
+		prepared, activated := ap.prepared, ap.activated
+		res, err := svc.ImportBatch(ctx, actor, b, true)
+		if err != nil || res.Diff == "" || !res.DryRun {
+			t.Fatalf("dry run: %+v, err %v", res, err)
+		}
+		if nets, _ := svc.ListNetworks(ctx); len(nets) != 0 {
+			t.Fatalf("dry run stored networks %v", nets)
+		}
+		if got, _ := svc.GetHost(ctx, h.ID); got.Network.Mode != "everyone" {
+			t.Fatalf("dry run changed the host: %+v", got.Network)
+		}
+		if entries, _ := al.List(ctx, 50, nil); len(entries) != auditBefore {
+			t.Fatalf("dry run audited %d entries", len(entries)-auditBefore)
+		}
+
+		prepared, activated = ap.prepared, ap.activated
+		if _, err := svc.ImportBatch(ctx, actor, b, false); err != nil {
+			t.Fatal(err)
+		}
+		if ap.prepared-prepared != 1 || ap.activated-activated != 1 {
+			t.Fatalf("nginx tests %d, activations %d, want 1 each", ap.prepared-prepared, ap.activated-activated)
+		}
+		stored, err := svc.repo.GetAccessList(ctx, s.DB, list.Item.ID)
+		if err != nil || stored.Satisfy != "any" || len(stored.Users) != 2 ||
+			stored.Users[0].PasswordHash != oldHash || stored.Users[1].PasswordHash != carolHash {
+			t.Fatalf("stored list = %+v, err %v", stored, err)
+		}
+		if got, _ := svc.GetHost(ctx, h.ID); got.Network.Mode != "custom" || len(got.Network.NetworkIDs) != 1 || got.Network.NetworkIDs[0] != network.ID {
+			t.Fatalf("host network = %+v", got.Network)
+		}
+		entries, err = al.List(ctx, 50, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := map[string]int{}
+		for _, e := range entries[:len(entries)-auditBefore] {
+			count[e.Action]++
+			if strings.Contains(fmtDetails(e.Details), "$2a$") {
+				t.Fatalf("audit entry %s contains a hash: %v", e.Action, e.Details)
+			}
+		}
+		if count["network.created"] != 1 || count["access_list.updated"] != 1 || count["host.updated"] != 1 || len(count) != 3 {
+			t.Fatalf("audit actions = %v", count)
+		}
+	})
+}

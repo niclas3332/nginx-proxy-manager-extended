@@ -975,11 +975,6 @@ type BatchUpdate struct {
 	Hosts       []hosts.Host
 }
 
-// empty reports whether the update changes nothing.
-func (u BatchUpdate) empty() bool {
-	return len(u.Networks) == 0 && len(u.Profiles) == 0 && len(u.AccessLists) == 0 && len(u.Hosts) == 0
-}
-
 // BatchResult is the outcome of ImportBatch.
 type BatchResult struct {
 	Networks    []hosts.Network
@@ -990,17 +985,21 @@ type BatchResult struct {
 	DryRun      bool
 }
 
-// errBatchUnsupported: ImportBatch does not write networks, proxy profiles, updates or kept hashes yet.
-var errBatchUnsupported = errors.New("import batch: networks, proxy profiles, updates and kept hashes are not supported yet")
-
-// ItemError names the failing object of a batch: Kind "access_list" or "host", Index its position.
+// ItemError names the failing object of a batch: Kind "network", "proxy_profile", "access_list" or "host", Index its
+// position in the creates of the Batch, or in Batch.Update when Update is set.
 type ItemError struct {
-	Kind  string
-	Index int
-	Err   error
+	Kind   string
+	Index  int
+	Update bool
+	Err    error
 }
 
-func (e *ItemError) Error() string { return fmt.Sprintf("%s %d: %v", e.Kind, e.Index, e.Err) }
+func (e *ItemError) Error() string {
+	if e.Update {
+		return fmt.Sprintf("%s update %d: %v", e.Kind, e.Index, e.Err)
+	}
+	return fmt.Sprintf("%s %d: %v", e.Kind, e.Index, e.Err)
+}
 
 func (e *ItemError) Unwrap() error { return e.Err }
 
@@ -1029,38 +1028,101 @@ func CheckAccessList(al hosts.AccessList) (hosts.AccessList, error) {
 	return al, nil
 }
 
-// ImportBatch creates everything in one transaction with one render + nginx -t, one commit and one activation.
-// Audit: access_list.created and host.created per object, as the single creates write them. Errors of one object
-// are *ItemError; nginx test errors, *PortUnavailableError and ErrActivateFailed are returned as from CreateHost.
-// Like CreateHost, Normalize writes through the pointer fields of the hosts (Proxy, Redirect, Stream, Proxy.Locations),
-// so the caller's structs are normalized too.
+// batchList hashes the users of al like hashUsers. With keep, a user with a bcrypt PasswordHash and no Password keeps
+// that hash. Users left without a hash are filled from the stored list (updates) or rejected (creates) in the tx.
+func batchList(al hosts.AccessList, keep bool) (hosts.AccessList, error) {
+	kept := make([]string, len(al.Users))
+	if keep {
+		for i, u := range al.Users {
+			if u.Password != "" || u.PasswordHash == "" {
+				continue
+			}
+			if _, err := bcrypt.Cost([]byte(u.PasswordHash)); err != nil {
+				return hosts.AccessList{}, &hosts.ValidationError{Field: fmt.Sprintf("access_list.users[%d].password_hash", i), Reason: "not a bcrypt hash"}
+			}
+			kept[i] = u.PasswordHash
+		}
+	}
+	if err := hashUsers(&al); err != nil {
+		return hosts.AccessList{}, err
+	}
+	for i, h := range kept {
+		if h != "" {
+			al.Users[i].PasswordHash = h
+		}
+	}
+	return al, nil
+}
+
+// batchItems runs check on every item of a batch list (before the transaction). Every item needs its ID.
+func batchItems[T any](items []T, kind string, update bool, id func(T) string, check func(T) (T, error)) ([]T, error) {
+	out := make([]T, len(items))
+	for i, x := range items {
+		if id(x) == "" {
+			return nil, &ItemError{Kind: kind, Index: i, Update: update, Err: &hosts.ValidationError{Field: "id", Reason: "required"}}
+		}
+		y, err := check(x)
+		if err != nil {
+			return nil, &ItemError{Kind: kind, Index: i, Update: update, Err: err}
+		}
+		out[i] = y
+	}
+	return out, nil
+}
+
+// ImportBatch creates and updates everything in one transaction with one render + nginx -t, one commit and one
+// activation. Order in the transaction: Pre, networks (creates, then updates), proxy profiles, access lists, hosts.
+// Audit: network.created|updated, proxy_profile.created|updated, access_list.created|updated and host.created|updated
+// per object, as the single operations write them. Errors of one object are *ItemError; nginx test errors,
+// *PortUnavailableError and ErrActivateFailed are returned as from CreateHost. Like CreateHost, Normalize writes
+// through the pointer fields of the hosts (Proxy, Redirect, Stream, Proxy.Locations), so the caller's structs are
+// normalized too. The result lists the creates first, then the updates; access lists without passwords and hashes.
 func (s *Service) ImportBatch(ctx context.Context, a Actor, b Batch, dryRun bool) (BatchResult, error) {
-	if len(b.Networks) > 0 || len(b.Profiles) > 0 || !b.Update.empty() || b.KeepHashes {
-		return BatchResult{}, errBatchUnsupported // never drop parts of a batch silently
-	}
-	idRequired := &hosts.ValidationError{Field: "id", Reason: "required"}
-	lists := make([]hosts.AccessList, len(b.AccessLists))
-	for i, al := range b.AccessLists {
-		if al.ID == "" {
-			return BatchResult{}, &ItemError{Kind: "access_list", Index: i, Err: idRequired}
-		}
-		if err := hashUsers(&al); err != nil {
-			return BatchResult{}, &ItemError{Kind: "access_list", Index: i, Err: err}
-		}
-		lists[i] = al
-	}
-	hs := make([]hosts.Host, len(b.Hosts))
-	for i, h := range b.Hosts {
-		if h.ID == "" {
-			return BatchResult{}, &ItemError{Kind: "host", Index: i, Err: idRequired}
-		}
+	netID := func(n hosts.Network) string { return n.ID }
+	profID := func(p hosts.ProxyProfile) string { return p.ID }
+	listID := func(l hosts.AccessList) string { return l.ID }
+	hostID := func(h hosts.Host) string { return h.ID }
+	checkNet := func(n hosts.Network) (hosts.Network, error) { return n, n.Validate() }
+	checkProf := func(p hosts.ProxyProfile) (hosts.ProxyProfile, error) { return p, p.Validate() }
+	checkList := func(l hosts.AccessList) (hosts.AccessList, error) { return batchList(l, b.KeepHashes) }
+	checkHost := func(h hosts.Host) (hosts.Host, error) {
 		if err := h.Normalize(); err != nil {
-			return BatchResult{}, &ItemError{Kind: "host", Index: i, Err: err}
+			return hosts.Host{}, err
 		}
-		if err := s.checkReserved(ctx, &h); err != nil {
-			return BatchResult{}, &ItemError{Kind: "host", Index: i, Err: err}
-		}
-		hs[i] = h
+		return h, s.checkReserved(ctx, &h)
+	}
+
+	nets, err := batchItems(b.Networks, "network", false, netID, checkNet)
+	if err != nil {
+		return BatchResult{}, err
+	}
+	netsUp, err := batchItems(b.Update.Networks, "network", true, netID, checkNet)
+	if err != nil {
+		return BatchResult{}, err
+	}
+	profs, err := batchItems(b.Profiles, "proxy_profile", false, profID, checkProf)
+	if err != nil {
+		return BatchResult{}, err
+	}
+	profsUp, err := batchItems(b.Update.Profiles, "proxy_profile", true, profID, checkProf)
+	if err != nil {
+		return BatchResult{}, err
+	}
+	lists, err := batchItems(b.AccessLists, "access_list", false, listID, checkList)
+	if err != nil {
+		return BatchResult{}, err
+	}
+	listsUp, err := batchItems(b.Update.AccessLists, "access_list", true, listID, checkList)
+	if err != nil {
+		return BatchResult{}, err
+	}
+	hs, err := batchItems(b.Hosts, "host", false, hostID, checkHost)
+	if err != nil {
+		return BatchResult{}, err
+	}
+	hsUp, err := batchItems(b.Update.Hosts, "host", true, hostID, checkHost)
+	if err != nil {
+		return BatchResult{}, err
 	}
 
 	diff, err := s.runMany(ctx, a, dryRun, func(tx *sql.Tx) ([]change, error) {
@@ -1069,39 +1131,122 @@ func (s *Service) ImportBatch(ctx context.Context, a Actor, b Batch, dryRun bool
 				return nil, err
 			}
 		}
-		chs := make([]change, 0, len(lists)+len(hs))
-		for i := range lists {
-			al := &lists[i]
-			if err := s.repo.CreateAccessList(ctx, tx, al); err != nil {
-				return nil, &ItemError{Kind: "access_list", Index: i, Err: err}
+		var chs []change
+		item := func(kind string, i int, update bool, err error) error {
+			return &ItemError{Kind: kind, Index: i, Update: update, Err: err}
+		}
+
+		for i := range nets {
+			n := &nets[i]
+			if err := s.repo.CreateNetwork(ctx, tx, n); err != nil {
+				return nil, item("network", i, false, err)
 			}
-			chs = append(chs, change{action: "access_list.created", kind: "access_list", id: al.ID, after: scrub(*al)})
+			chs = append(chs, change{action: "network.created", kind: "network", id: n.ID, after: *n})
+		}
+		for i := range netsUp {
+			n := &netsUp[i]
+			old, err := s.repo.GetNetwork(ctx, tx, n.ID)
+			if err == nil {
+				err = s.repo.UpdateNetwork(ctx, tx, n)
+			}
+			if err != nil {
+				return nil, item("network", i, true, err)
+			}
+			chs = append(chs, change{action: "network.updated", kind: "network", id: n.ID, before: old, after: *n})
+		}
+
+		for i := range profs {
+			p := &profs[i]
+			if err := s.repo.CreateProxyProfile(ctx, tx, p); err != nil {
+				return nil, item("proxy_profile", i, false, err)
+			}
+			chs = append(chs, change{action: "proxy_profile.created", kind: "proxy_profile", id: p.ID, after: *p})
+		}
+		for i := range profsUp {
+			p := &profsUp[i]
+			old, err := s.repo.GetProxyProfile(ctx, tx, p.ID)
+			if err == nil {
+				err = s.repo.UpdateProxyProfile(ctx, tx, p)
+			}
+			if err != nil {
+				return nil, item("proxy_profile", i, true, err)
+			}
+			chs = append(chs, change{action: "proxy_profile.updated", kind: "proxy_profile", id: p.ID, before: old, after: *p})
+		}
+
+		for i := range lists {
+			l := &lists[i]
+			err := fillUsers(l, nil)
+			if err == nil {
+				err = s.repo.CreateAccessList(ctx, tx, l)
+			}
+			if err != nil {
+				return nil, item("access_list", i, false, err)
+			}
+			chs = append(chs, change{action: "access_list.created", kind: "access_list", id: l.ID, after: scrub(*l)})
+		}
+		for i := range listsUp {
+			l := &listsUp[i]
+			old, err := s.repo.GetAccessList(ctx, tx, l.ID)
+			if err == nil {
+				err = fillUsers(l, &old)
+			}
+			if err == nil {
+				err = s.repo.UpdateAccessList(ctx, tx, l)
+			}
+			if err != nil {
+				return nil, item("access_list", i, true, err)
+			}
+			chs = append(chs, change{action: "access_list.updated", kind: "access_list", id: l.ID, before: scrub(old), after: scrub(*l)})
+		}
+
+		checks := func(h *hosts.Host) error {
+			if err := s.checkCertificate(ctx, tx, h); err != nil {
+				return err
+			}
+			if err := s.checkSite(ctx, tx, h); err != nil {
+				return err
+			}
+			return s.checkApp(ctx, tx, h)
 		}
 		for i := range hs {
 			h := &hs[i]
-			if err := s.checkCertificate(ctx, tx, h); err != nil {
-				return nil, &ItemError{Kind: "host", Index: i, Err: err}
+			err := checks(h)
+			if err == nil {
+				err = s.repo.CreateHost(ctx, tx, h)
 			}
-			if err := s.checkSite(ctx, tx, h); err != nil {
-				return nil, &ItemError{Kind: "host", Index: i, Err: err}
-			}
-			if err := s.checkApp(ctx, tx, h); err != nil {
-				return nil, &ItemError{Kind: "host", Index: i, Err: err}
-			}
-			if err := s.repo.CreateHost(ctx, tx, h); err != nil {
-				return nil, &ItemError{Kind: "host", Index: i, Err: err}
+			if err != nil {
+				return nil, item("host", i, false, err)
 			}
 			chs = append(chs, change{action: "host.created", kind: "host", id: h.ID, after: *h})
+		}
+		for i := range hsUp {
+			h := &hsUp[i]
+			old, err := s.repo.GetHost(ctx, tx, h.ID)
+			if err == nil {
+				err = checks(h)
+			}
+			if err == nil {
+				err = s.repo.UpdateHost(ctx, tx, h)
+			}
+			if err != nil {
+				return nil, item("host", i, true, err)
+			}
+			chs = append(chs, change{action: "host.updated", kind: "host", id: h.ID, before: old, after: *h})
 		}
 		return chs, nil
 	})
 	if err != nil && !errors.Is(err, ErrActivateFailed) {
 		return BatchResult{}, err
 	}
+	lists = append(lists, listsUp...)
 	for i := range lists {
 		lists[i] = scrub(lists[i])
 	}
-	return BatchResult{AccessLists: lists, Hosts: hs, Diff: diff, DryRun: dryRun}, err
+	return BatchResult{
+		Networks: append(nets, netsUp...), Profiles: append(profs, profsUp...), AccessLists: lists,
+		Hosts: append(hs, hsUp...), Diff: diff, DryRun: dryRun,
+	}, err
 }
 
 // result builds the Result. On ErrActivateFailed the change is committed, so the item is returned with the error.

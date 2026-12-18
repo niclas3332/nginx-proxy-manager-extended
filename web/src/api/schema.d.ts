@@ -1085,6 +1085,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/config/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export the configuration as YAML
+         * @description Returns networks, proxy profiles, access lists, DNS credentials, certificates and hosts (kinds proxy, redirect, dead, stream) as one YAML document; references between objects use names. With host_id only that host and the objects it uses (404 host_not_found for an unknown ID). Without secrets the document holds no secret value, password hash, private key, certificate PEM or snippet text; secrets=true includes them in plain text and needs config:export-secrets. Recorded in the audit log as config.exported.
+         */
+        get: operations["export-config"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/config/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import a YAML configuration
+         * @description Merges a document from export-config into npme; nothing is ever deleted. Each object is matched to an existing one by its natural key (networks, proxy profiles, access lists and DNS credentials by name; certificates by name, else by source and domains; hosts by kind and domains, streams by port and protocol) and gets a status: new, update (replaced like a PUT), unchanged or blocked (the messages say why). DNS credentials and certificates are only created, never changed. Access-list users without password keep their stored password; snippets left out of an export without secrets stay as stored. Everything is written in one change with one nginx test and one reload. With dry_run=true nothing is saved and the result shows the plan and the nginx config diff; without it, any blocked item answers 422 config_import_blocked. 422 config_invalid for a document that is not valid YAML of this format (the detail names the line). Needs settings:write, hosts:write, hosts:snippets and certs:write on all resources. Recorded in the audit log per object and as config.imported.
+         */
+        post: operations["import-config"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dns-credentials": {
         parameters: {
             query?: never;
@@ -4516,6 +4556,46 @@ export interface components {
              */
             code: string;
         };
+        ConfigCountsBody: {
+            /** Format: int64 */
+            access_lists: number;
+            /** Format: int64 */
+            certificates: number;
+            /** Format: int64 */
+            dns_credentials: number;
+            /** Format: int64 */
+            hosts: number;
+            /** Format: int64 */
+            networks: number;
+            /** Format: int64 */
+            proxy_profiles: number;
+        };
+        ConfigItemBody: {
+            /** @description The matched npme object; empty for a new one */
+            existing_id: string;
+            /** @enum {string} */
+            kind: "network" | "proxy_profile" | "access_list" | "dns_credential" | "certificate" | "host";
+            messages: components["schemas"]["ConfigMessageBody"][] | null;
+            name: string;
+            /** @enum {string} */
+            status: "new" | "update" | "unchanged" | "blocked";
+        };
+        ConfigMessageBody: {
+            code: string;
+            /** @enum {string} */
+            severity: "info" | "warning" | "blocking";
+            text: string;
+        };
+        ConfigPlanCountsBody: {
+            /** Format: int64 */
+            blocked: number;
+            /** Format: int64 */
+            new: number;
+            /** Format: int64 */
+            unchanged: number;
+            /** Format: int64 */
+            update: number;
+        };
         ConfirmRestoreInputBody: {
             /**
              * Format: uri
@@ -5044,6 +5124,20 @@ export interface components {
              * @example 5
              */
             window_minutes: number;
+        };
+        ExportConfigOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ExportConfigOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Objects in the document */
+            counts: components["schemas"]["ConfigCountsBody"];
+            /** @description What the export left out, one line each (for example hosts of kinds YAML v1 does not carry) */
+            skipped: string[] | null;
+            /** @description The YAML document (apiVersion npme/v1, kind Config) */
+            yaml: string;
         };
         FinishPasskeyLoginInputBody: {
             /**
@@ -5671,6 +5765,31 @@ export interface components {
             ok: boolean;
             /** @description Why the dry run failed; null when ok */
             problem: components["schemas"]["Problem"] | null;
+        };
+        ImportConfigInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ImportConfigInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description The YAML document from export-config, at most 4 MiB */
+            yaml: string;
+        };
+        ImportConfigOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ImportConfigOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Items by status */
+            counts: components["schemas"]["ConfigPlanCountsBody"];
+            /** @description nginx config diff of the changes; empty when nothing changes */
+            diff: string;
+            dry_run: boolean;
+            /** @description Every document object in the order networks, proxy profiles, access lists, DNS credentials, certificates, hosts */
+            items: components["schemas"]["ConfigItemBody"][] | null;
         };
         ImportCountsBody: {
             /** Format: int64 */
@@ -11269,6 +11388,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CertificateChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "export-config": {
+        parameters: {
+            query?: {
+                /** @description Export only this host and the objects it uses */
+                host_id?: string;
+                /** @description Include DNS credential values, certificate PEM and private keys, password hashes and snippets in plain text (needs config:export-secrets) */
+                secrets?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportConfigOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "import-config": {
+        parameters: {
+            query?: {
+                /** @description Plan the import and check it with nginx without saving anything */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportConfigInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportConfigOutputBody"];
                 };
             };
             /** @description Error */
