@@ -12,6 +12,9 @@ var (
 	readDirs    = []string{"/proc", "/sys/fs/cgroup", "/etc/ssl", "/etc/ca-certificates"}
 	readFiles   = []string{"/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/passwd", "/etc/group", "/etc/localtime", "/etc/host.conf", "/etc/gai.conf", "/etc/mime.types"}
 	deviceFiles = []string{"/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom"}
+	// buildReadDirs are read by build commands only: /etc/ssh holds ssh_config of git over SSH (P18; git itself is in
+	// /usr/bin and /usr/lib/git-core, part of systemDirs).
+	buildReadDirs = []string{"/etc/ssh"}
 )
 
 // landlockRules returns the Landlock rules of Ruling 7 for s: the system paths, the spec's own lists (the runtime,
@@ -32,6 +35,9 @@ func landlockRules(s Spec, abi int) []landlock.Rule {
 		landlock.RODirs(ro...).IgnoreIfMissing(),
 		landlock.ROFiles(readFiles...).IgnoreIfMissing(),
 		landlock.RWFiles(deviceFiles...).IgnoreIfMissing(),
+	}
+	if s.Mode == ModeBuild {
+		rules = append(rules, landlock.RODirs(buildReadDirs...).IgnoreIfMissing())
 	}
 	if len(s.RODirs) > 0 {
 		rules = append(rules, landlock.RODirs(s.RODirs...))

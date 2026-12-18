@@ -699,7 +699,8 @@ func (r *run) waitInstall(ctx context.Context, version string, dir *string) erro
 }
 
 // env is the environment of a build stage (Ruling 13): built from scratch, NODE_ENV unset, then the target env
-// (which cannot replace PATH, HOME, TMPDIR or the NPME_ variables).
+// (which cannot replace PATH, HOME, TMPDIR or the NPME_ variables). git (for git+https/git+ssh dependencies and
+// Composer vcs repositories, P18) never prompts and reads no system config; its user config is in HOME.
 func (r *run) env(extra []string) []string {
 	pathDirs := []string{}
 	for _, d := range []string{r.nodeDir, r.phpDir} {
@@ -717,6 +718,7 @@ func (r *run) env(extra []string) []string {
 		"NPME_BUILD=1", "NPME_GIT_SHA=" + r.res.Commit.SHA, "NPME_GIT_BRANCH=" + r.b.Branch, "NPME_PREVIEW=" + preview,
 		"npm_config_cache=" + r.ws.Home + "/.npm", "npm_config_update_notifier=false",
 		"NEXT_TELEMETRY_DISABLED=1", "ASTRO_TELEMETRY_DISABLED=1", "NUXT_TELEMETRY_DISABLED=1",
+		"GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1",
 	}
 	if tz := os.Getenv("TZ"); tz != "" {
 		env = append(env, "TZ="+tz)
@@ -741,13 +743,14 @@ func (r *run) env(extra []string) []string {
 	return env
 }
 
-// ports are the TCP ports a build may connect to: the app's connect_ports or 80 and 443 for sites, plus 53.
+// ports are the TCP ports a build may connect to: the app's connect_ports or 80 and 443 for sites, plus 53 and 22
+// (git over SSH for dependencies, P18).
 func (r *run) ports() []int {
 	ports := []int{80, 443}
 	if r.t.Kind == TargetApp {
 		ports = slices.Clone(r.t.ConnectPorts)
 	}
-	ports = append(ports, 53)
+	ports = append(ports, 53, 22)
 	slices.Sort(ports)
 	return slices.Compact(ports)
 }
