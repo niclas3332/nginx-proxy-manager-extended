@@ -767,6 +767,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/builds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List git builds
+         * @description Git builds newest first, of the sites and apps the caller has sites:read or apps:read on. Page with cursor = next_cursor.
+         */
+        get: operations["list-builds"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/builds/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a git build
+         * @description Status, stage, commit, plan and the deployed version of a build. Needs sites:read or apps:read on its target.
+         */
+        get: operations["get-build"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/builds/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel a git build
+         * @description Cancels a queued or running build (409 build_not_cancellable when it has finished). The live version stays. Needs sites:deploy or apps:deploy on its target.
+         */
+        post: operations["cancel-build"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/builds/{id}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the log of a git build
+         * @description The build log: one line per output line, "<time> <stage> <out|npme> <text>"; secrets are replaced by ***. Empty while the build is queued. Needs sites:read or apps:read on its target.
+         */
+        get: operations["get-build-log"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/builds/{id}/log/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream the log of a git build
+         * @description Server-sent events: the stream starts with "retry: 5000", then the newest 1000 lines, then every new line live. Each line is an event "line" with data {time, stage, stream, text}; a stage change is an event "stage" with data {"stage":…}; the end of the build is an event "done" with data {"status":…}, then the stream closes (also at once for a finished build). Every 15 seconds the server sends ": ping" and checks the credentials again; lines dropped because the client read too slowly (256 buffered) are counted in an event "dropped" with data {"count":n}. The stream ends after 10 minutes. At most 8 streams run at the same time, at most 3 per user or token (429 too_many_live_streams). 404 not_found while the build has no log yet. Needs sites:read or apps:read on its target.
+         */
+        get: operations["stream-build-log"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/certificates": {
         parameters: {
             query?: never;
@@ -990,6 +1090,238 @@ export interface paths {
         get: operations["get-error-timeseries"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/git-sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List git sources
+         * @description Sites and apps connected to a git repository, with their branches, poll state and newest build. Lists the sources whose target the caller has sites:read or apps:read on.
+         */
+        get: operations["list-git-sources"];
+        put?: never;
+        /**
+         * Connect a site or app to a git repository
+         * @description A site or app has at most one source (409 source_exists). auth.kind ssh_key generates a deploy key (public_key: add it to the repository as a read-only deploy key); token needs an https URL. With webhook on the answer holds the webhook secret, shown only now. npme polls the production branch (default every 120 s) and builds every new commit; builds that run install or build commands need apps mode. With apply_start_command (apps) the detected start command is written into the app. Needs sites:write or apps:write on the target.
+         */
+        post: operations["create-git-source"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/git-sources/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a git source
+         * @description The source without its secrets: token_set says whether a token is stored, public_key is the deploy key. Needs sites:read or apps:read on the target.
+         */
+        get: operations["get-git-source"];
+        /**
+         * Change a git source
+         * @description Replaces the settings of the source; the target cannot change. auth.token omitted keeps the stored token; a secret build_env variable without value keeps its value. Turning the webhook on returns its secret once; turning it off drops it. Changing the host or port of an SSH URL drops the trusted host key. Needs sites:write or apps:write on the target.
+         */
+        put: operations["update-git-source"];
+        post?: never;
+        /**
+         * Disconnect a git source
+         * @description Cancels its builds, deletes its previews, build history, logs and dependency cache. The versions it deployed stay. Needs sites:write or apps:write on the target.
+         */
+        delete: operations["delete-git-source"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/git-sources/{id}/builds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Build the head of a branch now
+         * @description Queues a build of the current head of branch (default the production branch; another branch needs an active preview), also when that commit was built before. A queued build of the same branch is superseded. 409 apps_disabled when the build runs repository code and apps mode is off; 503 build_busy when 50 builds wait. get-build and get-build-log show the progress. Needs sites:deploy or apps:deploy on the target.
+         */
+        post: operations["trigger-build"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/git-sources/{id}/cache/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear the dependency cache of a git source
+         * @description Empties the package manager caches of the source's build workspace; the next build downloads every dependency again. 409 deploy_in_progress while a build of the source runs. Needs sites:write or apps:write on the target.
+         */
+        post: operations["clear-build-cache"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/git-sources/{id}/detect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Detect the build plan of a branch
+         * @description Fetches the head commit of branch (default the production branch) and returns the build plan npme would use: framework, package manager, Node.js version, install, build and start commands, output folder, with the source's overrides applied, and notes. Nothing is built. Needs sites:write or apps:write on the target.
+         */
+        post: operations["detect-git-source"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/git-sources/{id}/host-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Trust the SSH host key of a git server
+         * @description Connects to the SSH server of the source and stores its host key when its fingerprint equals fingerprint (compare it with ssh-keygen -lf on the git server first). Another key is 409 host_key_mismatch and nothing is stored. Only for logged-in users. Needs sites:write or apps:write on the target.
+         */
+        post: operations["trust-git-host-key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/git-sources/{id}/key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Replace the deploy key of a git source
+         * @description Generates a new deploy key for an ssh_key source (422 for other auth kinds). The old key stops working for npme at once: add the new public key to the repository and remove the old one. Needs sites:write or apps:write on the target.
+         */
+        post: operations["rotate-git-source-key"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/git-sources/{id}/previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the previews of a git source
+         * @description Preview branches with their slug, newest version, URLs and state. Needs sites:read or apps:read on the target.
+         */
+        get: operations["list-previews"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/git-sources/{id}/previews/{slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete a preview
+         * @description Cancels the builds of the preview branch and deletes its preview version and instance. The branch gets a preview again with its next new commit. Needs sites:deploy or apps:deploy on the target.
+         */
+        delete: operations["delete-preview"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/git-sources/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test the connection of a git source
+         * @description Lists the branches of the repository. A failure is in the answer (ok false, error, code), also an SSH host key that needs a confirmation (host_key.status unknown: a logged-in user confirms it in the web UI). Changes nothing. Needs sites:write or apps:write on the target.
+         */
+        post: operations["test-git-source"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/git-sources/{id}/webhook-secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a new webhook secret for a git source
+         * @description Turns the webhook on with a new secret, shown only in this answer; the old secret stops working. Needs sites:write or apps:write on the target.
+         */
+        post: operations["rotate-git-webhook-secret"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1705,6 +2037,30 @@ export interface paths {
          * @description Replaces the settings: the guard stops the app with the most memory when the container reaches guard_percent of its memory limit; builds fail after build_timeout_minutes. Recorded in the audit log as settings.apps_updated.
          */
         put: operations["update-apps-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/builds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the build settings
+         * @description Timeout and disk limits of git builds, and whether the app sandbox can run builds. Needs sites:read or apps:read on all resources.
+         */
+        get: operations["get-build-settings"];
+        /**
+         * Change the build settings
+         * @description Replaces the timeout and disk limits of git builds; they apply to the next build. Recorded in the audit log as settings.builds_updated.
+         */
+        put: operations["update-build-settings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -3045,6 +3401,8 @@ export interface components {
              * @example DATABASE_URL
              */
             name: string;
+            /** @description Preview builds and preview instances get this variable too (default: production only) */
+            preview?: boolean;
             /** @description Write-only: the value is never returned */
             secret?: boolean;
             /** @description Omitted for a secret: keep the stored value of this name */
@@ -3052,6 +3410,8 @@ export interface components {
         };
         AppEnvNameBody: {
             name: string;
+            /** @description Preview builds and preview instances get this variable too; absent when false */
+            preview?: boolean;
             /** @description The value is write-only */
             secret: boolean;
             /** @description Empty for secrets */
@@ -3059,6 +3419,8 @@ export interface components {
         };
         AppEnvVarBody: {
             name: string;
+            /** @description Absent when false */
+            preview?: boolean;
             secret: boolean;
             /** @description Empty for secrets */
             value: string;
@@ -3439,6 +3801,69 @@ export interface components {
             /** @description true when the address was already blocked: that block got the new duration and note */
             replaced: boolean;
         };
+        BuildBody: {
+            branch: string;
+            commit: components["schemas"]["BuildCommitBody"];
+            /** @description Who triggered it: a user or token label, poll or webhook */
+            created_by: string;
+            error: string;
+            /** Format: date-time */
+            finished_at?: string;
+            /** @description Empty in a dry run */
+            id: string;
+            /** Format: int64 */
+            log_bytes: number;
+            /**
+             * Format: int64
+             * @description 1, 2, … per source; 0 in a dry run
+             */
+            number: number;
+            /** @description The effective build plan; null before detection */
+            plan: components["schemas"]["Plan"] | null;
+            /** @description Slug of the preview; empty for a production build */
+            preview_slug: string;
+            /**
+             * Format: int64
+             * @description Queued builds only: 1 runs next (production builds before preview builds)
+             */
+            queue_position?: number;
+            /** Format: date-time */
+            queued_at?: string;
+            source_id: string;
+            /** @description queued, fetch, prepare, runtime, install, build, package, deploy or done; for a failed build the stage it failed at */
+            stage: string;
+            /** Format: date-time */
+            started_at?: string;
+            /** @description queued, running, succeeded, failed, cancelled or superseded */
+            status: string;
+            target: components["schemas"]["BuildTargetBody"];
+            /** @description poll, webhook, manual or restart */
+            trigger: string;
+            /** @description The site or app version the build deployed */
+            version_id: string;
+        };
+        BuildChangeOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/BuildChangeOutputBody.json
+             */
+            readonly $schema?: string;
+            build: components["schemas"]["BuildBody"];
+            dry_run: boolean;
+        };
+        BuildCommitBody: {
+            author: string;
+            /** @description Full commit SHA; empty before the fetch of a queued build */
+            sha: string;
+            /** @description First line of the commit message */
+            subject: string;
+            /**
+             * Format: date-time
+             * @description Commit time
+             */
+            time?: string;
+        };
         BuildLogOutputBody: {
             /**
              * Format: uri
@@ -3450,6 +3875,73 @@ export interface components {
             log: string;
             /** @description tail left out older lines */
             truncated: boolean;
+        };
+        BuildSettingsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/BuildSettingsBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Dependency cache per source in MiB, 0–65536 (0 = no cache); above it the cache is emptied after the build. Default 2048.
+             */
+            cache_max_mb: number;
+            /** @description Why builds that run install or build commands cannot run; empty when they can */
+            reason: string;
+            /**
+             * Format: int64
+             * @description Largest repository clone in MiB, 64–16384. Default 1024.
+             */
+            repo_max_mb: number;
+            /** @description The app sandbox can run builds (apps mode on and available) */
+            sandbox_available: boolean;
+            /**
+             * Format: int64
+             * @description A build that runs longer is cancelled, 1–180. Default 30.
+             */
+            timeout_minutes: number;
+            /**
+             * Format: int64
+             * @description Disk a build may use for the checkout, dependencies and output in MiB, 512–65536. Default 4096.
+             */
+            workspace_max_mb: number;
+        };
+        BuildSettingsFields: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/BuildSettingsFields.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Dependency cache per source in MiB, 0–65536 (0 = no cache); above it the cache is emptied after the build. Default 2048.
+             */
+            cache_max_mb: number;
+            /**
+             * Format: int64
+             * @description Largest repository clone in MiB, 64–16384. Default 1024.
+             */
+            repo_max_mb: number;
+            /**
+             * Format: int64
+             * @description A build that runs longer is cancelled, 1–180. Default 30.
+             */
+            timeout_minutes: number;
+            /**
+             * Format: int64
+             * @description Disk a build may use for the checkout, dependencies and output in MiB, 512–65536. Default 4096.
+             */
+            workspace_max_mb: number;
+        };
+        BuildTargetBody: {
+            id: string;
+            /** @description site or app */
+            kind: string;
+            /** @description Empty when the target no longer exists */
+            name: string;
         };
         CertificateBody: {
             challenge?: string;
@@ -3605,6 +4097,76 @@ export interface components {
              */
             code: string;
         };
+        CreateGitSourceBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CreateGitSourceBody.json
+             */
+            readonly $schema?: string;
+            /** @description Apps: write the start command (override or detected) into the app's config */
+            apply_start_command?: boolean;
+            auth: components["schemas"]["GitAuthInputBody"];
+            /**
+             * @description Make a new production build live at once. false stores the version without activating it. Default true.
+             * @default true
+             */
+            auto_deploy: boolean;
+            /**
+             * @description Install the Node.js version the repository asks for when none installed matches. Default true.
+             * @default true
+             */
+            auto_install_runtime: boolean;
+            /**
+             * @description Production branch. Default main.
+             * @default main
+             */
+            branch: string;
+            /** @description Overrides of the detected build plan; omitted or null fields are detected */
+            build?: components["schemas"]["GitBuildOverridesBody"];
+            /** @description Sites only: environment of the build (apps build with the app's environment). The whole list; variables not listed are removed. */
+            build_env?: components["schemas"]["GitBuildEnvInputBody"][] | null;
+            /**
+             * @description Poll and build. Default true.
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Seconds between polls, 30–86400; 0 = no polling (webhook or manual builds only). Default 120.
+             * @default 120
+             */
+            poll_interval_seconds: number;
+            previews?: components["schemas"]["GitPreviewsBody"];
+            /**
+             * @description https://host/path, ssh://user@host[:port]/path or user@host:path; no credentials in the URL
+             * @example https://git.example.test/octo-org/octo-site.git
+             */
+            repo_url: string;
+            /**
+             * @description ID or name of the site or app
+             * @example shop
+             */
+            target_id: string;
+            /** @enum {string} */
+            target_kind: "site" | "app";
+            /** @description Accept push webhooks. Turning it on returns the secret once. */
+            webhook?: boolean;
+        };
+        CreateGitSourceOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CreateGitSourceOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            /** @description ssh_key: the deploy key to add to the repository (read-only) */
+            public_key?: string;
+            source: components["schemas"]["GitSourceBody"];
+            /** @description With webhook on: URL and secret (shown only now) */
+            webhook?: components["schemas"]["GitWebhookSecretBody"];
+        };
         CreateSiteInputBody: {
             /**
              * Format: uri
@@ -3676,6 +4238,18 @@ export interface components {
             activate?: boolean;
             /** @description Label of the uploaded version, up to 200 characters */
             label?: string;
+        };
+        DetectGitSourceOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/DetectGitSourceOutputBody.json
+             */
+            readonly $schema?: string;
+            commit: components["schemas"]["BuildCommitBody"];
+            notes: string[] | null;
+            /** @description The effective build plan (overrides applied) */
+            plan: components["schemas"]["Plan"];
         };
         DnsCredentialBody: {
             /** Format: date-time */
@@ -4027,6 +4601,15 @@ export interface components {
             readonly $schema?: string;
             app: components["schemas"]["AppBody"];
         };
+        GetBuildOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetBuildOutputBody.json
+             */
+            readonly $schema?: string;
+            build: components["schemas"]["BuildBody"];
+        };
         GetCertificateOutputBody: {
             /**
              * Format: uri
@@ -4065,6 +4648,15 @@ export interface components {
             series: components["schemas"]["ErrorSeriesBody"][] | null;
             /** @description minute (range up to 6 h), hour (up to 14 days) or day */
             step: string;
+        };
+        GetGitSourceOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetGitSourceOutputBody.json
+             */
+            readonly $schema?: string;
+            source: components["schemas"]["GitSourceBody"];
         };
         GetHostOutputBody: {
             /**
@@ -4208,6 +4800,197 @@ export interface components {
             /** Format: int64 */
             up: number;
         };
+        GitAuthBody: {
+            /** @description none, ssh_key or token */
+            kind: string;
+            /** @description User name sent with the token */
+            token_username: string;
+        };
+        GitAuthInputBody: {
+            /**
+             * @description none (public repository), ssh_key (npme generates a deploy key; SSH URLs only) or token (https URLs only)
+             * @enum {string}
+             */
+            kind: "none" | "ssh_key" | "token";
+            /** @description Access token for kind token (GitHub: fine-grained token with Contents read-only; GitLab: read_repository; Gitea/Forgejo: read:repository). Write-only; omitted on update = keep the stored token. */
+            token?: string;
+            /** @description User name sent with the token. Default x-access-token; GitLab deploy tokens and Gitea/Forgejo need their user name. */
+            token_username?: string;
+        };
+        GitBranchBody: {
+            /** @description Head that was queued last */
+            built_sha: string;
+            /** @description Last seen head commit */
+            head_sha: string;
+            name: string;
+            /** @description Slug of the preview; empty for the production branch */
+            preview_slug: string;
+            /** @description Empty (tracked), skipped_limit (more previews than max), gone (deleted in the repository) or removed (preview deleted; comes back with the next commit) */
+            status: string;
+        };
+        GitBranchInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GitBranchInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Branch; omitted = the production branch */
+            branch?: string;
+        };
+        GitBuildEnvBody: {
+            name: string;
+            /** @description Preview builds get this variable too; absent when false */
+            preview?: boolean;
+            secret: boolean;
+            /** @description Empty for secrets */
+            value: string;
+        };
+        GitBuildEnvInputBody: {
+            /** @example PUBLIC_API_URL */
+            name: string;
+            /** @description Preview builds get this variable too (default: production builds only) */
+            preview?: boolean;
+            /** @description Write-only: the value is never returned */
+            secret?: boolean;
+            /** @description Omitted for a secret: keep the stored value of this name */
+            value?: string;
+        };
+        GitBuildOverridesBody: {
+            /** @description "" = no build step; null = the build script when there is one */
+            build_command?: string | null;
+            /** @description static, vite, next-static, next-standalone, next-server, astro-static, astro-node, sveltekit-static, sveltekit-node, nuxt-static, nuxt-server, docusaurus, vitepress, gatsby, cra, node, laravel or php; null = detect */
+            framework?: string | null;
+            /** @description "" = no install step; null = detect */
+            install_command?: string | null;
+            /** @description Version spec like 22, ^22.11 or lts/*; null = .nvmrc, .node-version or engines.node */
+            node_version?: string | null;
+            /** @description Folder of the built files relative to root_dir (static sites); null = detect */
+            output_dir?: string | null;
+            /** @description npm, pnpm, yarn, yarn-berry, bun or none; null = detect from packageManager or the lockfile */
+            package_manager?: string | null;
+            /** @description null = from packageManager or the default of the package manager */
+            package_manager_version?: string | null;
+            /** @description Folder of the project in the repository, relative; null = the repository root */
+            root_dir?: string | null;
+            /** @description Apps: start command that apply_start_command writes into the app; null = detect */
+            start_command?: string | null;
+        };
+        GitHostKeyBody: {
+            /** @example SHA256:… */
+            fingerprint: string;
+            /** @description host, or [host]:port for a port other than 22 */
+            host: string;
+        };
+        GitLastPollBody: {
+            /**
+             * Format: date-time
+             * @description Absent before the first poll
+             */
+            at?: string;
+            /** @description Error of the last poll; empty after a success */
+            error: string;
+            /**
+             * Format: int64
+             * @description Failed polls in a row
+             */
+            failures: number;
+            /** Format: date-time */
+            next_at?: string;
+        };
+        GitPreviewBody: {
+            branch: string;
+            slug: string;
+            /** @description Status of the newest build of an active preview, or skipped_limit, gone or removed */
+            status: string;
+            /** Format: date-time */
+            updated_at?: string;
+            /** @description https://<slug>.<preview domain>/ of the target's preview hosts; empty when the target has none or the preview is not active */
+            urls: string[] | null;
+            /** @description Version of the newest successful build; empty before the first */
+            version_id: string;
+        };
+        GitPreviewsBody: {
+            /** @description Glob patterns of branch names (* matches any characters, also /). Default ["*"]. */
+            branches?: string[] | null;
+            /** @description Build a preview of every matching branch other than the production branch */
+            enabled?: boolean;
+            /**
+             * Format: int64
+             * @description Most previews at once: sites 1–50 (default 10), apps 1–5 (default 2)
+             */
+            max?: number;
+            /**
+             * Format: int64
+             * @description A preview whose branch got no new commit for this many days is deleted, 1–365. Default 14.
+             */
+            ttl_days?: number;
+        };
+        GitPreviewsOutBody: {
+            branches: string[] | null;
+            enabled: boolean;
+            /** Format: int64 */
+            max: number;
+            /** Format: int64 */
+            ttl_days: number;
+        };
+        GitSourceBody: {
+            auth: components["schemas"]["GitAuthBody"];
+            auto_deploy: boolean;
+            auto_install_runtime: boolean;
+            branch: string;
+            branches: components["schemas"]["GitBranchBody"][] | null;
+            build: components["schemas"]["GitBuildOverridesBody"];
+            build_env: components["schemas"]["GitBuildEnvBody"][] | null;
+            /** Format: date-time */
+            created_at?: string;
+            enabled: boolean;
+            /** @description The SSH host key trusted with trust-git-host-key; null for built-in hosts and https */
+            host_key: components["schemas"]["GitHostKeyBody"] | null;
+            /** @description Empty in a dry run of create-git-source */
+            id: string;
+            key_fingerprint: string;
+            /** @description The newest build; null when none ran */
+            last_build: components["schemas"]["BuildBody"] | null;
+            last_poll: components["schemas"]["GitLastPollBody"];
+            /** Format: int64 */
+            poll_interval_seconds: number;
+            previews: components["schemas"]["GitPreviewsOutBody"];
+            /** @description Deploy key (ssh_key): add it to the repository as a read-only deploy key */
+            public_key: string;
+            repo_url: string;
+            target_id: string;
+            /** @description site or app */
+            target_kind: string;
+            target_name: string;
+            /** @description A token is stored (it is never returned) */
+            token_set: boolean;
+            /** Format: date-time */
+            updated_at?: string;
+            webhook: components["schemas"]["GitWebhookBody"];
+        };
+        GitTestHostKeyBody: {
+            /** @example SHA256:… */
+            fingerprint: string;
+            /** @description unknown (confirm it with trust-git-host-key) or mismatch */
+            status: string;
+        };
+        GitWebhookBody: {
+            enabled: boolean;
+            /** @description https://<domain>/api/hooks/git/<id> on every enabled host with a deploy endpoint; empty when none has one */
+            urls: string[] | null;
+        };
+        GitWebhookSecretBody: {
+            /** @description The webhook secret: shown only now. Paste it into the webhook settings of the git provider. */
+            secret: string;
+            /**
+             * @description Path of the webhook on a host with a deploy endpoint
+             * @example /api/hooks/git/AbCdEfGhIjKlMnOpQrStUv
+             */
+            url_path: string;
+            /** @description Full webhook URLs; empty when no enabled host has a deploy endpoint (turn it on for a host with a certificate) */
+            urls: string[] | null;
+        };
         GrantBody: {
             /** @example * */
             id: string;
@@ -4319,6 +5102,9 @@ export interface components {
             stream?: components["schemas"]["StreamBody"];
             /** @description Not allowed for stream hosts */
             tls?: components["schemas"]["TlsBody"];
+        };
+        HostKeyStruct: {
+            fingerprint: string;
         };
         HostSiteBody: {
             /** @description Default true. Let browsers cache hashed assets (for example /assets/index-BXk2a9Zq.js) for a year; everything else is revalidated. */
@@ -4507,6 +5293,18 @@ export interface components {
             readonly $schema?: string;
             apps: components["schemas"]["AppBody"][] | null;
         };
+        ListBuildsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListBuildsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Newest first */
+            builds: components["schemas"]["BuildBody"][] | null;
+            /** @description Cursor of the next page; empty on the last page */
+            next_cursor: string;
+        };
         ListCertificatesOutputBody: {
             /**
              * Format: uri
@@ -4583,6 +5381,15 @@ export interface components {
             /** @description Pass as cursor to get the next page; empty on the last page */
             next_cursor: string;
         };
+        ListGitSourcesOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListGitSourcesOutputBody.json
+             */
+            readonly $schema?: string;
+            sources: components["schemas"]["GitSourceBody"][] | null;
+        };
         ListHostsOutputBody: {
             /**
              * Format: uri
@@ -4648,6 +5455,15 @@ export interface components {
              */
             readonly $schema?: string;
             rules: components["schemas"]["NotificationRuleBody"][] | null;
+        };
+        ListPreviewsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListPreviewsOutputBody.json
+             */
+            readonly $schema?: string;
+            previews: components["schemas"]["GitPreviewBody"][] | null;
         };
         ListProxyProfilesOutputBody: {
             /**
@@ -5231,6 +6047,23 @@ export interface components {
             /** @description Admin domain of this request; empty when passkeys are not available here */
             rp_id: string;
         };
+        Plan: {
+            build_command: string;
+            composer: boolean;
+            framework: string;
+            install_command: string;
+            install_dir: string;
+            node_source: string;
+            node_spec: string;
+            node_version: string;
+            notes?: string[] | null;
+            output: string;
+            output_dir: string;
+            package_manager: string;
+            package_manager_version: string;
+            root_dir: string;
+            start_command: string;
+        };
         PresetBody: {
             description: string;
             grants: components["schemas"]["PresetGrantBody"][] | null;
@@ -5577,6 +6410,30 @@ export interface components {
             readonly $schema?: string;
             /** @example Phone */
             name: string;
+        };
+        RotateGitKeyOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/RotateGitKeyOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            fingerprint: string;
+            /** @description The new deploy key: replace the old one in the repository (read-only) */
+            public_key: string;
+        };
+        RotateGitWebhookSecretOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/RotateGitWebhookSecretOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            /** @description The new secret: shown only now; empty in a dry run */
+            secret: string;
+            urls: string[] | null;
         };
         RunAsBody: {
             /** Format: int64 */
@@ -5981,6 +6838,22 @@ export interface components {
              */
             protocol: string;
         };
+        TestGitSourceOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/TestGitSourceOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Branches of the repository (sorted) */
+            branches: string[] | null;
+            /** @description Error code: host_key_unknown, host_key_mismatch, git_auth_failed, git_repo_not_found, branch_not_found, repo_too_large, git_unreachable or git_error */
+            code: string;
+            error: string;
+            /** @description The SSH host key that needs a confirmation or does not match */
+            host_key?: components["schemas"]["GitTestHostKeyBody"];
+            ok: boolean;
+        };
         TestNotificationChannelOutputBody: {
             /**
              * Format: uri
@@ -6025,6 +6898,29 @@ export interface components {
              */
             readonly $schema?: string;
             tokens: components["schemas"]["TokenBody"][] | null;
+        };
+        TrustHostKeyInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/TrustHostKeyInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description The fingerprint test-git-source showed, compared with ssh-keygen -lf on the git server
+             * @example SHA256:…
+             */
+            fingerprint: string;
+        };
+        TrustHostKeyOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/TrustHostKeyOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            host_key: components["schemas"]["HostKeyStruct"];
         };
         UnblockIPOutputBody: {
             /**
@@ -6106,6 +7002,39 @@ export interface components {
             readonly $schema?: string;
             dry_run: boolean;
         };
+        UpdateBuildSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateBuildSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Dependency cache per source in MiB, 0–65536 (0 = no cache); above it the cache is emptied after the build. Default 2048.
+             */
+            cache_max_mb: number;
+            dry_run: boolean;
+            /** @description Why builds that run install or build commands cannot run; empty when they can */
+            reason: string;
+            /**
+             * Format: int64
+             * @description Largest repository clone in MiB, 64–16384. Default 1024.
+             */
+            repo_max_mb: number;
+            /** @description The app sandbox can run builds (apps mode on and available) */
+            sandbox_available: boolean;
+            /**
+             * Format: int64
+             * @description A build that runs longer is cancelled, 1–180. Default 30.
+             */
+            timeout_minutes: number;
+            /**
+             * Format: int64
+             * @description Disk a build may use for the checkout, dependencies and output in MiB, 512–65536. Default 4096.
+             */
+            workspace_max_mb: number;
+        };
         UpdateErrorSettingsOutputBody: {
             /**
              * Format: uri
@@ -6145,6 +7074,74 @@ export interface components {
              * @example 5
              */
             window_minutes: number;
+        };
+        UpdateGitSourceBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateGitSourceBody.json
+             */
+            readonly $schema?: string;
+            /** @description Apps: write the start command (override or detected) into the app's config */
+            apply_start_command?: boolean;
+            auth: components["schemas"]["GitAuthInputBody"];
+            /**
+             * @description Make a new production build live at once. false stores the version without activating it. Default true.
+             * @default true
+             */
+            auto_deploy: boolean;
+            /**
+             * @description Install the Node.js version the repository asks for when none installed matches. Default true.
+             * @default true
+             */
+            auto_install_runtime: boolean;
+            /**
+             * @description Production branch. Default main.
+             * @default main
+             */
+            branch: string;
+            /** @description Overrides of the detected build plan; omitted or null fields are detected */
+            build?: components["schemas"]["GitBuildOverridesBody"];
+            /** @description Sites only: environment of the build (apps build with the app's environment). The whole list; variables not listed are removed. */
+            build_env?: components["schemas"]["GitBuildEnvInputBody"][] | null;
+            /**
+             * @description Poll and build. Default true.
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description Seconds between polls, 30–86400; 0 = no polling (webhook or manual builds only). Default 120.
+             * @default 120
+             */
+            poll_interval_seconds: number;
+            previews?: components["schemas"]["GitPreviewsBody"];
+            /**
+             * @description https://host/path, ssh://user@host[:port]/path or user@host:path; no credentials in the URL
+             * @example https://git.example.test/octo-org/octo-site.git
+             */
+            repo_url: string;
+            /** @description Omitted or the current target */
+            target_id?: string;
+            /**
+             * @description Omitted or the current one: the target cannot change
+             * @enum {string}
+             */
+            target_kind?: "site" | "app";
+            /** @description Accept push webhooks. Turning it on returns the secret once. */
+            webhook?: boolean;
+        };
+        UpdateGitSourceOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateGitSourceOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            source: components["schemas"]["GitSourceBody"];
+            /** @description Only when this change turned the webhook on: URL and secret (shown only now) */
+            webhook?: components["schemas"]["GitWebhookSecretBody"];
         };
         UpdateNotificationSettingsOutputBody: {
             /**
@@ -8676,6 +9673,180 @@ export interface operations {
             };
         };
     };
+    "list-builds": {
+        parameters: {
+            query?: {
+                /** @description Only builds of this git source */
+                source_id?: string;
+                /** @description Only builds of sites or of apps */
+                target_kind?: "site" | "app";
+                /** @description Only builds of this site or app (ID or name; needs target_kind) */
+                target_id?: string;
+                status?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | "superseded";
+                limit?: number;
+                /** @description next_cursor of the previous page */
+                cursor?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListBuildsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-build": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Build ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetBuildOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "cancel-build": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Build ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuildChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-build-log": {
+        parameters: {
+            query?: {
+                /** @description Only the last lines; default all (the log is cut at 5 MiB) */
+                tail?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Build ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuildLogOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "stream-build-log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Build ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Event stream */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-certificates": {
         parameters: {
             query?: never;
@@ -9277,6 +10448,508 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GetErrorTimeseriesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-git-sources": {
+        parameters: {
+            query?: {
+                /** @description Only sources of sites or of apps */
+                target_kind?: "site" | "app";
+                /** @description Only the source of this site or app (ID or name) */
+                target_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListGitSourcesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-git-source": {
+        parameters: {
+            query?: {
+                /** @description Check the source without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateGitSourceBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateGitSourceOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-git-source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Git source ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetGitSourceOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-git-source": {
+        parameters: {
+            query?: {
+                /** @description Check the change without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Git source ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateGitSourceBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateGitSourceOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-git-source": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Git source ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DryRunOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "trigger-build": {
+        parameters: {
+            query?: {
+                /** @description Check the trigger without queueing a build */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Git source ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["GitBranchInputBody"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuildChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "clear-build-cache": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Git source ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DryRunOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "detect-git-source": {
+        parameters: {
+            query?: {
+                /** @description Detection changes nothing; accepted for uniformity */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Git source ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["GitBranchInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DetectGitSourceOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "trust-git-host-key": {
+        parameters: {
+            query?: {
+                /** @description Check access only; nothing is connected or stored */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Git source ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TrustHostKeyInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrustHostKeyOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "rotate-git-source-key": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Git source ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RotateGitKeyOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-previews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Git source ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListPreviewsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-preview": {
+        parameters: {
+            query?: {
+                /** @description Check the delete without making it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Git source ID */
+                id: string;
+                /** @description Preview slug */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DryRunOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "test-git-source": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Git source ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestGitSourceOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "rotate-git-webhook-secret": {
+        parameters: {
+            query?: {
+                /** @description Check the change without making it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Git source ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RotateGitWebhookSecretOutputBody"];
                 };
             };
             /** @description Error */
@@ -11093,6 +12766,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateAppsSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-build-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BuildSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-build-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate the settings without saving them */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BuildSettingsFields"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateBuildSettingsOutputBody"];
                 };
             };
             /** @description Error */

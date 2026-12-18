@@ -192,6 +192,25 @@ var catalog = []catalogEntry{
 	{op: "install-runtime"},
 	{op: "delete-runtime", notes: []string{noteDelete}},
 
+	{op: "list-git-sources"},
+	{op: "get-git-source"},
+	{op: "create-git-source"},
+	{op: "update-git-source", notes: []string{noteReplace}},
+	{op: "delete-git-source", notes: []string{noteDelete}},
+	{op: "rotate-git-source-key"},
+	{op: "test-git-source"},
+	{op: "detect-git-source"},
+	{op: "trigger-build"},
+	{op: "list-builds"},
+	{op: "get-build"},
+	{op: "get-build-log"},
+	{op: "cancel-build"},
+	{op: "list-previews"},
+	{op: "delete-preview", notes: []string{noteDelete}},
+	{op: "clear-build-cache"},
+	{op: "get-build-settings"},
+	{op: "update-build-settings", notes: []string{noteReplace}},
+
 	{op: "list-audit"},
 	{op: "nginx-status"},
 	{op: "nginx-config"},
@@ -200,7 +219,7 @@ var catalog = []catalogEntry{
 }
 
 // openWorld are the operations that talk to an outside system (ACME CA, DNS provider, notification channel,
-// the target of an uptime monitor, GitHub or nodejs.org).
+// the target of an uptime monitor, GitHub, nodejs.org or a git repository).
 var openWorld = map[string]bool{
 	"create-certificate":        true,
 	"update-certificate":        true,
@@ -212,6 +231,10 @@ var openWorld = map[string]bool{
 	"check-site-release":        true,
 	"list-runtimes":             true,
 	"install-runtime":           true,
+	"test-git-source":           true,
+	"detect-git-source":         true,
+	"create-git-source":         true,
+	"trigger-build":             true,
 }
 
 type goOp struct {

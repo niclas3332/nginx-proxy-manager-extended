@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -22,10 +23,13 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/buildq"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/gitsrc"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
@@ -45,6 +49,9 @@ type fixture struct {
 	applier *fakeApplier
 	logs    *bytes.Buffer
 	appsOpt apps.Options // the options of deps.Apps (newApps builds another service from them)
+	git     *fixtureGit
+	// buildsOpt are the options of deps.Builds (a test builds another service from them).
+	buildsOpt builds.Options
 }
 
 type testOut struct {
@@ -138,6 +145,12 @@ func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixtur
 	if err := d.Apps.Load(ctx); err != nil {
 		t.Fatal(err)
 	}
+	git := &fixtureGit{}
+	buildsOpt := fixtureBuilds(t, s, box, d, log, git)
+	d.Builds, d.BuildLogs = builds.New(buildsOpt), buildsOpt.Logs
+	if err := d.Builds.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
 	h, a := New(d)
 	ok := func(context.Context, *struct{}) (*testOut, error) { return &testOut{}, nil }
 	Register(a, huma.Operation{OperationID: "test-read", Method: http.MethodGet, Path: "/api/v1/test/audit"},
@@ -146,7 +159,101 @@ func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixtur
 		OpMeta{Scope: authz.ScopeAuditRead}, ok)
 	Register(a, huma.Operation{OperationID: "test-body", Method: http.MethodPost, Path: "/api/v1/test/body"},
 		OpMeta{}, func(context.Context, *testIn) (*testOut, error) { return &testOut{}, nil })
-	return &fixture{handler: h, deps: d, userID: userID, applier: ap, logs: logs, appsOpt: appsOpt}
+	return &fixture{handler: h, deps: d, userID: userID, applier: ap, logs: logs, appsOpt: appsOpt, git: git, buildsOpt: buildsOpt}
+}
+
+// fixtureSHA is the head of branch main in fixtureGit.
+const fixtureSHA = "0123456789abcdef0123456789abcdef01234567"
+
+// fixtureGit answers like a repository with one branch main whose tree is files (default: a plain index.html).
+// An SSH source without a trusted host key gets an unknown host key; listErr and snapErr replace the answers.
+type fixtureGit struct {
+	mu               sync.Mutex
+	listErr, snapErr error
+	files            fstest.MapFS
+}
+
+func (g *fixtureGit) set(listErr, snapErr error, files fstest.MapFS) {
+	g.mu.Lock()
+	g.listErr, g.snapErr, g.files = listErr, snapErr, files
+	g.mu.Unlock()
+}
+
+func (g *fixtureGit) ListHeads(_ context.Context, r gitsrc.Remote) (map[string]string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if r.Auth.Kind == builds.AuthSSHKey && r.Auth.HostKey == "" {
+		return nil, &gitsrc.HostKeyError{Host: "git.example.test", Port: 22, Status: gitsrc.HostKeyUnknown,
+			Fingerprint: "SHA256:fakeFingerprintOfTheTestGitServer", Line: "git.example.test ssh-ed25519 AAAAfake"}
+	}
+	if g.listErr != nil {
+		return nil, g.listErr
+	}
+	return map[string]string{"main": fixtureSHA}, nil
+}
+
+func (g *fixtureGit) Snapshot(context.Context, gitsrc.Remote, string, int64) (*gitsrc.Snapshot, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.snapErr != nil {
+		return nil, g.snapErr
+	}
+	files := g.files
+	if files == nil {
+		files = fstest.MapFS{"index.html": {Data: []byte("<h1>shop</h1>")}}
+	}
+	return gitsrc.NewTestSnapshot(gitsrc.CommitInfo{SHA: fixtureSHA, Subject: "first", Author: "Octo"}, files), nil
+}
+
+// fixtureTargets resolves git targets over the fixture's sites and apps; the sandbox is available when apps are.
+type fixtureTargets struct {
+	sites *sites.Service
+	apps  *apps.Service
+}
+
+func (t *fixtureTargets) Resolve(ctx context.Context, kind builds.TargetKind, ref string) (builds.Target, error) {
+	ok, _, prot := t.apps.Status()
+	if kind == builds.TargetApp {
+		a, err := t.apps.Resolve(ctx, ref)
+		if err != nil {
+			return builds.Target{}, err
+		}
+		return builds.Target{Kind: kind, ID: a.ID, Name: a.Name, UID: a.UID, ConnectPorts: a.Config.ConnectPorts,
+			RuntimeKind: string(a.Runtime), RuntimeVersion: a.RuntimeVersion, Env: a.Env, SandboxAvailable: ok, Protections: prot}, nil
+	}
+	s, err := t.sites.Resolve(ctx, ref)
+	if err != nil {
+		return builds.Target{}, err
+	}
+	return builds.Target{Kind: kind, ID: s.ID, Name: s.Name, SandboxAvailable: ok, Protections: prot}, nil
+}
+
+func (t *fixtureTargets) HostsOf(context.Context, builds.TargetKind, string) ([]string, []string, error) {
+	return nil, nil, nil
+}
+
+func (t *fixtureTargets) DeletePreview(context.Context, builds.TargetKind, string, string) error {
+	return builds.ErrPreviewNotFound
+}
+
+func (t *fixtureTargets) PreviewsAvailable(builds.TargetKind) (bool, string) { return true, "" }
+
+func (t *fixtureTargets) SetStartCommand(context.Context, builds.Actor, string, string) error {
+	return nil
+}
+
+// fixtureBuilds returns the options of a builds service over the fixture's sites and apps with a fake git and a
+// pipeline that never runs (Run is not started: triggered builds stay queued). file:// URLs are refused.
+func fixtureBuilds(t *testing.T, s *store.Store, box *secretbox.Box, d Deps, log *slog.Logger, git *fixtureGit) builds.Options {
+	t.Helper()
+	dir := t.TempDir()
+	logs := builds.NewLogStore(filepath.Join(dir, "logs"), nil)
+	return builds.Options{
+		Store: s, Box: box, Audit: d.Audit, Events: d.Events, Git: git, Slot: buildq.New(), Logs: logs,
+		Pipeline:  &builds.Pipeline{Git: git, Logs: logs, BuildsDir: dir},
+		Targets:   &fixtureTargets{sites: d.Sites, apps: d.Apps},
+		BuildsDir: dir, AllowFileURLs: false, Log: log,
+	}
 }
 
 // fixtureNode is the Node.js version the fixture's runtime table has installed (and the fake index lists).

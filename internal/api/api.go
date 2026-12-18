@@ -21,6 +21,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
@@ -90,6 +91,10 @@ type Deps struct {
 	Apps *apps.Service
 	// Runtimes lists, installs and deletes the Node.js and PHP runtimes; nil without NPME_APPS=on.
 	Runtimes *runtimes.Manager
+	// Builds serves the git sources, builds and previews; nil answers git operations with 503 (OpenAPI export).
+	Builds *builds.Service
+	// BuildLogs holds the git build logs (the LogStore of Builds); nil: logs are empty.
+	BuildLogs *builds.LogStore
 	// LoginIPs remembers the networks of successful logins; nil disables "login from a new address".
 	LoginIPs *auth.LoginIPs
 	Now      func() time.Time
@@ -150,6 +155,8 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerScanner(h, d)
 	registerSites(h, d)
 	registerApps(h, d)
+	registerGitSources(h, d)
+	registerBuilds(h, d)
 	registerNPMImport(h, d)
 	registerAdminPort(h, d)
 	registerWizard(h, d)

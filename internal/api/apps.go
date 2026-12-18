@@ -304,9 +304,10 @@ func (c appConfigInput) config(kind apps.RuntimeKind) (apps.Config, error) {
 }
 
 type appEnvNameBody struct {
-	Name   string `json:"name"`
-	Value  string `json:"value" doc:"Empty for secrets"`
-	Secret bool   `json:"secret" doc:"The value is write-only"`
+	Name    string `json:"name"`
+	Value   string `json:"value" doc:"Empty for secrets"`
+	Secret  bool   `json:"secret" doc:"The value is write-only"`
+	Preview bool   `json:"preview,omitempty" doc:"Preview builds and preview instances get this variable too; absent when false"`
 }
 
 type appExitBody struct {
@@ -409,7 +410,7 @@ func appResponse(p authz.Principal, v apps.AppView, hl []hosts.Host) appBody {
 		b.State = string(apps.StateStopped)
 	}
 	for _, e := range v.Env {
-		env := appEnvNameBody{Name: e.Name, Secret: e.Secret}
+		env := appEnvNameBody{Name: e.Name, Secret: e.Secret, Preview: e.Preview}
 		if !e.Secret {
 			env.Value = e.Value // secret values are write-only (the service scrubs them too)
 		}
@@ -564,9 +565,10 @@ type appLogsOutput struct {
 }
 
 type appEnvInputVar struct {
-	Name   string  `json:"name" example:"DATABASE_URL" doc:"Letters, digits and _, not starting with a digit; PORT, HOST, HOSTNAME, HOME, TMPDIR, PATH and NPME_* are reserved"`
-	Value  *string `json:"value,omitempty" writeOnly:"true" doc:"Omitted for a secret: keep the stored value of this name"`
-	Secret bool    `json:"secret" required:"false" doc:"Write-only: the value is never returned"`
+	Name    string  `json:"name" example:"DATABASE_URL" doc:"Letters, digits and _, not starting with a digit; PORT, HOST, HOSTNAME, HOME, TMPDIR, PATH and NPME_* are reserved"`
+	Value   *string `json:"value,omitempty" writeOnly:"true" doc:"Omitted for a secret: keep the stored value of this name"`
+	Secret  bool    `json:"secret" required:"false" doc:"Write-only: the value is never returned"`
+	Preview bool    `json:"preview" required:"false" doc:"Preview builds and preview instances get this variable too (default: production only)"`
 }
 
 type putAppEnvInput struct {
@@ -579,9 +581,10 @@ type putAppEnvInput struct {
 }
 
 type appEnvVarBody struct {
-	Name   string `json:"name"`
-	Value  string `json:"value" doc:"Empty for secrets"`
-	Secret bool   `json:"secret"`
+	Name    string `json:"name"`
+	Value   string `json:"value" doc:"Empty for secrets"`
+	Secret  bool   `json:"secret"`
+	Preview bool   `json:"preview,omitempty" doc:"Absent when false"`
 }
 
 type putAppEnvOutput struct {
@@ -1052,7 +1055,7 @@ func registerApps(h huma.API, d Deps) {
 		}
 		vars := make([]apps.EnvInput, 0, len(in.Body.Vars))
 		for _, v := range in.Body.Vars {
-			vars = append(vars, apps.EnvInput{Name: v.Name, Value: v.Value, Secret: v.Secret})
+			vars = append(vars, apps.EnvInput{Name: v.Name, Value: v.Value, Secret: v.Secret, Preview: v.Preview})
 		}
 		env, err := d.Apps.PutEnv(ctx, appActor(ctx, in.ip), a.ID, vars, in.DryRun)
 		if err != nil {
@@ -1065,7 +1068,7 @@ func registerApps(h huma.API, d Deps) {
 		out := &putAppEnvOutput{}
 		out.Body.Vars = make([]appEnvVarBody, 0, len(env))
 		for _, e := range env {
-			out.Body.Vars = append(out.Body.Vars, appEnvVarBody{Name: e.Name, Value: e.Value, Secret: e.Secret})
+			out.Body.Vars = append(out.Body.Vars, appEnvVarBody{Name: e.Name, Value: e.Value, Secret: e.Secret, Preview: e.Preview})
 		}
 		out.Body.RestartRequired = view.RestartRequired || (in.DryRun && view.State.PID != 0)
 		out.Body.DryRun = in.DryRun
