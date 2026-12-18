@@ -799,6 +799,13 @@ func (s *Service) audit(ctx context.Context, actor authz.Principal, ip, action, 
 	}
 }
 
+// Blockable reports whether a may be blocked: false for every address of the current never-block set (loopback,
+// enabled proxy profile CIDRs, allow_cidrs, private ranges while never_block_private), the same check that makes
+// Block return ErrNotBlockable. CrowdSec decisions use it too (P16b Ruling 25).
+func (s *Service) Blockable(a netip.Addr) bool {
+	return !s.cfg.Load().allow.contains(a)
+}
+
 // ActiveCount returns the number of actively blocked addresses.
 func (s *Service) ActiveCount() int {
 	s.mu.Lock()

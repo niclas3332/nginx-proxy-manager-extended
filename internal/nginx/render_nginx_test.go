@@ -64,7 +64,7 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 		StatusSocket: filepath.Join(dir, "run", "status", "status.sock"), AccessLogSocket: filepath.Join(dir, "run", "log", "access.sock"), // does not exist
 		ErrorLogSocket: filepath.Join(dir, "run", "log", "error.sock"), BlockDir: filepath.Join(dir, "run", "blocks"),
 		SitesDir: filepath.Join(dir, "sites"), DeploySocket: filepath.Join(dir, "run", "deploy", "deploy.sock"),
-		AppsDir: filepath.Join(dir, "apps"), AppMarkerDir: filepath.Join(dir, "run", "apps"),
+		AppsDir: filepath.Join(dir, "apps"), AppMarkerDir: filepath.Join(dir, "run", "apps"), CrowdSecBlockDir: filepath.Join(dir, "run", "blocks-cs"),
 	}
 	if _, err := os.Stat("/usr/lib/nginx/modules/ngx_stream_module.so"); err == nil { // checks the stream error_log line too
 		o.StreamModule = "/usr/lib/nginx/modules/ngx_stream_module.so"

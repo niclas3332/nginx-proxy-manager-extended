@@ -347,6 +347,7 @@ func TestRenderErrorLogAndBlocks(t *testing.T) {
 
 	o := opts()
 	o.ErrorLogSocket, o.BlockDir, o.StatusSocket = "/run/npme/log/error.sock", "/run/npme/blocks", "/run/npme/status/status.sock"
+	o.CrowdSecBlockDir = "/run/npme/blocks-cs"
 	o.StreamModule = "/usr/lib/nginx/modules/ngx_stream_module.so"
 	f := mustRender(t, st, o)
 	conf := string(f["nginx.conf"])
@@ -376,6 +377,23 @@ func TestRenderErrorLogAndBlocks(t *testing.T) {
 	}
 	if text := string(f["http/"+idE+".conf"]); strings.Contains(text, "-f") {
 		t.Errorf("admin host contains a block check:\n%s", text)
+	}
+
+	// crowdsec: the CrowdSec check comes right after the scanner check, in the same server blocks (P16b G5).
+	csAfter := func(name, text string) {
+		t.Helper()
+		const pair = "if (-f /run/npme/blocks/$remote_addr) { return 444; } if (-f /run/npme/blocks-cs/$remote_addr) { return 444; }"
+		if !strings.Contains(strings.Join(strings.Fields(text), " "), pair) {
+			t.Errorf("%s: the CrowdSec check does not follow the scanner check:\n%s", name, text)
+		}
+	}
+	csAfter("nginx.conf (default server)", conf)
+	for _, id := range []string{idA, idB, idC, idD} {
+		csAfter("host "+id, string(f["http/"+id+".conf"]))
+	}
+	o.CrowdSecBlockDir = ""
+	if text := all(mustRender(t, st, o)); strings.Contains(text, "blocks-cs") {
+		t.Errorf("without CrowdSecBlockDir the config contains a CrowdSec check")
 	}
 
 	o.ErrorLogSocket, o.BlockDir = "", ""

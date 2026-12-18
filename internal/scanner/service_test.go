@@ -120,6 +120,24 @@ func TestScannerService(t *testing.T) {
 	t0 := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
 	admin := authz.SessionPrincipal("u1", "admin")
 
+	t.Run("blockable", func(t *testing.T) {
+		s := New(Options{BlockDir: "/run/npme/blocks", Now: func() time.Time { return t0 }})
+		s.SetHosts(hosts.State{Profiles: []hosts.ProxyProfile{
+			{ID: "p1", CIDRs: []string{"198.51.100.0/24"}, Enabled: true},
+			{ID: "p2", CIDRs: []string{"203.0.113.0/24"}, Enabled: false},
+		}})
+		if set, _ := s.Settings(); !set.NeverBlockPrivate {
+			t.Fatal("never_block_private is off")
+		}
+		for ip, want := range map[string]bool{
+			"127.0.0.1": false, "198.51.100.7": false, "203.0.113.9": true, "192.168.1.5": false, "::ffff:198.51.100.7": false,
+		} {
+			if got := s.Blockable(netip.MustParseAddr(ip)); got != want {
+				t.Errorf("Blockable(%s) = %v, want %v", ip, got, want)
+			}
+		}
+	})
+
 	t.Run("flow", func(t *testing.T) {
 		storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
 			ctx := context.Background()

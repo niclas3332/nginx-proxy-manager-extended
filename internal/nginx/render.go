@@ -52,6 +52,9 @@ type Options struct {
 	// BlockDir is the absolute directory of the block marker files: a request from an address with a file
 	// <BlockDir>/<$remote_addr> is closed with 444 (every HTTP server block except the admin host). "" = no block check.
 	BlockDir string
+	// CrowdSecBlockDir is the absolute directory of the CrowdSec marker files, checked right after BlockDir in the
+	// same server blocks (P16b Ruling 25). "" = no CrowdSec check.
+	CrowdSecBlockDir string
 	// RedactSnippets renders every custom snippet as a "# snippet hidden" comment. For diffs shown to callers
 	// without hosts:snippets; never for a config that nginx loads.
 	RedactSnippets bool
@@ -81,7 +84,7 @@ var (
 
 // Validate checks the options as Render does. GenDir must be set (any absolute path of a generation).
 func (o Options) Validate() error {
-	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "SitesDir": o.SitesDir, "DeploySocket": o.DeploySocket, "AppsDir": o.AppsDir, "AppMarkerDir": o.AppMarkerDir, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir} {
+	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "SitesDir": o.SitesDir, "DeploySocket": o.DeploySocket, "AppsDir": o.AppsDir, "AppMarkerDir": o.AppMarkerDir, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir, "CrowdSecBlockDir": o.CrowdSecBlockDir} {
 		if p != "" && !pathOptRe.MatchString(p) {
 			return fmt.Errorf("nginx options: %s contains characters that are not allowed in a config path", name)
 		}
@@ -115,6 +118,9 @@ func (o Options) Validate() error {
 	}
 	if o.BlockDir != "" && !filepath.IsAbs(o.BlockDir) {
 		return errors.New("nginx options: BlockDir must be an absolute path")
+	}
+	if o.CrowdSecBlockDir != "" && !filepath.IsAbs(o.CrowdSecBlockDir) {
+		return errors.New("nginx options: CrowdSecBlockDir must be an absolute path")
 	}
 	if o.HTTPPort < 1 || o.HTTPPort > 65535 {
 		return errors.New("nginx options: HTTPPort must be between 1 and 65535")
@@ -187,21 +193,22 @@ type locationView struct {
 }
 
 type serverView struct {
-	ID            string
-	Listens       []string
-	Names         string
-	RealIP        *realIPView
-	NetVar        string
-	NetReturn     string
-	BlockExploits bool
-	ACL           *aclView
-	Locations     []locationView
-	Return        string
-	Snippet       string
-	ACMERoot      string
-	TLS           *tlsView
-	BlockDir      string // "" = no block check (admin host)
-	DeploySocket  string // set for a host with a deploy endpoint: renders location = /api/deploy
+	ID               string
+	Listens          []string
+	Names            string
+	RealIP           *realIPView
+	NetVar           string
+	NetReturn        string
+	BlockExploits    bool
+	ACL              *aclView
+	Locations        []locationView
+	Return           string
+	Snippet          string
+	ACMERoot         string
+	TLS              *tlsView
+	BlockDir         string // "" = no block check (admin host)
+	CrowdSecBlockDir string // "" = no CrowdSec check (admin host)
+	DeploySocket     string // set for a host with a deploy endpoint: renders location = /api/deploy
 }
 
 // adminView is the server block of the admin host. Socket is set only with a ready certificate.
@@ -413,7 +420,7 @@ func (r *renderer) renderHost(h hosts.Host) error {
 		ACMERoot: r.o.ACMEWebroot,
 	}
 	if h.Kind != hosts.KindAdmin { // a blocked owner must still reach the admin host to unblock
-		v.BlockDir = r.o.BlockDir
+		v.BlockDir, v.CrowdSecBlockDir = r.o.BlockDir, r.o.CrowdSecBlockDir
 	}
 	if r.o.IPv6 {
 		v.Listens = append(v.Listens, "[::]:"+strconv.Itoa(r.o.HTTPPort))

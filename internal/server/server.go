@@ -180,6 +180,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	errorLogSocket := filepath.Join(runDir, "log", "error.sock")
 	deploySocket := filepath.Join(runDir, "deploy", "deploy.sock")
 	blockDir := filepath.Join(runDir, "blocks")
+	csBlockDir := filepath.Join(runDir, "blocks-cs") // CrowdSec marker files; the scanner removes files it does not own
 
 	repo := hosts.NewRepo(st, now)
 	if err := seedDefaults(ctx, st, repo); err != nil {
@@ -221,6 +222,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		opts.AccessLogSocket = accessLogSocket // streams are not tracked; the ingest runs only with nginx
 		opts.ErrorLogSocket = errorLogSocket
 		opts.BlockDir = blockDir
+		opts.CrowdSecBlockDir = csBlockDir // always rendered: turning CrowdSec on or off never reloads nginx
 	}
 	if cfg.Nginx {
 		check := opts
@@ -311,6 +313,10 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	if err := scan.Load(ctx); err != nil {
 		log.Error("scanner: blocks are not applied (check NPME_RUN_DIR)", "dir", blockDir, "error", err)
+	}
+	// The CrowdSec block directory exists before nginx starts, with the mode of the scanner's (0700).
+	if err := ensureSocketDir(csBlockDir); err != nil {
+		log.Error("crowdsec: the block directory cannot be created (check NPME_RUN_DIR)", "dir", csBlockDir, "error", err)
 	}
 	// P16b Ruling 32: the identity services come after the scanner and the token store.
 	tokens := authz.NewTokens(st, now)

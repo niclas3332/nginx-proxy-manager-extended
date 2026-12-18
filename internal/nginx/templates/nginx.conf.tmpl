@@ -120,6 +120,11 @@ http {
             return 444;
         }
 {{- end}}
+{{- with .CrowdSecBlockDir}}
+        if (-f {{.}}/$remote_addr) {
+            return 444;
+        }
+{{- end}}
 {{template "acme" .}}
 
         location / {
