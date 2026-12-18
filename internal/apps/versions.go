@@ -494,7 +494,7 @@ func (s *Service) runBuild(j buildJob) {
 		// The event first: finishDeploy wakes WaitDeploy, and a waiter must find the event already published (the
 		// switch path does the same).
 		s.deployFailed(a, v, StageBuild, exitErr, "The live version did not change.")
-		s.finishDeploy(a.ID, v.ID, exitErr)
+		s.finishDeploy(a.ID, v.ID, exitErr, j.release)
 		return
 	}
 	s.versionReady(a, v, nil)
@@ -503,7 +503,7 @@ func (s *Service) runBuild(j buildJob) {
 		handed = s.goSwitch(a.ID, v.ID, switchActivate, j.actor, j.release)
 		return
 	}
-	s.finishDeploy(a.ID, v.ID, nil)
+	s.finishDeploy(a.ID, v.ID, nil, j.release)
 }
 
 // versionReady tells the lockfile hook about a version that became ready (P15). Preview versions are never reported

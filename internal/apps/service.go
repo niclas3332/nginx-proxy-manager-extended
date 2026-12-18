@@ -248,7 +248,6 @@ type Service struct {
 	runCtx          context.Context // set by Run; nil before
 	runWG           sync.WaitGroup  // supervisor goroutines and the build worker
 	runs            map[string]*appRun
-	busy            map[string]string // app ID → operation
 	live            map[int]*liveInst // port → instance
 	deploys         map[string]*Deploy
 	deployCh        map[string]chan struct{} // closed and replaced at every change of deploys[app]
@@ -265,6 +264,11 @@ type Service struct {
 
 	beforeDelete func(ctx context.Context, kind, id string) error // set once before serving (SetBeforeDelete)
 	lockHook     lockfile.Hook                                    // set once before serving (SetLockfileHook)
+
+	// busy maps an app ID to its claimed operation (claim). Own mutex, taken alone or inside s.mu: finishDeploy ends a
+	// deploy and its claim in one s.mu section, and claim checks s.closed and busy in one.
+	busyMu sync.Mutex
+	busy   map[string]string
 
 	// heldUIDs are uid slots of deleted apps and previews whose processes or files are not gone yet: Create and new
 	// previews never pick them (Repo.held). Own mutex: freeUID asks with s.mu held.
@@ -1759,9 +1763,9 @@ func (s *Service) lifecycle(ctx context.Context, ref string) (App, error) {
 	if err != nil {
 		return App{}, err
 	}
-	s.mu.Lock()
+	s.busyMu.Lock()
 	deleting := s.busy[a.ID] == "delete"
-	s.mu.Unlock()
+	s.busyMu.Unlock()
 	if deleting {
 		return App{}, ErrBusy
 	}
@@ -1825,13 +1829,16 @@ func (s *Service) isClosed() bool {
 	return s.closed
 }
 
-// claim marks an app busy for one operation (ErrBusy when another runs). release may be called more than once.
+// claim marks an app busy for one operation (ErrBusy when another runs). release may be called more than once, also
+// with s.mu held (it takes only s.busyMu).
 func (s *Service) claim(appID, op string) (release func(), err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, ErrShuttingDown
 	}
+	s.busyMu.Lock()
+	defer s.busyMu.Unlock()
 	if s.busy[appID] != "" {
 		return nil, ErrBusy
 	}
@@ -1839,9 +1846,9 @@ func (s *Service) claim(appID, op string) (release func(), err error) {
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			s.mu.Lock()
+			s.busyMu.Lock()
 			delete(s.busy, appID)
-			s.mu.Unlock()
+			s.busyMu.Unlock()
 		})
 	}, nil
 }

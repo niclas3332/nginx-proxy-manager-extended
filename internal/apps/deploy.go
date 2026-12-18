@@ -128,14 +128,20 @@ func (s *Service) updateDeploy(appID, versionID string, fn func(*Deploy)) {
 	}
 }
 
-// finishDeploy ends the deploy of versionID: done, or failed with err.
-func (s *Service) finishDeploy(appID, versionID string, err error) {
-	s.updateDeploy(appID, versionID, func(d *Deploy) {
+// finishDeploy ends the deploy of versionID: done, or failed with err. release (the app's claim held by the deploy)
+// ends in the same s.mu section: whoever sees the deploy finished (WaitDeploy, AppView.Deploy) finds the app free, and
+// no other operation can claim the app before the deploy is marked finished.
+func (s *Service) finishDeploy(appID, versionID string, err error, release func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	release()
+	if d := s.deploys[appID]; d != nil && d.VersionID == versionID {
 		d.Stage, d.Error, d.FinishedAt, d.EventSent = DeployDone, "", s.stamp(), false
 		if err != nil {
 			d.Stage, d.Error, d.EventSent = DeployFailed, shortErr(err), EventSent(err)
 		}
-	})
+		s.wakeDeployLocked(appID)
+	}
 }
 
 func (s *Service) wakeDeployLocked(appID string) {
@@ -164,7 +170,7 @@ func (s *Service) goSwitch(appID, vid string, kind switchKind, actor Actor, rele
 		defer s.wg.Done()
 		defer release()
 		err := s.doSwitch(appID, vid, kind, actor)
-		s.finishDeploy(appID, vid, err)
+		s.finishDeploy(appID, vid, err, release)
 		if err != nil {
 			s.log.Warn("app deploy failed", "app_id", appID, "version", vid, "error", err)
 		}
