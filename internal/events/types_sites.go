@@ -13,7 +13,7 @@ func init() {
 	})
 	Register(Type{
 		ID: SiteDeployFailed, Name: "Site deploy failed", Severity: Warning, HostScoped: true,
-		Description: "An automatic deploy of a static site (for example from a GitHub release) failed.",
-		Fields:      []string{"site_id", "site_name", "source", "source_ref", "stage", "error"},
+		Description: "An automatic deploy of a static site failed: a GitHub release (stages download, extract, activate) or a Git build of the production branch (stages fetch, prepare, runtime, install, build, package, deploy; with build_id, build_number, branch and commit).",
+		Fields:      []string{"site_id", "site_name", "source", "source_ref", "stage", "error", "build_id", "build_number", "branch", "commit"},
 	})
 }

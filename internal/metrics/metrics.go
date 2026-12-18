@@ -58,6 +58,11 @@ type Metrics struct {
 	appBuilds     *prometheus.CounterVec
 	appGuardStops prometheus.Counter
 
+	builds        *prometheus.CounterVec
+	buildDuration *prometheus.HistogramVec
+	gitPolls      *prometheus.CounterVec
+	gitWebhooks   *prometheus.CounterVec
+
 	mu    sync.Mutex
 	seen  map[string]struct{} // host IDs that may have per-host series
 	names map[string]string   // host ID → name, as last set by SetHosts
@@ -172,8 +177,36 @@ func New() *Metrics {
 			Name: "npme_app_guard_stops_total",
 			Help: "Actions of the container memory guard: apps stopped, or builds and extractions of the biggest app cancelled.",
 		}),
+		builds: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_builds_total",
+			Help: "Finished git builds, by target (site, app) and result (succeeded, failed, cancelled, superseded).",
+		}, []string{"target", "result"}),
+		buildDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "npme_build_duration_seconds",
+			Help:    "Duration of finished git builds, by target (site, app).",
+			Buckets: []float64{10, 30, 60, 120, 300, 600, 1200, 1800, 3600},
+		}, []string{"target"}),
+		gitPolls: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_git_polls_total",
+			Help: "Polls of git sources (ls-remote), by result (unchanged, changed, failed).",
+		}, []string{"result"}),
+		gitWebhooks: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_git_webhooks_total",
+			Help: "Git webhook deliveries, by result (accepted, ignored, bad_signature, unknown, rate_limited).",
+		}, []string{"result"}),
 		seen:  map[string]struct{}{},
 		names: map[string]string{},
+	}
+	for _, t := range []string{"site", "app"} {
+		for _, r := range []string{"succeeded", "failed", "cancelled", "superseded"} {
+			m.builds.WithLabelValues(t, r)
+		}
+	}
+	for _, r := range []string{"unchanged", "changed", "failed"} {
+		m.gitPolls.WithLabelValues(r)
+	}
+	for _, r := range []string{"accepted", "ignored", "bad_signature", "unknown", "rate_limited"} {
+		m.gitWebhooks.WithLabelValues(r)
 	}
 	for _, r := range []string{"ok", "failed"} {
 		m.appBuilds.WithLabelValues(r)
@@ -218,6 +251,7 @@ func New() *Metrics {
 		m.scannerHits, m.scannerBlocks, m.scannerBlocked,
 		m.siteDeploys, m.siteReleaseChecks,
 		m.appRestarts, m.appBuilds, m.appGuardStops,
+		m.builds, m.buildDuration, m.gitPolls, m.gitWebhooks,
 	)
 	return m
 }
@@ -383,6 +417,49 @@ func (m *Metrics) AppBuild(result string) { m.appBuilds.WithLabelValues(result).
 
 // GuardStop counts one action of the container memory guard (an app stopped, or its builds and extractions cancelled).
 func (m *Metrics) GuardStop() { m.appGuardStops.Inc() }
+
+// Build counts one finished git build (target site or app; result succeeded, failed, cancelled or superseded) and
+// observes its duration when d > 0 (superseded builds never ran).
+func (m *Metrics) Build(target, result string, d time.Duration) {
+	m.builds.WithLabelValues(target, result).Inc()
+	if d > 0 {
+		m.buildDuration.WithLabelValues(target).Observe(d.Seconds())
+	}
+}
+
+// GitPoll counts one poll of a git source: result unchanged, changed or failed.
+func (m *Metrics) GitPoll(result string) { m.gitPolls.WithLabelValues(result).Inc() }
+
+// GitWebhook counts one git webhook delivery: result accepted, ignored, bad_signature, unknown or rate_limited.
+func (m *Metrics) GitWebhook(result string) { m.gitWebhooks.WithLabelValues(result).Inc() }
+
+// RegisterBuilds adds npme_build_queue_length (queued git builds) and npme_previews{target} (preview versions by
+// target site or app). Both functions run at scrape time and must only read memory. Nil functions register nothing.
+// Call it at most once.
+func (m *Metrics) RegisterBuilds(queueLen func() float64, previews func() map[string]float64) {
+	if queueLen != nil {
+		m.reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: "npme_build_queue_length",
+			Help: "Git builds waiting in the queue.",
+		}, func() (v float64) {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("metrics: build queue length panicked", "panic", r)
+					v = 0
+				}
+			}()
+			return queueLen()
+		}))
+	}
+	if previews != nil {
+		desc := prometheus.NewDesc("npme_previews", "Preview versions of git sources, by target (site, app).", []string{"target"}, nil)
+		m.reg.MustRegister(&funcCollector{desc: desc, collect: func(ch chan<- prometheus.Metric) {
+			for target, n := range previews() {
+				ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, n, target)
+			}
+		}})
+	}
+}
 
 // AppMetric is one app for the app gauges: its name, whether it is running and healthy, and its last resource sample.
 type AppMetric struct {

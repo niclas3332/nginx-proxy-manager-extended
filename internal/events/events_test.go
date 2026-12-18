@@ -30,7 +30,7 @@ func TestRegistry(t *testing.T) {
 		t.Fatalf("lookup app crash loop: %+v %v", ty, ok)
 	}
 	all := All()
-	if len(all) != 18 || !sort.SliceIsSorted(all, func(i, j int) bool { return all[i].ID < all[j].ID }) {
+	if len(all) != 19 || !sort.SliceIsSorted(all, func(i, j int) bool { return all[i].ID < all[j].ID }) {
 		t.Fatalf("all: %+v", all)
 	}
 	mustPanic := func(name string, ty Type) {
