@@ -73,7 +73,8 @@ func ExportSections(ctx context.Context, e *Exporter, d *Doc, skip map[string]st
 var ErrPartial = errors.New("config import: partly applied")
 
 // PartialError is an import that failed after earlier stages were saved. Saved names the stages that wrote
-// something (a stage that failed after some of its objects were written ends with " (partly)"); Kind and Name are
+// something (a stage that failed after some of its objects were written ends with " (partly)", hosts and certificates
+// that nginx did not load end with " (nginx did not load it)"); Kind and Name are
 // the failing item ("" when the error has no item); Err is a *RESTError or the error of the proxy engine.
 type PartialError struct {
 	Saved      []string
@@ -224,7 +225,10 @@ func ImportV2(ctx context.Context, p *proxy.Service, c *certs.Service, r REST, a
 			for i := range plan.Items {
 				items[stage] = append(items[stage], &plan.Items[i])
 			}
-			if !ch.empty() {
+			switch {
+			case activateErr != nil:
+				saved = append(saved, stageNames[stage]+" (nginx did not load it)")
+			case !ch.empty():
 				saved = append(saved, stageNames[stage])
 			}
 			continue

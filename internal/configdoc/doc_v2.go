@@ -55,10 +55,12 @@ type Channel struct {
 }
 
 // Rule is a notification rule: the body of update-notification-rule with channel and host names instead of IDs.
+// Like a body field, a reference field the document leaves out (nil) keeps the stored references; an empty list
+// clears them. The export always writes both.
 type Rule struct {
 	Name     string         `yaml:"name"`
-	Channels []string       `yaml:"channels,omitempty"`
-	Hosts    []string       `yaml:"hosts,omitempty"`
+	Channels *[]string      `yaml:"channels,omitempty"`
+	Hosts    *[]string      `yaml:"hosts,omitempty"`
 	Body     map[string]any `yaml:",inline"`
 }
 
@@ -68,26 +70,33 @@ type Uptime struct {
 	StatusPages []StatusPage `yaml:"status_pages,omitempty"`
 }
 
-// Monitor is an uptime monitor: the body of update-uptime-monitor. Host is the name of its host (empty: none);
-// Managed (http, tcp or passive) marks a monitor npme manages for its host.
+// Monitor is an uptime monitor: the body of update-uptime-monitor. Host is the name of its host ("": none; left out
+// (nil): the stored host stays); Managed (http, tcp or passive) marks a monitor npme manages for its host (a default
+// check), which is matched by host and managed, never by name.
 type Monitor struct {
 	Name    string         `yaml:"name"`
-	Host    string         `yaml:"host,omitempty"`
+	Host    *string        `yaml:"host,omitempty"`
 	Managed string         `yaml:"managed,omitempty"`
 	Body    map[string]any `yaml:",inline"`
 }
 
-// StatusPage is a public status page: the body of update-status-page with the status host and monitors by name.
+// StatusPage is a public status page: the body of update-status-page with the status host and its monitors. Host ""
+// is none; Host or Monitors left out (nil) keep the stored value, an empty Monitors list clears them. The export
+// always writes both.
 type StatusPage struct {
-	Name     string              `yaml:"name"`
-	Host     string              `yaml:"host,omitempty"`
-	Monitors []StatusPageMonitor `yaml:"monitors,omitempty"`
-	Body     map[string]any      `yaml:",inline"`
+	Name     string               `yaml:"name"`
+	Host     *string              `yaml:"host,omitempty"`
+	Monitors *[]StatusPageMonitor `yaml:"monitors,omitempty"`
+	Body     map[string]any       `yaml:",inline"`
 }
 
-// StatusPageMonitor is one monitor of a status page.
+// StatusPageMonitor is one monitor of a status page: a monitor of your own by Monitor (its name), or a default check
+// by Host and Managed (http, tcp or passive). A default check that does not exist yet (npme creates it after its
+// host) is left out of the page with the warning managed_monitor_later.
 type StatusPageMonitor struct {
-	Monitor string `yaml:"monitor"`
+	Monitor string `yaml:"monitor,omitempty"`
+	Host    string `yaml:"host,omitempty"`
+	Managed string `yaml:"managed,omitempty"`
 	Label   string `yaml:"label,omitempty"`
 }
 

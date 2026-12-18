@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -82,9 +84,10 @@ func TestOpsRoundTrip(t *testing.T) {
 	}
 	n, u := doc.Notifications, doc.Uptime
 	if n == nil || u == nil || len(n.Channels) != 1 || len(n.Rules) != 1 || len(u.Monitors) != 1 || len(u.StatusPages) != 1 ||
-		!slices.Equal(n.Rules[0].Channels, []string{"Phone"}) || !slices.Equal(n.Rules[0].Hosts, []string{"shop"}) ||
-		u.Monitors[0].Host != "shop" || u.StatusPages[0].Host != "status" ||
-		u.StatusPages[0].Monitors[0] != (configdoc.StatusPageMonitor{Monitor: "Shop health", Label: "Shop"}) {
+		n.Rules[0].Channels == nil || !slices.Equal(*n.Rules[0].Channels, []string{"Phone"}) ||
+		n.Rules[0].Hosts == nil || !slices.Equal(*n.Rules[0].Hosts, []string{"shop"}) ||
+		u.Monitors[0].Host == nil || *u.Monitors[0].Host != "shop" || u.StatusPages[0].Host == nil || *u.StatusPages[0].Host != "status" ||
+		u.StatusPages[0].Monitors == nil || (*u.StatusPages[0].Monitors)[0] != (configdoc.StatusPageMonitor{Monitor: "Shop health", Label: "Shop"}) {
 		t.Fatalf("export:\n%s", text)
 	}
 	if strings.Contains(text, opsNtfyTopic) {
@@ -212,5 +215,124 @@ func TestImportNeedsSectionScope(t *testing.T) {
 	rec := f.do("POST", "/api/v1/config/import?dry_run=true", body, tok, "")
 	if p := decode(t, rec); rec.Code != 403 || p["code"] != "missing_scope" || !strings.Contains(p["detail"].(string), "notifications:write") {
 		t.Fatalf("import without notifications:write: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// A status page that shows the default check of a host the same import creates (the migration into a new instance)
+// is imported without that check and a warning; the default check never blocks the import.
+func TestStatusPageDefaultCheckLater(t *testing.T) {
+	f := newFixture(t)
+	cookie := f.sessionCookie(t)
+	const doc = `apiVersion: npme/v2
+kind: Config
+hosts:
+  - name: shop
+    kind: proxy
+    domains: [shop.example.test]
+    proxy: {scheme: http, forward_host: app, forward_port: 8080}
+    network: {mode: everyone}
+  - name: status
+    kind: status
+    domains: [status.example.test]
+    network: {mode: everyone}
+uptime:
+  monitors:
+    - {name: shop, host: shop, managed: http, interval_seconds: 120}
+    - {name: Shop health, type: http, host: shop, http: {url: "https://shop.example.test/health"}}
+  status_pages:
+    - name: Public
+      host: status
+      title: Our status
+      monitors:
+        - {host: shop, managed: http, label: Shop}
+        - {monitor: Shop health, label: Health}
+`
+	code, res := configImport(t, f, cookie, doc, true)
+	if code != 200 || planStatus(res, "status_page", "Public") != "new" ||
+		!slices.Contains(planCodes(res, "status_page", "Public"), "managed_monitor_later") {
+		t.Fatalf("dry run: %d %v", code, res)
+	}
+	code, res = configImport(t, f, cookie, doc, false)
+	if code != 200 || planStatus(res, "status_page", "Public") != "new" ||
+		!slices.Contains(planCodes(res, "status_page", "Public"), "managed_monitor_later") {
+		t.Fatalf("import: %d %v", code, res)
+	}
+	monitors := opsList(t, f, cookie, "/api/v1/uptime/monitors", "monitors")
+	pages := opsList(t, f, cookie, "/api/v1/status-pages", "status_pages")
+	if len(monitors) != 1 || len(pages) != 1 {
+		t.Fatalf("imported: %v %v", monitors, pages)
+	}
+	pm := pages[0]["monitors"].([]any)
+	if len(pm) != 1 || pm[0].(map[string]any)["monitor_id"] != monitors[0]["id"] || pages[0]["host_id"] == "" {
+		t.Fatalf("status page: %v", pages[0])
+	}
+
+	// once npme created the default check, the same document adds it, and the export names it by host and managed
+	if err := f.deps.Uptime.ReconcileNow(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if code, res = configImport(t, f, cookie, doc, false); code != 200 || planStatus(res, "status_page", "Public") != "update" {
+		t.Fatalf("second import: %d %v", code, res)
+	}
+	if pm = opsList(t, f, cookie, "/api/v1/status-pages", "status_pages")[0]["monitors"].([]any); len(pm) != 2 {
+		t.Fatalf("status page after the second import: %v", pm)
+	}
+	rec := f.do("GET", "/api/v1/config/export", "", nil, cookie)
+	exported, err := configdoc.Parse([]byte(decode(t, rec)["yaml"].(string)))
+	if err != nil || exported.Uptime == nil || len(exported.Uptime.StatusPages) != 1 ||
+		!slices.Contains(*exported.Uptime.StatusPages[0].Monitors, configdoc.StatusPageMonitor{Host: "shop", Managed: "http", Label: "Shop"}) {
+		t.Fatalf("export: %v %+v", err, exported.Uptime)
+	}
+}
+
+// A reference field the document leaves out keeps the stored references; an empty list clears them.
+func TestImportKeepsLeftOutReferences(t *testing.T) {
+	f := newFixture(t)
+	cookie := f.sessionCookie(t)
+	shop := opsPost(t, f, cookie, "/api/v1/hosts", hostJSON("shop", "shop.example.test", ""), "host")
+	status := opsPost(t, f, cookie, "/api/v1/hosts",
+		`{"name":"status","kind":"status","domains":["status.example.test"],"network":{"mode":"everyone"}}`, "host")
+	ch := opsPost(t, f, cookie, "/api/v1/notifications/channels",
+		`{"name":"Phone","type":"ntfy","config":{"server_url":"https://ntfy.example.test"},"secrets":{"topic":"`+opsNtfyTopic+`"}}`, "channel")
+	opsPost(t, f, cookie, "/api/v1/notifications/rules",
+		`{"name":"Shop down","event_types":["uptime.monitor_down"],"host_ids":["`+shop+`"],"channel_ids":["`+ch+`"]}`, "rule")
+	mon := opsPost(t, f, cookie, "/api/v1/uptime/monitors",
+		`{"name":"Shop health","type":"http","host_id":"`+shop+`","http":{"url":"https://shop.example.test/health"}}`, "monitor")
+	opsPost(t, f, cookie, "/api/v1/status-pages",
+		`{"name":"Public","host_id":"`+status+`","title":"Our status","monitors":[{"monitor_id":"`+mon+`","label":"Shop"}]}`, "status_page")
+
+	const head = "apiVersion: npme/v2\nkind: Config\n"
+	keep := head + "notifications:\n  rules:\n    - {name: Shop down, repeat_minutes: 60}\n" +
+		"uptime:\n  monitors:\n    - {name: Shop health, type: http, interval_seconds: 120}\n" +
+		"  status_pages:\n    - {name: Public, title: New title}\n"
+	if code, res := configImport(t, f, cookie, keep, false); code != 200 {
+		t.Fatalf("import without references: %d %v", code, res)
+	}
+	rule := opsList(t, f, cookie, "/api/v1/notifications/rules", "rules")[0]
+	monitor := opsList(t, f, cookie, "/api/v1/uptime/monitors", "monitors")[0]
+	page := opsList(t, f, cookie, "/api/v1/status-pages", "status_pages")[0]
+	if hs, cs := rule["host_ids"].([]any), rule["channel_ids"].([]any); fmt.Sprint(rule["repeat_minutes"]) != "60" ||
+		len(hs) != 1 || hs[0] != shop || len(cs) != 1 || cs[0] != ch {
+		t.Errorf("rule: %v", rule)
+	}
+	if fmt.Sprint(monitor["interval_seconds"]) != "120" || monitor["host_id"] != shop {
+		t.Errorf("monitor: %v", monitor)
+	}
+	if pm := page["monitors"].([]any); page["title"] != "New title" || page["host_id"] != status || len(pm) != 1 {
+		t.Errorf("status page: %v", page)
+	}
+
+	clear := head + "notifications:\n  rules:\n    - {name: Shop down, hosts: []}\n" +
+		"uptime:\n  monitors:\n    - {name: Shop health, type: http, host: \"\"}\n"
+	if code, res := configImport(t, f, cookie, clear, false); code != 200 {
+		t.Fatalf("import with empty references: %d %v", code, res)
+	}
+	rule = opsList(t, f, cookie, "/api/v1/notifications/rules", "rules")[0]
+	monitor = opsList(t, f, cookie, "/api/v1/uptime/monitors", "monitors")[0]
+	if hs, cs := rule["host_ids"].([]any), rule["channel_ids"].([]any); len(hs) != 0 || len(cs) != 1 {
+		t.Errorf("rule after clearing the hosts: %v", rule)
+	}
+	if monitor["host_id"] != "" {
+		t.Errorf("monitor after clearing the host: %v", monitor)
 	}
 }

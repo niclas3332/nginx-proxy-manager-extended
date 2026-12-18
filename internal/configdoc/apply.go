@@ -74,11 +74,13 @@ func (s services) AccessListHashes(ctx context.Context, id string) (map[string]s
 	return s.p.AccessListHashes(ctx, id)
 }
 
-// txSource is a Source that reads everything in one transaction.
+// txSource is a Source that reads everything in one transaction. Without secrets its lists hold no private key and no
+// DNS credential value (the repos return them unsealed).
 type txSource struct {
-	tx *sql.Tx
-	h  *hosts.Repo
-	c  *certs.Repo
+	tx      *sql.Tx
+	h       *hosts.Repo
+	c       *certs.Repo
+	secrets bool
 }
 
 func (s txSource) ListNetworks(ctx context.Context) ([]hosts.Network, error) {
@@ -94,10 +96,22 @@ func (s txSource) ListHosts(ctx context.Context) ([]hosts.Host, error) {
 	return s.h.ListHosts(ctx, s.tx)
 }
 func (s txSource) ListCertificates(ctx context.Context) ([]certs.Certificate, error) {
-	return s.c.ListCertificates(ctx, s.tx)
+	list, err := s.c.ListCertificates(ctx, s.tx)
+	if !s.secrets {
+		for i := range list {
+			list[i].KeyPEM = ""
+		}
+	}
+	return list, err
 }
 func (s txSource) ListDNSCredentials(ctx context.Context) ([]certs.DNSCredential, error) {
-	return s.c.ListDNSCredentials(ctx, s.tx)
+	list, err := s.c.ListDNSCredentials(ctx, s.tx)
+	if !s.secrets {
+		for i := range list {
+			list[i].Values = nil
+		}
+	}
+	return list, err
 }
 func (s txSource) CertificateKeyPEM(ctx context.Context, id string) (string, error) {
 	c, err := s.c.GetCertificate(ctx, s.tx, id)
@@ -132,7 +146,7 @@ func ExportSnapshot(ctx context.Context, st *store.Store, c *certs.Service, wrap
 		return Doc{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	var src Source = txSource{tx: tx, h: hosts.NewRepo(st, time.Now), c: c.Repo()}
+	var src Source = txSource{tx: tx, h: hosts.NewRepo(st, time.Now), c: c.Repo(), secrets: o.Secrets}
 	if wrap != nil {
 		src = wrap(src)
 	}

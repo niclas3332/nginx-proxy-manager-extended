@@ -274,6 +274,7 @@ var openWorld = map[string]bool{
 	"scan-security":             true,
 	"update-crowdsec-settings":  true,
 	"sync-crowdsec":             true,
+	"import-config":             true, // crowdsec and oidc settings, git sources with apply_start_command
 }
 
 type goOp struct {

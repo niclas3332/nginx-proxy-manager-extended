@@ -25,8 +25,8 @@ func TestManagedMonitorLater(t *testing.T) {
 	names.Add(KindHost, "h-shop", "shop")
 	names.AddPending(KindHost, "api") // a host the same import creates
 	doc := Doc{Uptime: &Uptime{Monitors: []Monitor{
-		{Name: "api", Host: "api", Managed: "http", Body: map[string]any{"interval_seconds": 120}},
-		{Name: "shop", Host: "shop", Managed: "http", Body: map[string]any{"enabled": false, "interval_seconds": 120, "type": "tcp",
+		{Name: "api", Host: new("api"), Managed: "http", Body: map[string]any{"interval_seconds": 120}},
+		{Name: "shop", Host: new("shop"), Managed: "http", Body: map[string]any{"enabled": false, "interval_seconds": 120, "type": "tcp",
 			"http": map[string]any{"url": "http://other.example.test/", "expected_status": "200-299"}}},
 	}}}
 	p := &Planner{REST: r, Names: names, Stage: StageUptime}

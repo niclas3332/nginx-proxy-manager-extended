@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -290,6 +291,7 @@ func configBlocked(p configdoc.Plan) error {
 func configImportError(ctx context.Context, log *slog.Logger, err error) error {
 	var item *configdoc.ItemFailure
 	var testErr *nginx.TestError
+	var re *configdoc.RESTError
 	switch {
 	case errors.As(err, &item):
 		p := itemProblem(ctx, log, item.Err)
@@ -297,6 +299,13 @@ func configImportError(ctx context.Context, log *slog.Logger, err error) error {
 			prob.Detail = item.Label() + ": " + prob.Detail
 		}
 		return p
+	case errors.As(err, &re):
+		// a REST operation of a YAML v2 section failed before anything was saved: its problem as it is
+		status := re.Status
+		if status == 0 {
+			status = http.StatusUnprocessableEntity
+		}
+		return Err(status, re.Code, re.Detail, "Nothing was saved. Fix the cause and import again; dry_run=true checks the document.")
 	case errors.As(err, &testErr):
 		return nginxConfigInvalid(ctx, excerpt(testErr.Output, maxImportExcerpt),
 			"nginx rejected the configuration of the import; nothing was saved. Fix or leave out the host that the output names.")
@@ -310,6 +319,7 @@ func configImportError(ctx context.Context, log *slog.Logger, err error) error {
 // router is built), through which the YAML v2 sections run their REST operations in process.
 func registerConfig(h huma.API, d Deps, root *rootHandler) {
 	const tag = "config"
+	var importing atomic.Bool // one import-config at a time
 
 	Register(h, huma.Operation{
 		OperationID: "export-config", Method: http.MethodGet, Path: "/api/v1/config/export",
@@ -373,11 +383,14 @@ func registerConfig(h huma.API, d Deps, root *rootHandler) {
 		Description: "Merges a document from export-config (apiVersion npme/v1 or npme/v2) into npme; nothing is ever deleted. Each object " +
 			"is matched to an existing one by its natural key (networks, proxy profiles, access lists and DNS credentials by name; " +
 			"certificates by name, else by source and domains; hosts by kind and domains, streams by port and protocol; sites, apps, " +
-			"channels, rules, monitors and status pages by name; settings by key) and gets a status: new, update, unchanged or blocked " +
+			"channels, rules, your own monitors and status pages by name; default checks of hosts by host and managed; settings by " +
+			"key) and gets a status: new, update, unchanged or blocked " +
 			"(the messages say why). Certificates are only created, never changed; a stored DNS credential changes only when the " +
 			"document has its values. A host without security_headers keeps its stored preset. Access-list users without " +
 			"password keep their stored password; snippets left out of an export without secrets stay as stored; a setting field the " +
-			"document leaves out keeps its stored value. Sites, apps, git sources, uptime, notifications and settings run through " +
+			"document leaves out keeps its stored value, and so does a reference field (rule channels and hosts, monitor host, " +
+			"status page host and monitors; an empty list clears it). A default check that npme has not created yet is left out " +
+			"of a status page with the warning managed_monitor_later. Sites, apps, git sources, uptime, notifications and settings run through " +
 			"their REST operations as the caller (each audited on its own); a pre-flight checks every operation with dry_run=true. " +
 			"The import runs in stages: 1 sites and apps, 2 networks to hosts (one change with one nginx test and one reload), " +
 			"3 git sources, 4 uptime monitors and status pages, 5 notifications, 6 settings. With dry_run=true nothing is saved and " +
@@ -385,7 +398,7 @@ func registerConfig(h huma.API, d Deps, root *rootHandler) {
 			"nothing is saved. A failure in a later stage answers 409 config_import_partial: the detail names what was saved and what " +
 			"failed; saved objects stay, and importing the fixed document again shows them as unchanged. The admin port access is " +
 			"never imported. 422 config_invalid for a document that is not valid YAML of this format (the detail names the line). " +
-			"Needs settings:write, plus for the networks-to-hosts part hosts:write, hosts:snippets and certs:write, and per section " +
+			"One import runs at a time (409 import_busy). Needs settings:write, plus for the networks-to-hosts part hosts:write, hosts:snippets and certs:write, and per section " +
 			"its write scope (sites:write, apps:write, notifications:write, uptime:write), all on all resources. Recorded in the " +
 			"audit log per object and as config.imported.",
 	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *importConfigInput) (*importConfigOutput, error) {
@@ -402,6 +415,11 @@ func registerConfig(h huma.API, d Deps, root *rootHandler) {
 		if err := configWriteScope(ctx, doc); err != nil {
 			return nil, err
 		}
+		if !importing.CompareAndSwap(false, true) {
+			return nil, Err(http.StatusConflict, "import_busy", "Another config import is running.",
+				"Wait for the running import to finish, then try again.")
+		}
+		defer importing.Store(false)
 		extendWriteDeadline(d.Log, in.w, openDeadline)
 		a := actorOf(ctx, in.ip)
 		res, err := configdoc.ImportV2(ctx, d.Proxy, d.Certs, newInProcessREST(root.h, root.oapi, in.r), a, doc, in.DryRun)
@@ -409,8 +427,9 @@ func registerConfig(h huma.API, d Deps, root *rootHandler) {
 			return nil, configBlocked(res.Plan)
 		}
 		if pe := (*configdoc.PartialError)(nil); errors.As(err, &pe) {
+			// what was written: the saved stages and the failed item (res.Plan is still the pre-flight plan)
 			if aerr := d.Audit.Record(context.WithoutCancel(ctx), a.Principal, in.ip, "config.imported", "config", "",
-				map[string]any{"counts": configKindCounts(res.Plan), "partial": true}); aerr != nil {
+				map[string]any{"partial": true, "saved": pe.Saved, "failed": map[string]any{"kind": pe.Kind, "name": pe.Name}}); aerr != nil {
 				d.Log.Error("writing audit entry failed", "action", "config.imported", "error", aerr)
 			}
 			return nil, configPartial(ctx, d.Log, pe)

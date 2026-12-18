@@ -11,7 +11,9 @@ import (
 // The operations sections: uptime monitors with status pages (stage 4) and notification channels with rules
 // (stage 5). Neither is part of a single-host export. Channel secrets are never exported (secretFields); Web Push
 // subscriptions and the VAPID key are bound to the browsers and never part of the document. Default checks of hosts
-// (managed monitors) are exported with managed and host; the import only changes their settings, never creates one.
+// (managed monitors) are exported with managed and host, also on status pages; the import matches them by host and
+// managed (never by name), only changes their settings and never creates one. Reference fields (rule channels and
+// hosts, monitor host, status page host and monitors) follow the body rule: left out keeps the stored value.
 
 const (
 	opUpdateChannel    = "update-notification-channel"
@@ -53,15 +55,17 @@ func exportNotify(ctx context.Context, e *Exporter, d *Doc) error {
 		delete(body, "channel_ids")
 		delete(body, "host_ids")
 		rule := Rule{Name: opsStr(r, "name"), Body: body}
-		var ok bool
-		if rule.Channels, ok = opsNames(e.Names, KindNotificationChannel, r["channel_ids"]); !ok {
+		channels, ok := opsNames(e.Names, KindNotificationChannel, r["channel_ids"])
+		if !ok {
 			d.Skipped = append(d.Skipped, fmt.Sprintf("notification rule %q: not exported (a channel it uses cannot be read)", rule.Name))
 			continue
 		}
-		if rule.Hosts, ok = opsNames(e.Names, KindHost, r["host_ids"]); !ok {
+		hostNames, ok := opsNames(e.Names, KindHost, r["host_ids"])
+		if !ok {
 			d.Skipped = append(d.Skipped, fmt.Sprintf("notification rule %q: not exported (a host it uses cannot be read)", rule.Name))
 			continue
 		}
+		rule.Channels, rule.Hosts = &channels, &hostNames
 		n.Rules = append(n.Rules, rule)
 	}
 	if len(n.Channels)+len(n.Rules) > 0 {
@@ -89,18 +93,20 @@ func exportUptime(ctx context.Context, e *Exporter, d *Doc) error {
 		return err
 	}
 	u := &Uptime{}
+	byID := make(map[string]map[string]any, len(monitors))
 	for _, m := range monitors {
+		byID[opsStr(m, "id")] = m
 		body := e.Strip(opUpdateMonitor, m)
 		delete(body, "name")
 		delete(body, "host_id")
-		mon := Monitor{Name: opsStr(m, "name"), Managed: opsStr(m, "managed"), Body: body}
+		mon := Monitor{Name: opsStr(m, "name"), Host: new(""), Managed: opsStr(m, "managed"), Body: body}
 		if id := opsStr(m, "host_id"); id != "" {
 			name, ok := e.Names.Name(KindHost, id)
 			if !ok {
 				d.Skipped = append(d.Skipped, fmt.Sprintf("uptime monitor %q: not exported (its host cannot be read)", mon.Name))
 				continue
 			}
-			mon.Host = name
+			mon.Host = &name
 		}
 		if mon.Managed != "" {
 			// the fields that follow the host are left out: the import never changes them
@@ -122,17 +128,27 @@ func exportUptime(ctx context.Context, e *Exporter, d *Doc) error {
 		delete(body, "host_id")
 		delete(body, "monitors")
 		page := StatusPage{Name: opsStr(sp, "name"), Body: body}
-		ok := true
+		host, ok := "", true
 		if id := opsStr(sp, "host_id"); id != "" {
-			page.Host, ok = e.Names.Name(KindHost, id)
+			host, ok = e.Names.Name(KindHost, id)
 		}
+		entries := []StatusPageMonitor{}
 		list, _ := sp["monitors"].([]any)
 		for _, x := range list {
 			pm, _ := x.(map[string]any)
-			name, found := e.Names.Name(KindUptimeMonitor, opsStr(pm, "monitor_id"))
+			entry := StatusPageMonitor{Label: opsStr(pm, "label")}
+			mon, found := byID[opsStr(pm, "monitor_id")]
+			if managed := opsStr(mon, "managed"); found && managed != "" {
+				// a default check is named by its host and managed: its name is the host's and not unique
+				entry.Host, found = e.Names.Name(KindHost, opsStr(mon, "host_id"))
+				entry.Managed = managed
+			} else {
+				entry.Monitor, found = e.Names.Name(KindUptimeMonitor, opsStr(pm, "monitor_id"))
+			}
 			ok = ok && found
-			page.Monitors = append(page.Monitors, StatusPageMonitor{Monitor: name, Label: opsStr(pm, "label")})
+			entries = append(entries, entry)
 		}
+		page.Host, page.Monitors = &host, &entries
 		if !ok {
 			d.Skipped = append(d.Skipped, fmt.Sprintf("status page %q: not exported (its host or a monitor cannot be read)", page.Name))
 			continue
@@ -184,26 +200,33 @@ func planNotify(ctx context.Context, p *Planner, d Doc) error {
 		if !opsReady(p, it, re, seen, r.Name) {
 			continue
 		}
-		for _, name := range r.Channels {
+		for _, name := range opsList0(r.Channels) {
 			p.Ref(it, KindNotificationChannel, name)
 		}
-		for _, name := range r.Hosts {
+		for _, name := range opsList0(r.Hosts) {
 			p.Ref(it, KindHost, name)
 		}
 		if it.blocked() {
 			continue
 		}
-		opsObject(p, it, "create-notification-rule", opUpdateRule, opsByName(stored, r.Name), func() (map[string]any, error) {
+		cur := opsByName(stored, r.Name)
+		opsObject(p, it, "create-notification-rule", opUpdateRule, cur, func() (map[string]any, error) {
 			body := opsBody(r.Body, r.Name)
-			ch, err := opsResolve(p.Names, KindNotificationChannel, r.Channels)
-			if err != nil {
-				return nil, err
+			// a reference field the document leaves out keeps the stored references (a new rule: none)
+			if r.Channels != nil || cur == nil {
+				ch, err := opsResolve(p.Names, KindNotificationChannel, opsList0(r.Channels))
+				if err != nil {
+					return nil, err
+				}
+				body["channel_ids"] = ch
 			}
-			hs, err := opsResolve(p.Names, KindHost, r.Hosts)
-			if err != nil {
-				return nil, err
+			if r.Hosts != nil || cur == nil {
+				hs, err := opsResolve(p.Names, KindHost, opsList0(r.Hosts))
+				if err != nil {
+					return nil, err
+				}
+				body["host_ids"] = hs
 			}
-			body["channel_ids"], body["host_ids"] = ch, hs
 			return body, nil
 		}, nil)
 	}
@@ -243,21 +266,20 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 				cur = s
 			}
 		}
-		if m.Host != "" {
-			p.Ref(it, KindHost, m.Host)
+		if host := opsStr0(m.Host); host != "" {
+			p.Ref(it, KindHost, host)
 		}
 		if it.blocked() {
 			continue
 		}
 		build := func() (map[string]any, error) {
 			body := opsBody(m.Body, m.Name)
-			hs, err := opsResolve(p.Names, KindHost, opsOne(m.Host))
-			if err != nil {
-				return nil, err
-			}
-			body["host_id"] = ""
-			if len(hs) == 1 {
-				body["host_id"] = hs[0]
+			if m.Host != nil || cur == nil { // left out: the stored host stays
+				id, err := opsHostID(p.Names, opsStr0(m.Host))
+				if err != nil {
+					return nil, err
+				}
+				body["host_id"] = id
 			}
 			if cur != nil {
 				delete(body, "enabled") // pause-uptime-monitor / resume-uptime-monitor change it
@@ -283,66 +305,135 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 		if !opsReady(p, it, re, seen, sp.Name) {
 			continue
 		}
-		if sp.Host != "" {
-			p.Ref(it, KindHost, sp.Host)
+		if host := opsStr0(sp.Host); host != "" {
+			p.Ref(it, KindHost, host)
 		}
-		for _, m := range sp.Monitors {
-			p.Ref(it, KindUptimeMonitor, m.Monitor)
+		// entries holds the monitors of the page: the ID of a default check (resolved now; one that does not exist
+		// yet is left out with a warning) or the name of a monitor of your own
+		type entry struct{ id, name, label string }
+		var entries []entry
+		if sp.Monitors != nil {
+			for _, m := range *sp.Monitors {
+				switch {
+				case m.Monitor != "" && (m.Host != "" || m.Managed != ""):
+					it.add(SeverityBlocking, "invalid_input", "A status page monitor names either monitor or host and managed, not both.")
+				case m.Monitor != "":
+					p.Ref(it, KindUptimeMonitor, m.Monitor)
+					entries = append(entries, entry{name: m.Monitor, label: m.Label})
+				case m.Host == "" || !validManaged(m.Managed):
+					it.add(SeverityBlocking, "invalid_input",
+						"A status page monitor needs monitor (the name of a monitor of your own) or host and managed (http, tcp or passive).")
+				default:
+					if id := statusManaged(p, it, stored, m.Host, m.Managed); id != "" {
+						entries = append(entries, entry{id: id, label: m.Label})
+					}
+				}
+			}
 		}
 		if it.blocked() {
 			continue
 		}
-		opsObject(p, it, "create-status-page", opUpdateStatusPage, opsByName(pages, sp.Name), func() (map[string]any, error) {
+		cur := opsByName(pages, sp.Name)
+		opsObject(p, it, "create-status-page", opUpdateStatusPage, cur, func() (map[string]any, error) {
 			body := opsBody(sp.Body, sp.Name)
-			hs, err := opsResolve(p.Names, KindHost, opsOne(sp.Host))
-			if err != nil {
-				return nil, err
-			}
-			body["host_id"] = ""
-			if len(hs) == 1 {
-				body["host_id"] = hs[0]
-			}
-			list := make([]any, 0, len(sp.Monitors))
-			for _, m := range sp.Monitors {
-				ids, err := opsResolve(p.Names, KindUptimeMonitor, []string{m.Monitor})
+			// a reference field the document leaves out keeps the stored value (a new page: none)
+			if sp.Host != nil || cur == nil {
+				id, err := opsHostID(p.Names, opsStr0(sp.Host))
 				if err != nil {
 					return nil, err
 				}
-				pm := map[string]any{"monitor_id": ids[0]}
-				if m.Label != "" {
-					pm["label"] = m.Label
-				}
-				list = append(list, pm)
+				body["host_id"] = id
 			}
-			body["monitors"] = list
+			if sp.Monitors != nil || cur == nil {
+				list := make([]any, 0, len(entries))
+				for _, e := range entries {
+					id := e.id
+					if id == "" {
+						ids, err := opsResolve(p.Names, KindUptimeMonitor, []string{e.name})
+						if err != nil {
+							return nil, err
+						}
+						id = ids[0]
+					}
+					pm := map[string]any{"monitor_id": id}
+					if e.label != "" {
+						pm["label"] = e.label
+					}
+					list = append(list, pm)
+				}
+				body["monitors"] = list
+			}
 			return body, nil
 		}, opsRecordID(p.Names, KindStatusPage, sp.Name, "status_page"))
 	}
 	return nil
 }
 
+// statusManaged resolves a default check on a status page by its host and managed: the ID of the stored monitor, or
+// "" when the entry is left out of the page. A default check that does not exist yet (its host is new, or npme has not
+// created it yet) and one of a host name npme has more than once only add a warning; a host that is neither in the
+// document nor in npme, or that is blocked in this import, blocks.
+func statusManaged(p *Planner, it *Item, stored []map[string]any, host, managed string) string {
+	if p.Names.ambiguous(KindHost, host) {
+		it.add(SeverityWarning, "managed_monitor_ambiguous",
+			"npme has more than one host named %q: its default %s check is left out of this status page (rename one of the hosts to add it).",
+			host, managed)
+		return ""
+	}
+	hostID, pending, ok := p.Names.ID(KindHost, host)
+	if !ok || p.Names.Blocked(KindHost, host) {
+		p.Ref(it, KindHost, host) // adds reference_missing or reference_blocked
+		return ""
+	}
+	if !pending {
+		for _, s := range stored {
+			if opsStr(s, "host_id") == hostID && opsStr(s, "managed") == managed {
+				return opsStr(s, "id")
+			}
+		}
+	}
+	it.add(SeverityWarning, "managed_monitor_later",
+		"The default %s check of host %q does not exist yet (npme creates it after the host): the status page is saved without it; import again to add it.",
+		managed, host)
+	return ""
+}
+
+func validManaged(s string) bool { return s == "http" || s == "tcp" || s == "passive" }
+
 // planManaged plans a default check of a host: it changes only the fields update-uptime-monitor accepts for it
 // and never creates one (npme creates it after the host).
 func planManaged(p *Planner, m Monitor, stored []map[string]any, re *RESTError, seen map[string]bool) {
+	host := opsStr0(m.Host)
 	name := m.Name
 	if name == "" {
-		name = m.Host + " (" + m.Managed + ")"
+		name = host + " (" + m.Managed + ")"
 	}
 	it := p.Item(KindUptimeMonitor, name)
-	if !opsReady(p, it, re, seen, "managed\x00"+m.Host+"\x00"+m.Managed) {
+	key := "managed\x00" + host + "\x00" + m.Managed
+	if re == nil && seen[key] {
+		// two hosts with the same name export two default checks with the same host and managed
+		it.add(SeverityWarning, "managed_monitor_ambiguous",
+			"The document has the default %s check of host %q more than once (hosts with the same name): this entry is skipped.", m.Managed, host)
+		return
+	}
+	if !opsReady(p, it, re, seen, key) {
 		return
 	}
 	switch {
-	case m.Managed != "http" && m.Managed != "tcp" && m.Managed != "passive":
+	case !validManaged(m.Managed):
 		it.add(SeverityBlocking, "invalid_input", "managed must be http, tcp or passive.")
 		return
-	case m.Host == "":
+	case host == "":
 		it.add(SeverityBlocking, "invalid_input", "A default check (managed) needs its host.")
 		return
+	case p.Names.ambiguous(KindHost, host):
+		it.add(SeverityWarning, "managed_monitor_ambiguous",
+			"npme has more than one host named %q: this default check is skipped (rename one of the hosts to import it).", host)
+		return
 	}
-	hostID, pending, ok := p.Names.ID(KindHost, m.Host)
+	hostID, pending, ok := p.Names.ID(KindHost, host)
 	if !ok {
-		p.Ref(it, KindHost, m.Host) // adds reference_missing
+		p.Ref(it, KindHost, host) // adds reference_missing
 		return
 	}
 	var cur map[string]any
@@ -556,9 +647,30 @@ func opsStr(m map[string]any, key string) string {
 	return s
 }
 
-func opsOne(s string) []string {
-	if s == "" {
+// opsHostID resolves a host name to its ID ("" for no host).
+func opsHostID(n *Names, host string) (string, error) {
+	if host == "" {
+		return "", nil
+	}
+	ids, err := opsResolve(n, KindHost, []string{host})
+	if err != nil {
+		return "", err
+	}
+	return ids[0], nil
+}
+
+// opsStr0 returns *s, "" for nil.
+func opsStr0(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// opsList0 returns *l, nil for nil.
+func opsList0(l *[]string) []string {
+	if l == nil {
 		return nil
 	}
-	return []string{s}
+	return *l
 }

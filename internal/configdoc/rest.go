@@ -84,9 +84,10 @@ func canonical(v any) string {
 	return string(b)
 }
 
-// Names maps names to IDs and back for hosts, sites, apps, uptime monitors, status pages and notification channels
-// (item kinds), plus the objects the document creates (pending: they get an ID during the import) and the document
-// objects that are blocked in this import.
+// Names maps names to IDs and back for hosts, sites, apps, uptime monitors of your own (default checks are matched by
+// host and managed, never by name), status pages and notification channels (item kinds), plus the objects the
+// document creates (pending: they get an ID during the import) and the document objects that are blocked in this
+// import.
 type Names struct {
 	ids     map[string]map[string][]string // kind → name → IDs
 	names   map[string]map[string]string   // kind → ID → name
@@ -152,6 +153,9 @@ func (n *Names) ID(kind, name string) (id string, pending, ok bool) {
 	return "", false, false
 }
 
+// ambiguous reports whether more than one stored object of kind has the name.
+func (n *Names) ambiguous(kind, name string) bool { return len(n.ids[kind][name]) > 1 }
+
 // Name returns the name of a stored object.
 func (n *Names) Name(kind, id string) (string, bool) {
 	name, ok := n.names[kind][id]
@@ -179,8 +183,9 @@ func (n *Names) reload(ctx context.Context, r REST) error {
 			continue
 		}
 		var list []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
+			ID      string `json:"id"`
+			Name    string `json:"name"`
+			Managed string `json:"managed"`
 		}
 		if err == nil && out[l.field] != nil {
 			err = json.Unmarshal(out[l.field], &list)
@@ -189,6 +194,9 @@ func (n *Names) reload(ctx context.Context, r REST) error {
 			return fmt.Errorf("config: %s: %w", l.op, err)
 		}
 		for _, x := range list {
+			if x.Managed != "" {
+				continue // a default check shares the name of its host
+			}
 			n.Add(l.kind, x.ID, x.Name)
 		}
 	}
