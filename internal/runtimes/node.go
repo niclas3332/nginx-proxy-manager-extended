@@ -146,13 +146,20 @@ func (m *Manager) findNode(ctx context.Context, version string) error {
 }
 
 // installNode downloads node-v<v>-linux-<arch>.tar.gz, checks it against SHASUMS256.txt of the same release
-// (TLS to the download site is the trust anchor), unpacks it and moves it into place.
+// (signed by a Node.js release key, SHASUMS256.txt.sig), unpacks it and moves it into place.
 func (m *Manager) installNode(ctx context.Context, version string) (row, error) {
 	name := fmt.Sprintf("node-v%s-linux-%s.tar.gz", version, nodeArch(m.arch))
 	base := m.nodeBase + "/v" + version + "/"
 	sums, err := m.fetchSmall(ctx, base+"SHASUMS256.txt", maxNodeChecksums)
 	if err != nil {
 		return row{}, err
+	}
+	sig, err := m.fetchSmall(ctx, base+"SHASUMS256.txt.sig", maxNodeSignature)
+	if err != nil && !IsDownloadError(err) {
+		return row{}, err
+	}
+	if err != nil || verifyNodeSums(m.nodeKeys, sums, sig) != nil {
+		return row{}, errNodeUnsigned(version)
 	}
 	want := ""
 	for _, line := range strings.Split(string(sums), "\n") {

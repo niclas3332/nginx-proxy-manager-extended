@@ -442,3 +442,16 @@ func TestAppsModeChecks(t *testing.T) {
 		}
 	})
 }
+
+func TestProcHidepid(t *testing.T) {
+	const other = "22 1 0:21 / /sys rw,nosuid,nodev,noexec,relatime shared:7 - sysfs sysfs rw\n"
+	for line, want := range map[string]bool{
+		"609 600 0:65 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw,hidepid=2\n":         true,
+		"609 600 0:65 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw,hidepid=invisible\n": true,
+		"609 600 0:65 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n":                   false,
+	} {
+		if got := procHidepid([]byte(other + line)); got != want {
+			t.Errorf("%q: got %v, want %v", line, got, want)
+		}
+	}
+}

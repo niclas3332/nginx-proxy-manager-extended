@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ProtonMail/go-crypto/openpgp"
+
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
@@ -84,11 +86,12 @@ type Available struct {
 type Options struct {
 	Dir         string
 	Store       *store.Store
-	HTTP        *http.Client // nil = own client; it honours HTTP(S)_PROXY (Ruling 15)
-	NodeBaseURL string       // "" = DefaultNodeBaseURL
-	Catalog     []byte       // php_catalog.json; nil = DefaultCatalog
-	Arch        string       // runtime.GOARCH
-	Version     string       // npme version for the User-Agent
+	HTTP        *http.Client       // nil = own client; it honours HTTP(S)_PROXY (Ruling 15)
+	NodeBaseURL string             // "" = DefaultNodeBaseURL
+	Catalog     []byte             // php_catalog.json; nil = DefaultCatalog
+	NodeKeys    openpgp.EntityList // keys that sign Node.js SHASUMS256.txt; nil = DefaultNodeKeys
+	Arch        string             // runtime.GOARCH
+	Version     string             // npme version for the User-Agent
 	Now         func() time.Time
 	Log         *slog.Logger
 }
@@ -107,6 +110,7 @@ type Manager struct {
 	repo     repo
 	hc       *http.Client
 	catalog  Catalog
+	nodeKeys openpgp.EntityList
 	now      func() time.Time
 	log      *slog.Logger
 	wg       sync.WaitGroup
@@ -158,6 +162,12 @@ func New(o Options) *Manager {
 		m.log.Error("the PHP runtime catalog is invalid; no PHP version can be installed", "error", err)
 	}
 	m.catalog = cat
+	m.nodeKeys = o.NodeKeys
+	if m.nodeKeys == nil {
+		if m.nodeKeys, err = DefaultNodeKeys(); err != nil {
+			m.log.Error("the Node.js release keys are invalid; no Node.js version can be installed", "error", err)
+		}
+	}
 	m.mu.Lock()
 	if err := m.loadLocked(context.Background()); err != nil {
 		m.log.Error("load runtimes", "error", err)

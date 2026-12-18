@@ -1008,8 +1008,9 @@ const appsFlags = "--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL -
 
 // appsAvailability says whether apps can run (Rulings 2 and 3) and, if not, why: NPME_APPS is off (no reason), npme
 // was not started as root and dropped (drop nil), the effective capabilities eff lack one of privdrop.AppCaps, the
-// container lacks no-new-privileges (every launch would fail), or a secret file is readable by others. Hard links need no check: the app seccomp filter denies them on every host
-// (Ruling T9-4b).
+// container lacks no-new-privileges (every launch would fail), a secret file is readable by others, or /proc is
+// mounted with hidepid (npme could not see, measure or stop the processes of apps). Hard links need no check: the
+// app seccomp filter denies them on every host (Ruling T9-4b).
 func appsAvailability(cfg config.Config, drop *privdrop.Result, eff uint64, secretFiles []string, prot sandbox.Protections) (bool, string) {
 	if !cfg.Apps {
 		return false, ""
@@ -1040,7 +1041,30 @@ func appsAvailability(cfg config.Config, drop *privdrop.Result, eff uint64, secr
 				f, f, drop.UID, drop.GID)
 		}
 	}
+	if mi, err := os.ReadFile("/proc/self/mountinfo"); err == nil && procHidepid(mi) {
+		return false, "/proc is mounted with hidepid: npme cannot see the processes of apps. Start the container without hidepid on /proc."
+	}
 	return true, ""
+}
+
+// procHidepid reports whether /proc is mounted with a hidepid option that hides the processes of other users
+// (mountinfo = /proc/self/mountinfo: field 5 is the mount point, field 6 the mount options, the fields after "-"
+// are file system type, source and super options).
+func procHidepid(mountinfo []byte) bool {
+	for line := range strings.Lines(string(mountinfo)) {
+		f := strings.Fields(line)
+		sep := slices.Index(f, "-")
+		if sep < 6 || len(f) < sep+4 || f[4] != "/proc" || f[sep+1] != "proc" {
+			continue
+		}
+		for _, o := range strings.Split(f[5]+","+f[sep+3], ",") {
+			switch o {
+			case "hidepid=1", "hidepid=2", "hidepid=4", "hidepid=noaccess", "hidepid=invisible", "hidepid=ptraceable":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // fixDataPerms limits the data folder in apps mode (Ruling 3): <data> becomes 0711 (traverse only), sites and

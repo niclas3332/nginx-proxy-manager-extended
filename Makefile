@@ -78,6 +78,13 @@ phpcatalog:
 		|| { rm -f internal/runtimes/php_catalog.json.new; exit 1; }
 	mv internal/runtimes/php_catalog.json.new internal/runtimes/php_catalog.json
 
+# nodekeys renews the pinned Node.js release keyring (every key of github.com/nodejs/release-keys at the commit
+# below; needs internet). Review the diff before committing it.
+NODE_KEYS_COMMIT := aa9c60e03ede6da1e133786ee621a6083b3a5e71
+
+nodekeys:
+	go run ./internal/runtimes/gennodekeys -commit $(NODE_KEYS_COMMIT) -out internal/runtimes/node_release_keys.asc
+
 vuln:
 	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
@@ -176,4 +183,4 @@ screenshots:
 	$(MAKE) e2e-up && (cd web && npx playwright install chromium && NPME_SCREENSHOTS=1 npx playwright test e2e/screenshots.spec.ts); \
 		rc=$$?; $(MAKE) e2e-down; exit $$rc
 
-.PHONY: web dev-api e2e-image e2e-up e2e-down gitserve-up gitserve-down e2e-test e2e e2e-apps-up e2e-apps-down e2e-apps screenshots pebble-up pebble-down test-acme openapi dnsproviders phpcatalog test test-nginx test-sandbox pg-up pg-down test-pg vuln check
+.PHONY: web dev-api e2e-image e2e-up e2e-down gitserve-up gitserve-down e2e-test e2e e2e-apps-up e2e-apps-down e2e-apps screenshots pebble-up pebble-down test-acme openapi dnsproviders phpcatalog nodekeys test test-nginx test-sandbox pg-up pg-down test-pg vuln check

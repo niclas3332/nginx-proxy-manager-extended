@@ -19,6 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ProtonMail/go-crypto/openpgp"
+	"github.com/ProtonMail/go-crypto/openpgp/packet"
+
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store/storetest"
 )
@@ -81,6 +84,15 @@ func TestRuntimes(t *testing.T) {
 	cliTar := tarGz(t, tarEntry{name: "php", body: "php binary", mode: 0o755})
 	fpmTar := tarGz(t, tarEntry{name: "php-fpm", body: "php-fpm binary", mode: 0o755})
 	composer := []byte("composer phar")
+	key := testNodeKey(t, time.Now(), 0)
+	sumsBody := func(mode string) []byte {
+		h := sum(nodeTar)
+		if mode == "wronghash" {
+			h = strings.Repeat("ab", 32)
+		}
+		return fmt.Appendf(nil, "%s  node-v26.15.0-darwin-arm64.tar.gz\n%s  node-v26.15.0-linux-x64.tar.gz\n", strings.Repeat("cd", 32), h)
+	}
+	sigs := map[bool][]byte{false: signNodeSums(t, key, sumsBody("ok"), time.Now()), true: signNodeSums(t, key, sumsBody("wronghash"), time.Now())}
 
 	var (
 		mu       sync.Mutex
@@ -104,11 +116,9 @@ func TestRuntimes(t *testing.T) {
 				{"version":"v26.15.0","lts":"Example","files":["linux-x64","linux-arm64","win-x64-zip"]},
 				{"version":"v18.20.0","lts":"Hydrogen","files":["linux-x64","linux-arm64"]}]`)
 		case "/dist/v26.15.0/SHASUMS256.txt":
-			h := sum(nodeTar)
-			if mode == "wronghash" {
-				h = strings.Repeat("ab", 32)
-			}
-			fmt.Fprintf(w, "%s  node-v26.15.0-darwin-arm64.tar.gz\n%s  node-v26.15.0-linux-x64.tar.gz\n", strings.Repeat("cd", 32), h)
+			w.Write(sumsBody(mode))
+		case "/dist/v26.15.0/SHASUMS256.txt.sig":
+			w.Write(sigs[mode == "wronghash"])
 		case "/dist/v26.15.0/node-v26.15.0-linux-x64.tar.gz":
 			switch mode {
 			case "redirect":
@@ -155,7 +165,7 @@ func TestRuntimes(t *testing.T) {
 		ctx := context.Background()
 		dir := filepath.Join(t.TempDir(), "runtimes")
 		m := New(Options{Dir: dir, Store: s, HTTP: srv.Client(), NodeBaseURL: srv.URL + "/dist", Catalog: cat, Arch: "amd64",
-			Version: "test", Now: func() time.Time { return time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC) }})
+			NodeKeys: openpgp.EntityList{key}, Version: "test", Now: func() time.Time { return time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC) }})
 
 		avail, err := m.Available(ctx, true)
 		if err != nil {
@@ -293,4 +303,141 @@ func TestRuntimes(t *testing.T) {
 			t.Fatal("Dir after delete")
 		}
 	})
+}
+
+// testNodeKey creates a signing key made at created; lifetime 0 = the key never expires.
+func testNodeKey(t *testing.T, created time.Time, lifetime time.Duration) *openpgp.Entity {
+	t.Helper()
+	e, err := openpgp.NewEntity("Node.js test releaser", "", "releaser@example.com", &packet.Config{
+		Algorithm: packet.PubKeyAlgoEdDSA, Time: func() time.Time { return created }, KeyLifetimeSecs: uint32(lifetime / time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+// signNodeSums returns a detached binary signature of sums made at at (like SHASUMS256.txt.sig).
+func signNodeSums(t *testing.T, e *openpgp.Entity, sums []byte, at time.Time) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := openpgp.DetachSign(&buf, e, bytes.NewReader(sums), &packet.Config{Time: func() time.Time { return at }}); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestNodeSignature(t *testing.T) {
+	nodeTar := tarGz(t, tarEntry{name: "node-v26.15.0-linux-x64/bin/node", body: "#!/bin/sh\n", mode: 0o755})
+	sums := fmt.Appendf(nil, "%s  node-v26.15.0-linux-x64.tar.gz\n", sum(nodeTar))
+	key, other := testNodeKey(t, time.Now(), 0), testNodeKey(t, time.Now(), 0)
+	sigs := map[string][]byte{
+		"good":     signNodeSums(t, key, sums, time.Now()),
+		"otherkey": signNodeSums(t, other, sums, time.Now()),
+		"changed":  signNodeSums(t, key, sums, time.Now()),
+	}
+	var (
+		mu   sync.Mutex
+		mode string
+	)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		md := mode
+		mu.Unlock()
+		switch r.URL.Path {
+		case "/dist/index.json":
+			fmt.Fprint(w, `[{"version":"v26.15.0","lts":false,"files":["linux-x64"]}]`)
+		case "/dist/v26.15.0/SHASUMS256.txt":
+			if md == "changed" {
+				w.Write(append([]byte("# changed\n"), sums...))
+				return
+			}
+			w.Write(sums)
+		case "/dist/v26.15.0/SHASUMS256.txt.sig":
+			if md == "nosig" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Write(sigs[md])
+		case "/dist/v26.15.0/node-v26.15.0-linux-x64.tar.gz":
+			w.Write(nodeTar)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		m := New(Options{Dir: filepath.Join(t.TempDir(), "runtimes"), Store: s, HTTP: srv.Client(), NodeBaseURL: srv.URL + "/dist",
+			Arch: "amd64", NodeKeys: openpgp.EntityList{key}, Version: "test"})
+		install := func(md string) Installed {
+			t.Helper()
+			mu.Lock()
+			mode = md
+			mu.Unlock()
+			if err := m.Install(ctx, KindNode, "26.15.0"); err != nil {
+				t.Fatal(err)
+			}
+			m.Wait()
+			list, err := m.List(ctx)
+			if err != nil || len(list) != 1 {
+				t.Fatalf("list: %+v %v", list, err)
+			}
+			return list[0]
+		}
+		const unsigned = "SHASUMS256.txt of Node.js 26.15.0 is not signed by a Node.js release key. Update npme to get new release keys."
+		for _, md := range []string{"otherkey", "changed", "nosig"} {
+			if in := install(md); in.Status != StatusFailed || in.Error != unsigned {
+				t.Fatalf("%s: %+v", md, in)
+			}
+		}
+		if in := install("good"); in.Status != StatusInstalled {
+			t.Fatalf("good: %+v", in)
+		}
+	})
+}
+
+func TestNodeSignatureExpiredKey(t *testing.T) {
+	created := time.Now().Add(-48 * time.Hour)
+	sums := []byte("0000  node-v20.0.0-linux-x64.tar.gz\n")
+
+	// The key expired 47 hours ago; the release was signed while it was valid. The check runs now (2 days later).
+	key := testNodeKey(t, created, time.Hour)
+	sig := signNodeSums(t, key, sums, created.Add(10*time.Minute))
+	if err := verifyNodeSums(openpgp.EntityList{key}, sums, sig); err != nil {
+		t.Fatalf("expired key: %v", err)
+	}
+
+	// A signature made after the key expired never verifies (go-crypto refuses to sign with an expired key, so the
+	// lifetime is hidden while signing).
+	ident := key.Identities["Node.js test releaser <releaser@example.com>"]
+	lt := ident.SelfSignature.KeyLifetimeSecs
+	ident.SelfSignature.KeyLifetimeSecs = nil
+	late := signNodeSums(t, key, sums, created.Add(2*time.Hour))
+	ident.SelfSignature.KeyLifetimeSecs = lt
+	if err := verifyNodeSums(openpgp.EntityList{key}, sums, late); err == nil {
+		t.Fatal("a signature made after the key expired verified")
+	}
+
+	// The releaser extended the key a day after signing: the newest self-signature is younger than the signature.
+	later, lifetime := created.Add(24*time.Hour), uint32(30*24*3600)
+	ns := *ident.SelfSignature
+	ns.CreationTime, ns.KeyLifetimeSecs = later, &lifetime
+	if err := ns.SignUserId(ident.UserId.Id, key.PrimaryKey, key.PrivateKey, &packet.Config{Time: func() time.Time { return later }}); err != nil {
+		t.Fatal(err)
+	}
+	ident.SelfSignature = &ns
+	if err := verifyNodeSums(openpgp.EntityList{key}, sums, sig); err != nil {
+		t.Fatalf("key extended after signing: %v", err)
+	}
+}
+
+func TestNodeKeyringEmbedded(t *testing.T) {
+	keys, err := DefaultNodeKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) < 30 { // make nodekeys printed "wrote 30 keys"
+		t.Fatalf("embedded keyring holds %d keys", len(keys))
+	}
 }
