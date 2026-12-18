@@ -27,7 +27,7 @@ type Result struct {
 var (
 	ErrDataOwnedByRoot = errors.New("the data directory is owned by root; chown it to the npme user (10001:10001, on Unraid 99:100)")
 	ErrNotRoot         = errors.New("not started as root")
-	ErrNoSetUID        = errors.New("started as root without the capabilities SETUID and SETGID: add --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN, or remove --user 0:0")
+	ErrNoSetUID        = errors.New("started as root without the capabilities SETUID and SETGID: add --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN, or remove --user 0:0 (for a command in the running container: docker exec -u <owner of /data>)")
 )
 
 // ToDataOwner switches all threads to the owner (uid and gid) of dataDir and keeps keep ∩ (the permitted set at

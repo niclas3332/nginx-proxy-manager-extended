@@ -9893,6 +9893,9 @@ components:
           type: string
         app:
           $ref: "#/components/schemas/AppBody"
+        diff:
+          description: "Dry run only: unified diff of the nginx config (snippets hidden) when the change touches the app's hosts; empty otherwise"
+          type: string
         dry_run:
           type: boolean
         restart_required:
@@ -9901,6 +9904,7 @@ components:
       required:
         - app
         - restart_required
+        - diff
         - dry_run
       type: object
     UpdateAppsSettingsOutputBody:

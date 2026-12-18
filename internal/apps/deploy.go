@@ -333,6 +333,9 @@ func (s *Service) switchLive(ctx context.Context, a App, v Version, kind switchK
 		s.endLinger(a.ID)
 	}
 	old, ok := r.sup.Adopt(b)
+	if ok {
+		s.clearRestartRequired(a.ID) // B, started with the current settings, serves now
+	}
 	if !ok {
 		// The app stopped, crashed or is (re)starting meanwhile, and the switch is stored. A start that began before
 		// the switch was stored runs the old version on a port nginx no longer routes to: restart cold, so the instance
@@ -435,12 +438,19 @@ func (s *Service) switchCold(ctx context.Context, a App, v Version, kind switchK
 				return nil
 			case StateStarting:
 				s.updateDeploy(a.ID, v.ID, func(d *Deploy) { d.Stage = DeployHealth })
-			case StateBackoff, StateCrashed, StateStopped:
+			case StateStopped:
+				// Stopped by the owner (or the memory guard) while it started: no deploy failure, no event.
+				if cur, err := s.repo.Get(context.WithoutCancel(ctx), s.st.DB, a.ID); err == nil &&
+					(cur.DesiredState != DesiredRunning || cur.StopReason != "") {
+					return errDeployStopped
+				}
+				fallthrough
+			case StateBackoff, StateCrashed:
 				msg := "the new instance did not start"
 				if snap.LastExit != nil {
 					msg += " (" + exitText(*snap.LastExit) + ")"
 				}
-				return &stageError{StageHealth, coldNote(v), errors.New(msg)}
+				return &stageError{StageStart, coldNote(v), errors.New(msg)}
 			}
 		}
 		select {
@@ -452,6 +462,10 @@ func (s *Service) switchCold(ctx context.Context, a App, v Version, kind switchK
 		}
 	}
 }
+
+// errDeployStopped ends a deploy whose new instance was stopped while it started (a Stop of the owner): the version
+// is stored as active, nothing failed, so no app.deploy_failed is published.
+var errDeployStopped = errors.New("the app was stopped while the new version started; start the app to run it")
 
 // coldNote: a deploy of an app without a serving instance stored the new version before starting it.
 func coldNote(v Version) string {

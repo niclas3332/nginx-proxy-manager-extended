@@ -209,6 +209,11 @@ func (s *LogStore) release(keys []string) {
 func (al *appLog) closeSubs() []string {
 	al.mu.Lock()
 	defer al.mu.Unlock()
+	return al.closeSubsLocked()
+}
+
+// closeSubsLocked is closeSubs with al.mu held.
+func (al *appLog) closeSubsLocked() []string {
 	keys := make([]string, 0, len(al.subs))
 	for ch, sub := range al.subs {
 		delete(al.subs, ch)
@@ -245,14 +250,16 @@ func (s *LogStore) Remove(appID string) {
 	if al == nil {
 		return
 	}
-	s.release(al.closeSubs())
+	// One section: a Subscribe that got al before the delete either is closed here or sees removed.
 	al.mu.Lock()
-	defer al.mu.Unlock()
 	al.removed, al.ring = true, nil
+	keys := al.closeSubsLocked()
 	if al.file != nil {
 		al.file.Close()
 		al.file = nil
 	}
+	al.mu.Unlock()
+	s.release(keys)
 }
 
 // LoadTail fills the empty ring of an app with the newest lines of its app.log (at most the last 1 MiB), so the log

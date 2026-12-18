@@ -213,6 +213,9 @@ func (p *Pipeline) Run(ctx context.Context, src Source, t Target, b Build, remot
 	if r.wsReady {
 		r.afterBuild()
 	}
+	if r.res.Status != StatusSucceeded && r.t.Kind == TargetApp && r.t.PreviewSlug != "" {
+		r.releasePreview()
+	}
 	r.res.LogBytes = r.log.Close(r.res.Status)
 	return r.res
 }
@@ -927,6 +930,24 @@ func (r *run) sweep() {
 		r.log.Note(r.cur, "stopping leftover build processes failed: %v", err)
 	} else if n > 0 {
 		r.log.Note(r.cur, "stopped %d leftover build processes", n)
+	}
+}
+
+// previewReleaser is the optional part of Sandbox that gives back the row and uid slot of an app preview whose first
+// build did not deploy (apps.Service.ReleaseFailedPreview; a preview with a version is kept).
+type previewReleaser interface {
+	ReleaseFailedAppPreview(ctx context.Context, appID, slug string) error
+}
+
+func (r *run) releasePreview() {
+	rel, ok := r.p.Sandbox.(previewReleaser)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.parent), 10*r.p.unit())
+	defer cancel()
+	if err := rel.ReleaseFailedAppPreview(ctx, r.t.ID, r.t.PreviewSlug); err != nil {
+		r.log.Note(r.cur, "cleanup: removing the preview that never deployed failed: %v", err)
 	}
 }
 

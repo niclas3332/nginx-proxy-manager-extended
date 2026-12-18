@@ -9040,6 +9040,8 @@ export interface components {
              */
             readonly $schema?: string;
             app: components["schemas"]["AppBody"];
+            /** @description Dry run only: unified diff of the nginx config (snippets hidden) when the change touches the app's hosts; empty otherwise */
+            diff: string;
             dry_run: boolean;
             /** @description A running instance still uses the old start command, runtime or limits: restart-app applies them without downtime */
             restart_required: boolean;

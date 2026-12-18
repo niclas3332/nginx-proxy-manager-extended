@@ -54,6 +54,10 @@ func (b buildSandbox) PrepareAppPreview(ctx context.Context, appID, slug, branch
 	return b.apps.PrepareBuild(ctx, appID, slug, branch)
 }
 
+func (b buildSandbox) ReleaseFailedAppPreview(ctx context.Context, appID, slug string) error {
+	return b.apps.ReleaseFailedPreview(ctx, appID, slug)
+}
+
 // buildTargets gives the builds service the sites and apps its sources deploy to (builds.Targets).
 type buildTargets struct {
 	sites *sites.Service
@@ -141,13 +145,8 @@ func (t buildTargets) PreviewsAvailable(kind builds.TargetKind) (bool, string) {
 }
 
 func (t buildTargets) SetStartCommand(ctx context.Context, a builds.Actor, appID, command string) error {
-	app, err := t.apps.Resolve(ctx, appID)
-	if err != nil {
-		return err
-	}
-	cfg := app.Config
-	cfg.StartCommand = command
-	_, err = t.apps.Update(ctx, apps.Actor{Principal: a.Principal, IP: a.IP}, app.ID, apps.AppInput{Config: cfg}, false)
+	// Only the start command: the rest of the config is read and written under the apps mutex (no lost update).
+	_, err := t.apps.Update(ctx, apps.Actor{Principal: a.Principal, IP: a.IP}, appID, apps.AppInput{StartCommand: &command}, false)
 	return err
 }
 
@@ -220,7 +219,8 @@ func (h buildHandoff) DeployApp(ctx context.Context, b builds.Build, appID strin
 		if cur, gerr := h.apps.Resolve(ctx, appID); gerr == nil && cur.ActiveVersionID == v.ID {
 			return v.ID, nil
 		}
-		return "", fmt.Errorf("version %d did not go live within %s", v.Number, limit)
+		// The switch still runs: it publishes app.deploy_failed itself when it fails, so the build publishes none.
+		return "", apps.MarkEventSent(fmt.Errorf("version %d did not go live within %s", v.Number, limit))
 	case err != nil:
 		return "", err
 	case dp.VersionID == v.ID && dp.Stage == apps.DeployFailed:

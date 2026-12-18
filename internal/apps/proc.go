@@ -350,7 +350,7 @@ func (r *Runner) checkGrants(a App, s sandbox.Spec) error {
 	if r.Layout.AppsDir == "" || a.ID == "" {
 		return errors.New("apps: no app folder")
 	}
-	return r.grantsWithin(s, r.Layout.AppDir(a.ID))
+	return r.grantsWithin(s, r.Layout.AppDir(a.ID), a.UID)
 }
 
 // checkBuildGrants is checkGrants of a site build uid: everything it writes is inside a build workspace.
@@ -358,12 +358,13 @@ func (r *Runner) checkBuildGrants(s sandbox.Spec) error {
 	if r.Layout.BuildsDir == "" {
 		return errors.New("apps: no build folder")
 	}
-	return r.grantsWithin(s, "")
+	return r.grantsWithin(s, "", 0)
 }
 
 // grantsWithin refuses write grants (also the mode's own paths) that are neither in own ("" = none) nor inside a
-// build workspace (inWorkspace), and read grants outside those, the runtimes and ExtraRODirs.
-func (r *Runner) grantsWithin(s sandbox.Spec, own string) error {
+// build workspace (inWorkspace; with uid > 0 only a workspace folder owned by uid: the app's own git source), and read
+// grants outside those, the runtimes and ExtraRODirs.
+func (r *Runner) grantsWithin(s sandbox.Spec, own string, uid int) error {
 	rw := slices.Concat(s.RWDirs, s.RWFiles)
 	for _, p := range []string{s.ExtractDst, s.Target, s.KeepStorage} {
 		if p != "" {
@@ -371,7 +372,7 @@ func (r *Runner) grantsWithin(s sandbox.Spec, own string) error {
 		}
 	}
 	for _, p := range rw {
-		if !within(p, own) && !r.inWorkspace(p) {
+		if !within(p, own) && (!r.inWorkspace(p) || (uid > 0 && r.workspaceOwner(p) != uid)) {
 			return fmt.Errorf("apps: the sandbox may not write %s", p)
 		}
 	}
@@ -400,6 +401,24 @@ func (r *Runner) inWorkspace(p string) bool {
 	}
 	parts := strings.Split(filepath.ToSlash(rel), "/")
 	return len(parts) >= 2 && !strings.HasPrefix(parts[0], ".") && parts[0] != "logs"
+}
+
+// workspaceOwner returns the owner of the workspace folder (<BuildsDir>/<source id>/<name>) that holds p, or -1. Call
+// it only for a p that inWorkspace accepts.
+func (r *Runner) workspaceOwner(p string) int {
+	rel, err := filepath.Rel(filepath.Clean(r.Layout.BuildsDir), filepath.Clean(p))
+	if err != nil {
+		return -1
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) < 2 {
+		return -1
+	}
+	uid, ok := ownerUID(filepath.Join(r.Layout.BuildsDir, parts[0], parts[1]))
+	if !ok {
+		return -1
+	}
+	return uid
 }
 
 // within reports whether p is dir or below it (dir "" contains nothing).

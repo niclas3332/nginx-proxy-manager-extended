@@ -573,6 +573,40 @@ func (s *Service) ChangeApps(ctx context.Context, action string, fn func(ctx con
 	return activateErr
 }
 
+// PlanApps is the dry run of ChangeApps: fn runs in a transaction that is always rolled back; when an enabled app
+// host exists afterwards the new state is rendered and tested with nginx -t (*nginx.TestError) and the config diff
+// is returned with every snippet hidden (the caller may lack hosts:snippets). Nothing is activated.
+func (s *Service) PlanApps(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx, st hosts.State) error) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	tx, err := s.s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+	before, err := s.repo.LoadState(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+	if err := fn(ctx, tx, before); err != nil {
+		return "", err
+	}
+	st, err := s.repo.LoadState(ctx, tx)
+	if err != nil {
+		return "", err
+	}
+	if !slices.ContainsFunc(st.Hosts, func(h hosts.Host) bool { return h.Enabled && h.Kind == hosts.KindApp }) {
+		return "", nil
+	}
+	p, err := s.ap.Prepare(ctx, st)
+	if err != nil {
+		return "", err
+	}
+	p.Discard()
+	return s.ap.RedactedDiff(before, st)
+}
+
 func (s *Service) CreateHost(ctx context.Context, a Actor, h hosts.Host, dryRun bool) (Result[hosts.Host], error) {
 	h.ID = ""
 	if err := h.Normalize(); err != nil {

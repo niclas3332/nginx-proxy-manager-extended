@@ -71,8 +71,9 @@ type Supervisor struct {
 	instStopping              bool      // the supervisor stops inst: its exit is no crash
 	launching                 bool      // Hooks.Start runs
 	launchWG                  sync.WaitGroup
-	pendingStart              bool // start once the ending instance is gone
-	stopAfterStart            bool // stop the instance Hooks.Start returns
+	watchWG                   sync.WaitGroup // watch goroutines (WaitWatchers)
+	pendingStart              bool           // start once the ending instance is gone
+	stopAfterStart            bool           // stop the instance Hooks.Start returns
 	stopAfterStartTimeout     time.Duration
 	reqStopTimeout            time.Duration // timeout of the Stop call being handled (0 = stopTimeout)
 	startFailed               bool          // lastExit stands for a failed Hooks.Start
@@ -279,7 +280,7 @@ func (s *Supervisor) handle(msg any) {
 		old := s.inst
 		// The old instance's exit and a check of it still in flight are ignored from now on (they compare inst).
 		s.inst, s.checking = m.inst, false
-		go s.watch(m.inst)
+		s.goWatch(m.inst)
 		s.apply(s.m.step(Input{Kind: InAdopt, At: s.now()}))
 		s.armHealth()
 		m.reply <- adoptReply{old: old, ok: true}
@@ -306,7 +307,11 @@ func (s *Supervisor) handle(msg any) {
 			kind = InHealthFail
 			s.log.Debug("app health check failed", "err", m.err)
 		}
+		started := s.m.State == StateStarting
 		s.apply(s.m.step(Input{Kind: kind, At: s.now()}))
+		if started && s.m.State == StateRunning && s.h.Resolve != nil {
+			s.h.Resolve(events.AppDeployFailed, s.appID) // a healthy start ends a failed (cold) deploy start
+		}
 		s.armHealth()
 	case msgTimer:
 		if m.gen != s.gens[m.kind] {
@@ -368,7 +373,7 @@ func (s *Supervisor) started(m msgStarted) {
 		return
 	}
 	s.inst = m.inst
-	go s.watch(m.inst)
+	s.goWatch(m.inst)
 	if unwanted {
 		s.stopInstance(timeout)
 		return
@@ -377,6 +382,19 @@ func (s *Supervisor) started(m msgStarted) {
 }
 
 // watch waits for the end of inst, lets the service sweep the app uid, then reports the exit.
+func (s *Supervisor) goWatch(inst *Instance) {
+	s.watchWG.Add(1)
+	go func() {
+		defer s.watchWG.Done()
+		s.watch(inst)
+	}()
+}
+
+// WaitWatchers waits until the watch goroutine of every instance the supervisor ran has ended, its sweep included.
+// Call it after Run returned and every instance handed out by Adopt is stopped (a deleted app: its uid may be
+// given to another app only after the last sweep).
+func (s *Supervisor) WaitWatchers() { s.watchWG.Wait() }
+
 func (s *Supervisor) watch(inst *Instance) {
 	e := <-inst.Done()
 	if s.h.Sweep != nil {

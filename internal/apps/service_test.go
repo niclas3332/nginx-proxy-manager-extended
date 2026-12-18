@@ -615,6 +615,18 @@ func TestAppsService(t *testing.T) {
 	if j.index("change "+strconv.Itoa(p3), mark) < 0 {
 		t.Fatalf("runtime change not stored through ChangeApps: %v", j.all()[mark:])
 	}
+	// An nginx-relevant change that is stored but that nginx did not load: the error comes back with the stored app.
+	phpCfg := get("shop").App.Config
+	phpCfg.PHP.DocumentRoot = "web"
+	hs.mu.Lock()
+	hs.reloadFails = true
+	hs.mu.Unlock()
+	if a, err := svc.Update(ctx, actor, "shop", apps.AppInput{Config: phpCfg}, false); err == nil || a.Config.PHP.DocumentRoot != "web" {
+		t.Fatalf("update with a failed reload: %+v %v", a.Config.PHP, err)
+	}
+	if got := get("shop").App.Config.PHP.DocumentRoot; got != "web" {
+		t.Fatalf("document root after a failed reload: %q", got)
+	}
 	if _, err := svc.Update(ctx, actor, "shop", apps.AppInput{Runtime: apps.RuntimeNode, RuntimeVersion: "24.11.0", Config: cfg}, false); err != nil {
 		t.Fatal(err)
 	}

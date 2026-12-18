@@ -240,8 +240,7 @@ type PreviewBuild struct {
 
 // PrepareBuild prepares a git build of preview slug (branch) of app ref: it stores the preview (no version yet, with
 // the smallest free uid slot; MaxApps counts it) when the slug has none, and creates the preview's folders and its
-// build workspace. A preview whose first build fails keeps its row and slot until it is deleted (its branch goes
-// away, by hand or by the TTL) or until the next start of npme (Load removes previews without a version).
+// build workspace. A preview whose first build fails gives its row and slot back through ReleaseFailedPreview.
 func (s *Service) PrepareBuild(ctx context.Context, ref, slug, branch string) (PreviewBuild, error) {
 	if err := s.mutable(); err != nil {
 		return PreviewBuild{}, err
@@ -272,6 +271,31 @@ func (s *Service) PrepareBuild(ctx context.Context, ref, slug, branch string) (P
 	root := s.layout.PreviewBuildDir(a.ID, slug)
 	return PreviewBuild{UID: p.UID, Root: root, Src: filepath.Join(root, "src"), Home: filepath.Join(root, "home"),
 		Tmp: filepath.Join(root, "tmp")}, nil
+}
+
+// ReleaseFailedPreview removes preview slug of app appID when it has no version yet (its first build failed): its
+// row, its folders and its uid slot. A preview that serves a version, or one that is gone, is left alone.
+func (s *Service) ReleaseFailedPreview(ctx context.Context, appID, slug string) error {
+	if err := s.mutable(); err != nil {
+		return err
+	}
+	release, err := s.claim(appID, "delete_preview")
+	if err != nil {
+		return err
+	}
+	defer release()
+	a, err := s.repo.Get(ctx, s.st.DB, appID)
+	if err != nil {
+		return err
+	}
+	p, err := s.findPreview(ctx, appID, slug)
+	if errors.Is(err, ErrPreviewNotFound) || (err == nil && p.VersionID != "") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return s.dropPreview(context.WithoutCancel(ctx), a, p)
 }
 
 // RunPreviewBuild is RunBuild for a git build of preview slug of app appID: it runs as the preview uid under the

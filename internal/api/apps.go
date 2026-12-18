@@ -20,6 +20,8 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/apps"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/runtimes"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
@@ -542,6 +544,7 @@ type updateAppOutput struct {
 	Body struct {
 		App             appBody `json:"app"`
 		RestartRequired bool    `json:"restart_required" doc:"A running instance still uses the old start command, runtime or limits: restart-app applies them without downtime"`
+		Diff            string  `json:"diff" doc:"Dry run only: unified diff of the nginx config (snippets hidden) when the change touches the app's hosts; empty otherwise"`
 		DryRun          bool    `json:"dry_run"`
 	}
 }
@@ -899,10 +902,22 @@ func registerApps(h huma.API, d Deps) {
 		if err != nil {
 			return nil, err
 		}
-		updated, err := d.Apps.Update(ctx, appActor(ctx, in.ip), a.ID, apps.AppInput{
-			Name: in.Body.Name, Runtime: kind, RuntimeVersion: in.Body.Runtime.Version, Config: cfg,
-		}, in.DryRun)
-		if err != nil {
+		ain := apps.AppInput{Name: in.Body.Name, Runtime: kind, RuntimeVersion: in.Body.Runtime.Version, Config: cfg}
+		var updated apps.App
+		var diff string
+		if in.DryRun {
+			updated, diff, err = d.Apps.PlanUpdate(ctx, appActor(ctx, in.ip), a.ID, ain)
+		} else {
+			updated, err = d.Apps.Update(ctx, appActor(ctx, in.ip), a.ID, ain, false)
+		}
+		var testErr *nginx.TestError
+		switch {
+		case errors.As(err, &testErr):
+			return nil, nginxConfigInvalid(ctx, testErr.Output,
+				"nginx rejected the configuration with this change. Check the PHP document root and the snippets of the app's hosts.")
+		case errors.Is(err, proxy.ErrActivateFailed):
+			return nil, nginxReloadFailed() // the change is stored
+		case err != nil:
 			return nil, appsError(ctx, d, err)
 		}
 		v, err := d.Apps.Get(ctx, a.ID)
@@ -920,7 +935,7 @@ func registerApps(h huma.API, d Deps) {
 		if in.DryRun { // nothing changed: predict what the change would need
 			restart = restart || (v.State.PID != 0 && apps.NeedsRestart(a, updated))
 		}
-		out.Body.App, out.Body.RestartRequired, out.Body.DryRun = appResponse(p, v, hl), restart, in.DryRun
+		out.Body.App, out.Body.RestartRequired, out.Body.Diff, out.Body.DryRun = appResponse(p, v, hl), restart, diff, in.DryRun
 		return out, nil
 	})
 

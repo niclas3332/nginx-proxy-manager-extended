@@ -29,6 +29,34 @@ func usersOf(list []App) func(runtimes.Kind, string) []string {
 	}
 }
 
+// runningUsers adds to stored the apps whose running instances still use a runtime (an instance started before the
+// app's runtime version changed, until its restart). Call with s.mu held.
+func (s *Service) runningUsers(list []App, stored func(runtimes.Kind, string) []string) func(runtimes.Kind, string) []string {
+	names := make(map[string]string, len(list))
+	for _, a := range list {
+		names[a.ID] = a.Name
+	}
+	running := map[string][]string{}
+	for _, li := range s.live {
+		if li.inst == nil || li.inst.Exited() || li.runtime == "" {
+			continue
+		}
+		id, _, _ := strings.Cut(li.appID, "~") // a preview runs with its app's runtime
+		if n, ok := names[id]; ok {
+			running[li.runtime] = append(running[li.runtime], n)
+		}
+	}
+	return func(kind runtimes.Kind, version string) []string {
+		out := stored(kind, version)
+		for _, n := range running[string(kind)+" "+version] {
+			if !slices.Contains(out, n) {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+}
+
 // InstallRuntime starts the download of a runtime (runtimes.Manager.Install; audit runtime.installed). dryRun only
 // checks that the version can be installed (runtimes.ErrNotFound; a failed Node.js index fetch is a download error).
 func (s *Service) InstallRuntime(ctx context.Context, actor Actor, kind runtimes.Kind, version string, dryRun bool) error {
@@ -72,7 +100,7 @@ func (s *Service) DeleteRuntime(ctx context.Context, actor Actor, kind runtimes.
 		if err != nil {
 			return err
 		}
-		users := usersOf(list)
+		users := s.runningUsers(list, usersOf(list))
 		if !dryRun {
 			return s.runtimes.Delete(ctx, kind, version, users)
 		}

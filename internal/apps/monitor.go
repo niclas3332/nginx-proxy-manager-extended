@@ -364,12 +364,27 @@ func (m *Monitor) guard(ctx context.Context, now time.Time, list []App, samples 
 		}
 		return ""
 	}
-	// The last guard stop, or a stop by the owner, is still ending.
-	if top.StopReason == StopMemoryGuard || top.DesiredState != DesiredRunning {
+	// The last guard stop is still ending.
+	if top.StopReason == StopMemoryGuard {
 		return ""
 	}
-	if err := m.s.guardStop(ctx, top.ID); err != nil {
-		m.log.Error("memory guard: stopping the app failed", "app", top.Name, "error", err)
+	// An app the owner stopped is still ending: the next app that should run is stopped instead.
+	if top.DesiredState != DesiredRunning || top.StopReason != "" {
+		top, topRSS = nil, 0
+		for i := range list {
+			a := &list[i]
+			if smp := samples[a.ID]; smp.Processes > 0 && smp.RSS > topRSS && a.DesiredState == DesiredRunning && a.StopReason == "" {
+				top, topRSS = a, smp.RSS
+			}
+		}
+		if top == nil {
+			return ""
+		}
+	}
+	if stopped, err := m.s.guardStop(ctx, top.ID); err != nil || !stopped {
+		if err != nil {
+			m.log.Error("memory guard: stopping the app failed", "app", top.Name, "error", err)
+		}
 		return ""
 	}
 	m.lastGuard = now
@@ -452,13 +467,14 @@ func mib(b int64) string { return fmt.Sprintf("%d MiB", b>>20) }
 // ---- service side ----
 
 // guardStop stops an app for the container guard: only the stop reason is written (memory_guard: no automatic start
-// until start, restart or deploy), so a desired state stored meanwhile stays. It does not wait for the stop.
-func (s *Service) guardStop(ctx context.Context, appID string) error {
+// until start, restart or deploy), so a desired state stored meanwhile stays. It does not wait for the stop. false:
+// the owner stopped the app meanwhile (no reason written, nothing stopped).
+func (s *Service) guardStop(ctx context.Context, appID string) (bool, error) {
 	if s.isClosed() {
-		return ErrShuttingDown
+		return false, ErrShuttingDown
 	}
-	if err := s.repo.SetStopReason(ctx, s.st.DB, appID, StopMemoryGuard); err != nil {
-		return err
+	if ok, err := s.repo.SetStopReason(ctx, s.st.DB, appID, StopMemoryGuard); err != nil || !ok {
+		return false, err
 	}
 	if r := s.runOf(appID); r != nil {
 		r.sup.Stop(0)
@@ -469,7 +485,7 @@ func (s *Service) guardStop(ctx context.Context, appID string) error {
 	if s.metrics != nil {
 		s.metrics.GuardStop()
 	}
-	return nil
+	return true, nil
 }
 
 // memoryRestart restarts an app above its hard memory limit: stop first, then start (two instances would need twice

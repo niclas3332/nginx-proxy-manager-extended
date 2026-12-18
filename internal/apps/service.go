@@ -117,6 +117,9 @@ type AppInput struct {
 	Runtime        RuntimeKind
 	RuntimeVersion string
 	Config         Config
+	// StartCommand, when set on update, changes only the start command of the stored config (under the service
+	// mutex: a config change stored meanwhile stays). Git sources use it (apply_start_command).
+	StartCommand *string
 }
 
 // EnvInput is one variable of PutEnv. A nil Value on a secret keeps the stored secret value of that name. Preview
@@ -194,8 +197,9 @@ type appRun struct {
 
 // liveInst is a port taken by an instance of an app (inst is nil while the instance starts).
 type liveInst struct {
-	appID string
-	inst  *Instance
+	appID   string
+	inst    *Instance
+	runtime string // "<kind> <version>" the instance runs with (DeleteRuntime)
 }
 
 // uidSweeper is implemented by the Runner (real processes); the in-process test executor has none.
@@ -502,6 +506,12 @@ func (s *Service) Shutdown(ctx context.Context) {
 		return
 	}
 	s.closed = true
+	if !s.available {
+		// Apps mode is off: nothing runs, and without the capabilities there is no uid to sweep.
+		s.mu.Unlock()
+		s.opCancel()
+		return
+	}
 	runs := make([]*appRun, 0, len(s.runs)+len(s.previewRuns))
 	for _, r := range s.runs {
 		runs = append(runs, r)
@@ -523,8 +533,12 @@ func (s *Service) Shutdown(ctx context.Context) {
 			}
 		})
 	}
-	for _, inst := range lingering {
-		wg.Go(func() { inst.Stop(10 * time.Second) })
+	for appID, inst := range lingering {
+		timeout := 10 * time.Second
+		if a, err := s.repo.Get(context.WithoutCancel(ctx), s.st.DB, appID); err == nil {
+			timeout = stopTimeoutOf(a)
+		}
+		wg.Go(func() { inst.Stop(timeout) })
 	}
 	wg.Wait()
 	ops := make(chan struct{})
@@ -658,7 +672,19 @@ func (s *Service) startActive(ctx context.Context, appID string) (*Instance, err
 		return nil, ctx.Err()
 	}
 	defer func() { <-s.startSlots }()
-	return s.launch(ctx, a, v, rt, a.Port, true)
+	inst, err := s.launch(ctx, a, v, rt, a.Port, true)
+	if err == nil {
+		s.clearRestartRequired(a.ID)
+	}
+	return inst, err
+}
+
+// clearRestartRequired drops the restart hint: an instance with the current settings serves (a supervisor start, or
+// a zero-downtime switch that succeeded).
+func (s *Service) clearRestartRequired(appID string) {
+	s.mu.Lock()
+	delete(s.restartRequired, appID)
+	s.mu.Unlock()
 }
 
 // launch takes a port (prefer when it is free), stores it when store is set and it changed (nginx is switched with
@@ -713,10 +739,7 @@ func (s *Service) startOn(ctx context.Context, key string, a App, v Version, rt 
 		return nil, err
 	}
 	s.mu.Lock()
-	s.live[port] = &liveInst{appID: key, inst: inst}
-	if key == a.ID {
-		delete(s.restartRequired, a.ID)
-	}
+	s.live[port] = &liveInst{appID: key, inst: inst, runtime: string(a.Runtime) + " " + a.RuntimeVersion}
 	s.mu.Unlock()
 	l.Unlock()
 	go func() {
@@ -786,9 +809,10 @@ func gone(path string) bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
-// dirUID returns the app-range owner of the data, home or tmp folder of an app or preview folder (0 = none).
+// dirUID returns the app-range owner of the data, home or tmp folder of an app or preview folder, or of a preview's
+// build workspace (0 = none).
 func dirUID(dir string) int {
-	for _, sub := range []string{"data", "home", "tmp"} {
+	for _, sub := range []string{"data", "home", "tmp", "build/src", "build/home", "build/tmp"} {
 		if uid, ok := ownerUID(filepath.Join(dir, sub)); ok && appUID(uid) {
 			return uid
 		}
@@ -814,9 +838,9 @@ func (s *Service) previewDirUIDs(appID string) map[string]int {
 func (s *Service) purgeApp(ctx context.Context, a App, previews map[string]int) {
 	swept := map[int]bool{}
 	for slug, uid := range previews {
-		swept[uid] = appUID(uid) && s.sweepIfAlone(previewKey(a.ID, slug), uid)
+		swept[uid] = appUID(uid) && s.sweepDeleted(previewKey(a.ID, slug), uid)
 	}
-	appSwept := appUID(a.UID) && s.sweepIfAlone(a.ID, a.UID)
+	appSwept := appUID(a.UID) && s.sweepDeleted(a.ID, a.UID)
 	s.removeAppFiles(ctx, a, previews)
 	for slug, uid := range previews {
 		if swept[uid] && gone(s.layout.PreviewDir(a.ID, slug)) {
@@ -830,6 +854,24 @@ func (s *Service) purgeApp(ctx context.Context, a App, previews map[string]int) 
 	} else if appUID(a.UID) {
 		s.log.Warn("the uid of a deleted app stays reserved until its files are removed (tried again at the next start)", "app_id", a.ID, "uid", a.UID)
 	}
+}
+
+// sweepDeleted sweeps the uid of a deleted app or preview. Nothing of it may run any more, so unlike sweepIfAlone it
+// does not wait until no instance is listed (one stopped within its stop timeout may still be). It reports whether the
+// sweep ran without an error.
+func (s *Service) sweepDeleted(key string, uid int) bool {
+	sw, ok := s.exec.(uidSweeper)
+	if !ok {
+		return true
+	}
+	l := s.appLock(key)
+	l.Lock()
+	defer l.Unlock()
+	n, err := sw.SweepUID(uid)
+	if err != nil || n > 0 {
+		s.log.Info("app uid swept", "app_id", key, "killed", n, "error", err)
+	}
+	return err == nil
 }
 
 // sweepOthers ends the processes of the app uid outside the trees of its running instances, after a zero-downtime
@@ -1079,6 +1121,9 @@ func (s *Service) exitedHook(appID string) {
 
 // publish adds app_name and the hosts serving the app to a supervisor event.
 func (s *Service) publish(appID string, e events.Event) {
+	if s.isClosed() {
+		return // an instance stopped by the shutdown is no crash
+	}
 	ctx := context.Background()
 	f := make(map[string]string, len(e.Fields)+1)
 	for k, v := range e.Fields {
@@ -1347,16 +1392,41 @@ func (s *Service) Create(ctx context.Context, actor Actor, in AppInput, dryRun b
 // Update changes name, runtime and config (see AppInput). Health check, timeouts and restart policy apply at once;
 // a changed start command, runtime or limit marks RestartRequired while an instance runs.
 func (s *Service) Update(ctx context.Context, actor Actor, ref string, in AppInput, dryRun bool) (App, error) {
+	a, _, err := s.update(ctx, actor, ref, in, dryRun)
+	return a, err
+}
+
+// PlanUpdate is the dry run of Update with the nginx config diff ("" when the change does not touch nginx or no app
+// host is enabled); an nginx-relevant change is tested with nginx -t.
+func (s *Service) PlanUpdate(ctx context.Context, actor Actor, ref string, in AppInput) (App, string, error) {
+	return s.update(ctx, actor, ref, in, true)
+}
+
+// appPlanner is the optional part of HostSource that tests an apps change with nginx -t without storing it
+// (proxy.Service.PlanApps).
+type appPlanner interface {
+	PlanApps(ctx context.Context, fn func(ctx context.Context, tx *sql.Tx, st hosts.State) error) (string, error)
+}
+
+// update is Update; a change that is stored but that nginx did not load returns the app and the reload error.
+func (s *Service) update(ctx context.Context, actor Actor, ref string, in AppInput, dryRun bool) (App, string, error) {
 	if err := s.mutable(); err != nil {
-		return App{}, err
+		return App{}, "", err
 	}
+	var diff string
+	var reloadErr error
 	s.mu.Lock() // the read-modify-write of the row (PutEnv writes the same row)
 	old, a, err := s.updated(ctx, ref, in)
 	if err == nil && a.Runtime != old.Runtime && !s.idleLocked(a.ID) {
 		err = ErrRunning
 	}
+	planner, canPlan := s.hosts.(appPlanner)
 	switch {
 	case err != nil:
+	case nginxChange(old, a) && dryRun && canPlan:
+		diff, err = planner.PlanApps(ctx, func(ctx context.Context, tx *sql.Tx, _ hosts.State) error {
+			return s.repo.Update(ctx, tx, a)
+		})
 	case nginxChange(old, a):
 		// nginx renders app hosts from the runtime kind, php.document_root and php.upload_max_mb: store them through
 		// ChangeApps, so nginx follows at once (lock order s.mu → proxy).
@@ -1372,16 +1442,24 @@ func (s *Service) Update(ctx context.Context, actor Actor, ref string, in AppInp
 		if errors.Is(err, errDryRun) {
 			err = nil
 		}
+		if err != nil && !dryRun {
+			// Committed, but nginx did not load it (nginx.reload_failed is raised by the proxy service): the change
+			// stands, so it is audited and applied like a stored one.
+			if cur, gerr := s.repo.Get(ctx, s.st.DB, a.ID); gerr == nil && cur.Name == a.Name && cur.Runtime == a.Runtime &&
+				cur.RuntimeVersion == a.RuntimeVersion && reflect.DeepEqual(cur.Config, a.Config) {
+				reloadErr, err = err, nil
+			}
+		}
 	default:
 		err = s.write(ctx, dryRun, func(tx *sql.Tx) error { return s.repo.Update(ctx, tx, a) })
 	}
 	s.mu.Unlock()
 	if err != nil {
-		return App{}, err
+		return App{}, "", err
 	}
 	if dryRun {
 		a.Env = publicEnv(a.Env)
-		return a, nil
+		return a, diff, nil
 	}
 	s.auditLog(ctx, actor, "app.updated", a.ID, map[string]any{"before": appDetails(old), "after": appDetails(a)})
 	if r := s.runOf(a.ID); r != nil {
@@ -1394,7 +1472,10 @@ func (s *Service) Update(ctx context.Context, actor Actor, ref string, in AppInp
 	}
 	a, err = s.repo.Get(ctx, s.st.DB, a.ID)
 	a.Env = publicEnv(a.Env)
-	return a, err
+	if err == nil {
+		err = reloadErr
+	}
+	return a, "", err
 }
 
 func (s *Service) updated(ctx context.Context, ref string, in AppInput) (old, a App, err error) {
@@ -1419,6 +1500,9 @@ func (s *Service) updated(ctx context.Context, ref string, in AppInput) (old, a 
 		a.Config = in.Config
 	case a.Runtime != old.Runtime:
 		a.Config = DefaultConfig(a.Runtime)
+	}
+	if in.StartCommand != nil {
+		a.Config.StartCommand = *in.StartCommand
 	}
 	if err := a.Config.Normalize(a.Runtime, s.adminPort); err != nil {
 		return App{}, App{}, err
@@ -1499,6 +1583,18 @@ func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bo
 		return App{}, err
 	}
 	defer release()
+	// Again after the claim: a host may have been created while the hook waited; nothing has stopped yet.
+	if !dryRun {
+		hl, err := s.hosts.ListHosts(ctx)
+		if err != nil {
+			return App{}, err
+		}
+		for _, h := range hl {
+			if serves(h, a.ID) {
+				return App{}, errAppInUse
+			}
+		}
+	}
 	guard := func(ctx context.Context, tx *sql.Tx, st hosts.State) error {
 		for _, h := range st.Hosts {
 			if serves(h, a.ID) {
@@ -1583,6 +1679,13 @@ func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bo
 	s.mu.Unlock()
 	if old != nil {
 		old.Stop(stopTimeoutOf(a))
+	}
+	// The last watch sweeps end before the uids are swept and released: a late one must not hit the next holder.
+	if r != nil {
+		r.sup.WaitWatchers()
+	}
+	for _, pr := range prs {
+		pr.sup.WaitWatchers()
 	}
 	purge := s.previewDirUIDs(a.ID) // also folders of earlier deleted previews whose removal failed
 	for _, p := range previews {
