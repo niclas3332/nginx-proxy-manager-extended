@@ -568,4 +568,54 @@ test.describe.serial("smoke", () => {
     await expect(page.getByRole("heading", { name: "Apps are turned off" })).toBeVisible();
     await expect(page.getByText("--cap-add SETUID").first()).toBeVisible();
   });
+  // Last test of the file: a restore replaces the sessions and restarts npme, so no later test may depend on the claim.
+  test("backup, restore and login again", async ({ page }) => {
+    test.setTimeout(8 * 60_000);
+    await login(page);
+    const api = page.request;
+    const headers = { "X-NPME-Request": "1" };
+    const name = "restore-e2e.example.test";
+
+    const created = await api.post("/api/v1/hosts", {
+      headers,
+      data: {
+        kind: "proxy",
+        name,
+        domains: [name],
+        network: { mode: "everyone" },
+        proxy: { scheme: "http", forward_host: "127.0.0.1", forward_port: 1 },
+      },
+    });
+    expect(created.status()).toBe(201);
+    const hostId: string = (await created.json()).host.id;
+
+    await page.goto("/backups");
+    await expect(page.getByRole("heading", { level: 1, name: "Backups" })).toBeVisible();
+    await page.getByRole("button", { name: "Create backup" }).click();
+    // The backup runs in the background; the list shows it when it is written.
+    const manual = page.getByRole("row").filter({ hasText: "-manual.npmebak" });
+    await expect(manual).toHaveCount(1, { timeout: 120_000 });
+    const backupName = (await manual.getByRole("button", { name: /^Restore / }).getAttribute("aria-label"))!.replace(/^Restore /, "");
+
+    expect((await api.delete(`/api/v1/hosts/${hostId}`, { headers })).ok()).toBe(true);
+    expect((await (await api.get("/api/v1/hosts")).json()).hosts.some((h: { name: string }) => h.name === name)).toBe(false);
+
+    await manual.getByRole("button", { name: `Restore ${backupName}` }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText("All current settings, hosts, users and tokens are replaced by the backup.")).toBeVisible({ timeout: 60_000 });
+    const confirm = dialog.getByRole("button", { name: "Restore and restart" });
+    await expect(confirm).toBeDisabled();
+    await dialog.getByRole("textbox", { name: /Type restore to confirm/ }).fill("restore");
+    await confirm.click();
+
+    // npme restarts; the dialog waits and then sends the user to the login.
+    await expect(page).toHaveURL(/\/login\?restored=1$/, { timeout: 6 * 60_000 });
+    await expect(page.getByText("Restore finished. Log in with an account from the backup.")).toBeVisible();
+    await login(page);
+
+    const hosts = (await (await page.request.get("/api/v1/hosts")).json()).hosts as { name: string }[];
+    expect(hosts.some((h) => h.name === name)).toBe(true);
+    await page.goto("/backups");
+    await expect(page.getByRole("row").filter({ hasText: "-pre_restore.npmebak" })).not.toHaveCount(0);
+  });
 });

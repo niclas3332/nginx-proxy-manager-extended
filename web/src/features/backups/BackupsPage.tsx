@@ -1,0 +1,254 @@
+import { Download, LoaderCircle, RotateCcw, Trash2, Upload } from "lucide-react";
+import { useId, useRef, useState } from "react";
+import type { Problem } from "../../api/client";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { EmptyState } from "../../components/EmptyState";
+import { PageHeader } from "../../components/PageHeader";
+import { ProblemAlert } from "../../components/ProblemAlert";
+import { QueryState } from "../../components/QueryState";
+import { Badge, type BadgeTone } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import { Card, CardContent, CardHeader } from "../../components/ui/card";
+import { Checkbox } from "../../components/ui/checkbox";
+import { Skeleton } from "../../components/ui/skeleton";
+import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
+import { toast } from "../../components/ui/toast";
+import { formatBytes, formatDateTime } from "../../lib/format";
+import { toProblem } from "../../lib/problem";
+import { useMe } from "../auth/useMe";
+import {
+  backupDownloadPath,
+  uploadBackup,
+  useBackups,
+  useBackupSettings,
+  useCreateBackup,
+  useDeleteBackup,
+  type Backup,
+  type BackupList,
+} from "./api";
+import { BackupSettingsForm } from "./BackupSettingsForm";
+import { canDownload } from "./model";
+import { RestoreDialog } from "./RestoreDialog";
+
+const kindMeta: Record<Backup["kind"], { label: string; tone: BadgeTone }> = {
+  manual: { label: "Manual", tone: "accent" },
+  scheduled: { label: "Scheduled", tone: "neutral" },
+  pre_restore: { label: "Before restore", tone: "warn" },
+  uploaded: { label: "Uploaded", tone: "neutral" },
+};
+
+function CreateCard({ running }: { running: BackupList["running"] }) {
+  const create = useCreateBackup();
+  const [withAnalytics, setWithAnalytics] = useState(false);
+  const id = useId();
+  const busy = create.isPending || running !== null;
+  return (
+    <Card>
+      <CardHeader title="Create a backup" description="A backup holds the whole configuration, all secrets and the site files. The file is encrypted with the master key of this instance." />
+      <CardContent className="space-y-3">
+        <div className="flex items-center gap-2">
+          <Checkbox id={id} checked={withAnalytics} onCheckedChange={(c) => setWithAnalytics(c === true)} disabled={busy} />
+          <label htmlFor={id} className="text-sm">
+            Include analytics (can be large; needs analytics storage to be on)
+          </label>
+        </div>
+        <ProblemAlert problem={create.error ? toProblem(create.error) : null} />
+        <div className="flex flex-wrap items-center gap-3">
+          <Button onClick={() => create.mutate(withAnalytics)} disabled={busy} pending={create.isPending}>
+            Create backup
+          </Button>
+          {running && (
+            <p role="status" className="flex items-center gap-2 text-sm text-muted">
+              <LoaderCircle className="size-4 animate-spin" aria-hidden />
+              Writing <span className="font-mono text-[13px]">{running.name}</span>…
+            </p>
+          )}
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+function UploadCard() {
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File | null>(null);
+  const [progress, setProgress] = useState<{ loaded: number; total: number } | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const uploading = progress !== null;
+
+  const send = async () => {
+    if (!file) return;
+    setProblem(null);
+    setProgress({ loaded: 0, total: file.size });
+    try {
+      const b = await uploadBackup(file, (loaded, total) => setProgress({ loaded, total }), new AbortController().signal);
+      toast({ title: "Backup uploaded", description: b.name });
+      setFile(null);
+      if (input.current) input.current.value = "";
+    } catch (e) {
+      setProblem(toProblem(e));
+    } finally {
+      setProgress(null);
+    }
+  };
+
+  return (
+    <Card>
+      <CardHeader title="Upload a backup" description="Add a .npmebak file from another npme instance. npme checks it before listing it." />
+      <CardContent className="space-y-3">
+        <div>
+          <label htmlFor={id} className="mb-1.5 block text-sm font-medium">
+            Backup file (.npmebak)
+          </label>
+          <input
+            ref={input}
+            id={id}
+            type="file"
+            accept=".npmebak"
+            disabled={uploading}
+            onChange={(e) => {
+              setFile(e.target.files?.[0] ?? null);
+              setProblem(null);
+            }}
+            className="block w-full text-sm text-muted file:mr-3 file:h-9 file:rounded-md file:border file:border-line file:bg-surface file:px-3.5 file:text-sm file:font-medium file:text-ink hover:file:bg-raised disabled:opacity-60"
+          />
+        </div>
+        {progress && file && (
+          <p role="status" className="text-[13px] text-muted">
+            Uploading {file.name}: {formatBytes(progress.loaded)} of {formatBytes(progress.total)}
+            {progress.loaded >= progress.total && ". npme is checking the file…"}
+          </p>
+        )}
+        <ProblemAlert problem={problem} />
+        <Button onClick={send} disabled={!file || uploading} pending={uploading}>
+          <Upload aria-hidden />
+          Upload backup
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
+function BackupsTable({ list, onRestore, download }: { list: BackupList; onRestore: (name: string) => void; download: boolean }) {
+  const del = useDeleteBackup();
+  const backups = list.backups ?? [];
+  if (backups.length === 0) return <EmptyState title="No backups yet" description="Create one above, or set a schedule." />;
+  return (
+    <div className="overflow-x-auto">
+      <Table>
+        <THead>
+          <TR>
+            <TH>Name</TH>
+            <TH>Kind</TH>
+            <TH>Created</TH>
+            <TH className="text-right">Size</TH>
+            <TH>npme</TH>
+            <TH>Analytics</TH>
+            <TH>
+              <span className="sr-only">Actions</span>
+            </TH>
+          </TR>
+        </THead>
+        <TBody>
+          {backups.map((b) => {
+            const k = kindMeta[b.kind];
+            return (
+              <TR key={b.name}>
+                <TD className="font-mono text-xs break-all">
+                  {b.name}
+                  {!b.valid && (
+                    <Badge tone="danger" dot className="ml-2">
+                      Invalid
+                    </Badge>
+                  )}
+                </TD>
+                <TD>
+                  <Badge tone={k.tone}>{k.label}</Badge>
+                </TD>
+                <TD className="whitespace-nowrap">{formatDateTime(b.created_at)}</TD>
+                <TD className="text-right whitespace-nowrap tabular-nums">{formatBytes(b.size_bytes)}</TD>
+                <TD>{b.npme_version}</TD>
+                <TD>{b.includes_analytics ? "yes" : "no"}</TD>
+                <TD>
+                  <div className="flex justify-end gap-1.5">
+                    {download && (
+                      <Button asChild variant="secondary" size="sm">
+                        <a href={backupDownloadPath(b.name)} download aria-label={`Download ${b.name}`}>
+                          <Download aria-hidden />
+                          Download
+                        </a>
+                      </Button>
+                    )}
+                    <Button variant="secondary" size="sm" disabled={!b.valid} onClick={() => onRestore(b.name)} aria-label={`Restore ${b.name}`}>
+                      <RotateCcw aria-hidden />
+                      Restore
+                    </Button>
+                    <ConfirmDialog
+                      trigger={
+                        <Button variant="ghost" size="sm" aria-label={`Delete ${b.name}`}>
+                          <Trash2 aria-hidden />
+                          Delete
+                        </Button>
+                      }
+                      title="Delete this backup?"
+                      description={<span className="font-mono text-xs break-all">{b.name}</span>}
+                      confirmLabel="Delete backup"
+                      destructive
+                      pending={del.isPending}
+                      problem={del.error ? toProblem(del.error) : null}
+                      onConfirm={() => del.mutateAsync(b.name)}
+                    />
+                  </div>
+                </TD>
+              </TR>
+            );
+          })}
+        </TBody>
+      </Table>
+    </div>
+  );
+}
+
+/** /backups: create, schedule, download, upload, delete and restore backups of the whole instance. */
+export function BackupsPage() {
+  const backups = useBackups();
+  const settings = useBackupSettings();
+  const me = useMe();
+  const [restoring, setRestoring] = useState<string | null>(null);
+  return (
+    <>
+      <PageHeader title="Backups" description="Copies of the whole instance: configuration, users, tokens, secrets, site files and optionally analytics." />
+      <div className="space-y-6">
+        <QueryState query={backups} loading={<Skeleton className="h-40" />}>
+          {(list) => (
+            <>
+              <div className="grid gap-6 lg:grid-cols-2">
+                <CreateCard running={list.running} />
+                <UploadCard />
+              </div>
+              <Card>
+                <CardHeader
+                  title="Backups"
+                  description={`${formatBytes(list.total_bytes)} used, ${formatBytes(list.free_bytes)} free in ${list.directory}`}
+                />
+                <CardContent>
+                  <BackupsTable list={list} onRestore={setRestoring} download={canDownload(me.data?.grants)} />
+                </CardContent>
+              </Card>
+            </>
+          )}
+        </QueryState>
+        <Card>
+          <CardHeader title="Schedule" description="npme can back itself up. Scheduled backups older than the keep count are deleted after a successful run." />
+          <CardContent>
+            <QueryState query={settings} loading={<Skeleton className="h-40" />}>
+              {(s) => <BackupSettingsForm saved={s} />}
+            </QueryState>
+          </CardContent>
+        </Card>
+      </div>
+      {restoring && <RestoreDialog key={restoring} name={restoring} onClose={() => setRestoring(null)} />}
+    </>
+  );
+}

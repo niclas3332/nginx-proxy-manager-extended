@@ -95,4 +95,8 @@ export const qk = {
   securityFinding: (id: string) => ["security", "finding", id] as const,
   securityPackages: (kind: string, id: string, q: string) => ["security", "packages", kind, id, q] as const,
   securitySettings: ["settings", "security"] as const,
+  backups: ["backups"] as const,
+  backupSettings: ["settings", "backups"] as const,
+  restore: ["backup-restore"] as const,
+  accesslogImport: ["import", "accesslog"] as const,
 };

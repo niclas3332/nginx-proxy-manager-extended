@@ -140,6 +140,11 @@ export function LoginPage() {
           <p className="text-center text-xs text-muted">or use your password</p>
         </div>
       )}
+      {params.get("restored") === "1" && (
+        <p role="status" className="mb-4 rounded-lg border border-ok/30 bg-ok-soft px-3.5 py-2.5 text-sm">
+          Restore finished. Log in with an account from the backup.
+        </p>
+      )}
       <form onSubmit={handleSubmit((v) => login.mutate(v))} className="space-y-4" noValidate>
         {step === "password" ? (
           <>
