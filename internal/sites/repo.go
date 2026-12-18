@@ -157,7 +157,7 @@ func (r *Repo) Delete(ctx context.Context, q hosts.DBTX, id string) error {
 
 // ---- versions ----
 
-const versionCols = "id, site_id, number, source, source_ref, label, files, size_bytes, archive_sha256, created_by, created_at, activated_at"
+const versionCols = "id, site_id, number, source, source_ref, label, files, size_bytes, archive_sha256, created_by, created_at, activated_at, preview_slug"
 
 func scanVersion(sc scanner) (Version, error) {
 	var (
@@ -165,7 +165,7 @@ func scanVersion(sc scanner) (Version, error) {
 		src      string
 		cre, act int64
 	)
-	if err := sc.Scan(&v.ID, &v.SiteID, &v.Number, &src, &v.SourceRef, &v.Label, &v.Files, &v.SizeBytes, &v.SHA256, &v.CreatedBy, &cre, &act); err != nil {
+	if err := sc.Scan(&v.ID, &v.SiteID, &v.Number, &src, &v.SourceRef, &v.Label, &v.Files, &v.SizeBytes, &v.SHA256, &v.CreatedBy, &cre, &act, &v.PreviewSlug); err != nil {
 		return Version{}, err
 	}
 	v.Source, v.CreatedAt, v.ActivatedAt = Source(src), fromMillis(cre), fromMillis(act)
@@ -190,8 +190,8 @@ func (r *Repo) InsertVersion(ctx context.Context, q hosts.DBTX, v *Version) erro
 	}
 	now := r.stamp()
 	v.Number, v.CreatedAt = number, now
-	if _, err := r.exec(ctx, q, "INSERT INTO site_versions ("+versionCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-		v.ID, v.SiteID, v.Number, string(v.Source), v.SourceRef, v.Label, v.Files, v.SizeBytes, v.SHA256, v.CreatedBy, now.UnixMilli(), toMillis(v.ActivatedAt)); err != nil {
+	if _, err := r.exec(ctx, q, "INSERT INTO site_versions ("+versionCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		v.ID, v.SiteID, v.Number, string(v.Source), v.SourceRef, v.Label, v.Files, v.SizeBytes, v.SHA256, v.CreatedBy, now.UnixMilli(), toMillis(v.ActivatedAt), v.PreviewSlug); err != nil {
 		return err
 	}
 	_, err = r.exec(ctx, q, "UPDATE sites SET next_number = ?, updated_at = ? WHERE id = ?", number+1, now.UnixMilli(), v.SiteID)
@@ -276,6 +276,98 @@ func (r *Repo) SetActive(ctx context.Context, q hosts.DBTX, siteID, active, prev
 		return ErrVersionNotFound
 	}
 	return nil
+}
+
+// ClearPreviewSlug turns a preview version into a regular one (it was activated: keep-N counts it from now on).
+func (r *Repo) ClearPreviewSlug(ctx context.Context, q hosts.DBTX, versionID string) error {
+	_, err := r.exec(ctx, q, "UPDATE site_versions SET preview_slug = '' WHERE id = ? AND preview_slug <> ''", versionID)
+	return err
+}
+
+// ---- previews ----
+
+const previewCols = "site_id, slug, branch, version_id, updated_at"
+
+func scanPreview(sc scanner) (Preview, error) {
+	var (
+		p   Preview
+		upd int64
+	)
+	if err := sc.Scan(&p.SiteID, &p.Slug, &p.Branch, &p.VersionID, &upd); err != nil {
+		return Preview{}, err
+	}
+	p.UpdatedAt = fromMillis(upd)
+	return p, nil
+}
+
+func (r *Repo) queryPreviews(ctx context.Context, q hosts.DBTX, query string, args ...any) ([]Preview, error) {
+	rows, err := q.QueryContext(ctx, r.s.Rebind(query), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Preview
+	for rows.Next() {
+		p, err := scanPreview(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// Previews lists a site's preview rows by slug.
+func (r *Repo) Previews(ctx context.Context, q hosts.DBTX, siteID string) ([]Preview, error) {
+	return r.queryPreviews(ctx, q, "SELECT "+previewCols+" FROM site_previews WHERE site_id = ? ORDER BY slug", siteID)
+}
+
+// AllPreviews lists every preview row (start-up load).
+func (r *Repo) AllPreviews(ctx context.Context, q hosts.DBTX) ([]Preview, error) {
+	return r.queryPreviews(ctx, q, "SELECT "+previewCols+" FROM site_previews ORDER BY site_id, slug")
+}
+
+// Preview returns the row of a slug; ok is false when there is none.
+func (r *Repo) Preview(ctx context.Context, q hosts.DBTX, siteID, slug string) (Preview, bool, error) {
+	p, err := scanPreview(q.QueryRowContext(ctx, r.s.Rebind("SELECT "+previewCols+" FROM site_previews WHERE site_id = ? AND slug = ?"), siteID, slug))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Preview{}, false, nil
+	}
+	return p, err == nil, err
+}
+
+// PutPreview inserts or replaces the row of p.SiteID/p.Slug and stamps UpdatedAt.
+func (r *Repo) PutPreview(ctx context.Context, q hosts.DBTX, p *Preview) error {
+	p.UpdatedAt = r.stamp()
+	n, err := r.exec(ctx, q, "UPDATE site_previews SET branch = ?, version_id = ?, updated_at = ? WHERE site_id = ? AND slug = ?",
+		p.Branch, p.VersionID, p.UpdatedAt.UnixMilli(), p.SiteID, p.Slug)
+	if err != nil || n > 0 {
+		return err
+	}
+	_, err = r.exec(ctx, q, "INSERT INTO site_previews ("+previewCols+") VALUES (?, ?, ?, ?, ?)",
+		p.SiteID, p.Slug, p.Branch, p.VersionID, p.UpdatedAt.UnixMilli())
+	return err
+}
+
+func (r *Repo) DeletePreview(ctx context.Context, q hosts.DBTX, siteID, slug string) error {
+	_, err := r.exec(ctx, q, "DELETE FROM site_previews WHERE site_id = ? AND slug = ?", siteID, slug)
+	return err
+}
+
+// DeletePreviewsOfVersion removes the rows that point at a version and returns their slugs.
+func (r *Repo) DeletePreviewsOfVersion(ctx context.Context, q hosts.DBTX, siteID, versionID string) ([]string, error) {
+	ps, err := r.queryPreviews(ctx, q, "SELECT "+previewCols+" FROM site_previews WHERE site_id = ? AND version_id = ?", siteID, versionID)
+	if err != nil || len(ps) == 0 {
+		return nil, err
+	}
+	if _, err := r.exec(ctx, q, "DELETE FROM site_previews WHERE site_id = ? AND version_id = ?", siteID, versionID); err != nil {
+		return nil, err
+	}
+	slugs := make([]string, len(ps))
+	for i, p := range ps {
+		slugs[i] = p.Slug
+	}
+	return slugs, nil
 }
 
 // ---- release sources ----

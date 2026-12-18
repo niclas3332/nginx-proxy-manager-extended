@@ -21,6 +21,7 @@ const (
 	SourceUploadURL Source = "upload_url"
 	SourcePush      Source = "push"
 	SourceRelease   Source = "release"
+	SourceGit       Source = "git"
 )
 
 // Site is a named static site. An empty ActiveVersionID or PreviousVersionID means none.
@@ -42,6 +43,13 @@ type Version struct {
 	SizeBytes              int64
 	SHA256, CreatedBy      string
 	CreatedAt, ActivatedAt time.Time
+	PreviewSlug            string // non-empty: a preview version (not counted by keep-N, never live unless promoted)
+}
+
+// Preview points a preview slug at a version of a site: <site>/previews/<slug>.
+type Preview struct {
+	SiteID, Slug, Branch, VersionID string
+	UpdatedAt                       time.Time
 }
 
 // ReleaseSource is the GitHub release polling configuration and state of a site.
@@ -72,6 +80,7 @@ var (
 	ErrStorageFull      = errors.New("storage is full")
 	ErrRateLimited      = errors.New("rate limited")
 	ErrUploadURLInvalid = errors.New("upload URL is invalid")
+	ErrPreviewNotFound  = errors.New("preview not found")
 )
 
 var nameRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -83,6 +92,16 @@ func ValidateName(name string) error {
 	}
 	if _, err := uuid.Parse(name); err == nil {
 		return &hosts.ValidationError{Field: "name", Reason: "must not look like an ID"}
+	}
+	return nil
+}
+
+var slugRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// ValidatePreviewSlug accepts a lower-case slug of 1–63 characters (it becomes a directory name).
+func ValidatePreviewSlug(slug string) error {
+	if !slugRe.MatchString(slug) {
+		return &hosts.ValidationError{Field: "preview_slug", Reason: "must be 1–63 characters: lower-case letters, digits and hyphens, starting and ending with a letter or digit"}
 	}
 	return nil
 }

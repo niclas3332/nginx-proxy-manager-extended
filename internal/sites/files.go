@@ -14,6 +14,7 @@ import (
 //	.tmp/                      spool files and extractions in progress (0700, emptied by Load)
 //	<site id>/versions/<id>/   one immutable directory per stored version
 //	<site id>/current          relative symlink "versions/<id>" to the active version
+//	<site id>/previews/<slug>  relative symlink "../versions/<id>" to a preview version
 //
 // Every path is built from IDs that come from the database, never from client input.
 type layout struct{ dir string }
@@ -22,6 +23,7 @@ const (
 	tmpName      = ".tmp"
 	currentName  = "current"
 	versionsName = "versions"
+	previewsName = "previews"
 )
 
 func (l layout) tmp() string                 { return filepath.Join(l.dir, tmpName) }
@@ -77,4 +79,40 @@ func clearDir(dir string) error {
 		errs = append(errs, os.RemoveAll(filepath.Join(dir, e.Name())))
 	}
 	return errors.Join(errs...)
+}
+
+func (l layout) previews(id string) string      { return filepath.Join(l.dir, id, previewsName) }
+func (l layout) preview(id, slug string) string { return filepath.Join(l.dir, id, previewsName, slug) }
+
+// swapPreview points <site>/previews/<slug> at versions/<versionID> (one rename over the old link). An empty
+// versionID removes the link.
+func (l layout) swapPreview(siteID, slug, versionID string) error {
+	link := l.preview(siteID, slug)
+	if versionID == "" {
+		if err := os.Remove(link); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("sites: remove preview link: %w", err)
+		}
+		return nil
+	}
+	if err := os.MkdirAll(l.previews(siteID), 0o755); err != nil {
+		return storageErr(fmt.Errorf("sites: create %s: %w", l.previews(siteID), err))
+	}
+	tmp := filepath.Join(l.site(siteID), ".preview-"+rand.Text())
+	if err := os.Symlink("../"+versionsName+"/"+versionID, tmp); err != nil {
+		return storageErr(fmt.Errorf("sites: create link: %w", err))
+	}
+	if err := os.Rename(tmp, link); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("sites: switch preview: %w", err)
+	}
+	return nil
+}
+
+// previewTarget returns the target of <site>/previews/<slug>, "" when it is missing or not a link.
+func (l layout) previewTarget(siteID, slug string) string {
+	t, err := os.Readlink(l.preview(siteID, slug))
+	if err != nil {
+		return ""
+	}
+	return t
 }

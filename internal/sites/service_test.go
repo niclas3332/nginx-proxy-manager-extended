@@ -335,6 +335,104 @@ func TestSitesService(t *testing.T) {
 		}
 	})
 
+	t.Run("preview", func(t *testing.T) {
+		pv, err := svc.Create(ctx, actor, SiteInput{Name: "pv", KeepVersions: 1}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prod := deploy("pv", "prod1", true)
+		previewDeploy := func(body string) Version {
+			t.Helper()
+			res, err := svc.Deploy(ctx, actor, "pv", bytes.NewReader(site(body)), DeployOptions{Source: SourceGit, PreviewSlug: "feat", Activate: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Activated || res.Version.PreviewSlug != "feat" {
+				t.Fatalf("preview deploy: %+v", res)
+			}
+			return res.Version
+		}
+		link := filepath.Join(dir, pv.ID, "previews", "feat")
+		exists := func(path string) bool { _, err := os.Lstat(path); return err == nil }
+		published := len(pub.published)
+		p1 := previewDeploy("pre1")
+		if len(pub.published) != published {
+			t.Fatalf("a preview deploy published an event")
+		}
+		if got := get("pv"); got.ActiveVersionID != prod.ID {
+			t.Fatalf("preview became active: %+v", got)
+		}
+		if err := svc.SetPreview(ctx, pv.ID, "feat", "feature/x", p1.ID); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := os.ReadFile(filepath.Join(link, "index.html")); err != nil || string(b) != "pre1" {
+			t.Fatalf("preview index.html: %q %v", b, err)
+		}
+		p2 := previewDeploy("pre2")
+		if err := svc.SetPreview(ctx, pv.ID, "feat", "feature/x", p2.ID); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(filepath.Join(link, "index.html")); string(b) != "pre2" {
+			t.Fatalf("preview not switched: %q", b)
+		}
+		if exists(filepath.Join(dir, pv.ID, "versions", p1.ID)) {
+			t.Fatal("old preview version dir still there")
+		}
+		if _, err := svc.repo.Version(ctx, st.DB, pv.ID, p1.ID); !errors.Is(err, ErrVersionNotFound) {
+			t.Fatalf("old preview version row: %v", err)
+		}
+		// keep-N counts production versions only.
+		deploy("pv", "prod2", true)
+		deploy("pv", "prod3", true)
+		deploy("pv", "prod4", true)
+		if _, err := svc.repo.Version(ctx, st.DB, pv.ID, p2.ID); err != nil {
+			t.Fatalf("preview version pruned: %v", err)
+		}
+		if ps, err := svc.Previews(ctx, "pv"); err != nil || len(ps) != 1 || ps[0].VersionID != p2.ID || ps[0].Branch != "feature/x" {
+			t.Fatalf("previews: %+v %v", ps, err)
+		}
+		// restart: the link is re-created from the row.
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := New(opts).Load(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if b, err := os.ReadFile(filepath.Join(link, "index.html")); err != nil || string(b) != "pre2" {
+			t.Fatalf("link after load: %q %v", b, err)
+		}
+		if err := svc.DeletePreview(ctx, pv.ID, "feat"); err != nil {
+			t.Fatal(err)
+		}
+		if exists(link) || exists(filepath.Join(dir, pv.ID, "versions", p2.ID)) {
+			t.Fatal("link or version dir left")
+		}
+		if _, err := svc.repo.Version(ctx, st.DB, pv.ID, p2.ID); !errors.Is(err, ErrVersionNotFound) {
+			t.Fatalf("version row: %v", err)
+		}
+		if err := svc.DeletePreview(ctx, pv.ID, "feat"); !errors.Is(err, ErrPreviewNotFound) {
+			t.Fatalf("second delete: %v", err)
+		}
+
+		// promote: an activated preview version survives DeletePreview and counts as a regular version.
+		p3 := previewDeploy("pre3")
+		if err := svc.SetPreview(ctx, pv.ID, "feat", "feature/x", p3.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.Activate(ctx, actor, "pv", p3.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.DeletePreview(ctx, pv.ID, "feat"); err != nil {
+			t.Fatal(err)
+		}
+		if v, err := svc.repo.Version(ctx, st.DB, pv.ID, p3.ID); err != nil || v.PreviewSlug != "" || get("pv").ActiveVersionID != p3.ID {
+			t.Fatalf("promoted version: %+v %v", v, err)
+		}
+		if exists(link) {
+			t.Fatal("link left")
+		}
+	})
+
 	t.Run("delete", func(t *testing.T) {
 		sdir := filepath.Join(dir, shop.ID)
 		if _, err := svc.Delete(ctx, actor, "shop", false); !errors.Is(err, hosts.ErrInUse) {
@@ -358,6 +456,37 @@ func TestSitesService(t *testing.T) {
 		}
 		if es := actions("site.deleted"); len(es) != 1 {
 			t.Fatalf("audit: %+v", es)
+		}
+	})
+
+	t.Run("delete with source", func(t *testing.T) {
+		gs, err := svc.Create(ctx, actor, SiteInput{Name: "gitsite"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = st.DB.ExecContext(ctx, st.Rebind(`INSERT INTO git_sources (id, target_kind, target_id, enabled, repo_url, auth_kind, ssh_key_sealed, ssh_public,
+			token_username, token_sealed, host_key, branch, auto_deploy, auto_install_runtime, poll_interval_seconds, webhook_id, webhook_secret_sealed,
+			build_json, build_env_sealed, previews_json, build_uid, next_number, next_poll_at, poll_now, poll_failures, last_poll_at, last_poll_error,
+			created_at, updated_at) VALUES (?, 'site', ?, 1, 'https://example.com/r.git', 'none', '', '', '', '', '', 'main', 1, 0, 300, 'wh1', '',
+			'{}', '', '{}', 0, 1, 0, 0, 0, 0, '', 0, 0)`), "gs1", gs.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var hooked []string
+		svc.SetBeforeDelete(func(_ context.Context, kind, id string) error { hooked = append(hooked, kind+":"+id); return nil })
+		defer svc.SetBeforeDelete(nil)
+		if _, err := svc.Delete(ctx, actor, "gitsite", true); err != nil || len(hooked) != 0 {
+			t.Fatalf("dry run: %v %v", err, hooked)
+		}
+		if _, err := svc.Delete(ctx, actor, "gitsite", false); err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := st.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM git_sources").Scan(&n); err != nil || n != 0 {
+			t.Fatalf("source rows: %d %v", n, err)
+		}
+		if len(hooked) != 1 || hooked[0] != "site:"+gs.ID {
+			t.Fatalf("hook: %v", hooked)
 		}
 	})
 }

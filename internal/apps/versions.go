@@ -74,7 +74,7 @@ func spoolErr(err, readErr error) error {
 
 func validSource(src sites.Source) bool {
 	switch src {
-	case sites.SourceUpload, sites.SourceUploadURL, sites.SourcePush:
+	case sites.SourceUpload, sites.SourceUploadURL, sites.SourcePush, sites.SourceGit:
 		return true
 	}
 	return false

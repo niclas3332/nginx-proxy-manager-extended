@@ -79,6 +79,9 @@ type DeployOptions struct {
 	Source           Source
 	SourceRef, Label string
 	Activate, DryRun bool
+	// PreviewSlug stores the version as a preview of that branch: it is never activated, raises no site.deployed
+	// event and resolves no site.deploy_failed. SetPreview links it afterwards.
+	PreviewSlug string
 }
 
 // DeployResult is the stored version. With DryRun only the size fields and SHA256 are set and Activated says
@@ -140,6 +143,15 @@ type Service struct {
 	locks map[string]*sync.Mutex // site ID → short mutex
 
 	storage atomic.Int64
+
+	beforeDelete func(ctx context.Context, kind, id string) error // set once before serving (SetBeforeDelete)
+}
+
+// SetBeforeDelete sets the function Delete calls (kind "site", the site ID) after resolving the site and before it
+// claims it, never on a dry run. The builds service cancels the site's builds there. An error stops the delete.
+// Call it before the service is used.
+func (s *Service) SetBeforeDelete(f func(ctx context.Context, kind, id string) error) {
+	s.beforeDelete = f
 }
 
 func New(o Options) *Service {
@@ -208,6 +220,18 @@ func (s *Service) Load(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	pl, err := s.repo.AllPreviews(ctx, s.st.DB)
+	if err != nil {
+		return err
+	}
+	previews := map[string]map[string]Preview{}
+	for _, p := range pl {
+		if previews[p.SiteID] == nil {
+			previews[p.SiteID] = map[string]Preview{}
+		}
+		previews[p.SiteID][p.Slug] = p
+	}
+	all = s.dropOrphanPreviewVersions(ctx, list, all, pl)
 	rows := map[string]map[string]bool{}
 	var total int64
 	for _, v := range all {
@@ -235,22 +259,47 @@ func (s *Service) Load(ctx context.Context) error {
 		}
 	}
 	for _, site := range list {
-		s.syncSite(site, rows[site.ID])
+		s.syncSite(site, rows[site.ID], previews[site.ID])
 	}
 	s.storage.Store(total)
 	return nil
 }
 
-// syncSite removes version directories without a row and leftover temporary links, and points `current` at the
-// active version when its files exist.
-func (s *Service) syncSite(site Site, rows map[string]bool) {
+// dropOrphanPreviewVersions deletes preview versions that no preview row points at (a deploy ended before
+// SetPreview, or the row was replaced) unless they are active or previous. It returns the remaining versions.
+func (s *Service) dropOrphanPreviewVersions(ctx context.Context, list []Site, all []Version, pl []Preview) []Version {
+	used := map[string]bool{}
+	for _, p := range pl {
+		used[p.VersionID] = true
+	}
+	live := map[string]bool{}
+	for _, site := range list {
+		live[site.ActiveVersionID], live[site.PreviousVersionID] = true, true
+	}
+	out := all[:0:0]
+	for _, v := range all {
+		if v.PreviewSlug == "" || used[v.ID] || live[v.ID] {
+			out = append(out, v)
+			continue
+		}
+		if err := s.write(ctx, false, func(tx *sql.Tx) error { return s.repo.DeleteVersion(ctx, tx, v.ID) }); err != nil {
+			s.log.Warn("removing an unused preview version failed", "site", v.SiteID, "version", v.ID, "error", err)
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// syncSite removes version directories without a row and leftover temporary links, points `current` at the
+// active version when its files exist and re-creates the preview links from the rows (stray links are removed).
+func (s *Service) syncSite(site Site, rows map[string]bool, previews map[string]Preview) {
 	sdir := s.files.site(site.ID)
 	ents, err := os.ReadDir(sdir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.log.Warn("reading a site directory failed", "site", site.ID, "error", err)
 	}
 	for _, e := range ents {
-		if e.Name() != versionsName && e.Name() != currentName {
+		if e.Name() != versionsName && e.Name() != currentName && e.Name() != previewsName {
 			os.RemoveAll(filepath.Join(sdir, e.Name()))
 		}
 	}
@@ -283,14 +332,41 @@ func (s *Service) syncSite(site Site, rows map[string]bool) {
 	if fi, err := os.Lstat(s.files.current(site.ID)); err == nil && fi.Mode()&fs.ModeSymlink == 0 {
 		os.RemoveAll(s.files.current(site.ID)) // not a link: never ours
 	}
-	if want == "" && len(ents) == 0 {
-		return // nothing on disk
+	if want != "" || len(ents) > 0 {
+		if want == "" || s.files.currentTarget(site.ID) != versionsName+"/"+want {
+			if err := s.files.swapCurrent(site.ID, want); err != nil {
+				s.log.Error("pointing a site at its active version failed", "site", site.ID, "error", err)
+			}
+		}
 	}
-	if want != "" && s.files.currentTarget(site.ID) == versionsName+"/"+want {
+	s.syncPreviews(site.ID, present, previews)
+}
+
+// syncPreviews makes <site>/previews hold exactly one link per row whose version files exist.
+func (s *Service) syncPreviews(siteID string, present map[string]bool, previews map[string]Preview) {
+	pdir := s.files.previews(siteID)
+	ents, err := os.ReadDir(pdir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		s.log.Warn("reading the previews of a site failed", "site", siteID, "error", err)
 		return
 	}
-	if err := s.files.swapCurrent(site.ID, want); err != nil {
-		s.log.Error("pointing a site at its active version failed", "site", site.ID, "error", err)
+	for _, e := range ents {
+		if p, ok := previews[e.Name()]; ok && present[p.VersionID] {
+			continue
+		}
+		os.RemoveAll(filepath.Join(pdir, e.Name()))
+	}
+	for slug, p := range previews {
+		if !present[p.VersionID] {
+			s.log.Warn("preview version files missing", "site", siteID, "slug", slug)
+			continue
+		}
+		if s.files.previewTarget(siteID, slug) == "../"+versionsName+"/"+p.VersionID {
+			continue
+		}
+		if err := s.files.swapPreview(siteID, slug, p.VersionID); err != nil {
+			s.log.Error("pointing a preview at its version failed", "site", siteID, "slug", slug, "error", err)
+		}
 	}
 }
 
@@ -448,6 +524,12 @@ func (s *Service) Delete(ctx context.Context, a Actor, ref string, dryRun bool) 
 	if err != nil {
 		return Site{}, err
 	}
+	// Before the claim: a running build holds it while it deploys, so the hook must be able to cancel it first.
+	if s.beforeDelete != nil && !dryRun {
+		if err := s.beforeDelete(ctx, "site", site.ID); err != nil {
+			return Site{}, err
+		}
+	}
 	release, err := s.claim(site.ID)
 	if err != nil {
 		return Site{}, err
@@ -469,6 +551,10 @@ func (s *Service) Delete(ctx context.Context, a Actor, ref string, dryRun bool) 
 		}
 		for _, v := range vs {
 			freed += v.SizeBytes
+		}
+		// The Git source of the site; its builds and branches cascade, the preview rows cascade from the site.
+		if _, err := tx.ExecContext(ctx, s.st.Rebind("DELETE FROM git_sources WHERE target_kind = 'site' AND target_id = ?"), site.ID); err != nil {
+			return err
 		}
 		if err := s.repo.Delete(ctx, tx, site.ID); err != nil {
 			return err
@@ -527,7 +613,7 @@ func spoolErr(err, readErr error) error {
 
 func validSource(src Source) bool {
 	switch src {
-	case SourceUpload, SourceUploadURL, SourcePush, SourceRelease:
+	case SourceUpload, SourceUploadURL, SourcePush, SourceRelease, SourceGit:
 		return true
 	}
 	return false
@@ -548,7 +634,7 @@ func (s *Service) Deploy(ctx context.Context, a Actor, ref string, body io.Reade
 	if !validSource(o.Source) {
 		return DeployResult{}, fmt.Errorf("sites: unknown source %q", o.Source)
 	}
-	if err := ValidateLabel(o.Label); err != nil {
+	if err := validateDeployOptions(o); err != nil {
 		return DeployResult{}, err
 	}
 	site, err := s.Resolve(ctx, ref)
@@ -588,6 +674,53 @@ func (s *Service) Deploy(ctx context.Context, a Actor, ref string, body io.Reade
 	return res, err
 }
 
+func validateDeployOptions(o DeployOptions) error {
+	if err := ValidateLabel(o.Label); err != nil {
+		return err
+	}
+	if o.PreviewSlug != "" {
+		return ValidatePreviewSlug(o.PreviewSlug)
+	}
+	return nil
+}
+
+// DeployFile is Deploy for an archive the caller has spooled itself (the Git build pipeline: its export may be
+// as large as AppLimits, which is more than the upload spool takes). f is positioned at its start, size and sum
+// are its length and SHA-256 hex; the caller closes and removes it. The returned stage ("extract" or "activate")
+// says where an error happened. The extraction limits are the site limits.
+func (s *Service) DeployFile(ctx context.Context, a Actor, ref string, f *os.File, size int64, sum string, o DeployOptions) (res DeployResult, stage string, err error) {
+	stage = stageExtract
+	if !validSource(o.Source) {
+		return DeployResult{}, stage, fmt.Errorf("sites: unknown source %q", o.Source)
+	}
+	if err := validateDeployOptions(o); err != nil {
+		return DeployResult{}, stage, err
+	}
+	site, err := s.Resolve(ctx, ref)
+	if err != nil {
+		return DeployResult{}, stage, err
+	}
+	release, err := s.claim(site.ID)
+	if err != nil {
+		return DeployResult{}, stage, err
+	}
+	defer release()
+	if !s.takeSlot() {
+		return DeployResult{}, stage, ErrBusy
+	}
+	defer s.freeSlot()
+	if !o.DryRun {
+		defer func() { s.countDeploy(o.Source, err) }()
+	}
+	if site, err = s.repo.Get(ctx, s.st.DB, site.ID); err != nil {
+		return DeployResult{}, stage, err
+	}
+	if err := os.MkdirAll(s.files.tmp(), 0o700); err != nil {
+		return DeployResult{}, stage, storageErr(fmt.Errorf("sites: create %s: %w", s.files.tmp(), err))
+	}
+	return s.storeVersion(ctx, a, site, f, size, sum, o)
+}
+
 // Deploy stages for site.deploy_failed.
 const (
 	stageDownload = "download"
@@ -600,6 +733,9 @@ const (
 // a failed `current` switch the version is stored: res is set and err is the switch error.
 func (s *Service) storeVersion(ctx context.Context, a Actor, site Site, f *os.File, size int64, sum string, o DeployOptions) (res DeployResult, stage string, err error) {
 	stage = stageExtract
+	if o.PreviewSlug != "" {
+		o.Activate = false
+	}
 	vid, err := newID()
 	if err != nil {
 		return DeployResult{}, stage, err
@@ -611,7 +747,7 @@ func (s *Service) storeVersion(ctx context.Context, a Actor, site Site, f *os.Fi
 	}
 	v := Version{
 		ID: vid, SiteID: site.ID, Source: o.Source, SourceRef: o.SourceRef, Label: o.Label,
-		Files: stats.Files, SizeBytes: stats.Bytes, SHA256: sum, CreatedBy: createdBy(a.Principal),
+		Files: stats.Files, SizeBytes: stats.Bytes, SHA256: sum, CreatedBy: createdBy(a.Principal), PreviewSlug: o.PreviewSlug,
 	}
 	if o.DryRun {
 		os.RemoveAll(work)
@@ -663,9 +799,11 @@ func (s *Service) storeVersion(ctx context.Context, a Actor, site Site, f *os.Fi
 
 	s.auditLog(ctx, a, "site.version_deployed", site.ID, map[string]any{
 		"version_id": v.ID, "number": v.Number, "source": string(v.Source), "source_ref": v.SourceRef, "label": v.Label,
-		"files": v.Files, "size_bytes": v.SizeBytes, "sha256": v.SHA256, "activated": o.Activate,
+		"files": v.Files, "size_bytes": v.SizeBytes, "sha256": v.SHA256, "activated": o.Activate, "preview_slug": v.PreviewSlug,
 	})
-	s.publishDeployed(ctx, site, v, o.Activate)
+	if v.PreviewSlug == "" {
+		s.publishDeployed(ctx, site, v, o.Activate)
+	}
 	res = DeployResult{Version: v, Activated: o.Activate}
 	if swapErr != nil {
 		s.log.Error("switching a site to its new version failed (fixed at the next start)", "site", site.ID, "version", v.ID, "error", swapErr)
@@ -720,20 +858,33 @@ func (s *Service) prune(ctx context.Context, siteID string) {
 		s.log.Error("pruning site versions failed", "site", siteID, "error", err)
 		return
 	}
+	// Only regular versions count: preview versions go with SetPreview and DeletePreview.
 	var drop []Version
-	for i, v := range vs {
-		if i >= site.KeepVersions && v.ID != site.ActiveVersionID && v.ID != site.PreviousVersionID {
+	kept := 0
+	for _, v := range vs {
+		if v.PreviewSlug != "" {
+			continue
+		}
+		kept++
+		if kept > site.KeepVersions && v.ID != site.ActiveVersionID && v.ID != site.PreviousVersionID {
 			drop = append(drop, v)
 		}
 	}
 	if len(drop) == 0 {
 		return
 	}
+	var links []string // preview links of promoted versions that are pruned now
 	err = s.write(ctx, false, func(tx *sql.Tx) error {
+		links = nil
 		for _, v := range drop {
 			if err := s.repo.DeleteVersion(ctx, tx, v.ID); err != nil {
 				return err
 			}
+			slugs, err := s.repo.DeletePreviewsOfVersion(ctx, tx, siteID, v.ID)
+			if err != nil {
+				return err
+			}
+			links = append(links, slugs...)
 		}
 		return nil
 	})
@@ -741,11 +892,20 @@ func (s *Service) prune(ctx context.Context, siteID string) {
 		s.log.Error("pruning site versions failed", "site", siteID, "error", err)
 		return
 	}
+	for _, slug := range links {
+		s.removePreviewLink(siteID, slug)
+	}
 	for _, v := range drop {
 		s.storage.Add(-v.SizeBytes)
 		if err := os.RemoveAll(s.files.version(siteID, v.ID)); err != nil {
 			s.log.Warn("removing the files of a pruned version failed (removed at the next start)", "site", siteID, "version", v.ID, "error", err)
 		}
+	}
+}
+
+func (s *Service) removePreviewLink(siteID, slug string) {
+	if err := s.files.swapPreview(siteID, slug, ""); err != nil {
+		s.log.Warn("removing a preview link failed (fixed at the next start)", "site", siteID, "slug", slug, "error", err)
 	}
 }
 
@@ -797,7 +957,10 @@ func (s *Service) activate(ctx context.Context, a Actor, siteID, versionRef stri
 	}
 	at := s.stamp()
 	err = s.write(ctx, false, func(tx *sql.Tx) error {
-		return s.repo.SetActive(ctx, tx, site.ID, v.ID, site.ActiveVersionID, at)
+		if err := s.repo.SetActive(ctx, tx, site.ID, v.ID, site.ActiveVersionID, at); err != nil {
+			return err
+		}
+		return s.repo.ClearPreviewSlug(ctx, tx, v.ID) // a promoted preview version is a regular version from now on
 	})
 	if err != nil {
 		lk.Unlock()
@@ -839,8 +1002,14 @@ func (s *Service) DeleteVersion(ctx context.Context, a Actor, ref, versionRef st
 	if dryRun {
 		return v, nil
 	}
+	var links []string
 	err = s.write(ctx, false, func(tx *sql.Tx) error {
+		links = nil
 		if err := s.repo.DeleteVersion(ctx, tx, v.ID); err != nil {
+			return err
+		}
+		var err error
+		if links, err = s.repo.DeletePreviewsOfVersion(ctx, tx, site.ID, v.ID); err != nil {
 			return err
 		}
 		if site.PreviousVersionID != v.ID {
@@ -861,12 +1030,142 @@ func (s *Service) DeleteVersion(ctx context.Context, a Actor, ref, versionRef st
 	if err != nil {
 		return Version{}, err
 	}
+	for _, slug := range links {
+		s.removePreviewLink(site.ID, slug)
+	}
 	s.storage.Add(-v.SizeBytes)
 	if err := os.RemoveAll(s.files.version(site.ID, v.ID)); err != nil {
 		s.log.Warn("removing the files of a deleted version failed (removed at the next start)", "site", site.ID, "version", v.ID, "error", err)
 	}
 	s.auditLog(ctx, a, "site.version_deleted", site.ID, map[string]any{"version_id": v.ID, "number": v.Number})
 	return v, nil
+}
+
+// ---- previews ----
+
+// Previews lists the previews of a site by slug.
+func (s *Service) Previews(ctx context.Context, ref string) ([]Preview, error) {
+	site, err := s.Resolve(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.Previews(ctx, s.st.DB, site.ID)
+}
+
+// SetPreview points <site>/previews/<slug> at the version (a link swap like `current`) and replaces the row. The
+// version that the slug showed before is deleted unless it was promoted (no longer a preview version) or is the
+// active or previous version. The version must be a preview version of that slug.
+func (s *Service) SetPreview(ctx context.Context, siteID, slug, branch, versionID string) error {
+	if err := ValidatePreviewSlug(slug); err != nil {
+		return err
+	}
+	lk := s.siteLock(siteID)
+	lk.Lock()
+	defer lk.Unlock()
+	site, err := s.repo.Get(ctx, s.st.DB, siteID)
+	if err != nil {
+		return err
+	}
+	v, err := s.repo.Version(ctx, s.st.DB, siteID, versionID)
+	if err != nil {
+		return err
+	}
+	if v.PreviewSlug != slug {
+		return &hosts.ValidationError{Field: "version", Reason: "is not a preview version of this slug"}
+	}
+	if !s.files.hasVersion(siteID, v.ID) {
+		return &hosts.ValidationError{Field: "version", Reason: "files are missing"}
+	}
+	var old Version
+	var drop bool
+	err = s.write(ctx, false, func(tx *sql.Tx) error {
+		drop = false
+		prev, ok, err := s.repo.Preview(ctx, tx, siteID, slug)
+		if err != nil {
+			return err
+		}
+		if err := s.repo.PutPreview(ctx, tx, &Preview{SiteID: siteID, Slug: slug, Branch: branch, VersionID: v.ID}); err != nil {
+			return err
+		}
+		if !ok || prev.VersionID == v.ID {
+			return nil
+		}
+		if old, drop, err = s.droppablePreviewVersion(ctx, tx, site, slug, prev.VersionID); err != nil || !drop {
+			return err
+		}
+		return s.repo.DeleteVersion(ctx, tx, old.ID)
+	})
+	if err != nil {
+		return err
+	}
+	linkErr := s.files.swapPreview(siteID, slug, v.ID)
+	if drop {
+		s.dropVersionFiles(siteID, old)
+	}
+	return linkErr
+}
+
+// droppablePreviewVersion finds the version a preview showed before. drop is true when it may be deleted: it still
+// is a preview version of the slug (not promoted) and is neither active nor previous.
+func (s *Service) droppablePreviewVersion(ctx context.Context, tx *sql.Tx, site Site, slug, versionID string) (Version, bool, error) {
+	old, err := s.repo.Version(ctx, tx, site.ID, versionID)
+	if errors.Is(err, ErrVersionNotFound) {
+		return Version{}, false, nil
+	}
+	if err != nil {
+		return Version{}, false, err
+	}
+	drop := old.PreviewSlug == slug && old.ID != site.ActiveVersionID && old.ID != site.PreviousVersionID
+	return old, drop, nil
+}
+
+func (s *Service) dropVersionFiles(siteID string, v Version) {
+	s.storage.Add(-v.SizeBytes)
+	if err := os.RemoveAll(s.files.version(siteID, v.ID)); err != nil {
+		s.log.Warn("removing the files of a preview version failed (removed at the next start)", "site", siteID, "version", v.ID, "error", err)
+	}
+}
+
+// DeletePreview removes the link and the row of a preview and its version, unless the version was promoted or is
+// the active or previous version. ErrPreviewNotFound when the slug has no preview.
+func (s *Service) DeletePreview(ctx context.Context, siteID, slug string) error {
+	if ValidatePreviewSlug(slug) != nil {
+		return ErrPreviewNotFound
+	}
+	lk := s.siteLock(siteID)
+	lk.Lock()
+	defer lk.Unlock()
+	site, err := s.repo.Get(ctx, s.st.DB, siteID)
+	if err != nil {
+		return err
+	}
+	var old Version
+	var drop bool
+	err = s.write(ctx, false, func(tx *sql.Tx) error {
+		drop = false
+		prev, ok, err := s.repo.Preview(ctx, tx, siteID, slug)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrPreviewNotFound
+		}
+		if err := s.repo.DeletePreview(ctx, tx, siteID, slug); err != nil {
+			return err
+		}
+		if old, drop, err = s.droppablePreviewVersion(ctx, tx, site, slug, prev.VersionID); err != nil || !drop {
+			return err
+		}
+		return s.repo.DeleteVersion(ctx, tx, old.ID)
+	})
+	if err != nil {
+		return err
+	}
+	s.removePreviewLink(siteID, slug)
+	if drop {
+		s.dropVersionFiles(siteID, old)
+	}
+	return nil
 }
 
 // ---- helpers ----
