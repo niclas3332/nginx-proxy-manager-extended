@@ -9,17 +9,17 @@ import (
 // errYAMLAlias is returned for lockfiles that use YAML aliases (*ref); pnpm and yarn never write them.
 var errYAMLAlias = errors.New("YAML aliases are not supported")
 
-// maxYAMLCost bounds the yaml.Node tree before yaml.Unmarshal builds it. yaml.v3 allocates about 190 bytes
+// MaxYAMLCost bounds the yaml.Node tree before yaml.Unmarshal builds it. yaml.v3 allocates about 190 bytes
 // per node, so without a bound a 32 MiB flow-style file ("{a,a,a,…}") needs more than 3 GiB. For every
-// shape measured, yamlCost is at least the node count; the worst shape takes about 190 bytes of peak heap
+// shape measured, YAMLCost is at least the node count; the worst shape takes about 190 bytes of peak heap
 // per cost unit, so an accepted file stays below about 220 MiB. A generated pnpm v9 file with 5,000
-// packages costs 0.36 M.
-const maxYAMLCost = 1_200_000
+// packages costs 0.36 M. The config document parser (internal/configdoc) uses the same bound.
+const MaxYAMLCost = 1_200_000
 
-// yamlCost is a linear upper estimate of the yaml.Node count of data: 2 per ':' and ',' (a pair is two
+// YAMLCost is a linear upper estimate of the yaml.Node count of data: 2 per ':' and ',' (a pair is two
 // nodes), 3 per '?', 1 per bracket, '-', tag, anchor and line break, plus 1 per 32 bytes for the scalar
-// text. It stops counting above maxYAMLCost.
-func yamlCost(data []byte) int {
+// text. It stops counting above limit. Call it before any yaml.Unmarshal, also into a yaml.Node.
+func YAMLCost(data []byte, limit int) int {
 	n := 1 + len(data)/32
 	for _, c := range data {
 		switch c {
@@ -32,7 +32,7 @@ func yamlCost(data []byte) int {
 		default:
 			continue
 		}
-		if n > maxYAMLCost {
+		if n > limit {
 			return n
 		}
 	}
@@ -41,9 +41,9 @@ func yamlCost(data []byte) int {
 
 // yamlRoot parses data into the top-level mapping node without decoding it (decoding into Go maps
 // does a quadratic duplicate-key check). Nothing is expanded, so aliases cost nothing here.
-// A file above maxYAMLCost is refused before parsing.
+// A file above MaxYAMLCost is refused before parsing.
 func yamlRoot(kind string, data []byte) (*yaml.Node, error) {
-	if yamlCost(data) > maxYAMLCost {
+	if YAMLCost(data, MaxYAMLCost) > MaxYAMLCost {
 		return nil, fail(kind, "lockfile is too large or too complex to read (too many YAML entries)")
 	}
 	var doc yaml.Node

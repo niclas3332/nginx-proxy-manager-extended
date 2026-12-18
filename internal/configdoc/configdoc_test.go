@@ -3,7 +3,9 @@ package configdoc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -279,6 +281,11 @@ func TestParseRejects(t *testing.T) {
 	head := "apiVersion: npme/v1\nkind: Config\n"
 	bomb := head + "networks:\n  - &n {name: x, cidrs: [" + strings.Repeat("192.0.2.0/24, ", 200) + "192.0.2.0/24]}\n" +
 		strings.Repeat("  - *n\n", 3000)
+	var keys strings.Builder
+	for i := range 100_000 {
+		fmt.Fprintf(&keys, "K%d: v, ", i)
+	}
+	values := head + "dns_credentials:\n  - name: x\n    provider: cloudflare\n    values: {" + keys.String() + "K: v}\n"
 	cases := []struct {
 		name, doc, msg string
 		line           int
@@ -286,7 +293,9 @@ func TestParseRejects(t *testing.T) {
 		{"unknown key", head + "hostz: []\n", `unknown field "hostz"`, 3},
 		{"version", "apiVersion: npme/v2\nkind: Config\n", "apiVersion must be npme/v1", 1},
 		{"two documents", head + "---\n" + head, "more than one YAML document", 3},
-		{"alias bomb", bomb, "excessive aliasing", 0},
+		{"alias bomb", bomb, "anchors (&name) are not supported", 4},
+		{"duplicate key", head + "networks:\n  - {name: a, cidrs: [], name: b}\n", `duplicate key "name"`, 4},
+		{"100000 distinct keys", values, "more than 64 keys", 6},
 		{"too large", head + "skipped:\n  - " + strings.Repeat("x", MaxBytes), "larger than 4 MiB", 0},
 	}
 	for _, c := range cases {
@@ -301,10 +310,34 @@ func TestParseRejects(t *testing.T) {
 			}
 		})
 	}
+
+	// flow style {a,a,…} above the cost bound is refused before any node is built: it allocates less than its own
+	// size (yaml.v3 alone needs GiBs for it)
+	flow := []byte(head + "hosts:\n  - {" + strings.Repeat("a,", 1_000_000) + "a}\n")
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := Parse(flow)
+	runtime.ReadMemStats(&after)
+	var pe *ParseError
+	if !errors.As(err, &pe) || !strings.Contains(pe.Msg, "too many YAML entries") {
+		t.Fatalf("flow mapping: %v", err)
+	}
+	if alloc := after.TotalAlloc - before.TotalAlloc; alloc > uint64(len(flow)) {
+		t.Fatalf("flow mapping: %d bytes allocated for a %d byte document", alloc, len(flow))
+	}
 }
 
 func TestBuildPlan(t *testing.T) {
 	src := fixture(t)
+	// two certificates with the same name and domains (exported as "dup" and "dup (2)") and a host on the second
+	const idDupA, idDupB = "0193a000-0000-7000-8000-000000000043", "0193a000-0000-7000-8000-000000000044"
+	for _, id := range []string{idDupA, idDupB} {
+		src.certList = append(src.certList, certs.Certificate{ID: id, Name: "dup", Source: certs.SourceACME,
+			Domains: []string{"dup.example.com"}, Challenge: certs.ChallengeHTTP, KeyType: "ec256", Status: certs.StatusPending})
+	}
+	src.hs = append(src.hs, hosts.Host{ID: "0193a000-0000-7000-8000-000000000056", Name: "onb", Kind: hosts.KindProxy,
+		Enabled: true, Domains: []string{"onb.example.com"}, Proxy: &hosts.ProxyConfig{Scheme: "http", Host: "onb", Port: 80},
+		CertificateID: idDupB, Network: hosts.NetworkPolicy{Mode: "everyone", Deny: "403"}})
 
 	// an export of the stored state plans as unchanged, with and without secrets
 	for _, secrets := range []bool{false, true} {
@@ -354,6 +387,8 @@ func TestBuildPlan(t *testing.T) {
 			{Name: "broken", Kind: "dead", Domains: []string{"broken.example.com"}, AccessList: "missing", Network: everyone},
 			{Name: "ssh", Kind: "stream", Stream: &StreamConfig{Port: 2222, Protocol: "tcp", ForwardHost: "192.0.2.11", ForwardPort: 22},
 				Network: everyone},
+			{Name: "ssh2", Kind: "stream", Stream: &StreamConfig{Port: 2222, Protocol: "tcp", ForwardHost: "192.0.2.12", ForwardPort: 22},
+				Network: everyone}, // same stored stream as "ssh"
 			{Name: "site", Kind: "site", Domains: []string{"site.example.com"}, Network: everyone},
 			{Name: "fresh", Kind: "proxy", Domains: []string{"fresh.example.com"},
 				Proxy:   &ProxyConfig{Scheme: "http", ForwardHost: "fresh", ForwardPort: 3000},
@@ -378,6 +413,7 @@ func TestBuildPlan(t *testing.T) {
 		"host/mixed":             {StatusBlocked, "domain_conflict"},
 		"host/broken":            {StatusBlocked, "reference_missing"},
 		"host/ssh":               {StatusUpdate, ""},
+		"host/ssh2":              {StatusBlocked, "port_conflict"},
 		"host/site":              {StatusBlocked, "kind_not_supported"},
 		"host/fresh":             {StatusNew, ""},
 	}
@@ -398,7 +434,7 @@ func TestBuildPlan(t *testing.T) {
 			t.Errorf("%s %q: status %s codes %v, want %s %s", it.Kind, it.Name, it.Status, codes, w.status, w.code)
 		}
 	}
-	if !plan.Blocked || plan.Counts[StatusBlocked] != 6 || plan.Counts[StatusNew] != 3 || plan.Counts[StatusUpdate] != 3 {
+	if !plan.Blocked || plan.Counts[StatusBlocked] != 7 || plan.Counts[StatusNew] != 3 || plan.Counts[StatusUpdate] != 3 {
 		t.Errorf("blocked %v counts %v", plan.Blocked, plan.Counts)
 	}
 

@@ -9,12 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/lockfile"
 )
 
 const (
@@ -206,18 +209,27 @@ func (e *ParseError) Error() string {
 	return e.Msg
 }
 
-var (
-	lineRe     = regexp.MustCompile(`^(?:yaml: )?line (\d+): (.*)$`)
-	notFoundRe = regexp.MustCompile(`^field (\S+) not found in type \S+$`)
-)
+var lineRe = regexp.MustCompile(`^(?:yaml: )?line (\d+): (.*)$`)
+
+// maxKeys bounds the keys of one mapping (the largest is a DNS provider's values, at most 16 today). It also bounds
+// the duplicate-key check of yaml.v3, which compares every key of a mapping with every other one.
+const maxKeys = 64
 
 // Parse reads one document of at most MaxBytes: exactly one YAML document, apiVersion npme/v1, kind Config and only
-// known fields. Every error is a *ParseError.
+// known fields. Every error is a *ParseError; its text can quote document values (also secrets), so callers must
+// never log or audit it.
+//
+// Hostile input stays linear: the size of the node tree is estimated before anything is parsed
+// (lockfile.YAMLCost), the tree is walked once by hand (no aliases, anchors or merge keys, no duplicate keys, at
+// most maxKeys keys per mapping, only known fields), and only then decoded.
 func Parse(b []byte) (Doc, error) {
 	if len(b) > MaxBytes {
 		return Doc{}, &ParseError{Msg: "the document is larger than 4 MiB"}
 	}
-	// first pass: syntax, the number of documents and the header, with line numbers
+	if lockfile.YAMLCost(b, lockfile.MaxYAMLCost) > lockfile.MaxYAMLCost {
+		return Doc{}, &ParseError{Msg: "the document has too many YAML entries"}
+	}
+	// decoding into a yaml.Node checks no keys and expands no aliases
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	var root yaml.Node
 	if err := dec.Decode(&root); err != nil {
@@ -235,14 +247,118 @@ func Parse(b []byte) (Doc, error) {
 	if err := checkHeader(&root); err != nil {
 		return Doc{}, err
 	}
-	// second pass: decode with unknown fields rejected
-	dec = yaml.NewDecoder(bytes.NewReader(b))
-	dec.KnownFields(true)
+	c := checker{fields: map[reflect.Type]map[string]reflect.Type{}}
+	if err := c.walk(root.Content[0], reflect.TypeFor[Doc]()); err != nil {
+		return Doc{}, err
+	}
 	var d Doc
-	if err := dec.Decode(&d); err != nil {
+	if err := root.Decode(&d); err != nil {
 		return Doc{}, yamlError(err)
 	}
 	return d, nil
+}
+
+// checker walks a node tree once, alongside the Go type it decodes into.
+type checker struct {
+	nodes  int
+	fields map[reflect.Type]map[string]reflect.Type // struct type → yaml field name → field type
+}
+
+var timeType = reflect.TypeFor[time.Time]()
+
+// walk refuses aliases, anchors, merge keys, non-scalar keys, duplicate keys, mappings with more than maxKeys keys
+// and unknown fields of structs. t is the type n decodes into (nil = not known, only the generic checks).
+func (c *checker) walk(n *yaml.Node, t reflect.Type) error {
+	if c.nodes++; c.nodes > lockfile.MaxYAMLCost {
+		return &ParseError{Line: n.Line, Msg: "the document has too many YAML entries"}
+	}
+	switch {
+	case n.Kind == yaml.AliasNode:
+		return &ParseError{Line: n.Line, Msg: "aliases (*name) are not supported"}
+	case n.Anchor != "":
+		return &ParseError{Line: n.Line, Msg: "anchors (&name) are not supported"}
+	}
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == timeType {
+		t = nil
+	}
+	switch n.Kind {
+	case yaml.DocumentNode, yaml.SequenceNode:
+		var elem reflect.Type
+		if t != nil && t.Kind() == reflect.Slice {
+			elem = t.Elem()
+		}
+		for _, x := range n.Content {
+			if err := c.walk(x, elem); err != nil {
+				return err
+			}
+		}
+	case yaml.MappingNode:
+		if len(n.Content)/2 > maxKeys {
+			return &ParseError{Line: n.Line, Msg: fmt.Sprintf("a mapping has more than %d keys", maxKeys)}
+		}
+		var fields map[string]reflect.Type
+		var elem reflect.Type
+		if t != nil && t.Kind() == reflect.Struct {
+			fields = c.fieldsOf(t)
+		} else if t != nil && t.Kind() == reflect.Map {
+			elem = t.Elem()
+		}
+		seen := make(map[string]bool, len(n.Content)/2)
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			k, v := n.Content[i], n.Content[i+1]
+			if err := c.walk(k, nil); err != nil {
+				return err
+			}
+			switch {
+			case k.Kind != yaml.ScalarNode:
+				return &ParseError{Line: k.Line, Msg: "mapping keys must be plain text"}
+			case k.Tag == "!!merge":
+				return &ParseError{Line: k.Line, Msg: "merge keys (<<) are not supported"}
+			case seen[k.Value]:
+				return &ParseError{Line: k.Line, Msg: "duplicate key " + quote(k.Value)}
+			}
+			seen[k.Value] = true
+			vt := elem
+			if fields != nil {
+				ft, ok := fields[k.Value]
+				if !ok {
+					return &ParseError{Line: k.Line, Msg: "unknown field " + quote(k.Value)}
+				}
+				vt = ft
+			}
+			if err := c.walk(v, vt); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// fieldsOf maps the yaml names of the fields of struct type t to their types.
+func (c *checker) fieldsOf(t reflect.Type) map[string]reflect.Type {
+	if f, ok := c.fields[t]; ok {
+		return f
+	}
+	f := map[string]reflect.Type{}
+	for sf := range t.Fields() {
+		name, _, _ := strings.Cut(sf.Tag.Get("yaml"), ",")
+		if sf.IsExported() && name != "" && name != "-" {
+			f[name] = sf.Type
+		}
+	}
+	c.fields[t] = f
+	return f
+}
+
+// quote quotes s for a message, cut to 64 characters.
+func quote(s string) string {
+	if r := []rune(s); len(r) > 64 {
+		s = string(r[:64]) + "…"
+	}
+	return strconv.Quote(s)
 }
 
 // checkHeader checks apiVersion and kind before the fields are decoded, so a document of another version gets a
@@ -282,9 +398,6 @@ func yamlError(err error) error {
 	if m := lineRe.FindStringSubmatch(pe.Msg); m != nil {
 		pe.Line, _ = strconv.Atoi(m[1])
 		pe.Msg = m[2]
-	}
-	if m := notFoundRe.FindStringSubmatch(pe.Msg); m != nil {
-		pe.Msg = "unknown field " + strconv.Quote(m[1])
 	}
 	if more > 0 {
 		pe.Msg += " (and " + strconv.Itoa(more) + " more problems)"

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -105,6 +106,12 @@ type planner struct {
 	refs  map[string]map[string]ref // kind → document name → resolution
 	admin map[string]bool           // IDs of networks, access lists and certificates an admin host uses
 	owner map[string]hosts.Host     // stored domain → its host (stored domains are normalized)
+	// listens: stored stream listen ("tcp/2222") → its host; match: hostKey → stored host
+	listens, match map[string]hosts.Host
+	// docDomains, docListens: domain or listen → name of the document host that takes it (new, update or unchanged)
+	docDomains, docListens map[string]string
+	certNames              map[string]string // stored certificate ID → its name in an export (uniqueCertNames)
+	certMatched            map[string]bool   // stored certificate IDs already matched by a document certificate
 }
 
 // BuildPlan matches every document object to a stored one by its natural key (Ruling 16): networks, proxy profiles,
@@ -112,11 +119,21 @@ type planner struct {
 // source and domains; HTTP hosts by kind and domain set; streams by port and protocol. It merges and never deletes.
 // The error is only set when IDs cannot be generated.
 func BuildPlan(d Doc, cur Current) (Plan, Changes, error) {
-	p := &planner{cur: cur, refs: map[string]map[string]ref{}, admin: map[string]bool{}, owner: map[string]hosts.Host{}}
+	p := &planner{
+		cur: cur, refs: map[string]map[string]ref{}, admin: map[string]bool{}, owner: map[string]hosts.Host{},
+		listens: map[string]hosts.Host{}, match: map[string]hosts.Host{}, docDomains: map[string]string{},
+		docListens: map[string]string{}, certNames: uniqueCertNames(cur.Certificates), certMatched: map[string]bool{},
+	}
 	p.ch.Batch.KeepHashes = true
 	for _, h := range cur.Hosts {
 		for _, d := range h.Domains {
 			p.owner[d] = h
+		}
+		for _, l := range listens(h) {
+			p.listens[l] = h
+		}
+		if _, ok := p.match[hostKey(h)]; !ok {
+			p.match[hostKey(h)] = h
 		}
 		if h.Kind != hosts.KindAdmin {
 			continue
@@ -477,22 +494,21 @@ func (p *planner) certificate(dc Certificate) {
 	}
 }
 
-// matchCertificate: by name when exactly one stored certificate has it, else the first one with the same source and
-// domain set.
+// matchCertificate: by the name an export gives the stored certificate (uniqueCertNames: the stored name, or
+// "<name> (2)", … for later certificates with the same name), else the first stored certificate with the same source
+// and domain set that no document certificate matched yet.
 func (p *planner) matchCertificate(c certs.Certificate) (certs.Certificate, bool) {
-	var byName []certs.Certificate
-	for _, x := range p.cur.Certificates {
-		if x.Name == c.Name {
-			byName = append(byName, x)
-		}
+	x, ok := find(p.cur.Certificates, func(x certs.Certificate) bool { return p.certNames[x.ID] == c.Name })
+	if !ok {
+		want := domainSet(c.Domains)
+		x, ok = find(p.cur.Certificates, func(x certs.Certificate) bool {
+			return !p.certMatched[x.ID] && x.Source == c.Source && slices.Equal(domainSet(x.Domains), want)
+		})
 	}
-	if len(byName) == 1 {
-		return byName[0], true
+	if ok {
+		p.certMatched[x.ID] = true
 	}
-	want := domainSet(c.Domains)
-	return find(p.cur.Certificates, func(x certs.Certificate) bool {
-		return x.Source == c.Source && slices.Equal(domainSet(x.Domains), want)
-	})
+	return x, ok
 }
 
 // certDiff names the document fields that differ from the stored certificate.
@@ -619,6 +635,12 @@ func (p *planner) host(dh Host) {
 		h.ID = p.newID()
 	}
 	if p.finish(it, status, h.ID, true) {
+		for _, d := range h.Domains {
+			p.docDomains[d] = h.Name
+		}
+		for _, l := range listens(h) {
+			p.docListens[l] = h.Name
+		}
 		switch status {
 		case StatusNew:
 			p.ch.Batch.Hosts = append(p.ch.Batch.Hosts, h)
@@ -631,47 +653,55 @@ func (p *planner) host(dh Host) {
 // matchHost finds the stored host of the same kind and domain set, or for streams the one with the same port and
 // protocol.
 func (p *planner) matchHost(h hosts.Host) (hosts.Host, bool) {
-	return find(p.cur.Hosts, func(x hosts.Host) bool {
-		if x.Kind != h.Kind {
-			return false
-		}
-		if h.Kind == hosts.KindStream {
-			return x.Stream != nil && x.Stream.Port == h.Stream.Port && x.Stream.Protocol == h.Stream.Protocol
-		}
-		return slices.Equal(x.Domains, h.Domains)
-	})
+	x, ok := p.match[hostKey(h)]
+	return x, ok
 }
 
-// conflicts blocks a host whose domains or stream listen overlap a stored host other than its match (matchedID) or
-// an earlier host of the document.
+// hostKey is the natural key of a host: kind and domain set, for streams port and protocol.
+func hostKey(h hosts.Host) string {
+	if h.Kind == hosts.KindStream && h.Stream != nil {
+		return "stream/" + strconv.Itoa(h.Stream.Port) + "/" + h.Stream.Protocol
+	}
+	return string(h.Kind) + "/" + strings.Join(h.Domains, ",")
+}
+
+// listens returns the stream listens of h ("tcp/2222", "udp/2222"); none for other hosts.
+func listens(h hosts.Host) []string {
+	if h.Kind != hosts.KindStream || h.Stream == nil {
+		return nil
+	}
+	var out []string
+	for _, proto := range []string{"tcp", "udp"} {
+		if h.Stream.Protocol == proto || h.Stream.Protocol == "both" {
+			out = append(out, proto+"/"+strconv.Itoa(h.Stream.Port))
+		}
+	}
+	return out
+}
+
+// conflicts blocks a host whose domains or stream listens overlap a stored host other than its match (matchedID) or
+// a host planned earlier from the document (new, update or unchanged).
 func (p *planner) conflicts(it *Item, h hosts.Host, matchedID string) {
-	if h.Kind == hosts.KindStream {
-		for _, x := range p.cur.Hosts {
-			if x.ID != matchedID && x.Kind == hosts.KindStream && x.Stream != nil && x.Stream.Port == h.Stream.Port &&
-				protocolsOverlap(x.Stream.Protocol, h.Stream.Protocol) {
-				it.add(SeverityBlocking, "port_conflict", "Port %d/%s is used by the stream host %q.", h.Stream.Port, x.Stream.Protocol, x.Name)
-			}
+	reported := map[string]bool{}
+	for _, l := range listens(h) {
+		if x, ok := p.listens[l]; ok && x.ID != matchedID && !reported[x.ID] {
+			reported[x.ID] = true
+			it.add(SeverityBlocking, "port_conflict", "Port %s is used by the stream host %q.", l, x.Name)
 		}
-		for _, x := range p.ch.Batch.Hosts {
-			if x.Kind == hosts.KindStream && x.Stream.Port == h.Stream.Port && protocolsOverlap(x.Stream.Protocol, h.Stream.Protocol) {
-				it.add(SeverityBlocking, "port_conflict", "Port %d/%s is used by the stream host %q of this document.", h.Stream.Port, x.Stream.Protocol, x.Name)
-			}
+		if name, ok := p.docListens[l]; ok && !reported["doc:"+name] {
+			reported["doc:"+name] = true
+			it.add(SeverityBlocking, "port_conflict", "Port %s is also used by the stream host %q of this document.", l, name)
 		}
-		return
 	}
 	for _, d := range h.Domains {
 		if x, ok := p.owner[d]; ok && x.ID != matchedID {
 			it.add(SeverityBlocking, "domain_conflict", "The domain %s belongs to the host %q.", d, x.Name)
 		}
-		for _, x := range slices.Concat(p.ch.Batch.Hosts, p.ch.Batch.Update.Hosts) {
-			if slices.Contains(x.Domains, d) {
-				it.add(SeverityBlocking, "domain_conflict", "The domain %s is also used by the host %q of this document.", d, x.Name)
-			}
+		if name, ok := p.docDomains[d]; ok {
+			it.add(SeverityBlocking, "domain_conflict", "The domain %s is also used by the host %q of this document.", d, name)
 		}
 	}
 }
-
-func protocolsOverlap(a, b string) bool { return a == b || a == "both" || b == "both" }
 
 // keepSnippets gives h the stored snippets of old: the server snippet and every location snippet by path.
 func keepSnippets(h *hosts.Host, old hosts.Host) {
