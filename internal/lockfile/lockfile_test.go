@@ -166,6 +166,7 @@ func TestPnpm(t *testing.T) {
 		want []string
 	}{
 		{"pnpm-lock-v5.yaml", []string{"@babel/core@7.24.0!dev", "react@18.2.0"}},
+		{"pnpm-lock-v5-inline.yaml", []string{"loose-envify@1.4.0", "react@18.2.0", "react-dom@18.2.0", "typescript@5.3.3!dev"}},
 		{"pnpm-lock-v6.yaml", []string{"react-dom@18.2.0"}},
 		{"pnpm-lock-v9.yaml", []string{"esbuild@0.19.0!dev", "loose-envify@1.4.0", "react@18.2.0", "vite@5.0.0!dev"}},
 	}

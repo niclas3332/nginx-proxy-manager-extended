@@ -98,7 +98,9 @@ func parsePnpm(data []byte) ([]Package, error) {
 	v := l.version
 	major, minor, _ := strings.Cut(v, ".")
 	switch {
-	case major == "5" && (minor == "3" || minor == "4"), major == "6", major == "9":
+	// "5.4-inlineSpecifiers" (pnpm 7 with use-inline-specifiers-lockfile-format) keeps the 5.x
+	// package keys; only the importers carry {specifier, version}, which depMap reads already.
+	case major == "5" && (minor == "3" || minor == "4" || minor == "4-inlineSpecifiers"), major == "6", major == "9":
 	default:
 		if len(v) > 20 {
 			v = v[:20]
