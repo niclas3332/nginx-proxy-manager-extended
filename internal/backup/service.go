@@ -19,6 +19,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
@@ -54,6 +55,10 @@ type Options struct {
 	// Restart ends this server run so that npme applies the pending restore; it runs about a second after the
 	// restore job wrote pending.json.
 	Restart func()
+	// Box seals the secrets of the remote target (P18); nil = no remote target can be saved.
+	Box *secretbox.Box
+	// Orphans measures and removes the app folders a restore moved aside (P18); nil = plain file operations.
+	Orphans OrphanFiles
 	Now     func() time.Time
 	Log     *slog.Logger
 }
@@ -85,6 +90,8 @@ type Service struct {
 	restore      RestoreStatus
 	stage        *Stage
 	lastSchedTry time.Time
+	tests        []time.Time // connection tests of the last minute
+	fetch        FetchStatus // the last download of a remote backup
 }
 
 // NewService creates the service and sets the metrics from the stored state.
@@ -167,24 +174,55 @@ func (s *Service) Settings(ctx context.Context) (Settings, State, Result, error)
 	return set, st, res, nil
 }
 
-// UpdateSettings validates and stores the schedule. A dry run only validates.
+// UpdateSettings validates and stores the settings and keeps the stored remote secrets. A dry run only validates.
 func (s *Service) UpdateSettings(ctx context.Context, a Actor, in Settings, dryRun bool) (Settings, error) {
+	return s.UpdateSettingsSecrets(ctx, a, in, nil, dryRun)
+}
+
+// UpdateSettingsSecrets validates and stores the schedule and the remote target; sec changes the remote secrets (nil
+// keeps them; they are kept only while the target stays the same server). A dry run only validates.
+func (s *Service) UpdateSettingsSecrets(ctx context.Context, a Actor, in Settings, sec *RemoteSecretsInput, dryRun bool) (Settings, error) {
+	if in.Remote.Type == "" {
+		in.Remote.Type = RemoteOff
+	}
+	if !in.Remote.On() {
+		in.Remote = RemoteSettings{Type: RemoteOff}
+	}
 	if err := in.Validate(); err != nil {
 		return Settings{}, err
-	}
-	if dryRun {
-		return in, nil
 	}
 	before, err := s.loadSettings(ctx)
 	if err != nil {
 		return Settings{}, err
 	}
+	stored, err := s.loadRemoteSecrets(ctx)
+	if err != nil && !errors.Is(err, errNoBox) {
+		return Settings{}, err
+	}
+	secrets, changed := mergeSecrets(stored, before.Remote, in.Remote, sec)
+	if err := checkSecrets(in.Remote, secrets); err != nil {
+		return Settings{}, err
+	}
+	if in.Remote.On() && s.o.Box == nil {
+		return Settings{}, errNoBox
+	}
+	if dryRun {
+		return in, nil
+	}
+	if len(changed) > 0 {
+		if err := s.saveRemoteSecrets(ctx, secrets); err != nil {
+			return Settings{}, err
+		}
+	}
 	b, _ := json.Marshal(in)
 	if err := s.o.Store.KVSet(ctx, SettingsKey, string(b)); err != nil {
 		return Settings{}, err
 	}
-	s.record(ctx, a.Principal, a.IP, "settings.backups_updated", "settings", "backups",
-		map[string]any{"before": before, "after": in})
+	details := map[string]any{"before": before, "after": in}
+	if len(changed) > 0 {
+		details["secrets_changed"] = changed // names only
+	}
+	s.record(ctx, a.Principal, a.IP, "settings.backups_updated", "settings", "backups", details)
 	select {
 	case s.wake <- struct{}{}:
 	default:
@@ -274,11 +312,14 @@ func (s *Service) runBackup(a Actor, o CreateOptions) {
 			s.saveState(ctx, func(st *State) { st.LastAttemptAt, st.LastError = now, msg })
 			s.o.Events.Publish(events.Event{Type: events.BackupFailed, Key: "backup",
 				Title: "Backup failed", Message: fmt.Sprintf("The %s backup failed: %s", o.Kind, msg),
-				Fields: map[string]string{"kind": o.Kind, "error": msg}, Path: "/backups"})
+				Fields: map[string]string{"kind": o.Kind, "error": msg, "stage": "backup"}, Path: "/backups"})
 		}
 		return
 	}
 	s.finished(a, o, info, now)
+	if o.Kind == "manual" || o.Kind == "scheduled" {
+		s.copyToRemote(ctx, info) // P18: the job keeps the busy slot until the copy is done
+	}
 }
 
 // finished records a successful backup.
@@ -288,7 +329,8 @@ func (s *Service) finished(a Actor, o CreateOptions, info Info, now time.Time) {
 		s.o.Metrics.BackupRun(o.Kind, "success")
 	}
 	s.record(ctx, a.Principal, a.IP, "backup.created", "backup", info.Name, map[string]any{
-		"name": info.Name, "kind": info.Kind, "size_bytes": info.SizeBytes, "include_analytics": info.IncludesAnalytics})
+		"name": info.Name, "kind": info.Kind, "size_bytes": info.SizeBytes, "include_analytics": info.IncludesAnalytics,
+		"include_apps": info.IncludesApps})
 	if o.Kind != "pre_restore" {
 		s.saveState(ctx, func(st *State) {
 			st.LastSuccessAt, st.LastAttemptAt, st.LastName, st.LastSizeBytes, st.LastError = now, now, info.Name, info.SizeBytes, ""
@@ -436,6 +478,13 @@ func (s *Service) Open(ctx context.Context, a Actor, name string) (io.ReadCloser
 
 // PrepareRestore unpacks a backup into a stage in the background. RestoreStatus shows the progress.
 func (s *Service) PrepareRestore(ctx context.Context, a Actor, name string) error {
+	return s.prepare(a, name, nil)
+}
+
+// autoConfirm makes prepare confirm the restore at once when the stage is ready (the restore before the claim).
+type autoConfirm struct{ includeAnalytics bool }
+
+func (s *Service) prepare(a Actor, name string, auto *autoConfirm) error {
 	if _, err := s.o.Engine.Get(name); err != nil {
 		return err
 	}
@@ -451,7 +500,12 @@ func (s *Service) PrepareRestore(ctx context.Context, a Actor, name string) erro
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		defer s.release()
+		released := false
+		defer func() {
+			if !released {
+				s.release()
+			}
+		}()
 		st, err := s.o.Engine.Prepare(s.base, name)
 		if err == nil {
 			if st.Summary.AppsMovedAside, err = s.o.Engine.AppsNotInBackup(s.base, s.o.Store, st); err != nil {
@@ -459,18 +513,31 @@ func (s *Service) PrepareRestore(ctx context.Context, a Actor, name string) erro
 			}
 		}
 		s.mu.Lock()
-		defer s.mu.Unlock()
 		if err != nil {
 			msg := shortError(err)
+			if errors.Is(err, ErrKeyMismatch) {
+				msg = "the master key of this instance does not open this backup"
+			}
 			if s.base.Err() != nil {
 				msg = shutdownMessage
 			}
 			s.restore = RestoreStatus{State: "failed", Backup: name, Error: msg}
+			s.mu.Unlock()
 			return
 		}
 		sum := st.Summary
 		s.stage = st
 		s.restore = RestoreStatus{State: "ready", Backup: name, Summary: &sum, ExpiresAt: s.o.Now().Add(stageTTL)}
+		s.mu.Unlock()
+		if auto != nil {
+			s.release() // ConfirmRestore takes the slot again and keeps it while npme restarts
+			released = true
+			if _, err := s.ConfirmRestore(s.base, a, name, auto.includeAnalytics && sum.HasAnalytics, false); err != nil {
+				s.mu.Lock()
+				s.restore = RestoreStatus{State: "failed", Backup: name, Error: shortError(err)}
+				s.mu.Unlock()
+			}
+		}
 	}()
 	return nil
 }
@@ -636,7 +703,7 @@ func (s *Service) schedule() {
 	s.mu.Lock()
 	s.lastSchedTry = now
 	s.mu.Unlock()
-	if _, err := s.start(systemActor, CreateOptions{Kind: "scheduled", IncludeAnalytics: set.IncludeAnalytics}); err != nil && !errors.Is(err, ErrBusy) {
+	if _, err := s.start(systemActor, CreateOptions{Kind: "scheduled", IncludeAnalytics: set.IncludeAnalytics, IncludeApps: set.IncludeApps}); err != nil && !errors.Is(err, ErrBusy) {
 		s.o.Log.Warn("backup: start scheduled backup", "err", err)
 	}
 }
@@ -680,6 +747,14 @@ func (s *Service) Space() (total, free int64, err error) {
 func (s *Service) Estimate(ctx context.Context, includeAnalytics bool) (Estimate, error) {
 	return s.o.Engine.Estimate(ctx, includeAnalytics)
 }
+
+// EstimateWithApps is Estimate of a backup that may include the app files (P18).
+func (s *Service) EstimateWithApps(ctx context.Context, includeAnalytics, includeApps bool) (Estimate, error) {
+	return s.o.Engine.estimate(ctx, includeAnalytics, includeApps)
+}
+
+// AppsAvailable reports whether backups can include app files (apps mode is on and apps can run).
+func (s *Service) AppsAvailable() bool { return s.o.Engine.Apps != nil }
 
 // NextRun returns when the next scheduled backup is due; the zero time when the schedule is off.
 func (s *Service) NextRun(ctx context.Context) (time.Time, error) {
