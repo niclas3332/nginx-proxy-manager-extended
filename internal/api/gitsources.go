@@ -15,6 +15,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/gitsrc"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 )
 
@@ -141,7 +142,7 @@ func buildsError(ctx context.Context, d Deps, err error, authKind string) error 
 		return huma.ErrorWithHeaders(
 			Err(http.StatusServiceUnavailable, "build_busy", "50 git builds are waiting already.", "Wait a minute and try again."),
 			http.Header{"Retry-After": {"60"}})
-	case errors.Is(err, apps.ErrDisabled) && strings.Contains(err.Error(), builds.NeedsSandboxText):
+	case errors.Is(err, sandbox.ErrUnavailable):
 		return Err(http.StatusConflict, "apps_disabled",
 			"This build runs code from the repository and needs the app sandbox, which is not available on this instance.",
 			builds.NeedsSandboxText)
@@ -185,9 +186,9 @@ func buildsError(ctx context.Context, d Deps, err error, authKind string) error 
 	case errors.As(err, &verr):
 		return Err(http.StatusUnprocessableEntity, "invalid_input", verr.Error(),
 			"Fix the field named in the detail and send the request again.")
-	case errors.Is(err, context.Canceled):
-		d.Log.Debug("builds: request ended", "error", err)
-		return Err(http.StatusBadRequest, "invalid_input", "The request ended before it finished.", "Send the request again.")
+	}
+	if p, ok := contextProblem(d.Log, "builds", err); ok {
+		return p
 	}
 	d.Log.Error("builds service", "error", err)
 	return internalError()

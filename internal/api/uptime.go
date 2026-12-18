@@ -57,9 +57,9 @@ func uptimeError(ctx context.Context, log *slog.Logger, err error) error {
 	case errors.Is(err, uptime.ErrOutsideRetention):
 		return Err(http.StatusUnprocessableEntity, "range_outside_raw_retention", "The range starts before the oldest stored result.",
 			"Raw results are kept for results_days days (GET /api/v1/settings/uptime): use a later from, or get-uptime-history for older data.")
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		log.Debug("uptime service: request ended", "error", err)
-		return internalError()
+	}
+	if p, ok := contextProblem(log, "uptime service", err); ok {
+		return p
 	}
 	log.Error("uptime service", "error", err)
 	return internalError()

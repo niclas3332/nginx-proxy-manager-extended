@@ -72,7 +72,9 @@ func TestLiveStream(t *testing.T) {
 	const stall = 10 * time.Second
 
 	srv := httptest.NewUnstartedServer(f.handler)
-	srv.Config.WriteTimeout = time.Second
+	// 3 s, not 1 s: the WriteTimeout also covers the handler time of the plain 429 answers below, and a stalled DB
+	// connection on a busy runner can hold authenticate for more than a second (EOF instead of 429).
+	srv.Config.WriteTimeout = 3 * time.Second
 	srv.Start()
 	t.Cleanup(srv.Close)
 	t.Cleanup(svc.Live().Close) // runs before srv.Close, which waits for the streams
@@ -194,12 +196,12 @@ func TestLiveStream(t *testing.T) {
 		break
 	}
 
-	// The stream outlives the server's WriteTimeout (1 s): a ping arrives after it. It never sends host B's row.
+	// The stream outlives the server's WriteTimeout (3 s): a ping arrives after it. It never sends host B's row.
 	// Every heartbeat checks the credentials again (2 reads and 1 write on the single SQLite connection) while 6 more
-	// streams do the same every 100 ms, so how many beats fit into 2 s depends on the machine (CI under -race: about
+	// streams do the same every 100 ms, so how many beats fit into 4 s depends on the machine (CI under -race: about
 	// one per 750 ms). On a busy runner that connection (WAL fsync) or the whole process can stall for more than a
 	// second; no ping is sent meanwhile, the stream stays open and the pings resume. So the test reads for at least
-	// 2 s and until a ping after the WriteTimeout arrives, at most stall. Lines read before (buffered since the
+	// 4 s and until a ping after the WriteTimeout arrives, at most stall. Lines read before (buffered since the
 	// stream opened) are only checked for host B's row.
 	pings, late, requests := 0, 0, 0
 buffered:
@@ -217,7 +219,7 @@ buffered:
 		}
 	}
 	start := time.Now()
-	minimum, limit := time.After(2*time.Second), time.After(stall)
+	minimum, limit := time.After(4*time.Second), time.After(stall)
 collect:
 	for minimum != nil || late == 0 {
 		select {
@@ -228,7 +230,7 @@ collect:
 			switch l {
 			case ": ping":
 				pings++
-				if time.Since(opened) > 1200*time.Millisecond {
+				if time.Since(opened) > 3200*time.Millisecond {
 					late++
 				}
 			case "event: request":

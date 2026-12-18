@@ -214,7 +214,7 @@ type backupResultBody struct {
 	At               time.Time        `json:"at"`
 	IncludeAnalytics bool             `json:"include_analytics"`
 	AppsMovedAside   []restoreAppBody `json:"apps_moved_aside" doc:"Apps the backup does not have: their folders were moved to path instead of being deleted. Delete the folder when you do not need it."`
-	Warning          string           `json:"warning" doc:"nginx_config_invalid or nginx_reload_failed when nginx did not load the restored configuration at the first start after the restore; nginx then runs with its last working configuration"`
+	Warning          string           `json:"warning" doc:"nginx_config_invalid or nginx_reload_failed when nginx did not load the restored configuration at the first start after the restore, internal_error when npme could not apply it (for example a database error); nginx then runs with its last working configuration"`
 	WarningDetail    string           `json:"warning_detail" doc:"nginx's output for the warning; empty without the hosts:snippets permission (it can quote snippets)"`
 }
 

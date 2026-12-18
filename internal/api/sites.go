@@ -79,10 +79,9 @@ func siteError(ctx context.Context, log *slog.Logger, err error) error {
 	case errors.As(err, &verr):
 		return Err(http.StatusUnprocessableEntity, "invalid_input", verr.Error(),
 			"Fix the field named in the detail and send the request again.")
-	case errors.Is(err, context.Canceled):
-		// The client went away: nobody reads the answer, and it is no server error.
-		log.Debug("sites: request ended", "error", err)
-		return Err(http.StatusBadRequest, "invalid_input", "The request ended before it finished.", "Send the request again.")
+	}
+	if p, ok := contextProblem(log, "sites", err); ok {
+		return p
 	}
 	log.Error("sites service", "error", err)
 	return internalError()

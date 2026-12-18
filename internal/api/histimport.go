@@ -8,11 +8,16 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/histimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
+
+// accesslogOpenDeadline replaces the server's 60 s write timeout of open-accesslog-import: reading the collector's
+// hosts may take up to 120 s.
+const accesslogOpenDeadline = 150 * time.Second
 
 type accesslogHostBody struct {
 	Host            string `json:"host" doc:"http_host of the collector's documents"`
@@ -63,9 +68,16 @@ type getAccesslogImportOutput struct {
 }
 
 type openAccesslogImportInput struct {
+	w    http.ResponseWriter
 	Body struct {
 		URL string `json:"url" minLength:"1" maxLength:"2048" example:"http://collector.example.test:3200" doc:"Address of the accesslog-collector API"`
 	}
+}
+
+// Resolve keeps the ResponseWriter for the write deadline.
+func (in *openAccesslogImportInput) Resolve(ctx huma.Context) []error {
+	_, in.w = humago.Unwrap(ctx)
+	return nil
 }
 
 type accesslogMappingBody struct {
@@ -179,6 +191,7 @@ func registerHistoryImport(h huma.API, d Deps) {
 		if err != nil {
 			return nil, err
 		}
+		extendWriteDeadline(d.Log, in.w, accesslogOpenDeadline)
 		sess, err := svc.Open(ctx, in.Body.URL)
 		if err != nil {
 			return nil, accesslogError(d.Log, err)

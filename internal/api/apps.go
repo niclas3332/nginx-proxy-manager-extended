@@ -150,9 +150,9 @@ func appsError(ctx context.Context, d Deps, err error) error {
 	case errors.As(err, &verr):
 		return Err(http.StatusUnprocessableEntity, "invalid_input", verr.Error(),
 			"Fix the field named in the detail and send the request again.")
-	case errors.Is(err, context.Canceled):
-		d.Log.Debug("apps: request ended", "error", err)
-		return Err(http.StatusBadRequest, "invalid_input", "The request ended before it finished.", "Send the request again.")
+	}
+	if p, ok := contextProblem(d.Log, "apps", err); ok {
+		return p
 	}
 	d.Log.Error("apps service", "error", err)
 	return internalError()

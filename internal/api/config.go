@@ -251,7 +251,7 @@ func registerConfig(h huma.API, d Deps) {
 			return nil, Err(http.StatusUnprocessableEntity, "config_invalid", err.Error(),
 				"Fix the document at the named line; export-config shows the expected format (apiVersion npme/v1, kind Config).")
 		}
-		extendWriteDeadline(in.w)
+		extendWriteDeadline(d.Log, in.w, openDeadline)
 		a := actorOf(ctx, in.ip)
 		res, err := configdoc.Import(ctx, d.Proxy, d.Certs, a, doc, in.DryRun)
 		if errors.Is(err, configdoc.ErrBlocked) {

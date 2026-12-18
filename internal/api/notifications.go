@@ -40,9 +40,9 @@ func notifyError(ctx context.Context, log *slog.Logger, err error) error {
 			Err(http.StatusTooManyRequests, "rate_limited", "Too many test messages: at most 10 per minute.",
 				"Wait a minute and send the test again."),
 			http.Header{"Retry-After": {"60"}})
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		log.Debug("notify service: request ended", "error", err)
-		return internalError()
+	}
+	if p, ok := contextProblem(log, "notify service", err); ok {
+		return p
 	}
 	log.Error("notify service", "error", err)
 	return internalError()

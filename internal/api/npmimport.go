@@ -156,10 +156,12 @@ func (in *uploadNPMImportInput) Resolve(ctx huma.Context) []error {
 	return nil
 }
 
-// extendWriteDeadline replaces the server's 60 s write timeout: reading the NPM data, DNS checks and nginx rounds
-// can take longer.
-func extendWriteDeadline(w http.ResponseWriter) {
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(openDeadline)) // not supported by every writer (tests)
+// extendWriteDeadline replaces the server's 60 s write timeout with now + d: reading the NPM data, DNS checks and
+// nginx rounds can take longer. A writer without deadlines (tests, MCP) is logged at debug.
+func extendWriteDeadline(log *slog.Logger, w http.ResponseWriter, d time.Duration) {
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(d)); err != nil {
+		log.Debug("extend the write deadline", "error", err)
+	}
 }
 
 type openNPMImportPathInput struct {
@@ -479,8 +481,12 @@ func registerNPMImport(h huma.API, d Deps) {
 		}
 		rc := http.NewResponseController(in.w)
 		deadline := time.Now().Add(uploadDeadline)
-		_ = rc.SetReadDeadline(deadline) // not supported by every writer (tests)
-		_ = rc.SetWriteDeadline(deadline)
+		if err := rc.SetReadDeadline(deadline); err != nil { // not supported by every writer (tests)
+			d.Log.Debug("npm import upload: set the read deadline", "error", err)
+		}
+		if err := rc.SetWriteDeadline(deadline); err != nil {
+			d.Log.Debug("npm import upload: set the write deadline", "error", err)
+		}
 		body := http.MaxBytesReader(in.w, io.NopCloser(in.body), npmimport.MaxUploadBytes)
 		sess, err := d.Import.OpenUpload(ctx, actorOf(ctx, in.ip), body)
 		return opened(ctx, sess, err)
@@ -496,7 +502,7 @@ func registerNPMImport(h huma.API, d Deps) {
 		if err := importScope(ctx); err != nil {
 			return nil, err
 		}
-		extendWriteDeadline(in.w)
+		extendWriteDeadline(d.Log, in.w, openDeadline)
 		sess, err := d.Import.OpenPath(ctx, actorOf(ctx, in.ip), in.Body.Path)
 		return opened(ctx, sess, err)
 	})
@@ -512,7 +518,7 @@ func registerNPMImport(h huma.API, d Deps) {
 		if err := importScope(ctx); err != nil {
 			return nil, err
 		}
-		extendWriteDeadline(in.w)
+		extendWriteDeadline(d.Log, in.w, openDeadline)
 		b := in.Body
 		sess, err := d.Import.OpenDatabase(ctx, actorOf(ctx, in.ip), npmimport.DBConn{
 			Engine: b.Engine, Host: b.Host, Port: b.Port, User: b.User, Password: b.Password, Name: b.Name,
@@ -532,7 +538,7 @@ func registerNPMImport(h huma.API, d Deps) {
 		if err := importScope(ctx); err != nil {
 			return nil, err
 		}
-		extendWriteDeadline(in.w)
+		extendWriteDeadline(d.Log, in.w, openDeadline)
 		b := in.Body
 		sess, err := d.Import.OpenAPI(ctx, actorOf(ctx, in.ip), npmimport.APIConn{URL: b.URL, Email: b.Email, Password: b.Password, TOTPCode: b.TOTPCode})
 		return opened(ctx, sess, err)
@@ -548,7 +554,7 @@ func registerNPMImport(h huma.API, d Deps) {
 		if err := importScope(ctx); err != nil {
 			return nil, err
 		}
-		extendWriteDeadline(in.w)
+		extendWriteDeadline(d.Log, in.w, openDeadline)
 		res, err := d.Import.Run(ctx, actorOf(ctx, in.ip), npmimport.RunInput{SessionID: in.Body.SessionID, Selection: in.Body.Selection}, in.DryRun)
 		if err != nil {
 			return nil, importError(ctx, d.Log, err)

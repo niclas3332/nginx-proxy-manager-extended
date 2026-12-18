@@ -1237,14 +1237,14 @@ func (s *Service) Trigger(ctx context.Context, a Actor, id, branch string) (Buil
 	}
 	if !t.SandboxAvailable {
 		if src.TargetKind == TargetApp {
-			return Build{}, fmt.Errorf("%w: %s", apps.ErrDisabled, NeedsSandboxText)
+			return Build{}, fmt.Errorf("%w: %w: %s", apps.ErrDisabled, sandbox.ErrUnavailable, NeedsSandboxText)
 		}
 		plan, _, err := s.detect(ctx, src, branch)
 		if err != nil {
 			return Build{}, err
 		}
 		if needsSandbox(plan) {
-			return Build{}, fmt.Errorf("%w: %s", apps.ErrDisabled, NeedsSandboxText)
+			return Build{}, fmt.Errorf("%w: %w: %s", apps.ErrDisabled, sandbox.ErrUnavailable, NeedsSandboxText)
 		}
 	}
 	heads, err := s.listHeads(ctx, src)

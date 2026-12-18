@@ -99,10 +99,12 @@ func ParseCursor(s string) (Cursor, error) {
 	if err != nil || ts < 0 {
 		return Cursor{}, errors.New("cursor time is not a number")
 	}
-	if _, err := uuid.Parse(id); err != nil {
+	u, err := uuid.Parse(id)
+	if err != nil {
 		return Cursor{}, errors.New("cursor id is not a UUID")
 	}
-	return Cursor{TS: ts, ID: id}, nil
+	// The stored IDs are canonical (lower case, dashes); a hand-made upper-case or braced form would compare wrong.
+	return Cursor{TS: ts, ID: u.String()}, nil
 }
 
 // ListOptions filters Find. Empty strings and nil pointers mean no filter.

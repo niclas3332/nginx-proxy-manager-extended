@@ -40,7 +40,8 @@ const (
 	noteAppUpload = "Upload the archive with the returned curl command (zip or tar.gz of the app folder, package.json at the top for Node.js). Never send file contents through MCP."
 	noteResults   = "Returns up to limit rows (default 500): use a small limit such as 20, and page back by setting to to the time of the oldest row."
 	noteDecisions = "Returns up to limit decisions (default 200, at most 1000), newest first; filter with ip. truncated = more decisions exist."
-	noteImport    = "The import merges: it never deletes, and every matched object with status update is replaced as a whole like an update tool would do it, so send complete objects (export_config gives them). Call it with dry_run=true first and read the items and the diff."
+	noteStartCmd  = "apply_start_command=true writes the start command into the app's config (it changes the app); without start_command npme reads the repository to detect it."
+	noteImport    = "The import merges: it never deletes, and every matched object with status update is replaced as a whole like an update tool would do it, so send complete objects (export_config gives them). Call it with dry_run=true first and read the items and the diff. Through MCP the request body is at most 1 MiB (the REST upload takes 4 MiB)."
 
 	dryRunLine = "\nSet dry_run=true to validate the change and preview it without saving it (hosts, access lists, networks and proxy profiles return the nginx config diff)."
 
@@ -197,7 +198,7 @@ var catalog = []catalogEntry{
 	{op: "list-git-sources"},
 	{op: "get-git-source"},
 	{op: "create-git-source"},
-	{op: "update-git-source", notes: []string{noteReplace}},
+	{op: "update-git-source", notes: []string{noteReplace, noteStartCmd}},
 	{op: "delete-git-source", notes: []string{noteDelete}},
 	{op: "rotate-git-source-key"},
 	{op: "test-git-source"},
@@ -267,6 +268,7 @@ var openWorld = map[string]bool{
 	"test-git-source":           true,
 	"detect-git-source":         true,
 	"create-git-source":         true,
+	"update-git-source":         true, // apply_start_command without start_command reads the repository
 	"trigger-build":             true,
 	"scan-security":             true,
 	"update-crowdsec-settings":  true,
@@ -345,7 +347,7 @@ func buildTool(e catalogEntry, g goOp, meta api.OpMeta, jop map[string]any, r re
 		Scope:       meta.Scope,
 		Method:      g.method,
 		Path:        g.path,
-		Require:     e.require,
+		Require:     slices.Clone(e.require),
 	}
 	props := map[string]any{}
 	required := []string{}
@@ -381,6 +383,9 @@ func buildTool(e catalogEntry, g goOp, meta api.OpMeta, jop map[string]any, r re
 			required = append(required, name)
 		case "query":
 			t.QueryParams = append(t.QueryParams, name)
+			if req, _ := pm["required"].(bool); req {
+				required = append(required, name)
+			}
 			if name == "dry_run" {
 				hasDryRun = true
 			}

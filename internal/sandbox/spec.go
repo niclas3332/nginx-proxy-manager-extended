@@ -3,12 +3,17 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 )
+
+// ErrUnavailable marks an operation that needs the app sandbox while it is not available (apps mode off or the
+// kernel lacks a protection).
+var ErrUnavailable = errors.New("the app sandbox is not available")
 
 // Mode is what the launcher does after restricting itself.
 type Mode string

@@ -85,7 +85,8 @@ func Call(ctx context.Context, apiHandler http.Handler, outer *http.Request, t T
 
 	obj, ok := decodeObject(raw)
 	if !ok {
-		return toolError(api.Err(http.StatusInternalServerError, "internal_error", "the API returned an error that is not problem JSON", "Report this error."))
+		return toolError(api.Err(http.StatusInternalServerError, "internal_error",
+			fmt.Sprintf("HTTP %d: the API returned an error that is not problem JSON", w.status), "Report this error."))
 	}
 	delete(obj, "$schema")
 	out, err := json.Marshal(obj)

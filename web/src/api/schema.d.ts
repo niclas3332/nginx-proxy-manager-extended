@@ -4721,7 +4721,7 @@ export interface components {
              * @enum {string}
              */
             status: "ok" | "partial" | "failed";
-            /** @description nginx_config_invalid or nginx_reload_failed when nginx did not load the restored configuration at the first start after the restore; nginx then runs with its last working configuration */
+            /** @description nginx_config_invalid or nginx_reload_failed when nginx did not load the restored configuration at the first start after the restore, internal_error when npme could not apply it (for example a database error); nginx then runs with its last working configuration */
             warning: string;
             /** @description nginx's output for the warning; empty without the hosts:snippets permission (it can quote snippets) */
             warning_detail: string;

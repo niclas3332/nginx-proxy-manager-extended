@@ -217,6 +217,7 @@ type LastRestore = NonNullable<BackupSettingsOutput["last_restore"]>;
 const nginxWarnings: Record<string, string> = {
   nginx_config_invalid: "nginx rejected the restored configuration at the first start after the restore.",
   nginx_reload_failed: "nginx did not load the restored configuration at the first start after the restore.",
+  internal_error: "npme could not apply the restored configuration at the first start after the restore.",
 };
 
 /**

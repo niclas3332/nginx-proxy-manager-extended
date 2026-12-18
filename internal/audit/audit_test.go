@@ -149,3 +149,13 @@ func TestFindCursorSameMillisecond(t *testing.T) {
 		}
 	})
 }
+
+func TestParseCursor(t *testing.T) {
+	c, err := ParseCursor("1700000000000.0190C1E2-7B3A-7C4D-8E5F-0A1B2C3D4E5F")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.TS != 1700000000000 || c.ID != "0190c1e2-7b3a-7c4d-8e5f-0a1b2c3d4e5f" {
+		t.Fatalf("cursor %+v", c)
+	}
+}

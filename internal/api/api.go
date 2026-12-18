@@ -2,15 +2,20 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -187,8 +192,82 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerAdminPort(h, d)
 	registerWizard(h, d)
 	registerDocs(mux)
-	return problemFallback(mux), h
+	return rejectBadText(problemFallback(mux)), h
 }
+
+// rejectBadText answers 422 invalid_input before any handler when the decoded path, a query key or value, or the
+// JSON body (\u0000 escape) holds a NUL byte or invalid UTF-8: Postgres refuses such text with an error that would
+// become a 500. A path segment "." or ".." is 404. Upload bodies (IsUploadPath) are binary and stay untouched; the
+// other bodies are at most 1 MiB (the server's body limit), read once and replaced.
+func rejectBadText(next http.Handler) http.Handler {
+	bad := func(s string) bool { return strings.IndexByte(s, 0) >= 0 || !utf8.ValidString(s) }
+	invalid := func(w http.ResponseWriter) {
+		WriteProblem(w, Err(http.StatusUnprocessableEntity, "invalid_input", "Text must be valid UTF-8 without NUL bytes.",
+			"Remove NUL bytes and invalid UTF-8 from the path, the query and the body."))
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for seg := range strings.SplitSeq(r.URL.Path, "/") {
+			if seg == "." || seg == ".." {
+				WriteProblem(w, Err(http.StatusNotFound, "not_found", "There is no API endpoint at this path.",
+					"Check the path; the API docs at /api/docs list every operation."))
+				return
+			}
+		}
+		if bad(r.URL.Path) {
+			invalid(w)
+			return
+		}
+		if q, err := url.ParseQuery(r.URL.RawQuery); err == nil {
+			for k, vs := range q {
+				if bad(k) || slices.ContainsFunc(vs, bad) {
+					invalid(w)
+					return
+				}
+			}
+		}
+		if r.Body != nil && !IsUploadPath(r.Method, r.URL.Path) &&
+			strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+			b, err := io.ReadAll(r.Body)
+			if err == nil && hasJSONNul(b) {
+				invalid(w)
+				return
+			}
+			var rest io.Reader = bytes.NewReader(b)
+			if err != nil { // too large or broken: the handler sees the same error after the bytes read so far
+				rest = io.MultiReader(rest, errReader{err})
+			}
+			r.Body = io.NopCloser(rest)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// hasJSONNul reports whether JSON text holds a raw NUL byte or the escape \u0000 (an escaped backslash before
+// "u0000" is plain text).
+func hasJSONNul(b []byte) bool {
+	if bytes.IndexByte(b, 0) >= 0 {
+		return true
+	}
+	for i := 0; ; {
+		j := bytes.Index(b[i:], []byte(`\u0000`))
+		if j < 0 {
+			return false
+		}
+		j += i
+		n := 0
+		for k := j - 1; k >= 0 && b[k] == '\\'; k-- {
+			n++
+		}
+		if n%2 == 0 {
+			return true
+		}
+		i = j + 1
+	}
+}
+
+type errReader struct{ err error }
+
+func (e errReader) Read([]byte) (int, error) { return 0, e.err }
 
 // problemFallback answers requests that match no route with problem+json: 405 method_not_allowed (with the
 // Allow header of the mux) when another method of the path has a route, otherwise 404 not_found.

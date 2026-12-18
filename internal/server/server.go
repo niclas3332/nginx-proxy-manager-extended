@@ -713,12 +713,12 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// The admin host in nginx proxies to this unix socket (plain HTTP). Only the same user (nginx) can connect, so
 	// the IP allowlist does not apply here; the admin host's network policy and access list do. The socket also
 	// listens with NPME_NGINX=off: nothing connects to it then.
-	sockSrv := newHTTPServer(securityHeaders(rejectProxied(socketClientIP(adminRequest(newMux(false))))))
+	sockSrv := newHTTPServer(securityHeaders(rejectProxied(socketClientIP("admin socket", adminRequest(newMux(false))))))
 	// Status hosts in nginx proxy to this socket: it serves only the public status pages.
 	statusSrv := newHTTPServer(securityHeaders(up.StatusHandler()))
 	// Hosts with a deploy endpoint proxy https://<domain>/api/deploy to this socket. Only a Bearer token counts there;
 	// its failed attempts have their own limiter, so a broken CI never locks the admin login.
-	deploySrv := newHTTPServer(securityHeaders(socketClientIP(api.DeployHandler(deps, auth.NewLoginLimiter(now)))))
+	deploySrv := newHTTPServer(securityHeaders(socketClientIP("deploy socket", api.DeployHandler(deps, auth.NewLoginLimiter(now)))))
 	// Shutdown does not cancel running requests: end the live streams, so the shutdown is not stuck on them.
 	if l := an.Live(); l != nil {
 		srv.RegisterOnShutdown(l.Close)
@@ -1360,8 +1360,8 @@ func ensureSocketDir(dir string) error {
 }
 
 // socketClientIP takes the client address from X-Real-IP, which the admin host in nginx always sets: requests on
-// the unix socket have no peer address. A missing or invalid header is answered with 400.
-func socketClientIP(next http.Handler) http.Handler {
+// the unix socket have no peer address. A missing or invalid header is answered with 400 naming socket.
+func socketClientIP(socket string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		vals := r.Header.Values("X-Real-IP")
 		var ip netip.Addr
@@ -1371,8 +1371,8 @@ func socketClientIP(next http.Handler) http.Handler {
 		}
 		if err != nil {
 			writeProblem(w, api.Err(http.StatusBadRequest, "bad_client_ip",
-				"The request on the admin socket has no valid X-Real-IP header.",
-				"Reach the admin socket only through the admin host in nginx."))
+				"The request on the "+socket+" has no valid X-Real-IP header.",
+				"Reach the "+socket+" only through nginx."))
 			return
 		}
 		r.RemoteAddr = net.JoinHostPort(ip.WithZone("").String(), "0")
@@ -1504,7 +1504,7 @@ func nginxWarning(err error) (warning, detail string) {
 	case errors.Is(err, proxy.ErrActivateFailed):
 		return "nginx_reload_failed", ""
 	}
-	return "nginx_config_invalid", err.Error()
+	return "internal_error", err.Error() // not nginx: a database or render error of the apply
 }
 
 // fetchCloudflare returns the body of a Cloudflare IP range list. Larger bodies than 64 KiB are an error, so a

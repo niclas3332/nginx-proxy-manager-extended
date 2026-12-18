@@ -53,7 +53,7 @@ func csvText(s string) string {
 	return `"` + strings.ReplaceAll(csvCell(s), `"`, `""`) + `"`
 }
 
-// csvLine returns the CSV line of r (LF line end).
+// csvLine returns the CSV line of r (CRLF line end, RFC 4180).
 func csvLine(r analytics.RequestRow) string {
 	i := strconv.FormatInt
 	return strings.Join([]string{
@@ -64,7 +64,7 @@ func csvLine(r analytics.RequestRow) string {
 		csvText(r.City), i(r.ASN, 10), csvText(r.ASNOrg), csvText(r.UserAgent), csvText(r.Browser), csvText(r.OS), csvText(r.Device),
 		strconv.FormatBool(r.Bot), csvText(r.Referrer), csvText(r.ReferrerDomain), csvText(r.TLS), csvText(r.Cache),
 		csvText(r.RequestID), csvText(r.CFRay),
-	}, ",") + "\n"
+	}, ",") + "\r\n"
 }
 
 func registerAnalyticsCSV(h huma.API, d Deps) {
@@ -121,7 +121,7 @@ func writeRequestsCSV(ctx context.Context, d Deps, w http.ResponseWriter, q *ana
 
 	bw := bufio.NewWriterSize(w, 64<<10)
 	_ = rc.SetWriteDeadline(time.Now().Add(streamWriteTimeout)) // not supported by every writer (tests)
-	if _, err := bw.WriteString(strings.Join(csvHeader, ",") + "\n"); err != nil {
+	if _, err := bw.WriteString(strings.Join(csvHeader, ",") + "\r\n"); err != nil {
 		return
 	}
 	written := 0

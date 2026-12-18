@@ -59,9 +59,9 @@ func certsError(ctx context.Context, log *slog.Logger, err error) error {
 	case errors.Is(err, certs.ErrIssuanceBusy):
 		return Err(http.StatusServiceUnavailable, "issuance_busy", err.Error(),
 			"A certificate order is running. Try again in a minute.")
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		log.Debug("certs service: request ended", "error", err)
-		return internalError()
+	}
+	if p, ok := contextProblem(log, "certs service", err); ok {
+		return p
 	}
 	log.Error("certs service", "error", err)
 	return internalError()
