@@ -37,6 +37,9 @@ type Package struct {
 type File struct {
 	Path string // relative, "/" separated
 	Data []byte
+	// Refused is the refusal text of a commit-tree candidate that FindFS did not read (Data is empty): a git build
+	// whose tree lockfiles were all refused hands them over, so the inventory shows why nothing was scanned.
+	Refused string
 }
 
 // Info describes one lockfile of an inventory.

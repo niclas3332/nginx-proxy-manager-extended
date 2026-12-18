@@ -26,6 +26,10 @@ func BuildInventory(files []File, refused []Info, publicNote bool) Inventory {
 	inv := Inventory{}
 	byKey := map[pkgKey]*Package{}
 	for i, f := range files {
+		if f.Refused != "" {
+			inv.Lockfiles = append(inv.Lockfiles, Info{Path: f.Path, Error: f.Refused})
+			continue
+		}
 		kind, pkgs, err := Parse(f.Path, f.Data)
 		info := Info{Path: f.Path, Kind: kind, Packages: len(pkgs)}
 		if err != nil {

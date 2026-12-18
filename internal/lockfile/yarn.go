@@ -76,15 +76,26 @@ func parseYarnBerry(data []byte) ([]Package, error) {
 	return out, nil
 }
 
-var yarnSkipRanges = []string{"file:", "link:", "workspace:", "portal:", "git", "github:", "http"}
+// yarnSkipRanges are the non-registry range prefixes; a dist tag may start with "git" ("github-tag"), so git specs
+// are matched by "git+", "git:" and "git@" only.
+var yarnSkipRanges = []string{"file:", "link:", "workspace:", "portal:", "git+", "git:", "git@", "github:", "http"}
 
+// parseYarnClassic walks the lines in place (no copy of the file).
 func parseYarnClassic(data []byte) ([]Package, error) {
 	var out []Package
 	name := "" // empty = current entry skipped
-	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r", ""), "\n") {
-		if line == "" || strings.HasPrefix(line, "#") {
+	for rest := data; len(rest) > 0; {
+		lineB := rest
+		if i := bytes.IndexByte(rest, '\n'); i >= 0 {
+			lineB, rest = rest[:i], rest[i+1:]
+		} else {
+			rest = nil
+		}
+		lineB = bytes.TrimSuffix(lineB, []byte("\r"))
+		if len(lineB) == 0 || lineB[0] == '#' {
 			continue
 		}
+		line := string(lineB)
 		if line[0] != ' ' {
 			name = ""
 			if !strings.HasSuffix(line, ":") {

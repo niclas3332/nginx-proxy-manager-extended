@@ -120,6 +120,38 @@ FROM sec_inventories WHERE target_kind = ? AND version_id = ?`), kind, versionID
 	return inv, true, nil
 }
 
+// InventorySummary is an inventory without its package list (Overview reads it every minute for every target).
+type InventorySummary struct {
+	Kind, TargetID, VersionID string
+	Lockfiles                 []lockfile.Info
+	Packages                  int
+}
+
+// ListInventorySummaries returns the lockfile list and package count of every stored inventory, keyed by
+// "<kind>:<version id>"; the package lists are not read.
+func (r *Repo) ListInventorySummaries(ctx context.Context, q hosts.DBTX) (map[string]InventorySummary, error) {
+	rows, err := q.QueryContext(ctx, r.s.Rebind(`SELECT target_kind, target_id, version_id, lockfiles_json, package_count FROM sec_inventories`))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]InventorySummary{}
+	for rows.Next() {
+		var (
+			sum InventorySummary
+			lf  string
+		)
+		if err := rows.Scan(&sum.Kind, &sum.TargetID, &sum.VersionID, &lf, &sum.Packages); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(lf), &sum.Lockfiles); err != nil {
+			return nil, fmt.Errorf("inventory lockfiles: %w", err)
+		}
+		out[sum.Kind+":"+sum.VersionID] = sum
+	}
+	return out, rows.Err()
+}
+
 // PruneInventories removes the inventories whose version row is gone (tables site_versions and app_versions of the
 // sites and apps packages). Inventories of stored versions stay, so a rollback finds its build inventory.
 func (r *Repo) PruneInventories(ctx context.Context, q hosts.DBTX) (int64, error) {

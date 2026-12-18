@@ -28,7 +28,9 @@ const (
 	originFiles    = "files"
 	originBuild    = "build"
 	noLockfileNote = "No lockfile in this version. Upload it in .npme/ or deploy from Git (README → Security scanning)."
-	partialNote    = "more vulnerabilities than one pass can load"
+	// lockfileRefusedNote replaces noLockfileNote when a git build refused every lockfile of its tree.
+	lockfileRefusedNote = "Lockfile refused, nothing was scanned: %s: %s"
+	partialNote         = "more vulnerabilities than one pass can load"
 )
 
 // errVersionFiles hides the path of the version (never logged, P15 privacy).
@@ -202,6 +204,7 @@ type work struct {
 	inv      StoredInventory
 	status   Status // ok (scan), no_version, no_lockfile, failed (files unreadable)
 	lastErr  string
+	note     string // no_lockfile: the refusal of a git build's lockfile instead of noLockfileNote
 	needsOSV bool
 }
 
@@ -251,8 +254,12 @@ func (s *Service) pass(ctx context.Context, due []Target) error {
 			continue
 		}
 		w.inv = inv
-		if len(inv.Packages) == 0 && len(inv.Lockfiles) == 0 {
+		switch {
+		case len(inv.Packages) == 0 && len(inv.Lockfiles) == 0:
 			w.status = StatusNoLockfile
+		case len(inv.Packages) == 0 && inv.Origin == originBuild && !slices.ContainsFunc(inv.Lockfiles, func(i lockfile.Info) bool { return i.Error == "" }):
+			// every lockfile of the build's tree was refused
+			w.status, w.note = StatusNoLockfile, fmt.Sprintf(lockfileRefusedNote, inv.Lockfiles[0].Path, inv.Lockfiles[0].Error)
 		}
 	}
 
@@ -339,6 +346,9 @@ func (s *Service) pass(ctx context.Context, due []Target) error {
 		switch w.status {
 		case StatusNoLockfile:
 			st.Note = noLockfileNote
+			if w.note != "" {
+				st.Note = w.note
+			}
 		case StatusOK:
 			current, partial = buildFindings(w.inv, qIndex, refs, records, unloaded, set.ExcludePackages)
 			if partial {

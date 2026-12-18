@@ -337,7 +337,7 @@ type scanSecurityInput struct {
 	clientInfo
 	DryRun bool `query:"dry_run" doc:"Check the request without starting a scan"`
 	Body   *struct {
-		Targets []string `json:"targets,omitempty" maxItems:"100" example:"[\"site:shop\"]" doc:"site:<id or name> or app:<id or name>; empty = every site and app the caller may deploy"`
+		Targets []string `json:"targets,omitempty" maxItems:"100" maxLength:"80" example:"[\"site:shop\"]" doc:"site:<id or name> or app:<id or name>; empty = every site and app the caller may deploy"`
 	}
 }
 

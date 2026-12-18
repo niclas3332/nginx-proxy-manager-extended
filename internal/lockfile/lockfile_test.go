@@ -3,10 +3,14 @@ package lockfile
 import (
 	"bytes"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -328,4 +332,84 @@ func TestYarn(t *testing.T) {
 		t.Fatalf("berry: kind %q err %v", kind, err)
 	}
 	expect(t, "berry", pkgs, "lodash@4.17.21", "resolve@1.22.8")
+}
+
+// noOpenFS fails the test when a file named refused is opened.
+type noOpenFS struct {
+	fstest.MapFS
+	t       *testing.T
+	refused string
+}
+
+func (f noOpenFS) Open(name string) (fs.File, error) {
+	if path.Base(name) == f.refused {
+		f.t.Errorf("%s was opened", name)
+	}
+	return f.MapFS.Open(name)
+}
+
+// TestLockfileEdgeCases: P17a parser and finder fixes.
+func TestLockfileEdgeCases(t *testing.T) {
+	cases := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"pnpm v6 npm alias", func(t *testing.T) {
+			doc := "lockfileVersion: '6.0'\npackages:\n  /alias-name/npm:real@1.0.0:\n    dev: false\n  /react@18.2.0:\n    dev: false\n"
+			_, pkgs, err := Parse("pnpm-lock.yaml", []byte(doc))
+			if err != nil {
+				t.Fatal(err)
+			}
+			expect(t, "pnpm alias", pkgs, "react@18.2.0", "real@1.0.0")
+		}},
+		{"bun.lock malformed entry", func(t *testing.T) {
+			doc := `{"lockfileVersion": 1, "packages": {"bad": {"x": 1}, "lodash": ["lodash@4.17.21", "", {}, "sha512-x"],}}`
+			_, pkgs, err := Parse("bun.lock", []byte(doc))
+			if err != nil {
+				t.Fatal(err)
+			}
+			expect(t, "bun", pkgs, "lodash@4.17.21")
+		}},
+		{"yarn dist tag starting with git", func(t *testing.T) {
+			doc := "foo@github-tag:\n  version \"1.2.3\"\n\nbar@git+https://example.test/bar.git:\n  version \"2.0.0\"\n"
+			_, pkgs, err := Parse("yarn.lock", []byte(doc))
+			if err != nil {
+				t.Fatal(err)
+			}
+			expect(t, "yarn", pkgs, "foo@1.2.3")
+		}},
+		{"bun.lockb refused without reading", func(t *testing.T) {
+			fsys := noOpenFS{MapFS: fstest.MapFS{"bun.lockb": {Data: []byte{0, 1, 2}}}, t: t, refused: "bun.lockb"}
+			files, infos, err := FindFS(fsys, "")
+			if err != nil || len(files) != 0 || len(infos) != 1 || !strings.Contains(infos[0].Error, "--save-text-lockfile") {
+				t.Fatalf("got %v %+v %v", files, infos, err)
+			}
+		}},
+		{"refused root npm lockfile falls back", func(t *testing.T) {
+			root := t.TempDir()
+			write(t, filepath.Join(root, "node_modules/.package-lock.json"), "{}")
+			f, err := os.Create(filepath.Join(root, "package-lock.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Truncate(MaxFileBytes + 1); err != nil {
+				t.Fatal(err)
+			}
+			f.Close()
+			files, infos, err := FindDir(root, true)
+			if err != nil || len(files) != 1 || files[0].Path != "node_modules/.package-lock.json" || len(infos) != 1 {
+				t.Fatalf("got %v %+v %v", paths(files), infos, err)
+			}
+		}},
+		{"yaml comment cost", func(t *testing.T) {
+			data := bytes.Repeat([]byte("# a comment line\n"), (1<<20)/17)
+			lines := bytes.Count(data, []byte("\n"))
+			if c := YAMLCost(data, 1<<30); c < 4*lines {
+				t.Fatalf("cost %d for %d comment lines, want at least %d", c, lines, 4*lines)
+			}
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, c.run)
+	}
 }

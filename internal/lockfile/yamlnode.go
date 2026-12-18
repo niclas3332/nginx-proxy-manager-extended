@@ -17,7 +17,7 @@ var errYAMLAlias = errors.New("YAML aliases are not supported")
 const MaxYAMLCost = 1_200_000
 
 // YAMLCost is a linear upper estimate of the yaml.Node count of data: 2 per ':' and ',' (a pair is two
-// nodes), 3 per '?', 1 per bracket, '-', tag, anchor and line break, plus 1 per 32 bytes for the scalar
+// nodes), 3 per '?', 4 per '#', 1 per bracket, '-', tag, anchor and line break, plus 1 per 32 bytes for the scalar
 // text. It stops counting above limit. Call it before any yaml.Unmarshal, also into a yaml.Node.
 func YAMLCost(data []byte, limit int) int {
 	n := 1 + len(data)/32
@@ -27,6 +27,8 @@ func YAMLCost(data []byte, limit int) int {
 			n += 2
 		case '?':
 			n += 3
+		case '#':
+			n += 4 // a comment line costs yaml.v3 more than its bytes (comments are kept on the nodes)
 		case '[', ']', '{', '}', '-', '!', '&', '\n':
 			n++
 		default:

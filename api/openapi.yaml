@@ -8544,6 +8544,7 @@ components:
           examples:
             - - site:shop
           items:
+            maxLength: 80
             type: string
           maxItems: 100
           type:

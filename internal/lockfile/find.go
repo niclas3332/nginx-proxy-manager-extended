@@ -48,6 +48,9 @@ func (b *budget) admit(size int64) string {
 	return ""
 }
 
+// bunBinary is the refusal of a bun.lockb (binary; refused by name without reading it).
+func bunBinary(p string) *Info { return &Info{Path: p, Kind: "bun", Error: bunBinaryMessage} }
+
 // FindDir reads the lockfiles of a version root per Rulings 2 and 6: names of Names in "." and ".npme",
 // and for app versions (app=true) "node_modules/.package-lock.json" when "." has no npm lockfile.
 // Refused candidates come back as Info with Error (no File). Missing root is an error.
@@ -74,15 +77,16 @@ func FindDir(root string, app bool) ([]File, []Info, error) {
 	var b budget
 	rootNpm := false
 
+	// try reports whether p was read (a refused candidate is not).
 	try := func(p string) bool {
-		f, info, exists := readRootFile(r, p, &b)
+		f, info, _ := readRootFile(r, p, &b)
 		if f != nil {
 			files = append(files, *f)
 		}
 		if info != nil {
 			infos = append(infos, *info)
 		}
-		return exists
+		return f != nil
 	}
 
 	for _, dir := range []string{".", ".npme"} {
@@ -94,8 +98,8 @@ func FindDir(root string, app bool) ([]File, []Info, error) {
 			if dir != "." {
 				p = dir + "/" + name
 			}
-			exists := try(p)
-			if exists && dir == "." && (name == "package-lock.json" || name == "npm-shrinkwrap.json") {
+			// a refused root npm lockfile does not hide node_modules/.package-lock.json
+			if read := try(p); read && dir == "." && (name == "package-lock.json" || name == "npm-shrinkwrap.json") {
 				rootNpm = true
 			}
 		}
@@ -122,6 +126,9 @@ func readRootFile(r *os.Root, p string, b *budget) (file *File, info *Info, exis
 		return nil, &Info{Path: p, Error: "cannot read lockfile"}, true
 	}
 	refuse := func(msg string) (*File, *Info, bool) { return nil, &Info{Path: p, Error: msg}, true }
+	if path.Base(p) == "bun.lockb" {
+		return nil, bunBinary(p), true // refused by name, never read
+	}
 	if !fi.Mode().IsRegular() {
 		return refuse(errNotRegular)
 	}
@@ -188,6 +195,10 @@ func FindFS(fsys fs.FS, dirs ...string) ([]File, []Info, error) {
 				continue
 			}
 			refuse := func(msg string) { infos = append(infos, Info{Path: p, Error: msg}) }
+			if name == "bun.lockb" {
+				infos = append(infos, *bunBinary(p)) // refused by name, never read
+				continue
+			}
 			if !fi.Mode().IsRegular() {
 				refuse(errNotRegular)
 				continue

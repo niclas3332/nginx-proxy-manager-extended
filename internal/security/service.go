@@ -177,28 +177,54 @@ func (s *Service) Run(ctx context.Context) {
 		next = time.Now().Add(tickInterval)
 		timer.Reset(tickInterval)
 	}
+	// hook handles one queued op; false: npme stops (the drain has recorded the rest).
+	hook := func(op hookOp) bool {
+		if ctx.Err() == nil {
+			err := s.handleHook(ctx, op)
+			if err == nil || ctx.Err() == nil {
+				if err != nil {
+					s.log.Error("security hook failed", "target_kind", op.kind, "target_id", op.id, "error", err)
+				}
+				schedule(debounce)
+				return true
+			}
+		}
+		// taken (select picks a ready case at random) or interrupted after the stop: the drain records it
+		s.drain(ctx, &op)
+		return false
+	}
+	// queued handles the queued ops before a tick: a tick must not build a files inventory for a version whose
+	// VersionReady (with the build's lockfiles) is still waiting.
+	queued := func() bool {
+		for {
+			select {
+			case op := <-s.hooks:
+				if !hook(op) {
+					return false
+				}
+			default:
+				return true
+			}
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			s.drain(ctx, nil)
 			return
 		case op := <-s.hooks:
-			if ctx.Err() == nil {
-				err := s.handleHook(ctx, op)
-				if err == nil || ctx.Err() == nil {
-					if err != nil {
-						s.log.Error("security hook failed", "target_kind", op.kind, "target_id", op.id, "error", err)
-					}
-					schedule(debounce)
-					continue
-				}
+			if !hook(op) {
+				return
 			}
-			// taken (select picks a ready case at random) or interrupted after the stop: the drain records it
-			s.drain(ctx, &op)
-			return
 		case <-s.wake:
+			if !queued() {
+				return
+			}
 			run()
 		case <-timer.C:
+			if !queued() {
+				return
+			}
 			run()
 		}
 	}
@@ -337,6 +363,10 @@ func (s *Service) Overview(ctx context.Context, allow func(kind, id string) bool
 	if err != nil {
 		return Overview{}, err
 	}
+	sums, err := s.repo.ListInventorySummaries(ctx, s.st.DB)
+	if err != nil {
+		return Overview{}, err
+	}
 	byKey := map[string]TargetState{}
 	for _, st := range states {
 		byKey[st.Kind+":"+st.ID] = st
@@ -353,14 +383,8 @@ func (s *Service) Overview(ctx context.Context, allow func(kind, id string) bool
 			st = TargetState{Kind: t.Kind, ID: t.ID, Status: StatusPending}
 		}
 		v := TargetView{Target: t, State: st, Lockfiles: []lockfile.Info{}, Counts: copyCounts(counts[key])}
-		if t.VersionID != "" {
-			inv, ok, err := s.repo.Inventory(ctx, s.st.DB, t.Kind, t.VersionID)
-			if err != nil {
-				return Overview{}, err
-			}
-			if ok && inv.Lockfiles != nil {
-				v.Lockfiles = inv.Lockfiles
-			}
+		if sum, ok := sums[t.Kind+":"+t.VersionID]; ok && t.VersionID != "" && sum.Lockfiles != nil {
+			v.Lockfiles = sum.Lockfiles
 		}
 		for sev, n := range v.Counts {
 			ov.Counts[sev] += n

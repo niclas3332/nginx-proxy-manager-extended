@@ -124,6 +124,9 @@ func parsePnpm(data []byte) ([]Package, error) {
 			if major == "5" {
 				name, ver, ok = splitPnpmV5(rest)
 			} else {
+				if i := strings.Index(rest, "/npm:"); i > 0 { // npm alias "<alias>/npm:<real>@<version>"
+					rest = rest[i+len("/npm:"):]
+				}
 				name, ver, ok = splitNameAtVersion(cutAt(rest, "("))
 			}
 		default:

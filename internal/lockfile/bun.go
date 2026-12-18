@@ -8,15 +8,16 @@ import (
 
 func parseBun(data []byte) ([]Package, error) {
 	var l struct {
-		Packages map[string][]json.RawMessage `json:"packages"`
+		Packages map[string]json.RawMessage `json:"packages"`
 	}
 	if err := json.Unmarshal(stripJSONC(data), &l); err != nil {
 		return nil, jsonErr("bun", err)
 	}
 	var out []Package
-	for _, entry := range l.Packages {
-		if len(entry) == 0 {
-			continue
+	for _, raw := range l.Packages {
+		var entry []json.RawMessage
+		if json.Unmarshal(raw, &entry) != nil || len(entry) == 0 {
+			continue // a malformed entry is skipped, the others are read
 		}
 		var spec string
 		if json.Unmarshal(entry[0], &spec) != nil {
