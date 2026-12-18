@@ -24,6 +24,7 @@ const cloneNamespaces = unix.CLONE_NEWNS | unix.CLONE_NEWUTS | unix.CLONE_NEWIPC
 const (
 	ipprotoSCTP  = 132
 	ipprotoMPTCP = 262
+	netlinkRoute = 0 // NETLINK_ROUTE: interface and address lists (getifaddrs, getaddrinfo with AI_ADDRCONFIG)
 )
 
 // allowedPersonas are the personality(2) values Docker's default profile allows: PER_LINUX, PER_LINUX32, UNAME26,
@@ -48,10 +49,12 @@ type step struct {
 }
 
 // filterProgram returns the seccomp program for the build architecture: foreign arch (and x32 on amd64) → kill the
-// process; clone3 → ENOSYS (glibc falls back to clone); clone with namespace flags → EPERM; socket of the AF_ALG or
-// AF_VSOCK family or with the MPTCP or SCTP protocol → EPERM; personality other than allowedPersonas → EPERM; the deny
-// table (also link and linkat) → EPERM; everything else is allowed. The kernel reads the socket family and the
-// persona as 32-bit values, so the low word of the argument is the whole value.
+// process; clone3 → ENOSYS (glibc falls back to clone); clone with namespace flags → EPERM; socket and socketpair
+// only for the families AF_UNIX, AF_INET and AF_INET6 (not with the MPTCP or SCTP protocol) and AF_NETLINK with
+// NETLINK_ROUTE, every other family or protocol → EPERM (an allow list like Docker's newer default profile);
+// personality other than allowedPersonas → EPERM; the deny table (also link and linkat) → EPERM; everything else is
+// allowed. The kernel reads the socket family, the protocol and the persona as 32-bit values, so the low word of the
+// argument is the whole value.
 func filterProgram() ([]bpf.RawInstruction, error) {
 	jeq := func(v uint32, target string) step {
 		return step{ins: bpf.JumpIf{Cond: bpf.JumpEqual, Val: v}, jt: target}
@@ -68,6 +71,7 @@ func filterProgram() ([]bpf.RawInstruction, error) {
 		jeq(uint32(sysClone3), "enosys"),
 		jeq(uint32(sysClone), "clone"),
 		jeq(uint32(sysSocket), "socket"),
+		jeq(uint32(sysSocketpair), "socket"),
 		jeq(uint32(sysPersonality), "personality"),
 	)
 	for _, nr := range denyEPERM {
@@ -79,12 +83,18 @@ func filterProgram() ([]bpf.RawInstruction, error) {
 		step{ins: bpf.JumpIf{Cond: bpf.JumpBitsSet, Val: cloneNamespaces}, jt: "eperm"},
 		step{ins: bpf.RetConstant{Val: retAllow}},
 		step{label: "socket", ins: bpf.LoadAbsolute{Off: offArg0, Size: 4}},
-		jeq(unix.AF_ALG, "eperm"),
-		jeq(unix.AF_VSOCK, "eperm"),
-		step{ins: bpf.LoadAbsolute{Off: offArg2, Size: 4}},
+		jeq(unix.AF_UNIX, "allow"),
+		jeq(unix.AF_INET, "inet"),
+		jeq(unix.AF_INET6, "inet"),
+		jeq(unix.AF_NETLINK, "netlink"),
+		step{ins: bpf.RetConstant{Val: retEPERM}},
+		step{label: "inet", ins: bpf.LoadAbsolute{Off: offArg2, Size: 4}},
 		jeq(ipprotoMPTCP, "eperm"),
 		jeq(ipprotoSCTP, "eperm"),
 		step{ins: bpf.RetConstant{Val: retAllow}},
+		step{label: "netlink", ins: bpf.LoadAbsolute{Off: offArg2, Size: 4}},
+		jeq(netlinkRoute, "allow"),
+		step{ins: bpf.RetConstant{Val: retEPERM}},
 		step{label: "personality", ins: bpf.LoadAbsolute{Off: offArg0, Size: 4}},
 	)
 	for _, v := range allowedPersonas {

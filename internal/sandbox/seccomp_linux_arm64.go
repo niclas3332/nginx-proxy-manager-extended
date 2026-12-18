@@ -9,6 +9,7 @@ const (
 	sysClone       = unix.SYS_CLONE
 	sysClone3      = unix.SYS_CLONE3
 	sysSocket      = unix.SYS_SOCKET
+	sysSocketpair  = unix.SYS_SOCKETPAIR
 	sysPersonality = unix.SYS_PERSONALITY
 )
 
