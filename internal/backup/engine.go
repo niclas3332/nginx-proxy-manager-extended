@@ -255,8 +255,8 @@ func (e *Engine) Create(ctx context.Context, o CreateOptions) (Info, error) {
 	if err := part.Sync(); err != nil {
 		return Info{}, err
 	}
-	final := filepath.Join(e.Paths.BackupDir, name)
-	if err := os.Rename(partPath, final); err != nil {
+	name, err = e.install(partPath, created, o.Kind)
+	if err != nil {
 		return Info{}, err
 	}
 	ok = true
@@ -394,29 +394,55 @@ func (e *Engine) Adopt(tmpPath string, m Manifest) (Info, error) {
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
 		return Info{}, err
 	}
-	base := "npme-" + created.Format(nameTimeLayout) + "-uploaded"
+	name, err := e.install(tmpPath, created, "uploaded")
+	if err != nil {
+		return Info{}, err
+	}
+	info := Info{Name: name, Kind: "uploaded", CreatedAt: created, SizeBytes: n, SHA256: hex.EncodeToString(h.Sum(nil)),
+		NPMEVersion: m.NPMEVersion, ConfigSchema: m.ConfigSchema, AnalyticsSchema: m.AnalyticsSchema,
+		IncludesAnalytics: m.AnalyticsSchema > 0, Sites: m.Sites, Valid: true}
+	if err := e.writeSidecar(info); err != nil {
+		e.log().Warn("backup: write listing file failed", "name", name, "err", err)
+		info.Valid = false
+	}
+	return info, nil
+}
+
+// install moves src to a final backup name without replacing an existing file: the name is claimed with an O_EXCL
+// placeholder first, the next suffix is tried on EEXIST.
+func (e *Engine) install(src string, created time.Time, kind string) (string, error) {
+	base := "npme-" + created.Format(nameTimeLayout) + "-" + kind
 	for i := 1; i <= 999; i++ {
 		name := base + Ext
 		if i > 1 {
 			name = base + "-" + strconv.Itoa(i) + Ext
 		}
 		final := filepath.Join(e.Paths.BackupDir, name)
-		if _, err := os.Lstat(final); err == nil {
+		f, err := os.OpenFile(final, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, fs.ErrExist) {
 			continue
 		}
-		if err := os.Rename(tmpPath, final); err != nil {
-			return Info{}, err
+		if err != nil {
+			return "", err
 		}
-		info := Info{Name: name, Kind: "uploaded", CreatedAt: created, SizeBytes: n, SHA256: hex.EncodeToString(h.Sum(nil)),
-			NPMEVersion: m.NPMEVersion, ConfigSchema: m.ConfigSchema, AnalyticsSchema: m.AnalyticsSchema,
-			IncludesAnalytics: m.AnalyticsSchema > 0, Sites: m.Sites, Valid: true}
-		if err := e.writeSidecar(info); err != nil {
-			e.log().Warn("backup: write listing file failed", "name", name, "err", err)
-			info.Valid = false
+		_ = f.Close()
+		if err := os.Rename(src, final); err != nil {
+			_ = os.Remove(final)
+			return "", err
 		}
-		return info, nil
+		return name, nil
 	}
-	return Info{}, errors.New("backup: no free file name")
+	return "", errors.New("backup: no free file name")
+}
+
+// nameOrder returns the time text and numeric suffix (base = 1) of a backup name.
+func nameOrder(name string) (string, int) {
+	mm := nameRe.FindStringSubmatch(name)
+	n := 1
+	if mm[3] != "" {
+		n, _ = strconv.Atoi(mm[3][1:])
+	}
+	return mm[1], n
 }
 
 // Path returns the file path of a backup, or ErrNotFound.
@@ -486,10 +512,12 @@ func (e *Engine) List() ([]Info, error) {
 		out = append(out, e.info(d.Name(), fi.Size()))
 	}
 	sort.Slice(out, func(i, j int) bool {
-		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
-			return out[i].CreatedAt.After(out[j].CreatedAt)
+		ti, ni := nameOrder(out[i].Name)
+		tj, nj := nameOrder(out[j].Name)
+		if ti != tj {
+			return ti > tj
 		}
-		return out[i].Name > out[j].Name
+		return ni > nj
 	})
 	return out, nil
 }
@@ -514,6 +542,9 @@ func (e *Engine) Delete(name string) error {
 
 // Prune deletes the scheduled backups beyond the newest keep and returns their names. Other kinds stay.
 func (e *Engine) Prune(keep int) ([]string, error) {
+	if keep < 1 {
+		keep = 1
+	}
 	all, err := e.List()
 	if err != nil {
 		return nil, err

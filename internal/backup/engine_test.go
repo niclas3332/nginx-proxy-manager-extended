@@ -166,6 +166,26 @@ func TestCreateBackup(t *testing.T) {
 		t.Fatalf("adopt: %+v %v", ad, err)
 	}
 
+	// same second: the second name gets a suffix, nothing is replaced, the newer one sorts first
+	c1, err := e.Create(ctx, CreateOptions{Kind: "scheduled"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2, err := e.Create(ctx, CreateOptions{Kind: "scheduled"})
+	if err != nil || c2.Name == c1.Name || !strings.HasSuffix(c2.Name, "-2.npmebak") {
+		t.Fatalf("same second: %v %v", c2.Name, err)
+	}
+	if all, _ := e.List(); all[0].Name != c2.Name {
+		t.Fatalf("order: %v", all[0].Name)
+	}
+	// keep < 1 keeps one scheduled backup
+	if _, err := e.Prune(0); err != nil {
+		t.Fatal(err)
+	}
+	if all, _ := e.List(); len(all) != 4 || all[0].Name != c2.Name && all[1].Name != c2.Name {
+		t.Fatalf("prune(0): %+v", all)
+	}
+
 	// storage full leaves nothing behind
 	e.Free = func(string) (int64, error) { return 1 << 20, nil }
 	if _, err := e.Create(ctx, CreateOptions{Kind: "manual"}); !errors.Is(err, ErrStorageFull) {
