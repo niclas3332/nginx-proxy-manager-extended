@@ -118,3 +118,177 @@ func msTime(ms int64) time.Time {
 	}
 	return time.UnixMilli(ms).UTC()
 }
+
+// querier is *sql.DB or *sql.Tx.
+type querier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// countActiveGrants counts OAuth grants that are neither revoked nor expired.
+func (s *Service) countActiveGrants(ctx context.Context, q querier) (int, error) {
+	var n int
+	err := q.QueryRowContext(ctx, s.st.Rebind("SELECT COUNT(*) FROM api_tokens t WHERE "+activeGrant),
+		s.now().UTC().UnixMilli()).Scan(&n)
+	return n, err
+}
+
+// insertPair stores a new access token (1 h) and refresh token (until the grant expires, at most 30 days).
+func (s *Service) insertPair(ctx context.Context, tx *sql.Tx, grantID, resource string, now, grantExpiry time.Time) (TokenResponse, error) {
+	ins := s.st.Rebind("INSERT INTO oauth_tokens (id, grant_id, kind, secret_hash, resource, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+	aid, access, ahash := newOpaque(accessPrefix)
+	if _, err := tx.ExecContext(ctx, ins, aid, grantID, kindAccess, ahash, resource, now.UnixMilli(), now.Add(accessTTL).UnixMilli()); err != nil {
+		return TokenResponse{}, err
+	}
+	rid, refresh, rhash := newOpaque(refreshPrefix)
+	rexp := min(now.Add(refreshIdle).UnixMilli(), grantExpiry.UnixMilli())
+	if _, err := tx.ExecContext(ctx, ins, rid, grantID, kindRefresh, rhash, resource, now.UnixMilli(), rexp); err != nil {
+		return TokenResponse{}, err
+	}
+	return TokenResponse{AccessToken: access, TokenType: "Bearer", ExpiresIn: int(accessTTL / time.Second), RefreshToken: refresh}, nil
+}
+
+// upsertClient writes the row of a CIMD client (for the Tokens page; G10) or records the use of a DCR client.
+func (s *Service) upsertClient(ctx context.Context, tx *sql.Tx, c Client, now time.Time) error {
+	if c.Kind != KindCIMD {
+		_, err := tx.ExecContext(ctx, s.st.Rebind("UPDATE oauth_clients SET last_used_at = ? WHERE id = ?"), now.UnixMilli(), c.ID)
+		return err
+	}
+	uris, err := json.Marshal(c.RedirectURIs)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, s.st.Rebind(
+		"INSERT INTO oauth_clients (id, kind, name, client_uri, redirect_uris, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?) "+
+			"ON CONFLICT (id) DO UPDATE SET name = excluded.name, client_uri = excluded.client_uri, "+
+			"redirect_uris = excluded.redirect_uris, last_used_at = excluded.last_used_at"),
+		c.ID, KindCIMD, c.Name, c.ClientURI, string(uris), now.UnixMilli(), now.UnixMilli())
+	return err
+}
+
+type tokenRow struct {
+	id, grantID, hash, resource string
+	expiresAt, usedAt           int64
+}
+
+// tokenRow loads an access or refresh token row by ID.
+func (s *Service) tokenRow(ctx context.Context, kind, id string) (tokenRow, bool, error) {
+	r := tokenRow{id: id}
+	err := s.st.DB.QueryRowContext(ctx, s.st.Rebind(
+		"SELECT grant_id, secret_hash, resource, expires_at, used_at FROM oauth_tokens WHERE id = ? AND kind = ?"), id, kind).
+		Scan(&r.grantID, &r.hash, &r.resource, &r.expiresAt, &r.usedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return tokenRow{}, false, nil
+	}
+	return r, err == nil, err
+}
+
+type grantRow struct {
+	clientID  string
+	expiresAt time.Time
+	revoked   bool
+}
+
+func (g grantRow) active(now time.Time) bool { return !g.revoked && now.Before(g.expiresAt) }
+
+// grantRow loads the OAuth grant row (api_tokens kind oauth).
+func (s *Service) grantRow(ctx context.Context, id string) (grantRow, bool, error) {
+	var (
+		g       grantRow
+		exp     sql.NullInt64
+		revoked sql.NullInt64
+	)
+	err := s.st.DB.QueryRowContext(ctx, s.st.Rebind(
+		"SELECT oauth_client_id, expires_at, revoked_at FROM api_tokens WHERE id = ? AND kind = 'oauth'"), id).
+		Scan(&g.clientID, &exp, &revoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return grantRow{}, false, nil
+	}
+	if err != nil {
+		return grantRow{}, false, err
+	}
+	g.expiresAt, g.revoked = time.UnixMilli(exp.Int64).UTC(), revoked.Valid
+	return g, true, nil
+}
+
+// grantScopes returns the scopes of a grant, sorted.
+func (s *Service) grantScopes(ctx context.Context, tx *sql.Tx, grantID string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, s.st.Rebind("SELECT DISTINCT scope FROM token_grants WHERE token_id = ? ORDER BY scope"), grantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var sc string
+		if err := rows.Scan(&sc); err != nil {
+			return nil, err
+		}
+		out = append(out, sc)
+	}
+	return out, rows.Err()
+}
+
+// noGrant is the SQL condition of a client without a grant that is not revoked.
+const noGrant = "NOT EXISTS (SELECT 1 FROM api_tokens t WHERE t.kind = 'oauth' AND t.oauth_client_id = oauth_clients.id AND t.revoked_at IS NULL)"
+
+// prune deletes expired tokens and the tokens of revoked or expired grants, DCR clients without a grant after 24 h,
+// CIMD client rows without a grant, the oldest DCR clients without a grant while there are 200 or more, and expired
+// state in memory (Rulings 14, 20).
+func (s *Service) prune(ctx context.Context) error {
+	now := s.now()
+	ms := now.UTC().UnixMilli()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{"DELETE FROM oauth_tokens WHERE expires_at <= ?", []any{ms}},
+		{"DELETE FROM oauth_tokens WHERE grant_id IN (SELECT id FROM api_tokens WHERE revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= ?))", []any{ms}},
+		{"DELETE FROM oauth_clients WHERE kind = 'dcr' AND created_at <= ? AND " + noGrant, []any{now.Add(-24 * time.Hour).UnixMilli()}},
+		{"DELETE FROM oauth_clients WHERE kind = 'cimd' AND " + noGrant, nil},
+	} {
+		if _, err := s.st.DB.ExecContext(ctx, s.st.Rebind(q.sql), q.args...); err != nil {
+			return err
+		}
+	}
+	n, err := s.countDCR(ctx)
+	if err != nil {
+		return err
+	}
+	if n >= maxDCRClients {
+		rows, err := s.st.DB.QueryContext(ctx, s.st.Rebind(
+			"SELECT id FROM oauth_clients WHERE kind = 'dcr' AND "+noGrant+" ORDER BY created_at, id LIMIT ?"), n-maxDCRClients+1)
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		_ = rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if _, err := s.st.DB.ExecContext(ctx, s.st.Rebind("DELETE FROM oauth_clients WHERE id = ?"), id); err != nil {
+				return err
+			}
+		}
+	}
+	s.mu.Lock()
+	s.pruneLocked(now)
+	for id, e := range s.cimdCache {
+		if !now.Before(e.expires) {
+			delete(s.cimdCache, id)
+		}
+	}
+	s.mu.Unlock()
+	for _, w := range []*window{s.registrations, s.authorizes, s.tokenFails} {
+		w.sweep(now)
+	}
+	return nil
+}

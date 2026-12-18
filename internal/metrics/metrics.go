@@ -65,6 +65,8 @@ type Metrics struct {
 
 	securityScans *prometheus.CounterVec
 
+	oauthTokens *prometheus.CounterVec
+
 	backupRuns        *prometheus.CounterVec
 	backupLastSuccess prometheus.Gauge
 	backupLastSize    prometheus.Gauge
@@ -205,6 +207,10 @@ func New() *Metrics {
 			Name: "npme_security_scans_total",
 			Help: "Vulnerability scans of sites and apps, by result (ok, failed).",
 		}, []string{"result"}),
+		oauthTokens: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_oauth_tokens_issued_total",
+			Help: "OAuth access and refresh token pairs issued for /mcp, by grant type (authorization_code, refresh_token).",
+		}, []string{"grant_type"}),
 		backupRuns: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "npme_backup_runs_total",
 			Help: "Finished backups by kind (manual, scheduled, pre_restore) and result (success, failed).",
@@ -239,6 +245,9 @@ func New() *Metrics {
 	}
 	for _, r := range []string{"ok", "failed"} {
 		m.securityScans.WithLabelValues(r)
+	}
+	for _, g := range []string{"authorization_code", "refresh_token"} {
+		m.oauthTokens.WithLabelValues(g)
 	}
 	for _, r := range []string{"accepted", "ignored", "bad_signature", "unknown", "rate_limited"} {
 		m.gitWebhooks.WithLabelValues(r)
@@ -288,7 +297,7 @@ func New() *Metrics {
 		m.siteDeploys, m.siteReleaseChecks,
 		m.appRestarts, m.appBuilds, m.appGuardStops,
 		m.builds, m.buildDuration, m.gitPolls, m.gitWebhooks,
-		m.securityScans,
+		m.securityScans, m.oauthTokens,
 	)
 	return m
 }
@@ -513,6 +522,9 @@ func (m *Metrics) RegisterBuilds(queueLen func() float64, previews func() map[st
 		}})
 	}
 }
+
+// OAuthTokenIssued counts one issued OAuth token pair: grant type authorization_code or refresh_token.
+func (m *Metrics) OAuthTokenIssued(grantType string) { m.oauthTokens.WithLabelValues(grantType).Inc() }
 
 // SecurityScan counts one vulnerability scan of a site or app: result ok or failed.
 func (m *Metrics) SecurityScan(result string) { m.securityScans.WithLabelValues(result).Inc() }

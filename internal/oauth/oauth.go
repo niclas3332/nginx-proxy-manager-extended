@@ -14,6 +14,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
@@ -41,6 +42,8 @@ type Options struct {
 	Tokens *authz.Tokens
 	Events events.Publisher // nil = events.Nop{}
 	Audit  AuditFunc        // nil = no audit
+	// Metrics counts issued tokens (npme_oauth_tokens_issued_total); nil = none.
+	Metrics *metrics.Metrics
 	// CIMDClient fetches client metadata documents; nil = SafeClient(Version).
 	CIMDClient *http.Client
 	Now        func() time.Time
@@ -54,6 +57,7 @@ type Service struct {
 	tokens  *authz.Tokens
 	events  events.Publisher
 	audit   AuditFunc
+	metrics *metrics.Metrics
 	cimd    *http.Client
 	now     func() time.Time
 	log     *slog.Logger
@@ -61,8 +65,12 @@ type Service struct {
 
 	mu        sync.Mutex
 	cimdCache map[string]cimdEntry
+	requests  map[string]*Request // pending authorization requests by ID
+	codes     map[string]*code    // authorization codes by SHA-256 of the code
 
 	registrations *window // DCR per IP
+	authorizes    *window // authorize calls per IP
+	tokenFails    *window // failed token requests per IP
 }
 
 // New returns the service.
@@ -83,15 +91,20 @@ func New(o Options) *Service {
 		o.CIMDClient = SafeClient(o.Version)
 	}
 	return &Service{
-		st: o.Store, tokens: o.Tokens, events: o.Events, audit: o.Audit, cimd: o.CIMDClient,
+		st: o.Store, tokens: o.Tokens, events: o.Events, audit: o.Audit, metrics: o.Metrics, cimd: o.CIMDClient,
 		now: o.Now, log: o.Log, version: o.Version,
-		cimdCache:     map[string]cimdEntry{},
+		cimdCache: map[string]cimdEntry{}, requests: map[string]*Request{}, codes: map[string]*code{},
 		registrations: newWindow(registrationsPerHour, time.Hour),
+		authorizes:    newWindow(authorizesPerMinute, time.Minute),
+		tokenFails:    newWindow(tokenFailures, tokenFailWindow),
 	}
 }
 
 const (
 	registrationsPerHour = 10
+	authorizesPerMinute  = 20
+	tokenFailures        = 20
+	tokenFailWindow      = 15 * time.Minute
 	// maxWindowKeys bounds the memory of one limiter; a new address beyond it is refused until old entries expire.
 	maxWindowKeys = 10000
 )
