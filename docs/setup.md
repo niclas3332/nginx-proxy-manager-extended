@@ -289,11 +289,12 @@ Instead of uploading, npme can fetch your repository, build it and deploy every 
    - **Public repository**: nothing else to do.
    - **Deploy key (SSH)**: for a private repository with an SSH URL such as `git@github.com:owner/repo.git`. Click **Continue**: npme shows a deploy key. Add it to the repository as a read-only deploy key (the page lists the steps for GitHub, GitLab, Gitea and Forgejo), then click **I added the key**.
    - **Access token (https)**: for a private repository with an https URL. Create a token that can only read this repository (the page lists the steps) and paste it.
-3. Click **Continue**. npme connects and shows **Connected** with the branches. For your own git server it first asks you to trust its key: compare the fingerprint with `ssh-keygen -lf` on the server and click **Trust this key**.
-4. The next steps show what npme detected (framework, package manager, Node.js version, output folder), how often it checks for new commits, and previews of other branches. The defaults fit most projects: click **Continue** until **Finish and build**. The first build starts; **Show builds** opens its live log.
+3. Click **Continue**. npme tests the connection when the step opens and shows **Connected** with the branches; then click **Continue** again. For your own git server it first asks you to trust its key: compare the fingerprint with `ssh-keygen -lf` on the server and click **Trust this key**.
+   If you use an access token with an `http://` URL, npme warns you: the token would be sent without encryption.
+4. The next steps show what npme detected (framework, package manager, Node.js version, output folder), how often it checks for new commits and whether it builds on push (**Build on push (webhook)**, see below), and previews of other branches. The defaults fit most projects: click **Continue** until **Finish and build**. The first build starts; **Show builds** opens its live log.
 5. Put the site or app on a domain as in the steps above, if it has no host yet.
 
-npme checks the production branch for new commits every 2 minutes; nothing has to be reachable from the internet. To build right when you push, turn on **Build on push (webhook)** on the Git tab (**Edit**). This needs a host with a certificate and the **Deploy endpoint** switch on (**Hosts** → the host → **Deploy endpoint**). npme then shows the webhook URL and the secret once, with the steps for your provider. Details, including previews, are in the [README](../README.md#deploying-from-git).
+npme checks the production branch for new commits every 2 minutes; nothing has to be reachable from the internet. To build right when you push, turn on **Build on push (webhook)** in the wizard's triggers step, or later on the Git tab (**Edit**). This needs a host with a certificate and the **Deploy endpoint** switch on (**Hosts** → the host → **Deploy endpoint**). npme then shows the webhook URL and the secret once, with the steps for your provider. Details, including previews, are in the [README](../README.md#deploying-from-git).
 
 ### Next steps
 

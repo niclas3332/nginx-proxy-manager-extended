@@ -120,11 +120,14 @@ e2e-down:
 	docker rm -fv npme-e2e
 
 # gitserve-up serves the repositories of web/e2e/fixtures/git read-only on port 18190 for the git end-to-end tests
-# (the containers reach it as host.docker.internal through --add-host); gitserve-down stops it. Test tool only.
+# (the containers reach it as host.docker.internal through --add-host); gitserve-down stops it. Test tool only. It
+# listens on 127.0.0.1 (Docker Desktop forwards host.docker.internal there) and on Linux also on the gateway of the
+# Docker bridge (host-gateway), never on all interfaces.
+GITSERVE_LISTEN = 127.0.0.1:18190$(if $(filter Linux,$(shell uname -s)),$(shell gw=$$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null) && [ -n "$$gw" ] && echo ",$$gw:18190"))
 gitserve-up:
 	@mkdir -p bin && rm -rf bin/gitserve-root
 	go build -o bin/gitserve ./internal/gitsrc/gittest/gitserve
-	bin/gitserve -root bin/gitserve-root -fixtures web/e2e/fixtures/git -listen 0.0.0.0:18190 > bin/gitserve.log 2>&1 & echo $$! > bin/gitserve.pid
+	bin/gitserve -root bin/gitserve-root -fixtures web/e2e/fixtures/git -listen '$(GITSERVE_LISTEN)' > bin/gitserve.log 2>&1 & echo $$! > bin/gitserve.pid
 	@for i in $$(seq 30); do curl -sf -o /dev/null "http://127.0.0.1:18190/plain-site.git/info/refs?service=git-upload-pack" && exit 0; \
 		sleep 1; done; echo "gitserve did not start"; cat bin/gitserve.log; exit 1
 

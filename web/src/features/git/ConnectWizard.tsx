@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, CircleCheck, CircleX, PlugZap } from "lucide-react";
+import { ArrowLeft, ArrowRight, CircleCheck, CircleX, PlugZap, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { Link } from "react-router";
@@ -37,6 +37,7 @@ const stepNames = ["Repository", "Access", "Test", "Build", "Triggers", "Preview
 
 const isSshUrl = (u: string) => /^ssh:\/\//i.test(u.trim()) || /^[^@/\s:]+@[^:/\s]+:/.test(u.trim());
 const isHttpsUrl = (u: string) => /^https?:\/\//i.test(u.trim());
+const isPlainHttp = (u: string) => /^http:\/\//i.test(u.trim());
 
 function Steps({ step, skipAccess }: { step: number; skipAccess: boolean }) {
   return (
@@ -189,6 +190,12 @@ export function ConnectWizard({
                 <FormField label="Access token" help="Stored encrypted and never shown again." error={tokenError ?? undefined}>
                   <Input type="password" mono autoComplete="new-password" value={token} onChange={(e) => setToken(e.target.value)} />
                 </FormField>
+                {isPlainHttp(url) && (
+                  <div role="alert" className="flex gap-3 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-3 text-sm">
+                    <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
+                    <p>This URL uses http:// without encryption: the token is sent in clear text. Use https:// if the server offers it.</p>
+                  </div>
+                )}
                 <FormField label="User name" help="Leave empty for x-access-token (GitHub).">
                   <Input mono value={tokenUser} onChange={(e) => setTokenUser(e.target.value)} placeholder="x-access-token" autoComplete="off" />
                 </FormField>

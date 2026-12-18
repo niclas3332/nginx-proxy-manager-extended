@@ -2,7 +2,10 @@
 // every fixture folder into a bare repository <root>/<name>.git with one commit on main and serves the bare
 // repositories read-only over HTTP with the test machine's git http-backend.
 //
-//	go run ./internal/gitsrc/gittest/gitserve -root <tmp dir> -fixtures web/e2e/fixtures/git -listen 0.0.0.0:18190
+//	go run ./internal/gitsrc/gittest/gitserve -root <tmp dir> -fixtures web/e2e/fixtures/git -listen 127.0.0.1:18190
+//
+// -listen takes several addresses separated by commas (make gitserve-up adds the Docker bridge gateway on Linux, so
+// the test containers reach it without the port being open on other networks).
 //
 // POST /_fixture/<name>/commit adds a commit on main that changes CHANGES.txt and answers {"sha": "<new head>"};
 // with ?branch=<name> the commit goes to that branch (created from main when it does not exist).
@@ -15,6 +18,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"net/http/cgi"
 	"os"
@@ -143,7 +147,7 @@ func commit(root, name, branch string) (string, error) {
 func main() {
 	root := flag.String("root", "", "folder for the bare repositories (created, must be empty)")
 	fixtures := flag.String("fixtures", "web/e2e/fixtures/git", "folder with one sub-folder per repository")
-	listen := flag.String("listen", "0.0.0.0:18190", "listen address")
+	listen := flag.String("listen", "127.0.0.1:18190", "listen addresses, separated by commas")
 	flag.Parse()
 	if *root == "" {
 		log.Fatal("gitserve: -root is required")
@@ -205,6 +209,16 @@ func main() {
 		}
 		backend.ServeHTTP(w, r)
 	})
-	log.Printf("gitserve: listening on %s", *listen)
-	log.Fatal(http.ListenAndServe(*listen, mux))
+	addrs := strings.Split(*listen, ",")
+	errc := make(chan error, len(addrs))
+	for _, a := range addrs {
+		a = strings.TrimSpace(a)
+		ln, err := net.Listen("tcp", a)
+		if err != nil {
+			log.Fatalf("gitserve: listen on %s: %v", a, err)
+		}
+		log.Printf("gitserve: listening on %s", a)
+		go func() { errc <- http.Serve(ln, mux) }()
+	}
+	log.Fatal(<-errc)
 }

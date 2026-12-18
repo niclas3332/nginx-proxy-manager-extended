@@ -8,7 +8,7 @@ import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { cn } from "../../lib/cn";
 import { toProblem } from "../../lib/problem";
-import { fetchLogText } from "./api";
+import { fetchLogText, logRefused } from "./api";
 import { appendLines, type Line } from "./log";
 
 /** Lines the page keeps. */
@@ -41,7 +41,7 @@ function useBuildLog(buildId: string) {
   const qc = useQueryClient();
   const [lines, setLines] = useState<Line[]>([]);
   const [state, setState] = useState<
-    "connecting" | "live" | "done" | "waiting"
+    "connecting" | "live" | "done" | "waiting" | "refused"
   >("connecting");
   const [dropped, setDropped] = useState(0);
   const incoming = useRef<Line[]>([]);
@@ -103,8 +103,18 @@ function useBuildLog(buildId: string) {
         if (source.readyState === EventSource.CONNECTING) return;
         source.close();
         es = null;
-        setState("waiting");
-        timer = window.setTimeout(() => !stopped && connect(), RETRY_MS);
+        // Closed: a queued build has no log yet (404, try again); a refused one (401/403) is not tried again.
+        void logRefused(buildId)
+          .catch(() => false)
+          .then((refused) => {
+            if (stopped) return;
+            if (refused) {
+              setState("refused");
+              return;
+            }
+            setState("waiting");
+            timer = window.setTimeout(() => !stopped && connect(), RETRY_MS);
+          });
       };
     };
     connect();
@@ -196,6 +206,8 @@ export function BuildLog({
             <Badge tone="neutral">Finished</Badge>
           ) : log.state === "waiting" ? (
             <Badge tone="warn">Waiting for the build to start</Badge>
+          ) : log.state === "refused" ? (
+            <Badge tone="danger">No access to this log</Badge>
           ) : (
             <Badge tone="accent">Connecting…</Badge>
           )}

@@ -53,6 +53,14 @@ export function useCancelBuild() {
   });
 }
 
+/** Whether reading the log of a build is refused (401/403): a log stream that closed is not opened again then. */
+export async function logRefused(id: string): Promise<boolean> {
+  const { response } = await api.GET("/api/v1/builds/{id}/log", {
+    params: { path: { id }, query: { tail: 1 } },
+  });
+  return response.status === 401 || response.status === 403;
+}
+
 /** The log as plain text (the newest 5000 lines). */
 export async function fetchLogText(
   id: string,
