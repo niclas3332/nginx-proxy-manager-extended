@@ -717,7 +717,8 @@ func TestErrorLogAndBlocks(t *testing.T) {
 }
 
 // TestSiteServing serves a static site through a real nginx: SPA fallback, cache headers, clean URLs, the atomic
-// current switch without reload, symlinks outside the version and the deploy location over plain HTTP.
+// current switch without reload, symlinks outside the version, the deploy and git webhook locations over plain HTTP
+// and a preview host that maps <slug>.<preview domain> to previews/<slug>.
 func TestSiteServing(t *testing.T) {
 	ctx := context.Background()
 	var deploys atomic.Int32
@@ -753,21 +754,24 @@ func TestSiteServing(t *testing.T) {
 		Snippet: `add_header X-Frame-Options "DENY";`, // a server-level header must reach every content response
 	})
 
-	// the deploy location answers 403 over plain HTTP (the default server would answer 404); nothing reaches the socket
+	// the deploy and webhook locations answer 403 over plain HTTP (the default server would answer 404); nothing
+	// reaches the socket
 	n.expectAnswer(t, "http", domain, "/api/deploy", nil, answer{status: http.StatusForbidden})
-	req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d/api/deploy?site=www", n.port), strings.NewReader("archive"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	req.Host = domain
-	req.Header.Set("Authorization", "Bearer npme_example_secret")
-	resp, err := n.client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden || deploys.Load() != 0 {
-		t.Fatalf("POST /api/deploy over HTTP: status %d, %d requests at the deploy socket; want 403 and 0", resp.StatusCode, deploys.Load())
+	for _, path := range []string{"/api/deploy?site=www", "/api/hooks/git/AAAAAAAAAAAAAAAAAAAA-_"} {
+		req, err := http.NewRequest(http.MethodPost, fmt.Sprintf("http://127.0.0.1:%d%s", n.port, path), strings.NewReader("archive"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = domain
+		req.Header.Set("Authorization", "Bearer npme_example_secret")
+		resp, err := n.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden || deploys.Load() != 0 {
+			t.Fatalf("POST %s over HTTP: status %d, %d requests at the deploy socket; want 403 and 0", path, resp.StatusCode, deploys.Load())
+		}
 	}
 
 	// no active version: the SPA fallback ends in 404, not in a redirect cycle (500)
@@ -842,6 +846,35 @@ func TestSiteServing(t *testing.T) {
 	activate("v2")
 	if a := get("/"); a.status != http.StatusOK || a.body != "two" {
 		t.Errorf("/ after the swap: %d %q, want \"two\"", a.status, a.body)
+	}
+
+	// a preview host (no explicit network: local, which the test client is) serves previews/<slug>; the link is
+	// switched like current, without a reload
+	n.createHost(t, hosts.Host{
+		Name: "previews", Kind: hosts.KindSite, Enabled: true, Domains: []string{"*.preview.site.example.test"},
+		Site: &hosts.SiteConfig{SiteID: site.ID, CacheAssets: true, Previews: true},
+	})
+	preview := func(version string) {
+		t.Helper()
+		tmp := filepath.Join(siteDir, "previews", ".feat-tmp")
+		if err := os.MkdirAll(filepath.Dir(tmp), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../versions/"+version, tmp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, filepath.Join(siteDir, "previews", "feat")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	preview("v2")
+	n.expectAnswer(t, "http", "feat.preview.site.example.test", "/", nil, answer{status: http.StatusOK, body: "two"})
+	if a := n.do(t, "http", "nope.preview.site.example.test", "/", nil); a.status != http.StatusNotFound {
+		t.Errorf("unknown preview: %d %q, want 404", a.status, a.body)
+	}
+	preview("v1")
+	if a := n.do(t, "http", "feat.preview.site.example.test", "/", nil); a.status != http.StatusOK || a.body != "one" {
+		t.Errorf("preview after the relink: %d %q, want \"one\"", a.status, a.body)
 	}
 
 	// a symlink inside a version that points outside the sites directory is never followed

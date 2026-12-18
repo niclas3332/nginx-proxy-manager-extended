@@ -4219,6 +4219,8 @@ export interface components {
         HostAppBody: {
             /** @description ID of the app (create-app) */
             app_id: string;
+            /** @description Serve the app's preview instances instead of the production one: https://<slug>.<preview domain>/ reaches the preview <slug>. Needs exactly one wildcard domain *.<preview domain> with at least two labels after *. (for example *.preview.example.com), no deploy_endpoint; network mode empty means local. */
+            previews?: boolean;
             /** @description Default true. Pass WebSocket upgrades to the app (Node.js). */
             websockets?: boolean;
         };
@@ -4230,7 +4232,7 @@ export interface components {
             certificate_id?: string;
             /** Format: date-time */
             created_at: string;
-            /** @description Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id. */
+            /** @description Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only) and git webhooks at https://<domain>/api/hooks/git/<webhook id> (POST, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id; not allowed on a preview host. */
             deploy_endpoint?: boolean;
             /** @description Not allowed for stream hosts */
             domains?: string[] | null;
@@ -4287,7 +4289,7 @@ export interface components {
             app?: components["schemas"]["HostAppBody"];
             /** @description Certificate for HTTPS. Not allowed for stream hosts, required for admin hosts. The host is HTTP-only until the certificate has been issued (an admin host answers 503 until then). */
             certificate_id?: string;
-            /** @description Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id. */
+            /** @description Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only) and git webhooks at https://<domain>/api/hooks/git/<webhook id> (POST, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id; not allowed on a preview host. */
             deploy_endpoint?: boolean;
             /** @description Not allowed for stream hosts */
             domains?: string[] | null;
@@ -4321,6 +4323,8 @@ export interface components {
         HostSiteBody: {
             /** @description Default true. Let browsers cache hashed assets (for example /assets/index-BXk2a9Zq.js) for a year; everything else is revalidated. */
             cache_assets?: boolean;
+            /** @description Serve the site's preview versions instead of the live one: https://<slug>.<preview domain>/ shows the preview <slug>. Needs exactly one wildcard domain *.<preview domain> with at least two labels after *. (for example *.preview.example.com), no deploy_endpoint; network mode empty means local. */
+            previews?: boolean;
             /** @description ID of the static site (create-site) */
             site_id: string;
             /** @description Single-page app: unknown paths show index.html */
@@ -4804,7 +4808,7 @@ export interface components {
              */
             deny?: string;
             /**
-             * @description everyone, local, vpn or custom
+             * @description everyone, local, vpn or custom. Empty on a preview host (site.previews or app.previews): local.
              * @example everyone
              */
             mode: string;

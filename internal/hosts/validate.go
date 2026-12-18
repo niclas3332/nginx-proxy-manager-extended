@@ -260,7 +260,24 @@ func (h *Host) Normalize() error {
 	if h.Kind != KindStream && h.Network.Deny == "" {
 		h.Network.Deny = "403"
 	}
+	if h.Network.Mode == "" && h.previewHost() { // previews are for the owner's network unless widened
+		h.Network.Mode = "local"
+	}
 	return h.Validate()
+}
+
+// previewHost reports whether the host serves preview versions (site.previews or app.previews).
+func (h *Host) previewHost() bool {
+	return (h.Site != nil && h.Site.Previews) || (h.App != nil && h.App.Previews)
+}
+
+// validPreviewDomains checks the domains of a preview host: exactly one wildcard domain *.<preview domain> with at
+// least two labels after "*.", so <slug>.<preview domain> names one preview.
+func validPreviewDomains(domains []string) error {
+	if len(domains) != 1 || !strings.HasPrefix(domains[0], "*.") || !strings.Contains(domains[0][2:], ".") {
+		return invalid("domains", "a preview host needs exactly one wildcard domain *.<preview domain> with at least two labels after *. (for example *.preview.example.com)")
+	}
+	return nil
 }
 
 // Validate checks the host against the allow-lists. Call Normalize first for user input.
@@ -318,6 +335,11 @@ func (h *Host) Validate() error {
 		if len(h.Domains) < 1 || len(h.Domains) > maxDomains {
 			return invalid("domains", "must contain 1 to 100 domains")
 		}
+		if h.previewHost() {
+			if err := validPreviewDomains(h.Domains); err != nil {
+				return err
+			}
+		}
 		for i, d := range h.Domains {
 			if err := ValidDomain(fieldIdx("domains", i), d); err != nil {
 				return err
@@ -348,6 +370,9 @@ func (h *Host) Validate() error {
 		}
 	}
 	if h.DeployEndpoint {
+		if h.previewHost() {
+			return invalid("deploy_endpoint", "not allowed on a preview host: turn it on for a host with a normal domain")
+		}
 		if !inList(string(h.Kind), "proxy", "site", "app", "dead") {
 			return invalid("deploy_endpoint", "only proxy, site, app and 404 hosts can have a deploy endpoint")
 		}

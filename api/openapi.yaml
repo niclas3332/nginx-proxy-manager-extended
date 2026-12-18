@@ -2952,6 +2952,9 @@ components:
         app_id:
           description: ID of the app (create-app)
           type: string
+        previews:
+          description: "Serve the app's preview instances instead of the production one: https://<slug>.<preview domain>/ reaches the preview <slug>. Needs exactly one wildcard domain *.<preview domain> with at least two labels after *. (for example *.preview.example.com), no deploy_endpoint; network mode empty means local."
+          type: boolean
         websockets:
           description: Default true. Pass WebSocket upgrades to the app (Node.js).
           type: boolean
@@ -2973,7 +2976,7 @@ components:
           format: date-time
           type: string
         deploy_endpoint:
-          description: Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id.
+          description: Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only) and git webhooks at https://<domain>/api/hooks/git/<webhook id> (POST, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id; not allowed on a preview host.
           type: boolean
         domains:
           description: Not allowed for stream hosts
@@ -3080,7 +3083,7 @@ components:
           description: Certificate for HTTPS. Not allowed for stream hosts, required for admin hosts. The host is HTTP-only until the certificate has been issued (an admin host answers 503 until then).
           type: string
         deploy_endpoint:
-          description: Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id.
+          description: Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only) and git webhooks at https://<domain>/api/hooks/git/<webhook id> (POST, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id; not allowed on a preview host.
           type: boolean
         domains:
           description: Not allowed for stream hosts
@@ -3142,6 +3145,9 @@ components:
       properties:
         cache_assets:
           description: Default true. Let browsers cache hashed assets (for example /assets/index-BXk2a9Zq.js) for a year; everything else is revalidated.
+          type: boolean
+        previews:
+          description: "Serve the site's preview versions instead of the live one: https://<slug>.<preview domain>/ shows the preview <slug>. Needs exactly one wildcard domain *.<preview domain> with at least two labels after *. (for example *.preview.example.com), no deploy_endpoint; network mode empty means local."
           type: boolean
         site_id:
           description: ID of the static site (create-site)
@@ -4115,7 +4121,7 @@ components:
             - "403"
           type: string
         mode:
-          description: everyone, local, vpn or custom
+          description: "everyone, local, vpn or custom. Empty on a preview host (site.previews or app.previews): local."
           examples:
             - everyone
           type: string

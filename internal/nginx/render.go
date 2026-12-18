@@ -73,6 +73,8 @@ var (
 	// appRefRe and docRootRe are the allow-lists for the app values (from the apps table) that reach a config path.
 	appRefRe  = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 	docRootRe = regexp.MustCompile(`^[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*$`)
+	// slugRe is the allow-list for preview slugs (one DNS label); "-" (the label map's default) never matches.
+	slugRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	// cachedExt is the regex location for static files of a host with caching.
 	cachedExt = `~* \.(css|js|mjs|png|jpe?g|gif|ico|svg|webp|avif|woff2?|ttf)$`
 )
@@ -209,25 +211,46 @@ type adminView struct {
 	ClearAuth bool
 }
 
-// siteView is the server block of a site host: static files from Root (<SitesDir>/<site id>/current).
+// siteView is the server block of a site host: static files from Root (<SitesDir>/<site id>/current, or
+// <SitesDir>/<site id>/previews/$<Preview.Var> on a preview host).
 type siteView struct {
 	serverView
 	Root             string
 	SPA, CacheAssets bool
+	Preview          *previewView
 }
 
-// appView is the server block of an app host. Port 0 = no running instance or no active version: every request
-// answers 503. Node: proxy_pass to 127.0.0.1:Port. PHP (PHP true): static files from Root, .php through FastCGI to
-// 127.0.0.1:Port. Requests to the app answer 503 while the health marker file Marker is missing.
+// previewView holds the maps of a preview host, rendered before its server block. Var (npme_pv_<32 hex of the host
+// id>) is the leftmost label of $host when the rest is the preview domain (DomainRegex, escaped), else "-". App preview
+// hosts map Var to the preview's port (PortVar) and, for PHP, to its document root (RootVar); "" = no such preview.
+type previewView struct {
+	Var              string
+	DomainRegex      string
+	PortVar, RootVar string // app preview hosts only; RootVar only for PHP
+	Slugs            []slugTarget
+}
+
+// slugTarget is one preview of an app preview host: its slug, instance port and (PHP) document root.
+type slugTarget struct {
+	Slug string
+	Port int
+	Root string
+}
+
+// appView is the server block of an app host. Target "" = no running instance or no active version: every request
+// answers 503. Node: proxy_pass to Target (127.0.0.1:<port>). PHP (PHP true): static files from Root, .php through
+// FastCGI to Target. Requests to the app answer 503 while the health marker file Marker is missing. On a preview
+// host (Preview set) Target, Root and Marker hold the variables of the preview maps and an unknown slug answers 404.
 type appView struct {
 	serverView
-	Port                int
+	Target              string
 	PHP                 bool
 	Root, Marker        string
 	AppsDir             string // PHP: symlinks below it are checked (disable_symlinks from=)
 	Websockets          bool
 	UploadMaxMB         int
 	ClearAuth, CFHeader bool // as in locationView
+	Preview             *previewView
 }
 
 // statusView is the server block of a status host: its only location proxies to the status page socket.
@@ -495,6 +518,10 @@ func (r *renderer) renderHost(h hosts.Host) error {
 			return errors.New("nginx options: SitesDir is required for a site host")
 		}
 		sv := siteView{serverView: v, Root: r.o.SitesDir + "/" + h.Site.SiteID + "/current", SPA: h.Site.SPA, CacheAssets: h.Site.CacheAssets}
+		if h.Site.Previews { // the symlink previews/<slug> is switched like current (no reload); a missing one is 404
+			pv := previewMap(h)
+			sv.Preview, sv.Root = &pv, r.o.SitesDir+"/"+h.Site.SiteID+"/previews/$"+pv.Var
+		}
 		return r.execute("site.conf.tmpl", "http/"+h.ID+".conf", sv)
 	case hosts.KindApp:
 		av, err := r.appHostView(h, v)
@@ -518,37 +545,113 @@ func (r *renderer) appHostView(h hosts.Host, v serverView) (appView, error) {
 		return appView{}, errors.New("nginx options: AppMarkerDir is required for an app host")
 	}
 	id := h.App.AppID
+	if h.App.Previews {
+		return r.appPreviewView(h, v)
+	}
 	av := appView{serverView: v, Marker: r.o.AppMarkerDir + "/" + id + ".up", Websockets: h.App.Websockets}
 	t, ok := r.st.Apps[id]
 	if !ok || t.Port == 0 || t.VersionID == "" {
 		return av, nil
 	}
-	if t.Port < 1 || t.Port > 65535 {
-		return appView{}, &hosts.ValidationError{Field: "app.port", Reason: "port must be between 1 and 65535"}
+	if err := validAppPort("app.port", t.Port); err != nil {
+		return appView{}, err
 	}
 	if !appRefRe.MatchString(t.VersionID) {
 		return appView{}, &hosts.ValidationError{Field: "app.active_version_id", Reason: "not a valid id"}
 	}
-	av.Port = t.Port
+	av.Target = "127.0.0.1:" + strconv.Itoa(t.Port)
 	switch t.Runtime {
 	case "node":
 	case "php":
-		av.PHP, av.UploadMaxMB = true, t.UploadMaxMB
-		if av.UploadMaxMB < 1 || av.UploadMaxMB > 1024 {
-			return appView{}, &hosts.ValidationError{Field: "app.php.upload_max_mb", Reason: "must be between 1 and 1024"}
+		if err := r.phpView(&av, t); err != nil {
+			return appView{}, err
 		}
-		av.AppsDir = r.o.AppsDir
-		av.Root = r.o.AppsDir + "/" + id + "/versions/" + t.VersionID + "/app"
-		if d := t.DocumentRoot; d != "" {
-			if len(d) > 255 || !docRootRe.MatchString(d) || slices.ContainsFunc(strings.Split(d, "/"), func(s string) bool { return s == "." || s == ".." }) {
-				return appView{}, &hosts.ValidationError{Field: "app.php.document_root", Reason: "must be a relative folder without . or .."}
-			}
-			av.Root += "/" + d
-		}
+		av.Root = r.o.AppsDir + "/" + id + "/versions/" + t.VersionID + "/app" + docRootSuffix(t.DocumentRoot)
 	default:
 		return appView{}, &hosts.ValidationError{Field: "app.runtime", Reason: "must be node or php"}
 	}
 	return av, nil
+}
+
+// appPreviewView builds the server block of an app preview host: <slug>.<preview domain> reaches the preview instance
+// of that slug (port and, for PHP, document root from the maps), gated by its marker <app id>~<slug>.up. Unknown slugs
+// and an app without a target answer 404; the production instance is never served.
+func (r *renderer) appPreviewView(h hosts.Host, v serverView) (appView, error) {
+	id := h.App.AppID
+	pv := previewMap(h)
+	pv.PortVar = "npme_pvport_" + strings.ReplaceAll(h.ID, "-", "")
+	av := appView{serverView: v, Websockets: h.App.Websockets, Preview: &pv,
+		Marker: r.o.AppMarkerDir + "/" + id + "~$" + pv.Var + ".up", Target: "127.0.0.1:$" + pv.PortVar}
+	t, ok := r.st.Apps[id]
+	if !ok {
+		return av, nil
+	}
+	switch t.Runtime {
+	case "node":
+	case "php":
+		if err := r.phpView(&av, t); err != nil {
+			return appView{}, err
+		}
+		pv.RootVar = "npme_pvroot_" + strings.ReplaceAll(h.ID, "-", "")
+		av.Root = "$" + pv.RootVar
+	default:
+		return appView{}, &hosts.ValidationError{Field: "app.runtime", Reason: "must be node or php"}
+	}
+	for i, p := range t.Previews {
+		field := fmt.Sprintf("app.previews[%d]", i)
+		if !slugRe.MatchString(p.Slug) {
+			return appView{}, &hosts.ValidationError{Field: field + ".slug", Reason: "not a valid preview slug"}
+		}
+		if err := validAppPort(field+".port", p.Port); err != nil {
+			return appView{}, err
+		}
+		if !appRefRe.MatchString(p.VersionID) {
+			return appView{}, &hosts.ValidationError{Field: field + ".version_id", Reason: "not a valid id"}
+		}
+		st := slugTarget{Slug: p.Slug, Port: p.Port}
+		if pv.RootVar != "" {
+			st.Root = r.o.AppsDir + "/" + id + "/previews/" + p.Slug + "/versions/" + p.VersionID + "/app" + docRootSuffix(t.DocumentRoot)
+		}
+		pv.Slugs = append(pv.Slugs, st)
+	}
+	return av, nil
+}
+
+// previewMap is the label map of a preview host (Validate guarantees exactly one domain *.<preview domain>).
+func previewMap(h hosts.Host) previewView {
+	return previewView{
+		Var:         "npme_pv_" + strings.ReplaceAll(h.ID, "-", ""),
+		DomainRegex: regexp.QuoteMeta(strings.TrimPrefix(h.Domains[0], "*.")),
+	}
+}
+
+// phpView sets the PHP fields of an app host view and checks the document root (the caller adds it to Root).
+func (r *renderer) phpView(av *appView, t hosts.AppTarget) error {
+	av.PHP, av.UploadMaxMB, av.AppsDir = true, t.UploadMaxMB, r.o.AppsDir
+	if av.UploadMaxMB < 1 || av.UploadMaxMB > 1024 {
+		return &hosts.ValidationError{Field: "app.php.upload_max_mb", Reason: "must be between 1 and 1024"}
+	}
+	if d := t.DocumentRoot; d != "" {
+		if len(d) > 255 || !docRootRe.MatchString(d) || slices.ContainsFunc(strings.Split(d, "/"), func(s string) bool { return s == "." || s == ".." }) {
+			return &hosts.ValidationError{Field: "app.php.document_root", Reason: "must be a relative folder without . or .."}
+		}
+	}
+	return nil
+}
+
+// docRootSuffix is "/<document root>" or "" for the app folder itself.
+func docRootSuffix(d string) string {
+	if d == "" {
+		return ""
+	}
+	return "/" + d
+}
+
+func validAppPort(field string, p int) error {
+	if p < 1 || p > 65535 {
+		return &hosts.ValidationError{Field: field, Reason: "port must be between 1 and 65535"}
+	}
+	return nil
 }
 
 func (r *renderer) upstream(scheme, host string, port int) upstreamView {

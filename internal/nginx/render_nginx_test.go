@@ -19,7 +19,8 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
-// TestRenderedTLSConfigPasses runs "nginx -t" on a rendered config with TLS hosts (and the admin, status, site and app hosts), the access and
+// TestRenderedTLSConfigPasses runs "nginx -t" on a rendered config with TLS hosts (and the admin, status, site, app and
+// preview hosts), the access and
 // error log sockets set to paths that do not exist yet and the block check on. It skips when nginx is not on PATH, unless
 // NPME_TEST_NGINX=1 (then it fails).
 func TestRenderedTLSConfigPasses(t *testing.T) {
@@ -100,13 +101,24 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 	php.Kind, php.Proxy, php.Domains, php.CertificateID = hosts.KindApp, nil, []string{"php.example.com"}, "cert-1"
 	php.App, php.TLS, php.Snippet = &hosts.AppConfig{AppID: phpID}, hosts.TLSOptions{ForceHTTPS: true, HSTS: true}, `add_header X-Test 1;`
 	php.AccessListID = "acl-1"
+	// preview hosts: one per target, each with its own label map (the maps share the capture name)
+	sitePv := proxyHost("0190ab12-0000-7000-8000-000000000012", "")
+	sitePv.Kind, sitePv.Proxy, sitePv.Domains, sitePv.CertificateID = hosts.KindSite, nil, []string{"*.preview.example.com"}, "cert-1"
+	sitePv.Site, sitePv.Network = &hosts.SiteConfig{SiteID: site.Site.SiteID, CacheAssets: true, Previews: true}, hosts.NetworkPolicy{Mode: "local", Deny: "403"}
+	nodePv := proxyHost("0190ab12-0000-7000-8000-000000000013", "")
+	nodePv.Kind, nodePv.Proxy, nodePv.Domains = hosts.KindApp, nil, []string{"*.node-preview.example.com"}
+	nodePv.App = &hosts.AppConfig{AppID: nodeID, Websockets: true, Previews: true}
+	phpPv := proxyHost("0190ab12-0000-7000-8000-000000000014", "")
+	phpPv.Kind, phpPv.Proxy, phpPv.Domains, phpPv.CertificateID = hosts.KindApp, nil, []string{"*.php-preview.example.com"}, "cert-1"
+	phpPv.App, phpPv.AccessListID = &hosts.AppConfig{AppID: phpID, Previews: true}, "acl-1"
+	previews := []hosts.AppPreview{{Slug: "feat", Port: 20011, VersionID: "0190ab12-0000-7000-8000-0000000000f3"}, {Slug: "fix-a", Port: 20012, VersionID: "0190ab12-0000-7000-8000-0000000000f4"}}
 	st := hosts.State{
-		Hosts: []hosts.Host{proxy, redirect, dead, admin, status, site, node, php},
+		Hosts: []hosts.Host{proxy, redirect, dead, admin, status, site, node, php, sitePv, nodePv, phpPv},
 		AccessLists: []hosts.AccessList{{ID: "acl-1", Name: "acl", Satisfy: "any",
 			Users: []hosts.BasicUser{{Username: "u", PasswordHash: "$2a$05$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234"}}, Rules: []hosts.IPRule{{Action: "allow", CIDR: "10.0.0.0/8"}}}},
 		Apps: map[string]hosts.AppTarget{
-			nodeID: {Port: 20001, Runtime: "node", VersionID: "0190ab12-0000-7000-8000-0000000000f1"},
-			phpID:  {Port: 20002, Runtime: "php", VersionID: "0190ab12-0000-7000-8000-0000000000f2", DocumentRoot: "public", UploadMaxMB: 32},
+			nodeID: {Port: 20001, Runtime: "node", VersionID: "0190ab12-0000-7000-8000-0000000000f1", Previews: previews},
+			phpID:  {Port: 20002, Runtime: "php", VersionID: "0190ab12-0000-7000-8000-0000000000f2", DocumentRoot: "public", UploadMaxMB: 32, Previews: previews},
 		},
 		Profiles:   []hosts.ProxyProfile{{ID: "p1", Name: "p1", Kind: "custom", Header: "X-Forwarded-For", CIDRs: []string{"10.1.0.0/16", "fd00::/8"}, Enabled: true}},
 		ReadyCerts: map[string]bool{"cert-1": true},

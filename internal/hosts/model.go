@@ -106,18 +106,23 @@ type StreamConfig struct {
 }
 
 // SiteConfig serves the static site SiteID. SPA answers unknown paths with index.html; CacheAssets lets browsers
-// cache hashed assets for a year. The JSON tags are the stored form inside hosts.config_json (key "Site").
+// cache hashed assets for a year. Previews serves the site's preview versions instead of the live one: the leftmost
+// label of the host's one wildcard domain names the preview (<SitesDir>/<site id>/previews/<slug>). The JSON tags
+// are the stored form inside hosts.config_json (key "Site").
 type SiteConfig struct {
 	SiteID      string `json:"site_id"`
 	SPA         bool   `json:"spa,omitempty"`
 	CacheAssets bool   `json:"cache_assets"`
+	Previews    bool   `json:"previews,omitempty"`
 }
 
-// AppConfig serves the app AppID. Websockets forwards Upgrade requests (Node apps). The JSON tags are the stored
-// form inside hosts.config_json (key "App").
+// AppConfig serves the app AppID. Websockets forwards Upgrade requests (Node apps). Previews serves the app's
+// preview instances instead of the production one (by the leftmost label of the host's one wildcard domain). The
+// JSON tags are the stored form inside hosts.config_json (key "App").
 type AppConfig struct {
 	AppID      string `json:"app_id"`
 	Websockets bool   `json:"websockets"`
+	Previews   bool   `json:"previews,omitempty"`
 }
 
 // AppTarget is what nginx needs of an app (table apps): the port of its active instance (0 = none), the runtime

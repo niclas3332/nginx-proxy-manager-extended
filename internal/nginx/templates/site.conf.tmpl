@@ -1,4 +1,5 @@
 # host {{.ID}} (site)
+{{- template "previewmaps" .}}
 server {
 {{- range .Listens}}
     listen {{.}};

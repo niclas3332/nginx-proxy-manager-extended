@@ -51,7 +51,7 @@ type streamBody struct {
 }
 
 type networkBody struct {
-	Mode       string   `json:"mode" example:"everyone" doc:"everyone, local, vpn or custom"`
+	Mode       string   `json:"mode" example:"everyone" doc:"everyone, local, vpn or custom. Empty on a preview host (site.previews or app.previews): local."`
 	NetworkIDs []string `json:"network_ids,omitempty"`
 	CIDRs      []string `json:"cidrs,omitempty"`
 	Deny       string   `json:"deny,omitempty" example:"403" doc:"403, 404 or close; default 403"`
@@ -62,12 +62,14 @@ type hostSiteBody struct {
 	SiteID      string `json:"site_id" doc:"ID of the static site (create-site)"`
 	SPA         bool   `json:"spa" required:"false" doc:"Single-page app: unknown paths show index.html"`
 	CacheAssets *bool  `json:"cache_assets,omitempty" doc:"Default true. Let browsers cache hashed assets (for example /assets/index-BXk2a9Zq.js) for a year; everything else is revalidated."`
+	Previews    bool   `json:"previews" required:"false" doc:"Serve the site's preview versions instead of the live one: https://<slug>.<preview domain>/ shows the preview <slug>. Needs exactly one wildcard domain *.<preview domain> with at least two labels after *. (for example *.preview.example.com), no deploy_endpoint; network mode empty means local."`
 }
 
 // hostAppBody is the app a host of kind app serves.
 type hostAppBody struct {
 	AppID      string `json:"app_id" doc:"ID of the app (create-app)"`
 	Websockets *bool  `json:"websockets,omitempty" doc:"Default true. Pass WebSocket upgrades to the app (Node.js)."`
+	Previews   bool   `json:"previews" required:"false" doc:"Serve the app's preview instances instead of the production one: https://<slug>.<preview domain>/ reaches the preview <slug>. Needs exactly one wildcard domain *.<preview domain> with at least two labels after *. (for example *.preview.example.com), no deploy_endpoint; network mode empty means local."`
 }
 
 type tlsBody struct {
@@ -96,7 +98,7 @@ type HostFields struct {
 	// ProxyProfileIDs: omitted or null means all enabled profiles; an empty list means none.
 	ProxyProfileIDs []string `json:"proxy_profile_ids,omitempty" nullable:"true" doc:"Omitted or null: all enabled proxy profiles. Empty list: none."`
 	Privacy         string   `json:"privacy,omitempty" doc:"Analytics privacy level: \"\" (use the global setting), full, anonymize_after, anonymous, no_ip or off. Stream hosts: only \"\"."`
-	DeployEndpoint  bool     `json:"deploy_endpoint" required:"false" doc:"Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id."`
+	DeployEndpoint  bool     `json:"deploy_endpoint" required:"false" doc:"Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only) and git webhooks at https://<domain>/api/hooks/git/<webhook id> (POST, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id; not allowed on a preview host."`
 }
 
 // hostInputBody is the body of create and update. ID and timestamps are not writable.
@@ -174,10 +176,10 @@ func hostModel(b hostInputBody, enabled bool) hosts.Host {
 		DeployEndpoint:  b.DeployEndpoint,
 	}
 	if st := b.Site; st != nil {
-		h.Site = &hosts.SiteConfig{SiteID: st.SiteID, SPA: st.SPA, CacheAssets: st.CacheAssets == nil || *st.CacheAssets}
+		h.Site = &hosts.SiteConfig{SiteID: st.SiteID, SPA: st.SPA, CacheAssets: st.CacheAssets == nil || *st.CacheAssets, Previews: st.Previews}
 	}
 	if a := b.App; a != nil {
-		h.App = &hosts.AppConfig{AppID: a.AppID, Websockets: a.Websockets == nil || *a.Websockets}
+		h.App = &hosts.AppConfig{AppID: a.AppID, Websockets: a.Websockets == nil || *a.Websockets, Previews: a.Previews}
 	}
 	if p := b.Proxy; p != nil {
 		h.Proxy = &hosts.ProxyConfig{
@@ -227,10 +229,10 @@ func hostResponse(p authz.Principal, h hosts.Host) hostBody {
 		},
 	}
 	if st := h.Site; st != nil {
-		b.Site = &hostSiteBody{SiteID: st.SiteID, SPA: st.SPA, CacheAssets: new(st.CacheAssets)}
+		b.Site = &hostSiteBody{SiteID: st.SiteID, SPA: st.SPA, CacheAssets: new(st.CacheAssets), Previews: st.Previews}
 	}
 	if a := h.App; a != nil {
-		b.App = &hostAppBody{AppID: a.AppID, Websockets: new(a.Websockets)}
+		b.App = &hostAppBody{AppID: a.AppID, Websockets: new(a.Websockets), Previews: a.Previews}
 	}
 	if p := h.Proxy; p != nil {
 		b.Proxy = &proxyBody{

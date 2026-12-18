@@ -211,6 +211,19 @@ func TestValidateSiteHost(t *testing.T) {
 	if err := site().Normalize(); err != nil {
 		t.Fatalf("site host: %v", err)
 	}
+	// preview is a site preview host without an explicit network
+	preview := func(domains []string) *Host {
+		return &Host{Name: "previews", Kind: KindSite, Domains: domains, Site: &SiteConfig{SiteID: "s1", Previews: true}}
+	}
+	h := preview([]string{"*.preview.example.test"})
+	if err := h.Normalize(); err != nil || h.Network.Mode != "local" {
+		t.Fatalf("preview host: err = %v, network mode %q; want nil and local", err, h.Network.Mode)
+	}
+	h = preview([]string{"*.preview.example.test"})
+	h.Network.Mode = "everyone"
+	if err := h.Normalize(); err != nil || h.Network.Mode != "everyone" {
+		t.Fatalf("preview host with network everyone: err = %v, network mode %q; want nil and everyone", err, h.Network.Mode)
+	}
 	tests := []struct {
 		name, field string
 		h           func() *Host
@@ -230,6 +243,16 @@ func TestValidateSiteHost(t *testing.T) {
 			h := validProxy()
 			h.CertificateID, h.DeployEndpoint = "c1", true
 			h.Proxy.Locations[0].Path = "/api/deploy"
+			return h
+		}},
+		{"preview host without wildcard", "domains", func() *Host { return preview([]string{"preview.example.test"}) }},
+		{"preview host with two domains", "domains", func() *Host {
+			return preview([]string{"*.preview.example.test", "*.other.example.test"})
+		}},
+		{"preview host with one label after *.", "domains", func() *Host { return preview([]string{"*.test"}) }},
+		{"preview host with deploy endpoint", "deploy_endpoint", func() *Host {
+			h := preview([]string{"*.preview.example.test"})
+			h.CertificateID, h.DeployEndpoint = "c1", true
 			return h
 		}},
 	}
@@ -259,5 +282,16 @@ func TestValidateAppHost(t *testing.T) {
 	h.CertificateID, h.DeployEndpoint = "c1", true
 	if err := h.Normalize(); err != nil {
 		t.Errorf("app host with deploy endpoint: %v", err)
+	}
+
+	h = app()
+	h.Domains, h.App.Previews, h.Network = []string{"*.preview.example.test"}, true, NetworkPolicy{}
+	if err := h.Normalize(); err != nil || h.Network.Mode != "local" {
+		t.Errorf("app preview host: err = %v, network mode %q; want nil and local", err, h.Network.Mode)
+	}
+	h = app()
+	h.App.Previews = true
+	if err := h.Normalize(); !errors.As(err, &ve) || ve.Field != "domains" {
+		t.Errorf("app preview host without wildcard: err = %v, want ValidationError on domains", err)
 	}
 }

@@ -559,3 +559,68 @@ func TestRenderAppHost(t *testing.T) {
 		t.Errorf("Render without AppsDir: err = %v", err)
 	}
 }
+
+func TestRenderPreviewHosts(t *testing.T) {
+	const siteID, appID, phpID = "0190ab12-0000-7000-8000-000000000051", "0190ab12-0000-7000-8000-0000000000a1", "0190ab12-0000-7000-8000-0000000000a2"
+	const vid = "0190ab12-0000-7000-8000-0000000000f1"
+	o := opts()
+	o.SitesDir, o.DeploySocket, o.AppsDir, o.AppMarkerDir = "/data/sites", "/run/npme/deploy/deploy.sock", "/data/apps", "/run/npme/apps"
+	local := hosts.NetworkPolicy{Mode: "local", Deny: "403"}
+	site := hosts.Host{ID: idA, Name: "previews", Kind: hosts.KindSite, Enabled: true, Domains: []string{"*.preview.example.test"},
+		Site: &hosts.SiteConfig{SiteID: siteID, SPA: true, Previews: true}, Network: local}
+	node := hosts.Host{ID: idB, Name: "node previews", Kind: hosts.KindApp, Enabled: true, Domains: []string{"*.node.example.test"},
+		App: &hosts.AppConfig{AppID: appID, Websockets: true, Previews: true}, Network: local}
+	php := hosts.Host{ID: "0190ab12-0000-7000-8000-00000000000c", Name: "php previews", Kind: hosts.KindApp, Enabled: true,
+		Domains: []string{"*.php.example.test"}, App: &hosts.AppConfig{AppID: phpID, Previews: true}, Network: local}
+	previews := []hosts.AppPreview{{Slug: "feat", Port: 20011, VersionID: vid}, {Slug: "fix-a", Port: 20012, VersionID: vid}}
+	st := hosts.State{Hosts: []hosts.Host{site, node, php}, Apps: map[string]hosts.AppTarget{
+		appID: {Port: 20001, Runtime: "node", VersionID: vid, Previews: previews},
+		phpID: {Runtime: "php", DocumentRoot: "public", UploadMaxMB: 32, Previews: previews}, // production not running
+	}}
+	f := mustRender(t, st, o)
+
+	pv := "$npme_pv_" + strings.ReplaceAll(idA, "-", "")
+	text := string(f["http/"+idA+".conf"])
+	mustContain(t, "site preview host", text, "map $host "+pv+" {", `\.preview\.example\.test$" $pv;`, `default "-";`,
+		"root /data/sites/"+siteID+"/previews/"+pv+";", "disable_symlinks on from=$document_root;")
+	if strings.Index(text, "map $host") > strings.Index(text, "server {") {
+		t.Errorf("site preview host: the map must come before the server block:\n%s", text)
+	}
+
+	pv, port := "$npme_pv_"+strings.ReplaceAll(idB, "-", ""), "$npme_pvport_"+strings.ReplaceAll(idB, "-", "")
+	text = string(f["http/"+idB+".conf"])
+	mustContain(t, "node preview host", text, "map "+pv+" "+port+" {", `"feat" 20011;`, `"fix-a" 20012;`, `default "";`,
+		`if (`+port+` = "") { return 404; }`, "if (!-f /run/npme/apps/"+appID+"~"+pv+".up) { return 503; }",
+		"proxy_pass http://127.0.0.1:"+port+";", "proxy_set_header X-NPME-Proxied 1;")
+	if strings.Contains(text, "20001") {
+		t.Errorf("node preview host serves the production instance:\n%s", text)
+	}
+
+	hex := strings.ReplaceAll(php.ID, "-", "")
+	text = string(f["http/"+php.ID+".conf"])
+	mustContain(t, "php preview host", text, "map $npme_pv_"+hex+" $npme_pvroot_"+hex+" {",
+		`"feat" "/data/apps/`+phpID+`/previews/feat/versions/`+vid+`/app/public";`, "root $npme_pvroot_"+hex+";",
+		"disable_symlinks if_not_owner from=/data/apps;", "fastcgi_pass 127.0.0.1:$npme_pvport_"+hex+";",
+		`if ($npme_pvport_`+hex+` = "") { return 404; }`, "if (!-f /run/npme/apps/"+phpID+"~$npme_pv_"+hex+".up) { return 503; }")
+
+	// an invalid slug never reaches the config
+	bad := st
+	bad.Apps = map[string]hosts.AppTarget{appID: {Runtime: "node", Previews: []hosts.AppPreview{{Slug: `x" 1; }`, Port: 20011, VersionID: vid}}}}
+	bad.Hosts = []hosts.Host{node}
+	if _, err := Render(bad, o); !errors.Is(err, hosts.ErrInvalid) {
+		t.Errorf("Render with an invalid slug: err = %v, want ErrInvalid", err)
+	}
+
+	// the git webhook location sits next to the deploy location of a host with a deploy endpoint
+	dep := hosts.Host{ID: idA, Name: "www", Kind: hosts.KindSite, Enabled: true, Domains: []string{"www.example.test"},
+		Site: &hosts.SiteConfig{SiteID: siteID}, CertificateID: "cert-1", DeployEndpoint: true, Network: local}
+	text = string(mustRender(t, hosts.State{Hosts: []hosts.Host{dep}, ReadyCerts: map[string]bool{"cert-1": true}}, o)["http/"+idA+".conf"])
+	var hook string
+	for _, b := range locationBlocks(text) {
+		if strings.HasPrefix(b, `    location ~ "^/api/hooks/git/[A-Za-z0-9_-]{22}$" {`) {
+			hook = b
+		}
+	}
+	mustContain(t, "hooks location", hook, `if ($npme_proto != "https") { return 403; }`, "limit_except POST { deny all; }",
+		"auth_basic off;", "client_max_body_size 5m;", `proxy_set_header X-NPME-Proxied "";`, "proxy_pass http://unix:/run/npme/deploy/deploy.sock:;")
+}
