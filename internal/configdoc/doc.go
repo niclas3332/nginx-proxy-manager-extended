@@ -119,10 +119,10 @@ type Certificate struct {
 	PEMOmitted    bool       `yaml:"pem_omitted,omitempty"`
 }
 
-// Host is one nginx host of kind proxy, redirect, dead or stream (site and app carry Site and App, filled by the
-// hosting section). Enabled absent means true. ProxyProfiles absent
-// means all enabled profiles, an empty list none. SnippetOmitted: the export left out the snippets (server and
-// location snippets); the import then keeps the stored ones.
+// Host is one nginx host of kind proxy, redirect, dead or stream, and in YAML v2 also site (Site), app (App) and
+// status. Enabled absent means true. ProxyProfiles absent means all enabled profiles, an empty list none.
+// SecurityHeaders (none, basic or strict; proxy, site and app hosts) absent keeps the stored preset. SnippetOmitted:
+// the export left out the snippets (server and location snippets); the import then keeps the stored ones.
 type Host struct {
 	Name            string          `yaml:"name"`
 	Kind            string          `yaml:"kind"`
@@ -140,7 +140,7 @@ type Host struct {
 	TLS             TLSOptions      `yaml:"tls,omitempty"`
 	Privacy         string          `yaml:"privacy,omitempty"`
 	DeployEndpoint  bool            `yaml:"deploy_endpoint,omitempty"`
-	SecurityHeaders string          `yaml:"security_headers,omitempty"` // basic or strict; empty = none
+	SecurityHeaders *string         `yaml:"security_headers,omitempty"`
 	Snippet         string          `yaml:"snippet,omitempty"`
 	SnippetOmitted  bool            `yaml:"snippet_omitted,omitempty"`
 }

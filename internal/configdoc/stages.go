@@ -109,30 +109,35 @@ func (e *PartialError) Detail(detail string) string {
 // engine, 3 git sources, 4 uptime, 5 notifications, 6 settings. An error after something was saved is a
 // *PartialError (errors.Is ErrPartial); what was saved stays saved, and the same document imports again with those
 // objects unchanged. proxy.ErrActivateFailed of stage 2 lets the later stages run and is returned at the end. p and c
-// are only used when the document has YAML v1 content.
+// are only used when the document has YAML v1 content. The plan of a run that is not a dry run holds the items of
+// each stage as that stage ran, with the messages its operations added (for example the key of a new deploy key).
 func ImportV2(ctx context.Context, p *proxy.Service, c *certs.Service, r REST, a proxy.Actor, d Doc, dryRun bool) (Result, error) {
 	names := NewNames()
 	if err := names.reload(ctx, r); err != nil {
 		return Result{}, err
 	}
 	res := Result{DryRun: dryRun}
-	var items []*Item
+	items := map[int][]*Item{} // stage → its items
 	var v1 Changes
 	for stage := StageHosting; stage <= StageSettings; stage++ {
 		if stage == StageProxy {
 			if !d.HasV1() {
 				continue
 			}
-			plan, ch, err := planV1(ctx, p, c, d)
+			plan, ch, err := planV1(ctx, p, c, names, d)
 			if err != nil {
 				return Result{}, err
 			}
 			v1 = ch
 			for i := range plan.Items {
-				items = append(items, &plan.Items[i])
+				items[stage] = append(items[stage], &plan.Items[i])
 				// hosts of the document can be referenced by later sections
-				if it := plan.Items[i]; it.Kind == KindHost && it.Status == StatusNew {
+				switch it := plan.Items[i]; {
+				case it.Kind != KindHost:
+				case it.Status == StatusNew:
 					names.AddPending(KindHost, it.Name)
+				case it.Status == StatusBlocked && it.ExistingID == "":
+					names.Block(KindHost, it.Name)
 				}
 			}
 			continue
@@ -149,7 +154,12 @@ func ImportV2(ctx context.Context, p *proxy.Service, c *certs.Service, r REST, a
 				return Result{}, err
 			}
 			pl.finish()
-			items = append(items, pl.items...)
+			for _, it := range pl.items {
+				if it.Status == StatusBlocked && it.ExistingID == "" {
+					names.Block(it.Kind, it.Name) // references to it are blocked too
+				}
+			}
+			items[stage] = append(items[stage], pl.items...)
 		}
 	}
 	res.Plan = planOf(items)
@@ -181,7 +191,11 @@ func ImportV2(ctx context.Context, p *proxy.Service, c *certs.Service, r REST, a
 			if !d.HasV1() {
 				continue
 			}
-			plan, ch, err := planV1(ctx, p, c, d)
+			// the sites and apps of stage 1 are stored now
+			if err := names.reload(ctx, r); err != nil {
+				return fail(stage, false, "", "", err)
+			}
+			plan, ch, err := planV1(ctx, p, c, names, d)
 			if err != nil {
 				return fail(stage, false, "", "", err)
 			}
@@ -206,6 +220,10 @@ func ImportV2(ctx context.Context, p *proxy.Service, c *certs.Service, r REST, a
 				return fail(stage, false, "", "", err)
 			}
 			res.Diff = diff
+			items[stage] = nil
+			for i := range plan.Items {
+				items[stage] = append(items[stage], &plan.Items[i])
+			}
 			if !ch.empty() {
 				saved = append(saved, stageNames[stage])
 			}
@@ -215,6 +233,7 @@ func ImportV2(ctx context.Context, p *proxy.Service, c *certs.Service, r REST, a
 		if err := names.reload(ctx, r); err != nil {
 			return fail(stage, wrote, "", "", err)
 		}
+		var ran []*Item
 		for _, s := range sections {
 			if s.stage != stage {
 				continue
@@ -240,30 +259,37 @@ func ImportV2(ctx context.Context, p *proxy.Service, c *certs.Service, r REST, a
 					return fail(stage, wrote, q.it.Kind, q.it.Name, err)
 				}
 			}
+			pl.finish()
+			ran = append(ran, pl.items...)
 		}
+		items[stage] = ran
 		if wrote {
 			saved = append(saved, stageNames[stage])
 		}
 	}
+	res.Plan = planOf(items)
 	return res, activateErr
 }
 
-// planV1 plans the YAML v1 part against the stored state.
-func planV1(ctx context.Context, p *proxy.Service, c *certs.Service, d Doc) (Plan, Changes, error) {
+// planV1 plans the YAML v1 part against the stored state; names resolves the sites and apps of site and app hosts.
+func planV1(ctx context.Context, p *proxy.Service, c *certs.Service, names *Names, d Doc) (Plan, Changes, error) {
 	cur, err := LoadCurrent(ctx, NewSource(p, c))
 	if err != nil {
 		return Plan{}, Changes{}, err
 	}
 	cur.CheckHost = func(h hosts.Host) error { _, err := p.CheckHost(ctx, h); return err }
+	cur.Names = names
 	return BuildPlan(d, cur)
 }
 
-// planOf builds the plan of the items (in stage order).
-func planOf(items []*Item) Plan {
+// planOf builds the plan of the items, in stage order.
+func planOf(byStage map[int][]*Item) Plan {
 	plan := Plan{Counts: map[string]int{StatusNew: 0, StatusUpdate: 0, StatusUnchanged: 0, StatusBlocked: 0}}
-	for _, it := range items {
-		plan.Items = append(plan.Items, *it)
-		plan.Counts[it.Status]++
+	for stage := StageHosting; stage <= StageSettings; stage++ {
+		for _, it := range byStage[stage] {
+			plan.Items = append(plan.Items, *it)
+			plan.Counts[it.Status]++
+		}
 	}
 	plan.Blocked = plan.Counts[StatusBlocked] > 0
 	return plan

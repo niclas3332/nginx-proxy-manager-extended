@@ -863,17 +863,21 @@ func (s *Service) DNSCredentialValues(ctx context.Context, id string) (map[strin
 // ---- import ----
 
 // ImportSet holds the DNS credentials and certificates of an import, with IDs set by the caller.
-// Certificates may refer to credentials of the set (DNSCredentialID) or to stored ones.
+// Certificates may refer to credentials of the set (DNSCredentialID) or to stored ones. UpdateCredentials are stored
+// credentials (by ID) whose name, provider and values the import replaces, like UpdateDNSCredential with values.
 type ImportSet struct {
-	Credentials  []DNSCredential
-	Certificates []Certificate
+	Credentials       []DNSCredential
+	UpdateCredentials []DNSCredential
+	Certificates      []Certificate
 }
 
-// ItemError names the failing object: Kind "dns_credential" or "certificate", Index its position.
+// ItemError names the failing object: Kind "dns_credential" or "certificate", Index its position (in
+// UpdateCredentials when Update is set).
 type ItemError struct {
-	Kind  string
-	Index int
-	Err   error
+	Kind   string
+	Index  int
+	Update bool
+	Err    error
 }
 
 func (e *ItemError) Error() string { return fmt.Sprintf("%s %d: %v", e.Kind, e.Index, e.Err) }
@@ -927,11 +931,12 @@ func importID(id string) error {
 }
 
 // Import validates the set (credentials with Validate + the lego check, outside the lock), then under s.mu writes the
-// PEM files of ready certificates and calls apply with insert. insert writes the credential rows, then the certificate
-// rows (checkCredential first) into the given tx; apply runs the caller's batch (proxy.ImportBatch with Pre = insert)
-// and returns its error. dryRun, or an error from apply that does not wrap proxy.ErrActivateFailed: the files are
-// removed and nothing is recorded. Otherwise: audit dns_credential.created / certificate.created (credDetails /
-// certDetails), Kick when an ACME certificate was imported, and the apply error is returned.
+// PEM files of ready certificates and calls apply with insert. insert writes the credential rows, updates the
+// credentials of UpdateCredentials (values sealed like UpdateDNSCredential), then the certificate rows
+// (checkCredential first) into the given tx; apply runs the caller's batch (proxy.ImportBatch with Pre = insert) and
+// returns its error. dryRun, or an error from apply that does not wrap proxy.ErrActivateFailed: the files are removed
+// and nothing is recorded. Otherwise: audit dns_credential.created / dns_credential.updated / certificate.created
+// (credDetails / certDetails), Kick when an ACME certificate was imported, and the apply error is returned.
 //
 // Lock order: apply runs under s.mu and takes the proxy service mutex (as in UpdateCertificate); insert runs inside the
 // proxy transaction and never takes s.mu. s.mu is held for all of apply, including ImportBatch's work before its
@@ -949,6 +954,17 @@ func (s *Service) Import(ctx context.Context, a proxy.Actor, set ImportSet, dryR
 		}
 		creds[i] = d
 	}
+	updates := make([]DNSCredential, len(set.UpdateCredentials))
+	for i, d := range set.UpdateCredentials {
+		if err := importID(d.ID); err != nil {
+			return &ItemError{Kind: "dns_credential", Index: i, Update: true, Err: err}
+		}
+		if err := s.checkNewCredential(ctx, &d); err != nil {
+			return &ItemError{Kind: "dns_credential", Index: i, Update: true, Err: err}
+		}
+		updates[i] = d
+	}
+	before := make([]DNSCredential, len(updates)) // the stored credentials, for the audit
 	now := s.stamp()
 	list := make([]Certificate, len(set.Certificates))
 	anyACME := false
@@ -1002,6 +1018,16 @@ func (s *Service) Import(ctx context.Context, a proxy.Actor, set ImportSet, dryR
 					return &ItemError{Kind: "dns_credential", Index: i, Err: err}
 				}
 			}
+			for i := range updates {
+				old, err := s.repo.GetDNSCredential(ctx, tx, updates[i].ID)
+				if err == nil {
+					err = s.repo.UpdateDNSCredential(ctx, tx, &updates[i])
+				}
+				if err != nil {
+					return &ItemError{Kind: "dns_credential", Index: i, Update: true, Err: err}
+				}
+				before[i] = old
+			}
 			for i := range list {
 				if err := s.checkCredential(ctx, tx, list[i]); err != nil {
 					return &ItemError{Kind: "certificate", Index: i, Err: err}
@@ -1025,6 +1051,9 @@ func (s *Service) Import(ctx context.Context, a proxy.Actor, set ImportSet, dryR
 	}
 	for _, d := range creds {
 		s.record(ctx, a, "dns_credential.created", "dns_credential", d.ID, credDetails(d))
+	}
+	for i, d := range updates {
+		s.record(ctx, a, "dns_credential.updated", "dns_credential", d.ID, map[string]any{"before": credDetails(before[i]), "after": credDetails(d)})
 	}
 	for _, c := range list {
 		s.record(ctx, a, "certificate.created", "certificate", c.ID, map[string]any{"after": certDetails(c)})

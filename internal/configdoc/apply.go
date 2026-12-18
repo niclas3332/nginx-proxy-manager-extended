@@ -139,8 +139,8 @@ func ExportSnapshot(ctx context.Context, st *store.Store, c *certs.Service, wrap
 	return Export(ctx, src, o)
 }
 
-// LoadCurrent reads the stored state the plan compares with, including the access-list hashes (never DNS values or
-// keys).
+// LoadCurrent reads the stored state the plan compares with, including the access-list hashes (never keys; DNS values
+// only through CredentialValues, for credentials the document has values for).
 func LoadCurrent(ctx context.Context, src Source) (Current, error) {
 	var cur Current
 	var err error
@@ -162,6 +162,7 @@ func LoadCurrent(ctx context.Context, src Source) (Current, error) {
 	if cur.Hosts, err = src.ListHosts(ctx); err != nil {
 		return Current{}, err
 	}
+	cur.CredentialValues = func(id string) (map[string]string, error) { return src.DNSCredentialValues(ctx, id) }
 	cur.AccessListHashes = make(map[string]map[string]string, len(cur.AccessLists))
 	for _, al := range cur.AccessLists {
 		if cur.AccessListHashes[al.ID], err = src.AccessListHashes(ctx, al.ID); err != nil {
@@ -174,12 +175,12 @@ func LoadCurrent(ctx context.Context, src Source) (Current, error) {
 // empty reports whether the changes write nothing.
 func (ch Changes) empty() bool {
 	b := ch.Batch
-	return len(ch.Credentials) == 0 && len(ch.Certificates) == 0 && len(b.Networks) == 0 && len(b.Profiles) == 0 &&
+	return len(ch.Credentials) == 0 && len(ch.UpdateCredentials) == 0 && len(ch.Certificates) == 0 && len(b.Networks) == 0 && len(b.Profiles) == 0 &&
 		len(b.AccessLists) == 0 && len(b.Hosts) == 0 && len(b.Update.Networks) == 0 && len(b.Update.Profiles) == 0 &&
 		len(b.Update.AccessLists) == 0 && len(b.Update.Hosts) == 0
 }
 
-// Apply writes the changes in one atomic change: certs.Service.Import (new DNS credentials and certificates) with
+// Apply writes the changes in one atomic change: certs.Service.Import (DNS credentials and new certificates) with
 // proxy.Service.ImportBatch as its apply step, so there is one transaction, one nginx -t and one reload. It returns
 // the nginx config diff. Changes that write nothing return "" without rendering or reloading. An error of one object
 // is an *ItemFailure; nginx test errors and proxy.ErrActivateFailed come back as from the services.
@@ -188,7 +189,8 @@ func Apply(ctx context.Context, p *proxy.Service, c *certs.Service, a proxy.Acto
 		return "", nil
 	}
 	var diff string
-	err := c.Import(ctx, a, certs.ImportSet{Credentials: ch.Credentials, Certificates: ch.Certificates}, dryRun,
+	set := certs.ImportSet{Credentials: ch.Credentials, UpdateCredentials: ch.UpdateCredentials, Certificates: ch.Certificates}
+	err := c.Import(ctx, a, set, dryRun,
 		func(insert func(context.Context, *sql.Tx) error) error {
 			b := ch.Batch
 			b.Pre = insert
@@ -213,7 +215,11 @@ func (ch Changes) failure(err error) error {
 	var ce *certs.ItemError
 	if errors.As(err, &ce) {
 		if ce.Kind == "dns_credential" {
-			return at(KindDNSCredential, names(ch.Credentials, func(x certs.DNSCredential) string { return x.Name }), ce.Index)
+			list := ch.Credentials
+			if ce.Update {
+				list = ch.UpdateCredentials
+			}
+			return at(KindDNSCredential, names(list, func(x certs.DNSCredential) string { return x.Name }), ce.Index)
 		}
 		return at(KindCertificate, names(ch.Certificates, func(x certs.Certificate) string { return x.Name }), ce.Index)
 	}

@@ -81,8 +81,8 @@ type Plan struct {
 }
 
 // Current is the stored state the plan compares with. AccessLists list users by name; AccessListHashes maps an access
-// list ID to username → bcrypt hash (proxy.Service.AccessListHashes). DNS credential values are not needed. The
-// objects an admin host uses (its networks, access list and certificate) are taken from Hosts.
+// list ID to username → bcrypt hash (proxy.Service.AccessListHashes). The objects an admin host uses (its networks,
+// access list and certificate) are taken from Hosts.
 type Current struct {
 	Networks         []hosts.Network
 	ProxyProfiles    []hosts.ProxyProfile
@@ -94,15 +94,24 @@ type Current struct {
 	// CheckHost runs the checks of the proxy service that need the running instance (proxy.Service.CheckHost:
 	// ports npme reserves); nil skips them.
 	CheckHost func(hosts.Host) error
+	// CredentialValues returns the stored values of a DNS credential, to compare them with the values of the
+	// document (only called for credentials the document has values for); nil: stored credentials are never updated.
+	CredentialValues func(id string) (map[string]string, error)
+	// Names resolves the sites and apps of site and app hosts (YAML v2). nil: only the host kinds of YAML v1 (proxy,
+	// redirect, dead, stream) are planned, the others are blocked kind_not_supported.
+	Names *Names
 }
 
-// Changes is what applying the plan writes: new credentials and certificates (certs.Service.Import) and the batch of
-// creates and updates (proxy.Service.ImportBatch). New objects have UUIDv7 IDs; blocked items are left out. Access
-// list users carry a plain Password or a bcrypt PasswordHash (Batch.KeepHashes is set).
+// Changes is what applying the plan writes: new credentials and certificates, credentials whose values the document
+// replaces (certs.Service.Import) and the batch of creates and updates (proxy.Service.ImportBatch). New objects have
+// UUIDv7 IDs; blocked items are left out, and so are hosts whose site or app this import creates (they are planned
+// again when the import runs, after the sites and apps are stored). Access list users carry a plain Password or a
+// bcrypt PasswordHash (Batch.KeepHashes is set).
 type Changes struct {
-	Credentials  []certs.DNSCredential
-	Certificates []certs.Certificate
-	Batch        proxy.Batch
+	Credentials       []certs.DNSCredential
+	UpdateCredentials []certs.DNSCredential
+	Certificates      []certs.Certificate
+	Batch             proxy.Batch
 }
 
 // ref is how a document name resolves: the ID of the new or matched object, or blocked (a new object that is not
@@ -390,8 +399,8 @@ func (p *planner) profile(dp ProxyProfile) {
 	} else {
 		pp.ID = p.newID()
 		if p.adminAllProfiles && pp.Enabled {
-			it.add(SeverityBlocking, "admin_host_dependency",
-				"The admin host uses every enabled proxy profile, so a new enabled profile would change it; create it in npme instead (an import never changes what the admin host depends on).")
+			it.add(SeverityWarning, "admin_host_profile_added",
+				"The admin host uses every enabled proxy profile: it trusts the client address header of this new profile too.")
 		}
 	}
 	if p.finish(it, status, pp.ID, dup) {
@@ -488,16 +497,41 @@ func sameAccessList(old, al hosts.AccessList, hashes map[string]string) bool {
 
 // ---- DNS credentials and certificates (create only) ----
 
+// credential: a stored credential with the same name is updated when the document has other values for it (provider
+// and values are replaced, sealed like a REST update; needs Current.CredentialValues); without values it stays as it
+// is.
 func (p *planner) credential(dc DNSCredential) {
 	c := certs.DNSCredential{Name: strings.TrimSpace(dc.Name), Provider: dc.Provider, Values: maps.Clone(dc.Values)}
 	it, dup := p.begin(KindDNSCredential, c.Name)
 	if old, ok := find(p.cur.DNSCredentials, func(x certs.DNSCredential) bool { return x.Name == c.Name }); ok {
-		it.ExistingID = old.ID
-		if old.Provider != c.Provider || (len(c.Values) > 0 && !slices.Equal(slices.Sorted(maps.Keys(old.Values)), slices.Sorted(maps.Keys(c.Values)))) {
-			it.add(SeverityWarning, "dns_credential_differs",
-				"A DNS credential with this name exists in npme with other settings; it stays as it is (an import never changes DNS credentials).")
+		it.ExistingID, c.ID = old.ID, old.ID
+		maps.DeleteFunc(c.Values, func(_, v string) bool { return v == "" })
+		if len(c.Values) == 0 || p.cur.CredentialValues == nil {
+			if old.Provider != c.Provider {
+				it.add(SeverityWarning, "dns_credential_differs",
+					"A DNS credential with this name exists in npme with another provider; it stays as it is (the document has no values for it).")
+			}
+			p.finish(it, StatusUnchanged, old.ID, dup)
+			return
 		}
-		p.finish(it, StatusUnchanged, old.ID, dup)
+		if err := c.Validate(); err != nil {
+			p.invalid(it, err)
+		}
+		status := StatusUpdate
+		if old.Provider == c.Provider && !it.blocked() {
+			stored, err := p.cur.CredentialValues(old.ID)
+			switch {
+			case err != nil:
+				if p.err == nil {
+					p.err = err
+				}
+			case maps.Equal(stored, c.Values):
+				status = StatusUnchanged
+			}
+		}
+		if p.finish(it, status, old.ID, dup) && status == StatusUpdate {
+			p.ch.UpdateCredentials = append(p.ch.UpdateCredentials, c)
+		}
 		return
 	}
 	c.ID = p.newID()
@@ -604,12 +638,20 @@ func domainSet(ds []string) []string {
 
 // ---- hosts ----
 
+// host plans one host. security_headers absent keeps the stored preset of a matched host (none for a new one). A
+// site or app host whose site or app this import creates is checked with a placeholder ID and applied only when the
+// import runs (info checked_at_import).
 func (p *planner) host(dh Host) {
 	dh.Name = strings.TrimSpace(dh.Name)
 	it, _ := p.begin(KindHost, dh.Name)
 	kind := hosts.Kind(dh.Kind)
-	if !supportedKind(kind) {
+	switch {
+	case kind == hosts.KindAdmin:
+		it.add(SeverityBlocking, "kind_not_supported", "The admin host is never imported: change it in npme.")
+	case !supportedKind(kind) && (p.cur.Names == nil || !v2HostKind(kind)):
 		it.add(SeverityBlocking, "kind_not_supported", "Host kind %q is not supported in YAML v1 (proxy, redirect, dead and stream are).", dh.Kind)
+	}
+	if it.blocked() {
 		p.finish(it, StatusNew, "", true)
 		return
 	}
@@ -619,7 +661,21 @@ func (p *planner) host(dh Host) {
 		TLS: hosts.TLSOptions{
 			ForceHTTPS: dh.TLS.ForceHTTPS, HTTP2: dh.TLS.HTTP2, HSTS: dh.TLS.HSTS, HSTSSubdomains: dh.TLS.HSTSSubdomains,
 		},
-		Privacy: dh.Privacy, DeployEndpoint: dh.DeployEndpoint, SecurityHeaders: dh.SecurityHeaders, Snippet: dh.Snippet,
+		Privacy: dh.Privacy, DeployEndpoint: dh.DeployEndpoint, Snippet: dh.Snippet,
+	}
+	if sh := dh.SecurityHeaders; sh != nil && *sh != securityHeadersNone {
+		h.SecurityHeaders = *sh
+	}
+	later := false // the host uses a site or app this import creates
+	if ds := dh.Site; ds != nil {
+		id, pending := p.target(it, KindSite, ds.Site)
+		later = later || pending
+		h.Site = &hosts.SiteConfig{SiteID: id, SPA: ds.SPA, CacheAssets: ds.CacheAssets, Previews: ds.Previews}
+	}
+	if da := dh.App; da != nil {
+		id, pending := p.target(it, KindApp, da.App)
+		later = later || pending
+		h.App = &hosts.AppConfig{AppID: id, Websockets: da.Websockets, Previews: da.Previews}
 	}
 	if dp := dh.Proxy; dp != nil {
 		h.Proxy = &hosts.ProxyConfig{
@@ -678,6 +734,9 @@ func (p *planner) host(dh Host) {
 	old, found := p.matchHost(h)
 	if found {
 		it.ExistingID = old.ID
+		if dh.SecurityHeaders == nil {
+			h.SecurityHeaders = old.SecurityHeaders // a v1 document, or a v2 document without the field
+		}
 	}
 	p.conflicts(it, h, old.ID)
 	// A document exported without secrets keeps every stored snippet of a matched host that has no snippet text in
@@ -704,12 +763,18 @@ func (p *planner) host(dh Host) {
 	} else {
 		h.ID = p.newID()
 	}
+	if later && !it.blocked() {
+		it.add(SeverityInfo, "checked_at_import", "Checked when it is imported: it uses an object this import creates.")
+	}
 	if p.finish(it, status, h.ID, true) {
 		for _, d := range h.Domains {
 			p.docDomains[d] = h.Name
 		}
 		for _, l := range listens(h) {
 			p.docListens[l] = h.Name
+		}
+		if later {
+			return
 		}
 		switch status {
 		case StatusNew:
@@ -718,6 +783,28 @@ func (p *planner) host(dh Host) {
 			p.ch.Batch.Update.Hosts = append(p.ch.Batch.Update.Hosts, h)
 		}
 	}
+}
+
+// target resolves the site or app of a host by name (Current.Names). A site or app this import creates gets a
+// placeholder ID (pending true); an unknown name or one that is blocked in this import blocks the item.
+func (p *planner) target(it *Item, kind, name string) (id string, pending bool) {
+	name = strings.TrimSpace(name)
+	n := p.cur.Names
+	if n != nil && n.Blocked(kind, name) {
+		it.add(SeverityBlocking, "reference_blocked", "%s %q is blocked in this import.", capital(Label(kind)), name)
+		return "", false
+	}
+	var ok bool
+	if n != nil {
+		id, pending, ok = n.ID(kind, name)
+	}
+	switch {
+	case pending:
+		return p.newID(), true
+	case !ok:
+		it.add(SeverityBlocking, "reference_missing", "%s %q is neither in the document nor in npme.", capital(Label(kind)), name)
+	}
+	return id, false
 }
 
 // matchHost finds the stored host of the same kind and domain set, or for streams the one with the same port and

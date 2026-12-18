@@ -318,8 +318,10 @@ func registerConfig(h huma.API, d Deps, root *rootHandler) {
 			"certificates and hosts, plus sites, apps, git sources, notifications (channels, rules), uptime (monitors, status pages) " +
 			"and settings; references between objects use names. A section is included only when the caller has its read scope on " +
 			"all resources (sites:read, apps:read, both for git sources, notifications:read, uptime:read); a setting the caller cannot " +
-			"read is left out; every part left out is a line in skipped. The admin port access is never exported. With host_id " +
-			"only that host and the objects it uses (404 host_not_found for an unknown ID). Without secrets the document holds no " +
+			"read is left out; every part left out is a line in skipped. Hosts of kind site and app name their site or app; the admin " +
+			"host and the admin port access are never exported. Files and versions of sites and apps are not part of the document " +
+			"(backups move them). With host_id only that host and the objects it uses, for a site or app host also its site or app " +
+			"(404 host_not_found for an unknown ID). Without secrets the document holds no " +
 			"secret value, password hash, private key, certificate PEM or snippet text; secrets=true includes them in plain text " +
 			"and needs config:export-secrets. Secrets of sites, apps, git sources, notification channels and settings are never " +
 			"exported. Recorded in the audit log as config.exported.",
@@ -334,13 +336,19 @@ func registerConfig(h huma.API, d Deps, root *rootHandler) {
 			}
 			wrap = nil
 		}
-		// one read-only transaction: a concurrent change cannot leave a reference without its object
-		doc, err := configdoc.ExportSnapshot(ctx, d.Store, d.Certs, wrap,
-			configdoc.ExportOptions{HostID: in.HostID, Secrets: in.Secrets, Now: d.Now(), Version: version.Version})
+		// the names of sites and apps (site and app hosts) are read first: the snapshot holds the only SQLite connection
+		e := &configdoc.Exporter{REST: newInProcessREST(root.h, root.oapi, in.r), Secrets: in.Secrets, HostID: in.HostID}
+		names, err := configdoc.LoadNames(ctx, e.REST)
 		if err != nil {
 			return nil, proxyError(ctx, d.Log, err, "host_not_found")
 		}
-		e := &configdoc.Exporter{REST: newInProcessREST(root.h, root.oapi, in.r), Secrets: in.Secrets, HostID: in.HostID}
+		e.Names = names
+		// one read-only transaction: a concurrent change cannot leave a reference without its object
+		doc, err := configdoc.ExportSnapshot(ctx, d.Store, d.Certs, wrap,
+			configdoc.ExportOptions{HostID: in.HostID, Secrets: in.Secrets, Now: d.Now(), Version: version.Version, Names: names})
+		if err != nil {
+			return nil, proxyError(ctx, d.Log, err, "host_not_found")
+		}
 		if err := configdoc.ExportSections(ctx, e, &doc, configReadSkips(ctx)); err != nil {
 			return nil, proxyError(ctx, d.Log, err, "host_not_found")
 		}
@@ -366,7 +374,8 @@ func registerConfig(h huma.API, d Deps, root *rootHandler) {
 			"is matched to an existing one by its natural key (networks, proxy profiles, access lists and DNS credentials by name; " +
 			"certificates by name, else by source and domains; hosts by kind and domains, streams by port and protocol; sites, apps, " +
 			"channels, rules, monitors and status pages by name; settings by key) and gets a status: new, update, unchanged or blocked " +
-			"(the messages say why). DNS credentials and certificates are only created, never changed. Access-list users without " +
+			"(the messages say why). Certificates are only created, never changed; a stored DNS credential changes only when the " +
+			"document has its values. A host without security_headers keeps its stored preset. Access-list users without " +
 			"password keep their stored password; snippets left out of an export without secrets stay as stored; a setting field the " +
 			"document leaves out keeps its stored value. Sites, apps, git sources, uptime, notifications and settings run through " +
 			"their REST operations as the caller (each audited on its own); a pre-flight checks every operation with dry_run=true. " +

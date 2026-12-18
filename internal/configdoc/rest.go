@@ -85,16 +85,25 @@ func canonical(v any) string {
 }
 
 // Names maps names to IDs and back for hosts, sites, apps, uptime monitors, status pages and notification channels
-// (item kinds), plus the objects the document creates (pending: they get an ID during the import).
+// (item kinds), plus the objects the document creates (pending: they get an ID during the import) and the document
+// objects that are blocked in this import.
 type Names struct {
 	ids     map[string]map[string][]string // kind → name → IDs
 	names   map[string]map[string]string   // kind → ID → name
 	pending map[string]map[string]bool     // kind → name of a new object of the document
+	blocked map[string]map[string]bool     // kind → name of a blocked object of the document
 }
 
 // NewNames returns empty Names.
 func NewNames() *Names {
-	return &Names{ids: map[string]map[string][]string{}, names: map[string]map[string]string{}, pending: map[string]map[string]bool{}}
+	return &Names{ids: map[string]map[string][]string{}, names: map[string]map[string]string{}, pending: map[string]map[string]bool{},
+		blocked: map[string]map[string]bool{}}
+}
+
+// LoadNames returns the Names of the stored objects the caller of r can read.
+func LoadNames(ctx context.Context, r REST) (*Names, error) {
+	n := NewNames()
+	return n, n.reload(ctx, r)
 }
 
 // Add records a stored object.
@@ -115,6 +124,18 @@ func (n *Names) AddPending(kind, name string) {
 	}
 	n.pending[kind][name] = true
 }
+
+// Block records a document object that is blocked in this import: references to it are blocked too
+// (reference_blocked).
+func (n *Names) Block(kind, name string) {
+	if n.blocked[kind] == nil {
+		n.blocked[kind] = map[string]bool{}
+	}
+	n.blocked[kind][name] = true
+}
+
+// Blocked reports whether the document object kind/name is blocked in this import.
+func (n *Names) Blocked(kind, name string) bool { return n.blocked[kind][name] }
 
 // ID resolves a name: the ID of the one stored object of that name (pending false), else pending true when the
 // document creates it. ok is false when no object or more than one stored object has the name.
@@ -226,8 +247,13 @@ func (p *Planner) Add(it *Item, severity, code, format string, a ...any) {
 
 // Ref resolves a reference of it to an object of kind by name. A stored object returns its ID; an object this import
 // creates returns "" and marks it (its operations are checked at import time, info checked_at_import); an unknown
-// name adds a blocking reference_missing message and returns "".
+// name adds a blocking reference_missing message, an object that is blocked in this import a blocking
+// reference_blocked message, and both return "".
 func (p *Planner) Ref(it *Item, kind, name string) string {
+	if p.Names.Blocked(kind, name) {
+		it.add(SeverityBlocking, "reference_blocked", "%s %q is blocked in this import.", capital(Label(kind)), name)
+		return ""
+	}
 	id, pending, ok := p.Names.ID(kind, name)
 	switch {
 	case pending:

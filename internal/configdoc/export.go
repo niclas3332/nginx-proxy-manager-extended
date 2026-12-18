@@ -26,26 +26,61 @@ type Source interface {
 }
 
 // ExportOptions: HostID "" exports everything, else that host and the objects it uses. Secrets adds DNS credential
-// values, certificate PEM and key, password hashes and snippets (needs config:export-secrets).
+// values, certificate PEM and key, password hashes and snippets (needs config:export-secrets). Names (the stored
+// objects the caller can read, LoadNames) adds the host kinds of YAML v2: site and app hosts name their site or app,
+// and status hosts; nil exports the host kinds of YAML v1 only.
 type ExportOptions struct {
 	HostID  string
 	Secrets bool
 	Now     time.Time
 	Version string
+	Names   *Names
 }
+
+// securityHeadersNone is the document value of "no security headers" (stored as "").
+const securityHeadersNone = "none"
 
 // supportedKind reports whether YAML v1 carries hosts of kind k.
 func supportedKind(k hosts.Kind) bool {
 	return k == hosts.KindProxy || k == hosts.KindRedirect || k == hosts.KindDead || k == hosts.KindStream
 }
 
-func skippedHost(h hosts.Host) string {
-	return fmt.Sprintf("host %s %q (%s): host kind not supported in YAML v1", h.ID, h.Name, h.Kind)
+// v2HostKind reports whether k is a host kind YAML v2 adds (the admin host is never exported or imported).
+func v2HostKind(k hosts.Kind) bool {
+	return k == hosts.KindSite || k == hosts.KindApp || k == hosts.KindStatus
+}
+
+// skipHost returns why h is not exported ("" when it is): a kind the document does not carry, or a site or app the
+// caller cannot read.
+func skipHost(h hosts.Host, n *Names) string {
+	switch {
+	case h.Kind == hosts.KindAdmin && n != nil:
+		return fmt.Sprintf("host %s %q (admin): the admin host is never exported", h.ID, h.Name)
+	case !supportedKind(h.Kind) && (n == nil || !v2HostKind(h.Kind)):
+		return fmt.Sprintf("host %s %q (%s): host kind not supported in YAML v1", h.ID, h.Name, h.Kind)
+	}
+	if _, ok := n.targetName(h); !ok {
+		return fmt.Sprintf("host %s %q (%s): its %s is not exported (it needs the read scope on all %ss)", h.ID, h.Name, h.Kind, h.Kind, h.Kind)
+	}
+	return ""
+}
+
+// targetName returns the name of the site or app of a site or app host (ok true for other hosts).
+func (n *Names) targetName(h hosts.Host) (string, bool) {
+	switch {
+	case n == nil:
+		return "", h.Site == nil && h.App == nil
+	case h.Site != nil:
+		return n.Name(KindSite, h.Site.SiteID)
+	case h.App != nil:
+		return n.Name(KindApp, h.App.AppID)
+	}
+	return "", true
 }
 
 // Export builds the document. With HostID it holds that host plus its access list, networks, proxy profiles (all
 // enabled ones when the host uses all), certificate and that certificate's DNS credential; an unknown HostID wraps
-// hosts.ErrNotFound. Hosts of kinds YAML v1 does not carry are listed in Skipped.
+// hosts.ErrNotFound. Hosts of kinds the document does not carry are listed in Skipped.
 func Export(ctx context.Context, src Source, o ExportOptions) (Doc, error) {
 	nets, err := src.ListNetworks(ctx)
 	if err != nil {
@@ -83,8 +118,8 @@ func Export(ctx context.Context, src Source, o ExportOptions) (Doc, error) {
 		}
 		h := all[i]
 		hs = []hosts.Host{h}
-		if !supportedKind(h.Kind) {
-			d.Skipped = []string{skippedHost(h)}
+		if why := skipHost(h, o.Names); why != "" {
+			d.Skipped = []string{why}
 			return d, nil
 		}
 		want = map[string]bool{h.AccessListID: true, h.CertificateID: true}
@@ -185,11 +220,11 @@ func Export(ctx context.Context, src Source, o ExportOptions) (Doc, error) {
 		d.Certificates = append(d.Certificates, out)
 	}
 	for _, h := range hs {
-		if !supportedKind(h.Kind) {
-			d.Skipped = append(d.Skipped, skippedHost(h))
+		if why := skipHost(h, o.Names); why != "" {
+			d.Skipped = append(d.Skipped, why)
 			continue
 		}
-		out, err := exportHost(h, names, o.Secrets)
+		out, err := exportHost(h, names, o.Names, o.Secrets)
 		if err != nil {
 			return Doc{}, err
 		}
@@ -198,8 +233,9 @@ func Export(ctx context.Context, src Source, o ExportOptions) (Doc, error) {
 	return d, nil
 }
 
-// exportHost maps h; references become names. Without secrets every snippet is left out.
-func exportHost(h hosts.Host, names map[string]string, secrets bool) (Host, error) {
+// exportHost maps h; references become names (sites and apps through targets, which skipHost checked). Without
+// secrets every snippet is left out. Proxy, site and app hosts carry their security header preset (none for "").
+func exportHost(h hosts.Host, names map[string]string, targets *Names, secrets bool) (Host, error) {
 	enabled := h.Enabled
 	out := Host{
 		Name: h.Name, Kind: string(h.Kind), Enabled: &enabled, Domains: list(h.Domains),
@@ -207,7 +243,22 @@ func exportHost(h hosts.Host, names map[string]string, secrets bool) (Host, erro
 		TLS: TLSOptions{
 			ForceHTTPS: h.TLS.ForceHTTPS, HTTP2: h.TLS.HTTP2, HSTS: h.TLS.HSTS, HSTSSubdomains: h.TLS.HSTSSubdomains,
 		},
-		Privacy: h.Privacy, DeployEndpoint: h.DeployEndpoint, SecurityHeaders: h.SecurityHeaders, Snippet: h.Snippet,
+		Privacy: h.Privacy, DeployEndpoint: h.DeployEndpoint, Snippet: h.Snippet,
+	}
+	if h.Kind == hosts.KindProxy || h.Kind == hosts.KindSite || h.Kind == hosts.KindApp {
+		sh := h.SecurityHeaders
+		if sh == "" {
+			sh = securityHeadersNone
+		}
+		out.SecurityHeaders = &sh
+	}
+	if s := h.Site; s != nil {
+		name, _ := targets.targetName(h)
+		out.Site = &SiteRef{Site: name, SPA: s.SPA, CacheAssets: s.CacheAssets, Previews: s.Previews}
+	}
+	if a := h.App; a != nil {
+		name, _ := targets.targetName(h)
+		out.App = &AppRef{App: name, Websockets: a.Websockets, Previews: a.Previews}
 	}
 	var err error
 	if h.AccessListID != "" {
