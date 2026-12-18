@@ -69,10 +69,17 @@ func (m *Manager) Prepare(ctx context.Context, render func(genDir string) (Files
 	return g, nil
 }
 
+// RenderError is a failure to render the config (model or template error), before nginx -t ran. Its text is the
+// text of Err.
+type RenderError struct{ Err error }
+
+func (e *RenderError) Error() string { return e.Err.Error() }
+func (e *RenderError) Unwrap() error { return e.Err }
+
 func (m *Manager) prepare(ctx context.Context, genDir string, render func(string) (Files, error)) (*Generation, error) {
 	files, err := render(genDir)
 	if err != nil {
-		return nil, err
+		return nil, &RenderError{Err: err}
 	}
 	for rel, content := range files {
 		if !filepath.IsLocal(rel) {

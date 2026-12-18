@@ -60,6 +60,16 @@ type Reloader interface {
 	Apply(ctx context.Context) error
 }
 
+// CertTester tests the stored state with a certificate treated as having a PEM (its new files are written): render
+// and nginx -t, nothing is activated (*proxy.Service). A Reloader without it skips the test.
+type CertTester interface {
+	TestCertificate(ctx context.Context, id string) error
+}
+
+// errNginxRejectedOrder is the saved error of an order whose new certificate nginx rejected. It carries no nginx
+// output: the text goes into cert.order_failed, and nginx output can quote snippets.
+const errNginxRejectedOrder = "nginx rejected the new certificate; the old one stays in use (see the log)"
+
 // Service is the only writer of certificates and DNS credentials. It runs the issuance and renewal worker.
 // Returned certificates never contain KeyPEM; returned DNS credentials have their values emptied (field names kept).
 type Service struct {
@@ -347,7 +357,7 @@ func (s *Service) UpdateCertificate(ctx context.Context, a proxy.Actor, id strin
 		reorder, newPEM, tested bool
 	)
 	err := s.locked(func() error {
-		served := false
+		served, used := false, false
 		// read and validate; the tx is rolled back, so it is closed before the reload below (SQLite has one connection)
 		err := s.write(ctx, true, func(tx *sql.Tx) error {
 			var err error
@@ -361,9 +371,10 @@ func (s *Service) UpdateCertificate(ctx context.Context, a proxy.Actor, id strin
 			if err := s.checkCredential(ctx, tx, c); err != nil {
 				return err
 			}
-			if newPEM && old.Ready() {
-				// only then does the active nginx config load the files of this certificate
-				served, err = s.repo.exists(ctx, tx, "SELECT id FROM hosts WHERE certificate_id = ?", id)
+			if newPEM {
+				used, err = s.repo.exists(ctx, tx, "SELECT id FROM hosts WHERE certificate_id = ?", id)
+				// only with a stored PEM does the active nginx config load the files of this certificate
+				served = used && old.Ready()
 			}
 			return err
 		})
@@ -384,6 +395,12 @@ func (s *Service) UpdateCertificate(ctx context.Context, a proxy.Actor, id strin
 				return fmt.Errorf("%w: %w", ErrNginxRejected, err)
 			}
 			tested = true
+		} else if used {
+			// a host renders TLS with it only after the save (pending ACME certificate): test that config first
+			if err := s.testWithNginx(ctx, id); err != nil {
+				s.restoreFiles(old)
+				return fmt.Errorf("%w: %w", ErrNginxRejected, err)
+			}
 		}
 		err = s.write(ctx, false, func(tx *sql.Tx) error { return s.repo.UpdateCertificate(ctx, tx, &c) })
 		if err != nil && newPEM {
@@ -403,6 +420,17 @@ func (s *Service) UpdateCertificate(ctx context.Context, a proxy.Actor, id strin
 	s.record(ctx, a, "certificate.updated", "certificate", id, map[string]any{"before": certDetails(old), "after": certDetails(c)})
 	// a tested upload is already loaded by nginx
 	return s.after(ctx, c, reorder, newPEM && !tested)
+}
+
+var _ CertTester = (*proxy.Service)(nil)
+
+// testWithNginx tests the written files of certificate id with nginx before its row is saved (see CertTester).
+func (s *Service) testWithNginx(ctx context.Context, id string) error {
+	t, ok := s.rl.(CertTester)
+	if !ok {
+		return nil
+	}
+	return t.TestCertificate(context.WithoutCancel(ctx), id)
 }
 
 // reapply reloads nginx after the old certificate files were put back. A failure is only logged.
@@ -558,8 +586,9 @@ func (s *Service) runOnce(ctx context.Context) {
 	}
 }
 
-// order runs one ACME order for c and saves the result: on success the new PEM (files first, then the
-// row, then the reload); on failure status failed with the old PEM kept, the backoff and a scrubbed error.
+// order runs one ACME order for c and saves the result: on success the new PEM (files first, then the nginx
+// test, then the row, then the reload); on failure (also a chain nginx rejects) status failed with the old PEM
+// kept, the backoff and a scrubbed error.
 func (s *Service) order(ctx context.Context, c Certificate) {
 	req := IssueRequest{Domains: c.Domains, Email: c.Email, Staging: c.Staging, KeyType: c.KeyType, Challenge: c.Challenge}
 	var err error
@@ -599,7 +628,13 @@ func (s *Service) order(ctx context.Context, c Certificate) {
 		next.CertPEM, next.KeyPEM, next.NotBefore, next.NotAfter = res.CertPEM, res.KeyPEM, res.NotBefore, res.NotAfter
 		next.Status, next.Failures, next.LastError, next.NextAttemptAt = StatusValid, 0, "", time.Time{}
 		if err = WriteFiles(s.dir, next); err == nil {
-			err = s.repo.UpdateCertificate(ctx, s.s.DB, &next)
+			// a chain nginx rejects would block every later config change: test it before the row is saved
+			if terr := s.testWithNginx(ctx, c.ID); terr != nil {
+				s.log.Error("nginx rejected the ordered certificate", "certificate", c.ID, "error", terr)
+				err = errors.New(errNginxRejectedOrder)
+			} else {
+				err = s.repo.UpdateCertificate(ctx, s.s.DB, &next)
+			}
 		}
 		if err != nil {
 			s.restoreFiles(cur) // WriteFiles may have stopped after the key: put the old pair back

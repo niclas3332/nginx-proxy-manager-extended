@@ -139,8 +139,8 @@ func (s *Service) SetLogger(l *slog.Logger) { s.log = l }
 // SetEvents sets the publisher of nginx.reload_failed events (default events.Nop). Call it before the service is used.
 func (s *Service) SetEvents(p events.Publisher) { s.ev = p }
 
-// reloadFailed raises nginx.reload_failed for a change (action) that nginx did not load; stage is config_test
-// (nginx -t rejected the config) or reload (the activation failed). The text carries no nginx output: an error
+// reloadFailed raises nginx.reload_failed for a change (action) that nginx did not load; stage is render (the
+// config could not be rendered), config_test (nginx -t rejected the config) or reload (the activation failed). The text carries no nginx output: an error
 // line can quote snippet text and notifications leave the instance.
 func (s *Service) reloadFailed(action, stage string, hostIDs []string) {
 	s.ev.Publish(events.Event{
@@ -300,7 +300,11 @@ func (s *Service) Apply(ctx context.Context) error {
 	if err != nil {
 		// Apply runs in the background (startup, certificate reloads): nginx keeps its old config and nobody sees the error.
 		if ctx.Err() == nil {
-			s.reloadFailed("apply", "config_test", nil)
+			stage := "config_test"
+			if _, ok := errors.AsType[*nginx.RenderError](err); ok {
+				stage = "render"
+			}
+			s.reloadFailed("apply", stage, nil)
 		}
 		return err
 	}
@@ -315,6 +319,27 @@ func (s *Service) Apply(ctx context.Context) error {
 	s.listening = streamListens(st.Hosts)
 	s.ev.Resolve(events.NginxReloadFailed, "nginx")
 	s.applied(st)
+	return nil
+}
+
+// TestCertificate renders the stored state with certificate id treated as having a PEM (its files are written,
+// its row not yet) and tests it with nginx -t; nothing is activated (certs.CertTester).
+func (s *Service) TestCertificate(ctx context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st, err := s.repo.LoadState(ctx, s.s.DB)
+	if err != nil {
+		return err
+	}
+	if st.ReadyCerts == nil {
+		st.ReadyCerts = map[string]bool{}
+	}
+	st.ReadyCerts[id] = true
+	p, err := s.ap.Prepare(ctx, st)
+	if err != nil {
+		return err
+	}
+	p.Discard()
 	return nil
 }
 

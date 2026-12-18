@@ -38,9 +38,13 @@ type Supervisor struct {
 	reloadMu sync.Mutex // one Reload at a time
 	mu       sync.Mutex
 	active   bool
-	proc     *os.Process
-	status   Status
-	emerg    chan string // receives [emerg] lines of nginx while a reload is watched; nil otherwise
+	starting bool // nginx is being started: proc is not set yet
+	// pendingReload is a Reload that came while starting: the new nginx may have read the old config, so it gets
+	// a SIGHUP once proc is set.
+	pendingReload bool
+	proc          *os.Process
+	status        Status
+	emerg         chan string // receives [emerg] lines of nginx while a reload is watched; nil otherwise
 }
 
 func NewSupervisor(bin, runDir string, conf func() string, log *slog.Logger) *Supervisor {
@@ -70,6 +74,9 @@ func (s *Supervisor) Reload() error {
 
 	s.mu.Lock()
 	if s.proc == nil {
+		if s.starting {
+			s.pendingReload = true
+		}
 		s.mu.Unlock()
 		return ErrNotRunning
 	}
@@ -166,17 +173,41 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 	cmd.Stdout = &lineLogger{log: s.log}
 	cmd.Stderr = &lineLogger{log: s.log, onLine: s.watchLine}
 	cmd.WaitDelay = 200 * time.Millisecond
+	s.mu.Lock()
+	s.starting, s.pendingReload = true, false
+	s.mu.Unlock()
 	if err := cmd.Start(); err != nil {
+		s.mu.Lock()
+		s.starting, s.pendingReload = false, false
+		s.mu.Unlock()
 		return err
 	}
 	s.mu.Lock()
 	s.proc = cmd.Process
 	s.status.Running, s.status.PID, s.status.StartedAt = true, cmd.Process.Pid, time.Now()
+	pending := s.pendingReload
+	s.starting, s.pendingReload = false, false
 	s.mu.Unlock()
 	s.log.Info("nginx started", "pid", cmd.Process.Pid)
+	if pending {
+		// a config activated while nginx started; a SIGHUP before nginx set its handlers ends it, and the restart
+		// reads the new config as well
+		if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+			s.log.Warn("reload nginx after start", "error", err)
+		}
+	}
 
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	groupKilled := false // written before done is sent, read after it is received
+	go func() {
+		if waitExited(cmd.Process.Pid) {
+			// The master has exited but is not reaped: its pid, and so the process group id, cannot be reused yet.
+			// Clear workers that survived it (crash, OOM kill, stop timeout). ESRCH means none are left.
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			groupKilled = true
+		}
+		done <- cmd.Wait()
+	}()
 
 	var err error
 	select {
@@ -190,8 +221,9 @@ func (s *Supervisor) runOnce(ctx context.Context) error {
 			err = <-done
 		}
 	}
-	// Clear workers that survived the master (crash, OOM kill, stop timeout). ESRCH means none are left.
-	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	if !groupKilled { // no wait without reaping on this system (development only): the old best effort
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	for _, w := range []any{cmd.Stdout, cmd.Stderr} {
 		w.(*lineLogger).flush()
 	}

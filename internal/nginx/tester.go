@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -29,15 +30,25 @@ func (e *TestError) Error() string { return "nginx config test failed: " + e.Out
 // ExecTester runs "nginx -t".
 type ExecTester struct{ Bin, RunDir string }
 
-// cappedBuffer keeps at most max bytes and drops the rest.
+// cappedBuffer keeps at most max bytes and drops the rest. The cut is on a rune boundary.
 type cappedBuffer struct {
-	buf bytes.Buffer
-	max int
+	buf  bytes.Buffer
+	max  int
+	full bool
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
-	if room := c.max - c.buf.Len(); room > 0 {
-		c.buf.Write(p[:min(room, len(p))])
+	if room := c.max - c.buf.Len(); !c.full && room > 0 {
+		if room >= len(p) {
+			c.buf.Write(p)
+			return len(p), nil
+		}
+		cut := room
+		for cut > 0 && !utf8.RuneStart(p[cut]) {
+			cut--
+		}
+		c.buf.Write(p[:cut])
+		c.full = true
 	}
 	return len(p), nil
 }

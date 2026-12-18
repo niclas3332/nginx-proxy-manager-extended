@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -15,6 +16,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 )
 
 // requireGlobal checks a global grant: certificates and DNS credentials have no per-object grants.
@@ -33,7 +35,8 @@ func certsError(ctx context.Context, log *slog.Logger, err error) error {
 	case errors.Is(err, certs.ErrReloadFailed):
 		return nginxReloadFailed()
 	case errors.Is(err, certs.ErrNginxRejected):
-		detail := err.Error()
+		// the certificate was not saved: drop the "config committed" text of the reload error (one consistent text)
+		detail := strings.Replace(err.Error(), proxy.ErrActivateFailed.Error()+": ", "nginx did not reload: ", 1)
 		if testErr := (*nginx.TestError)(nil); errors.As(err, &testErr) {
 			detail = testErr.Output
 		}

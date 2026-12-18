@@ -448,3 +448,91 @@ func TestImport(t *testing.T) {
 		}
 	})
 }
+
+// testingReloader is a fakeReloader that also tests certificates (like *proxy.Service): testErr rejects them.
+type testingReloader struct {
+	fakeReloader
+	testErr error
+	tested  []string
+}
+
+func (f *testingReloader) TestCertificate(_ context.Context, id string) error {
+	f.tested = append(f.tested, id)
+	return f.testErr
+}
+
+// TestRenewTestsWithNginx: a renewed chain and an upload that replaces a pending ACME certificate of a host are
+// tested with nginx before they are saved; a rejected one keeps the old files and row.
+func TestRenewTestsWithNginx(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx, ts := context.Background(), newTestService(t, s)
+		rl := &testingReloader{}
+		ts.svc.rl = rl
+		rec := &recordingEvents{}
+		ts.svc.SetEvents(rec)
+		hostFor := func(name, certID string) {
+			t.Helper()
+			h := hosts.Host{
+				Name: name, Kind: hosts.KindProxy, Enabled: true, Domains: []string{name + ".example.com"},
+				Proxy:         &hosts.ProxyConfig{Scheme: "http", Host: "app", Port: 8080},
+				Network:       hosts.NetworkPolicy{Mode: "everyone"},
+				CertificateID: certID,
+			}
+			if err := hosts.NewRepo(s, ts.svc.now).CreateHost(ctx, s.DB, &h); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// renewal
+		c, err := ts.svc.CreateCertificate(ctx, testActor, acmeCert("web", "web.example.com"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hostFor("web", c.ID)
+		ts.svc.runOnce(ctx)
+		if got, err := ts.svc.repo.GetCertificate(ctx, s.DB, c.ID); err != nil || got.CertPEM != "CHAIN-1" {
+			t.Fatalf("first order: %+v %v", got, err)
+		}
+		rl.testErr = errors.New("nginx config test failed: SSL_CTX_use_certificate failed")
+		if _, err := ts.svc.RenewCertificate(ctx, testActor, c.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		ts.svc.runOnce(ctx)
+		got, err := ts.svc.repo.GetCertificate(ctx, s.DB, c.ID)
+		if err != nil || got.CertPEM != "CHAIN-1" || got.KeyPEM != "KEY-1" || got.Status != StatusFailed {
+			t.Fatalf("after the rejected renewal: %+v %v", got, err)
+		}
+		for name, want := range map[string]string{"fullchain.pem": "CHAIN-1", "privkey.pem": "KEY-1"} {
+			if b, err := os.ReadFile(filepath.Join(ts.dir, c.ID, name)); err != nil || string(b) != want {
+				t.Errorf("%s = %q, %v; want %q", name, b, err, want)
+			}
+		}
+		if len(rec.published) != 1 || rec.published[0].Type != events.CertOrderFailed || rec.published[0].Key != c.ID {
+			t.Fatalf("events: %+v", rec.published)
+		}
+		if strings.Contains(rec.published[0].Message, "SSL_CTX") {
+			t.Fatalf("nginx output in the event: %q", rec.published[0].Message)
+		}
+
+		// a pending ACME certificate of a host replaced by an upload
+		p, err := ts.svc.CreateCertificate(ctx, testActor, acmeCert("shop", "shop.example.com"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hostFor("shop", p.ID)
+		certPEM, key, _, _ := selfSigned(t, "shop.example.com")
+		der, _ := x509.MarshalPKCS8PrivateKey(key)
+		up := Certificate{Name: "shop", Source: SourceCustom, CertPEM: certPEM,
+			KeyPEM: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))}
+		if _, err := ts.svc.UpdateCertificate(ctx, testActor, p.ID, up, false); !errors.Is(err, ErrNginxRejected) {
+			t.Fatalf("upload: %v, want ErrNginxRejected", err)
+		}
+		got, err = ts.svc.repo.GetCertificate(ctx, s.DB, p.ID)
+		if err != nil || got.Source != SourceACME || got.CertPEM != "" {
+			t.Fatalf("row changed: %+v %v", got, err)
+		}
+		if _, err := os.Stat(filepath.Join(ts.dir, p.ID, "fullchain.pem")); !os.IsNotExist(err) {
+			t.Fatalf("files of the rejected upload stay: %v", err)
+		}
+	})
+}

@@ -172,3 +172,29 @@ func TestParseCloudflareRanges(t *testing.T) {
 		t.Fatal("embedded ranges invalid")
 	}
 }
+
+// TestLoadStateBadAppConfig: one unreadable apps.config_json does not fail LoadState; that app has no target (its
+// hosts answer 503), the other apps load.
+func TestLoadStateBadAppConfig(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx, r := context.Background(), testRepo(s)
+		for _, a := range []struct{ id, name, cfg string }{{"app-ok", "ok", `{"php":{"document_root":"public"}}`}, {"app-bad", "bad", `{"php":`}} {
+			if _, err := s.DB.ExecContext(ctx, s.Rebind("INSERT INTO apps (id, name, uid, runtime_kind, runtime_version, config_json, env_sealed, port, "+
+				"desired_state, stop_reason, active_version_id, previous_version_id, next_number, disk_bytes, created_at, updated_at) "+
+				"VALUES (?, ?, ?, 'php', '8.4', ?, '', ?, 'running', '', 'v1', '', 2, 0, 1, 1)"),
+				a.id, a.name, 200001+len(a.name), a.cfg, 20000+len(a.name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		st, err := r.LoadState(ctx, s.DB)
+		if err != nil {
+			t.Fatalf("LoadState: %v", err)
+		}
+		if ok := st.Apps["app-ok"]; ok.Port != 20002 || ok.DocumentRoot != "public" {
+			t.Fatalf("good app: %+v", ok)
+		}
+		if bad, found := st.Apps["app-bad"]; found {
+			t.Fatalf("bad app has a target: %+v", bad)
+		}
+	})
+}

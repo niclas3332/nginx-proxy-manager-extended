@@ -271,6 +271,36 @@ func snippetSet(h hosts.Host) []string {
 	return out
 }
 
+// snippetFields names the snippet fields that differ between before and after ("snippet" for the server snippet,
+// "locations.snippet" for any location snippet); never the text.
+func snippetFields(before, after hosts.Host) []string {
+	var out []string
+	if before.Snippet != after.Snippet {
+		out = append(out, "snippet")
+	}
+	loc := func(h hosts.Host) []string {
+		s := snippetSet(h)
+		return slices.DeleteFunc(s, func(v string) bool { return strings.HasPrefix(v, "server\x00") })
+	}
+	if !slices.Equal(loc(before), loc(after)) {
+		out = append(out, "locations.snippet")
+	}
+	return out
+}
+
+// auditSnippetDryRun records host.snippet_dry_run for a dry run whose request changes snippets: nginx -t ran with
+// them. The entry names the fields only. A failure is only logged.
+func auditSnippetDryRun(ctx context.Context, d Deps, ip, hostID string, fields []string) {
+	if len(fields) == 0 || d.Audit == nil {
+		return
+	}
+	p, _ := authz.FromContext(ctx)
+	if err := d.Audit.Record(context.WithoutCancel(ctx), p, ip, "host.snippet_dry_run", "host", hostID,
+		map[string]any{"fields": fields}); err != nil {
+		d.Log.Error("writing audit entry failed", "action", "host.snippet_dry_run", "target", hostID, "error", err)
+	}
+}
+
 // keepSnippets fills empty snippets of model from stored: the host snippet, and the snippet of the stored
 // location with the same path. A caller without hosts:snippets cannot see them, so empty means "unchanged".
 func keepSnippets(model *hosts.Host, stored hosts.Host) {
@@ -482,6 +512,9 @@ func registerHosts(h huma.API, d Deps) {
 			return nil, missingScope(authz.ScopeHostsSnippets)
 		}
 		res, err := d.Proxy.CreateHost(ctx, actorOf(ctx, in.ip), model, in.DryRun)
+		if in.DryRun {
+			auditSnippetDryRun(ctx, d, in.ip, res.Item.ID, snippetFields(hosts.Host{}, model))
+		}
 		if err != nil {
 			return nil, proxyError(ctx, d.Log, err, "host_not_found")
 		}
@@ -531,6 +564,9 @@ func registerHosts(h huma.API, d Deps) {
 			return nil, missingScope(authz.ScopeHostsSnippets)
 		}
 		res, err := d.Proxy.UpdateHost(ctx, actorOf(ctx, in.ip), in.ID, model, in.DryRun)
+		if in.DryRun {
+			auditSnippetDryRun(ctx, d, in.ip, in.ID, snippetFields(stored, model))
+		}
 		if err != nil {
 			return nil, proxyError(ctx, d.Log, err, "host_not_found")
 		}

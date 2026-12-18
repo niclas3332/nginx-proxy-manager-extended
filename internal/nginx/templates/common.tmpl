@@ -4,6 +4,7 @@
         allow all;
         default_type text/plain;
         root {{.ACMERoot}};
+        disable_symlinks off; # a PHP app host sets "if_not_owner from=<apps dir>" for the server: not for this root
         try_files $uri =404;
     }
 {{- end}}
