@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-18
+
+npme 1.0 adds notifications, uptime monitoring, error reporting, static sites, apps, git deploys, security scanning, backups, single sign-on, OAuth for MCP clients, CrowdSec and HTTP/3 to 0.1.0. Read the upgrade notes at the end of this section first.
+
 ### Added
 
 - Notifications: channels (e-mail, Pushover, browser push, webhook with JSON, Discord, Slack and custom templates, ntfy, Gotify, Telegram), rules with host filter, repeat interval and quiet hours, send test, and a history of events and deliveries. Events: certificate order failed, certificate expiring, login from a new IP address, new npme release, nginx reload failed.
@@ -18,11 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Error reporting: nginx sends its error log to npme over a second socket, so every 5xx request, every stream error and every failed reload or certificate order gets a cause (upstream timeout, connection refused, DNS failed, TLS error and more). The Errors page shows groups, raw errors (stored without client IP and query for `raw_retention_days`) and error spikes; spike detection compares the error rate of a host with its own last 24 hours and opens an incident. Events `errors.spike` and `errors.spike_ended`, metrics (`npme_error_*`, `npme_errors_*`) and 6 MCP tools.
 - Scanner blocker: addresses that cause 5 hits (401, 403 or 404 on known scanner paths such as `/.env` or `/wp-login.php`) within 10 minutes are blocked for 1 day (doubling for repeat offenders). Built-in and custom patterns, optional 404 threshold, never-block rules (loopback, trusted proxies, your own allow list, private addresses), manual block and unblock, and the Blocked IPs page. Blocks are marker files that nginx checks per request (answer 444), so nginx is never reloaded for a block. Aggregated event `scanner.blocked`, metrics (`npme_scanner_*`) and 6 MCP tools.
 - Static sites: the host kind `site` serves the uploaded build of a site under your own domain. Sites have versions with an atomic switch of the live version (no reload), rollback and a keep-N limit, a single-page-app mode, clean URLs, `404.html`, long cache headers for hashed assets (`cache_assets`), and never serve dotfiles. Sites are stored in `/data/sites`.
-- Deploy by upload: drag and drop of a folder or archive in the web UI, `POST /api/v1/sites/{id}/versions`, the command `npme deploy` (upload, `--list`, `--rollback`, `--activate-version`; https only, `--fingerprint` pins the self-signed certificate) and one-time upload URLs for AI agents. Archives (zip, tar, tar.gz) are checked strictly (no links, no path tricks, 256 MiB, 1 GiB unpacked, 20 000 files).
+- Deploy by upload: drag and drop of a folder or archive in the web UI, `POST /api/v1/sites/{id}/versions`, the command `npme deploy` (upload, `--list`, `--rollback`, `--activate-version`; HTTPS, or plain HTTP for a loopback address or with `--allow-http`; `--fingerprint` pins the self-signed certificate) and one-time upload URLs for AI agents. Archives (zip, tar, tar.gz) are checked strictly (no links, no path tricks, 256 MiB, 1 GiB unpacked, 20 000 files).
 - GitHub Actions: a host can switch on a deploy endpoint (`POST https://<domain>/api/deploy`, HTTPS only, served by a separate socket) for the push variant; npme can also poll the GitHub releases of a repository (pull variant, token for private repositories stored encrypted, rate limit aware). The site's Deploy tab generates the workflow file.
 - Events `site.deployed` and `site.deploy_failed`, metrics `npme_site_deploys_total`, `npme_site_release_checks_total` and `npme_site_storage_bytes`, and 15 MCP tools for sites.
 - Apps (off by default): npme runs Node.js and PHP apps in its own container, each app as its own Linux user in a sandbox (Landlock filesystem, port and scoping rules where the kernel has them, a seccomp filter that also blocks hard links, resource limits, no capabilities). Turn them on with `NPME_APPS=on` and the container flags `--user 0:0 --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN`; the new Compose override `compose.apps.yaml` sets them. npme switches to the owner of `/data` at start and keeps only these four capabilities.
-- Runtimes on demand: Node.js from nodejs.org (checked against `SHASUMS256.txt`) and PHP with php-fpm and Composer from static-php builds (checked against SHA-256 values pinned in npme), installed into `/data/runtimes`, several versions side by side.
+- Runtimes on demand: Node.js from nodejs.org (checked against `SHASUMS256.txt`, whose signature must come from a Node.js release key built into npme) and PHP with php-fpm and Composer from static-php builds (checked against SHA-256 values pinned in npme), installed into `/data/runtimes`, several versions side by side.
 - App supervisor: start after nginx, restart policy, backoff from 1 second to 5 minutes, crash loop detection, health checks (nginx sends traffic only to healthy apps), graceful stop. Versions with builds in the sandbox, zero-downtime deploys and rollback, environment variables with encrypted secrets, logs with a live view.
 - Memory and CPU of every app, per-app warn and restart limits, and a container memory guard that stops the biggest app before the container runs out of memory (needs a container memory limit). History of 7 days on the app's Resources tab.
 - The host kind `app` serves an app on a domain (Node.js through a proxy with WebSockets, PHP through php-fpm with static files).
@@ -35,25 +39,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Builds in the app sandbox (one at a time, nice 10, timeout, disk and cache limits, a build user per site source), live build logs with secret scrubbing, and the **Builds** page. A repository without a build step deploys without apps mode.
 - Preview versions of other branches on a wildcard preview host (`<branch>.preview.example.com`), for sites and apps (each app preview runs and builds as its own user; site previews build as a second build user of the source, so a branch never touches what production builds use), deleted with the branch or after 14 days without a commit.
 - Event `git.source_failed`, metrics `npme_builds_total`, `npme_build_duration_seconds`, `npme_build_queue_length`, `npme_git_polls_total`, `npme_git_webhooks_total` and `npme_previews`, and 18 MCP tools for git sources, builds and previews.
-- Security scanning: npme checks the lockfiles of the live version of every site and app (npm, pnpm, Yarn, Bun, Composer) against OSV.dev once a day, 10 seconds after a deploy and on "Scan now". Only the ecosystem, name and version of registry packages are sent. The new Security page lists findings with severity and the fixed version, sites and apps show a badge, and the dashboard has a card. Event `security.vulnerabilities_found`, metrics `npme_security_*`, 7 MCP tools, settings (minimum severity, development dependencies, packages never checked) and the environment variable `NPME_SECURITY_SCAN` (`on` or `off`, default `on`; `off` never contacts OSV.dev). Versions that a git build deployed before the upgrade show `no_lockfile` (built sites) until their next build: start one build per git source.
+- Security scanning: npme checks the lockfiles of the live version of every site and app (npm, pnpm, Yarn, Bun, Composer) against OSV.dev once a day, 10 seconds after a deploy and on "Scan now". Only the ecosystem, name and version of registry packages are sent. The new Security page lists findings with severity and the fixed version, sites and apps show a badge, and the dashboard has a card. Event `security.vulnerabilities_found`, metrics `npme_security_*`, 7 MCP tools, settings (minimum severity, development dependencies, packages never checked) and the environment variable `NPME_SECURITY_SCAN` (`on` or `off`, default `on`; `off` never contacts OSV.dev).
 - `npme deploy --site <site> --lockfile <file> <folder>` adds a lockfile as `.npme/<name>` to the upload. The folder `.npme/` is never served.
-- Signed images: every image is signed with cosign (keyless, GitHub identity), the SBOM of each release is attached to its GitHub release, and CI scans the image with Trivy (a CRITICAL vulnerability with a fix stops the release). How to verify: README, Releases.
 
 - Backups: encrypted backups (age with your master key) of the whole configuration, users, tokens, secrets and site files, optionally the analytics. Schedule (default daily at 03:30, keep 7), retention, upload and download, and restore from the web UI (npme restarts in place) or the command line. New commands `npme backup` and `npme restore` and the environment variable `NPME_BACKUP_DIR` (default `/data/backups`). A backup can only be opened with the master key it was made with: keep the master key outside the backup folder. App files, app data and runtimes are not in backups; a restore moves the folders of apps that are not in the backup to `/data/restore/orphaned-apps-<time>` instead of deleting them. Backups move between SQLite and PostgreSQL and between npme versions.
-- Config export and import as YAML (`GET /api/v1/config/export`, `POST /api/v1/config/import`, dry run with nginx diff): proxy, redirect, 404 and stream hosts with their networks, proxy profiles, access lists, DNS credentials and certificates; secrets only on request.
+- Config export and import as YAML (`apiVersion: npme/v2`; `GET /api/v1/config/export`, `POST /api/v1/config/import`, dry run with nginx diff): hosts (all kinds except the admin host) with their networks, proxy profiles, access lists, DNS credentials and certificates, plus sites, apps, git sources, notification channels and rules, uptime monitors, status pages and the feature settings. Import merges and never deletes; certificate keys, DNS values, password hashes and snippets only on request (`secrets=true`), the secrets of the newer sections never. Files and versions of sites and apps move only through backups.
 - NPM import from the API of a running Nginx Proxy Manager 2 (URL and login), next to archive, folder and database. The API does not return keys of uploaded certificates, DNS credentials and access list passwords.
 - Import of request history from an accesslog-collector into the analytics (days before npme's own data, day by day, resumable).
-- Event `backup.failed`, metrics `npme_backup_*` and `npme_backups_bytes`, and 8 MCP tools for backups and config (166 tools in total). The web UI has the pages **Backups** and **Export / import** (Administration); the page **Import from NPM** is now called **Import**.
+- Event `backup.failed`, metrics `npme_backup_*` and `npme_backups_bytes`, and 8 MCP tools for backups and config. The web UI has the pages **Backups** and **Export / import** (Administration); the page **Import from NPM** is now called **Import**.
 - OIDC login: the admin can sign in with an OpenID Connect provider (Authelia, Authentik, Keycloak, Google and others). Link the account on the Account page first; npme binds it to the issuer and subject, never to an e-mail address. It works only through the admin domain, keeps the two-factor code and leaves the password and passkeys valid. New Settings card "Single sign-on (OIDC)".
 - OAuth 2.1 for the MCP endpoint: clients such as Claude Code or a claude.ai connector discover npme (protected resource and authorization server metadata), identify themselves with a client ID metadata document or register themselves, and connect through a sign-in and a consent page with scopes and lifetime. Access tokens last 1 hour, refresh tokens are rotated, grants last at most 365 days (100 at most), appear on the Tokens page and can be revoked there. New Settings card "MCP clients (OAuth)" and the event `oauth.client_authorized`.
 - CrowdSec bouncer: npme takes ban decisions (IP addresses and ranges from /24 or /120) from the CrowdSec Local API and closes the connection of those addresses like the scanner blocker (answer 444, no reload). Never-block rules apply, an unreachable Local API keeps the current blocks and sends the event `crowdsec.lapi_unreachable`. New Settings card "CrowdSec". npme does not send anything to CrowdSec.
-- Metrics `npme_oauth_tokens_issued_total` and `npme_crowdsec_*`, and 13 MCP tools for single sign-on, OAuth clients and CrowdSec (179 tools in total).
+- Metrics `npme_oauth_tokens_issued_total` and `npme_crowdsec_*`, and 13 MCP tools for single sign-on, OAuth clients and CrowdSec.
+- HTTP/3: when nginx has the HTTP/3 module (the image's nginx has it), every HTTPS host with the HTTP/2 option on (not the admin host) also answers HTTP/3 over QUIC on the UDP side of the HTTPS port and announces it with `Alt-Svc`. The Compose files publish `443:8443/udp`, the Unraid template has the new port "HTTPS port (UDP, HTTP/3)" (18443). Without the UDP port browsers use HTTP/2.
+- Security header presets per proxy, site and app host (`security_headers`: `none`, `basic` or `strict`); nginx removes the same headers from the upstream's answer.
+- Apps: the token preset "Deploy one app" and a generated GitHub Actions workflow on the app's Versions tab (`GET /api/v1/apps/{id}/workflow`, MCP `get_app_workflow`; 180 MCP tools in total).
+- Uptime reminders: while a monitor stays down, rules with a repeat time send "Still down: <monitor>" again (at most every 15 minutes, not during quiet hours).
+- Security scanning: previews are scanned too (shown with "Include previews", no events, not counted), OSV records with only a CVSS 4 score get a severity, and `yarn.lock` and `bun.lock` mark development dependencies (`yarn.lock` needs the `package.json` next to it; `npme deploy --lockfile package.json` adds it).
+- `npme reset-admin --revoke-tokens` revokes every API token too.
 
 ### Changed
 
 - Requests to `/mcp` with a wrong or expired token are rate-limited per address (429 with `Retry-After`). A valid token is never slowed down.
 - `npme reset-admin` also deletes the OIDC links.
-- The Tokens page also lists the grants of OAuth clients (marked "OAuth"). No new scopes and no new environment variables; the Compose files and the Unraid template stay as they are.
+- The Tokens page also lists the grants of OAuth clients (marked "OAuth").
 - Notification rules with the event type `*` (all events) also match `oauth.client_authorized` and `crowdsec.lapi_unreachable`.
 - The scopes `config:export` and `config:export-secrets` are used now (they existed before without an operation): `config:export` lists and creates backups and exports YAML without secrets, `config:export-secrets` downloads backups and exports YAML with secrets. `config:export` is in the `ai-agent` preset.
 - Notification rules with the event type `*` (all events) also match `security.vulnerabilities_found`.
@@ -83,7 +92,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The memory guard cancels a running site build before it stops an app.
 - The deploy endpoint switch of a host also serves the git webhook `/api/hooks/git/<id>`.
 - `site.deploy_failed` and `app.deploy_failed` also report failed git builds (new stage values and the fields `build_id`, `build_number`, `branch`, `commit`). Notification rules with the event type `*` also match `git.source_failed`.
-- The apps flags use a stop timeout of 90 seconds (was 75): a running build stops before the apps.
+- The host field `security_headers` is reset to `none` by a REST or MCP update that leaves it out (like the other host fields); the YAML import keeps the stored value.
+- PHP apps get `X-Forwarded-For` from nginx like Node.js apps.
+- npme logs in JSON everywhere (also the messages of libraries).
+- The browser upload packs long file paths (up to 4096 bytes) instead of refusing them; the server still allows 1024 bytes per path.
+- Apps are unavailable when `/proc` is mounted with `hidepid` (npme could not see the processes of apps); the Apps page says so.
+
+### Fixed
+
+- API: a NUL character or invalid UTF-8 in a path, query or JSON body answers 422 `invalid_input` (PostgreSQL answered 500); `.` and `..` path segments answer 404; analytics CSV lines end with CRLF; a request that times out answers 503 and a client that leaves gets no error log; clearer MCP error details.
+- Certificates and nginx: a renewed certificate and an upload that replaces a pending certificate are tested with nginx before they are saved (a rejected chain keeps the old files); a host dry run that changes snippets is in the audit log; the Let's Encrypt challenge works on PHP app hosts; one unreadable app config takes only that app offline (503) instead of stopping every host.
+- Analytics and scanner: GeoIP downloads are capped and must use HTTPS; 444 answers no longer count as errors in spike detection; every 444 (also CrowdSec) counts in `npme_scanner_blocked_requests_total`; new metric `npme_scanner_tracker_full_total`; the history import counts timestamps without milliseconds.
+- Notifications and uptime: a channel with an unreadable stored secret fails only its own deliveries; the event queue holds 2048 events; nothing is sent while npme shuts down; clearer probe details.
+- Sites: upload URLs stop working when the session that created them ends, its token is revoked or OAuth is turned off, and one token or user can hold at most 20 open; npme keeps site files when it starts with an empty database; `npme deploy --no-wait` and `--timeout` with `--site` are usage errors; cleaner deploy CLI output.
+- Apps: deploy events are sent once and a later success ends a failed deploy; uid slots stay reserved until the app's processes and files are gone; stop timeouts are kept at shutdown; a dry run of an app change also runs `nginx -t`.
+- Git builds: the shutdown waits for the running build within its budget; a changed SSH host key and an unknown one have their own errors; a source of a site or app you may not read answers 404.
+- Security scanning: lockfile edge cases (comments, unusual entries) and less memory for large YAML lockfiles.
+- Backups and YAML: retention after a clock change keeps the newest backup; PostgreSQL backups contain only npme's tables; builds queued in a backup are cancelled on restore; the YAML export reads one consistent snapshot; reserved ports are blocked on import; clearer NPM API messages.
+- Sign-in and OAuth: grants without a usable refresh token are removed; at most 8 open OIDC sign-ins per address; Teredo addresses are not fetched as client documents; the setup wizard no longer takes over the OAuth consent page.
+- CrowdSec: a full sync every 6 hours; over the 100 000 address limit your own bans (`cscli`, `crowdsec`, `console`) go first; the settings show `stored_invalid`; saving cancels a running request.
+- Web UI: a deploy token created on a Deploy tab expires after 365 days; grant editors show site names; many page details on Uptime, Errors, Apps and Security.
+- Web UI uploads: a folder above 256 MiB stops while it is packed, not after the upload.
+
+### Security
+
+- Images are signed with cosign (keyless, GitHub identity), the SBOM of each release is attached to its GitHub release, and CI scans the image with Trivy (a CRITICAL vulnerability with a fix stops the release). How to verify: README, "Verify the image".
+- Node.js runtimes: `SHASUMS256.txt` must carry a valid signature of a Node.js release key built into npme.
+- App sandbox: the seccomp filter denies what Docker's default seccomp profile denies (so a host without that profile gets the same protection), plus AF_ALG and AF_VSOCK sockets and unusual `personality` values.
+
+### Upgrade notes
+
+- HTTP/3: publish the UDP side of the HTTPS port (`-p 443:8443/udp`, in Compose `"443:8443/udp"`, on Unraid the new port UDP 18443) and forward UDP 443 on your router. Without it nothing changes: browsers use HTTP/2.
+- Apps are off by default. To use them, start the container with the flags of `compose.apps.yaml` (`NPME_APPS=on`, `--user 0:0`, `--cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN`) and a stop timeout of 90 seconds (`stop_grace_period: 90s`, `docker run --stop-timeout 90`), so builds and apps can stop in order.
+- Backups run daily at 03:30 and keep 7 by default, in `/data/backups` (`NPME_BACKUP_DIR`). A backup can only be opened with its master key: keep the master key somewhere else too. App files, app data and runtimes are not in backups.
+- The PHP runtimes are 8.3.32, 8.4.23 and 8.5.8 (the newest that static-php-cli has built).
+- The YAML export writes `apiVersion: npme/v2`. Documents of 0.1.0 (`npme/v1`) still import.
+- `npme reset-admin --revoke-tokens` revokes every API token in addition to the reset (also with `--admin-port-only`).
+- After the upgrade every proxy and TCP stream host gets default uptime checks, and notification rules with the event type `*` match every new event (see Changed).
 
 ## [0.1.0] - 2026-12-17
 
@@ -117,5 +162,6 @@ First release.
 - One-time SQLite analytics rebuild: at the first start of 0.1.0 with SQLite, npme rebuilds the analytics tables in `analytics.db` once. It takes about 10 s per 1.5 million stored requests and needs free disk space of about 2x the size of `analytics.db`. `analytics.db` does not shrink afterwards (freed pages are reused; `VACUUM` is optional and manual). On a read-only root filesystem SQLite sorts in `/tmp`, which is a tmpfs (RAM) in the hardened setup, so a very large analytics database needs a few hundred MB of RAM during the rebuild. nginx starts after the rebuild, so proxied sites are offline during the rebuild. During the rebuild of a very large analytics database Docker may show the container as "unhealthy" until it finishes; do not restart the container. PostgreSQL is not affected.
 - The image runs with a read-only root filesystem: `--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges` works without extra capabilities. npme writes only to `/data` and `/tmp`. The nginx proxy cache lives in `/tmp` (RAM with a tmpfs); set `NPME_RUN_DIR=/data/run` for a cache on disk.
 
-[Unreleased]: https://github.com/niclas3332/nginx-proxy-manager-extended/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/niclas3332/nginx-proxy-manager-extended/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/niclas3332/nginx-proxy-manager-extended/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/niclas3332/nginx-proxy-manager-extended/releases/tag/v0.1.0

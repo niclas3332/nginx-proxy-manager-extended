@@ -26,7 +26,7 @@ You need:
 - **A server with Docker**, for example an Unraid server or any Linux machine with Docker Compose. npme runs in one container.
 - **A domain that you own**, for example `example.com`. npme gets a name below it, for example `npme.example.com`. Why: browsers only trust HTTPS for a real domain name, not for an IP address.
 - **A DNS record** for that name: an A record (IPv4) or AAAA record (IPv6) that points to your public IP address (the address your internet provider gives your router). You create it where you manage your domain, often the company where you bought it. Why: this is how the internet finds your server under the name.
-- **Ports 80 and 443 forwarded** on your router to the server. Why: port 443 is HTTPS, port 80 is HTTP; Let's Encrypt (the free certificate service) checks your domain through port 80. If you cannot open port 80, npme can prove the domain through your DNS provider instead (see [Step 3](#7-step-3-certificate)).
+- **Ports 80 and 443 forwarded** on your router to the server. Why: port 443 is HTTPS, port 80 is HTTP; Let's Encrypt (the free certificate service) checks your domain through port 80. Optional: also forward **UDP** port 443 for HTTP/3 (faster for browsers; without it they use HTTP/2). If you cannot open port 80, npme can prove the domain through your DNS provider instead (see [Step 3](#7-step-3-certificate)).
 
 You can follow the guide without the DNS record and the port forwarding: the wizard checks them and tells you what is missing.
 
@@ -48,6 +48,7 @@ You can follow the guide without the DNS record and the port forwarding: the wiz
    |---|---|---|
    | HTTP port | `1880` (default) | Port 80 belongs to the Unraid web UI, so npme uses another port on the server. |
    | HTTPS port | `18443` (default) | Port 443 belongs to the Unraid web UI as well. |
+   | HTTPS port (UDP, HTTP/3) | `18443` (default) | The same number as the HTTPS port, for HTTP/3. Optional: without it browsers use HTTP/2. |
    | Admin port | `8081` (default) | The admin page that you use for the setup. |
    | Master key | Random text of at least 32 characters, for example from a password generator | npme encrypts stored passwords, keys and certificates with it. **Keep a copy** in your password manager: without it, the stored secrets cannot be decrypted. |
    | App data | `/mnt/user/appdata/nginx-proxy-manager-extended` (default) | The database, certificates and settings live here. |
@@ -55,9 +56,9 @@ You can follow the guide without the DNS record and the port forwarding: the wiz
 
    The other settings (under **Show more settings**) can stay as they are.
 4. Click **Apply**.
-5. On your router, forward the internet ports to the server: **port 80 → `192.0.2.10:1880`** and **port 443 → `192.0.2.10:18443`**. Why: visitors and Let's Encrypt use the normal ports 80 and 443; the router passes them on to npme.
+5. On your router, forward the internet ports to the server: **port 80 → `192.0.2.10:1880`** and **port 443 → `192.0.2.10:18443`** (for HTTP/3 also **UDP port 443 → `192.0.2.10:18443`**). Why: visitors and Let's Encrypt use the normal ports 80 and 443; the router passes them on to npme.
 
-Own IP address instead (advanced): set **Network type** to **Custom: br0** and give npme its own IP address, for example `192.0.2.20`. Then set the variables `NPME_HTTP_PORT` to `80` and `NPME_HTTPS_PORT` to `443`, and forward ports 80 and 443 on the router to `192.0.2.20`. The admin page is then at `https://192.0.2.20:8081`. By default, Unraid itself cannot reach containers with their own IP address (see **Settings → Docker → Host access to custom networks**).
+Own IP address instead (advanced): set **Network type** to **Custom: br0** and give npme its own IP address, for example `192.0.2.20`. Then set the variables `NPME_HTTP_PORT` to `80` and `NPME_HTTPS_PORT` to `443`, and forward ports 80 and 443 (and UDP 443 for HTTP/3) on the router to `192.0.2.20`. The admin page is then at `https://192.0.2.20:8081`. By default, Unraid itself cannot reach containers with their own IP address (see **Settings → Docker → Host access to custom networks**).
 
 The template runs npme as the Unraid user `nobody` (99:100) with a read-only system, so npme can write only to its app data folder and to temporary memory.
 
@@ -85,7 +86,7 @@ On Unraid, the container is called `nginx-proxy-manager-extended`. Where this gu
    docker compose up -d
    ```
 
-4. On your router, forward port 80 and port 443 to the server (`192.0.2.10`). Ports 80 and 443 on the server must be free: stop any other web server or proxy that uses them, for example an old Nginx Proxy Manager.
+4. On your router, forward port 80 and port 443 to the server (`192.0.2.10`), and UDP port 443 for HTTP/3 (optional). Ports 80 and 443 on the server must be free: stop any other web server or proxy that uses them, for example an old Nginx Proxy Manager.
 
 The Compose files publish port 8081 on all addresses of the server (`"8081:8081"`). On a server that is reachable from the internet, use `"127.0.0.1:8081:8081"` or a LAN/VPN IP of the server (for example `"192.0.2.10:8081:8081"`) instead. Why: over IPv6, Docker can show clients to npme with an internal `172.x` address, which the default allowlist accepts.
 
@@ -99,7 +100,7 @@ echo "postgres://npme:$(cat secrets/postgres_password)@db:5432/npme?sslmode=disa
 docker compose -f compose.postgres.yaml up -d
 ```
 
-Both files run npme with a read-only system, without extra privileges, with a larger queue for request logs (`net.unix.max_dgram_qlen`, so the analytics keep every request during bursts), with ping allowed for unprivileged users (`net.ipv4.ping_group_range`, for ping monitors) and with 30 seconds to stop (so npme can store the last requests). The nginx cache lives in RAM (`/tmp`); set `NPME_RUN_DIR=/data/run` for a cache on disk. To use the NPM importer with a folder, add your Nginx Proxy Manager folder as a read-only volume (the commented line `/path/to/npm:/import:ro` in the file).
+Both files publish UDP port 443 for HTTP/3 next to TCP 80 and 443 (`"443:8443/udp"`). They run npme with a read-only system, without extra privileges, with a larger queue for request logs (`net.unix.max_dgram_qlen`, so the analytics keep every request during bursts), with ping allowed for unprivileged users (`net.ipv4.ping_group_range`, for ping monitors) and with 30 seconds to stop (so npme can store the last requests). The nginx cache lives in RAM (`/tmp`); set `NPME_RUN_DIR=/data/run` for a cache on disk. To use the NPM importer with a folder, add your Nginx Proxy Manager folder as a read-only volume (the commented line `/path/to/npm:/import:ro` in the file).
 
 ## 3. Get the setup code
 

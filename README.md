@@ -22,6 +22,7 @@ With `docker run`:
 docker run -d --name npme \
   -p 80:8080 \
   -p 443:8443 \
+  -p 443:8443/udp \
   -p 8081:8081 \
   -v npme-data:/data \
   -e NPME_MASTER_KEY=<your key> \
@@ -32,13 +33,13 @@ docker run -d --name npme \
   ghcr.io/niclas3332/nginx-proxy-manager-extended:latest
 ```
 
-`--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges` runs npme with a read-only root filesystem and without any Linux capabilities (see [Security](#security)). `--sysctl net.unix.max_dgram_qlen=512` keeps request bursts in the analytics and metrics, and `--stop-timeout 30` gives `npme` time to store the last requests when the container stops (see [Tracking and analytics](#tracking-and-analytics)).
+`-p 443:8443/udp` is for HTTP/3 and optional (see [Certificates and HTTPS](#certificates-and-https)). `--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges` runs npme with a read-only root filesystem and without any Linux capabilities (see [Security](#security)). `--sysctl net.unix.max_dgram_qlen=512` keeps request bursts in the analytics and metrics, and `--stop-timeout 30` gives `npme` time to store the last requests when the container stops (see [Tracking and analytics](#tracking-and-analytics)).
 
 `NPME_MASTER_KEY` is just random text of at least 32 characters — nothing special, any password generator works (or run `npme genkey`). Keep a copy: without it, stored passwords and API keys can't be decrypted.
 
 Values passed with `-e` are visible in `docker inspect`. To avoid this, put the key in a file (a Docker secret or a mounted file) and set `NPME_MASTER_KEY_FILE` to its path instead, for example `-e NPME_MASTER_KEY_FILE=/run/secrets/npme_master_key`.
 
-The container runs as uid 10001. If you use a bind mount instead of a named volume, the directory must be writable for this user: `chown -R 10001:10001 <dir>`. (The Unraid template runs the container as 99:100 with `/mnt/user/appdata/nginx-proxy-manager-extended`, which already fits.)
+The container runs as uid 10001. If you use a bind mount instead of a named volume, the directory must be writable for this user: `chown -R 10001:10001 <dir>`. (The Unraid template runs the container as 99:100 with `/mnt/user/appdata/nginx-proxy-manager-extended`, which already fits.) A new named volume gets the owner of the image's `/data` (10001): with `--user 99:100` (or another user) on a new named volume npme cannot write to it, so use a bind mount or `chown` the volume first.
 
 On first start, `npme` prints a one-time setup code. Read it with:
 
@@ -98,12 +99,13 @@ Ports in the container:
 
 - `8080`: public HTTP, served by nginx for your hosts (`NPME_HTTP_PORT`).
 - `8443`: public HTTPS, served by nginx for hosts with a certificate (`NPME_HTTPS_PORT`).
+- `8443/udp`: HTTP/3 (QUIC) of your sites, the UDP side of the HTTPS port. Optional: without it browsers use HTTP/2. Publish it with the same number as the TCP port (`-p 443:8443/udp`).
 - `8081`: admin server and API (HTTPS, self-signed).
 
 How to reach your containers depends on the network mode:
 
 - Bridge network (default): publish the port, for example `-p 80:8080`. To reach other containers by name, put `npme` and those containers in the same user-defined bridge network (`docker network create mynet`, then `--network mynet`).
-- Own IP (macvlan): set `NPME_HTTP_PORT=80` and `NPME_HTTPS_PORT=443`. Docker 20.10+ lets the non-root `npme` user bind ports below 1024 inside the container's own network (bridge, macvlan). With `--network host` keep ports 8080 and 8443. If nginx cannot bind, the container log shows `bind() ... Permission denied`. To reach containers by name, also join a second bridge network (`docker network connect mynet npme`).
+- Own IP (macvlan): set `NPME_HTTP_PORT=80` and `NPME_HTTPS_PORT=443`. Docker 20.10+ lets the non-root `npme` user bind ports below 1024 inside the container's own network (bridge, macvlan). With your own IP (for example Unraid **Custom: br0** with `NPME_HTTPS_PORT=443`) nginx listens on UDP 443 for HTTP/3 directly; there is nothing extra to map. With `--network host` keep ports 8080 and 8443. If nginx cannot bind, the container log shows `bind() ... Permission denied`. To reach containers by name, also join a second bridge network (`docker network connect mynet npme`).
 
 Create your first proxy host. Log in, then send the host. Replace `example.com`, `app` and the password:
 
@@ -127,7 +129,7 @@ Proxy profiles tell nginx which addresses may send the real client IP (for examp
 
 - `X-Forwarded-Proto` is trusted from the ranges of all enabled proxy profiles, for every host (also hosts that use other profiles). It only decides whether `force_https` redirects a plain HTTP request.
 - Only trust addresses that really are your proxy. A generic `X-Forwarded-For` profile with a broad range (your whole LAN, all Docker networks) lets any client in that range fake its IP. Behind Cloudflare, prefer Cloudflare Tunnel or Authenticated Origin Pulls; the Cloudflare IP list alone is not proof that a request came through your account.
-- Custom nginx snippets (scope `hosts:snippets`) are full trust: a snippet can read every file the `npme` user can read, including the database and the master key file. Treat `hosts:snippets` like full admin.
+- Custom nginx snippets (scope `hosts:snippets`) are full trust: nginx runs as the same user as npme, so a snippet can read every file the `npme` user can read, including the database and the master key file. Treat `hosts:snippets` like full admin (see [Known limits](#known-limits-1)).
 - The image runs `tini` as PID 1: it forwards stop signals to `npme` and cleans up leftover processes.
 
 ## Certificates and HTTPS
@@ -163,11 +165,23 @@ Renewal: a background job runs every hour. A certificate is renewed once the las
 
 A running DNS-01 order cannot be cancelled. If the container stops during an order, the stop can take until the order ends, and a TXT record may be left at your DNS provider. Give the container a stop timeout (for example `docker run --stop-timeout 30`, as the Unraid template does).
 
-HSTS: nginx drops the server's `add_header` lines in a location whose snippet adds its own `add_header`. If you add headers in a location snippet, add `Strict-Transport-Security` there too.
+**HTTP/3:** when nginx has the HTTP/3 module (the nginx of the image is built with it), every HTTPS host with the option **HTTP/2 and HTTP/3** (`http2`) on, except the admin host, also answers HTTP/3 over QUIC on the UDP side of the HTTPS port. Browsers learn about it from the `Alt-Svc` header, which names the port the client connected to. Publish the UDP port with the same number as the TCP port (`443:8443/udp`; on Unraid UDP 18443) and forward UDP 443 of your router too. Without the UDP port everything keeps working over HTTP/2. A UDP stream host cannot use the HTTPS port (422 `port_unavailable`). When nginx has no HTTP/3 module, npme logs `nginx has no HTTP/3 module; HTTP/3 is off` at start.
+
+**Security headers** (`security_headers`, proxy, static site and app hosts; in the UI under the HTTPS options): nginx adds a fixed set of headers to every answer and removes the same headers from the upstream's answer, so none is sent twice.
+
+| Preset | Headers |
+|---|---|
+| `none` (default) | none |
+| `basic` | `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin` |
+| `strict` | `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()`, `Cross-Origin-Opener-Policy: same-origin`, `X-Permitted-Cross-Domain-Policies: none` |
+
+There is no `Content-Security-Policy` preset, because a CSP depends on the app: add one with a snippet. An update through REST or MCP without `security_headers` sets it to `none`.
+
+Headers and snippets: nginx drops the server's `add_header` lines (HSTS, `Alt-Svc`, the security headers) in a location whose snippet adds its own `add_header`. If you add headers in a location snippet, add the ones you need there too.
 
 ### Admin host
 
-An admin host (`"kind":"admin"`) serves the admin API through nginx under your own domain and certificate, for example `https://npme.example.com`. It needs a certificate and answers 503 until the certificate has been issued. It always uses HTTPS with HTTP/2 and HSTS.
+An admin host (`"kind":"admin"`) serves the admin API through nginx under your own domain and certificate, for example `https://npme.example.com`. It needs a certificate and answers 503 until the certificate has been issued. It always uses HTTPS with HTTP/2 and HSTS. It does not use HTTP/3: nginx gives an HTTP/3 request no `Host` header with the port, which the admin server needs for passkeys, single sign-on and OAuth on a port other than 443.
 
 `NPME_ADMIN_ALLOW` does not apply to it: the admin host is protected only by its own network policy (`network`) and access list. Keep it on `local` or `vpn` unless you really want the admin login on the internet. Creating, changing, deleting, enabling or disabling the admin host, and changing the access list, network or certificate it uses, needs the `settings:write` scope. While an admin host exists, creating, changing or enabling a stream host also needs `settings:write`: a stream that relays to the published HTTP or HTTPS port (for example through the Docker host's address) makes the admin host see the relay as the client, which bypasses its network policy. Streams to the HTTP, HTTPS or admin port of this machine are always rejected. The setup wizard creates it local-only.
 
@@ -191,13 +205,13 @@ curl -sk -X POST https://<host>:8081/api/v1/hosts -H 'Authorization: Bearer npme
 
 Every upload creates a new **version** with a number (1, 2, 3, ...), an optional label (the CLI and the generated GitHub workflow use the commit hash), the number of files, the size and the source (`upload`, `upload_url`, `push`, `release` or `git`, see [Deploying from Git](#deploying-from-git)). Versions are stored in `/data/sites/<site id>/versions/<version id>` and are never changed afterwards.
 
-Exactly one version is **live** (the `current` version). A new upload becomes live at once, unless you turn off "Make live after upload" (`activate=false`, `--no-activate`); then you can check it and activate it later. Activating switches a link on disk in one step: nginx serves the new version with the next request, without a reload and without a moment where files are missing. **Roll back** makes the previous live version live again (409 `no_previous_version` when there is none). A site without a live version answers 404.
+At most one version is **live** (the `current` version). A new upload becomes live at once, unless you turn off "Make live after upload" (`activate=false`, `--no-activate`); then you can check it and activate it later. Activating switches a link on disk in one step: nginx serves the new version with the next request, without a reload and without a moment where files are missing. **Roll back** makes the previous live version live again (409 `no_previous_version` when there is none). A site without a live version answers 404.
 
 `keep_versions` (1 to 100, default 10) is the number of versions npme stores. After each upload, the oldest versions beyond this number are deleted. The live version and the previous live version are never deleted, so with `keep_versions` 1 up to three versions can exist. You can delete a version yourself, except the live one (409 `version_active`). A version reference in paths and the CLI is the version ID or its number.
 
 ### What is served
 
-- `index.html` is the start page. Clean URLs work: `/about` serves `about.html` or `about/index.html`; a folder URL without a slash gets a relative redirect.
+- `index.html` is the start page. Clean URLs work: `/about` serves `about.html` or `about/index.html`.
 - **404 page:** a site that is not a single-page app answers unknown paths with `404.html` if the site has one (the status stays 404).
 - **Single-page app (SPA) mode** (`site.spa`): unknown paths answer with `index.html` (status 200), so the app's own router can handle them. With `cache_assets` on, a missing file under `/_next/static/` or `/_app/immutable/` answers 404, never HTML. A missing file under `/assets/`, `/static/` or `/_astro/` answers 404 only when its name looks hashed (see Cache headers); a missing unhashed name such as `/assets/app.js` also gets `index.html`.
 - **Cache headers:** with `site.cache_assets` on (default), files with a content hash in the name get `Cache-Control: public, max-age=31536000, immutable`. These are everything under `/_next/static/` and `/_app/immutable/`, and files under `/assets/`, `/static/` and `/_astro/` whose name has a part of 8 or more letters, digits, `_` or `-` after a `.` or `-` that contains a digit or an upper-case letter (for example `index-BXk2a9Zq.js`, `main.8a3f2b1c.js`; not `logo-original.png`). Everything else, including `index.html`, gets `Cache-Control: no-cache`, so browsers check for a new version every time (with an ETag, a cheap check). With `cache_assets` off, everything is `no-cache`. The cache header is set once on the server block, so headers from a custom nginx snippet (CSP, other security headers) keep working.
@@ -210,7 +224,7 @@ Exactly one version is **live** (the `current` version). A new upload becomes li
 An upload is a `.zip`, `.tar.gz` (`.tgz`) or plain `.tar` archive. npme detects the format by its content, not by the name. `index.html` must be at the top, or inside the only top-level folder (so `zip -r site.zip dist` works). Rules, checked before anything goes live; one violation rejects the whole archive (422 `site_archive_invalid`, with the reason and the file name):
 
 - At most 256 MiB for the upload (413 `body_too_large`), 1 GiB unpacked and 20 000 files.
-- No symbolic links, hard links, devices or other special files; no absolute paths, `..` or backslashes in names; names are valid UTF-8, a name part has at most 255 bytes, a whole path 1024 bytes and 32 folders; no duplicates; no encrypted zip entries. `__MACOSX/` and `.DS_Store` are ignored.
+- No symbolic links, hard links, devices or other special files; no absolute paths, `..` or backslashes in names; names are valid UTF-8, a name part has at most 255 bytes, a whole path 1024 bytes and 32 folders; no duplicates; no encrypted zip entries. macOS metadata (`__MACOSX/`, `.DS_Store` and `._*` files) is ignored.
 - Add `dry_run=true` to check an archive without storing it.
 
 One deploy per site runs at a time (409 `deploy_in_progress`) and two in the whole instance (503 `deploy_busy`, retry after 30 seconds). A full data volume answers 507 `storage_full`.
@@ -237,7 +251,7 @@ curl --fail-with-body -X POST "https://<host>:8081/api/v1/sites/shop/versions?la
   -H 'Authorization: Bearer npme_...' -H 'Content-Type: application/octet-stream' --data-binary @site.zip
 ```
 
-The answer has the new version, whether it is live and the public addresses of the hosts that serve the site. More operations: `GET /sites/{site}/versions`, `POST /sites/{site}/versions/{version}/activate`, `POST /sites/{site}/rollback`, `DELETE /sites/{site}/versions/{version}`. Changes accept `?dry_run=true`. Self-signed port 8081 needs `-k` or `--cacert <data>/tls/admin.crt`.
+The answer has the new version, whether it is live and the public addresses of the hosts that serve the site. More operations: `GET /sites/{site}/versions`, `POST /sites/{site}/versions/{version}/activate`, `POST /sites/{site}/rollback`, `DELETE /sites/{site}/versions/{version}`. Changes accept `?dry_run=true`. Self-signed port 8081 needs `-k`, or copy the certificate out of the container and pin it: `docker cp npme:/data/tls/admin.crt .` and `curl --cacert admin.crt` (the certificate names `localhost`, `127.0.0.1` and the names in `NPME_ADMIN_HOSTNAMES`; the file in the volume is readable only by the npme user).
 
 ### `npme deploy`
 
@@ -271,6 +285,7 @@ npme deploy --site <name|id> --list | --rollback | --activate-version <version>
 | `--insecure` | Do not check the server certificate. |
 | `--fingerprint` | Trust only the certificate with this SHA-256 fingerprint (colons and case do not matter). |
 | `--allow-http` | Accept a plain `http://` address. |
+| `--lockfile` | With a folder only: add a lockfile (or `package.json`) as `.npme/<name>` for the [security scan](#security-scanning). Repeatable, at most 5. |
 
 - The address must be `https://`. `http://` is only accepted for `localhost` or a loopback address, or with `--allow-http` (the token travels in clear text then). Redirects are never followed, so the token cannot be sent somewhere else.
 - A folder is sent as a `.tar.gz` while it is read. `.git`, `.DS_Store` and `__MACOSX` are skipped; a symbolic link or other non-regular file is an error that names the file. An existing `.zip`, `.tar.gz`, `.tgz` or `.tar` is sent as it is.
@@ -278,16 +293,17 @@ npme deploy --site <name|id> --list | --rollback | --activate-version <version>
 
 ### MCP upload URL
 
-AI agents do not send files through MCP. The tool `create_site_upload_url` returns a **one-time URL** and a `curl` command that the agent runs in its own shell. The URL is valid for 15 minutes and works once (a failed upload needs a new URL; add `&dry_run=true` to check an archive without using the URL up). At most 100 URLs can be open (429 `rate_limited`); they are kept in memory and lost at a restart. The secret is in the `token` query parameter, which the analytics never store. The upload runs with the rights of the token that created the URL; if that token is revoked or expires, the URL stops working (410 `upload_url_invalid`, the same answer as for unknown, used or expired URLs). The URL starts with the address the agent reached npme on. When npme cannot know it, the answer contains only the path and a note to prefix it with the admin UI address.
+AI agents do not send files through MCP. The tool `create_site_upload_url` returns a **one-time URL** and a `curl` command that the agent runs in its own shell. The URL is valid for 15 minutes and works once (a failed upload needs a new URL; add `&dry_run=true` to check an archive without using the URL up). At most 100 URLs can be open (429 `rate_limited`), at most 20 per token or user (503 `deploy_busy`); they are kept in memory and lost at a restart. The secret is in the `token` query parameter, which the analytics never store. The upload runs with the rights of the token or user that created the URL; if that token is revoked or expires, the login session ends, or OAuth is turned off for an OAuth client, the URL stops working (410 `upload_url_invalid`, the same answer as for unknown, used or expired URLs). The URL starts with the address the agent reached npme on. When npme cannot know it, the answer contains only the path and a note to prefix it with the admin UI address.
 
 ### GitHub Actions: push
 
 A host with the **deploy endpoint** switched on accepts deploys from a GitHub Actions workflow at `https://<domain>/api/deploy`. Use this when your admin UI is internal and GitHub cannot reach it. Switch **Deploy endpoint** on in the host form (`"deploy_endpoint": true`; possible on proxy, static site, app and 404 hosts). It needs a certificate: only HTTPS is accepted (plain HTTP answers 403), because the deploy token must not travel in clear text.
 
-- Only `POST /api/deploy` is public. nginx forwards it to a separate unix socket that serves nothing else, so the admin UI and the API stay internal. The host's network policy and access list still apply (a host limited to `local` cannot receive GitHub deploys); its Basic auth does not, because the `Authorization` header carries the deploy token.
+- Only `POST /api/deploy` (and the [git webhook](#polling-and-webhooks) `POST /api/hooks/git/<id>`) is public. Such a proxy host no longer forwards these paths to its upstream. nginx forwards them to a separate unix socket that serves nothing else, so the admin UI and the API stay internal. The host's network policy and access list still apply (a host limited to `local` cannot receive GitHub deploys); its Basic auth does not, because the `Authorization` header carries the deploy token.
+- Behind Cloudflare's proxy use the SSL mode **Full (strict)**. With **Flexible**, Cloudflare connects to npme over plain HTTP; with a Cloudflare [proxy profile](#proxy-hosts) npme trusts Cloudflare's `X-Forwarded-Proto: https` and accepts the deploy, so the token crosses the hop from Cloudflare to npme in clear text.
 - The token needs `sites:deploy` on the site (for apps `apps:deploy` on the app, see [Deploy an app](#deploy-an-app)). A valid token for another site answers 404 `site_not_found` (so the endpoint does not reveal which sites exist); a missing or invalid token answers 401. Cookies are ignored. Wrong tokens count as failed logins per client address (429 `too_many_attempts`), separately from the admin login.
 - Send the archive as `application/octet-stream` (`.tar.gz` is what the generated workflow sends; the format is detected): `POST https://<domain>/api/deploy?site=<site ID or name>&label=<text>&activate=true`.
-- On the site's **Deploy** tab, **GitHub Actions** → **Push**, you choose the host, branch, package manager and build command and get the workflow file (`.github/workflows/npme-deploy-<site>.yml`). It builds, packs the output folder and uploads it. **Create deploy token** creates a token with the preset "Deploy one site" for this site and shows it once. Add it in the GitHub repository under Settings → Secrets and variables → Actions as **`NPME_DEPLOY_TOKEN`**. The workflow uses only `actions/checkout`, `actions/setup-node` and (for pnpm) `pnpm/action-setup`, never other third-party actions, and has `permissions: contents: read`.
+- On the site's **Deploy** tab, **GitHub Actions** → **Push**, you choose the host, branch, package manager and build command and get the workflow file (`.github/workflows/npme-deploy-<site>.yml`). It builds, packs the output folder and uploads it. **Create deploy token** creates a token with the preset "Deploy one site" for this site that expires after 365 days and shows it once. Add it in the GitHub repository under Settings → Secrets and variables → Actions as **`NPME_DEPLOY_TOKEN`**. The workflow uses only `actions/checkout`, `actions/setup-node` and (for pnpm) `pnpm/action-setup`, never other third-party actions, and has `permissions: contents: read`.
 - **Warning:** do not point a workflow at a host that does not have the deploy endpoint switched on. Without the flag, `/api/deploy` on a proxy host goes to that host's upstream, together with your deploy token. The generated workflow only offers hosts that have the flag, and a proxy host that has its own location `/api/deploy` cannot switch the flag on.
 - The workflow assumes the project is at the repository root. For a monorepo, add a `working-directory` by hand.
 
@@ -299,7 +315,8 @@ npme polls the GitHub releases of a repository and deploys the newest one. No in
 - A **token** is only needed for private repositories (a fine-grained token with read-only "Contents" permission). It is stored encrypted, never returned and can only be replaced or removed.
 - `interval_minutes`: default 5 minutes with a token and 10 without. Minimum 2 with a token and 10 without. GitHub allows 60 requests per hour and address without a token; npme uses at most 40 of them for all sites together and shows the status `rate_limited` when waiting. A repeated check costs almost nothing when nothing changed (`ETag`).
 - The workflow of the **Pull** variant (`permissions: contents: write`, no secret) builds the project and creates a release with the archive for every push. These releases accumulate in your repository; delete old ones yourself.
-- npme verifies the `digest` GitHub reports for the asset. A release that fails 3 times is skipped until a new release appears or you press **Check now** (`POST /sites/{site}/release-source/check`, 10 per minute).
+- npme verifies the `digest` GitHub reports for the asset. A release that fails 3 times is skipped until a new release appears or you press **Check now** (`POST /sites/{site}/release-source/check`, 10 per minute). A release asset that GitHub still shows as uploading counts as a failure.
+- **Check now** downloads and deploys inside the request. An MCP request ends after 55 seconds, so `check_site_release` can stop before a very large asset is deployed: use the web UI or REST for it, or wait for the poller.
 - The poller only reads from `api.github.com` (and the https download address GitHub redirects to) and sends the token only to `api.github.com`.
 
 ### Deploy tokens
@@ -368,6 +385,7 @@ npme checks more at start. If one check fails, npme runs without apps and shows 
 - npme was not started as root, or a capability is missing: the reason names the missing flags.
 - A secret file (`NPME_MASTER_KEY_FILE`, `NPME_DB_DSN_FILE`, `NPME_MAXMIND_LICENSE_KEY_FILE`) can be read by every user, so apps could read it too: `chmod 400` the file and `chown` it to the npme user.
 - The container lacks `--security-opt no-new-privileges`: the sandbox launcher needs it, so every app start would fail.
+- `/proc` is mounted with `hidepid`: npme could not see, measure or stop the processes of apps. Start the container without `hidepid` on `/proc`.
 
 At every start in apps mode npme also limits the data folder: `/data` gets mode 0711 (others may only pass through), `sites` and `runtimes` 0755, `apps` 0711, and every other entry directly in `/data` loses the permissions for other users (not recursive).
 
@@ -419,7 +437,12 @@ The panel also shows the seccomp filter and its hard link block, `no_new_privs`,
 - There is no per-app disk quota, only the largest file per app (`limits.file_size_mb`): an app can fill `/data`, and then certificate renewals and database writes fail.
 - Without Landlock filesystem rules (for example on Unraid) an app can read every world-readable file in the container; npme's data and the folders of other apps stay closed by file permissions.
 - Hard links are blocked for apps. Node.js and npm do not need them; pnpm falls back to copying.
-- UDP is not restricted before Landlock ABI 10 (an app may send UDP anywhere).
+- Apps can send UDP to any port until the kernel offers Landlock ABI 10, which limits app UDP to DNS (port 53). Kernel 7.0 (Docker Desktop, GitHub runners) has ABI 8. Seccomp cannot check the UDP destination without also blocking DNS.
+- Without Landlock filesystem rules apps and builds can write to the container's `/tmp`. With `--tmpfs /tmp` that is RAM: an app can fill it, and npme's run folder (`/tmp/npme` by default) lives there too, until the container restarts.
+- npme keeps the open app problems (crash, crash loop, memory) for its events in memory: after a restart of npme one message can come twice, or the message that a problem ended can be missing.
+- `npme_app_guard_stops_total` counts every action of the memory guard: stopped apps and cancelled builds or extractions.
+- When you promote a Laravel (PHP) preview before production has its kept `storage` folder (no production version with `storage` yet), the promoted version keeps its own `storage` folder, which is not kept across deploys. Deploy to production once first.
+- The PHP versions follow the builds of static-php-cli, which can be some patch releases behind php.net.
 - Builds have no `git` (the image has none); install dependencies from registries instead.
 - An app that writes its secrets to stdout or stderr puts them into its log, which every token with `apps:read` on the app can read.
 - Memory is the sum of `VmRSS` of the app's processes: memory that processes share (for example after a fork) is counted more than once. Exact numbers (PSS) would need ptrace.
@@ -431,8 +454,8 @@ The panel also shows the seccomp filter and its hard link block, `no_new_privs`,
 
 Runtimes are not part of the image. Open **Apps → Runtimes** and install the versions you need; they are downloaded into `/data/runtimes/<node|php>/<version>`, and several versions can stay side by side. An install runs in the background (one install or delete at a time, 409 `runtime_busy`); a file may be at most 256 MiB and the download may take 10 minutes. Only `https` redirects are followed (at most 3), `HTTPS_PROXY` is used, and a failed download leaves nothing behind. npme never runs a runtime binary itself.
 
-- **Node.js**: the versions come from `https://nodejs.org/dist/index.json` (releases 20 and newer that have a Linux build for the container's architecture; the list is cached for 24 hours). npme downloads the official `node-v<version>-linux-<x64|arm64>.tar.gz` and checks it against the line in `SHASUMS256.txt` of the same release, fetched over HTTPS from nodejs.org. The GPG signature of that file is not checked yet.
-- **PHP**: static builds of the [static-php-cli](https://github.com/crazywhalecc/static-php-cli) project from `dl.static-php.dev` (the cli and fpm archives, they need no system libraries). The site publishes no checksums, so npme pins the SHA-256 of every file in its own catalog (`internal/runtimes/php_catalog.json`, renewed with `make phpcatalog` and reviewed before a release). The catalog has PHP 8.3.32, 8.4.23 and 8.5.8, and Composer 2.11.4 from getcomposer.org (also pinned). A newer PHP version needs a newer npme. A PHP runtime has `php`, `php-fpm` and `composer` in `bin`. Extensions: bcmath, bz2, calendar, ctype, curl, dom, exif, fileinfo, filter, ftp, gd, gmp, iconv, xml, mbstring, mbregex, mysqlnd, openssl, pcntl, pdo, pdo_mysql, pdo_sqlite, pdo_pgsql, pgsql, phar, posix, redis, session, simplexml, soap, sockets, sqlite3, tokenizer, xmlwriter, xmlreader, zlib, zip.
+- **Node.js**: the versions come from `https://nodejs.org/dist/index.json` (releases 20 and newer that have a Linux build for the container's architecture; the list is cached for 24 hours). npme downloads the official `node-v<version>-linux-<x64|arm64>.tar.gz` and checks it against the line in `SHASUMS256.txt` of the same release. That file must carry a valid signature (`SHASUMS256.txt.sig`) of a Node.js release key; the keys are built into npme (all keys of `github.com/nodejs/release-keys`, renewed with npme releases). A release signed by a key that npme does not know yet fails with "Update npme to get new release keys". A key that expired later still verifies the releases it signed.
+- **PHP**: static builds of the [static-php-cli](https://github.com/crazywhalecc/static-php-cli) project from `dl.static-php.dev` (the cli and fpm archives, they need no system libraries). The site publishes no checksums, so npme pins the SHA-256 of every file in its own catalog (`internal/runtimes/php_catalog.json`, renewed with `make phpcatalog` and reviewed before a release). The catalog has PHP 8.3.32, 8.4.23 and 8.5.8, and Composer 2.11.4 from getcomposer.org (also pinned). A newer PHP version needs a newer npme, and npme can only offer the versions static-php-cli has built (php.net may already have newer patch releases). A PHP runtime has `php`, `php-fpm` and `composer` in `bin`. Extensions: bcmath, bz2, calendar, ctype, curl, dom, exif, fileinfo, filter, ftp, gd, gmp, iconv, xml, mbstring, mbregex, mysqlnd, openssl, pcntl, pdo, pdo_mysql, pdo_sqlite, pdo_pgsql, pgsql, phar, posix, redis, session, simplexml, soap, sockets, sqlite3, tokenizer, xmlwriter, xmlreader, zlib, zip.
 - A runtime that an app uses cannot be deleted (409 `in_use`, the answer names the apps). A data volume moved to a machine with another architecture shows its runtimes as `wrong_arch`: install them again.
 - REST: `GET /api/v1/runtimes` (installed and available versions, `?refresh=true` loads the Node.js list again), `POST /api/v1/runtimes` with `{"kind":"node","version":"24.11.0"}` (202), `DELETE /api/v1/runtimes/{kind}/{version}`.
 
@@ -525,7 +548,9 @@ All deploys end in the same version list, and every upload is in the audit log.
 
   `--url`, `--deploy-url`, `--token-file`, `--fingerprint`, `--insecure` and `--allow-http` work as for sites (see [`npme deploy`](#npme-deploy)). With `--url` the CLI asks every 2 seconds for the state (the token needs `apps:read` on the app too); with `--deploy-url` the server waits for it. `--no-wait` returns after the upload, `--timeout` (default 15 minutes) ends the wait (the deploy goes on). `--list`, `--rollback` and `--activate-version` are for sites only: for apps use the UI, REST or MCP.
 - **MCP upload URL**: `create_app_upload_url` returns a one-time URL and a `curl` command, like [`create_site_upload_url`](#mcp-upload-url) (redeemed at `POST /api/v1/app-uploads?token=...`). A site URL does not work for an app and the other way round (410 `upload_url_invalid`).
-- **GitHub Actions**: switch on the [deploy endpoint](#github-actions-push) of a host (proxy, static site, app or 404 host, with a certificate) and send `POST https://<domain>/api/deploy?app=<app ID or name>&label=<text>&activate=true&wait=true` with a token that has `apps:deploy` on the app. A valid token for another app answers 404 `app_not_found`. With `wait=true` the answer comes when the deploy is done (201) or failed (422 problem+json `app_deploy_failed`; the body still has `version` and `deploy`), or after 540 seconds while it still runs (202, check `deploy.stage`). Behind Cloudflare's proxy a request ends after 100 seconds with 524: use `npme deploy --app --url` (polls) or drop `wait=true` and poll `GET /api/v1/apps/<app>`. There is no workflow generator for apps yet; a step looks like this (repository secret `NPME_DEPLOY_TOKEN`):
+- **GitHub Actions**: switch on the [deploy endpoint](#github-actions-push) of a host (proxy, static site, app or 404 host, with a certificate) and send `POST https://<domain>/api/deploy?app=<app ID or name>&label=<text>&activate=true&wait=true` with a token that has `apps:deploy` on the app. A valid token for another app answers 404 `app_not_found`. With `wait=true` the answer comes when the deploy is done (201) or failed (422 problem+json `app_deploy_failed`; the body still has `version` and `deploy`), or after 540 seconds while it still runs (202, check `deploy.stage`). Behind Cloudflare's proxy a request ends after 100 seconds with 524: use `npme deploy --app --url` (polls) or drop `wait=true` and poll `GET /api/v1/apps/<app>`.
+
+  The app's **Versions** tab has the card **Deploy with GitHub Actions** (`GET /api/v1/apps/{app}/workflow?host_id=<host>&branch=main&app_dir=.`, MCP `get_app_workflow`): choose the host with the deploy endpoint, the branch and the folder in the repository, and you get `.github/workflows/npme-deploy-<app>.yml`. It checks out the code, packs the folder without `.git` and `node_modules`, uploads it with `wait=true` and fails when the deploy fails; npme installs the dependencies and builds in the sandbox, so the workflow sets up no Node.js. **Create deploy token** creates a token with the preset "Deploy one app" (expires after 365 days); add it as the repository secret `NPME_DEPLOY_TOKEN`. A hand-written step looks like this:
 
   ```yaml
   - name: Deploy to npme
@@ -542,7 +567,7 @@ All deploys end in the same version list, and every upload is in the audit log.
       jq -e '.deploy.stage == "done"' "$RUNNER_TEMP/deploy.json" > /dev/null
   ```
 
-**Deploy tokens**: there is no preset for apps. On the **Tokens** page choose the scopes `apps:deploy` and `apps:read` and limit them with **Only some apps** to the app. Give the token an expiry date.
+**Deploy tokens**: on the **Tokens** page choose the preset **Deploy one app**, then the app. The token gets `apps:deploy`, `apps:read` and `analytics:read` on that app only. Use it for GitHub, `npme deploy --app` and CI. Give it an expiry date.
 
 ### Zero-downtime deploys and rollback
 
@@ -689,16 +714,16 @@ Git sources, builds and previews follow the site or app they deploy to: reading 
 
 npme checks the packages of your sites and apps for known vulnerabilities. It reads the lockfile of the live version, sends the ecosystem, name and version of each registry package to [OSV.dev](https://osv.dev) and lists the findings on the **Security** page (nav item "Security").
 
-- **What is checked:** the live version of every site and app. Previews are not scanned, and neither are versions that are not live. A version that you activate or roll back to is checked again.
-- **Lockfiles:** `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` (Classic and Berry), `bun.lock` and `composer.lock` (npm and Packagist packages). `bun.lockb` is binary and cannot be read: run `bun install --save-text-lockfile --frozen-lockfile --lockfile-only` (Bun 1.2 or newer) and commit `bun.lock`. npme only parses these files; it never runs code from them. Limits per lockfile: 32 MiB, 50 000 packages (8 files and 64 MiB per version).
+- **What is checked:** the live version of every site and app, and the version of every [preview](#previews). Versions that are not live are not scanned. A version that you activate or roll back to is checked again. Findings of previews send no event and are not counted in the totals, the metrics or the badges; the Security page shows them with **Include previews** (API: field `preview`, `GET /api/v1/security/findings?previews=true`, packages of a preview with `?preview=<slug>`).
+- **Lockfiles:** `package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `yarn.lock` (Classic and Berry), `bun.lock` and `composer.lock` (npm and Packagist packages). `bun.lockb` is binary and cannot be read: run `bun install --save-text-lockfile --frozen-lockfile --lockfile-only` (Bun 1.2 or newer) and commit `bun.lock`. npme only parses these files; it never runs code from them. Limits per lockfile: 32 MiB, 50 000 packages (8 files and 64 MiB per version). `pnpm-lock.yaml` and the `yarn.lock` of Yarn Berry are YAML, which costs much more memory to read: npme refuses such a file above a size bound that a lockfile reaches at about 13 000 to 17 000 packages.
 - **Where npme finds them:**
   - Sites and apps from an upload: in the version root and in the folder `.npme/` of the version.
   - Git builds of a site or app: in the commit, in two folders: the root folder of the build (the repository root unless the source sets another root folder) and the install folder (the nearest folder at or above the root folder that has a lockfile, for example the workspace root of a monorepo). The folder `.npme/` of the commit is not read. A site that is built from Git needs nothing extra. An app git build without a lockfile in these folders is scanned from its own files instead.
   - Apps also: `node_modules/.package-lock.json`, which `npm install` writes, when the root has no npm lockfile.
 - **Give a site its lockfile:** a static site serves its files, so a lockfile in the web root would be public. Put it into `.npme/`; npme never serves this folder (it answers 404, like every dotfile). The generated GitHub Actions workflow copies the lockfiles into `.npme/` for you (regenerate the workflow in the site's Deploy tab); `npme deploy --lockfile` does the same from the command line; or put `.npme/<lockfile>` into your archive. A lockfile that sits outside `.npme/` of an uploaded site is still read, and the lockfile list shows the note "This lockfile is served publicly by the site. Move it to .npme/." Lockfiles that a git build read from the repository never get this note, because the deployed version does not contain them.
 - **Schedule:** once a day (at a random time), 10 seconds after a deploy or an activation, and when you press **Scan now** (`POST /api/v1/security/scan`, 10 per minute, needs `sites:deploy` or `apps:deploy` on the targets). If OSV.dev cannot be reached, a target that sent queries shows the state failed with the error; its earlier findings stay. A target that has never succeeded shows failed, one with an earlier success shows its results as stale. The page shows a banner when the last successful scan is older than 3 days.
-- **Severity:** the severity of the GitHub advisory, else the score of the CVSS 3 vector; the labels are critical, high, medium and low, and `unknown` when OSV has neither (it counts like medium for notifications). Malicious packages (OSV `MAL-` records) are critical. A finding shows the fixed version ("fixed in") when OSV knows one, and whether the package is only a development dependency. Resolved findings are kept for 90 days.
-- **Dev dependencies:** findings in packages that are only used for building are listed but create an event only with "Also notify about development dependencies" (`event_dev`). npm, pnpm and Composer lockfiles mark them; yarn and bun lockfiles do not.
+- **Severity:** the severity of the GitHub advisory, else the highest CVSS 3 score, else the highest CVSS 4 score; the labels are critical, high, medium and low, and `unknown` when OSV has neither (it counts like medium for notifications). Malicious packages (OSV `MAL-` records) are critical. A finding shows the fixed version ("fixed in") when OSV knows one, and whether the package is only a development dependency. Resolved findings are kept for 90 days.
+- **Dev dependencies:** findings in packages that are only used for building are listed but create an event only with "Also notify about development dependencies" (`event_dev`). npm, pnpm and Composer lockfiles mark them. For `yarn.lock` npme follows the dependencies from the `package.json` next to it (`dependencies` against `devDependencies`), so put `package.json` next to the lockfile (`npme deploy --lockfile package.json` adds it to `.npme/`); `bun.lock` has the roots itself. In Yarn workspaces (Yarn Classic) and without a readable `package.json` the lockfile list says that dev dependencies were not detected, and all packages count as production.
 - **Event:** `security.vulnerabilities_found` (see [Notifications](#rules)) is sent once per scan and target when new or reopened findings reach the minimum severity ("Notify from severity", default high). Its severity is critical if one finding is critical, warning if one is high, else info. It carries the target, the number of findings, the highest severity, the vulnerability IDs and the number of fixable findings.
 - **Settings:** Settings → **Security scanning** (`GET`/`PUT /api/v1/settings/security`, the PUT needs `settings:write`): scanning on or off (default on), notify from severity, notify about development dependencies, and **Never check these packages** (up to 50 patterns such as `@octo-org/*`, matched against the package name; these packages are never sent and never reported). Audit actions: `security.scan_requested`, `settings.security_updated`. If the stored settings are unreadable, scanning stays off (`stored_invalid` in the API, a banner in the UI) until you save valid settings; npme does not guess, because "on" could send packages you excluded.
 - **Privacy:** Only the ecosystem, name and version of each package are sent to `https://api.osv.dev`; no names of your sites, apps or hosts. Local packages (`file:`, `link:`, workspaces, git, composer path repositories) and packages matching *Never check these packages* are never sent. npme sends no cookies or tokens and follows no redirects; it honours `HTTPS_PROXY` for this connection. `NPME_SECURITY_SCAN=off` stops all requests to OSV.dev and wins over the setting in the UI; the page then shows the last results with their date.
@@ -717,11 +742,8 @@ npme checks the packages of your sites and apps for known vulnerabilities. It re
 Limits:
 
 - npme does not check whether your code calls the vulnerable function. A finding means "a package with a known vulnerability is part of your lockfile", not "you are affected".
-- yarn and bun lockfiles have no dev marker, so their packages count as production dependencies.
-- OSV records that only have a CVSS 4 score show `unknown`.
 - Lockfiles that npme refuses show an error in the lockfile list: a `pnpm-lock.yaml` or `yarn.lock` that uses YAML aliases, `bun.lockb`, a symbolic link, or a file over the limits. The other lockfiles of the version are still read.
 - Versions that a git build deployed before this release have no lockfile list: a built site shows `no_lockfile` until its next build, so start one build per git source after the upgrade.
-- A preview that you promote to production after a git build gets no inventory from its files (previews do not keep their lockfile): it shows `no_lockfile` until the next production build.
 - Packages from private registries are sent by name like any other package, unless you list them under *Never check these packages*.
 
 ## Import from Nginx Proxy Manager
@@ -767,7 +789,7 @@ Choose one of four sources.
 
 4. **NPM API.** npme logs in to the admin interface of a running NPM 2 and reads its configuration. Enter the URL (the address of NPM's admin interface, usually `http://<host>:81`, optionally with a path prefix), the e-mail and the password of an NPM admin, and the 2FA code when NPM asks for it. The login is used for this one request only and not stored. NPM does not need to be stopped. npme follows no redirects (use the direct address of NPM, not an address behind another proxy), checks TLS certificates normally, and refuses an address that does not answer like NPM 2. The limits of NPM's API:
    - **Uploaded (custom) certificates are blocked:** the API does not return their private key. Upload the certificate in npme after the import, or use the database or folder source.
-   - **Let's Encrypt certificates** come with their chain and key. If the download fails for one, npme orders it again like for a certificate without files.
+   - **Let's Encrypt certificates** come with their chain and key. If the download fails for one with HTTP validation, npme orders it again like a certificate without files. A DNS-challenge certificate without files is blocked (`certificate_unavailable`), because the API does not return its DNS credentials: create a DNS credential and order the certificate in npme after the import.
    - **DNS-challenge certificates** are imported as uploaded certificates (warning `dns_credentials_not_exported`): the API does not return the DNS credentials. Create a DNS credential in npme and switch the certificate to DNS validation before it expires.
    - **Access list passwords** are not returned: the users are skipped with a warning (`user_skipped`); set their passwords in npme.
 
@@ -879,7 +901,7 @@ A restore replaces the whole configuration of the instance, including users, API
 
 If nginx rejects the restored configuration at the first start (for example a snippet that a newer nginx refuses), the restore is still applied, but nginx keeps running with its last working configuration. That configuration can point at certificates that were created after the backup; npme removes their files with the restore, so nginx may not start again after the next restart. The Backups page shows a warning with nginx's output: fix the hosts, or restore the backup of the state before the restore.
 
-**Apps that are not in the backup.** Apps created after the backup have no record in it, and npme would delete their folders (with the app's `data`) at the next start. The restore moves these folders to `/data/restore/orphaned-apps-<date>T<time>Z/<app id>` instead. The restore dialog and `npme restore` list these apps before you confirm; the Backups page and the command output show where their folders went afterwards. To get such an app back, stop npme, move the folder back to `/data/apps/<app id>` and then restore the backup made before the restore (kind "Before restore") with `npme restore` (below). When you do not need the data, delete the folder. The files inside belong to the app users, so move or delete them as root from outside npme, for example `docker run --rm --volumes-from npme --user 0 --entrypoint rm ghcr.io/niclas3332/nginx-proxy-manager-extended:latest -rf /data/restore/orphaned-apps-<date>T<time>Z` (or `--entrypoint mv … <folder> /data/apps/<app id>`).
+**Apps that are not in the backup.** Apps created after the backup have no record in it, and npme would delete their folders (with the app's `data`) at the next start. The restore moves these folders to `/data/restore/orphaned-apps-<date>T<time>Z/<app id>` instead. The restore dialog and `npme restore` list these apps before you confirm; the Backups page and the command output show where their folders went afterwards. To get such an app back, stop npme, move the folder back to `/data/apps/<app id>` and then restore the backup made before the restore (kind "Before restore") with `npme restore` (below). When you do not need the data, delete the folder. The files inside belong to the app users, so move or delete them as root from outside npme, for example `docker run --rm --volumes-from npme --user 0 --entrypoint rm ghcr.io/niclas3332/nginx-proxy-manager-extended:latest -rf /data/restore/orphaned-apps-<date>T<time>Z` (or `--entrypoint mv … <folder> /data/apps/<app id>`). On Unraid the container is called `nginx-proxy-manager-extended`: use that name after `--volumes-from`.
 
 **From the command line** (npme stopped, for example when the web UI does not start). Stop the container and run the image once with the volumes of the container. The image starts `npme`, so the argument is `restore`:
 
@@ -905,6 +927,8 @@ A restore that was confirmed in the web UI but did not finish (npme was stopped)
 
 **On a new instance.** Start the new instance with the same master key as the old one, claim it with the setup code (Compose and Unraid steps: [setup guide](docs/setup.md)), upload the backup file on the Backups page and restore it (or copy the file into the backup folder and run the command above). The users, tokens and passkeys of the backup replace the account you just created; log in with the old account. There is no restore before the claim: it would be an upload endpoint without login.
 
+**PostgreSQL:** give npme its own database (or its own schema): npme's tables have common names such as `hosts`, `users` and `sessions`, and a restore replaces their content.
+
 **Other versions and databases.** A backup of an older npme is migrated while it is restored. A backup from a newer npme is refused (`backup_version_unsupported`): update npme first. Backups also move between SQLite and PostgreSQL in both directions: restore a SQLite backup into an instance that uses PostgreSQL and the other way round.
 
 ### REST, scopes, errors
@@ -927,15 +951,22 @@ The tools `list_backups`, `get_backup`, `create_backup`, `delete_backup`, `get_b
 
 ## Config export and import (YAML)
 
-For a readable copy of your hosts (to keep in version control, to compare, or to move hosts to another instance) npme exports and imports one YAML file. It is not a backup: it has no users, tokens, settings or sites. Use backups for a full copy. In the web UI: **Export / import** (Administration).
+For a readable copy of your configuration (to keep in version control, to compare, or to move it to another instance) npme exports and imports one YAML file. It is not a backup: it has no users, tokens, passkeys, audit log, site or app files and no secrets of the newer sections. Use backups for a full copy. In the web UI: **Export / import** (Administration).
 
-What the file contains (`apiVersion: npme/v1`, `kind: Config`): networks, proxy profiles, access lists, DNS credentials, certificates and hosts of the kinds `proxy`, `redirect`, `dead` (404) and `stream`. Not included: users, tokens, passkeys, the audit log, notifications, uptime, status pages, sites, apps, git sources and feature settings, and hosts of the kinds `site`, `app`, `admin` and `status` (they depend on objects that YAML does not carry; the export lists them under `skipped`). Backups do carry them.
+What the file contains (`apiVersion: npme/v2`, `kind: Config`; documents of npme 0.1 with `npme/v1` still import):
+
+- networks, proxy profiles, access lists, DNS credentials, certificates and hosts of the kinds `proxy`, `redirect`, `dead` (404), `stream`, `site`, `app` and `status` (a site or app host names its site or app);
+- `sites` (settings and the GitHub release source; `token_set` says whether it has a token), `apps` (settings and environment; secret values are never exported) and `git_sources` (each names its `target`: kind `site` or `app` and the name). Files and versions of sites and apps are not in the document: backups move them. Importing apps needs apps mode (`apps_disabled` otherwise);
+- `notifications` (channels and rules; rules name their channels and hosts, no hosts = no host filter) and `uptime` (monitors and status pages; a status page names its host and monitors). Default checks appear as `managed` with their `host`: the import changes only their settings and never creates them (`managed_monitor_later`: import again after npme created the host's checks). `enabled` pauses or resumes a monitor;
+- `settings`: analytics, notifications, uptime, errors, scanner, security, backups, apps, builds, crowdsec, oauth and oidc. A field left out keeps its stored value; an unknown key is blocked (`unknown_setting`).
+
+Never in the document: the admin host and the admin port access (an import could lock you out). A section is exported only when you have its read scope on all resources (`sites:read`, `apps:read`, both for git sources, `notifications:read`, `uptime:read`); a section or setting you cannot read is a line under `skipped`. A single-host export (`?host_id=`) has only that host and what it uses (for a site or app host also its site or app), without the notification, uptime and settings sections.
 
 ```yaml
-apiVersion: npme/v1
+apiVersion: npme/v2
 kind: Config
 exported_at: 2026-12-18T09:30:00Z
-npme_version: 0.1.0
+npme_version: 1.0.0
 secrets: false
 access_lists:
   - name: office
@@ -981,6 +1012,12 @@ Field names are the names of the REST API. Objects refer to each other by **name
 
 The default export holds no secret: DNS credentials have `values_omitted: true`, certificates `pem_omitted: true` (only `not_after` stays), access-list users have no password hash and snippets are left out (`snippet_omitted: true`). With `secrets=true` the file contains DNS values, certificate PEM and private keys, bcrypt password hashes and snippets **in plain text**; this needs `config:export-secrets`, and you must treat the file like the master key. The export of any kind is written to the audit log (`config.exported`), never the content.
 
+Secrets of sites (release token), apps (secret environment values), git sources (deploy keys, tokens, webhook secrets), notification channels and settings (CrowdSec key, OIDC client secret) are never exported, also not with `secrets=true`. On import:
+
+- Secrets that you type into the document are used. Without them a stored secret stays as long as the object keeps its type and server (a notification channel); otherwise the item is blocked (`invalid_input`). A new channel needs its required secrets. CrowdSec turned on without a stored or given key is blocked (`secret_missing`).
+- Browser push subscriptions and the push key are not in the document: a new browser push channel needs its browsers to subscribe again (`push_resubscribe`).
+- A new git source with a deploy key gets a new key (`deploy_key_new`: the import result and the Git tab show the public key; add it to the repository). A new webhook gets no secret (`webhook_secret_new`: rotate the secret on the Git tab and set it in the repository).
+
 ### Import rules
 
 The import only merges: it never deletes anything. Each object of the file is matched to an existing one:
@@ -991,12 +1028,18 @@ The import only merges: it never deletes anything. Each object of the file is ma
 | Certificates | name; else source and domains |
 | Proxy, redirect and 404 hosts | kind and domains |
 | Streams | listen port and protocol |
+| Sites, apps, notification channels and rules, status pages | name |
+| Git sources | target (one source per site or app) |
+| Uptime monitors | name and type |
+| Settings | key |
 
-Every item gets a status: `new`, `update` (the object is replaced as a whole, like a `PUT`), `unchanged` or `blocked`. Snippets that the file leaves out (`snippet_omitted`) and access-list users without a password keep what npme has stored. Certificates and DNS credentials are only created, never changed: a difference is a warning (`certificate_differs`, `dns_credential_differs`). A new ACME certificate without PEM is ordered after the import (`cert_reissue`).
+Every item gets a status: `new`, `update` (the object is replaced as a whole, like a `PUT`), `unchanged` or `blocked`. Snippets that the file leaves out (`snippet_omitted`), access-list users without a password and a host without `security_headers` keep what npme has stored. Certificates are only created, never changed: a difference is a warning (`certificate_differs`). A DNS credential changes only when the document has its values (else `dns_credential_differs` when it differs). A new ACME certificate without PEM is ordered after the import (`cert_reissue`). A new enabled proxy profile while the admin host uses all enabled profiles is a warning (`admin_host_profile_added`), and a new OIDC issuer deletes the identities linked at the old one (`oidc_issuer_change`).
 
-Blocking items (the whole import then answers 422 `config_import_blocked` and nothing is saved): `domain_conflict` (the domains overlap another host), `reference_missing` (a name that is neither in the file nor in npme), `access_list_password_missing` (a new user without password), `dns_credential_values_missing` (a new credential without values), `certificate_unavailable` (a new uploaded certificate without PEM), `admin_host_dependency` (the change touches the network, access list or certificate that the admin host uses), `kind_not_supported`, `duplicate_name`, `port_conflict` and `reference_blocked`. Everything that is not blocked is saved in one change with one nginx test and one reload; if the nginx test fails, nothing is saved. The result of `dry_run=true` lists every item and shows the nginx config diff. A document is at most 4 MiB, must be one YAML document and may not use anchors or aliases.
+Blocking items (the whole import then answers 422 `config_import_blocked` and nothing is saved): `domain_conflict` (the domains overlap another host), `reference_missing` (a name that is neither in the file nor in npme), `access_list_password_missing` (a new user without password), `dns_credential_values_missing` (a new credential without values), `certificate_unavailable` (a new uploaded certificate without PEM), `admin_host_dependency` (the change touches the network, access list or certificate that the admin host uses), `kind_not_supported` (the admin host), `duplicate_name`, `port_conflict`, `reference_blocked`, `unknown_setting`, `secret_missing`, `apps_disabled` and `invalid_input` (a section's REST operation refused the item; the message says why).
 
-Needs `settings:write`, `hosts:write`, `hosts:snippets` and `certs:write` (all resources). Audit: `config.imported` and one entry per object.
+The import runs in stages: 1 sites and apps, 2 networks to hosts (one change with one nginx test and one reload; if the nginx test fails, nothing of this stage is saved), 3 git sources, 4 uptime monitors and status pages, 5 notifications, 6 settings. Before it writes anything, npme checks every operation with a dry run. If a later stage still fails, the earlier stages stay saved and the import answers 409 `config_import_partial`: the detail names what was saved and what failed. Fix the document and import it again; the saved objects then show as `unchanged`. The result of `dry_run=true` lists every item and shows the nginx config diff. A document is at most 4 MiB, must be one YAML document and may not use anchors or aliases.
+
+Needs `settings:write`; for the networks-to-hosts part also `hosts:write`, `hosts:snippets` and `certs:write`; and per section its write scope (`sites:write`, `apps:write`, `notifications:write`, `uptime:write`), all on all resources. Sections and settings run through their REST operations as you, so each change is in the audit log on its own; the import adds `config.imported`.
 
 ```sh
 # export (the YAML is in the field "yaml" of the JSON answer)
@@ -1012,7 +1055,7 @@ jq -Rs '{yaml: .}' npme-config.yaml | curl -sS -X POST -H "Authorization: Bearer
 # apply it: the same call without dry_run
 ```
 
-The MCP tools `export_config` and `import_config` do the same (see [MCP server](#mcp-server-ai-agents)); agents should always call `import_config` with `dry_run=true` first.
+The MCP tools `export_config` and `import_config` do the same (see [MCP server](#mcp-server-ai-agents); an MCP request body is at most 1 MiB, so a larger document needs REST); agents should always call `import_config` with `dry_run=true` first.
 
 ## Tracking and analytics
 
@@ -1094,12 +1137,12 @@ Rules:
 - Each row goes through the privacy level of the npme host it is stored for (`off` skips it, `anonymous` and `no_ip` shorten or drop the address; with the level "anonymize after" the address is shortened after that time), and bots are dropped when your settings say so. Visitor counts per day work; the salt for them is kept in memory during the import and never stored.
 - The counts shown (**queued**) are rows npme handed to its writer, not a guarantee that each one is stored. Rows the page calls skipped have no matching host, an unusable timestamp or the privacy level `off`.
 - Imported rows do not go to the live view or to the request metrics. Raw rows are kept for the raw retention (default 30 days); the daily values stay.
-- One import runs at a time (409 `accesslog_import_running`), and one range per instance: a day that an earlier import already covered is not imported again, also not from another collector. Cancel stops after the current day; start again to continue. After a restart, npme removes the unfinished day and imports it again whole.
+- One import runs at a time (409 `accesslog_import_running`), and one range per instance: a day that an earlier import already covered is not imported again, also not from another collector. **Cancel** stops the import at once: npme removes the rows of the unfinished day, and the next start imports that day again whole. After a restart, npme removes the unfinished day and imports it again whole.
 - Needs `settings:write`. Audit: `accesslog_import.completed`. It is not available through MCP. Paths: `POST`/`GET`/`DELETE /api/v1/import/accesslog` (open, show, discard) and `POST /api/v1/import/accesslog/run`.
 
 ## Metrics
 
-`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the site metrics (`npme_site_deploys_total{source,result}` with source `upload`, `upload_url`, `push`, `release` or `git` and result `ok` or `failed`, `npme_site_release_checks_total{result}` with result `not_modified`, `unchanged`, `deployed`, `failed`, `rate_limited` or `skipped`, `npme_site_storage_bytes` for the stored versions of all sites), the app metrics (`npme_app_up{app}` is 1 while the app runs and is healthy, `npme_app_memory_bytes{app}`, `npme_app_cpu_ratio{app}` in cores, `npme_app_processes{app}`, `npme_app_restarts_total{app,reason}` with reason `crash`, `start_timeout`, `unhealthy` or `memory`, `npme_app_builds_total{result}` with result `ok` or `failed`, `npme_app_guard_stops_total`; `app` is the app name), the git build metrics (`npme_builds_total{target,result}` with target `site` or `app` and result `succeeded`, `failed`, `cancelled` or `superseded`, `npme_build_duration_seconds{target}` (histogram), `npme_build_queue_length`, `npme_git_polls_total{result}` with result `unchanged`, `changed` or `failed`, `npme_git_webhooks_total{result}` with result `accepted`, `ignored`, `bad_signature`, `unknown` or `rate_limited`, `npme_previews{target}`), the container memory (`npme_container_memory_working_set_bytes`, and `npme_container_memory_limit_bytes` when the container has a memory limit; cgroup v2 only), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`), the backup metrics (`npme_backup_last_success_timestamp_seconds`, `npme_backup_last_size_bytes`, `npme_backup_runs_total{kind,result}`, `npme_backups_bytes`, see [Backups and restore](#backups-and-restore)), the security metrics (`npme_security_findings{severity}`, `npme_security_scans_total{result}` with result `ok` or `failed`, `npme_security_last_success_timestamp_seconds`, see [Security scanning](#security-scanning)) the identity metrics (`npme_oauth_tokens_issued_total{grant_type}` with grant type `authorization_code` or `refresh_token`, `npme_crowdsec_syncs_total{result}` with result `ok` or `failed`, `npme_crowdsec_skipped_total{reason}` with reason `unsupported_type`, `unsupported_scope`, `invalid_value`, `range_too_large`, `protected` or `limit`, `npme_crowdsec_decisions{scope}` with scope `ip`, `range` or `other`, `npme_crowdsec_blocked_addresses`, `npme_crowdsec_last_success_timestamp_seconds`, see [CrowdSec](#crowdsec)) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
+`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes (`npme_db_size_bytes{db}`; with PostgreSQL `config` is the size of the whole database, analytics tables included), `npme_nginx_up`, the MCP tool calls (`npme_mcp_tool_calls_total{tool,outcome}`), the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the site metrics (`npme_site_deploys_total{source,result}` with source `upload`, `upload_url`, `push`, `release` or `git` and result `ok` or `failed`, `npme_site_release_checks_total{result}` with result `not_modified`, `unchanged`, `deployed`, `failed`, `rate_limited` or `skipped`, `npme_site_storage_bytes` for the stored versions of all sites), the app metrics (`npme_app_up{app}` is 1 while the app runs and is healthy, `npme_app_memory_bytes{app}`, `npme_app_cpu_ratio{app}` in cores, `npme_app_processes{app}`, `npme_app_restarts_total{app,reason}` with reason `crash`, `start_timeout`, `unhealthy` or `memory`, `npme_app_builds_total{result}` with result `ok` or `failed`, `npme_app_guard_stops_total`; `app` is the app name), the git build metrics (`npme_builds_total{target,result}` with target `site` or `app` and result `succeeded`, `failed`, `cancelled` or `superseded`, `npme_build_duration_seconds{target}` (histogram), `npme_build_queue_length`, `npme_git_polls_total{result}` with result `unchanged`, `changed` or `failed`, `npme_git_webhooks_total{result}` with result `accepted`, `ignored`, `bad_signature`, `unknown` or `rate_limited`, `npme_previews{target}`), the container memory (`npme_container_memory_working_set_bytes`, and `npme_container_memory_limit_bytes` when the container has a memory limit; cgroup v2 only), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`, `npme_scanner_tracker_full_total` for hits of new addresses that were not scored because 50000 addresses are tracked), the backup metrics (`npme_backup_last_success_timestamp_seconds`, `npme_backup_last_size_bytes`, `npme_backup_runs_total{kind,result}`, `npme_backups_bytes`, see [Backups and restore](#backups-and-restore)), the security metrics (`npme_security_findings{severity}`, `npme_security_scans_total{result}` with result `ok` or `failed`, `npme_security_last_success_timestamp_seconds`, see [Security scanning](#security-scanning)) the identity metrics (`npme_oauth_tokens_issued_total{grant_type}` with grant type `authorization_code` or `refresh_token`, `npme_crowdsec_syncs_total{result}` with result `ok` or `failed`, `npme_crowdsec_skipped_total{reason}` with reason `unsupported_type`, `unsupported_scope`, `invalid_value`, `range_too_large`, `protected` or `limit`, `npme_crowdsec_decisions{scope}` with scope `ip`, `range` or `other`, `npme_crowdsec_blocked_addresses`, `npme_crowdsec_last_success_timestamp_seconds`, see [CrowdSec](#crowdsec)) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
 
 `/metrics` needs a session or a token with the `metrics:read` scope on all resources (included in the `analytics-readonly` preset). `NPME_METRICS_PUBLIC=1` serves it without authentication on the admin port only (`NPME_ADMIN_ALLOW` still applies); through an admin host, `/metrics` always needs `metrics:read`. When the admin port is limited to this machine (see [Security](#security)), scrape `https://<admin domain>/metrics` with a token instead.
 
@@ -1173,7 +1216,7 @@ A rule connects event types, an optional host filter and one or more channels. A
 - **CrowdSec not reachable** is sent when the syncs with the CrowdSec Local API failed for 5 minutes in a row, or when it rejected the bouncer key. The current blocks stay. The next successful sync ends it. See [CrowdSec](#crowdsec).
 - A host filter only applies to event types that belong to hosts. Other events never match a rule that has a host filter. A rule whose hosts were all deleted matches nothing.
 
-**Repeat:** the first event of a key is sent at once. The same key is sent again only after the rule's repeat time (15 minutes to 30 days, `0` = never; the UI suggests 1 day). In between, the event is stored as suppressed. When the problem is solved (the next certificate order works, nginx loads a configuration), the key is reset and the next occurrence is sent at once.
+**Repeat:** the first event of a key is sent at once. The same key is sent again only after the rule's repeat time (15 minutes to 30 days, `0` = never; the UI suggests 1 day). In between, the event is stored as suppressed. The repeat time also covers problems that last: while an uptime monitor stays down, the rule sends a reminder ("Still down: …") every repeat time (see [Uptime monitoring](#notifications-1)). When the problem is solved (the next certificate order works, nginx loads a configuration), the key is reset and the next occurrence is sent at once.
 
 **Quiet hours:** a rule can have a start and end time (`HH:MM`, may cross midnight) in the time zone of the container (`TZ`, for example `TZ=Europe/Berlin`; the image knows all zones). During quiet hours, notifications that are not critical wait and are sent when the window ends. Critical events are sent at once.
 
@@ -1256,7 +1299,7 @@ States: `pending` (no result yet), `up`, `down`, `unknown` (the check cannot run
 
 - A failed check does not change the state at once. After `failure threshold` failures in a row the monitor goes `down` and an incident opens. While a monitor is failing but not yet down, the next check runs after the interval or 30 seconds, whichever is shorter, so a 60 second monitor with threshold 3 is down about 60 seconds after the first failure. One successful check sets it `up` and closes the incident. `unknown` never closes an incident.
 - Pausing a monitor (or disabling its host) closes an open incident without a message. Resuming sets it `pending`.
-- **Check now** runs one check at once and shows the result (10 per minute). On a paused monitor it runs, but returns the state `paused` and stores nothing.
+- **Check now** runs one check at once and shows the result (10 per minute). It takes at most about the monitor's timeout: while a check of the monitor is already running, it waits for that one and shows its result. On a paused monitor it runs, but returns the state `paused` and stores nothing.
 - **Uptime %** = checks in state `up` / (checks in state `up` + checks in state `down`). Checks count in the state the monitor has after the check, so a failed check below the threshold counts as up. `pending`, `unknown` and paused time are not counted; without checks the value is empty. It is shown with two decimals for 24 hours, 7, 30 and 365 days. Daily values use the time zone of the container (`TZ`).
 - **Retention:** single results are kept 7 days (Settings → Uptime, 1 to 90 days). Hourly sums and closed incidents are kept 400 days. Results are stored in the configuration database (SQLite or PostgreSQL); a check result reaches the database within about 2 seconds, the shown state is current at once.
 - Checks start at a random time after the start, at most 16 run at the same time. State, failures and open incidents survive a restart.
@@ -1270,7 +1313,7 @@ Two events for the [Notifications](#notifications) rules:
 | `uptime.monitor_down` | Monitor down | the severity of the monitor (`warning` or `critical`) | yes (the host of the monitor) | monitor ID |
 | `uptime.monitor_up` | Monitor up again | info | yes | monitor ID |
 
-A monitor with severity `critical` is also sent during quiet hours. Each outage sends one message; there is no reminder while it lasts. **Flap guard:** a down message is sent only when the last one of this monitor is at least 15 minutes old. A monitor that goes down again sooner gets an incident without a message, and the message follows once the incident has lasted until the 15 minutes have passed (at most 15 minutes late); an up message is sent only for incidents that were announced. Messages never contain the target of the check, only the monitor name, type, cause and times.
+A monitor with severity `critical` is also sent during quiet hours. While an outage lasts, npme sends a reminder (`uptime.monitor_down` with the field `reminder` = `true` and the title "Still down: <monitor>") according to the rule's repeat time (at most every 15 minutes; a rule with repeat `0` sends none). Reminders are not sent during quiet hours, and a reminder that no rule sends is not stored. **Flap guard:** a down message is sent only when the last one of this monitor is at least 15 minutes old. A monitor that goes down again sooner gets an incident without a message, and the message follows once the incident has lasted until the 15 minutes have passed (at most 15 minutes late); an up message is sent only for incidents that were announced. Messages never contain the target of the check, only the monitor name, type, cause and times.
 
 ### Ping (ICMP)
 
@@ -1448,7 +1491,7 @@ npme can act as a CrowdSec bouncer: it takes the ban decisions of a CrowdSec ins
 
 Setup:
 
-1. Run CrowdSec where npme can reach its Local API (LAPI): put it in the same Compose file as npme (or in the same Docker network), because the name `crowdsec` in `http://crowdsec:8080` resolves only there:
+1. Run CrowdSec where npme can reach its Local API (LAPI): put it in the same Compose file as npme (or in the same Docker network), because the name `crowdsec` in `http://crowdsec:8080` resolves only there. On Unraid with the default bridge network the name does not resolve: use the IP address of the CrowdSec container or server instead (`http://192.0.2.10:8080`).
 
 ```yaml
 services:
@@ -1472,16 +1515,16 @@ Settings: **Seconds between syncs** (10 to 300, default 10) and **Decision origi
 What is blocked:
 
 - Decisions of type `ban` with the scope `Ip` or `Range`. A range must be at least a /24 (IPv4) or /120 (IPv6), because every address of a range becomes one block; larger ranges are skipped (`range_too_large`). Other types (for example captcha) and other scopes are skipped too.
-- At most 100 000 addresses; more are skipped (`limit`). Every blocked address is an empty marker file in `<RunDir>/blocks-cs`, so up to 100 000 addresses can mean up to 200 000 files (IPv4 and the `::ffff:` form), about 200 MB of inodes in a RAM disk (the default `NPME_RUN_DIR` is in `/tmp`, which is RAM with `--tmpfs /tmp`). Set `NPME_RUN_DIR=/data/run` on a small machine.
+- At most 100 000 addresses; more are skipped (`limit`). When the limit is reached, decisions of the origins `cscli`, `crowdsec` and `console` (your own bans and local detections) go first, then the older decisions before newer ones, so community lists are cut first. Every blocked address is an empty marker file in `<RunDir>/blocks-cs`, so up to 100 000 addresses can mean up to 200 000 files (IPv4 and the `::ffff:` form), about 200 MB of inodes in a RAM disk (the default `NPME_RUN_DIR` is in `/tmp`, which is RAM with `--tmpfs /tmp`). Set `NPME_RUN_DIR=/data/run` on a small machine.
 - Addresses that the scanner blocker never blocks are never blocked here either (loopback, trusted proxies, your own allow list, private addresses while "never block private" is on). They are counted as skipped (`protected`).
 
 How: nginx answers requests of a blocked address with 444 (no answer) in every HTTP server block except the admin host, and in the default server. nginx is not reloaded for a block. TCP and UDP stream hosts are not covered, and neither is the admin host. The scanner blocker and CrowdSec are independent: an address that both block stays blocked until both release it.
 
-If the Local API is not reachable, npme keeps the current blocks and tries again with a growing delay (up to 5 minutes). After 5 minutes the event `crowdsec.lapi_unreachable` is sent. A key that the Local API rejects (403) stops the syncs until you save a new key. After a restart npme first removes the blocks that are no longer allowed and then asks the Local API for all decisions; an empty answer without the `new` and `deleted` keys is treated as an error.
+If the Local API is not reachable, npme keeps the current blocks and tries again with a growing delay (up to 5 minutes). After 5 minutes the event `crowdsec.lapi_unreachable` is sent. A key that the Local API rejects (401 or 403) stops the syncs until you save a new key. After a restart npme first removes the blocks that are no longer allowed and then asks the Local API for all decisions; an empty answer without the `new` and `deleted` keys is treated as an error. Every 6 hours npme asks for all decisions again instead of only the changes, so its blocks cannot drift from CrowdSec (for example after the Local API's database was recreated). The marker files live in `NPME_RUN_DIR`: with the default `/tmp/npme` on a tmpfs they are gone after a container restart, so CrowdSec blocks do not work until the first sync after the start.
 
 Troubleshooting:
 
-- **Saving says the key was rejected (403)**: create the key again with `cscli bouncers add npme` (or `cscli bouncers delete npme` first) and enter it with **Replace**.
+- **Saving says the key was rejected (401 or 403)**: create the key again with `cscli bouncers add npme` (or `cscli bouncers delete npme` first) and enter it with **Replace**.
 - **The Local API is not reachable**: check the URL and that both containers are in the same Docker network. Use the container name, not `localhost`.
 - **An address is not blocked**: look at the skipped list in the card (`protected`, `range_too_large`, `limit`) and at Settings → CrowdSec → decisions.
 - **An address is blocked that should not be**: CrowdSec blocks are not listed on the Blocked IPs page (it shows only their number). Open Settings → CrowdSec → **Decisions** and filter by the address to see the scenario and origin. Remove the decision at CrowdSec with `docker exec crowdsec cscli decisions delete --ip <address>` (npme lifts the block at its next sync), or add the address to the scanner allow list (Settings → Scanner blocker, `allow_cidrs`): saving the scanner settings lifts the CrowdSec block at once, and the decision is then counted as skipped (`protected`). **Unblock** on the Blocked IPs page only ends a scanner block.
@@ -1492,7 +1535,7 @@ Metrics: `npme_crowdsec_*` (see [Metrics](#metrics)). The audit log records `set
 
 npme serves the Model Context Protocol at `/mcp` (Streamable HTTP, stateless, JSON responses, POST only), on the admin port and through the admin host. Every tool runs one REST operation in process, so permissions, validation, errors and the audit log are the same as for the REST API.
 
-npme has 179 tools. Tools by group (an agent only sees the tools its token allows):
+npme has 180 tools. Tools by group (an agent only sees the tools its token allows):
 
 | Group | Tools |
 |---|---|
@@ -1507,7 +1550,7 @@ npme has 179 tools. Tools by group (an agent only sees the tools its token allow
 | Uptime | `list_uptime_monitors`, `get_uptime_monitor`, `create_uptime_monitor`, `update_uptime_monitor`, `delete_uptime_monitor`, `pause_uptime_monitor`, `resume_uptime_monitor`, `check_uptime_monitor`, `list_uptime_results`, `get_uptime_history`, `list_uptime_incidents`, `get_uptime_overview`, `get_uptime_settings`, `update_uptime_settings`, `list_status_pages`, `get_status_page`, `create_status_page`, `update_status_page`, `delete_status_page` |
 | Errors | `list_error_groups`, `list_errors`, `get_error_timeseries`, `list_error_incidents`, `get_error_settings`, `update_error_settings` |
 | Sites | `list_sites`, `get_site`, `create_site`, `update_site`, `delete_site`, `list_site_versions`, `activate_site_version`, `rollback_site`, `delete_site_version`, `create_site_upload_url`, `get_site_release_source`, `put_site_release_source`, `delete_site_release_source`, `check_site_release`, `get_site_workflow` |
-| Apps | `list_apps`, `get_app`, `create_app`, `update_app`, `delete_app`, `start_app`, `stop_app`, `restart_app`, `get_app_logs`, `put_app_env`, `list_app_versions`, `create_app_upload_url`, `build_app_version`, `get_app_build_log`, `activate_app_version`, `rollback_app`, `delete_app_version`, `get_app_resources`, `get_apps_system`, `get_apps_settings`, `update_apps_settings`, `list_runtimes`, `install_runtime`, `delete_runtime` |
+| Apps | `list_apps`, `get_app`, `create_app`, `update_app`, `delete_app`, `start_app`, `stop_app`, `restart_app`, `get_app_logs`, `put_app_env`, `list_app_versions`, `create_app_upload_url`, `build_app_version`, `get_app_build_log`, `activate_app_version`, `rollback_app`, `delete_app_version`, `get_app_resources`, `get_app_workflow`, `get_apps_system`, `get_apps_settings`, `update_apps_settings`, `list_runtimes`, `install_runtime`, `delete_runtime` |
 | Git builds | `list_git_sources`, `get_git_source`, `create_git_source`, `update_git_source`, `delete_git_source`, `rotate_git_source_key`, `test_git_source`, `detect_git_source`, `trigger_build`, `list_builds`, `get_build`, `get_build_log`, `cancel_build`, `list_previews`, `delete_preview`, `clear_build_cache`, `get_build_settings`, `update_build_settings` |
 | Security | `get_security_overview`, `list_security_findings`, `get_security_finding`, `list_security_packages`, `scan_security`, `get_security_settings`, `update_security_settings` |
 | Backups | `list_backups`, `get_backup`, `create_backup`, `delete_backup`, `get_backup_settings`, `update_backup_settings` |
@@ -1526,7 +1569,7 @@ Create a token on the Tokens page with the preset "AI agent". It has no sensitiv
 
 ### URL
 
-Use `https://<admin domain>/mcp` (the admin host has a trusted certificate). If the admin host has an access list with users and passwords, nginx asks for Basic auth and removes the `Authorization` header before it reaches npme, so the Bearer token never arrives: for MCP through the admin host, use an access list with IP rules only (or none). This is true for OAuth too: a client that connects through an admin host with a Basic auth access list cannot use its OAuth token either. On the admin port, `https://<server>:8081/mcp` uses the self-signed certificate. Node-based clients then need `NODE_EXTRA_CA_CERTS=<data>/tls/admin.crt` and a hostname from `NPME_ADMIN_HOSTNAMES`. If a name in `NPME_ADMIN_HOSTNAMES` is missing from the self-signed admin certificate, npme generates a new certificate at the next start (the new fingerprint is logged).
+Use `https://<admin domain>/mcp` (the admin host has a trusted certificate). If the admin host has an access list with users and passwords, nginx asks for Basic auth and removes the `Authorization` header before it reaches npme, so the Bearer token never arrives: for MCP through the admin host, use an access list with IP rules only (or none). This is true for OAuth too: a client that connects through an admin host with a Basic auth access list cannot use its OAuth token either. On the admin port, `https://<server>:8081/mcp` uses the self-signed certificate. Node-based clients then need the certificate (`docker cp npme:/data/tls/admin.crt .`, then `NODE_EXTRA_CA_CERTS=admin.crt`) and a hostname from `NPME_ADMIN_HOSTNAMES`. If a name in `NPME_ADMIN_HOSTNAMES` is missing from the self-signed admin certificate, npme generates a new certificate at the next start (the new fingerprint is logged).
 
 ### Client setup
 
@@ -1611,7 +1654,7 @@ Rules:
 ### Safety
 
 - The server instructions tell agents to call changing tools with `dry_run=true` first. For hosts, access lists, networks and proxy profiles the result is the nginx config diff.
-- `update_*` replaces the whole object: the agent must read it first and send every field. `update_host` requires `privacy` (`""` keeps the global level).
+- `update_*` replaces the whole object: the agent must read it first and send every field. `update_host` requires `privacy` (`""` keeps the global level) and sets `security_headers` to `none` when it is left out.
 - Errors carry a `code` and a `hint`, as in the REST API.
 - Limits: request body 1 MiB, 5 requests per second per token with bursts of 30, 55 seconds per request. Requests with a wrong or expired token are limited per address (429 with `Retry-After`); a valid token is never slowed by this. JSON-RPC batches and `subscriptions/listen` are rejected (400 `invalid_input`). Cookies are not accepted (Bearer tokens only), and browser requests from another origin are rejected (403 `origin_not_allowed`).
 - Every change is in the audit log with the token as actor.
@@ -1624,13 +1667,13 @@ Forgot the password, lost the TOTP device or the passkeys? Run on the server:
 docker exec -it npme npme reset-admin
 ```
 
-It prints a new random password once (only to your terminal, never to a log), turns TOTP off, deletes all passkeys and all single sign-on links, ends all sessions, revokes all OAuth grants of MCP clients (approve the clients again afterwards) and opens the admin port to the network again (`NPME_ADMIN_ALLOW`). If the login then answers 429, wait 15 minutes or restart the container. API tokens are not changed: review them on the Tokens page. The reset is recorded in the audit log (`auth.admin_reset`).
+It prints a new random password once (only to your terminal, never to a log), turns TOTP off, deletes all passkeys and all single sign-on links, ends all sessions, revokes all OAuth grants of MCP clients (approve the clients again afterwards) and opens the admin port to the network again (`NPME_ADMIN_ALLOW`). If the login then answers 429, wait 15 minutes or restart the container. API tokens are not changed: review them on the Tokens page, or add `--revoke-tokens` to revoke every API token too (for example when a token may have leaked; the output says how many). The reset is recorded in the audit log (`auth.admin_reset`, with the number of revoked tokens).
 
 ```sh
 docker exec npme npme reset-admin --admin-port-only
 ```
 
-only opens the admin port to the network again (after it was limited to this machine and the admin domain stopped working). The running npme picks this up within 30 seconds, without a restart.
+only opens the admin port to the network again (after it was limited to this machine and the admin domain stopped working); with `--revoke-tokens` it also revokes every API token and leaves the account alone. The running npme picks this up within 30 seconds, without a restart.
 
 With [apps](#apps-nodejs-and-php) on, `docker exec` runs as root: `npme reset-admin` then switches to the owner of `/data` before it opens the database, so no file gets a root owner.
 
@@ -1643,10 +1686,17 @@ Before the instance is claimed, there is nothing to reset: restart the container
 - Hardened container: npme writes only to `/data` and `/tmp`, so it runs with `--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges` (Docker 20.10 or newer; ports below 1024 in macvlan mode need no capability). The Compose files and the Unraid template use these flags, and the CI end-to-end tests run the image this way. The nginx proxy cache lives in `NPME_RUN_DIR` (`/tmp/npme`), which is RAM with `--tmpfs /tmp`; set `NPME_RUN_DIR=/data/run` for a cache on disk.
 - Admin port access: once an admin host with a valid certificate works, limit port 8081 to this machine (setup wizard step 6, Settings → Admin port 8081, or `PUT /api/v1/settings/admin-port` with `{"access":"loopback"}`; needs `settings:write` and a login session). Inside Docker, "this machine" means the inside of the container (Docker health check, `docker exec`): the Docker host is blocked too, because Docker changes the source address of published ports, and Prometheus can no longer scrape `/metrics` on port 8081 (scrape through the admin domain with a token). The switch to `loopback` works only from the admin domain or from the container itself, else 409 `admin_host_required`. npme re-reads the setting every 30 seconds; `npme reset-admin --admin-port-only` sets it back to `network` (see [Recovery](#recovery)). To close the port completely, also remove the port mapping.
 - Password login (`POST /api/v1/auth/login`), the claim (`POST /api/v1/setup/claim`) and the passkey sign-in (`/api/v1/auth/passkey-login/options`, `/api/v1/auth/passkey-login`) need the header `X-NPME-Request: 1` (else 403 `csrf_header_missing`), like every other request with the session cookie that changes something. The web UI sends it. Scripts should use API tokens (`Authorization: Bearer ...`) instead of a password login.
-- Passkeys work only on the admin domain (HTTPS through the admin host), never on the admin port. A passkey belongs to the domain it was created for; the browser origin may include a port (for example `https://npme.example.com:18443`).
+- Passkeys, single sign-on (OIDC), OAuth for MCP clients and browser push work only through the admin domain (HTTPS through the admin host), never on port 8081: there the passkey and OIDC operations answer 409 (`passkeys_unavailable`, `oidc_unavailable`), the OAuth endpoints 404 and the consent API 409 `oauth_unavailable`, and subscribing a browser 409 `web_push_unavailable`. A passkey belongs to the domain it was created for; the browser origin may include a port (for example `https://npme.example.com:18443`).
 - With `-p 8081:8081`, Docker may present clients (especially over IPv6, or with Docker Desktop or rootless Docker) with an internal address inside `172.16.0.0/12`, which the default allowlist accepts. On a server that is reachable from the internet, bind the port to a LAN or VPN IP or to 127.0.0.1 (`-p 192.168.1.10:8081:8081` / `-p 127.0.0.1:8081:8081`) and set `NPME_ADMIN_ALLOW`. The active allowlist is logged at startup.
 - A token created with an API token must have an expiry, and it can't expire later than the token that created it. Revoking a token does not revoke tokens it created; they expire no later than it.
 - Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
+### Known limits
+
+- nginx runs as the same user as npme. A separate user for the nginx workers is not possible without root or extra capabilities, which the default container (`--cap-drop ALL`, Unraid `--user 99:100`) does not have. So custom snippets (scope `hosts:snippets`) can read the database and the master key: treat `hosts:snippets` like full admin. An exploit of an nginx worker could read them too.
+- A custom snippet that adds its own `add_header` in a location drops the server's headers there: HSTS, `Alt-Svc` (HTTP/3) and the security headers. Add the ones you need in the snippet.
+- The admin host does not use HTTP/3 (see [Admin host](#admin-host)).
+- The limits of apps and their sandbox are in [Apps → Known limits](#known-limits).
 
 ### Single sign-on (OIDC)
 
@@ -1702,6 +1752,8 @@ Examples (menu names depend on the version of your provider):
 | `NPME_BACKUP_DIR` | `/data/backups` | Folder for backups, absolute, outside `NPME_DATA_DIR` and `NPME_RUN_DIR` (or the default). See [Backups and restore](#backups-and-restore). |
 | `NPME_APPS` | `off` | `on` runs Node.js and PHP apps. Needs the container flags of [Apps](#apps-nodejs-and-php) (`--user 0:0` and four `--cap-add`). |
 | `NPME_SECURITY_SCAN` | `on` | `off` never contacts OSV.dev (no vulnerability scans). Wins over the setting in the UI. See [Security scanning](#security-scanning). |
+
+An empty value means the default. `TZ` sets the time zone (quiet hours, backup schedule, daily uptime values). `npme deploy` reads `NPME_URL` and `NPME_TOKEN` (see [`npme deploy`](#npme-deploy)). HTTP/3 has no variable: it is on when nginx has the module.
 
 ## Development
 
@@ -1777,13 +1829,21 @@ Every GitHub release also has the SBOM of that image attached (`npme-X.Y.Z-sbom.
 
 ## Roadmap
 
-Planned:
+Not in 1.0, possible later:
 
-- CrowdSec: report npme's scanner blocks to CrowdSec, read npme's logs with CrowdSec (acquisition), AppSec and captcha
-- OIDC-only mode (turn the password login off) and OAuth clients that you register yourself
-- YAML export and import for more areas (notifications, uptime, status pages, sites, apps, git sources, feature settings)
-- App files in backups, and remote backup targets (S3, SFTP)
-- Security scanning: CVSS 4 scores, reachability and dev information for yarn and bun, and scanning of previews
+- Backups: app files, app data and runtimes in backups; remote backup targets (S3, SFTP); restore before the claim.
+- CrowdSec: report npme's blocks to CrowdSec, read npme's logs with CrowdSec (acquisition), AppSec and captcha decisions, and CrowdSec decisions listed on the Blocked IPs page.
+- Scanner blocker: blocks of CIDR ranges and whole IPv6 /64 networks.
+- Sign-in: an OIDC-only mode with group mapping; OAuth clients that you register yourself with a secret.
+- Git builds: submodules, Git LFS, dependencies fetched with Git (a `git` program in the sandbox), GitLab and Bitbucket webhook signatures.
+- Security scanning: reachability analysis (does your code call the vulnerable function).
+- A separate user for the nginx workers (see [Known limits](#known-limits-1)).
+- Uptime: custom headers, basic auth and API keys for HTTP monitors; a traffic baseline per host.
+- Error reporting: a spike baseline that survives a restart; `errors.spike` with the peak rate.
+- A warning when a host's certificate does not cover its domains.
+- Verified TLS for the NPM importer's database connection.
+- App previews with their own memory accounting and limits; a `client_max_body_size` setting for Node.js app hosts (a snippet sets it meanwhile).
+- A disk quota for sites, and "Check now" in the background for very large release assets.
 
 ## Third-party data
 
