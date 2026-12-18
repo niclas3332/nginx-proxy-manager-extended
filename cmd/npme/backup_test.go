@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -81,6 +82,12 @@ func TestRestoreCommand(t *testing.T) {
 	}
 	_ = st.Close()
 
+	if f, err := os.Open(os.DevNull); err == nil {
+		if isTerminal(int(f.Fd())) {
+			t.Error("/dev/null counts as a terminal")
+		}
+		_ = f.Close()
+	}
 	err := restoreCmd(ctx, getenv, []string{name}, strings.NewReader(""), &bytes.Buffer{}, false)
 	if err == nil || !strings.Contains(err.Error(), "use --yes") {
 		t.Fatalf("without --yes: %v", err)

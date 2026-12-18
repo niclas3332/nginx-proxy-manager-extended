@@ -130,11 +130,9 @@ func usage() {
 		"restore <file> [--analytics] [--yes]|deploy --site <site>|--app <app> <folder|archive>|version>")
 }
 
-// stdinIsTerminal reports whether stdin is a terminal (npme restore asks there instead of needing --yes).
-func stdinIsTerminal() bool {
-	fi, err := os.Stdin.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
-}
+// stdinIsTerminal reports whether stdin is a terminal (npme restore asks there instead of needing --yes). docker exec
+// without -it gives /dev/null, which is no terminal.
+func stdinIsTerminal() bool { return isTerminal(int(os.Stdin.Fd())) }
 
 // randomString returns n random characters from keyAlphabet ([A-Za-z0-9]).
 func randomString(n int) (string, error) {

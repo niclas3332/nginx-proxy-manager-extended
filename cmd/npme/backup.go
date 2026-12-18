@@ -22,9 +22,11 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
+// restoreCommand is the npme restore command for a stopped container (F18).
+const restoreCommand = "docker run --rm --volumes-from <container> --user <owner of /data> -e NPME_MASTER_KEY_FILE=… <image> restore <file> --yes"
+
 // lockedHint is the answer of npme restore while npme serve holds <data>/npme.lock.
-const lockedHint = "npme is running: restore from the web UI (Backups → Restore), or stop the container and run: " +
-	"docker run --rm --volumes-from <container> --user <owner of /data> -e NPME_MASTER_KEY_FILE=… <image> restore <file> --yes"
+const lockedHint = "npme is running: restore from the web UI (Backups → Restore), or stop the container and run: " + restoreCommand
 
 // serveLoop runs apply (a pending restore) and then run until run returns something other than server.ErrRestart or
 // ctx ends (Ruling 9: a UI restore restarts npme in the same process). An apply error ends the loop: apply returns
@@ -66,7 +68,10 @@ func applyRestore(ctx context.Context, e *backup.Engine, log *slog.Logger) error
 		log.Warn("the configuration is restored; the rest of the restore finishes at the next start", "error", err)
 		return nil
 	case e.HasPending():
-		return fmt.Errorf("the restore of a backup is not finished and npme cannot serve until it is (it runs again at the next start): %w", err)
+		return fmt.Errorf("a restore stopped halfway (%w): the site files may already be the restored ones while the database "+
+			"is not, so npme does not serve. Finish the restore: stop the container and run: %s (with <file> = the same backup; "+
+			"it finishes this restore first). Do not delete restore/pending.json in the data folder by hand: the site files "+
+			"from before the restore would be lost", err, restoreCommand)
 	default:
 		log.Error("restore failed; npme runs with the data it had before", "error", err)
 		return nil
@@ -199,7 +204,7 @@ func restoreCmd(ctx context.Context, getenv func(string) string, args []string, 
 		return errors.New(usage)
 	}
 	if !yes && !isTTY {
-		return errors.New("there is no terminal to confirm the restore: use --yes")
+		return errors.New("there is no terminal to confirm the restore (docker exec without -it): use --yes")
 	}
 	cfg, err := config.Load(getenv)
 	if err != nil {
