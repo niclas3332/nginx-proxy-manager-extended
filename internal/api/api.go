@@ -167,6 +167,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerGitSources(h, d)
 	registerBuilds(h, d)
 	registerSecurity(h, d)
+	registerBackups(h, d)
 	registerNPMImport(h, d)
 	registerAdminPort(h, d)
 	registerWizard(h, d)

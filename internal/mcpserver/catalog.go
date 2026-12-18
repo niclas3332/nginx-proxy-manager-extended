@@ -219,6 +219,13 @@ var catalog = []catalogEntry{
 	{op: "get-security-settings"},
 	{op: "update-security-settings", notes: []string{noteReplace}},
 
+	{op: "list-backups"},
+	{op: "get-backup"},
+	{op: "create-backup"},
+	{op: "delete-backup", notes: []string{noteDelete}},
+	{op: "get-backup-settings"},
+	{op: "update-backup-settings", notes: []string{noteReplace}},
+
 	{op: "list-audit"},
 	{op: "nginx-status"},
 	{op: "nginx-config"},

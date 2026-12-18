@@ -767,6 +767,158 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List backups
+         * @description The backup files in the backup folder, newest first, the backup that is being written, the folder and its space. A backup is one encrypted file with the configuration, optionally the analytics, and the static site files. It is encrypted with the master key: restoring on another instance needs the same master key.
+         */
+        get: operations["list-backups"];
+        put?: never;
+        /**
+         * Create a backup
+         * @description Starts a manual backup in the background and answers 202 with the name; poll list-backups until the entry is valid. One backup or restore preparation runs at a time (409 backup_busy). With dry_run=true it only checks the free disk space and returns the estimate (507 storage_full when it does not fit). Recorded in the audit log as backup.created.
+         */
+        post: operations["create-backup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backups/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the restore state
+         * @description The progress of the prepared restore: none, preparing, ready (with the summary), restarting or failed. While npme restarts to apply the restore, the API does not answer for a short time.
+         */
+        get: operations["get-restore"];
+        put?: never;
+        post?: never;
+        /**
+         * Cancel the restore
+         * @description Discards a prepared or failed restore. 409 backup_busy while the preparation runs or npme is restarting.
+         */
+        delete: operations["cancel-restore"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backups/restore/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm the restore
+         * @description Starts the restore of the prepared backup and answers 202 at once. In the background npme makes a backup of the current state (kind pre_restore), restarts itself and replaces the configuration (and the analytics when requested) with the backup. Everybody has to log in again afterwards. Poll get-restore until the state is restarting. 409 restore_not_prepared without a ready preparation, 409 backup_busy while another job runs. With dry_run=true it only checks and returns the summary. Recorded in the audit log as backup.restore_requested.
+         */
+        post: operations["confirm-restore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backups/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload a backup
+         * @description The body is a backup file (at most 8 GiB) from download-backup or the backup folder; Content-Length is required. npme checks it with its master key: 422 backup_key_mismatch when the key differs, 422 backup_invalid for a damaged file or another file type, 422 backup_version_unsupported for a backup of a newer npme, 507 storage_full without space. The backup is stored as kind uploaded; restoring is a separate step. Recorded in the audit log as backup.uploaded.
+         */
+        post: operations["upload-backup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backups/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a backup
+         * @description The listing data of one backup. 404 backup_not_found for an unknown name.
+         */
+        get: operations["get-backup"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete a backup
+         * @description Deletes the backup file. With dry_run=true it only checks that the backup exists. Recorded in the audit log as backup.deleted.
+         */
+        delete: operations["delete-backup"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backups/{name}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Download a backup
+         * @description The backup file (application/octet-stream). It holds every secret of the instance, encrypted with the master key; needs config:export-secrets. Recorded in the audit log as backup.downloaded.
+         */
+        get: operations["download-backup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backups/{name}/restore-preparation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Prepare a restore
+         * @description Unpacks the backup into a staging area and checks it (master key, schema version) in the background; nothing of the running instance changes. Poll get-restore until the state is ready, then call confirm-restore within an hour. Only a logged-in user can restore: a restore replaces users and tokens.
+         */
+        post: operations["prepare-restore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/builds": {
         parameters: {
             query?: never;
@@ -2137,6 +2289,30 @@ export interface paths {
          * @description Replaces the settings: the guard stops the app with the most memory when the container reaches guard_percent of its memory limit; builds fail after build_timeout_minutes. Recorded in the audit log as settings.apps_updated.
          */
         put: operations["update-apps-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the backup settings
+         * @description The backup schedule and retention, the result of the last backups, the last applied restore and the next scheduled run.
+         */
+        get: operations["get-backup-settings"];
+        /**
+         * Change the backup settings
+         * @description Replaces all backup settings and returns the saved settings; with dry_run=true it only validates them. Recorded in the audit log as settings.backups_updated.
+         */
+        put: operations["update-backup-settings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -3892,6 +4068,125 @@ export interface components {
             lts: string;
             version: string;
         };
+        BackupBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/BackupBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Version of the analytics schema; 0 without analytics
+             */
+            analytics_schema: number;
+            /**
+             * Format: int64
+             * @description Version of the configuration database schema
+             */
+            config_schema: number;
+            /** Format: date-time */
+            created_at: string;
+            includes_analytics: boolean;
+            /** @enum {string} */
+            kind: "manual" | "scheduled" | "pre_restore" | "uploaded";
+            /** @example npme-20261217T033000Z-scheduled.npmebak */
+            name: string;
+            /** @description The npme version that made the backup */
+            npme_version: string;
+            /** @description SHA-256 of the file */
+            sha256: string;
+            sites: components["schemas"]["BackupSitesBody"];
+            /** Format: int64 */
+            size_bytes: number;
+            /** @description false when the listing file of the backup is missing or unreadable */
+            valid: boolean;
+        };
+        BackupResultBody: {
+            /** Format: date-time */
+            at: string;
+            backup: string;
+            error: string;
+            include_analytics: boolean;
+            /** @description The backup of the state before the restore */
+            pre_restore: string;
+            /**
+             * @description partial: the configuration is restored, the analytics are not
+             * @enum {string}
+             */
+            status: "ok" | "partial" | "failed";
+        };
+        BackupRunningBody: {
+            kind: string;
+            name: string;
+        };
+        BackupSettingsBody: {
+            /** @description Scheduled backups include the analytics database */
+            include_analytics: boolean;
+            /**
+             * Format: int64
+             * @description 1-365: scheduled backups to keep; older scheduled backups are deleted after a successful scheduled run
+             */
+            keep: number;
+            /**
+             * @description off, daily or weekly
+             * @example daily
+             */
+            schedule: string;
+            /**
+             * @description HH:MM in the server's time zone
+             * @example 03:30
+             */
+            time: string;
+            /**
+             * Format: int64
+             * @description 0-6, Sunday = 0; used by the weekly schedule
+             */
+            weekday: number;
+        };
+        BackupSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/BackupSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            directory: string;
+            /** @description The last restore that was applied; null when there was none */
+            last_restore: components["schemas"]["BackupResultBody"] | null;
+            /**
+             * Format: date-time
+             * @description The next scheduled backup; the zero time when the schedule is off
+             */
+            next_run_at: string;
+            settings: components["schemas"]["BackupSettingsBody"];
+            state: components["schemas"]["BackupStateBody"];
+        };
+        BackupSitesBody: {
+            /**
+             * Format: int64
+             * @description Uncompressed size of the site files
+             */
+            bytes: number;
+            /** Format: int64 */
+            files: number;
+            /**
+             * Format: int64
+             * @description Sites whose files are in the backup
+             */
+            sites: number;
+        };
+        BackupStateBody: {
+            /** Format: date-time */
+            last_attempt_at: string;
+            /** @description Why the last backup failed; empty after a success */
+            last_error: string;
+            last_name: string;
+            /** Format: int64 */
+            last_size_bytes: number;
+            /** Format: date-time */
+            last_success_at: string;
+        };
         BlockIPInputBody: {
             /**
              * Format: uri
@@ -4221,6 +4516,69 @@ export interface components {
              */
             code: string;
         };
+        ConfirmRestoreInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ConfirmRestoreInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Also replace the analytics; needs a backup with analytics */
+            include_analytics: boolean;
+            /** @description The backup that was prepared */
+            name: string;
+        };
+        ConfirmRestoreOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ConfirmRestoreOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            /**
+             * @description restarting: npme makes a backup of the current state, then restarts and applies the restore
+             * @enum {string}
+             */
+            state: "ready" | "restarting";
+            summary: components["schemas"]["RestoreSummaryBody"];
+        };
+        CreateBackupInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CreateBackupInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Include the analytics database (can be large); 503 analytics_unavailable when analytics storage is off */
+            include_analytics: boolean;
+        };
+        CreateBackupOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CreateBackupOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            /**
+             * Format: int64
+             * @description Dry run: the space the backup needs
+             */
+            estimate_bytes?: number;
+            /**
+             * Format: int64
+             * @description Dry run: free space of the backup folder
+             */
+            free_bytes?: number;
+            /** @description Name of the backup that is being written */
+            name?: string;
+            /**
+             * @description The backup runs in the background: poll list-backups
+             * @enum {string}
+             */
+            status?: "running";
+        };
         CreateGitSourceBody: {
             /**
              * Format: uri
@@ -4362,6 +4720,17 @@ export interface components {
             activate?: boolean;
             /** @description Label of the uploaded version, up to 200 characters */
             label?: string;
+        };
+        DeleteBackupOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/DeleteBackupOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description The deleted backup */
+            backup: components["schemas"]["BackupBody"];
+            dry_run: boolean;
         };
         DetectGitSourceOutputBody: {
             /**
@@ -5454,6 +5823,30 @@ export interface components {
              */
             readonly $schema?: string;
             apps: components["schemas"]["AppBody"][] | null;
+        };
+        ListBackupsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListBackupsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Newest first */
+            backups: components["schemas"]["BackupBody"][] | null;
+            /** @description The backup folder on the server */
+            directory: string;
+            /**
+             * Format: int64
+             * @description Free space of the backup folder
+             */
+            free_bytes: number;
+            /** @description The backup that is being written; null when none */
+            running: components["schemas"]["BackupRunningBody"] | null;
+            /**
+             * Format: int64
+             * @description Size of all backup files
+             */
+            total_bytes: number;
         };
         ListBuildsOutputBody: {
             /**
@@ -6617,6 +7010,47 @@ export interface components {
             /** @example Phone */
             name: string;
         };
+        RestoreStatusBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/RestoreStatusBody.json
+             */
+            readonly $schema?: string;
+            backup: string;
+            error: string;
+            /**
+             * Format: date-time
+             * @description A prepared restore expires after one hour
+             */
+            expires_at: string;
+            /** @enum {string} */
+            state: "none" | "preparing" | "ready" | "restarting" | "failed";
+            /** @description What the restore replaces; null until the preparation is ready */
+            summary: components["schemas"]["RestoreSummaryBody"] | null;
+        };
+        RestoreSummaryBody: {
+            /** Format: int64 */
+            analytics_rows: number;
+            backup: string;
+            /** Format: int64 */
+            config_schema: number;
+            /** @description Rows per kind: hosts, certificates, users, api_tokens, sites, apps, notify_channels, uptime_monitors */
+            counts: {
+                [key: string]: number;
+            };
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: int64
+             * @description The schema version of this npme; a smaller backup schema is migrated
+             */
+            current_schema: number;
+            has_analytics: boolean;
+            npme_version: string;
+            /** Format: int64 */
+            sites_bytes: number;
+        };
         RotateGitKeyOutputBody: {
             /**
              * Format: uri
@@ -7423,6 +7857,35 @@ export interface components {
              */
             readonly $schema?: string;
             dry_run: boolean;
+        };
+        UpdateBackupSettingsInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateBackupSettingsInputBody.json
+             */
+            readonly $schema?: string;
+            settings: components["schemas"]["BackupSettingsBody"];
+        };
+        UpdateBackupSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateBackupSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            directory: string;
+            /** @description true when the settings were only validated and not saved */
+            dry_run: boolean;
+            /** @description The last restore that was applied; null when there was none */
+            last_restore: components["schemas"]["BackupResultBody"] | null;
+            /**
+             * Format: date-time
+             * @description The next scheduled backup; the zero time when the schedule is off
+             */
+            next_run_at: string;
+            settings: components["schemas"]["BackupSettingsBody"];
+            state: components["schemas"]["BackupStateBody"];
         };
         UpdateBuildSettingsOutputBody: {
             /**
@@ -10112,6 +10575,324 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EnrollOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListBackupsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-backup": {
+        parameters: {
+            query?: {
+                /** @description Only check the free disk space */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateBackupInputBody"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateBackupOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreStatusBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "cancel-restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "confirm-restore": {
+        parameters: {
+            query?: {
+                /** @description Check that the restore can be confirmed without starting it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmRestoreInputBody"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfirmRestoreOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "upload-backup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-backup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Name of the backup file */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-backup": {
+        parameters: {
+            query?: {
+                /** @description Check that the backup exists without deleting it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteBackupOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "download-backup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Name of the backup file */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The backup file */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "prepare-restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Name of the backup file */
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreStatusBody"];
                 };
             };
             /** @description Error */
@@ -13395,6 +14176,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateAppsSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-backup-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-backup-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate the settings without saving them */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateBackupSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateBackupSettingsOutputBody"];
                 };
             };
             /** @description Error */

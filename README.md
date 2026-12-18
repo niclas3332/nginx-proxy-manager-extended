@@ -1232,10 +1232,11 @@ Tools by group (an agent only sees the tools its token allows):
 | Apps | `list_apps`, `get_app`, `create_app`, `update_app`, `delete_app`, `start_app`, `stop_app`, `restart_app`, `get_app_logs`, `put_app_env`, `list_app_versions`, `create_app_upload_url`, `build_app_version`, `get_app_build_log`, `activate_app_version`, `rollback_app`, `delete_app_version`, `get_app_resources`, `get_apps_system`, `get_apps_settings`, `update_apps_settings`, `list_runtimes`, `install_runtime`, `delete_runtime` |
 | Git builds | `list_git_sources`, `get_git_source`, `create_git_source`, `update_git_source`, `delete_git_source`, `rotate_git_source_key`, `test_git_source`, `detect_git_source`, `trigger_build`, `list_builds`, `get_build`, `get_build_log`, `cancel_build`, `list_previews`, `delete_preview`, `clear_build_cache`, `get_build_settings`, `update_build_settings` |
 | Security | `get_security_overview`, `list_security_findings`, `get_security_finding`, `list_security_packages`, `scan_security`, `get_security_settings`, `update_security_settings` |
+| Backups | `list_backups`, `get_backup`, `create_backup`, `delete_backup`, `get_backup_settings`, `update_backup_settings` |
 | Scanner | `get_scanner_status`, `list_scanner_blocks`, `block_ip`, `unblock_ip`, `get_scanner_settings`, `update_scanner_settings` |
 | System | `list_audit`, `nginx_status`, `nginx_config`, `get_me`, `list_token_scopes` |
 
-Not available through MCP: tokens, login and sessions, the live view, CSV export, the NPM importer and Web Push subscriptions (they need a browser). Archive uploads (use `create_site_upload_url` or `create_app_upload_url` and let the agent upload with `curl`), the live app log and the live build log are not tools. Trusting an SSH host key needs the web UI (a logged-in user); a new webhook secret needs the web UI or REST. Config export comes with a later phase.
+Not available through MCP: tokens, login and sessions, the live view, CSV export, backup download, upload and restore, the NPM importer and Web Push subscriptions (they need a browser or a file). Archive uploads (use `create_site_upload_url` or `create_app_upload_url` and let the agent upload with `curl`), the live app log and the live build log are not tools. Trusting an SSH host key needs the web UI (a logged-in user); a new webhook secret needs the web UI or REST. Config export comes with a later phase.
 
 ### Token
 

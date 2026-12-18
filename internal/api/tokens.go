@@ -50,7 +50,7 @@ var scopeDescriptions = map[authz.Scope]string{
 	authz.ScopeUptimeWrite:         "Create, change, pause and run uptime monitors, edit status pages and uptime settings.",
 	authz.ScopeNotificationsWrite:  "Create and change notification channels and rules, send test messages and change notification settings.",
 	authz.ScopeNotificationsRead:   "See notification channels (without secrets), rules and the notification history. The history includes login alerts with username, IP and browser.",
-	authz.ScopeConfigExport:        "Export the configuration without secrets. Not used yet (planned feature).",
+	authz.ScopeConfigExport:        "List, create and inspect backups, read backup settings and export the configuration as YAML without secrets.",
 	authz.ScopeAuditRead:           "Read the audit log: who changed what and when.",
 	authz.ScopeTokensRead:          "See API tokens and presets. Token secrets are never shown.",
 	authz.ScopeMetricsRead:         "Read Prometheus metrics from /metrics.",
@@ -62,7 +62,7 @@ var scopeDescriptions = map[authz.Scope]string{
 	authz.ScopeNotificationsDelete: "Delete notification channels and rules.",
 	authz.ScopeUptimeDelete:        "Delete uptime monitors and status pages.",
 	authz.ScopeSecretsRead:         "Read stored secrets in plain text. Not used yet (planned feature).",
-	authz.ScopeConfigExportSecrets: "Export the configuration including secrets. Not used yet (planned feature).",
+	authz.ScopeConfigExportSecrets: "Download backups and export the configuration as YAML including secrets (DNS credentials, private keys, password hashes, snippets).",
 	authz.ScopeTokensWrite:         "Create and revoke API tokens. A new token never gets more than the token or user that creates it.",
 	authz.ScopeSettingsWrite:       "Change analytics settings, proxy profiles, the admin host and stream hosts.",
 }

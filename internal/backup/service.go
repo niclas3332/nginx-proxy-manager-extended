@@ -648,3 +648,32 @@ func (s *Service) lastScheduled() time.Time {
 	}
 	return t
 }
+
+// Directory is the backup folder.
+func (s *Service) Directory() string { return s.o.Engine.Paths.BackupDir }
+
+// AnalyticsAvailable reports whether analytics storage runs (a backup can include it).
+func (s *Service) AnalyticsAvailable() bool { return s.o.Engine.DB.AnalyticsEnabled }
+
+// Space returns the bytes of all backup files and the free bytes of the backup folder.
+func (s *Service) Space() (total, free int64, err error) {
+	if total, err = s.o.Engine.TotalBytes(); err != nil {
+		return 0, 0, err
+	}
+	free, err = s.o.Engine.free(s.Directory())
+	return total, free, err
+}
+
+// Estimate returns the bytes a backup needs and the free bytes of the backup folder.
+func (s *Service) Estimate(ctx context.Context, includeAnalytics bool) (Estimate, error) {
+	return s.o.Engine.Estimate(ctx, includeAnalytics)
+}
+
+// NextRun returns when the next scheduled backup is due; the zero time when the schedule is off.
+func (s *Service) NextRun(ctx context.Context) (time.Time, error) {
+	set, err := s.loadSettings(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return nextRun(set, s.lastScheduled(), s.started, s.o.Now()), nil
+}

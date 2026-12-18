@@ -1563,6 +1563,214 @@ components:
         - version
         - lts
       type: object
+    BackupBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/BackupBody.json
+          format: uri
+          readOnly: true
+          type: string
+        analytics_schema:
+          description: Version of the analytics schema; 0 without analytics
+          format: int64
+          type: integer
+        config_schema:
+          description: Version of the configuration database schema
+          format: int64
+          type: integer
+        created_at:
+          format: date-time
+          type: string
+        includes_analytics:
+          type: boolean
+        kind:
+          enum:
+            - manual
+            - scheduled
+            - pre_restore
+            - uploaded
+          type: string
+        name:
+          examples:
+            - npme-20261217T033000Z-scheduled.npmebak
+          type: string
+        npme_version:
+          description: The npme version that made the backup
+          type: string
+        sha256:
+          description: SHA-256 of the file
+          type: string
+        sites:
+          $ref: "#/components/schemas/BackupSitesBody"
+        size_bytes:
+          format: int64
+          type: integer
+        valid:
+          description: false when the listing file of the backup is missing or unreadable
+          type: boolean
+      required:
+        - name
+        - kind
+        - created_at
+        - size_bytes
+        - sha256
+        - npme_version
+        - config_schema
+        - analytics_schema
+        - includes_analytics
+        - sites
+        - valid
+      type: object
+    BackupResultBody:
+      additionalProperties: false
+      properties:
+        at:
+          format: date-time
+          type: string
+        backup:
+          type: string
+        error:
+          type: string
+        include_analytics:
+          type: boolean
+        pre_restore:
+          description: The backup of the state before the restore
+          type: string
+        status:
+          description: "partial: the configuration is restored, the analytics are not"
+          enum:
+            - ok
+            - partial
+            - failed
+          type: string
+      required:
+        - status
+        - backup
+        - pre_restore
+        - error
+        - at
+        - include_analytics
+      type: object
+    BackupRunningBody:
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+        name:
+          type: string
+      required:
+        - name
+        - kind
+      type: object
+    BackupSettingsBody:
+      additionalProperties: false
+      properties:
+        include_analytics:
+          description: Scheduled backups include the analytics database
+          type: boolean
+        keep:
+          description: "1-365: scheduled backups to keep; older scheduled backups are deleted after a successful scheduled run"
+          format: int64
+          type: integer
+        schedule:
+          description: off, daily or weekly
+          examples:
+            - daily
+          type: string
+        time:
+          description: HH:MM in the server's time zone
+          examples:
+            - "03:30"
+          type: string
+        weekday:
+          description: 0-6, Sunday = 0; used by the weekly schedule
+          format: int64
+          type: integer
+      required:
+        - schedule
+        - time
+        - weekday
+        - keep
+        - include_analytics
+      type: object
+    BackupSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/BackupSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        directory:
+          type: string
+        last_restore:
+          description: The last restore that was applied; null when there was none
+          oneOf:
+            - $ref: "#/components/schemas/BackupResultBody"
+            - type: "null"
+        next_run_at:
+          description: The next scheduled backup; the zero time when the schedule is off
+          format: date-time
+          type: string
+        settings:
+          $ref: "#/components/schemas/BackupSettingsBody"
+        state:
+          $ref: "#/components/schemas/BackupStateBody"
+      required:
+        - settings
+        - state
+        - last_restore
+        - next_run_at
+        - directory
+      type: object
+    BackupSitesBody:
+      additionalProperties: false
+      properties:
+        bytes:
+          description: Uncompressed size of the site files
+          format: int64
+          type: integer
+        files:
+          format: int64
+          type: integer
+        sites:
+          description: Sites whose files are in the backup
+          format: int64
+          type: integer
+      required:
+        - sites
+        - files
+        - bytes
+      type: object
+    BackupStateBody:
+      additionalProperties: false
+      properties:
+        last_attempt_at:
+          format: date-time
+          type: string
+        last_error:
+          description: Why the last backup failed; empty after a success
+          type: string
+        last_name:
+          type: string
+        last_size_bytes:
+          format: int64
+          type: integer
+        last_success_at:
+          format: date-time
+          type: string
+      required:
+        - last_success_at
+        - last_attempt_at
+        - last_name
+        - last_error
+        - last_size_bytes
+      type: object
     BlockIPInputBody:
       additionalProperties: false
       properties:
@@ -2112,6 +2320,100 @@ components:
       required:
         - code
       type: object
+    ConfirmRestoreInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ConfirmRestoreInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        include_analytics:
+          description: Also replace the analytics; needs a backup with analytics
+          type: boolean
+        name:
+          description: The backup that was prepared
+          maxLength: 80
+          pattern: ^npme-\d{8}T\d{6}Z-(manual|scheduled|pre_restore|uploaded)(-\d{1,3})?\.npmebak$
+          type: string
+      required:
+        - name
+        - include_analytics
+      type: object
+    ConfirmRestoreOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ConfirmRestoreOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        state:
+          description: "restarting: npme makes a backup of the current state, then restarts and applies the restore"
+          enum:
+            - ready
+            - restarting
+          type: string
+        summary:
+          $ref: "#/components/schemas/RestoreSummaryBody"
+      required:
+        - state
+        - summary
+        - dry_run
+      type: object
+    CreateBackupInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CreateBackupInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        include_analytics:
+          description: Include the analytics database (can be large); 503 analytics_unavailable when analytics storage is off
+          type: boolean
+      required:
+        - include_analytics
+      type: object
+    CreateBackupOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CreateBackupOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        estimate_bytes:
+          description: "Dry run: the space the backup needs"
+          format: int64
+          type: integer
+        free_bytes:
+          description: "Dry run: free space of the backup folder"
+          format: int64
+          type: integer
+        name:
+          description: Name of the backup that is being written
+          type: string
+        status:
+          description: "The backup runs in the background: poll list-backups"
+          enum:
+            - running
+          type: string
+      required:
+        - dry_run
+      type: object
     CreateGitSourceBody:
       additionalProperties: false
       properties:
@@ -2320,6 +2622,25 @@ components:
         label:
           description: Label of the uploaded version, up to 200 characters
           type: string
+      type: object
+    DeleteBackupOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/DeleteBackupOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        backup:
+          $ref: "#/components/schemas/BackupBody"
+          description: The deleted backup
+        dry_run:
+          type: boolean
+      required:
+        - backup
+        - dry_run
       type: object
     DetectGitSourceOutputBody:
       additionalProperties: false
@@ -4411,6 +4732,46 @@ components:
             - "null"
       required:
         - apps
+      type: object
+    ListBackupsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListBackupsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        backups:
+          description: Newest first
+          items:
+            $ref: "#/components/schemas/BackupBody"
+          type:
+            - array
+            - "null"
+        directory:
+          description: The backup folder on the server
+          type: string
+        free_bytes:
+          description: Free space of the backup folder
+          format: int64
+          type: integer
+        running:
+          description: The backup that is being written; null when none
+          oneOf:
+            - $ref: "#/components/schemas/BackupRunningBody"
+            - type: "null"
+        total_bytes:
+          description: Size of all backup files
+          format: int64
+          type: integer
+      required:
+        - backups
+        - running
+        - directory
+        - total_bytes
+        - free_bytes
       type: object
     ListBuildsOutputBody:
       additionalProperties: false
@@ -6720,6 +7081,86 @@ components:
       required:
         - name
       type: object
+    RestoreStatusBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/RestoreStatusBody.json
+          format: uri
+          readOnly: true
+          type: string
+        backup:
+          type: string
+        error:
+          type: string
+        expires_at:
+          description: A prepared restore expires after one hour
+          format: date-time
+          type: string
+        state:
+          enum:
+            - none
+            - preparing
+            - ready
+            - restarting
+            - failed
+          type: string
+        summary:
+          description: What the restore replaces; null until the preparation is ready
+          oneOf:
+            - $ref: "#/components/schemas/RestoreSummaryBody"
+            - type: "null"
+      required:
+        - state
+        - backup
+        - error
+        - summary
+        - expires_at
+      type: object
+    RestoreSummaryBody:
+      additionalProperties: false
+      properties:
+        analytics_rows:
+          format: int64
+          type: integer
+        backup:
+          type: string
+        config_schema:
+          format: int64
+          type: integer
+        counts:
+          additionalProperties:
+            format: int64
+            type: integer
+          description: "Rows per kind: hosts, certificates, users, api_tokens, sites, apps, notify_channels, uptime_monitors"
+          type: object
+        created_at:
+          format: date-time
+          type: string
+        current_schema:
+          description: The schema version of this npme; a smaller backup schema is migrated
+          format: int64
+          type: integer
+        has_analytics:
+          type: boolean
+        npme_version:
+          type: string
+        sites_bytes:
+          format: int64
+          type: integer
+      required:
+        - backup
+        - created_at
+        - npme_version
+        - config_schema
+        - current_schema
+        - counts
+        - sites_bytes
+        - has_analytics
+        - analytics_rows
+      type: object
     RotateGitKeyOutputBody:
       additionalProperties: false
       properties:
@@ -8217,6 +8658,57 @@ components:
           type: boolean
       required:
         - dry_run
+      type: object
+    UpdateBackupSettingsInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateBackupSettingsInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        settings:
+          $ref: "#/components/schemas/BackupSettingsBody"
+      required:
+        - settings
+      type: object
+    UpdateBackupSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateBackupSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        directory:
+          type: string
+        dry_run:
+          description: true when the settings were only validated and not saved
+          type: boolean
+        last_restore:
+          description: The last restore that was applied; null when there was none
+          oneOf:
+            - $ref: "#/components/schemas/BackupResultBody"
+            - type: "null"
+        next_run_at:
+          description: The next scheduled backup; the zero time when the schedule is off
+          format: date-time
+          type: string
+        settings:
+          $ref: "#/components/schemas/BackupSettingsBody"
+        state:
+          $ref: "#/components/schemas/BackupStateBody"
+      required:
+        - dry_run
+        - settings
+        - state
+        - last_restore
+        - next_run_at
+        - directory
       type: object
     UpdateBuildSettingsOutputBody:
       additionalProperties: false
@@ -12241,6 +12733,307 @@ paths:
       summary: Start TOTP enrollment
       tags:
         - auth
+  /api/v1/backups:
+    get:
+      description: "The backup files in the backup folder, newest first, the backup that is being written, the folder and its space. A backup is one encrypted file with the configuration, optionally the analytics, and the static site files. It is encrypted with the master key: restoring on another instance needs the same master key."
+      operationId: list-backups
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListBackupsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List backups
+      tags:
+        - backups
+    post:
+      description: Starts a manual backup in the background and answers 202 with the name; poll list-backups until the entry is valid. One backup or restore preparation runs at a time (409 backup_busy). With dry_run=true it only checks the free disk space and returns the estimate (507 storage_full when it does not fit). Recorded in the audit log as backup.created.
+      operationId: create-backup
+      parameters:
+        - description: Only check the free disk space
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Only check the free disk space
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateBackupInputBody"
+        required: true
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateBackupOutputBody"
+          description: Accepted
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Create a backup
+      tags:
+        - backups
+  /api/v1/backups/restore:
+    delete:
+      description: Discards a prepared or failed restore. 409 backup_busy while the preparation runs or npme is restarting.
+      operationId: cancel-restore
+      responses:
+        "204":
+          description: No Content
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Cancel the restore
+      tags:
+        - backups
+    get:
+      description: "The progress of the prepared restore: none, preparing, ready (with the summary), restarting or failed. While npme restarts to apply the restore, the API does not answer for a short time."
+      operationId: get-restore
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestoreStatusBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Get the restore state
+      tags:
+        - backups
+  /api/v1/backups/restore/confirm:
+    post:
+      description: Starts the restore of the prepared backup and answers 202 at once. In the background npme makes a backup of the current state (kind pre_restore), restarts itself and replaces the configuration (and the analytics when requested) with the backup. Everybody has to log in again afterwards. Poll get-restore until the state is restarting. 409 restore_not_prepared without a ready preparation, 409 backup_busy while another job runs. With dry_run=true it only checks and returns the summary. Recorded in the audit log as backup.restore_requested.
+      operationId: confirm-restore
+      parameters:
+        - description: Check that the restore can be confirmed without starting it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check that the restore can be confirmed without starting it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmRestoreInputBody"
+        required: true
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConfirmRestoreOutputBody"
+          description: Accepted
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Confirm the restore
+      tags:
+        - backups
+  /api/v1/backups/upload:
+    post:
+      description: "The body is a backup file (at most 8 GiB) from download-backup or the backup folder; Content-Length is required. npme checks it with its master key: 422 backup_key_mismatch when the key differs, 422 backup_invalid for a damaged file or another file type, 422 backup_version_unsupported for a backup of a newer npme, 507 storage_full without space. The backup is stored as kind uploaded; restoring is a separate step. Recorded in the audit log as backup.uploaded."
+      operationId: upload-backup
+      requestBody:
+        content:
+          application/octet-stream:
+            schema:
+              contentMediaType: application/octet-stream
+              format: binary
+              type: string
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackupBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Upload a backup
+      tags:
+        - backups
+  /api/v1/backups/{name}:
+    delete:
+      description: Deletes the backup file. With dry_run=true it only checks that the backup exists. Recorded in the audit log as backup.deleted.
+      operationId: delete-backup
+      parameters:
+        - description: Check that the backup exists without deleting it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check that the backup exists without deleting it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteBackupOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Delete a backup
+      tags:
+        - backups
+    get:
+      description: The listing data of one backup. 404 backup_not_found for an unknown name.
+      operationId: get-backup
+      parameters:
+        - description: Name of the backup file
+          in: path
+          name: name
+          required: true
+          schema:
+            description: Name of the backup file
+            examples:
+              - npme-20261217T033000Z-scheduled.npmebak
+            maxLength: 80
+            pattern: ^npme-\d{8}T\d{6}Z-(manual|scheduled|pre_restore|uploaded)(-\d{1,3})?\.npmebak$
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackupBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get a backup
+      tags:
+        - backups
+  /api/v1/backups/{name}/download:
+    get:
+      description: The backup file (application/octet-stream). It holds every secret of the instance, encrypted with the master key; needs config:export-secrets. Recorded in the audit log as backup.downloaded.
+      operationId: download-backup
+      parameters:
+        - description: Name of the backup file
+          in: path
+          name: name
+          required: true
+          schema:
+            description: Name of the backup file
+            examples:
+              - npme-20261217T033000Z-scheduled.npmebak
+            maxLength: 80
+            pattern: ^npme-\d{8}T\d{6}Z-(manual|scheduled|pre_restore|uploaded)(-\d{1,3})?\.npmebak$
+            type: string
+      responses:
+        "200":
+          content:
+            application/octet-stream:
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+          description: The backup file
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Download a backup
+      tags:
+        - backups
+  /api/v1/backups/{name}/restore-preparation:
+    post:
+      description: "Unpacks the backup into a staging area and checks it (master key, schema version) in the background; nothing of the running instance changes. Poll get-restore until the state is ready, then call confirm-restore within an hour. Only a logged-in user can restore: a restore replaces users and tokens."
+      operationId: prepare-restore
+      parameters:
+        - description: Name of the backup file
+          in: path
+          name: name
+          required: true
+          schema:
+            description: Name of the backup file
+            examples:
+              - npme-20261217T033000Z-scheduled.npmebak
+            maxLength: 80
+            pattern: ^npme-\d{8}T\d{6}Z-(manual|scheduled|pre_restore|uploaded)(-\d{1,3})?\.npmebak$
+            type: string
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RestoreStatusBody"
+          description: Accepted
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Prepare a restore
+      tags:
+        - backups
   /api/v1/builds:
     get:
       description: Git builds newest first, of the sites and apps the caller has sites:read or apps:read on. Page with cursor = next_cursor.
@@ -15800,6 +16593,65 @@ paths:
       summary: Change the apps settings
       tags:
         - settings
+  /api/v1/settings/backups:
+    get:
+      description: The backup schedule and retention, the result of the last backups, the last applied restore and the next scheduled run.
+      operationId: get-backup-settings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BackupSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the backup settings
+      tags:
+        - backups
+    put:
+      description: Replaces all backup settings and returns the saved settings; with dry_run=true it only validates them. Recorded in the audit log as settings.backups_updated.
+      operationId: update-backup-settings
+      parameters:
+        - description: Validate the settings without saving them
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the settings without saving them
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateBackupSettingsInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateBackupSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Change the backup settings
+      tags:
+        - backups
   /api/v1/settings/builds:
     get:
       description: Timeout and disk limits of git builds, and whether the app sandbox can run builds. Needs sites:read or apps:read on all resources.

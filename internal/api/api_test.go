@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/backup"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/buildq"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
@@ -55,6 +57,9 @@ type fixture struct {
 	git     *fixtureGit
 	// buildsOpt are the options of deps.Builds (a test builds another service from them).
 	buildsOpt builds.Options
+	// restarts counts the calls of the backup service's Restart; backupDir is its backup folder (its parent is the data dir).
+	restarts  *atomic.Int32
+	backupDir string
 }
 
 type testOut struct {
@@ -78,7 +83,8 @@ func newFixtureWith(t *testing.T, withUser bool) *fixture { return newFixtureEve
 func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixture {
 	t.Helper()
 	ctx := context.Background()
-	s, err := store.Open(ctx, config.DriverSQLite, filepath.Join(t.TempDir(), "npme.db"))
+	dbPath := filepath.Join(t.TempDir(), "npme.db")
+	s, err := store.Open(ctx, config.DriverSQLite, dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,6 +163,8 @@ func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixtur
 	}
 	d.Security = security.New(security.Options{Store: s, Audit: d.Audit, Events: d.Events, OSV: fixtureOSV{},
 		Targets: &fixtureSecTargets{sites: d.Sites, apps: d.Apps, sitesDir: sitesDir, appsDir: appsOpt.Layout.AppsDir}, Now: now, Log: log})
+	restarts := &atomic.Int32{}
+	d.Backups = fixtureBackups(t, s, dbPath, d, log, restarts)
 	h, a := New(d)
 	ok := func(context.Context, *struct{}) (*testOut, error) { return &testOut{}, nil }
 	Register(a, huma.Operation{OperationID: "test-read", Method: http.MethodGet, Path: "/api/v1/test/audit"},
@@ -165,7 +173,7 @@ func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixtur
 		OpMeta{Scope: authz.ScopeAuditRead}, ok)
 	Register(a, huma.Operation{OperationID: "test-body", Method: http.MethodPost, Path: "/api/v1/test/body"},
 		OpMeta{}, func(context.Context, *testIn) (*testOut, error) { return &testOut{}, nil })
-	return &fixture{handler: h, deps: d, userID: userID, applier: ap, logs: logs, appsOpt: appsOpt, git: git, buildsOpt: buildsOpt}
+	return &fixture{handler: h, deps: d, userID: userID, applier: ap, logs: logs, appsOpt: appsOpt, git: git, buildsOpt: buildsOpt, restarts: restarts, backupDir: d.Backups.Directory()}
 }
 
 // fixtureSHA is the head of branch main in fixtureGit.
@@ -599,4 +607,27 @@ func TestCredentialEdgeCases(t *testing.T) {
 	if rec.Code != 500 || decode(t, rec)["code"] != "internal_error" {
 		t.Errorf("closed store: %d %s", rec.Code, rec.Body)
 	}
+}
+
+const fixtureMasterKey = "npme-api-test-master-key-0123456789"
+
+// fixtureBackups is a real backup service on a temp data dir; Restart only counts.
+func fixtureBackups(t *testing.T, s *store.Store, dbPath string, d Deps, log *slog.Logger, restarts *atomic.Int32) *backup.Service {
+	t.Helper()
+	k, err := secretbox.KeyFromSecret(fixtureMasterKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := secretbox.New(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := secretbox.VerifyOrInit(context.Background(), s, box); err != nil {
+		t.Fatal(err)
+	}
+	data := t.TempDir()
+	e := &backup.Engine{Paths: backup.Paths{DataDir: data, BackupDir: filepath.Join(data, "backups")},
+		DB: backup.DBConfig{Driver: config.DriverSQLite, DSN: "file:" + dbPath}, MasterKey: fixtureMasterKey,
+		Free: func(string) (int64, error) { return 1 << 40, nil }}
+	return backup.NewService(backup.Options{Engine: e, Store: s, Audit: d.Audit, Restart: func() { restarts.Add(1) }, Log: log})
 }
