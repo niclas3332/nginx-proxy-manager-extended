@@ -115,22 +115,25 @@ func (s *Service) Upload(ctx context.Context, actor Actor, ref string, body io.R
 			f.Close()
 			os.Remove(f.Name())
 		}, nil
-	})
+	}, false)
 }
 
 // UploadFile is Upload for an archive the caller has spooled itself (the Git build pipeline: its export may be as
 // large as sites.AppLimits, more than the upload spool takes). f is positioned at its start, size and sum are its
-// length and SHA-256 hex; the caller closes and removes it after UploadFile returned.
+// length and SHA-256 hex; the caller closes and removes it after UploadFile returned. Unlike Upload, the end of ctx
+// also stops the extraction (a git build ends at the shutdown of npme before the apps do); the version is then
+// stored as failed without app.deploy_failed.
 func (s *Service) UploadFile(ctx context.Context, actor Actor, ref string, f *os.File, size int64, sum string, o DeployOptions) (Version, error) {
 	return s.upload(ctx, actor, ref, o, func(string) (*os.File, int64, string, func(), error) {
 		return f, size, sum, func() {}, nil
-	})
+	}, true)
 }
 
 // spoolFunc returns the archive (spooled into tmp when it reads a body), its size and SHA-256 hex and its cleanup.
 type spoolFunc func(tmp string) (f *os.File, size int64, sum string, cleanup func(), err error)
 
-func (s *Service) upload(ctx context.Context, actor Actor, ref string, o DeployOptions, spool spoolFunc) (Version, error) {
+// upload stores an archive as a new version. With followCaller the extraction ends with ctx, else only on shutdown.
+func (s *Service) upload(ctx context.Context, actor Actor, ref string, o DeployOptions, spool spoolFunc, followCaller bool) (Version, error) {
 	if err := s.mutable(); err != nil {
 		return Version{}, err
 	}
@@ -181,8 +184,12 @@ func (s *Service) upload(ctx context.Context, actor Actor, ref string, o DeployO
 		return Version{}, err
 	}
 	defer cleanup()
-	// The archive is spooled: extraction no longer depends on the request, only on shutdown.
-	xctx, cancel := s.opContext(context.WithoutCancel(ctx))
+	// The archive is spooled: extraction no longer depends on the request, only on shutdown (or on the caller).
+	callerCtx, xbase := ctx, context.WithoutCancel(ctx)
+	if followCaller {
+		xbase = ctx
+	}
+	xctx, cancel := s.opContext(xbase)
 	defer cancel()
 
 	vid, err := newID()
@@ -216,6 +223,9 @@ func (s *Service) upload(ctx context.Context, actor Actor, ref string, o DeployO
 		v.Status, v.Stage, v.Error = VersionFailed, StageExtract, shortErr(xerr)
 		if err := s.repo.UpdateVersion(ctx, s.st.DB, v); err != nil {
 			s.log.Error("storing a failed app version failed", "app", a.Name, "version", v.ID, "error", err)
+		}
+		if followCaller && callerCtx.Err() != nil {
+			return Version{}, xerr // the caller stopped (cancelled build): no event
 		}
 		s.deployFailed(a, v, StageExtract, xerr, "The live version did not change.")
 		return Version{}, MarkEventSent(xerr)

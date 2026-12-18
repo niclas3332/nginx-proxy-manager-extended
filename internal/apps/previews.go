@@ -77,8 +77,10 @@ func (s *Service) Previews(ctx context.Context, ref string) ([]Preview, error) {
 // and, while the app should run, the new instance starts (a changed port is stored through ChangeApps) and
 // DeployPreview waits until it runs. An error after the version was stored says why the instance did not start; the
 // version stays the preview's. The previous version of the preview is removed unless it was promoted. The first
-// deploy of a slug takes a uid slot (MaxApps counts apps and previews). Preview deploys publish and resolve no event
-// (Ruling 24). The app is claimed (ErrBusy) meanwhile. Errors as Upload; a refused archive stores nothing.
+// deploy of a slug takes a uid slot (MaxApps counts apps and previews; PreviewBuild may have taken it before). Preview
+// deploys publish and resolve no event (Ruling 24). The app is claimed (ErrBusy) meanwhile. Errors as Upload; a
+// refused archive stores nothing. The end of ctx (or Shutdown) stops the extraction and the wait for the instance;
+// what was stored stays consistent.
 func (s *Service) DeployPreview(ctx context.Context, actor Actor, ref, slug, branch string, f *os.File, size int64, sum string, o DeployOptions) (Version, error) {
 	if err := s.mutable(); err != nil {
 		return Version{}, err
@@ -115,7 +117,9 @@ func (s *Service) DeployPreview(ctx context.Context, actor Actor, ref, slug, bra
 	if err != nil {
 		return Version{}, err
 	}
-	// The preview row exists: what follows must not stop when the request ends.
+	// The preview row exists: its bookkeeping must not stop when the caller ends; the extraction and the wait do
+	// (a git build stops at the shutdown of npme before the apps do).
+	callerCtx := ctx
 	ctx = context.WithoutCancel(ctx)
 	stored := false
 	defer func() {
@@ -128,7 +132,7 @@ func (s *Service) DeployPreview(ctx context.Context, actor Actor, ref, slug, bra
 	if err := s.layout.EnsurePreview(a.ID, slug, p.UID); err != nil {
 		return Version{}, err
 	}
-	xctx, cancel := s.opContext(ctx)
+	xctx, cancel := s.opContext(callerCtx)
 	defer cancel()
 
 	vid, err := newID()

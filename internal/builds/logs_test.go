@@ -158,3 +158,32 @@ func TestBuildLog(t *testing.T) {
 		t.Error("Remove left the file")
 	}
 }
+
+// TestLogStoreClose: Close ends live log streams of running builds, so http.Server.Shutdown does not wait for them
+// until its timeout (B-I3); later streams get the backlog without live events.
+func TestLogStoreClose(t *testing.T) {
+	ls := NewLogStore(t.TempDir(), time.Now)
+	b := ls.Open("b1", nil)
+	b.Note(StageBuild, "first")
+	_, ch, cancel, err := ls.Subscribe("b1", "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	ls.Close()
+	select {
+	case _, open := <-ch:
+		if open {
+			t.Fatal("event after Close")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the live stream did not end at Close")
+	}
+	backlog, ch2, cancel2, err := ls.Subscribe("b1", "u1")
+	defer cancel2()
+	if _, open := <-ch2; err != nil || open || len(backlog) != 1 {
+		t.Fatalf("after Close: %d %v", len(backlog), err)
+	}
+	b.Note(StageBuild, "still logged")
+	b.Close(StatusSucceeded)
+}

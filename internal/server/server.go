@@ -415,10 +415,16 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	buildsCtx, buildsCancel := context.WithCancel(context.WithoutCancel(ctx))
 	var bg, buildsWG, upWG, prodWG, notifyWG, serveWG, storeWG, anWG sync.WaitGroup
 	defer func() {
-		// first (P14 Ruling 29): the four servers are shut down already; builds run through apps and sites
-		buildsSvc.Shutdown(context.WithoutCancel(ctx))
+		// first (P14 Ruling 29): the four servers are shut down already; builds run through apps and sites. At most
+		// buildsStopBudget (servers 10 s + builds 15 s + apps 65 s = the 90 s stop grace); a build still running
+		// then is cut off by stopApps (it cancels the app builds and extractions).
+		bctx, bcancel := context.WithTimeout(context.WithoutCancel(ctx), buildsStopBudget)
+		buildsSvc.Shutdown(bctx)
 		buildsCancel()
-		buildsWG.Wait()
+		if !waitGroupCtx(bctx, &buildsWG) {
+			log.Warn("builds: the build worker did not stop in time; stopping the apps anyway")
+		}
+		bcancel()
 		stopApps(context.WithoutCancel(ctx), appsSvc, rt) // P13 Ruling 30
 		bgCancel()
 		bg.Wait()
@@ -614,6 +620,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	srv.RegisterOnShutdown(appsSvc.Logs().Close)
 	sockSrv.RegisterOnShutdown(appsSvc.Logs().Close)
+	srv.RegisterOnShutdown(buildLogs.Close) // build log SSE streams
+	sockSrv.RegisterOnShutdown(buildLogs.Close)
 	ln, err := net.Listen("tcp", cfg.AdminListen)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.AdminListen, err)
@@ -824,6 +832,24 @@ func appsMode(cfg config.Config, dataDir, runtimesDir string, log *slog.Logger) 
 		return false, "the npme binary cannot be found: " + err.Error(), prot, ""
 	}
 	return true, "", prot, self
+}
+
+// buildsStopBudget bounds the builds step of the shutdown (Shutdown of the builds service and its worker).
+const buildsStopBudget = 15 * time.Second
+
+// waitGroupCtx waits for wg until ctx ends; false when ctx ended first (the goroutines keep running).
+func waitGroupCtx(ctx context.Context, wg *sync.WaitGroup) bool {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // stopApps stops the apps (at most their 60 s stop timeout plus a margin) and then cancels a running runtime install.
