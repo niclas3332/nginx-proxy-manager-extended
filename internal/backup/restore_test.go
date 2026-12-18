@@ -1,0 +1,344 @@
+package backup
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store/storetest"
+)
+
+type restoreEnv struct {
+	e      *Engine
+	st     *store.Store
+	adb    *analytics.DB
+	box    *secretbox.Box
+	audits int
+}
+
+func (r *restoreEnv) audit(_ context.Context, _ *store.Store, _ Pending, _ Result) { r.audits++ }
+
+func (r *restoreEnv) sitePath() string {
+	return filepath.Join(r.e.Paths.DataDir, "sites", engSite, "versions", engVer, "index.html")
+}
+
+// newRestoreEnv builds an instance with a host, access list, token, sealed channel, status page, monitor and a site.
+func newRestoreEnv(t *testing.T, d config.DBDriver, dsn string) *restoreEnv {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.Open(ctx, d, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	k, _ := secretbox.KeyFromSecret(engKey)
+	box, _ := secretbox.New(k)
+	if err := secretbox.VerifyOrInit(ctx, st, box); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := box.Seal([]byte(secret), "notify_channel:c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, st, `INSERT INTO users (id, username, password_hash, totp_secret_enc, totp_enabled, totp_last_step, created_at, updated_at) VALUES ('u1', 'admin', 'hash', NULL, 0, 0, 1, 1)`)
+	mustExec(t, st, `INSERT INTO api_tokens (id, name, secret_hash, created_by, created_at, expires_at, last_used_at, last_used_ip, revoked_at) VALUES ('t1', 'one', 'sh', 'user:u1', 10, NULL, NULL, NULL, NULL)`)
+	mustExec(t, st, `INSERT INTO access_lists (id, name, config_json, created_at, updated_at) VALUES ('a1', 'office', '{}', 1, 2)`)
+	mustExec(t, st, `INSERT INTO hosts (id, kind, name, enabled, config_json, snippet, access_list_id, network_json, proxy_profiles_json, created_at, updated_at) VALUES ('h1', 'proxy', 'web', 1, '{}', '', 'a1', '{}', 'null', 1, 1)`)
+	mustExec(t, st, `INSERT INTO host_domains (domain, host_id) VALUES ('one.example.test', 'h1')`)
+	mustExec(t, st, `INSERT INTO notify_channels (id, name, type, enabled, config_json, secrets_sealed, last_success_at, last_error, last_error_at, created_at, updated_at) VALUES ('c1', 'chat', 'webhook', 1, '{}', ?, 0, '', 0, 1, 1)`, sealed)
+	mustExec(t, st, `INSERT INTO uptime_monitors (id, name, type, enabled, host_id, managed, interval_s, timeout_s, failure_threshold, severity, config_json, state, state_since, failures, last_check_at, last_ms, last_error, cert_not_after, created_at, updated_at) VALUES ('m1', 'mon', 'http', 1, '', '', 60, 10, 3, 'warning', '{}', 'up', 0, 0, 0, 0, '', 0, 1, 1)`)
+	mustExec(t, st, `INSERT INTO status_pages (id, name, host_id, title, description, history_days, created_at, updated_at) VALUES ('sp1', 'public', '', 'Status', '', 30, 1, 1)`)
+	mustExec(t, st, `INSERT INTO status_page_monitors (page_id, monitor_id, label, position) VALUES ('sp1', 'm1', 'Web', 0)`)
+	mustExec(t, st, `INSERT INTO sites (id, name, keep_versions, active_version_id, previous_version_id, next_number, created_at, updated_at) VALUES (?, 'blog', 10, ?, '', 2, 1, 1)`, engSite, engVer)
+	mustExec(t, st, `INSERT INTO kv (key, value) VALUES ('backup.state', '{"last_name":"x"}'), ('admin.port_access', 'loopback')`)
+
+	data := t.TempDir()
+	adsn := dsn
+	if d == config.DriverSQLite {
+		adsn = "file:" + filepath.Join(data, "analytics.db")
+	}
+	adb, err := analytics.Open(ctx, d, adsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = adb.Close() })
+	if _, err := adb.W.ExecContext(ctx, `INSERT INTO an_domains (id, name) VALUES (1, 'one.example.test')`); err != nil {
+		t.Fatal(err)
+	}
+	r := &restoreEnv{st: st, adb: adb, box: box}
+	r.e = &Engine{Paths: Paths{DataDir: data, BackupDir: filepath.Join(data, "backups")},
+		DB: DBConfig{Driver: d, DSN: dsn, AnalyticsDSN: adsn, AnalyticsEnabled: true}, MasterKey: engKey, Log: slog.New(slog.DiscardHandler),
+		Now: func() time.Time { return time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC) }}
+	if err := os.MkdirAll(filepath.Dir(r.sitePath()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r.sitePath(), []byte("v1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("versions/"+engVer, filepath.Join(data, "sites", engSite, "current")); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// backupAndChange makes a backup, changes the instance, prepares the restore and confirms it.
+func (r *restoreEnv) backupAndChange(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	info, err := r.e.Create(ctx, CreateOptions{Kind: "manual", IncludeAnalytics: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.adb.W.ExecContext(ctx, `INSERT INTO an_domains (id, name) VALUES (2, 'two.example.test')`); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, r.st, `DELETE FROM host_domains WHERE host_id = 'h1'`)
+	mustExec(t, r.st, `DELETE FROM hosts WHERE id = 'h1'`)
+	mustExec(t, r.st, `INSERT INTO hosts (id, kind, name, enabled, config_json, snippet, access_list_id, network_json, proxy_profiles_json, created_at, updated_at) VALUES ('h2', 'proxy', 'new', 1, '{}', '', '', '{}', 'null', 2, 2)`)
+	mustExec(t, r.st, `INSERT INTO sessions (id, token_hash, user_id, ip, user_agent, created_at, last_seen_at, expires_at) VALUES ('s1', 'th', 'u1', '192.0.2.1', 'ua', 1, 1, 2)`)
+	mustExec(t, r.st, `UPDATE kv SET value = '{"last_name":"y"}' WHERE key = 'backup.state'`)
+	if err := os.WriteFile(r.sitePath(), []byte("v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stage, err := r.e.Prepare(ctx, info.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stage.Summary.Counts["hosts"] != 1 || !stage.Summary.HasAnalytics {
+		t.Fatalf("summary: %+v", stage.Summary)
+	}
+	if err := r.e.WritePending(Pending{StageID: stage.ID, Backup: info.Name, IncludeAnalytics: true, ActorKind: "user", ActorID: "u1",
+		ActorLabel: "admin", IP: "192.0.2.1", RequestedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r *restoreEnv) kv(t *testing.T, key string) string {
+	t.Helper()
+	v, _, err := r.st.KVGet(context.Background(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// checkRestored asserts the state after a completed restore.
+func (r *restoreEnv) checkRestored(t *testing.T) {
+	t.Helper()
+	if n := count(t, r.st, "hosts"); n != 1 {
+		t.Fatalf("hosts: %d", n)
+	}
+	var name, sealed string
+	if err := r.st.DB.QueryRow(`SELECT name FROM hosts WHERE id = 'h1'`).Scan(&name); err != nil {
+		t.Fatalf("h1: %v", err)
+	}
+	if err := r.st.DB.QueryRow(`SELECT secrets_sealed FROM notify_channels WHERE id = 'c1'`).Scan(&sealed); err != nil {
+		t.Fatal(err)
+	}
+	if plain, err := r.box.Open(sealed, "notify_channel:c1"); err != nil || string(plain) != secret {
+		t.Fatalf("channel secret: %v", err)
+	}
+	if n := count(t, r.st, "sessions"); n != 0 {
+		t.Fatalf("sessions: %d", n)
+	}
+	if v := r.kv(t, "backup.state"); v != `{"last_name":"y"}` {
+		t.Fatalf("backup.state = %s", v)
+	}
+	if v := r.kv(t, "admin.port_access"); v != "network" {
+		t.Fatalf("admin.port_access = %s", v)
+	}
+	if b, err := os.ReadFile(r.sitePath()); err != nil || string(b) != "v1" {
+		t.Fatalf("site file: %q %v", b, err)
+	}
+	ents, err := os.ReadDir(r.e.restoreDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range ents {
+		if d.IsDir() || d.Name() == pendingFile {
+			t.Fatalf("restore folder holds %s", d.Name())
+		}
+	}
+	var res Result
+	if err := json.Unmarshal([]byte(r.kv(t, "backup.last_restore")), &res); err != nil || res.Status != "ok" {
+		t.Fatalf("last_restore: %+v %v", res, err)
+	}
+	var domains int
+	if err := r.adb.R.QueryRow(`SELECT count(*) FROM an_domains`).Scan(&domains); err != nil || domains != 1 {
+		t.Fatalf("an_domains: %d %v", domains, err)
+	}
+	if r.audits != 1 {
+		t.Fatalf("audit called %d times", r.audits)
+	}
+}
+
+func TestRestoreRoundTrip(t *testing.T) {
+	storetest.ForEachDSN(t, func(t *testing.T, d config.DBDriver, dsn string) {
+		r := newRestoreEnv(t, d, dsn)
+		r.backupAndChange(t)
+		applied, err := r.e.ApplyPending(context.Background(), r.audit)
+		if err != nil || !applied {
+			t.Fatalf("apply: %v %v", applied, err)
+		}
+		r.checkRestored(t)
+		// nothing pending: a second call only cleans up
+		if applied, err := r.e.ApplyPending(context.Background(), r.audit); err != nil || applied {
+			t.Fatalf("second apply: %v %v", applied, err)
+		}
+	})
+}
+
+func TestRestoreKeyMismatch(t *testing.T) {
+	ctx := context.Background()
+	r := newRestoreEnv(t, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "npme.db"))
+	other := *r.e
+	other.MasterKey = "npme-test-other-key-0123456789abcdef"
+	info, err := other.Create(ctx, CreateOptions{Kind: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.e.Prepare(ctx, info.Name); !errors.Is(err, ErrKeyMismatch) {
+		t.Fatalf("err = %v", err)
+	}
+	emptyRestoreDir(t, r.e)
+
+	cur, err := store.SchemaVersion(ctx, r.st.DB, "goose_db_version")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "newer.npmebak")
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewWriter(f, engKey, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(Manifest{Kind: "manual", CreatedAt: time.Now(), ConfigSchema: cur + 1, Tables: map[string]int64{}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+	if _, err := r.e.Prepare(ctx, p); !errors.Is(err, ErrVersionUnsupported) {
+		t.Fatalf("err = %v", err)
+	}
+	emptyRestoreDir(t, r.e)
+}
+
+func emptyRestoreDir(t *testing.T, e *Engine) {
+	t.Helper()
+	if ents, _ := os.ReadDir(e.restoreDir()); len(ents) != 0 {
+		t.Fatalf("restore folder not empty: %v", ents)
+	}
+}
+
+func TestApplyResumes(t *testing.T) {
+	for _, hook := range []string{"after_sites_swap", "after_commit"} {
+		t.Run(hook, func(t *testing.T) {
+			r := newRestoreEnv(t, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "npme.db"))
+			r.backupAndChange(t)
+			r.e.applyFail = hook
+			if _, err := r.e.ApplyPending(context.Background(), r.audit); err == nil {
+				t.Fatal("no error from the crash")
+			}
+			r.e.applyFail = ""
+			applied, err := r.e.ApplyPending(context.Background(), r.audit)
+			if err != nil || !applied {
+				t.Fatalf("apply: %v %v", applied, err)
+			}
+			r.checkRestored(t)
+		})
+	}
+}
+
+func TestRestoreFixesApps(t *testing.T) {
+	ctx := context.Background()
+	r := newRestoreEnv(t, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "npme.db"))
+	mustExec(t, r.st, `INSERT INTO apps (id, name, uid, runtime_kind, runtime_version, config_json, env_sealed, port, desired_state, stop_reason, active_version_id, previous_version_id, next_number, disk_bytes, created_at, updated_at) VALUES ('ap1', 'shop', 200001, 'node', '24', '{}', '', 20000, 'running', '', 'vA', '', 4, 0, 1, 1)`)
+	for _, v := range [][3]string{{"vA", "1", ""}, {"vB", "2", ""}, {"vP", "3", "pr-1"}} {
+		mustExec(t, r.st, `INSERT INTO app_versions (id, app_id, number, source, source_ref, label, status, stage, error, files, size_bytes, archive_sha256, build_started_at, build_finished_at, created_by, created_at, activated_at, preview_slug) VALUES (?, 'ap1', ?, 'upload', '', '', 'ready', '', '', 1, 1, '', 0, 0, '', 1, 0, ?)`, v[0], v[1], v[2])
+	}
+	mustExec(t, r.st, `INSERT INTO app_previews (app_id, slug, branch, version_id, uid, port, updated_at) VALUES ('ap1', 'pr-1', 'main', 'vP', 205001, 20001, 1)`)
+	mustExec(t, r.st, `INSERT INTO runtimes (kind, version, arch, status, error, size_bytes, sha256, source_url, installed_at) VALUES ('node', '24', 'amd64', 'installed', '', 0, '', '', 1), ('php', '8.4', 'amd64', 'installed', '', 0, '', '', 1)`)
+	data := r.e.Paths.DataDir
+	for _, d := range []string{"apps/ap1/versions/vB/app", "apps/ap1/previews/pr-1/versions/vP/app", "runtimes/node/24"} {
+		if err := os.MkdirAll(filepath.Join(data, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.backupAndChange(t)
+	if _, err := r.e.ApplyPending(ctx, r.audit); err != nil {
+		t.Fatal(err)
+	}
+
+	status := func(id string) (string, string) {
+		var s, e string
+		if err := r.st.DB.QueryRow(`SELECT status, error FROM app_versions WHERE id = ?`, id).Scan(&s, &e); err != nil {
+			t.Fatal(err)
+		}
+		return s, e
+	}
+	if s, e := status("vA"); s != "failed" || e != appFilesMissing {
+		t.Fatalf("vA: %s %q", s, e)
+	}
+	for _, id := range []string{"vB", "vP"} {
+		if s, _ := status(id); s != "ready" {
+			t.Fatalf("%s: %s", id, s)
+		}
+	}
+	var desired, reason string
+	if err := r.st.DB.QueryRow(`SELECT desired_state, stop_reason FROM apps WHERE id = 'ap1'`).Scan(&desired, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if desired != "stopped" || reason != appRestoredReason {
+		t.Fatalf("app: %s %q", desired, reason)
+	}
+	if n := count(t, r.st, "app_previews"); n != 1 {
+		t.Fatalf("app_previews: %d", n)
+	}
+	var kinds []string
+	rows, err := r.st.DB.Query(`SELECT kind FROM runtimes ORDER BY kind`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var k string
+		_ = rows.Scan(&k)
+		kinds = append(kinds, k)
+	}
+	rows.Close()
+	if len(kinds) != 1 || kinds[0] != "node" {
+		t.Fatalf("runtimes: %v", kinds)
+	}
+}
+
+func TestLock(t *testing.T) {
+	dir := t.TempDir()
+	l1, err := Lock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Lock(dir); !errors.Is(err, ErrLocked) {
+		t.Fatalf("err = %v", err)
+	}
+	if err := l1.Release(); err != nil {
+		t.Fatal(err)
+	}
+	l2, err := Lock(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = l2.Release()
+	if fi, err := os.Stat(filepath.Join(dir, "npme.lock")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("lock file: %v", err)
+	}
+}

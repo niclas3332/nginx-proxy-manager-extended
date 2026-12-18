@@ -255,7 +255,10 @@ func (r *Reader) Next() (Entry, io.Reader, error) {
 	if r.manifest.Format != FormatName {
 		return Entry{}, nil, invalid("unknown format %q", r.manifest.Format)
 	}
-	if r.manifest.FormatVersion < 1 || r.manifest.FormatVersion > FormatVersion {
+	if r.manifest.FormatVersion > FormatVersion {
+		return Entry{}, nil, fmt.Errorf("%w: format version %d", ErrVersionUnsupported, r.manifest.FormatVersion)
+	}
+	if r.manifest.FormatVersion < 1 {
 		return Entry{}, nil, invalid("unsupported format version %d", r.manifest.FormatVersion)
 	}
 	if _, err := r.tr.Next(); err != io.EOF {

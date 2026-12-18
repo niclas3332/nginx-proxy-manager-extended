@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -282,7 +283,8 @@ func insertRows(ctx context.Context, tx execer, d config.DBDriver, t Table, rows
 	return nil
 }
 
-// LoadTable reads one table dumped by [DumpTable] into tx. The columns of the file must be exactly the columns of t.
+// LoadTable reads one table dumped by [DumpTable] into tx. The file must have the same set of columns as t (in any
+// order).
 func LoadTable(ctx context.Context, tx *sql.Tx, d config.DBDriver, t Table, r io.Reader) (int64, error) {
 	if err := t.validate(); err != nil {
 		return 0, err
@@ -312,10 +314,12 @@ func LoadTable(ctx context.Context, tx *sql.Tx, d config.DBDriver, t Table, r io
 	if head.Table != t.Name {
 		return 0, fmt.Errorf("table %s: file holds table %q", t.Name, head.Table)
 	}
-	if strings.Join(head.Columns, ",") != strings.Join(t.Columns, ",") {
+	if !sameColumns(head.Columns, t.Columns) {
 		return 0, fmt.Errorf("table %s: the backup has %d columns (%s), this version has %d (%s)",
 			t.Name, len(head.Columns), strings.Join(head.Columns, ","), len(t.Columns), strings.Join(t.Columns, ","))
 	}
+	// the same set of columns, maybe in another order (a table rebuilt on one dialect only): insert in file order
+	t.Columns = head.Columns
 	var (
 		n     int64
 		batch [][]any
@@ -349,6 +353,24 @@ func LoadTable(ctx context.Context, tx *sql.Tx, d config.DBDriver, t Table, r io
 		}
 	}
 	return n, flush()
+}
+
+// sameColumns reports whether a and b hold the same column names (order does not matter, no duplicates).
+func sameColumns(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	set := make(map[string]bool, len(b))
+	for _, c := range b {
+		set[c] = true
+	}
+	for _, c := range a {
+		if !set[c] {
+			return false
+		}
+		delete(set, c)
+	}
+	return true
 }
 
 // copyRows streams t from src and passes it on in chunks of up to size rows.
@@ -456,7 +478,14 @@ func CopyTablesChunked(ctx context.Context, src Querier,
 		}
 	}
 	for _, t := range tables {
+		keep := DumpFilter(t) // the kept live salts must not meet salts of the source
 		err := copyRows(ctx, src, t, chunkRows, func(rows [][]any) error {
+			if keep != nil {
+				rows = slices.DeleteFunc(rows, func(r []any) bool { return !keep(r) })
+				if len(rows) == 0 {
+					return nil
+				}
+			}
 			return exec(ctx, func(ctx context.Context, tx *sql.Tx) error {
 				return insertRows(ctx, tx, d, t, rows, false)
 			})

@@ -48,6 +48,8 @@ type Engine struct {
 	Now       func() time.Time
 	Log       *slog.Logger
 	Free      func(path string) (int64, error) // default diskFree
+
+	applyFail string // test hook: ApplyPending stops like a crash at "after_sites_swap" or "after_commit"
 }
 
 // CreateOptions selects what a backup holds.

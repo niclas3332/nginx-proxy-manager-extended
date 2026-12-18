@@ -999,6 +999,18 @@ func headWithoutBody(next http.Handler) http.Handler {
 	})
 }
 
+// AnalyticsDSN is the analytics database of cfg: <data>/analytics.db on SQLite, the config database on PostgreSQL.
+func AnalyticsDSN(cfg config.Config) string {
+	if cfg.DBDriver != config.DriverSQLite {
+		return cfg.DBDSN
+	}
+	dir, err := filepath.Abs(cfg.DataDir)
+	if err != nil {
+		dir = cfg.DataDir
+	}
+	return "file:" + filepath.Join(dir, "analytics.db")
+}
+
 // openAnalytics opens the analytics database (unless NPME_ANALYTICS=off) and builds the analytics service. If
 // the database or the stored analytics settings cannot be loaded, it logs the error and returns a service
 // without storage (db nil): the proxy never stops because of analytics, and the metrics still count.
@@ -1015,11 +1027,7 @@ func openAnalytics(ctx context.Context, cfg config.Config, dataDir string, st *s
 		log.Warn("NPME_ANALYTICS=off: requests are not stored, only the metrics count them")
 		return metricsOnly()
 	}
-	dsn := cfg.DBDSN
-	if cfg.DBDriver == config.DriverSQLite {
-		dsn = "file:" + filepath.Join(dataDir, "analytics.db")
-	}
-	adb, err := analytics.Open(ctx, cfg.DBDriver, dsn)
+	adb, err := analytics.Open(ctx, cfg.DBDriver, AnalyticsDSN(cfg))
 	if err != nil {
 		log.Error("the analytics database cannot be opened: requests are not stored, only the metrics count them", "error", err)
 		return metricsOnly()
