@@ -280,6 +280,21 @@ npme can also run Node.js and PHP apps, each as its own user in a sandbox. Apps 
 
 The **Logs** tab shows what the app prints, **Resources** its memory and CPU. A new upload goes live without downtime, and **Roll back** on the **Versions** tab goes back to the previous version. Details, including the sandbox and its limits, are in the [README](../README.md#apps-nodejs-and-php).
 
+### Deploy from a Git repository (optional)
+
+Instead of uploading, npme can fetch your repository, build it and deploy every new commit. A repository with plain HTML files works right away; a repository that needs `npm install` or a build (Vite, Next.js, Laravel and so on) needs apps turned on (see above), because the build runs in the app sandbox.
+
+1. Create the site (**Sites → New site**) or the app first, open it and click the **Git** tab.
+2. Enter the **Repository URL** and choose the access:
+   - **Public repository**: nothing else to do.
+   - **Deploy key (SSH)**: for a private repository with an SSH URL such as `git@github.com:owner/repo.git`. Click **Continue**: npme shows a deploy key. Add it to the repository as a read-only deploy key (the page lists the steps for GitHub, GitLab, Gitea and Forgejo), then click **I added the key**.
+   - **Access token (https)**: for a private repository with an https URL. Create a token that can only read this repository (the page lists the steps) and paste it.
+3. Click **Continue**. npme connects and shows **Connected** with the branches. For your own git server it first asks you to trust its key: compare the fingerprint with `ssh-keygen -lf` on the server and click **Trust this key**.
+4. The next steps show what npme detected (framework, package manager, Node.js version, output folder), how often it checks for new commits, and previews of other branches. The defaults fit most projects: click **Continue** until **Finish and build**. The first build starts; **Show builds** opens its live log.
+5. Put the site or app on a domain as in the steps above, if it has no host yet.
+
+npme checks the production branch for new commits every 2 minutes; nothing has to be reachable from the internet. To build right when you push, turn on **Build on push (webhook)** on the Git tab (**Edit**). This needs a host with a certificate and the **Deploy endpoint** switch on (**Hosts** → the host → **Deploy endpoint**). npme then shows the webhook URL and the secret once, with the steps for your provider. Details, including previews, are in the [README](../README.md#deploying-from-git).
+
 ### Next steps
 
 Create your first proxy host on the **Hosts** page, or move your hosts from Nginx Proxy Manager on the **Import from NPM** page. See the [README](../README.md) for all features.

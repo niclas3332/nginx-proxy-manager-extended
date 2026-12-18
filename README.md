@@ -72,6 +72,7 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Hosts**: proxy, redirect, stream, 404, static site, app, admin and status page hosts. Every change shows the nginx config diff before it is saved.
 - **Sites**: static websites with versions, drag and drop upload, rollback, deploy setup for `npme deploy` and GitHub Actions (see [Static sites](#static-sites)).
 - **Apps**: Node.js and PHP apps with their state, logs, versions, environment and memory, the runtimes and the sandbox protections (see [Apps](#apps-nodejs-and-php); off by default).
+- **Builds**: git builds of sites and apps with their status and live logs; the **Git** tab of a site or app connects a repository (see [Deploying from Git](#deploying-from-git)).
 - **Access lists**, **Networks**, **Proxy profiles**: logins and IP rules, named CIDR lists, and trusted proxies that send the real client IP.
 - **Certificates**, **DNS credentials**: Let's Encrypt (HTTP-01 or DNS-01) and uploaded certificates, and the DNS provider keys for DNS-01.
 - **Notifications**: channels, rules and the history of sent notifications (see [Notifications](#notifications)).
@@ -80,7 +81,7 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Blocked IPs**: blocked addresses, manual block and unblock (see [Scanner blocker](#scanner-blocker)).
 - **Tokens**: API tokens with scopes and resource grants.
 - **Audit log**: who changed what and when.
-- **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), uptime settings (default checks, result retention, ping state), error reporting (spike detection) and scanner blocker settings, apps (memory guard, build timeout), the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
+- **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), uptime settings (default checks, result retention, ping state), error reporting (spike detection) and scanner blocker settings, apps (memory guard, build timeout), git builds (timeout, disk and cache limits), the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
 - **Account**: change the password, turn two-factor login (TOTP) on or off, passkeys (on the admin domain).
 - **API docs**: the OpenAPI reference, where you can also send requests.
 
@@ -187,7 +188,7 @@ curl -sk -X POST https://<host>:8081/api/v1/hosts -H 'Authorization: Bearer npme
 
 ### Versions, activation and rollback
 
-Every upload creates a new **version** with a number (1, 2, 3, ...), an optional label (the CLI and the generated GitHub workflow use the commit hash), the number of files, the size and the source (`upload`, `upload_url`, `push` or `release`). Versions are stored in `/data/sites/<site id>/versions/<version id>` and are never changed afterwards.
+Every upload creates a new **version** with a number (1, 2, 3, ...), an optional label (the CLI and the generated GitHub workflow use the commit hash), the number of files, the size and the source (`upload`, `upload_url`, `push`, `release` or `git`, see [Deploying from Git](#deploying-from-git)). Versions are stored in `/data/sites/<site id>/versions/<version id>` and are never changed afterwards.
 
 Exactly one version is **live** (the `current` version). A new upload becomes live at once, unless you turn off "Make live after upload" (`activate=false`, `--no-activate`); then you can check it and activate it later. Activating switches a link on disk in one step: nginx serves the new version with the next request, without a reload and without a moment where files are missing. **Roll back** makes the previous live version live again (409 `no_previous_version` when there is none). A site without a live version answers 404.
 
@@ -219,7 +220,7 @@ A site host gets no default uptime check, because nginx serves it and there is n
 
 ## Deploying sites
 
-There are six ways to get a build into a site. All of them end in the same version list, and every upload is in the audit log.
+There are six ways to get a build into a site. All of them end in the same version list, and every upload is in the audit log. npme can also build the site itself from a Git repository: see [Deploying from Git](#deploying-from-git).
 
 ### From the web UI
 
@@ -492,7 +493,7 @@ Health check, timeouts and restart policy apply at once. A changed start command
 
 ### Versions and builds
 
-Every upload is a new **version** with a number, an optional label, the source (`upload`, `upload_url` or `push`) and a status: `extracting`, then `building` (only with a build command), then `ready` or `failed` (with the stage `extract` or `build` and the error). Only a `ready` version can go live.
+Every upload is a new **version** with a number, an optional label, the source (`upload`, `upload_url`, `push` or `git`, see [Deploying from Git](#deploying-from-git)) and a status: `extracting`, then `building` (only with a build command), then `ready` or `failed` (with the stage `extract` or `build` and the error). Only a `ready` version can go live.
 
 - An upload is a `.zip`, `.tar.gz` (`.tgz`) or `.tar` of the app folder, at most 256 MiB (413 `body_too_large`), 2 GiB unpacked and 200 000 files. Leave `node_modules` and build output out: the build command creates them. A Node.js app needs `package.json` at the top or in the only top-level folder. A PHP archive that has only one top-level folder is unpacked from inside that folder, unless the folder is the document root (an archive with only `public/` keeps it). Symbolic links must point inside the archive; executable bits are kept. Hard links, devices, absolute paths and `..` reject the archive (422 `app_archive_invalid`). `dry_run=true` checks an archive without storing it.
 - The archive is unpacked by the app's user inside the sandbox, into `/data/apps/<app id>/versions/<version id>/app`.
@@ -587,6 +588,99 @@ npme measures every app every 5 seconds from `/proc`: the memory (`VmRSS`), CPU 
 - The scopes can be limited to single apps (**Only some apps**), except for creating apps, the runtimes, the protections and the apps settings, which need the scope on all apps. `apps:read`, `apps:write` and `apps:deploy` are normal scopes and part of the **AI agent** preset: such a token can run code inside the sandbox. That is what apps are for, and every change is in the audit log.
 
 Events: `app.crashed`, `app.crash_loop`, `app.memory_limit`, `app.deployed` and `app.deploy_failed` (see [Notifications](#rules)). Metrics: see [Metrics](#metrics).
+
+## Deploying from Git
+
+npme can deploy a static site or an app straight from a Git repository: connect the repository once, and every new commit on the production branch is fetched, built in the sandbox and deployed like an upload. Open the site or app, tab **Git**, and follow **Connect a repository** (repository, access, test, build, triggers, previews). **Builds** in the menu lists all builds with their live logs.
+
+- npme reads repositories with its own Git client (go-git). There is no `git` program in the image, npme never checks out a work tree and never runs anything from the repository as its own user. It fetches only the newest commit of the branch (a shallow fetch) into `/data/builds/.tmp` and unpacks the files with the same checks as an upload.
+- A repository that needs no install and no build step (for example an `index.html` at the top and no `package.json`) is deployed as it is. This works without apps mode.
+- Everything else (installing packages, running a build) runs repository code and needs the app sandbox, so it needs [apps mode](#turn-apps-on). Without it, such a build fails with 409 `apps_disabled`.
+- Sites get every commit of the production branch as a new version (source `git`, with a label such as `main@1a2b3c4: Fix the menu`); apps get a new version that goes live with a zero-downtime switch.
+
+### Access: public, deploy key or token
+
+- **Public repository**: the URL is enough (`https://github.com/octo-org/octo-site`).
+- **Deploy key** (SSH URLs such as `git@github.com:octo-org/octo-site.git` or `ssh://git@git.example.com:2222/octo-org/octo-site.git`): npme creates an Ed25519 key for the source and shows its public key. Add it to the repository as a read-only deploy key: GitHub **Settings → Deploy keys → Add deploy key** (leave "Allow write access" off), GitLab **Settings → Repository → Deploy keys**, Gitea and Forgejo **Settings → Deploy Keys**. **Rotate key** creates a new key; replace the old one in the repository.
+- **Access token** (https URLs): GitHub: a fine-grained personal access token for only this repository with **Contents: Read-only** (user name `x-access-token`). GitLab: a project access token or a deploy token with `read_repository` (a deploy token needs its user name). Gitea and Forgejo: a token with `read:repository` (your user name).
+- Keys and tokens are stored encrypted and never shown again (only the public key). A URL must not contain a user name or password.
+
+### SSH host keys
+
+The host keys of `github.com`, `gitlab.com`, `bitbucket.org` and `codeberg.org` are built into npme. For another SSH server, the test step shows the server's key fingerprint: compare it with the output of `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server (or the fingerprint your provider publishes) and click **Trust this key**. Only a logged-in user can trust a key, not an API token. When the server later presents another key, fetching stops with 409 `host_key_mismatch` until you trust the new key; the built-in keys cannot be changed.
+
+### Polling and webhooks
+
+- **Polling** (default): npme asks the server every 120 seconds for the newest commit of each branch (like `git ls-remote`) and builds a new one. Set 30 to 86400 seconds, or 0 for no polling. Polling needs no public address, so it also works for a server in your LAN.
+- **Webhook** ("Build on push"): the build starts at once when you push. The webhook URL is `https://<domain>/api/hooks/git/<id>` on every host that has the **Deploy endpoint** switch on (a proxy, static site, app or 404 host with a certificate). npme shows the URL and the secret once after saving; **Rotate webhook secret** makes a new one. Add it at your provider:
+  - GitHub: repository **Settings → Webhooks → Add webhook**, Payload URL, content type `application/json`, the secret, "Just the push event".
+  - GitLab: project **Settings → Webhooks → Add new webhook**, URL, the secret as **Secret token**, trigger "Push events". GitLab sends the token as it is (header `X-Gitlab-Token`), so keep the URL on HTTPS.
+  - Gitea and Forgejo: **Settings → Webhooks → Add Webhook**, target URL, method POST, content type `application/json`, the secret, trigger "Push events".
+- npme checks `X-Hub-Signature-256` (GitHub), `X-Gitea-Signature` and `X-Forgejo-Signature` (HMAC-SHA256) or `X-Gitlab-Token`; a wrong or missing signature answers 401 `webhook_signature_invalid`. A webhook is only a trigger: npme never builds the commit named in the payload, it fetches the branch head itself. At most 30 deliveries per source and minute are accepted (429 `rate_limited`), a body may have 5 MiB.
+- **Build now** on the Git tab (`POST /api/v1/git-sources/{id}/builds`) builds the current head at once.
+
+### What npme detects
+
+npme looks at the commit and makes a build plan; the build step of the wizard shows it before the first build.
+
+| Repository | Framework | Result |
+|---|---|---|
+| `composer.json` and `artisan` | `laravel` | PHP app (see below) |
+| `composer.json` | `php` | PHP app |
+| `next` with `output: 'export'` | `next-static` | static site from `out` |
+| `next` with `output: 'standalone'` | `next-standalone` | Node.js app (`node server.js` in `.next/standalone`) |
+| `next` | `next-server` | Node.js app (`next start`) |
+| `astro` (with `@astrojs/node` and `output: 'server'`) | `astro-static` (`astro-node`) | static site from `dist` (Node.js app) |
+| `@sveltejs/kit` with `adapter-node`, else | `sveltekit-node`, `sveltekit-static` | Node.js app, static site from `build` |
+| `nuxt` (with `nuxt generate` in the build script) | `nuxt-server` (`nuxt-static`) | Node.js app (static site from `.output/public`) |
+| `@docusaurus/core`, `vitepress`, `gatsby`, `react-scripts` | `docusaurus`, `vitepress`, `gatsby`, `cra` | static site from `build`, `docs/.vitepress/dist`, `public`, `build` |
+| `vite` | `vite` | static site from `dist` (or `outDir` of the Vite config) |
+| another `package.json` | `node` (apps with a `start` script) or `static` | Node.js app, or a static site from `dist` |
+| only `index.html` | `static` | static site, deployed without a build |
+
+A project that needs a server cannot be a static site: connect it to an app instead.
+
+- **Package manager**: the `packageManager` field of `package.json` (`npm`, `pnpm`, `yarn`, `bun`; Yarn 2 and newer is Yarn Berry), else the first lockfile from the project folder up (`pnpm-lock.yaml`, `bun.lock`/`bun.lockb`, `yarn.lock`, `package-lock.json`/`npm-shrinkwrap.json`), else npm. With a lockfile the install is frozen (`npm ci`, `pnpm install --frozen-lockfile`, `yarn install --frozen-lockfile` or `--immutable`, `bun install --frozen-lockfile`). The build runs the `build` script.
+- **pnpm, Yarn and Bun** are not part of Node.js. npme does not use corepack: it installs the wanted version with npm into the build cache (`$HOME/.npme/pm`) once and reuses it. The version comes from `packageManager` or a default (pnpm 10, or 8 and 7 for older lockfiles; Yarn 1.22.22; Yarn Berry 4; Bun 1). A hash in `packageManager` is ignored (npm checks the registry's integrity).
+- **Node.js version**: `.nvmrc` or `.node-version` (in the project folder or above), else `engines.node` in `package.json`, else the newest LTS. The version may be exact (`22.11.0`), partial (`22`, `22.11`, `22.x`), a range (`^22.11`, `~22.11`, `>=20`, `>=20 <24`, `20 - 22`, alternatives with `||`), `lts/*`, `lts/<codename>` or `node`/`latest`/`current`. npme takes the newest installed runtime that matches; when none matches and "Install the Node.js version the repository asks for" is on (default), it installs the newest matching release first. Node.js apps build with the app's runtime.
+- **Composer and Laravel**: a PHP project builds with the Composer of the app's PHP runtime: `composer install --no-dev --optimize-autoloader`. A Laravel project (with `artisan`) needs no settings: npme also installs and runs the Node.js build (Vite) when `package.json` has a `build` script, then runs `php artisan storage:link`. `storage` is kept across deploys (like uploads, see [Apps](#apps-nodejs-and-php)), so the link points to the kept folder.
+- **Overrides**: the build step of the wizard and **Edit** on the Git tab can set the project folder, framework, package manager and its version, Node.js version, install command (empty = no install), build command, output folder and, for apps, the start command ("Use the start command for the app" writes it into the app). Every field left empty is detected again for every commit.
+- **Monorepos**: set the project folder (`root_dir`, for example `apps/web`). Lockfile, `.nvmrc` and `packageManager` are searched from there up to the repository root, and the install runs in the folder of the lockfile.
+
+### Builds
+
+- **Sandbox**: builds run through the same launcher as apps (see [Security model](#security-model)): own user, seccomp filter, resource limits, Landlock where the kernel has it. A site build runs as the source's own build user, uid 210001 and higher (one per source; shown as numbers on the host). An app build runs as the app's user. The workspace is `/data/builds/<source id>` with `src` (the files), `home` (`HOME` with the package caches, kept) and `tmp`.
+- **Unraid**: builds work without Landlock: the build user, the seccomp filter (also no hard links) and the limits keep a build away from npme's data and other sources. pnpm and Bun copy files instead of hard-linking them, because hard links are blocked.
+- **One build at a time** in the whole instance, shared with app upload builds. Production builds run before preview builds; at most 50 git builds wait (503 `build_busy`). Builds run with nice 10 and are the first processes the kernel ends when memory runs out. The [memory guard](#memory) cancels a running site build before it stops an app.
+- **Network**: site builds may connect to ports 80, 443 and 53 (registries and DNS), app builds to the app's `connect_ports`.
+- **Environment**: `CI=true`, `NPME_BUILD=1`, `NPME_GIT_SHA`, `NPME_GIT_BRANCH`, `NPME_PREVIEW` (`1` in preview builds), `HOME`, `TMPDIR` and `PATH` with the runtime. Sites get their own build variables on the Git tab (**Build environment**, secret values are write-only); apps build with the app's environment.
+- **Limits** (Settings → Git builds): `timeout_minutes` 30 (1 to 180), `workspace_max_mb` 4096 (512 to 65536; files and `tmp` of a running build), `cache_max_mb` 2048 (0 to 65536; `home` is emptied after a build above it; **Clear cache** on the Git tab empties it at once), `repo_max_mb` 1024 (64 to 16384; the fetched commit). A single file in the repository may have at most 256 MiB, a commit at most 200 000 files, 2 GiB and 64 folder levels. With less than 1 GiB free on the data volume a build fails at `fetch`.
+- **Not supported**: Git submodules (skipped, the log says so), Git LFS (the pointer files are deployed) and dependencies fetched with Git (`git+https://…` in `package.json`, Composer `vcs` repositories): the sandbox has no `git`. Use registry packages instead.
+- After every build npme stops leftover processes of a site build and empties `src` and `tmp`. The last 100 builds of each source are kept.
+
+### Live logs and secrets
+
+Open a build on **Builds** to follow its log live (server-sent events, at most 8 streams, 3 per user or token) and download it. Every line has its stage: `fetch`, `prepare`, `runtime`, `install`, `build`, `package`, `deploy`, `done`. A log keeps at most 5 MiB, a line at most 16 KiB. REST: `GET /api/v1/builds/{id}/log` and `/log/stream`.
+
+npme replaces secrets in the log and in error texts with `***`: the values of secret build variables (sites) or secret app variables (apps), the access token and the webhook secret, and anything that looks like an npme token, a GitHub or GitLab token, a private key or a password in a URL. Values shorter than 6 characters are not replaced (they would damage normal text), so use longer secrets. A build that prints its secrets in another form (for example encoded) still shows them.
+
+### When a build fails
+
+The live version stays live. A failed production build sends `site.deploy_failed` or `app.deploy_failed` with the stage (`fetch`, `prepare`, `runtime`, `install`, `build`, `package`, `deploy`), the build number, branch and commit; the next successful deploy ends it. When npme cannot read the repository 3 times in a row (network, credentials, host key, a deleted branch), it sends `git.source_failed`; the next successful poll ends it. With "Deploy automatically" off, a successful build stores the version without making it live; activate it on the Versions tab.
+
+### Previews
+
+With "Preview versions of other branches" on, every branch that matches the branch patterns (default `*`; the production branch never) gets its own preview version, built from each new commit. Defaults: at most 10 previews per site (1 to 50) and 2 per app (1 to 5), deleted after 14 days without a commit (1 to 365).
+
+- **Address**: the branch name becomes a slug (lowercase, other characters become `-`, at most 40 characters, a short hash is added when two branches would get the same slug). A host with **Serve previews** on shows the previews instead of the live version: give it one wildcard domain such as `*.preview.example.com`, then `feature-x.preview.example.com` shows the branch `feature-x`. HTTPS needs a wildcard certificate, which Let's Encrypt only issues with DNS-01 (see [Certificates](#certificates-and-https)), and a wildcard DNS record. Preview hosts are limited to the network `local` by default; widen it on the host if others must see them.
+- **Cleanup**: a preview is deleted when its branch is deleted in the repository, after the days without a commit, or by hand (**Delete preview** on the Git tab). A deleted preview comes back with the next commit of its branch. **Promote** makes the preview's version the live version.
+- **Static-site previews** are plain files and work everywhere.
+- **App previews** run as extra instances of the app, each as its own user (taken from the app user range, so apps and previews together are at most 200), with their own `data`, `home` and `tmp` folders. They get only the app variables marked **Previews** on the Environment tab (production secrets stay out unless you mark them), start and stop with the app, and work on Unraid too. Their memory counts towards the app and the container memory guard; the app's own memory limits restart only the production instance.
+- Preview builds publish no events.
+
+### Scopes, REST and MCP
+
+Git sources, builds and previews follow the site or app they deploy to: reading needs `sites:read` or `apps:read`, connecting, changing, deleting a source, rotating keys and clearing the cache need `sites:write` or `apps:write`, starting and cancelling builds and deleting or promoting previews need `sites:deploy` or `apps:deploy`. Trusting a host key needs a logged-in user. The build settings need `settings:write`. REST: `/api/v1/git-sources` and `/api/v1/builds` (see the API docs); MCP: the **Git builds** tools in [MCP server](#mcp-server-ai-agents). The audit log records every change (`git_source.*`, `build.triggered`, `build.cancelled`, `build.cache_cleared`, `preview.deleted`, `settings.builds_updated`).
 
 ## Import from Nginx Proxy Manager
 
@@ -736,7 +830,7 @@ IP geolocation by DB-IP, https://db-ip.com, licensed CC BY 4.0. `npme` downloads
 
 ## Metrics
 
-`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the site metrics (`npme_site_deploys_total{source,result}` with source `upload`, `upload_url`, `push` or `release` and result `ok` or `failed`, `npme_site_release_checks_total{result}` with result `not_modified`, `unchanged`, `deployed`, `failed`, `rate_limited` or `skipped`, `npme_site_storage_bytes` for the stored versions of all sites), the app metrics (`npme_app_up{app}` is 1 while the app runs and is healthy, `npme_app_memory_bytes{app}`, `npme_app_cpu_ratio{app}` in cores, `npme_app_processes{app}`, `npme_app_restarts_total{app,reason}` with reason `crash`, `start_timeout`, `unhealthy` or `memory`, `npme_app_builds_total{result}` with result `ok` or `failed`, `npme_app_guard_stops_total`; `app` is the app name), the container memory (`npme_container_memory_working_set_bytes`, and `npme_container_memory_limit_bytes` when the container has a memory limit; cgroup v2 only), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
+`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes, `npme_nginx_up`, the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the site metrics (`npme_site_deploys_total{source,result}` with source `upload`, `upload_url`, `push`, `release` or `git` and result `ok` or `failed`, `npme_site_release_checks_total{result}` with result `not_modified`, `unchanged`, `deployed`, `failed`, `rate_limited` or `skipped`, `npme_site_storage_bytes` for the stored versions of all sites), the app metrics (`npme_app_up{app}` is 1 while the app runs and is healthy, `npme_app_memory_bytes{app}`, `npme_app_cpu_ratio{app}` in cores, `npme_app_processes{app}`, `npme_app_restarts_total{app,reason}` with reason `crash`, `start_timeout`, `unhealthy` or `memory`, `npme_app_builds_total{result}` with result `ok` or `failed`, `npme_app_guard_stops_total`; `app` is the app name), the git build metrics (`npme_builds_total{target,result}` with target `site` or `app` and result `succeeded`, `failed`, `cancelled` or `superseded`, `npme_build_duration_seconds{target}` (histogram), `npme_build_queue_length`, `npme_git_polls_total{result}` with result `unchanged`, `changed` or `failed`, `npme_git_webhooks_total{result}` with result `accepted`, `ignored`, `bad_signature`, `unknown` or `rate_limited`, `npme_previews{target}`), the container memory (`npme_container_memory_working_set_bytes`, and `npme_container_memory_limit_bytes` when the container has a memory limit; cgroup v2 only), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
 
 `/metrics` needs a session or a token with the `metrics:read` scope on all resources (included in the `analytics-readonly` preset). `NPME_METRICS_PUBLIC=1` serves it without authentication on the admin port only (`NPME_ADMIN_ALLOW` still applies); through an admin host, `/metrics` always needs `metrics:read`. When the admin port is limited to this machine (see [Security](#security)), scrape `https://<admin domain>/metrics` with a token instead.
 
@@ -793,12 +887,14 @@ A rule connects event types, an optional host filter and one or more channels. A
 | `app.memory_limit` | App memory limit | warning (level `warn`), critical (levels `limit` and `container`) | yes (hosts that serve the app) | app ID and level |
 | `app.deployed` | App deployed | info | yes (hosts that serve the app) | app ID and version ID |
 | `app.deploy_failed` | App deploy failed | warning | yes (hosts that serve the app) | app ID |
+| `git.source_failed` | Git repository unreachable | warning | yes (hosts that serve the site or app) | git source ID |
 
 - **Certificate order failed** covers issuing and renewal. **Certificate expiring** is checked every 6 hours; the **Notifications** card on the **Settings** page sets how many days before expiry it starts (1 to 60, default 14). Let's Encrypt certificates renew about 30 days before expiry, so this event means renewal has failed for weeks. Uploaded certificates are never renewed, so for them it is the main warning.
 - **Login from a new IP address** is sent when a user signs in from an address that this user has not used before (IPv6: another /64). The first login of a user and the first login after the upgrade are recorded without a message. Addresses unused for 365 days are forgotten.
 - **nginx reload failed** carries no nginx output, because messages can leave your network. Open Settings → nginx for the error. Its field `stage` is `config_test` (`nginx -t` rejected the new configuration) or `reload` (nginx did not load it).
-- **Site deployed** is sent for every new version, whatever its source. **Site deploy failed** is sent when an unattended deploy fails (the GitHub release poller; failed uploads report the error to whoever uploaded). It stops when the next deploy of this site works. See [Deploying sites](#deploying-sites).
-- **App crashed** is sent when an app exits, does not get healthy in time or stays unhealthy, and is restarted after a delay; it stops after 10 minutes healthy. **App crash loop** is sent after 5 crashes within 10 minutes (no more restarts until you start the app again); it stops with the next healthy start. **App memory limit** has the field `level`: `warn` (above `memory_warn_mb`, stops 10 % below), `limit` (restarted at `memory_limit_mb`) or `container` (stopped by the memory guard, stops when the app runs again). **App deployed** is sent for every version that goes live (also when a stopped app only gets a new active version). **App deploy failed** (stage `extract`, `build`, `start`, `health` or `switch`) says which version serves traffic now; it stops when the next deploy or restart of this app works. See [Apps](#apps-nodejs-and-php).
+- **Site deployed** is sent for every new version, whatever its source. **Site deploy failed** is sent when an unattended deploy fails: the GitHub release poller (stage `download`, `extract` or `activate`) or a git build of the production branch (stage `fetch`, `prepare`, `runtime`, `install`, `build`, `package` or `deploy`, with the fields `build_id`, `build_number`, `branch` and `commit`); failed uploads report the error to whoever uploaded. It stops when the next deploy of this site works. See [Deploying sites](#deploying-sites).
+- **App crashed** is sent when an app exits, does not get healthy in time or stays unhealthy, and is restarted after a delay; it stops after 10 minutes healthy. **App crash loop** is sent after 5 crashes within 10 minutes (no more restarts until you start the app again); it stops with the next healthy start. **App memory limit** has the field `level`: `warn` (above `memory_warn_mb`, stops 10 % below), `limit` (restarted at `memory_limit_mb`) or `container` (stopped by the memory guard, stops when the app runs again). **App deployed** is sent for every version that goes live (also when a stopped app only gets a new active version). **App deploy failed** (stage `extract`, `build`, `start`, `health` or `switch`, or for a git build of the production branch `fetch`, `prepare`, `runtime`, `install`, `build` or `package` with `build_id`, `build_number`, `branch` and `commit`) says which version serves traffic now; it stops when the next deploy or restart of this app works. See [Apps](#apps-nodejs-and-php).
+- **Git repository unreachable** is sent when npme could not read the repository of a git source 3 times in a row (network, credentials, host key or a deleted branch); the next successful poll ends it. Preview builds send no events. See [Deploying from Git](#deploying-from-git).
 - **Error spike**, **Error spike ended** and **IP addresses blocked** are described under [Error reporting](#spike-detection-and-incidents) and [Scanner blocker](#event-and-privacy).
 - A host filter only applies to event types that belong to hosts. Other events never match a rule that has a host filter. A rule whose hosts were all deleted matches nothing.
 
@@ -1091,10 +1187,11 @@ Tools by group (an agent only sees the tools its token allows):
 | Errors | `list_error_groups`, `list_errors`, `get_error_timeseries`, `list_error_incidents`, `get_error_settings`, `update_error_settings` |
 | Sites | `list_sites`, `get_site`, `create_site`, `update_site`, `delete_site`, `list_site_versions`, `activate_site_version`, `rollback_site`, `delete_site_version`, `create_site_upload_url`, `get_site_release_source`, `put_site_release_source`, `delete_site_release_source`, `check_site_release`, `get_site_workflow` |
 | Apps | `list_apps`, `get_app`, `create_app`, `update_app`, `delete_app`, `start_app`, `stop_app`, `restart_app`, `get_app_logs`, `put_app_env`, `list_app_versions`, `create_app_upload_url`, `build_app_version`, `get_app_build_log`, `activate_app_version`, `rollback_app`, `delete_app_version`, `get_app_resources`, `get_apps_system`, `get_apps_settings`, `update_apps_settings`, `list_runtimes`, `install_runtime`, `delete_runtime` |
+| Git builds | `list_git_sources`, `get_git_source`, `create_git_source`, `update_git_source`, `delete_git_source`, `rotate_git_source_key`, `test_git_source`, `detect_git_source`, `trigger_build`, `list_builds`, `get_build`, `get_build_log`, `cancel_build`, `list_previews`, `delete_preview`, `clear_build_cache`, `get_build_settings`, `update_build_settings` |
 | Scanner | `get_scanner_status`, `list_scanner_blocks`, `block_ip`, `unblock_ip`, `get_scanner_settings`, `update_scanner_settings` |
 | System | `list_audit`, `nginx_status`, `nginx_config`, `get_me`, `list_token_scopes` |
 
-Not available through MCP: tokens, login and sessions, the live view, CSV export, the NPM importer and Web Push subscriptions (they need a browser). Archive uploads (use `create_site_upload_url` or `create_app_upload_url` and let the agent upload with `curl`) and the live app log are not tools. Config export comes with a later phase.
+Not available through MCP: tokens, login and sessions, the live view, CSV export, the NPM importer and Web Push subscriptions (they need a browser). Archive uploads (use `create_site_upload_url` or `create_app_upload_url` and let the agent upload with `curl`), the live app log and the live build log are not tools. Trusting an SSH host key needs the web UI (a logged-in user); a new webhook secret needs the web UI or REST. Config export comes with a later phase.
 
 ### Token
 

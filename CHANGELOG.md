@@ -30,6 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Deploy apps by upload in the web UI, `POST /api/v1/apps/{id}/versions`, `npme deploy --app` (waits for the build), one-time upload URLs for AI agents and `POST /api/deploy?app=` (with `wait=true`) from GitHub Actions.
 - Events `app.crashed`, `app.crash_loop`, `app.memory_limit`, `app.deployed` and `app.deploy_failed`, metrics `npme_app_*` and `npme_container_memory_*`, and 24 MCP tools for apps and runtimes.
 - New environment variable `NPME_APPS` (`on` or `off`, default `off`).
+- Git deploys: connect a site or app to a Git repository (public, read-only deploy key or access token; built-in host keys for GitHub, GitLab, Bitbucket and Codeberg, confirmed fingerprints for other SSH servers). npme polls the production branch (every 2 minutes by default) or builds on push through webhooks of GitHub, GitLab, Gitea and Forgejo on hosts with the deploy endpoint. npme reads repositories with its own Git client; there is still no `git` in the image.
+- Auto-detection of the build: framework (Vite, Next.js, Astro, SvelteKit, Nuxt, Docusaurus, VitePress, Gatsby, Create React App, Node.js, PHP and Laravel), package manager (npm, pnpm, Yarn, Yarn Berry, Bun, installed without corepack), Node.js version (`.nvmrc`, `.node-version`, `engines`), output folder and start command, with overrides and a project folder for monorepos. Laravel works without settings.
+- Builds in the app sandbox (one at a time, nice 10, timeout, disk and cache limits, a build user per site source), live build logs with secret scrubbing, and the **Builds** page. A repository without a build step deploys without apps mode.
+- Preview versions of other branches on a wildcard preview host (`<branch>.preview.example.com`), for sites and apps (each app preview runs as its own user), deleted with the branch or after 14 days without a commit.
+- Event `git.source_failed`, metrics `npme_builds_total`, `npme_build_duration_seconds`, `npme_build_queue_length`, `npme_git_polls_total`, `npme_git_webhooks_total` and `npme_previews`, and 18 MCP tools for git sources, builds and previews.
 
 ### Changed
 
@@ -53,6 +58,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Notification rules with the event type `*` (all events) also match `site.deployed` and `site.deploy_failed`: a site that deploys on every commit sends one message per deploy.
 - The admin host's upload location (large body, no buffering) also covers site uploads, not only the NPM import.
 - Notification rules with the event type `*` (all events) also match the five app events (only sent while apps are on).
+- Upload builds of apps and git builds share one build slot: one build runs at a time in the whole instance.
+- Keeping `keep_versions` versions ignores preview versions: only production versions count and are deleted.
+- The memory guard cancels a running site build before it stops an app.
+- The deploy endpoint switch of a host also serves the git webhook `/api/hooks/git/<id>`.
+- `site.deploy_failed` and `app.deploy_failed` also report failed git builds (new stage values and the fields `build_id`, `build_number`, `branch`, `commit`). Notification rules with the event type `*` also match `git.source_failed`.
+- The apps flags use a stop timeout of 90 seconds (was 75): a running build stops before the apps.
 
 ## [0.1.0] - 2026-12-17
 
