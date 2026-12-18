@@ -13,6 +13,7 @@ import { formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { useRollbackSite, useSite, useSiteVersions, type Site } from "./api";
+import { GitTab } from "../git/GitTab";
 import { DeployTab } from "./DeployTab";
 import { SiteSettingsTab } from "./SiteSettingsTab";
 import { VersionsTab } from "./VersionsTab";
@@ -92,13 +93,14 @@ function RollbackButton({ site }: { site: Site }) {
 const tabs = [
   { value: "versions", label: "Versions", path: "" },
   { value: "deploy", label: "Deploy", path: "/deploy" },
+  { value: "git", label: "Git", path: "/git" },
   { value: "settings", label: "Settings", path: "/settings" },
 ];
 
 function Details({ site }: { site: Site }) {
   const can = useCan();
   const { pathname } = useLocation();
-  const current = pathname.endsWith("/deploy") ? "deploy" : pathname.endsWith("/settings") ? "settings" : "versions";
+  const current = pathname.endsWith("/deploy") ? "deploy" : pathname.endsWith("/git") ? "git" : pathname.endsWith("/settings") ? "settings" : "versions";
   const noHost = (site.host_ids ?? []).length === 0 && (site.domains ?? []).length === 0;
   return (
     <>
@@ -129,12 +131,12 @@ function Details({ site }: { site: Site }) {
           ))}
         </TabsList>
       </Tabs>
-      {current === "versions" ? <VersionsTab site={site} /> : current === "deploy" ? <DeployTab site={site} /> : <SiteSettingsTab key={site.id} site={site} />}
+      {current === "versions" ? <VersionsTab site={site} /> : current === "deploy" ? <DeployTab site={site} /> : current === "git" ? <GitTab key={site.id} kind="site" target={{ id: site.id, name: site.name }} /> : <SiteSettingsTab key={site.id} site={site} />}
     </>
   );
 }
 
-/** /sites/:id, /sites/:id/deploy and /sites/:id/settings (the tab follows the URL); refetched every 30 s. */
+/** /sites/:id, /sites/:id/deploy, /sites/:id/git and /sites/:id/settings (the tab follows the URL); refetched every 30 s. */
 export function SiteDetailPage() {
   const { id = "" } = useParams();
   const site = useSite(id);

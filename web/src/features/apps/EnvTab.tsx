@@ -47,7 +47,7 @@ function EnvRowFields({
   // A secret with the name of a stored secret keeps its value when the field stays empty (markStored).
   const keeps = row.secret && storedSecrets.has(row.name.trim());
   return (
-    <li className="grid gap-2 border-b border-line py-3 last:border-b-0 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto_auto] sm:items-start sm:gap-3">
+    <li className="grid gap-2 border-b border-line py-3 last:border-b-0 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto_auto_auto] sm:items-start sm:gap-3">
       <div className="min-w-0">
         <label htmlFor={`${id}-name`} className="sr-only">
           Name
@@ -98,6 +98,18 @@ function EnvRowFields({
         />
         <label htmlFor={`${id}-secret`} className="text-sm">
           Secret
+        </label>
+      </div>
+      <div className="flex h-9 items-center gap-2">
+        <Controller
+          control={form.control}
+          name={`rows.${index}.preview`}
+          render={({ field }) => (
+            <Checkbox id={`${id}-preview`} checked={!!field.value} disabled={disabled} onCheckedChange={(c) => field.onChange(c === true)} />
+          )}
+        />
+        <label htmlFor={`${id}-preview`} className="text-sm">
+          Previews
         </label>
       </div>
       <Button type="button" variant="ghost" size="icon" className="text-danger" aria-label={`Remove ${row.name || "variable"}`} onClick={onRemove} disabled={disabled}>
@@ -159,7 +171,7 @@ export function EnvTab({ app }: { app: App }) {
     <Card>
       <CardHeader
         title="Environment"
-        description="Variables of the app process. npme sets PORT, HOST, HOSTNAME, HOME, TMPDIR and PATH itself. Secret values are never shown again after saving."
+        description="Variables of the app process. npme sets PORT, HOST, HOSTNAME, HOME, TMPDIR and PATH itself. Secret values are never shown again after saving. “Previews”: preview versions from git branches get the variable too (default: production only)."
       />
       <CardContent>
         <form noValidate onSubmit={save} className="space-y-4">
@@ -181,10 +193,11 @@ export function EnvTab({ app }: { app: App }) {
           ) : (
             <fieldset disabled={!write} className="min-w-0">
               <legend className="sr-only">Variables</legend>
-              <div className="hidden gap-3 pb-1 text-xs font-medium text-muted sm:grid sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto_auto]">
+              <div className="hidden gap-3 pb-1 text-xs font-medium text-muted sm:grid sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto_auto_auto]">
                 <span>Name</span>
                 <span>Value</span>
                 <span className="w-[4.5rem]" />
+                <span className="w-[5.5rem]" />
                 <span className="w-9" />
               </div>
               <ul>
@@ -197,7 +210,7 @@ export function EnvTab({ app }: { app: App }) {
           <ProblemAlert problem={problem} />
           {write && (
             <div className="flex flex-wrap justify-between gap-2">
-              <Button type="button" variant="secondary" onClick={() => rows.append({ name: "", value: "", secret: false, stored: false })}>
+              <Button type="button" variant="secondary" onClick={() => rows.append({ name: "", value: "", secret: false, stored: false, preview: false })}>
                 <Plus aria-hidden />
                 Add variable
               </Button>

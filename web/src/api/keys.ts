@@ -78,4 +78,14 @@ export const qk = {
   appsSystem: ["system", "apps"] as const,
   appsSettings: ["settings", "apps"] as const,
   runtimes: ["runtimes"] as const,
+  /** Prefix of every git source query (list, source, previews). */
+  git: ["git-sources"] as const,
+  gitSources: (filter: Record<string, string>) => ["git-sources", "list", filter] as const,
+  gitSource: (id: string) => ["git-sources", id] as const,
+  gitPreviews: (id: string) => ["git-sources", id, "previews"] as const,
+  /** Prefix of every build query (list, build, log). */
+  buildsAll: ["builds"] as const,
+  builds: (filter: Record<string, string>) => ["builds", "list", filter] as const,
+  build: (id: string) => ["builds", id] as const,
+  buildsSettings: ["settings", "builds"] as const,
 };

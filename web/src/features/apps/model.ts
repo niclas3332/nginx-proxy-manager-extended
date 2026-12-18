@@ -3,22 +3,23 @@
 export { formatBytes } from "../../lib/format";
 
 /** One row of the environment editor. stored = a secret already saved: its value stays empty and is kept on save. */
-export type EnvRow = { name: string; value: string; secret: boolean; stored: boolean };
+export type EnvRow = { name: string; value: string; secret: boolean; stored: boolean; preview?: boolean };
 
 /**
  * Body of put-app-env. A secret row with stored && value === "" is sent without value, so the server keeps the
  * stored value. Throws on duplicate names (the server would store only one) and on a secret without a value that
  * cannot keep a stored one (the server would store an empty secret).
  */
-export function envBody(rows: EnvRow[]): { vars: { name: string; value?: string; secret: boolean }[] } {
+export function envBody(rows: EnvRow[]): { vars: { name: string; value?: string; secret: boolean; preview?: boolean }[] } {
   const seen = new Set<string>();
   const vars = rows.map((r) => {
     const name = r.name.trim();
     if (seen.has(name)) throw new Error(`${name} is listed twice.`);
     seen.add(name);
-    if (r.secret && r.stored && r.value === "") return { name, secret: true };
+    const preview = r.preview ? { preview: true } : {};
+    if (r.secret && r.stored && r.value === "") return { name, secret: true, ...preview };
     if (r.secret && r.value === "") throw new Error(`${name}: enter a value for this secret.`);
-    return { name, value: r.value, secret: r.secret };
+    return { name, value: r.value, secret: r.secret, ...preview };
   });
   return { vars };
 }
@@ -39,8 +40,8 @@ export function envValueError(row: EnvRow, storedSecrets: ReadonlySet<string>): 
 }
 
 /** Rows of the stored environment: plain values as get-app returns them, secrets stored (empty value = keep). */
-export function envRows(env: { name: string; secret: boolean; value: string }[]): EnvRow[] {
-  return env.map((e) => (e.secret ? { name: e.name, value: "", secret: true, stored: true } : { name: e.name, value: e.value, secret: false, stored: false }));
+export function envRows(env: { name: string; secret: boolean; value: string; preview?: boolean }[]): EnvRow[] {
+  return env.map((e) => (e.secret ? { name: e.name, value: "", secret: true, stored: true, preview: !!e.preview } : { name: e.name, value: e.value, secret: false, stored: false, preview: !!e.preview }));
 }
 
 export type StateTone = "ok" | "warn" | "bad" | "muted";

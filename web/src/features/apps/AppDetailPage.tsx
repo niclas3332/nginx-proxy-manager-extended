@@ -6,6 +6,7 @@ import { PageHeader } from "../../components/PageHeader";
 import { QueryState } from "../../components/QueryState";
 import { Button } from "../../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
+import { GitTab } from "../git/GitTab";
 import { useApp, useAppsSystem, type App } from "./api";
 import { StateBadge } from "./AppsPage";
 import { EnvTab } from "./EnvTab";
@@ -22,6 +23,7 @@ const tabs = [
   { value: "versions", label: "Versions", path: "/versions" },
   { value: "env", label: "Environment", path: "/env" },
   { value: "resources", label: "Resources", path: "/resources" },
+  { value: "git", label: "Git", path: "/git" },
   { value: "settings", label: "Settings", path: "/settings" },
 ] as const;
 
@@ -88,6 +90,8 @@ function Details({ app }: { app: App }) {
         <EnvTab key={app.id} app={app} />
       ) : current === "resources" ? (
         <ResourcesTab key={app.id} app={app} />
+      ) : current === "git" ? (
+        <GitTab key={app.id} kind="app" target={{ id: app.id, name: app.name }} />
       ) : current === "settings" ? (
         <AppSettingsTab key={app.id} app={app} />
       ) : null}
