@@ -10,7 +10,7 @@ import (
 )
 
 // ResetAdmin gives the admin account (the only user: the oldest by created_at) a new password, turns TOTP off,
-// deletes its passkeys and ends all its sessions, in one transaction. It returns ErrNotFound when no user exists.
+// deletes its passkeys, OIDC links and ends all its sessions, in one transaction. It returns ErrNotFound when no user exists.
 // It needs no master key: the sealed TOTP secret is deleted, not decrypted.
 func ResetAdmin(ctx context.Context, s *store.Store, password string) (User, error) {
 	if err := checkPassword(password); err != nil {
@@ -53,7 +53,7 @@ func ResetAdmin(ctx context.Context, s *store.Store, password string) (User, err
 		return User{}, err
 	}
 	u.CreatedAt = time.UnixMilli(created).UTC()
-	for _, q := range []string{"DELETE FROM passkeys WHERE user_id = ?", "DELETE FROM sessions WHERE user_id = ?"} {
+	for _, q := range []string{"DELETE FROM passkeys WHERE user_id = ?", "DELETE FROM oidc_links WHERE user_id = ?", "DELETE FROM sessions WHERE user_id = ?"} {
 		if _, err := tx.ExecContext(ctx, s.Rebind(q), u.ID); err != nil {
 			return User{}, err
 		}

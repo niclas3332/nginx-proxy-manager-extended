@@ -30,6 +30,11 @@ var (
 )
 
 const (
+	TokenKindAPI   = "api"
+	TokenKindOAuth = "oauth"
+)
+
+const (
 	tokenPrefix = "npme_"
 	idHexLen    = 32
 	secretLen   = 43
@@ -42,6 +47,8 @@ type Token struct {
 	LastUsedAt          *time.Time
 	LastUsedIP          string
 	Grants              []Grant
+	Kind                string `json:"kind"`
+	OAuthClientID       string `json:"oauth_client_id,omitempty"`
 }
 
 type Tokens struct {
@@ -160,12 +167,105 @@ func (t *Tokens) Create(ctx context.Context, creator Principal, name string, gra
 		return "", Token{}, err
 	}
 
-	tok := Token{ID: id, Name: name, CreatedBy: creator.UserID, CreatedAt: created, Grants: grants}
+	tok := Token{ID: id, Name: name, CreatedBy: creator.UserID, CreatedAt: created, Grants: grants, Kind: TokenKindAPI}
 	if expiresAt != nil {
 		e := expiresAt.UTC()
 		tok.ExpiresAt = &e
 	}
 	return tokenPrefix + id + "_" + secret, tok, nil
+}
+
+// CreateGrant stores an OAuth grant: a token row of kind "oauth" without a usable secret. Access and refresh
+// tokens of the grant live in oauth_tokens. The creator must cover every grant and the expiry follows the rules
+// of Create. With tx != nil it runs inside that transaction (SQLite has one connection).
+func (t *Tokens) CreateGrant(ctx context.Context, tx *sql.Tx, creator Principal, clientID, name string, grants []Grant, expiresAt time.Time) (Token, error) {
+	grants, err := normalize(grants)
+	if err != nil {
+		return Token{}, err
+	}
+	for _, g := range grants {
+		if !creator.Covers(g) {
+			return Token{}, ErrGrantExceedsOwn
+		}
+	}
+	if err := t.checkExpiry(creator, &expiresAt); err != nil {
+		return Token{}, err
+	}
+	uid, err := uuid.NewV7()
+	if err != nil {
+		return Token{}, err
+	}
+	id := hex.EncodeToString(uid[:])
+	// A random value nobody sees: no plaintext matches it, and Authenticate only accepts kind "api" anyway.
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return Token{}, err
+	}
+	created := t.now().UTC()
+	own := tx == nil
+	if own {
+		if tx, err = t.s.DB.BeginTx(ctx, nil); err != nil {
+			return Token{}, err
+		}
+		defer func() { _ = tx.Rollback() }()
+	}
+	if _, err := tx.ExecContext(ctx, t.s.Rebind(
+		"INSERT INTO api_tokens (id, name, secret_hash, created_by, created_at, expires_at, kind, oauth_client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"),
+		id, name, hashSecret(base64.RawURLEncoding.EncodeToString(raw)), creator.UserID, created.UnixMilli(),
+		expiresAt.UTC().UnixMilli(), TokenKindOAuth, clientID); err != nil {
+		return Token{}, err
+	}
+	for _, g := range grants {
+		if _, err := tx.ExecContext(ctx, t.s.Rebind(
+			"INSERT INTO token_grants (token_id, scope, resource_kind, resource_id) VALUES (?, ?, ?, ?)"),
+			id, string(g.Scope), string(g.Kind), g.ID); err != nil {
+			return Token{}, err
+		}
+	}
+	if own {
+		if err := tx.Commit(); err != nil {
+			return Token{}, err
+		}
+	}
+	e := expiresAt.UTC()
+	return Token{ID: id, Name: name, CreatedBy: creator.UserID, CreatedAt: created, ExpiresAt: &e, Grants: grants,
+		Kind: TokenKindOAuth, OAuthClientID: clientID}, nil
+}
+
+// PrincipalFor loads an active (not revoked, not expired) token row of any kind with its grants and records the
+// use like Authenticate. ErrTokenInvalid otherwise. The caller has already verified the secret.
+func (t *Tokens) PrincipalFor(ctx context.Context, tokenID, ip string) (Principal, error) {
+	var (
+		name, createdBy      string
+		expiresAt, revokedAt sql.NullInt64
+	)
+	err := t.s.DB.QueryRowContext(ctx, t.s.Rebind(
+		"SELECT name, created_by, expires_at, revoked_at FROM api_tokens WHERE id = ?"), tokenID).
+		Scan(&name, &createdBy, &expiresAt, &revokedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Principal{}, ErrTokenInvalid
+	}
+	if err != nil {
+		return Principal{}, err
+	}
+	now := t.now().UTC().UnixMilli()
+	if revokedAt.Valid || (expiresAt.Valid && expiresAt.Int64 <= now) {
+		return Principal{}, ErrTokenInvalid
+	}
+	grants, err := t.loadGrants(ctx, tokenID)
+	if err != nil {
+		return Principal{}, err
+	}
+	if _, err := t.s.DB.ExecContext(ctx, t.s.Rebind(
+		"UPDATE api_tokens SET last_used_at = ?, last_used_ip = ? WHERE id = ?"), now, ip, tokenID); err != nil {
+		return Principal{}, err
+	}
+	p := Principal{Kind: PrincipalToken, UserID: createdBy, TokenID: tokenID, Label: name, Grants: grants}
+	if expiresAt.Valid {
+		e := time.UnixMilli(expiresAt.Int64).UTC()
+		p.ExpiresAt = &e
+	}
+	return p, nil
 }
 
 func parseToken(plaintext string) (id, secret string, ok bool) {
@@ -214,7 +314,7 @@ func (t *Tokens) Authenticate(ctx context.Context, plaintext, ip string) (Princi
 		expiresAt, revokedAt  sql.NullInt64
 	)
 	err := t.s.DB.QueryRowContext(ctx, t.s.Rebind(
-		"SELECT name, secret_hash, created_by, expires_at, revoked_at FROM api_tokens WHERE id = ?"), id).
+		"SELECT name, secret_hash, created_by, expires_at, revoked_at FROM api_tokens WHERE id = ? AND kind = 'api'"), id).
 		Scan(&name, &hash, &createdBy, &expiresAt, &revokedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, ErrTokenInvalid
@@ -266,7 +366,7 @@ func (t *Tokens) Active(ctx context.Context, id string) error {
 // List returns all tokens that are not revoked, oldest first.
 func (t *Tokens) List(ctx context.Context) ([]Token, error) {
 	rows, err := t.s.DB.QueryContext(ctx, t.s.Rebind(
-		"SELECT id, name, created_by, created_at, expires_at, last_used_at, last_used_ip FROM api_tokens WHERE revoked_at IS NULL ORDER BY created_at, id"))
+		"SELECT id, name, created_by, created_at, expires_at, last_used_at, last_used_ip, kind, oauth_client_id FROM api_tokens WHERE revoked_at IS NULL ORDER BY created_at, id"))
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +378,7 @@ func (t *Tokens) List(ctx context.Context) ([]Token, error) {
 			exp, used sql.NullInt64
 			ip        sql.NullString
 		)
-		if err := rows.Scan(&tok.ID, &tok.Name, &tok.CreatedBy, &created, &exp, &used, &ip); err != nil {
+		if err := rows.Scan(&tok.ID, &tok.Name, &tok.CreatedBy, &created, &exp, &used, &ip, &tok.Kind, &tok.OAuthClientID); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}

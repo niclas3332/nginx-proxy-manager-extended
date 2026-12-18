@@ -6594,6 +6594,21 @@ components:
         - endpoint_hash
         - created_at
       type: object
+    OauthClientBody:
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        redirect_host:
+          description: Host of the client's first redirect URI
+          type: string
+      required:
+        - id
+        - name
+        - redirect_host
+      type: object
     OpenAccesslogImportInputBody:
       additionalProperties: false
       properties:
@@ -8981,6 +8996,12 @@ components:
             - "null"
         id:
           type: string
+        kind:
+          description: api = created here; oauth = granted to an MCP client through OAuth
+          enum:
+            - api
+            - oauth
+          type: string
         last_used_at:
           format: date-time
           type: string
@@ -8988,12 +9009,16 @@ components:
           type: string
         name:
           type: string
+        oauth_client:
+          $ref: "#/components/schemas/OauthClientBody"
+          description: The client of an oauth grant
       required:
         - id
         - name
         - created_by
         - created_at
         - grants
+        - kind
       type: object
     TokensOutputBody:
       additionalProperties: false

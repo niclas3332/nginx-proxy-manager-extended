@@ -221,3 +221,37 @@ func TestAuthenticateRejections(t *testing.T) {
 		}
 	})
 }
+
+func TestOAuthGrant(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		tk := NewTokens(s, func() time.Time { return fixedNow })
+		grants := []Grant{{ScopeAnalyticsRead, KindAll, "*"}}
+		exp := fixedNow.Add(time.Hour)
+		tok, err := tk.CreateGrant(ctx, nil, admin(), "client-1", "MCP client", grants, exp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		list, err := tk.List(ctx)
+		if err != nil || len(list) != 1 || list[0].Kind != TokenKindOAuth || list[0].OAuthClientID != "client-1" {
+			t.Fatalf("list: %+v %v", list, err)
+		}
+		if _, err := tk.Authenticate(ctx, "npme_"+tok.ID+"_"+strings.Repeat("a", 43), "192.0.2.1"); !errors.Is(err, ErrTokenInvalid) {
+			t.Fatalf("authenticate: %v", err)
+		}
+		p, err := tk.PrincipalFor(ctx, tok.ID, "192.0.2.1")
+		if err != nil || len(p.Grants) != 1 || !p.Can(ScopeAnalyticsRead, KindAll, "*") || p.ExpiresAt == nil {
+			t.Fatalf("principal: %+v %v", p, err)
+		}
+		creator := Principal{Kind: PrincipalToken, UserID: "u1", Grants: []Grant{{ScopeSitesRead, KindAll, "*"}}, ExpiresAt: &exp}
+		if _, err := tk.CreateGrant(ctx, nil, creator, "client-1", "x", grants, exp); !errors.Is(err, ErrGrantExceedsOwn) {
+			t.Fatalf("want ErrGrantExceedsOwn, got %v", err)
+		}
+		if err := tk.Revoke(ctx, tok.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tk.PrincipalFor(ctx, tok.ID, "192.0.2.1"); !errors.Is(err, ErrTokenInvalid) {
+			t.Fatalf("revoked: %v", err)
+		}
+	})
+}

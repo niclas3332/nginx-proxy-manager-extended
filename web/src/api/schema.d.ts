@@ -6863,6 +6863,12 @@ export interface components {
             /** Format: date-time */
             last_success_at?: string;
         };
+        OauthClientBody: {
+            id: string;
+            name: string;
+            /** @description Host of the client's first redirect URI */
+            redirect_host: string;
+        };
         OpenAccesslogImportInputBody: {
             /**
              * Format: uri
@@ -8115,10 +8121,17 @@ export interface components {
             expires_at?: string;
             grants: components["schemas"]["GrantBody"][] | null;
             id: string;
+            /**
+             * @description api = created here; oauth = granted to an MCP client through OAuth
+             * @enum {string}
+             */
+            kind: "api" | "oauth";
             /** Format: date-time */
             last_used_at?: string;
             last_used_ip?: string;
             name: string;
+            /** @description The client of an oauth grant */
+            oauth_client?: components["schemas"]["OauthClientBody"];
         };
         TokensOutputBody: {
             /**

@@ -84,6 +84,7 @@ func newLockedOutDB(t *testing.T, withUser bool) string {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
+		"INSERT INTO oidc_links (id, user_id, issuer, subject, created_at) VALUES ('ol-1', ?, 'https://idp.example.com', 'sub-1', 0)",
 		"UPDATE users SET totp_enabled = 1, totp_secret_enc = 'v1.sealed', totp_last_step = 7 WHERE id = ?",
 		"INSERT INTO passkeys (id, user_id, rp_id, credential_id, name, credential_json, created_at) VALUES ('pk-1', ?, 'npme.example.com', 'cred-1', 'Laptop', '{}', 0)",
 	} {
@@ -140,8 +141,8 @@ func TestResetAdmin(t *testing.T) {
 		if n := count(t, st, "SELECT COUNT(*) FROM users WHERE totp_enabled = 0 AND totp_secret_enc IS NULL AND totp_last_step = 0"); n != 1 {
 			t.Error("TOTP is still on")
 		}
-		if count(t, st, "SELECT COUNT(*) FROM sessions") != 0 || count(t, st, "SELECT COUNT(*) FROM passkeys") != 0 {
-			t.Error("sessions or passkeys left")
+		if count(t, st, "SELECT COUNT(*) FROM sessions") != 0 || count(t, st, "SELECT COUNT(*) FROM passkeys") != 0 || count(t, st, "SELECT COUNT(*) FROM oidc_links") != 0 {
+			t.Error("sessions, passkeys or OIDC links left")
 		}
 		if a := access(t, st); a != adminnet.AccessNetwork {
 			t.Errorf("access %q", a)

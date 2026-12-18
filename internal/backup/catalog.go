@@ -29,6 +29,7 @@ var SkipTables = map[string]string{
 	"notify_deliveries": "notification send queue",
 	"notify_dedup":      "notification repeat state",
 	"app_metrics":       "app memory samples",
+	"oauth_tokens":      "OAuth access and refresh tokens end with a restore",
 }
 
 // MergeTables are replaced by a merge on restore: nothing is deleted and backup rows are added when their key is new.

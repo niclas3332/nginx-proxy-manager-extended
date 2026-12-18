@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -80,14 +82,22 @@ type scopesOutput struct {
 }
 
 type tokenBody struct {
-	ID         string      `json:"id"`
-	Name       string      `json:"name"`
-	CreatedBy  string      `json:"created_by" doc:"ID of the user who created the token"`
-	CreatedAt  time.Time   `json:"created_at"`
-	ExpiresAt  *time.Time  `json:"expires_at,omitempty"`
-	LastUsedAt *time.Time  `json:"last_used_at,omitempty"`
-	LastUsedIP string      `json:"last_used_ip,omitempty"`
-	Grants     []grantBody `json:"grants"`
+	ID          string           `json:"id"`
+	Name        string           `json:"name"`
+	CreatedBy   string           `json:"created_by" doc:"ID of the user who created the token"`
+	CreatedAt   time.Time        `json:"created_at"`
+	ExpiresAt   *time.Time       `json:"expires_at,omitempty"`
+	LastUsedAt  *time.Time       `json:"last_used_at,omitempty"`
+	LastUsedIP  string           `json:"last_used_ip,omitempty"`
+	Grants      []grantBody      `json:"grants"`
+	Kind        string           `json:"kind" enum:"api,oauth" doc:"api = created here; oauth = granted to an MCP client through OAuth"`
+	OAuthClient *oauthClientBody `json:"oauth_client,omitempty" doc:"The client of an oauth grant"`
+}
+
+type oauthClientBody struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	RedirectHost string `json:"redirect_host" doc:"Host of the client's first redirect URI"`
 }
 
 type tokensOutput struct {
@@ -212,13 +222,18 @@ func registerTokens(h huma.API, d Deps) {
 			d.Log.Error("list tokens", "error", err)
 			return nil, internalError()
 		}
+		oauthClients, err := d.oauthClientBodies(ctx)
+		if err != nil {
+			d.Log.Error("list oauth clients", "error", err)
+			return nil, internalError()
+		}
 		out := &tokensOutput{}
 		out.Body.Tokens = make([]tokenBody, 0, len(tokens))
 		for _, t := range tokens {
 			out.Body.Tokens = append(out.Body.Tokens, tokenBody{
 				ID: t.ID, Name: t.Name, CreatedBy: t.CreatedBy, CreatedAt: t.CreatedAt,
 				ExpiresAt: t.ExpiresAt, LastUsedAt: t.LastUsedAt, LastUsedIP: t.LastUsedIP,
-				Grants: grantBodies(t.Grants),
+				Grants: grantBodies(t.Grants), Kind: t.Kind, OAuthClient: oauthClients[t.OAuthClientID],
 			})
 		}
 		return out, nil
@@ -319,4 +334,29 @@ func registerTokens(h huma.API, d Deps) {
 		d.record(ctx, p, in.ip, "token.revoked", "token", in.ID, map[string]any{"id": in.ID, "name": name})
 		return nil, nil
 	})
+}
+
+// oauthClientBodies loads the OAuth clients by ID for the token list.
+func (d Deps) oauthClientBodies(ctx context.Context) (map[string]*oauthClientBody, error) {
+	rows, err := d.Store.DB.QueryContext(ctx, "SELECT id, name, redirect_uris FROM oauth_clients")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]*oauthClientBody{}
+	for rows.Next() {
+		var b oauthClientBody
+		var uris string
+		if err := rows.Scan(&b.ID, &b.Name, &uris); err != nil {
+			return nil, err
+		}
+		var list []string
+		if json.Unmarshal([]byte(uris), &list) == nil && len(list) > 0 {
+			if u, err := url.Parse(list[0]); err == nil {
+				b.RedirectHost = u.Host
+			}
+		}
+		out[b.ID] = &b
+	}
+	return out, rows.Err()
 }
