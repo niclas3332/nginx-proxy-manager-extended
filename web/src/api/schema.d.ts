@@ -1385,6 +1385,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dns-credentials/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test a DNS credential
+         * @description Creates the TXT record _acme-challenge.<domain> with the stored values and removes it again (no propagation wait, at most 60 s). The result is stored and returned; a refused value is state invalid with the error, not an error answer. Without a domain and without a certificate that uses the credential the state is untested. At most 10 tests per minute (429 rate_limited); 503 issuance_busy while a certificate order holds the ACME lock.
+         */
+        post: operations["test-dns-credential"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dns-providers": {
         parameters: {
             query?: never;
@@ -1914,7 +1934,7 @@ export interface paths {
         put?: never;
         /**
          * Open NPM's MySQL/MariaDB or PostgreSQL database
-         * @description Reads NPM's database (read-only). The certificate files of the current session (upload or folder) are kept. Replaces the current session. The password is used for this connection only.
+         * @description Reads NPM's database (read-only). The certificate files of the current session (upload or folder) are kept. Replaces the current session. The password is used for this connection only. tls chooses the TLS mode; without it a private address connects as before (off) and any other address needs a verified TLS connection (verify).
          */
         post: operations["open-npm-import-database"];
         delete?: never;
@@ -5564,6 +5584,8 @@ export interface components {
             plan: components["schemas"]["Plan"];
         };
         DnsCredentialBody: {
+            /** @description Result of the last real test: a manual test, the background test after a save, the daily test, or a certificate order with this credential */
+            check: components["schemas"]["DnsCredentialCheckBody"];
             /** Format: date-time */
             created_at: string;
             /** @description Names of the settings that are set; the values are never returned */
@@ -5583,6 +5605,22 @@ export interface components {
             readonly $schema?: string;
             dns_credential: components["schemas"]["DnsCredentialBody"];
             dry_run: boolean;
+        };
+        DnsCredentialCheckBody: {
+            /**
+             * Format: date-time
+             * @description When the last test or certificate order ran
+             */
+            checked_at?: string;
+            /** @description Domain of the test record (_acme-challenge.<domain>) */
+            domain?: string;
+            /** @description Error of the provider (state invalid) or why nothing was tested (state untested), without credential values */
+            error?: string;
+            /**
+             * @description ok: a test record was created and removed; invalid: the provider refused (see error); untested: no test yet, or no domain to test with
+             * @enum {string}
+             */
+            state: "ok" | "invalid" | "untested";
         };
         DnsCredentialInputBody: {
             /**
@@ -6453,6 +6491,8 @@ export interface components {
             diff: string;
             dry_run: boolean;
             host: components["schemas"]["HostBody"];
+            /** @description Problems that do not stop the save (create and update only) */
+            warnings?: components["schemas"]["HostWarningBody"][] | null;
         };
         HostInputBody: {
             /**
@@ -6514,6 +6554,14 @@ export interface components {
             site_id: string;
             /** @description Single-page app: unknown paths show index.html */
             spa?: boolean;
+        };
+        HostWarningBody: {
+            /**
+             * @description certificate_mismatch: the certificate does not cover every domain of the host
+             * @example certificate_mismatch
+             */
+            code: string;
+            message: string;
         };
         HttpsCheckOutputBody: {
             /**
@@ -7716,6 +7764,8 @@ export interface components {
              * @example https://example.com/api/v1/schemas/OpenNPMImportDatabaseInputBody.json
              */
             readonly $schema?: string;
+            /** @description tls ca: the CA certificate(s) in PEM that signed the server certificate; used for this connection only */
+            ca_pem?: string;
             /**
              * @description mysql (also MariaDB) or postgres
              * @enum {string}
@@ -7728,6 +7778,11 @@ export interface components {
             password: string;
             /** Format: int64 */
             port: number;
+            /**
+             * @description off: no verified TLS (MySQL plain, PostgreSQL tries TLS without checking it); verify: TLS checked against the system roots; ca: TLS checked against ca_pem; skip_verify: TLS without any check (insecure). Default: off for a private address (private ranges, loopback, a container name), verify otherwise
+             * @enum {string}
+             */
+            tls?: "off" | "verify" | "ca" | "skip_verify";
             user: string;
         };
         OpenNPMImportPathInputBody: {
@@ -8929,6 +8984,28 @@ export interface components {
             };
             /** @description off, starting (no sync yet), ok or failing (the current blocks stay) */
             state: string;
+        };
+        TestDNSCredentialInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/TestDNSCredentialInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description Domain to create the test record for; a leading *. is dropped. Default: the first domain of a certificate that uses the credential
+             * @example example.com
+             */
+            domain?: string;
+        };
+        TestDNSCredentialOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/TestDNSCredentialOutputBody.json
+             */
+            readonly $schema?: string;
+            check: components["schemas"]["DnsCredentialCheckBody"];
         };
         TestGitSourceOutputBody: {
             /**
@@ -13283,6 +13360,44 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DnsCredentialChangeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "test-dns-credential": {
+        parameters: {
+            query?: {
+                /** @description Check the request and return the stored check without testing */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TestDNSCredentialInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestDNSCredentialOutputBody"];
                 };
             };
             /** @description Error */

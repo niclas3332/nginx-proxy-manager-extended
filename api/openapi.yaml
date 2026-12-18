@@ -3246,6 +3246,9 @@ components:
     DnsCredentialBody:
       additionalProperties: false
       properties:
+        check:
+          $ref: "#/components/schemas/DnsCredentialCheckBody"
+          description: "Result of the last real test: a manual test, the background test after a save, the daily test, or a certificate order with this credential"
         created_at:
           format: date-time
           type: string
@@ -3270,6 +3273,7 @@ components:
         - name
         - provider
         - fields
+        - check
         - created_at
         - updated_at
       type: object
@@ -3290,6 +3294,29 @@ components:
       required:
         - dns_credential
         - dry_run
+      type: object
+    DnsCredentialCheckBody:
+      additionalProperties: false
+      properties:
+        checked_at:
+          description: When the last test or certificate order ran
+          format: date-time
+          type: string
+        domain:
+          description: Domain of the test record (_acme-challenge.<domain>)
+          type: string
+        error:
+          description: Error of the provider (state invalid) or why nothing was tested (state untested), without credential values
+          type: string
+        state:
+          description: "ok: a test record was created and removed; invalid: the provider refused (see error); untested: no test yet, or no domain to test with"
+          enum:
+            - ok
+            - invalid
+            - untested
+          type: string
+      required:
+        - state
       type: object
     DnsCredentialInputBody:
       additionalProperties: false
@@ -4899,6 +4926,13 @@ components:
           type: boolean
         host:
           $ref: "#/components/schemas/HostBody"
+        warnings:
+          description: Problems that do not stop the save (create and update only)
+          items:
+            $ref: "#/components/schemas/HostWarningBody"
+          type:
+            - array
+            - "null"
       required:
         - host
         - diff
@@ -5012,6 +5046,20 @@ components:
           type: boolean
       required:
         - site_id
+      type: object
+    HostWarningBody:
+      additionalProperties: false
+      properties:
+        code:
+          description: "certificate_mismatch: the certificate does not cover every domain of the host"
+          examples:
+            - certificate_mismatch
+          type: string
+        message:
+          type: string
+      required:
+        - code
+        - message
       type: object
     HttpsCheckOutputBody:
       additionalProperties: false
@@ -7391,6 +7439,10 @@ components:
           format: uri
           readOnly: true
           type: string
+        ca_pem:
+          description: "tls ca: the CA certificate(s) in PEM that signed the server certificate; used for this connection only"
+          maxLength: 65536
+          type: string
         engine:
           description: mysql (also MariaDB) or postgres
           enum:
@@ -7414,6 +7466,14 @@ components:
           maximum: 65535
           minimum: 1
           type: integer
+        tls:
+          description: "off: no verified TLS (MySQL plain, PostgreSQL tries TLS without checking it); verify: TLS checked against the system roots; ca: TLS checked against ca_pem; skip_verify: TLS without any check (insecure). Default: off for a private address (private ranges, loopback, a container name), verify otherwise"
+          enum:
+            - "off"
+            - verify
+            - ca
+            - skip_verify
+          type: string
         user:
           maxLength: 256
           type: string
@@ -9685,6 +9745,38 @@ components:
         - decisions
         - addresses
         - skipped
+      type: object
+    TestDNSCredentialInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/TestDNSCredentialInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        domain:
+          description: "Domain to create the test record for; a leading *. is dropped. Default: the first domain of a certificate that uses the credential"
+          examples:
+            - example.com
+          maxLength: 253
+          type: string
+      type: object
+    TestDNSCredentialOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/TestDNSCredentialOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        check:
+          $ref: "#/components/schemas/DnsCredentialCheckBody"
+      required:
+        - check
       type: object
     TestGitSourceOutputBody:
       additionalProperties: false
@@ -15671,6 +15763,47 @@ paths:
       summary: Update a DNS credential
       tags:
         - dns-credentials
+  /api/v1/dns-credentials/{id}/test:
+    post:
+      description: Creates the TXT record _acme-challenge.<domain> with the stored values and removes it again (no propagation wait, at most 60 s). The result is stored and returned; a refused value is state invalid with the error, not an error answer. Without a domain and without a certificate that uses the credential the state is untested. At most 10 tests per minute (429 rate_limited); 503 issuance_busy while a certificate order holds the ACME lock.
+      operationId: test-dns-credential
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Check the request and return the stored check without testing
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the request and return the stored check without testing
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TestDNSCredentialInputBody"
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TestDNSCredentialOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Test a DNS credential
+      tags:
+        - dns-credentials
   /api/v1/dns-providers:
     get:
       description: The providers that can answer the ACME DNS-01 challenge, with the settings each one needs.
@@ -17072,7 +17205,7 @@ paths:
         - import
   /api/v1/import/npm/database:
     post:
-      description: Reads NPM's database (read-only). The certificate files of the current session (upload or folder) are kept. Replaces the current session. The password is used for this connection only.
+      description: Reads NPM's database (read-only). The certificate files of the current session (upload or folder) are kept. Replaces the current session. The password is used for this connection only. tls chooses the TLS mode; without it a private address connects as before (off) and any other address needs a verified TLS connection (verify).
       operationId: open-npm-import-database
       requestBody:
         content:
