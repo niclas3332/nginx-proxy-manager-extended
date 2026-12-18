@@ -3,6 +3,7 @@ package builds
 import (
 	"archive/tar"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -440,4 +441,27 @@ func TestPipeline(t *testing.T) {
 		}
 	})
 
+}
+
+func TestEnsureWorkspaceRetriesChown(t *testing.T) {
+	p := &Pipeline{BuildsDir: filepath.Join(t.TempDir(), "builds")}
+	src, tg := Source{ID: "src1"}, Target{Kind: TargetSite, UID: 210001}
+	p.Chown = func(string, int, int) error { return errors.New("interrupted") }
+	if _, err := p.ensureWorkspace(context.Background(), src, tg); err == nil {
+		t.Fatal("chown error not returned")
+	}
+	var chowned []string
+	p.Chown = func(path string, uid, gid int) error {
+		if uid != 210001 || gid != 210001 {
+			t.Errorf("chown %s to %d:%d", path, uid, gid)
+		}
+		chowned = append(chowned, filepath.Base(path))
+		return nil
+	}
+	if _, err := p.ensureWorkspace(context.Background(), src, tg); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(chowned, []string{"src", "home", "tmp"}) {
+		t.Errorf("chowned %v", chowned)
+	}
 }

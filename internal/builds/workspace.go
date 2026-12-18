@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 // repoDir is the folder inside Workspace.Src that holds the extracted tree: sites.Extract creates its destination
@@ -36,7 +37,7 @@ func (p *Pipeline) chown(path string, uid, gid int) error {
 
 // ensureWorkspace creates the folders of a source's workspace that are missing: <BuildsDir> (0711, so build uids
 // can pass through to their own workspace), <BuildsDir>/.tmp (0700), the root <source id> (npme, 0711) and src, home,
-// tmp (0700, given to the build uid once when created; existing folders are never chowned again).
+// tmp (0700, given to the build uid when created or when an existing one is not owned by it).
 func (p *Pipeline) ensureWorkspace(ctx context.Context, src Source, t Target) (ws Workspace, err error) {
 	if src.ID == "" || strings.ContainsAny(src.ID, `/\`) || strings.HasPrefix(src.ID, ".") || src.ID == "logs" {
 		return Workspace{}, fmt.Errorf("builds: invalid source id %q", src.ID)
@@ -58,17 +59,35 @@ func (p *Pipeline) ensureWorkspace(ctx context.Context, src Source, t Target) (w
 		}
 	}
 	for _, d := range []string{ws.Src, ws.Home, ws.Tmp} {
-		created, err := mkdir(d, 0o700)
-		if err != nil {
+		if _, err := mkdir(d, 0o700); err != nil {
 			return Workspace{}, err
 		}
-		if created {
+		// Also an existing folder not owned by the build uid (an earlier chown failed or was interrupted): npme
+		// still owns it, so it can set the mode before it gives it away.
+		if owner := ownerOf(d); owner != t.UID {
+			if owner == os.Getuid() {
+				if err := os.Chmod(d, 0o700); err != nil {
+					return Workspace{}, fmt.Errorf("builds: %w", err)
+				}
+			}
 			if err := p.chown(d, t.UID, t.UID); err != nil {
 				return Workspace{}, fmt.Errorf("builds: chown %s: %w", d, err)
 			}
 		}
 	}
 	return ws, nil
+}
+
+// ownerOf returns the owner uid of path (not following a link), or -1.
+func ownerOf(path string) int {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return -1
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return int(st.Uid)
+	}
+	return -1
 }
 
 // mkdir creates path with mode (chmod after mkdir: the umask must not change it) and reports whether it did. An
