@@ -295,19 +295,38 @@ type checkOutcome struct {
 // the schedule, enabled and the skip of a failing release. A check of the same site that runs already gives
 // ErrDeployInProgress. When ctx ends during the check nothing is stored.
 func (s *Service) checkSource(ctx context.Context, a Actor, siteID string, manual bool) (CheckResult, error) {
+	release, err := s.claimCheck(siteID)
+	if err != nil {
+		return CheckResult{}, err
+	}
+	defer release()
+	return s.runClaimedCheck(ctx, a, siteID, manual)
+}
+
+// claimCheck marks a release check of the site as running; ErrDeployInProgress when one runs already.
+func (s *Service) claimCheck(siteID string) (release func(), err error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.checking[siteID] {
-		s.mu.Unlock()
-		return CheckResult{}, ErrDeployInProgress
+		return nil, ErrDeployInProgress
 	}
 	s.checking[siteID] = true
-	s.mu.Unlock()
-	defer func() {
+	return func() {
 		s.mu.Lock()
 		delete(s.checking, siteID)
 		s.mu.Unlock()
-	}()
+	}, nil
+}
 
+// CheckRunning reports whether a release check of the site runs now (poller or Check now).
+func (s *Service) CheckRunning(siteID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.checking[siteID]
+}
+
+// runClaimedCheck is checkSource for a caller that holds the site's check claim.
+func (s *Service) runClaimedCheck(ctx context.Context, a Actor, siteID string, manual bool) (CheckResult, error) {
 	rs, ok, err := s.repo.ReleaseSource(ctx, s.st.DB, siteID)
 	if err != nil {
 		return CheckResult{}, err

@@ -146,6 +146,10 @@ type Service struct {
 	checking map[string]bool // site ID → a release check runs
 	checks   []time.Time     // manual release checks of the last minute
 
+	runCtx      context.Context          // ctx of Run: async release checks end with it (set under mu)
+	asyncChecks map[string]*ReleaseCheck // check ID → async "Check now" (under mu)
+	asyncWG     sync.WaitGroup
+
 	mu    sync.Mutex
 	busy  map[string]bool        // site ID → a deploy or delete runs
 	locks map[string]*sync.Mutex // site ID → short mutex
@@ -190,14 +194,18 @@ func New(o Options) *Service {
 		gh:      newGitHubClient(o.GitHubBaseURL, o.HTTPClient, o.Version, o.Now),
 		uploads: NewUploadURLs(o.Now),
 		slots:   make(chan struct{}, maxDeploys), busy: map[string]bool{}, locks: map[string]*sync.Mutex{},
-		checking: map[string]bool{}, lockHook: lockfile.NopHook{},
+		checking: map[string]bool{}, lockHook: lockfile.NopHook{}, asyncChecks: map[string]*ReleaseCheck{},
 	}
 }
 
 // Run runs the background work of the sites until ctx ends: the GitHub release poller (every 30 s) and the sweeper
-// of expired upload URLs (every minute). A release download in flight is cancelled with ctx and its temporary
-// files are removed.
+// of expired upload URLs (every minute). A release download in flight (also of an async "Check now") is cancelled
+// with ctx and its temporary files are removed; Run returns after the async checks ended.
 func (s *Service) Run(ctx context.Context) {
+	s.mu.Lock()
+	s.runCtx = ctx
+	s.mu.Unlock()
+	defer s.asyncWG.Wait() // async release checks end with ctx
 	t := time.NewTicker(pollInterval)
 	defer t.Stop()
 	sweep := time.NewTicker(time.Minute)

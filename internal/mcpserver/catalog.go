@@ -169,6 +169,7 @@ var catalog = []catalogEntry{
 	{op: "put-site-release-source", notes: []string{noteReplace}},
 	{op: "delete-site-release-source", notes: []string{noteDelete}},
 	{op: "check-site-release"},
+	{op: "get-site-release-check"},
 	{op: "get-site-workflow"},
 	{op: "get-sites-settings"},
 	{op: "update-sites-settings", notes: []string{noteReplace}},

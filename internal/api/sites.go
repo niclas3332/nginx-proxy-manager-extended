@@ -186,6 +186,7 @@ type releaseStatusBody struct {
 	Failures         int       `json:"failures" doc:"Failed tries of the newest release; the poller skips it after 3 (check-site-release tries again)"`
 	LastError        string    `json:"last_error"`
 	RateLimitedUntil time.Time `json:"rate_limited_until,omitzero" doc:"GitHub's rate limit: no request before this time"`
+	Running          bool      `json:"running" doc:"A check (poller or check-site-release) runs now"`
 }
 
 type releaseSourceBody struct {
@@ -527,15 +528,34 @@ type dryRunOutput struct {
 	}
 }
 
+type checkReleaseInput struct {
+	clientInfo
+	ID     string `path:"id" doc:"Site ID or name"`
+	DryRun bool   `query:"dry_run" doc:"Check the change without saving it"`
+	Async  bool   `query:"async" doc:"Answer 202 with check_id at once; the check runs on. Poll get-site-release-check for the outcome"`
+}
+
 type checkReleaseOutput struct {
-	Body struct {
-		Result  string       `json:"result" doc:"not_modified, unchanged, deployed, failed, rate_limited or skipped; empty in a dry run"`
+	Status int
+	Body   struct {
+		Result  string       `json:"result" doc:"not_modified, unchanged, deployed, failed, rate_limited or skipped; empty in a dry run and while the check runs"`
 		Tag     string       `json:"tag" doc:"Tag of the newest release"`
 		Version *versionBody `json:"version,omitempty" doc:"The stored version when result is deployed"`
 		Error   string       `json:"error"`
 		DryRun  bool         `json:"dry_run"`
+		CheckID string       `json:"check_id" doc:"ID of the check for get-site-release-check; empty in a dry run"`
+		Running bool         `json:"running" doc:"The check still runs (202): poll get-site-release-check with check_id"`
 	}
 }
+
+type releaseCheckInput struct {
+	ID      string `path:"id" doc:"Site ID or name"`
+	CheckID string `path:"check" doc:"check_id of check-site-release"`
+}
+
+// releaseCheckMargin: check-site-release waits for its check when the request has a deadline (an MCP call
+// ends after 55 s): it answers 202 with check_id this long before the deadline.
+const releaseCheckMargin = 5 * time.Second
 
 type siteWorkflowInput struct {
 	ID             string `path:"id" doc:"Site ID or name"`
@@ -910,6 +930,7 @@ func registerSites(h huma.API, d Deps) {
 		}
 		out := &releaseSourceOutput{}
 		out.Body.ReleaseSource = releaseSourceResponse(rs)
+		out.Body.ReleaseSource.Status.Running = d.Sites.CheckRunning(site.ID)
 		return out, nil
 	})
 
@@ -953,22 +974,20 @@ func registerSites(h huma.API, d Deps) {
 		return out, nil
 	})
 
-	Register(h, huma.Operation{
-		OperationID: "check-site-release", Method: http.MethodPost, Path: "/api/v1/sites/{id}/release-source/check",
-		Summary: "Check GitHub for a new release now", Tags: []string{tag},
-		Description: "Asks GitHub for the newest release and deploys it when it is new, also when the source is disabled or skips a " +
-			"failing release. At most 10 checks per minute in the instance (429 rate_limited).",
-	}, OpMeta{Scope: deploy}, func(ctx context.Context, in *siteMutateInput) (*checkReleaseOutput, error) {
-		site, err := siteFor(ctx, d, in.ID, deploy)
-		if err != nil {
-			return nil, err
+	// checkOut fills the answer of a check: 202 while it runs, else its outcome (an error of the check itself is the
+	// problem, as before the check ran in the background).
+	checkOut := func(ctx context.Context, site sites.Site, c sites.ReleaseCheck) (*checkReleaseOutput, error) {
+		out := &checkReleaseOutput{Status: http.StatusOK}
+		out.Body.CheckID, out.Body.Running = c.ID, c.Running
+		if c.Running {
+			out.Status = http.StatusAccepted
+			return out, nil
 		}
-		res, err := d.Sites.CheckRelease(ctx, siteActor(ctx, in.ip), site.ID, in.DryRun)
-		if err != nil {
-			return nil, siteError(ctx, d.Log, err)
+		if c.Err != nil {
+			return nil, siteError(ctx, d.Log, c.Err)
 		}
-		out := &checkReleaseOutput{}
-		out.Body.Result, out.Body.Tag, out.Body.Error, out.Body.DryRun = res.Result, res.Tag, res.Error, in.DryRun
+		res := c.Result
+		out.Body.Result, out.Body.Tag, out.Body.Error = res.Result, res.Tag, res.Error
 		if res.Version != nil {
 			cur, err := d.Sites.Resolve(ctx, site.ID)
 			if err != nil {
@@ -978,6 +997,69 @@ func registerSites(h huma.API, d Deps) {
 			out.Body.Version = &v
 		}
 		return out, nil
+	}
+
+	Register(h, huma.Operation{
+		OperationID: "check-site-release", Method: http.MethodPost, Path: "/api/v1/sites/{id}/release-source/check",
+		Summary: "Check GitHub for a new release now", Tags: []string{tag},
+		Description: "Asks GitHub for the newest release and deploys it when it is new, also when the source is disabled or skips a " +
+			"failing release. At most 10 checks per minute in the instance (429 rate_limited). The check runs on in the background: " +
+			"with async=true the answer is 202 with check_id at once; otherwise the request waits for the outcome, and a request " +
+			"with a deadline (an MCP call ends after 55 seconds) answers 202 with check_id shortly before it. Poll " +
+			"get-site-release-check with check_id until running is false.",
+	}, OpMeta{Scope: deploy}, func(ctx context.Context, in *checkReleaseInput) (*checkReleaseOutput, error) {
+		site, err := siteFor(ctx, d, in.ID, deploy)
+		if err != nil {
+			return nil, err
+		}
+		if in.DryRun {
+			res, err := d.Sites.CheckRelease(ctx, siteActor(ctx, in.ip), site.ID, true)
+			if err != nil {
+				return nil, siteError(ctx, d.Log, err)
+			}
+			out := &checkReleaseOutput{Status: http.StatusOK}
+			out.Body.Result, out.Body.DryRun = res.Result, true
+			return out, nil
+		}
+		c, err := d.Sites.StartCheck(ctx, siteActor(ctx, in.ip), site.ID)
+		if err != nil {
+			return nil, siteError(ctx, d.Log, err)
+		}
+		if !in.Async {
+			var wait <-chan time.Time
+			if dl, ok := ctx.Deadline(); ok {
+				t := time.NewTimer(max(time.Until(dl)-releaseCheckMargin, 0))
+				defer t.Stop()
+				wait = t.C
+			}
+			select {
+			case <-c.Done():
+			case <-wait:
+			case <-ctx.Done():
+			}
+			if cur, ok := d.Sites.CheckStatus(site.ID, c.ID); ok {
+				c = cur
+			}
+		}
+		return checkOut(ctx, site, c)
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "get-site-release-check", Method: http.MethodGet, Path: "/api/v1/sites/{id}/release-source/checks/{check}",
+		Summary: "Get the outcome of a release check", Tags: []string{tag},
+		Description: "202 with running true while the check of check-site-release runs, then 200 with its outcome. Checks are " +
+			"kept 15 minutes after they ended (404 not_found afterwards).",
+	}, OpMeta{Scope: deploy}, func(ctx context.Context, in *releaseCheckInput) (*checkReleaseOutput, error) {
+		site, err := siteFor(ctx, d, in.ID, deploy)
+		if err != nil {
+			return nil, err
+		}
+		c, ok := d.Sites.CheckStatus(site.ID, in.CheckID)
+		if !ok {
+			return nil, Err(http.StatusNotFound, "not_found", "There is no release check with this ID for this site.",
+				"Checks are kept 15 minutes after they ended. Start a new one with check-site-release.")
+		}
+		return checkOut(ctx, site, c)
 	})
 
 	Register(h, huma.Operation{

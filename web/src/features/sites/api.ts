@@ -163,11 +163,20 @@ export function useDeleteReleaseSource() {
   });
 }
 
-/** Asks GitHub now; 429 rate_limited after 10 checks per minute in the instance. */
+/**
+ * Asks GitHub now; 429 rate_limited after 10 checks per minute in the instance. The check runs in the background on the
+ * server (a large asset may take minutes): it starts with async=true and polls the check every 2 s until it ended.
+ */
 export function useCheckRelease() {
   return useMutation({
-    mutationFn: async (id: string): Promise<CheckResult> =>
-      unwrap(await api.POST("/api/v1/sites/{id}/release-source/check", { params: { path: { id } } })),
+    mutationFn: async (id: string): Promise<CheckResult> => {
+      let r = unwrap(await api.POST("/api/v1/sites/{id}/release-source/check", { params: { path: { id }, query: { async: true } } }));
+      while (r.running) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        r = unwrap(await api.GET("/api/v1/sites/{id}/release-source/checks/{check}", { params: { path: { id, check: r.check_id } } }));
+      }
+      return r;
+    },
     onSettled: invalidateSites,
   });
 }

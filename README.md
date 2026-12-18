@@ -322,7 +322,7 @@ npme polls the GitHub releases of a repository and deploys the newest one. No in
 - `interval_minutes`: default 5 minutes with a token and 10 without. Minimum 2 with a token and 10 without. GitHub allows 60 requests per hour and address without a token; npme uses at most 40 of them for all sites together and shows the status `rate_limited` when waiting. A repeated check costs almost nothing when nothing changed (`ETag`).
 - The workflow of the **Pull** variant (`permissions: contents: write`, no secret) builds the project and creates a release with the archive for every push. These releases accumulate in your repository; delete old ones yourself.
 - npme verifies the `digest` GitHub reports for the asset. A release that fails 3 times is skipped until a new release appears or you press **Check now** (`POST /sites/{site}/release-source/check`, 10 per minute). A release asset that GitHub still shows as uploading counts as a failure.
-- **Check now** downloads and deploys inside the request. An MCP request ends after 55 seconds, so `check_site_release` can stop before a very large asset is deployed: use the web UI or REST for it, or wait for the poller.
+- **Check now** runs in the background, so a large asset is downloaded and deployed to the end. `POST /sites/{site}/release-source/check?async=true` answers 202 with `check_id` at once; without `async` the request waits for the outcome. A request with a deadline (an MCP call ends after 55 seconds) answers 202 with `check_id` 5 seconds before it. `GET /sites/{site}/release-source/checks/{check_id}` (`get_site_release_check`) answers 202 while the check runs and 200 with the outcome afterwards; checks are kept 15 minutes after they ended. The web UI shows the running check and its outcome. A check stops when npme stops.
 - The poller only reads from `api.github.com` (and the https download address GitHub redirects to) and sends the token only to `api.github.com`.
 
 ### Deploy tokens
@@ -1919,7 +1919,6 @@ Not in 1.0, possible later:
 - Uptime: custom headers, basic auth and API keys for HTTP monitors; a traffic baseline per host.
 - Error reporting: a spike baseline that survives a restart; `errors.spike` with the peak rate.
 - App previews with their own memory accounting and limits; a `client_max_body_size` setting for Node.js app hosts (a snippet sets it meanwhile).
-- A disk quota for sites, and "Check now" in the background for very large release assets.
 
 ## Third-party data
 

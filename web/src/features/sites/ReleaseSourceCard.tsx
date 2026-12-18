@@ -140,6 +140,11 @@ function Status({ site, rs }: { site: Site; rs: ReleaseSource }) {
           </Button>
         )}
       </div>
+      {(check.isPending || s.running) && (
+        <p className="text-[13px] text-muted" role="status">
+          A check runs: npme asks GitHub and downloads and deploys a new release. A large asset can take a few minutes; the check goes on when you leave this page.
+        </p>
+      )}
       <dl className="divide-y divide-line rounded-lg border border-line px-3.5">
         <Row label="Last check">
           <span className="flex flex-wrap items-center gap-2">
