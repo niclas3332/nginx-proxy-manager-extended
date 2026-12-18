@@ -35,6 +35,7 @@ type oidcLoginInfoOutput struct {
 	Body struct {
 		Available   bool   `json:"available" doc:"True when OIDC is on and this request came through the admin host, where OIDC sign-in works"`
 		DisplayName string `json:"display_name" example:"Single sign-on" doc:"Label of the sign-in button"`
+		OIDCOnly    bool   `json:"oidc_only" doc:"True when sign-in with password and passkey is turned off: only the OIDC button works (through the admin host)"`
 	}
 }
 
@@ -131,6 +132,9 @@ type OIDCSettingsBody struct {
 	ClientID        string         `json:"client_id"`
 	DisplayName     string         `json:"display_name" example:"Single sign-on" doc:"Label of the sign-in button"`
 	ClientSecretSet bool           `json:"client_secret_set" doc:"True when a client secret is stored; the secret is never returned"`
+	OIDCOnly        bool           `json:"oidc_only" doc:"Sign-in with password and passkey is turned off (403 password_login_disabled); npme reset-admin turns it off again"`
+	RequiredGroups  []string       `json:"required_groups" doc:"A sign-in needs one of these groups in the groups claim; empty = no check"`
+	GroupsClaim     string         `json:"groups_claim" example:"groups" doc:"Claim of the ID token or userinfo answer that lists the groups"`
 	RedirectURI     string         `json:"redirect_uri" doc:"Redirect URI to register at the provider; empty without an admin host"`
 	RedirectURINote string         `json:"redirect_uri_note" doc:"Hint for the redirect URI; empty when it came from this request"`
 	Links           []oidcLinkBody `json:"links" doc:"Identities linked to the account"`
@@ -149,6 +153,9 @@ type updateOIDCSettingsInput struct {
 		ClientID     string  `json:"client_id" maxLength:"255" doc:"Client ID at the provider; required when enabled"`
 		DisplayName  string  `json:"display_name,omitempty" maxLength:"40" example:"Authelia" doc:"Label of the sign-in button; empty means \"Single sign-on\""`
 		ClientSecret *string `json:"client_secret,omitempty" maxLength:"1024" nullable:"true" doc:"Client secret: omitted or null keeps the stored one, \"\" removes it (public client with PKCE only), a value replaces it. Never returned."`
+		OIDCOnly       bool     `json:"oidc_only,omitempty" doc:"Turn sign-in with password and passkey off. Needs enabled=true and an identity linked at this issuer (else 409 oidc_not_linked). API tokens keep working; npme reset-admin turns it off."`
+		RequiredGroups []string `json:"required_groups,omitempty" maxItems:"20" doc:"Refuse the sign-in (oidc_group_missing) unless the groups claim of the ID token or userinfo answer has one of these groups (exact match). Omitted = no check. Groups give no separate rights: npme has one admin."`
+		GroupsClaim    string   `json:"groups_claim,omitempty" maxLength:"128" example:"groups" doc:"Claim that lists the groups (a string, a list of strings, or an object whose keys are the groups); omitted = groups"`
 	}
 }
 
@@ -217,7 +224,11 @@ func (d Deps) oidcRedirectURI(ctx context.Context) (uri, note string, err error)
 
 func (d Deps) oidcSettings(ctx context.Context, cfg sso.Config) (OIDCSettingsBody, error) {
 	b := OIDCSettingsBody{Enabled: cfg.Enabled, Issuer: cfg.Issuer, ClientID: cfg.ClientID, DisplayName: cfg.DisplayName,
-		ClientSecretSet: cfg.SecretSet, Links: []oidcLinkBody{}}
+		ClientSecretSet: cfg.SecretSet, OIDCOnly: cfg.OIDCOnly, RequiredGroups: cfg.RequiredGroups, GroupsClaim: cfg.GroupsClaim,
+		Links: []oidcLinkBody{}}
+	if b.RequiredGroups == nil {
+		b.RequiredGroups = []string{}
+	}
 	var err error
 	if b.RedirectURI, b.RedirectURINote, err = d.oidcRedirectURI(ctx); err != nil {
 		return OIDCSettingsBody{}, err
@@ -239,6 +250,8 @@ func oidcErrorCode(err error) (code, reason string) {
 		return "oidc_provider_error", "provider_error"
 	case errors.Is(err, sso.ErrUnavailable):
 		return "oidc_unavailable", "state_invalid"
+	case errors.Is(err, sso.ErrGroupMissing):
+		return "oidc_group_missing", "group_missing"
 	}
 	return "oidc_state_invalid", "state_invalid"
 }
@@ -262,6 +275,7 @@ func registerOIDC(h huma.API, d Deps) {
 		}
 		_, admin := AdminOrigin(ctx)
 		out.Body.Available, out.Body.DisplayName = admin && cfg.Enabled, cfg.DisplayName
+		out.Body.OIDCOnly = cfg.Enabled && cfg.OIDCOnly
 		return out, nil
 	})
 
@@ -315,7 +329,7 @@ func registerOIDC(h huma.API, d Deps) {
 		Description: "The identity provider sends the browser here. Always answers 303: after a sign-in to the path given to " +
 			"begin-oidc-login (or /login?step=oidc_totp&next=… when the account has TOTP), after linking to /account?oidc=linked; " +
 			"on failure to /login?oidc_error=<code> (links: /account?oidc_error=<code>) with code oidc_state_invalid, " +
-			"oidc_provider_error, oidc_not_linked, oidc_unavailable or too_many_attempts.",
+			"oidc_provider_error, oidc_not_linked, oidc_group_missing (none of the required groups), oidc_unavailable or too_many_attempts.",
 	}, OpMeta{Public: true}, func(ctx context.Context, in *oidcCallbackInput) (*oidcCallbackOutput, error) {
 		return d.oidcCallback(ctx, in), nil
 	})
@@ -415,7 +429,8 @@ func registerOIDC(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "delete-oidc-link", Method: http.MethodDelete, Path: "/api/v1/auth/oidc/links/{id}",
 		Summary: "Unlink an OIDC identity", Tags: []string{"auth"},
-		Description: "The identity can no longer sign in. Errors: 404 not_found. Recorded in the audit log as auth.oidc_unlinked.",
+		Description: "The identity can no longer sign in. Errors: 404 not_found, 409 oidc_not_linked (the last identity of the issuer " +
+			"while sign-in with OIDC only is on). Recorded in the audit log as auth.oidc_unlinked.",
 	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *oidcLinkIDInput) (*deleteOIDCLinkOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeSettingsWrite); err != nil {
 			return nil, err
@@ -425,16 +440,20 @@ func registerOIDC(h huma.API, d Deps) {
 		if d.SSO == nil {
 			return nil, notFound
 		}
-		var l sso.Link
-		var err error
-		if in.DryRun {
-			l, err = d.SSO.Link(ctx, in.ID)
-		} else {
+		l, err := d.SSO.Link(ctx, in.ID)
+		if err == nil {
+			err = d.SSO.CheckDeleteLink(ctx, l)
+		}
+		if err == nil && !in.DryRun {
 			l, err = d.SSO.DeleteLink(ctx, in.ID)
 		}
 		switch {
 		case errors.Is(err, sso.ErrNotLinked):
 			return nil, notFound
+		case errors.Is(err, sso.ErrLastLink):
+			return nil, Err(http.StatusConflict, "oidc_not_linked",
+				"This is the last identity linked at the issuer while sign-in with OIDC only is on.",
+				"Turn off \"Only sign in with OIDC\" under Settings first, or link another identity.")
 		case err != nil:
 			d.Log.Error("delete oidc link", "error", err)
 			return nil, internalError()
@@ -477,7 +496,9 @@ func registerOIDC(h huma.API, d Deps) {
 		Summary: "Change the OIDC sign-in settings", Tags: []string{"settings"},
 		Description: "Replaces the provider config. With enabled=true npme loads the discovery document of the issuer first " +
 			"(422 oidc_discovery_failed with the reason). A new issuer deletes the identities linked at other issuers " +
-			"(deleted_links). With dry_run=true it only checks. Recorded in the audit log as settings.oidc_updated (never the secret).",
+			"(deleted_links). oidc_only=true turns sign-in with password and passkey off (403 password_login_disabled); it needs " +
+			"enabled=true and an identity linked at the issuer (else 409 oidc_not_linked). With dry_run=true it only checks. " +
+			"Recorded in the audit log as settings.oidc_updated (never the secret).",
 	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateOIDCSettingsInput) (*updateOIDCSettingsOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeSettingsWrite); err != nil {
 			return nil, err
@@ -487,11 +508,16 @@ func registerOIDC(h huma.API, d Deps) {
 		}
 		b := in.Body
 		before, after, secretChanged, deleted, err := d.SSO.SaveConfig(ctx, sso.ConfigInput{Enabled: b.Enabled, Issuer: b.Issuer,
-			ClientID: b.ClientID, DisplayName: b.DisplayName, ClientSecret: b.ClientSecret}, in.DryRun)
+			ClientID: b.ClientID, DisplayName: b.DisplayName, ClientSecret: b.ClientSecret, OIDCOnly: b.OIDCOnly,
+			RequiredGroups: b.RequiredGroups, GroupsClaim: b.GroupsClaim}, in.DryRun)
 		var verr *hosts.ValidationError
 		switch {
 		case errors.As(err, &verr):
 			return nil, invalidAnalyticsInput(verr.Field, verr.Reason)
+		case errors.Is(err, sso.ErrOIDCOnlyNotLinked):
+			return nil, Err(http.StatusConflict, "oidc_not_linked",
+				"Sign-in with OIDC only needs OIDC turned on and an identity linked at this issuer.",
+				"Turn OIDC on and save, link your identity on the Account page, then turn on \"Only sign in with OIDC\".")
 		case errors.Is(err, sso.ErrDiscovery):
 			return nil, Err(http.StatusUnprocessableEntity, "oidc_discovery_failed",
 				"The discovery document of the issuer could not be loaded ("+discoveryClass(err)+").",
@@ -600,7 +626,8 @@ func (d Deps) oidcCallback(ctx context.Context, in *oidcCallbackInput) *oidcCall
 	}
 	res, err := d.SSO.Finish(ctx, in.Cookie, q, redirectURI)
 	if err != nil {
-		if !errors.Is(err, sso.ErrStateInvalid) && !errors.Is(err, sso.ErrProvider) && !errors.Is(err, sso.ErrUnavailable) {
+		if !errors.Is(err, sso.ErrStateInvalid) && !errors.Is(err, sso.ErrProvider) && !errors.Is(err, sso.ErrUnavailable) &&
+			!errors.Is(err, sso.ErrGroupMissing) {
 			d.Log.Error("finish oidc flow", "error", err)
 			return redirect(res.Kind, "oidc_provider_error")
 		}
@@ -663,4 +690,14 @@ func (d Deps) oidcCallback(ctx context.Context, in *oidcCallbackInput) *oidcCall
 	out.SetCookie = append(out.SetCookie, sess.SetCookie)
 	out.Location = next
 	return out
+}
+
+// passwordLoginOff returns 403 password_login_disabled while sign-in with OIDC only is on, else nil. Password and
+// passkey sign-in call it before any credential is checked.
+func (d Deps) passwordLoginOff(ctx context.Context) error {
+	if d.SSO == nil || !d.SSO.OIDCOnly(ctx) {
+		return nil
+	}
+	return Err(http.StatusForbidden, "password_login_disabled", "Sign-in with password and passkey is turned off.",
+		"Sign in with the OIDC button on the login page (it works through the admin domain). If the identity provider is down, run npme reset-admin on the server.")
 }

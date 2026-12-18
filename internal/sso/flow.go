@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -68,14 +69,71 @@ type pending struct {
 // random returns a 128-bit (or more) random value (base32 text, 26 characters).
 func random() string { return rand.Text() }
 
-// oauthConfig returns the x/oauth2 config of cfg; public clients (no secret) send the client ID in the form.
+// oauthConfig returns the x/oauth2 config of cfg; public clients (no secret) send the client ID in the form. With
+// required groups the scope "groups" is asked for too when the provider lists it in scopes_supported (Authelia sends
+// the groups claim only for that scope; providers that do not list it may refuse unknown scopes).
 func oauthConfig(p *oidc.Provider, cfg Config, secret, redirectURI string) *oauth2.Config {
 	ep := p.Endpoint()
 	if secret == "" {
 		ep.AuthStyle = oauth2.AuthStyleInParams
 	}
-	return &oauth2.Config{ClientID: cfg.ClientID, ClientSecret: secret, Endpoint: ep, RedirectURL: redirectURI,
-		Scopes: []string{oidc.ScopeOpenID, "profile", "email"}}
+	scopes := []string{oidc.ScopeOpenID, "profile", "email"}
+	if len(cfg.RequiredGroups) > 0 {
+		var meta struct {
+			ScopesSupported []string `json:"scopes_supported"`
+		}
+		if p.Claims(&meta) == nil && slices.Contains(meta.ScopesSupported, "groups") {
+			scopes = append(scopes, "groups")
+		}
+	}
+	return &oauth2.Config{ClientID: cfg.ClientID, ClientSecret: secret, Endpoint: ep, RedirectURL: redirectURI, Scopes: scopes}
+}
+
+// hasGroup reports whether the claim value v (a string, a list of strings, or an object whose keys are the groups)
+// names one of want. Groups compare exactly.
+func hasGroup(v any, want []string) bool {
+	switch g := v.(type) {
+	case string:
+		return slices.Contains(want, g)
+	case []any:
+		for _, e := range g {
+			if s, ok := e.(string); ok && slices.Contains(want, s) {
+				return true
+			}
+		}
+	case map[string]any:
+		for k := range g {
+			if slices.Contains(want, k) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// groupsOK checks the required groups of cfg: first the claim of the ID token, then the claim of the userinfo answer
+// of the same subject. A provider without a userinfo endpoint or a failed userinfo request counts as no group.
+func (s *Service) groupsOK(ctx context.Context, p *oidc.Provider, cfg Config, idt *oidc.IDToken, tok *oauth2.Token) bool {
+	if len(cfg.RequiredGroups) == 0 {
+		return true
+	}
+	var claims map[string]any
+	if idt.Claims(&claims) == nil && hasGroup(claims[cfg.GroupsClaim], cfg.RequiredGroups) {
+		return true
+	}
+	if p.UserInfoEndpoint() == "" {
+		return false
+	}
+	ui, err := p.UserInfo(ctx, oauth2.StaticTokenSource(tok))
+	if err != nil {
+		s.log.Debug("oidc: userinfo request failed", "class", errorClass(err, nil))
+		return false
+	}
+	if ui.Subject != idt.Subject { // OIDC Core 5.3.2: the userinfo sub must equal the ID token's
+		return false
+	}
+	claims = nil
+	return ui.Claims(&claims) == nil && hasGroup(claims[cfg.GroupsClaim], cfg.RequiredGroups)
 }
 
 // Begin starts a flow and returns the URL of the IdP and the flow cookie value. next is kept for login flows,
@@ -259,6 +317,9 @@ func (s *Service) Finish(ctx context.Context, flowCookie string, q url.Values, r
 	}
 	if idt.Subject == "" || len(idt.Subject) > maxSubject {
 		return res, fmt.Errorf("%w: ID token subject", ErrProvider)
+	}
+	if !s.groupsOK(cctx, p, cfg, idt, tok) {
+		return res, ErrGroupMissing
 	}
 	res.Issuer, res.Subject = cfg.Issuer, idt.Subject
 	for _, v := range []string{claims.PreferredUsername, claims.Email, claims.Name} {

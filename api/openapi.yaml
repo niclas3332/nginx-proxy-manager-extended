@@ -7031,6 +7031,11 @@ components:
           type: string
         enabled:
           type: boolean
+        groups_claim:
+          description: Claim of the ID token or userinfo answer that lists the groups
+          examples:
+            - groups
+          type: string
         issuer:
           description: Issuer URL of the provider (https); kept exactly as typed, also a trailing /
           examples:
@@ -7043,18 +7048,31 @@ components:
           type:
             - array
             - "null"
+        oidc_only:
+          description: Sign-in with password and passkey is turned off (403 password_login_disabled); npme reset-admin turns it off again
+          type: boolean
         redirect_uri:
           description: Redirect URI to register at the provider; empty without an admin host
           type: string
         redirect_uri_note:
           description: Hint for the redirect URI; empty when it came from this request
           type: string
+        required_groups:
+          description: A sign-in needs one of these groups in the groups claim; empty = no check
+          items:
+            type: string
+          type:
+            - array
+            - "null"
       required:
         - enabled
         - issuer
         - client_id
         - display_name
         - client_secret_set
+        - oidc_only
+        - required_groups
+        - groups_claim
         - redirect_uri
         - redirect_uri_note
         - links
@@ -7333,9 +7351,13 @@ components:
           examples:
             - Single sign-on
           type: string
+        oidc_only:
+          description: "True when sign-in with password and passkey is turned off: only the OIDC button works (through the admin host)"
+          type: boolean
       required:
         - available
         - display_name
+        - oidc_only
       type: object
     OidcRedirectOutputBody:
       additionalProperties: false
@@ -10530,12 +10552,29 @@ components:
         enabled:
           description: Show the sign-in button; saving with true loads the discovery document of the issuer
           type: boolean
+        groups_claim:
+          description: Claim that lists the groups (a string, a list of strings, or an object whose keys are the groups); omitted = groups
+          examples:
+            - groups
+          maxLength: 128
+          type: string
         issuer:
           description: Issuer URL (https, no query); required when enabled
           examples:
             - https://auth.example.com
           maxLength: 512
           type: string
+        oidc_only:
+          description: Turn sign-in with password and passkey off. Needs enabled=true and an identity linked at this issuer (else 409 oidc_not_linked). API tokens keep working; npme reset-admin turns it off.
+          type: boolean
+        required_groups:
+          description: "Refuse the sign-in (oidc_group_missing) unless the groups claim of the ID token or userinfo answer has one of these groups (exact match). Omitted = no check. Groups give no separate rights: npme has one admin."
+          items:
+            type: string
+          maxItems: 20
+          type:
+            - array
+            - "null"
       required:
         - enabled
         - issuer
@@ -10569,6 +10608,11 @@ components:
           type: boolean
         enabled:
           type: boolean
+        groups_claim:
+          description: Claim of the ID token or userinfo answer that lists the groups
+          examples:
+            - groups
+          type: string
         issuer:
           description: Issuer URL of the provider (https); kept exactly as typed, also a trailing /
           examples:
@@ -10581,12 +10625,22 @@ components:
           type:
             - array
             - "null"
+        oidc_only:
+          description: Sign-in with password and passkey is turned off (403 password_login_disabled); npme reset-admin turns it off again
+          type: boolean
         redirect_uri:
           description: Redirect URI to register at the provider; empty without an admin host
           type: string
         redirect_uri_note:
           description: Hint for the redirect URI; empty when it came from this request
           type: string
+        required_groups:
+          description: A sign-in needs one of these groups in the groups claim; empty = no check
+          items:
+            type: string
+          type:
+            - array
+            - "null"
       required:
         - deleted_links
         - dry_run
@@ -10595,6 +10649,9 @@ components:
         - client_id
         - display_name
         - client_secret_set
+        - oidc_only
+        - required_groups
+        - groups_claim
         - redirect_uri
         - redirect_uri_note
         - links
@@ -14097,7 +14154,7 @@ paths:
         - audit
   /api/v1/auth/login:
     post:
-      description: "Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing). Scripts should use API tokens."
+      description: "Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing). Scripts should use API tokens. 403 password_login_disabled while sign-in with OIDC only is on."
       operationId: login
       requestBody:
         content:
@@ -14196,7 +14253,7 @@ paths:
         - auth
   /api/v1/auth/oidc/callback:
     get:
-      description: "The identity provider sends the browser here. Always answers 303: after a sign-in to the path given to begin-oidc-login (or /login?step=oidc_totp&next=… when the account has TOTP), after linking to /account?oidc=linked; on failure to /login?oidc_error=<code> (links: /account?oidc_error=<code>) with code oidc_state_invalid, oidc_provider_error, oidc_not_linked, oidc_unavailable or too_many_attempts."
+      description: "The identity provider sends the browser here. Always answers 303: after a sign-in to the path given to begin-oidc-login (or /login?step=oidc_totp&next=… when the account has TOTP), after linking to /account?oidc=linked; on failure to /login?oidc_error=<code> (links: /account?oidc_error=<code>) with code oidc_state_invalid, oidc_provider_error, oidc_not_linked, oidc_group_missing (none of the required groups), oidc_unavailable or too_many_attempts."
       operationId: oidc-callback
       parameters:
         - description: Authorization code from the identity provider
@@ -14313,7 +14370,7 @@ paths:
         - auth
   /api/v1/auth/oidc/links/{id}:
     delete:
-      description: "The identity can no longer sign in. Errors: 404 not_found. Recorded in the audit log as auth.oidc_unlinked."
+      description: "The identity can no longer sign in. Errors: 404 not_found, 409 oidc_not_linked (the last identity of the issuer while sign-in with OIDC only is on). Recorded in the audit log as auth.oidc_unlinked."
       operationId: delete-oidc-link
       parameters:
         - description: Link ID
@@ -14418,7 +14475,7 @@ paths:
         - auth
   /api/v1/auth/passkey-login:
     post:
-      description: "Verifies the response of navigator.credentials.get and returns a session cookie. A passkey sign-in needs no password and no TOTP code: the passkey checks possession and the PIN or biometric of the device. Errors: 409 passkeys_unavailable (not through the admin host), 401 passkey_invalid, 429 too_many_attempts. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing)."
+      description: "Verifies the response of navigator.credentials.get and returns a session cookie. A passkey sign-in needs no password and no TOTP code: the passkey checks possession and the PIN or biometric of the device. Errors: 409 passkeys_unavailable (not through the admin host), 401 passkey_invalid, 403 password_login_disabled (sign-in with OIDC only is on), 429 too_many_attempts. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing)."
       operationId: finish-passkey-login
       requestBody:
         content:
@@ -14449,7 +14506,7 @@ paths:
         - auth
   /api/v1/auth/passkey-login/options:
     post:
-      description: "Works only through the admin host (else 409 passkeys_unavailable). Pass the options to navigator.credentials.get and send the result to POST /api/v1/auth/passkey-login. At most 10 starts per minute per address (429 too_many_attempts). Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing)."
+      description: "Works only through the admin host (else 409 passkeys_unavailable). Pass the options to navigator.credentials.get and send the result to POST /api/v1/auth/passkey-login. At most 10 starts per minute per address (429 too_many_attempts); 403 password_login_disabled while sign-in with OIDC only is on. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing)."
       operationId: begin-passkey-login
       responses:
         "200":
@@ -19477,7 +19534,7 @@ paths:
       tags:
         - settings
     put:
-      description: Replaces the provider config. With enabled=true npme loads the discovery document of the issuer first (422 oidc_discovery_failed with the reason). A new issuer deletes the identities linked at other issuers (deleted_links). With dry_run=true it only checks. Recorded in the audit log as settings.oidc_updated (never the secret).
+      description: Replaces the provider config. With enabled=true npme loads the discovery document of the issuer first (422 oidc_discovery_failed with the reason). A new issuer deletes the identities linked at other issuers (deleted_links). oidc_only=true turns sign-in with password and passkey off (403 password_login_disabled); it needs enabled=true and an identity linked at the issuer (else 409 oidc_not_linked). With dry_run=true it only checks. Recorded in the audit log as settings.oidc_updated (never the secret).
       operationId: update-oidc-settings
       parameters:
         - description: Validate the settings (and run discovery when enabled) without saving them

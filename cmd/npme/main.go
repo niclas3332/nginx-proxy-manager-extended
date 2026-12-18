@@ -29,6 +29,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/server"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sso"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
 )
@@ -214,6 +215,7 @@ func resetAdmin(ctx context.Context, getenv func(string) string, args []string, 
 
 	// record writes the audit entry; it never contains the password.
 	var revoked int
+	var oidcOnlyOff bool
 	record := func(userID string, loginReset bool) error {
 		targetKind := ""
 		if userID != "" {
@@ -221,7 +223,8 @@ func resetAdmin(ctx context.Context, getenv func(string) string, args []string, 
 		}
 		actor := authz.Principal{Kind: authz.PrincipalSystem, Label: "npme reset-admin"}
 		return audit.NewLogger(st, time.Now).Record(ctx, actor, "local", "auth.admin_reset", targetKind, userID,
-			map[string]any{"admin_port": string(adminnet.AccessNetwork), "login_reset": loginReset, "revoked_tokens": revoked})
+			map[string]any{"admin_port": string(adminnet.AccessNetwork), "login_reset": loginReset, "revoked_tokens": revoked,
+				"oidc_only_disabled": oidcOnlyOff})
 	}
 	const portLine = "Port 8081 accepts your local network again (within 30 seconds)."
 
@@ -237,6 +240,15 @@ func resetAdmin(ctx context.Context, getenv func(string) string, args []string, 
 	}
 	if err := adminnet.SaveAccess(ctx, st, adminnet.AccessNetwork); err != nil {
 		return fmt.Errorf("reset the admin port access: %w", err)
+	}
+	// Every reset turns sign-in with OIDC only off: it is the way back in when the identity provider is down.
+	if oidcOnlyOff, err = sso.DisableOIDCOnly(ctx, st); err != nil {
+		return fmt.Errorf("turn off sign-in with OIDC only: %w", err)
+	}
+	if oidcOnlyOff {
+		if _, err := fmt.Fprintln(out, "Sign-in with OIDC only was turned off: password and passkey sign-in work again."); err != nil {
+			return err
+		}
 	}
 	// The audit entry names the number of revoked tokens (never the tokens); it counts only what was revoked.
 	if !portOnly {

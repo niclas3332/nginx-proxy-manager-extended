@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
 const (
@@ -25,6 +27,13 @@ const (
 	maxClientIDLen    = 255
 	maxDisplayNameLen = 40
 	maxSecretLen      = 1024
+
+	// DefaultGroupsClaim is the claim that lists the groups of an identity when none is set.
+	DefaultGroupsClaim = "groups"
+	// MaxRequiredGroups caps the required groups.
+	MaxRequiredGroups = 20
+	maxGroupLen       = 255
+	maxClaimLen       = 128
 )
 
 // Config is the stored provider config (kv auth.oidc). The client secret is stored apart, sealed.
@@ -33,7 +42,13 @@ type Config struct {
 	Issuer      string `json:"issuer"`
 	ClientID    string `json:"client_id"`
 	DisplayName string `json:"display_name"`
-	SecretSet   bool   `json:"-"` // filled on read from auth.oidc_secret
+	// OIDCOnly turns password and passkey sign-in off (only with OIDC on and a linked identity; npme reset-admin
+	// turns it off).
+	OIDCOnly bool `json:"oidc_only"`
+	// RequiredGroups: a sign-in needs one of these groups in GroupsClaim of the ID token or userinfo; empty = no check.
+	RequiredGroups []string `json:"required_groups"`
+	GroupsClaim    string   `json:"groups_claim"`
+	SecretSet      bool     `json:"-"` // filled on read from auth.oidc_secret
 }
 
 // ConfigInput is a new config. ClientSecret nil keeps the stored secret, "" clears it, a value replaces it.
@@ -41,6 +56,9 @@ type ConfigInput struct {
 	Enabled                       bool
 	Issuer, ClientID, DisplayName string
 	ClientSecret                  *string
+	OIDCOnly                      bool
+	RequiredGroups                []string
+	GroupsClaim                   string // "" = DefaultGroupsClaim
 }
 
 // Config returns the stored config; without one it is off with the default display name.
@@ -51,7 +69,7 @@ func (s *Service) Config(ctx context.Context) (Config, error) {
 
 // load returns the config and the plain client secret ("" when none).
 func (s *Service) load(ctx context.Context) (Config, string, error) {
-	cfg := Config{DisplayName: DefaultDisplayName}
+	cfg := Config{DisplayName: DefaultDisplayName, GroupsClaim: DefaultGroupsClaim, RequiredGroups: []string{}}
 	raw, ok, err := s.st.KVGet(ctx, configKey)
 	if err != nil {
 		return Config{}, "", err
@@ -63,6 +81,12 @@ func (s *Service) load(ctx context.Context) (Config, string, error) {
 		if cfg.DisplayName == "" {
 			cfg.DisplayName = DefaultDisplayName
 		}
+	}
+	if cfg.GroupsClaim == "" {
+		cfg.GroupsClaim = DefaultGroupsClaim
+	}
+	if cfg.RequiredGroups == nil {
+		cfg.RequiredGroups = []string{}
 	}
 	sealed, ok, err := s.st.KVGet(ctx, secretKey)
 	if err != nil {
@@ -121,6 +145,30 @@ func validate(in ConfigInput) (Config, error) {
 	if in.ClientSecret != nil && (len(*in.ClientSecret) > maxSecretLen || hasControl(*in.ClientSecret)) {
 		return Config{}, invalid("client_secret", "must be at most 1024 characters without control characters")
 	}
+	c.GroupsClaim = strings.TrimSpace(in.GroupsClaim)
+	if c.GroupsClaim == "" {
+		c.GroupsClaim = DefaultGroupsClaim
+	}
+	if len(c.GroupsClaim) > maxClaimLen || hasControl(c.GroupsClaim) {
+		return Config{}, invalid("groups_claim", "must be 1 to 128 characters without control characters")
+	}
+	if len(in.RequiredGroups) > MaxRequiredGroups {
+		return Config{}, invalid("required_groups", "must have at most 20 groups")
+	}
+	c.RequiredGroups = []string{}
+	for _, g := range in.RequiredGroups {
+		g = strings.TrimSpace(g)
+		if g == "" || len(g) > maxGroupLen || hasControl(g) {
+			return Config{}, invalid("required_groups", "every group must be 1 to 255 characters without control characters")
+		}
+		if !slices.Contains(c.RequiredGroups, g) {
+			c.RequiredGroups = append(c.RequiredGroups, g)
+		}
+	}
+	c.OIDCOnly = in.OIDCOnly
+	if c.OIDCOnly && !c.Enabled {
+		return Config{}, ErrOIDCOnlyNotLinked
+	}
 	return c, nil
 }
 
@@ -142,6 +190,17 @@ func (s *Service) SaveConfig(ctx context.Context, in ConfigInput, dryRun bool) (
 	}
 	secretChanged = newSecret != oldSecret
 	after.SecretSet = newSecret != ""
+	if after.OIDCOnly {
+		// OIDC-only needs an identity that can still sign in after the save: one linked at the new issuer.
+		var n int
+		err := s.st.DB.QueryRowContext(ctx, s.st.Rebind("SELECT COUNT(*) FROM oidc_links WHERE issuer = ?"), after.Issuer).Scan(&n)
+		if err != nil {
+			return Config{}, Config{}, false, 0, err
+		}
+		if n == 0 {
+			return Config{}, Config{}, false, 0, ErrOIDCOnlyNotLinked
+		}
+	}
 	if after.Enabled {
 		// network call before the transaction (SQLite has one connection)
 		if _, err := s.discover(ctx, after.Issuer); err != nil {
@@ -205,4 +264,59 @@ func (s *Service) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// OIDCOnly reports whether password and passkey sign-in are off: OIDC is on and oidc_only is set. A config that
+// cannot be read counts as off (logged): OIDC sign-in cannot work then either, so the password stays usable.
+func (s *Service) OIDCOnly(ctx context.Context) bool {
+	cfg, _, err := s.load(ctx)
+	if err != nil {
+		s.log.Error("oidc: read settings for oidc_only", "error", err)
+		return false
+	}
+	return cfg.Enabled && cfg.OIDCOnly
+}
+
+// CheckDeleteLink returns ErrLastLink when l is the last identity linked at the configured issuer while OIDC-only
+// sign-in is on (deleting it would lock the admin out).
+func (s *Service) CheckDeleteLink(ctx context.Context, l Link) error {
+	cfg, _, err := s.load(ctx)
+	if err != nil {
+		return err
+	}
+	if !cfg.OIDCOnly || l.Issuer != cfg.Issuer {
+		return nil
+	}
+	var n int
+	if err := s.st.DB.QueryRowContext(ctx, s.st.Rebind("SELECT COUNT(*) FROM oidc_links WHERE issuer = ? AND id <> ?"),
+		cfg.Issuer, l.ID).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrLastLink
+	}
+	return nil
+}
+
+// DisableOIDCOnly turns oidc_only off in the stored config (npme reset-admin) and reports whether it was on. It keeps
+// every other field as stored and needs no master key.
+func DisableOIDCOnly(ctx context.Context, st *store.Store) (bool, error) {
+	raw, ok, err := st.KVGet(ctx, configKey)
+	if err != nil || !ok {
+		return false, err
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return false, fmt.Errorf("sso: stored config: %w", err)
+	}
+	var on bool
+	if v, ok := m["oidc_only"]; !ok || json.Unmarshal(v, &on) != nil || !on {
+		return false, nil
+	}
+	m["oidc_only"] = json.RawMessage("false")
+	b, err := json.Marshal(m)
+	if err != nil {
+		return false, err
+	}
+	return true, st.KVSet(ctx, configKey, string(b))
 }

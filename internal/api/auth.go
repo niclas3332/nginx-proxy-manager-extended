@@ -99,9 +99,12 @@ func registerAuth(h huma.API, d Deps) {
 		Method:      http.MethodPost,
 		Path:        "/api/v1/auth/login",
 		Summary:     "Log in with username and password",
-		Description: "Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing). Scripts should use API tokens.",
+		Description: "Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing). Scripts should use API tokens. 403 password_login_disabled while sign-in with OIDC only is on.",
 		Tags:        []string{"auth"},
 	}, OpMeta{Public: true}, func(ctx context.Context, in *loginInput) (*sessionOutput, error) {
+		if err := d.passwordLoginOff(ctx); err != nil {
+			return nil, err
+		}
 		username := strings.TrimSpace(in.Body.Username)
 		if username == "" {
 			return nil, invalidUsername()

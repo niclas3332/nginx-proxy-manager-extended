@@ -32,6 +32,12 @@ var (
 	ErrDiscovery = errors.New("sso: discovery failed")
 	// ErrTooManyFlows: the address already has 8 open sign-in flows.
 	ErrTooManyFlows = errors.New("sso: too many open sign-in flows")
+	// ErrOIDCOnlyNotLinked: OIDC-only sign-in needs OIDC on and an identity linked at the issuer.
+	ErrOIDCOnlyNotLinked = errors.New("sso: OIDC-only sign-in needs a linked identity")
+	// ErrLastLink: the last link of the issuer cannot be deleted while OIDC-only sign-in is on.
+	ErrLastLink = errors.New("sso: last linked identity while OIDC-only sign-in is on")
+	// ErrGroupMissing: the identity has none of the required groups.
+	ErrGroupMissing = errors.New("sso: identity has none of the required groups")
 )
 
 const (
