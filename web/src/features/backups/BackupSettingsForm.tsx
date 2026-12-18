@@ -13,7 +13,7 @@ import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { saveBackupSettings, type BackupSettingsOutput } from "./api";
 
-type Values = { schedule: string; time: string; weekday: string; keep: string; include_analytics: boolean };
+type Values = { schedule: string; time: string; weekday: string; keep: string; include_analytics: boolean; include_apps: boolean };
 
 const toValues = (s: BackupSettingsOutput["settings"]): Values => ({
   schedule: s.schedule,
@@ -21,6 +21,7 @@ const toValues = (s: BackupSettingsOutput["settings"]): Values => ({
   weekday: String(s.weekday),
   keep: String(s.keep),
   include_analytics: s.include_analytics,
+  include_apps: s.include_apps,
 });
 
 const schedules = [
@@ -52,6 +53,7 @@ export function BackupSettingsForm({ saved }: { saved: BackupSettingsOutput }) {
         weekday: Number(v.weekday),
         keep: Number(v.keep),
         include_analytics: v.include_analytics,
+        include_apps: v.include_apps,
       });
       form.reset(v);
       toast({ title: "Backup settings saved" });
@@ -101,6 +103,19 @@ export function BackupSettingsForm({ saved }: { saved: BackupSettingsOutput }) {
           </div>
         )}
       />
+      <Controller
+        control={form.control}
+        name="include_apps"
+        render={({ field }) => (
+          <div className="flex items-start gap-2">
+            <Checkbox id="sched-apps" className="mt-0.5" checked={field.value} onCheckedChange={(c) => field.onChange(c === true)} />
+            <label htmlFor="sched-apps" className="text-sm">
+              Scheduled backups include the app files (active and previous version, data folder; can be large)
+              {!saved.apps_mode && <span className="block text-[13px] text-muted">Apps mode is off, so there are no app files to include.</span>}
+            </label>
+          </div>
+        )}
+      />
       <dl className="grid gap-x-6 gap-y-1 text-[13px] sm:grid-cols-[auto_1fr]">
         <dt className="text-muted">Next backup</dt>
         <dd>{nextRun ?? "none scheduled"}</dd>
@@ -110,6 +125,15 @@ export function BackupSettingsForm({ saved }: { saved: BackupSettingsOutput }) {
           <>
             <dt className="text-muted">Last error</dt>
             <dd className="break-words text-danger">{st.last_error}</dd>
+          </>
+        )}
+        {saved.settings.remote.type !== "off" && (
+          <>
+            <dt className="text-muted">Last upload</dt>
+            <dd className="break-words">
+              {real(st.last_upload_at) ?? "none yet"}
+              {st.last_upload_error && <span className="text-danger"> (last attempt failed: {st.last_upload_error})</span>}
+            </dd>
           </>
         )}
         {lr && (

@@ -40,6 +40,15 @@ function Summary({ s }: { s: RestoreSummary }) {
         </dd>
         <dt className="text-muted">Site files</dt>
         <dd>{formatBytes(s.sites_bytes)}</dd>
+        {s.apps.apps > 0 && (
+          <>
+            <dt className="text-muted">App files</dt>
+            <dd>
+              {s.apps.apps} {s.apps.apps === 1 ? "app" : "apps"}, {formatBytes(s.apps.bytes)}
+              <span className="block text-[13px] text-muted">Unpacked at the restart; missing runtimes are installed again before the apps start.</span>
+            </dd>
+          </>
+        )}
         {s.has_analytics && (
           <>
             <dt className="text-muted">Analytics rows</dt>

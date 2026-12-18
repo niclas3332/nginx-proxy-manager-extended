@@ -12,6 +12,7 @@ import { Input } from "../../components/ui/input";
 import { Skeleton } from "../../components/ui/skeleton";
 import { toProblem } from "../../lib/problem";
 import { AuthFrame } from "./LoginPage";
+import { SetupRestore } from "./SetupRestore";
 
 type ClaimValues = { code: string; username: string; password: string; repeat: string };
 
@@ -28,6 +29,8 @@ export function SetupPage() {
   const [problem, setProblem] = useState<Problem | null>(null);
   // Set after our own claim: the status refetch then says claimed, but this browser goes to the wizard, not the login.
   const [claimedHere, setClaimedHere] = useState(false);
+  // Restore a backup instead of creating an account (P18); the restore page navigates to the login itself.
+  const [restoring, setRestoring] = useState(false);
   const { register, handleSubmit, setError, getValues, formState } = useForm<ClaimValues>({
     defaultValues: { code: "", username: "admin", password: "", repeat: "" },
   });
@@ -56,15 +59,26 @@ export function SetupPage() {
     },
   });
 
-  if (status.data?.claimed && !claimedHere) return <Navigate to="/login" replace />;
+  if (status.data?.claimed && !claimedHere && !restoring) return <Navigate to="/login" replace />;
 
   return (
     <AuthFrame
-      title="Set up npme"
-      description="Create the admin account. You need the setup code that npme printed when it started."
+      title={restoring ? "Restore npme" : "Set up npme"}
+      description={
+        restoring
+          ? "Restore a backup on this new instance. You need the setup code that npme printed when it started."
+          : "Create the admin account. You need the setup code that npme printed when it started."
+      }
     >
       {status.isPending ? (
         <Skeleton className="h-64" />
+      ) : restoring ? (
+        <div className="space-y-4">
+          <SetupRestore />
+          <button type="button" className="text-sm font-medium text-accent underline underline-offset-2" onClick={() => setRestoring(false)}>
+            Create an account instead
+          </button>
+        </div>
       ) : (
         <form onSubmit={handleSubmit((v) => claim.mutate(v))} className="space-y-4" noValidate>
           <FormField
@@ -103,6 +117,11 @@ export function SetupPage() {
           <Button type="submit" className="w-full justify-center" pending={claim.isPending}>
             Create account and log in
           </Button>
+          <p className="text-center text-sm">
+            <button type="button" className="font-medium text-accent underline underline-offset-2" onClick={() => setRestoring(true)}>
+              Restore a backup instead
+            </button>
+          </p>
         </form>
       )}
     </AuthFrame>

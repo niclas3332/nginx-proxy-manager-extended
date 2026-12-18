@@ -8,6 +8,12 @@ import { postArchive } from "../sites/api";
 export type BackupList = components["schemas"]["ListBackupsOutputBody"];
 export type Backup = components["schemas"]["BackupBody"];
 export type BackupSettings = components["schemas"]["BackupSettingsBody"];
+/** The PUT body: include_apps and remote are optional (absent keeps the stored value). */
+export type BackupSettingsIn = components["schemas"]["BackupSettingsInBody"];
+export type RemoteIn = components["schemas"]["BackupRemoteInBody"];
+export type RemoteTestResult = components["schemas"]["TestBackupRemoteOutputBody"];
+export type RemoteList = components["schemas"]["ListRemoteBackupsOutputBody"];
+export type OrphanedFolder = components["schemas"]["OrphanedAppsBody"];
 export type BackupSettingsOutput = components["schemas"]["BackupSettingsOutputBody"];
 export type RestoreStatus = components["schemas"]["RestoreStatusBody"];
 export type RestoreSummary = components["schemas"]["RestoreSummaryBody"];
@@ -34,8 +40,8 @@ export function useBackups() {
 /** Starts a backup in the background (202); the list shows it as running until it is done. */
 export function useCreateBackup() {
   return useMutation({
-    mutationFn: async (includeAnalytics: boolean) =>
-      unwrap(await api.POST("/api/v1/backups", { body: { include_analytics: includeAnalytics } })),
+    mutationFn: async (o: { includeAnalytics: boolean; includeApps: boolean }) =>
+      unwrap(await api.POST("/api/v1/backups", { body: { include_analytics: o.includeAnalytics, include_apps: o.includeApps } })),
     onSettled: refreshBackups,
   });
 }
@@ -63,7 +69,7 @@ export function useBackupSettings() {
   });
 }
 
-export async function saveBackupSettings(settings: BackupSettings): Promise<BackupSettingsOutput> {
+export async function saveBackupSettings(settings: BackupSettingsIn): Promise<BackupSettingsOutput> {
   try {
     return unwrap(await api.PUT("/api/v1/settings/backups", { body: { settings } }));
   } finally {
@@ -92,6 +98,45 @@ export function useRestoreStatus(enabled: boolean) {
 /** Starts the restore (202, state restarting). npme makes a backup of the current state, then restarts. */
 export async function confirmRestore(name: string, includeAnalytics: boolean): Promise<unknown> {
   return unwrap(await api.POST("/api/v1/backups/restore/confirm", { body: { name, include_analytics: includeAnalytics } }));
+}
+
+/** Connects to a remote target without saving it; secrets left out come from the stored settings. */
+export async function testRemote(remote: RemoteIn): Promise<RemoteTestResult> {
+  return unwrap(await api.POST("/api/v1/settings/backups/remote-test", { body: { remote } }));
+}
+
+/** Backups on the remote target; refetches every 2 s while one is downloaded. */
+export function useRemoteBackups(enabled: boolean) {
+  return useQuery({
+    queryKey: [...qk.backups, "remote"],
+    enabled,
+    queryFn: async ({ signal }): Promise<RemoteList> => unwrap(await api.GET("/api/v1/backups/remote", { signal })),
+    refetchInterval: (q) => (q.state.data?.fetch.state === "running" ? 2000 : false),
+    retry: false,
+  });
+}
+
+/** Starts the download of a remote backup into the local backup folder (202). */
+export function useFetchRemote() {
+  return useMutation({
+    mutationFn: async (name: string) => unwrap(await api.POST("/api/v1/backups/remote/{name}/fetch", { params: { path: { name } } })),
+    onSettled: refreshBackups,
+  });
+}
+
+/** Folders of app data a restore moved aside. */
+export function useOrphanedApps() {
+  return useQuery({
+    queryKey: [...qk.backups, "orphaned-apps"],
+    queryFn: async ({ signal }) => unwrap(await api.GET("/api/v1/backups/orphaned-apps", { signal })),
+  });
+}
+
+export function useDeleteOrphaned() {
+  return useMutation({
+    mutationFn: async (name: string) => unwrap(await api.DELETE("/api/v1/backups/orphaned-apps/{name}", { params: { path: { name } } })),
+    onSettled: refreshBackups,
+  });
 }
 
 export async function cancelRestore(): Promise<void> {

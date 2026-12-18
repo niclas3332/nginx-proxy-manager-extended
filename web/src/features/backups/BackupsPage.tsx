@@ -31,6 +31,8 @@ import {
 } from "./api";
 import { BackupSettingsForm } from "./BackupSettingsForm";
 import { canDownload } from "./model";
+import { OrphanedAppsCard } from "./OrphanedAppsCard";
+import { RemoteCard } from "./RemoteCard";
 import { RestoreDialog } from "./RestoreDialog";
 
 const kindMeta: Record<Backup["kind"], { label: string; tone: BadgeTone }> = {
@@ -40,14 +42,16 @@ const kindMeta: Record<Backup["kind"], { label: string; tone: BadgeTone }> = {
   uploaded: { label: "Uploaded", tone: "neutral" },
 };
 
-function CreateCard({ running }: { running: BackupList["running"] }) {
+function CreateCard({ running, appsMode }: { running: BackupList["running"]; appsMode: boolean }) {
   const create = useCreateBackup();
   const [withAnalytics, setWithAnalytics] = useState(false);
+  const [withApps, setWithApps] = useState(false);
   const can = useCan();
   // Analytics off (or not stored) answers analytics_unavailable; a backup with analytics would fail with 503.
   const analytics = useAnalyticsSettings(can("analytics:read", "any"));
   const analyticsOff = analytics.isError && toProblem(analytics.error).code === "analytics_unavailable";
   const id = useId();
+  const appsId = useId();
   const busy = create.isPending || running !== null;
   return (
     <Card>
@@ -60,9 +64,21 @@ function CreateCard({ running }: { running: BackupList["running"] }) {
             {analyticsOff && <span className="block text-[13px] text-muted">Analytics storage is off, so there is nothing to include.</span>}
           </label>
         </div>
+        {appsMode && (
+          <div className="flex items-center gap-2">
+            <Checkbox id={appsId} checked={withApps} onCheckedChange={(c) => setWithApps(c === true)} disabled={busy} />
+            <label htmlFor={appsId} className="text-sm">
+              Include the app files (active and previous version and the data folder of every app; can be large)
+            </label>
+          </div>
+        )}
         <ProblemAlert problem={create.error ? toProblem(create.error) : null} />
         <div className="flex flex-wrap items-center gap-3">
-          <Button onClick={() => create.mutate(withAnalytics && !analyticsOff)} disabled={busy} pending={create.isPending}>
+          <Button
+            onClick={() => create.mutate({ includeAnalytics: withAnalytics && !analyticsOff, includeApps: appsMode && withApps })}
+            disabled={busy}
+            pending={create.isPending}
+          >
             Create backup
           </Button>
           {running && (
@@ -153,6 +169,8 @@ function BackupsTable({ list, onRestore, download }: { list: BackupList; onResto
             <TH className="text-right">Size</TH>
             <TH>npme</TH>
             <TH>Analytics</TH>
+            <TH>Apps</TH>
+            <TH>Remote</TH>
             <TH>
               <span className="sr-only">Actions</span>
             </TH>
@@ -178,6 +196,15 @@ function BackupsTable({ list, onRestore, download }: { list: BackupList; onResto
                 <TD className="text-right whitespace-nowrap tabular-nums">{formatBytes(b.size_bytes)}</TD>
                 <TD>{b.npme_version}</TD>
                 <TD>{b.includes_analytics ? "yes" : "no"}</TD>
+                <TD>{b.includes_apps ? `${b.apps.apps} (${formatBytes(b.apps.bytes)})` : "no"}</TD>
+                <TD>
+                  {b.remote === "uploaded" && <Badge tone="neutral">Uploaded</Badge>}
+                  {b.remote === "failed" && (
+                    <Badge tone="danger" dot>
+                      Upload failed
+                    </Badge>
+                  )}
+                </TD>
                 <TD>
                   <div className="flex justify-end gap-1.5">
                     {download && (
@@ -275,7 +302,7 @@ function LastRestoreNotice({ lr }: { lr: LastRestore }) {
               </li>
             ))}
           </ul>
-          <p className="text-[13px] text-muted">Delete a folder when you do not need its data any more (see the README, Restore).</p>
+          <p className="text-[13px] text-muted">Delete a folder under "Moved app folders" below when you do not need its data any more.</p>
         </div>
       )}
     </div>
@@ -297,7 +324,7 @@ export function BackupsPage() {
           {(list) => (
             <>
               <div className="grid gap-6 lg:grid-cols-2">
-                <CreateCard running={list.running} />
+                <CreateCard running={list.running} appsMode={settings.data?.apps_mode ?? false} />
                 <UploadCard />
               </div>
               <Card>
@@ -320,6 +347,8 @@ export function BackupsPage() {
             </QueryState>
           </CardContent>
         </Card>
+        {settings.data && <RemoteCard saved={settings.data} />}
+        <OrphanedAppsCard />
       </div>
       {restoring && <RestoreDialog key={restoring} name={restoring} onClose={() => setRestoring(null)} />}
     </>

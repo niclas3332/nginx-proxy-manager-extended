@@ -235,6 +235,8 @@ export function postArchive<T>(
   refetch: () => unknown,
   // Hint of a 413 (nginx answers before npme): the text of the kind of upload.
   tooLargeHint = "Leave out source maps or large media, or serve them from elsewhere.",
+  // Extra request headers (the setup code of the restore before the claim).
+  headers: Record<string, string> = {},
 ): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -242,6 +244,7 @@ export function postArchive<T>(
     xhr.withCredentials = true;
     xhr.setRequestHeader("X-NPME-Request", "1");
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
     xhr.upload.onprogress = (e) => onProgress(e.loaded, e.lengthComputable ? e.total : archive.size);
     xhr.onload = () => {
       if (xhr.status === 401) {
