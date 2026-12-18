@@ -81,54 +81,169 @@ func (f *fakeCollector) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": data})
 }
 
+// testEnv is a running analytics service (raw rows kept 10 years, so the hourly retention never removes imported rows
+// during a test) with host ha (a.example.test) and a stream host.
+type testEnv struct {
+	cfg   *store.Store
+	adb   *analytics.DB
+	deps  *analytics.HistoryDeps
+	state hosts.State
+}
+
+func newTestEnv(t *testing.T, driver config.DBDriver, dsn string) *testEnv {
+	t.Helper()
+	ctx := context.Background()
+	cfg, err := store.Open(ctx, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "npme.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cfg.Close() })
+	if err := analytics.SaveSettings(ctx, cfg, analytics.Settings{Privacy: "full", AnonymizeDays: 7, RawRetentionDays: 3650, Bots: "store"}); err != nil {
+		t.Fatal(err)
+	}
+	adb, err := analytics.Open(ctx, driver, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = adb.Close() })
+	an, err := analytics.NewService(ctx, analytics.Options{DB: adb, Config: cfg, Metrics: metrics.New()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := hosts.State{Hosts: []hosts.Host{
+		{ID: "ha", Kind: hosts.KindProxy, Domains: []string{"a.example.test"}},
+		{ID: "hs", Kind: hosts.KindStream},
+	}}
+	an.SetHosts(state)
+	actx, astop := context.WithCancel(ctx)
+	aran := make(chan struct{})
+	go func() { an.Run(actx); close(aran) }()
+	t.Cleanup(func() { astop(); <-aran })
+	<-an.Ready()
+	return &testEnv{cfg: cfg, adb: adb, deps: an.History(), state: state}
+}
+
+// start runs a history import service until the test ends.
+func (e *testEnv) start(t *testing.T, limit int) *Service {
+	t.Helper()
+	hist := New(Options{Deps: e.deps, Hosts: func(context.Context) (hosts.State, error) { return e.state, nil },
+		Audit: audit.NewLogger(e.cfg, time.Now), Limit: limit})
+	hctx, hstop := context.WithCancel(context.Background())
+	hran := make(chan struct{})
+	go func() { hist.Run(hctx); close(hran) }()
+	t.Cleanup(func() { hstop(); <-hran })
+	return hist
+}
+
+// exec runs a statement through the analytics writer.
+func (e *testEnv) exec(t *testing.T, q string, args ...any) {
+	t.Helper()
+	if err := e.deps.Writer.Exec(context.Background(), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, e.adb.Rebind(q), args...)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// seedRollupDay stores one day rollup row: npme has analytics data from that day on.
+func (e *testEnv) seedRollupDay(t *testing.T, d time.Time) {
+	t.Helper()
+	e.exec(t, `INSERT INTO an_rollup_day (bucket, host_id, domain_id, country, status_class, bot,
+requests, bytes_out, bytes_in, time_sum_ms, upstream_errors) VALUES (?, 'ha', 1, '', 2, 0, 1, 0, 0, 0, 0)`, d.UnixMilli())
+}
+
+// requestIDs returns the request IDs of the raw rows, sorted.
+func (e *testEnv) requestIDs(t *testing.T) []string {
+	t.Helper()
+	rows, err := e.adb.R.QueryContext(context.Background(), "SELECT request_id FROM an_requests ORDER BY request_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
+// rolledUp returns the requests of the day rollups before the given time.
+func (e *testEnv) rolledUp(t *testing.T, before time.Time) int {
+	t.Helper()
+	var n sql.NullInt64
+	if err := e.adb.R.QueryRowContext(context.Background(), e.adb.Rebind("SELECT SUM(requests) FROM an_rollup_day WHERE bucket < ?"),
+		before.UnixMilli()).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return int(n.Int64)
+}
+
+// waitJob polls until the job is no longer running.
+func waitJob(t *testing.T, hist *Service) Job {
+	t.Helper()
+	for range 6000 {
+		if _, j := hist.Status(); j != nil && j.State != StateRunning {
+			return *j
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the job did not end")
+	return Job{}
+}
+
+// add appends a document of a GET request.
+func (f *fakeCollector) add(ts, host, id string) {
+	f.docs = append(f.docs, testDoc(ts, host, id, "access-"+strconv.Itoa(len(f.docs))+".log"))
+}
+
+func testDoc(ts, host, id, sourceFile string) map[string]any {
+	return map[string]any{"timestamp": ts, "http_host": host, "server_name": host, "request_id": id, "source_file": sourceFile,
+		"remote_addr": "192.0.2.10", "request_method": "GET", "request_uri": "/x?id=1", "status": "200", "bytes_sent": 512,
+		"request_time": "0.010", "http_user_agent": "Mozilla/5.0"}
+}
+
+// storeRow stores the document as a row of host ha (rolled up when rollup is set), like a live row or a part of a day
+// that a stopped job left.
+func (e *testEnv) storeRow(t *testing.T, doc map[string]any, rollup bool) {
+	t.Helper()
+	ctx := context.Background()
+	b, _ := json.Marshal(doc)
+	var cd analytics.CollectorDoc
+	if err := json.Unmarshal(b, &cd); err != nil {
+		t.Fatal(err)
+	}
+	row, _, ok, err := analytics.HistoryRow(cd, analytics.HistoryInput{HostID: "ha", Snap: e.deps.Snapshot(), Settings: e.deps.Settings(),
+		Salt: []byte("fake-salt")})
+	if err != nil || !ok {
+		t.Fatalf("row: %v %v", ok, err)
+	}
+	if err := e.deps.Writer.EnqueueWait(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	e.exec(t, "SELECT 1") // stores the queued row
+	if rollup {
+		if err := e.deps.Jobs.Rollup(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestCollectorImport(t *testing.T) {
 	storetest.ForEachDSN(t, func(t *testing.T, driver config.DBDriver, dsn string) {
 		ctx := context.Background()
-		cfg, err := store.Open(ctx, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "npme.db"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = cfg.Close() })
-		// Raw rows are kept 10 years, so the hourly retention never removes the imported rows during the test.
-		if err := analytics.SaveSettings(ctx, cfg, analytics.Settings{Privacy: "full", AnonymizeDays: 7, RawRetentionDays: 3650, Bots: "store"}); err != nil {
-			t.Fatal(err)
-		}
-		adb, err := analytics.Open(ctx, driver, dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = adb.Close() })
-		an, err := analytics.NewService(ctx, analytics.Options{DB: adb, Config: cfg, Metrics: metrics.New()})
-		if err != nil {
-			t.Fatal(err)
-		}
-		state := hosts.State{Hosts: []hosts.Host{
-			{ID: "ha", Kind: hosts.KindProxy, Domains: []string{"a.example.test"}},
-			{ID: "hs", Kind: hosts.KindStream},
-		}}
-		an.SetHosts(state)
-		actx, astop := context.WithCancel(ctx)
-		aran := make(chan struct{})
-		go func() { an.Run(actx); close(aran) }()
-		t.Cleanup(func() { astop(); <-aran })
-		<-an.Ready()
-		deps := an.History()
+		env := newTestEnv(t, driver, dsn)
+		deps := env.deps
 
 		native := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
-		if err := deps.Writer.Exec(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			_, err := tx.ExecContext(ctx, adb.Rebind(`INSERT INTO an_rollup_day (bucket, host_id, domain_id, country, status_class, bot,
-requests, bytes_out, bytes_in, time_sum_ms, upstream_errors) VALUES (?, 'ha', 1, '', 2, 0, 1, 0, 0, 0, 0)`), native.UnixMilli())
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
+		env.seedRollupDay(t, native)
 
 		fc := &fakeCollector{blocked: make(chan struct{}, 1)}
-		add := func(ts, host, id string) {
-			fc.docs = append(fc.docs, map[string]any{"timestamp": ts, "http_host": host, "server_name": host, "request_id": id,
-				"source_file": "access-" + strconv.Itoa(len(fc.docs)) + ".log", "remote_addr": "192.0.2.10", "request_method": "GET",
-				"request_uri": "/x?id=1", "status": "200", "bytes_sent": 512, "request_time": "0.010", "http_user_agent": "Mozilla/5.0"})
-		}
+		add := fc.add
 		want := []string{}
 		a := func(ts, id string) { add(ts, "a.example.test", id); want = append(want, id) }
 		// Spring forward 2026-03-29 (01:00 UTC, +01:00 → +02:00); wall dates differ from UTC days.
@@ -155,12 +270,7 @@ requests, bytes_out, bytes_in, time_sum_ms, upstream_errors) VALUES (?, 'ha', 1,
 		srv := httptest.NewServer(fc)
 		t.Cleanup(srv.Close)
 
-		hist := New(Options{Deps: deps, Hosts: func(context.Context) (hosts.State, error) { return state, nil },
-			Audit: audit.NewLogger(cfg, time.Now), Limit: 3})
-		hctx, hstop := context.WithCancel(ctx)
-		hran := make(chan struct{})
-		go func() { hist.Run(hctx); close(hran) }()
-		t.Cleanup(func() { hstop(); <-hran })
+		hist := env.start(t, 3)
 
 		open := func() Session {
 			t.Helper()
@@ -171,17 +281,7 @@ requests, bytes_out, bytes_in, time_sum_ms, upstream_errors) VALUES (?, 'ha', 1,
 			return sess
 		}
 		mappings := map[string]string{"a.example.test": "ha", "b.example.test": ""}
-		wait := func() Job {
-			t.Helper()
-			for range 6000 {
-				if _, j := hist.Status(); j != nil && j.State != StateRunning {
-					return *j
-				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			t.Fatal("the job did not end")
-			return Job{}
-		}
+		wait := func() Job { t.Helper(); return waitJob(t, hist) }
 		doneUntil := func() string {
 			t.Helper()
 			key := kvPrefix + mustClient(t, srv.URL).Key() + kvDoneSuffix
@@ -191,23 +291,7 @@ requests, bytes_out, bytes_in, time_sum_ms, upstream_errors) VALUES (?, 'ha', 1,
 			}
 			return v
 		}
-		ids := func() []string {
-			t.Helper()
-			rows, err := adb.R.QueryContext(ctx, "SELECT request_id FROM an_requests ORDER BY request_id")
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer rows.Close()
-			var out []string
-			for rows.Next() {
-				var id string
-				if err := rows.Scan(&id); err != nil {
-					t.Fatal(err)
-				}
-				out = append(out, id)
-			}
-			return out
-		}
+		ids := func() []string { t.Helper(); return env.requestIDs(t) }
 
 		sess := open()
 		if !sess.NativeStart.Equal(native) || !sess.From.Equal(time.Date(2026, 3, 28, 0, 0, 0, 0, time.UTC)) || !sess.To.Equal(native) {
@@ -230,6 +314,9 @@ requests, bytes_out, bytes_in, time_sum_ms, upstream_errors) VALUES (?, 'ha', 1,
 		case <-fc.blocked:
 		case <-time.After(60 * time.Second):
 			t.Fatal("the job did not reach the slow window")
+		}
+		if v, _, err := deps.KV(ctx, kvOpenDay); err != nil || v != "2026-10-24T00:00:00Z" {
+			t.Fatalf("open day while blocked = %q, err %v", v, err)
 		}
 		hist.Cancel()
 		if j := wait(); j.State != StateCancelled {
@@ -264,10 +351,7 @@ requests, bytes_out, bytes_in, time_sum_ms, upstream_errors) VALUES (?, 'ha', 1,
 		if got := ids(); !slices.Equal(got, want) {
 			t.Fatalf("rows = %v, want %v", got, want)
 		}
-		var rolled int
-		if err := adb.R.QueryRowContext(ctx, adb.Rebind("SELECT SUM(requests) FROM an_rollup_day WHERE bucket < ?"), native.UnixMilli()).Scan(&rolled); err != nil {
-			t.Fatal(err)
-		}
+		rolled := env.rolledUp(t, native)
 		if rolled != len(want) {
 			t.Fatalf("day rollups count %d requests, want %d", rolled, len(want))
 		}
@@ -296,4 +380,83 @@ func mustClient(t *testing.T, raw string) *Client {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// TestOpenDayWipedAtStart: a stop without the exit wipe (crash) during the first day of a job leaves the open-day key
+// and a part of that day; a job with an earlier from wipes it before importing, so nothing counts twice.
+func TestOpenDayWipedAtStart(t *testing.T) {
+	storetest.ForEachDSN(t, func(t *testing.T, driver config.DBDriver, dsn string) {
+		ctx := context.Background()
+		env := newTestEnv(t, driver, dsn)
+		native := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+		env.seedRollupDay(t, native)
+		fc := &fakeCollector{}
+		fc.add("2026-10-20T10:00:00.000+02:00", "a.example.test", "e1")
+		fc.add("2026-10-24T20:00:00.000+02:00", "a.example.test", "o1")
+		srv := httptest.NewServer(fc)
+		t.Cleanup(srv.Close)
+
+		hist := env.start(t, 3)
+		if _, err := hist.Open(ctx, srv.URL); err != nil { // writes the native start, as before every job
+			t.Fatal(err)
+		}
+		if err := env.deps.SetKV(ctx, kvOpenDay, "2026-10-24T00:00:00Z"); err != nil {
+			t.Fatal(err)
+		}
+		env.storeRow(t, fc.docs[1], true)
+		sess, err := hist.Open(ctx, srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := hist.Start(ctx, Actor{}, RunInput{SessionID: sess.ID, Mappings: map[string]string{"a.example.test": "ha"},
+			From: time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)}); err != nil {
+			t.Fatal(err)
+		}
+		if j := waitJob(t, hist); j.State != StateDone || j.Queued != 2 {
+			t.Fatalf("job: %+v", j)
+		}
+		if got := env.requestIDs(t); !slices.Equal(got, []string{"e1", "o1"}) {
+			t.Fatalf("rows = %v", got)
+		}
+		if n := env.rolledUp(t, native); n != 2 {
+			t.Fatalf("day rollups count %d requests, want 2", n)
+		}
+		if v, _, err := env.deps.KV(ctx, kvOpenDay); err != nil || v != "" {
+			t.Fatalf("open day after the job = %q, err %v", v, err)
+		}
+	})
+}
+
+// TestNativeStartCountsRawRows: a live row that the minute rollup has not seen yet moves the native start to its day,
+// so that day is never wiped or imported.
+func TestNativeStartCountsRawRows(t *testing.T) {
+	storetest.ForEachDSN(t, func(t *testing.T, driver config.DBDriver, dsn string) {
+		ctx := context.Background()
+		env := newTestEnv(t, driver, dsn)
+		env.seedRollupDay(t, time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC))
+		env.storeRow(t, testDoc("2026-10-30T12:00:00.000+01:00", "a.example.test", "live", "live"), false)
+		fc := &fakeCollector{}
+		fc.add("2026-10-29T12:00:00.000+01:00", "a.example.test", "p1")
+		fc.add("2026-10-30T09:00:00.000+01:00", "a.example.test", "p2")
+		srv := httptest.NewServer(fc)
+		t.Cleanup(srv.Close)
+
+		hist := env.start(t, 3)
+		sess, err := hist.Open(ctx, srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := time.Date(2026, 10, 30, 0, 0, 0, 0, time.UTC); !sess.NativeStart.Equal(want) {
+			t.Fatalf("native start %v, want %v", sess.NativeStart, want)
+		}
+		if _, err := hist.Start(ctx, Actor{}, RunInput{SessionID: sess.ID, Mappings: map[string]string{"a.example.test": "ha"}}); err != nil {
+			t.Fatal(err)
+		}
+		if j := waitJob(t, hist); j.State != StateDone {
+			t.Fatalf("job: %+v", j)
+		}
+		if got := env.requestIDs(t); !slices.Equal(got, []string{"live", "p1"}) {
+			t.Fatalf("rows = %v", got)
+		}
+	})
 }

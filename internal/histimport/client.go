@@ -140,22 +140,77 @@ func (c *Client) get(ctx context.Context, p string, q url.Values) ([]analytics.C
 	case resp.StatusCode != http.StatusOK:
 		return nil, unreachable("%s answered with HTTP %d", p, resp.StatusCode)
 	}
-	var body struct {
-		Status string                   `json:"status"`
-		Data   []analytics.CollectorDoc `json:"data"`
-	}
 	lr := &io.LimitedReader{R: resp.Body, N: maxResponse + 1}
-	if err := json.NewDecoder(lr).Decode(&body); err != nil {
-		if ctx.Err() != nil {
-			return nil, unreachable("%s: %v", p, ctx.Err())
-		}
-		if lr.N <= 0 {
-			return nil, unreachable("%s answered with more than %d MiB", p, maxResponse>>20)
-		}
+	status, data, err := decodeAnswer(json.NewDecoder(lr))
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		return nil, unreachable("%s: %v", p, ctx.Err())
+	case lr.N <= 0:
+		return nil, unreachable("%s answered with more than %d MiB", p, maxResponse>>20)
+	default:
 		return nil, unreachable("%s did not answer with JSON", p)
 	}
-	if body.Status != "success" {
+	if status != "success" {
 		return nil, unreachable("%s did not answer with status success", p)
 	}
-	return body.Data, nil
+	return data, nil
+}
+
+// decodeAnswer walks {"status": …, "data": […], …} token by token and decodes one document at a time, so a page is
+// never held twice (raw body and documents) in memory. Other keys are skipped.
+func decodeAnswer(dec *json.Decoder) (status string, data []analytics.CollectorDoc, err error) {
+	if err := expectDelim(dec, '{'); err != nil {
+		return "", nil, err
+	}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return "", nil, err
+		}
+		switch tok {
+		case "status":
+			if err := dec.Decode(&status); err != nil {
+				return "", nil, err
+			}
+		case "data":
+			tok, err := dec.Token()
+			if err != nil {
+				return "", nil, err
+			}
+			if tok == nil { // null: no documents
+				continue
+			}
+			if tok != json.Delim('[') {
+				return "", nil, errors.New("data is not a list")
+			}
+			for dec.More() {
+				var doc analytics.CollectorDoc
+				if err := dec.Decode(&doc); err != nil {
+					return "", nil, err
+				}
+				data = append(data, doc)
+			}
+			if err := expectDelim(dec, ']'); err != nil {
+				return "", nil, err
+			}
+		default:
+			var skip json.RawMessage
+			if err := dec.Decode(&skip); err != nil {
+				return "", nil, err
+			}
+		}
+	}
+	return status, data, expectDelim(dec, '}')
+}
+
+func expectDelim(dec *json.Decoder, want json.Delim) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	if tok != want {
+		return fmt.Errorf("expected %v", want)
+	}
+	return nil
 }

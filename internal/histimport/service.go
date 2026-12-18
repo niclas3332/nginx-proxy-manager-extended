@@ -33,9 +33,10 @@ const (
 	wallAfter     = 38 * time.Hour
 	windowsPerDay = int((wallAfter + wallBefore) / time.Hour)
 	kvNativeStart = "import:accesslog:native_start"
+	kvOpenDay     = "import:accesslog:open_day"
 	kvPrefix      = "import:accesslog:"
 	kvDoneSuffix  = ":done_until"
-	defaultLimit  = 50000
+	defaultLimit  = 10000
 	saltBytes     = 32
 )
 
@@ -102,7 +103,7 @@ type Job struct {
 	StartedAt, FinishedAt                      time.Time
 }
 
-// Options are the dependencies. Audit and Log may be nil; Limit 0 = 50 000; Client nil = no environment proxies.
+// Options are the dependencies. Audit and Log may be nil; Limit 0 = 10 000 (the collector's default page size); Client nil = no environment proxies.
 type Options struct {
 	Deps   *analytics.HistoryDeps
 	Hosts  func(ctx context.Context) (hosts.State, error)
@@ -388,8 +389,10 @@ func (s *Service) runJob(ctx context.Context, r jobReq) {
 }
 
 // importRange imports the UTC days [r.from, r.to) one after another (controller ruling: day-granular). Days before
-// the done marker of any collector count as already imported. The first day to import is wiped first: an interrupted
-// job may have left a part of it. A day's marker (done_until = its end) is written only after it was closed.
+// the done marker of any collector count as already imported. The day being imported is stored in an_kv
+// (import:accesslog:open_day, one per instance) before its first row is queued and cleared after its done marker; a
+// job wipes a stored open day first, whatever its range: a crash may have left a part of it. A day's marker
+// (done_until = its end) is written only after it was closed.
 func (s *Service) importRange(ctx context.Context, r jobReq) error {
 	d := s.o.Deps
 	key := kvPrefix + r.client.Key() + kvDoneSuffix
@@ -397,8 +400,12 @@ func (s *Service) importRange(ctx context.Context, r jobReq) error {
 	if err != nil {
 		return err
 	}
+	floor := maxTime(own, others)
+	if err := s.wipeOpenDay(ctx, floor); err != nil {
+		return err
+	}
 	start := r.from
-	if floor := maxTime(own, others); floor.After(start) {
+	if floor.After(start) {
 		start = minTime(floor, r.to)
 	}
 	if n := int(start.Sub(r.from) / day); n > 0 {
@@ -421,6 +428,8 @@ func (s *Service) importRange(ctx context.Context, r jobReq) error {
 			if err := s.wipe(wctx, open); err != nil {
 				s.log.Error("accesslog import: wipe the unfinished day (the next import wipes it again)",
 					"day", open.Format(time.DateOnly), "error", err)
+			} else if err := d.SetKV(wctx, kvOpenDay, ""); err != nil {
+				s.log.Error("accesslog import: clear the open day", "error", err)
 			}
 			cancel()
 		}
@@ -433,6 +442,9 @@ func (s *Service) importRange(ctx context.Context, r jobReq) error {
 	}
 	for dd := start; dd.Before(r.to); dd = dd.Add(day) {
 		open = dd
+		if err := d.SetKV(ctx, kvOpenDay, dd.Format(time.RFC3339)); err != nil {
+			return err
+		}
 		n, err := s.importDay(ctx, r, dd)
 		if err != nil {
 			return err
@@ -446,6 +458,9 @@ func (s *Service) importRange(ctx context.Context, r jobReq) error {
 			return err
 		}
 		open = time.Time{}
+		if err := d.SetKV(ctx, kvOpenDay, ""); err != nil {
+			return err
+		}
 		if n > 0 {
 			s.progress(func(j *Job) { j.DaysClosed++ })
 		}
@@ -454,6 +469,26 @@ func (s *Service) importRange(ctx context.Context, r jobReq) error {
 		}
 	}
 	return nil
+}
+
+// wipeOpenDay wipes the day a job left open (import:accesslog:open_day) and clears the key. A stored day before
+// floor (the latest done marker) was closed: only its key is left from a stop between the two writes.
+func (s *Service) wipeOpenDay(ctx context.Context, floor time.Time) error {
+	d := s.o.Deps
+	v, ok, err := d.KV(ctx, kvOpenDay)
+	if err != nil || !ok || v == "" {
+		return err
+	}
+	open, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return fmt.Errorf("%s: %w", kvOpenDay, err)
+	}
+	if !open.Before(floor) {
+		if err := s.wipe(ctx, open.UTC()); err != nil {
+			return err
+		}
+	}
+	return d.SetKV(ctx, kvOpenDay, "")
 }
 
 // importDay queues the rows of the UTC day dd and returns how many it queued.
@@ -568,7 +603,7 @@ func (s *Service) wipe(ctx context.Context, dd time.Time) error {
 }
 
 // nativeStart returns import:accesslog:native_start, writing it at the first call: the start of the first UTC day with
-// npme analytics data, else today.
+// npme analytics data (day rollups or raw rows), else today.
 func (s *Service) nativeStart(ctx context.Context) (time.Time, error) {
 	d := s.o.Deps
 	if v, ok, err := d.KV(ctx, kvNativeStart); err != nil {
@@ -580,13 +615,16 @@ func (s *Service) nativeStart(ctx context.Context) (time.Time, error) {
 		}
 		return t.UTC(), nil
 	}
-	var first sql.NullInt64
-	if err := d.Reader.QueryRowContext(ctx, "SELECT MIN(bucket) FROM an_rollup_day").Scan(&first); err != nil {
-		return time.Time{}, fmt.Errorf("read the first analytics day: %w", err)
-	}
+	// Raw rows count too: the minute rollup may not have seen the first live rows yet.
 	t := s.now().UTC().Truncate(day)
-	if first.Valid {
-		t = time.UnixMilli(first.Int64).UTC().Truncate(day)
+	for _, q := range []string{"SELECT MIN(bucket) FROM an_rollup_day", "SELECT MIN(ts) FROM an_requests"} {
+		var first sql.NullInt64
+		if err := d.Reader.QueryRowContext(ctx, q).Scan(&first); err != nil {
+			return time.Time{}, fmt.Errorf("read the first analytics day: %w", err)
+		}
+		if first.Valid {
+			t = minTime(t, time.UnixMilli(first.Int64).UTC().Truncate(day))
+		}
 	}
 	if err := d.SetKV(ctx, kvNativeStart, t.Format(time.RFC3339)); err != nil {
 		return time.Time{}, err
