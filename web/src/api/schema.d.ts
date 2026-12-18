@@ -6390,6 +6390,11 @@ export interface components {
             proxy_profile_ids: string[] | null;
             /** @description Set if and only if kind is redirect */
             redirect?: components["schemas"]["RedirectBody"];
+            /**
+             * @description Security headers nginx adds to every response (replacing the upstream's own). none (default); basic: X-Content-Type-Options nosniff, X-Frame-Options SAMEORIGIN, Referrer-Policy strict-origin-when-cross-origin; strict: X-Content-Type-Options nosniff, X-Frame-Options DENY, Referrer-Policy no-referrer, Permissions-Policy (camera, microphone, geolocation, payment, usb off), Cross-Origin-Opener-Policy same-origin, X-Permitted-Cross-Domain-Policies none. No Content-Security-Policy (add one with a snippet). Kinds proxy, site and app. Update: omitted means none.
+             * @enum {string}
+             */
+            security_headers?: "none" | "basic" | "strict";
             /** @description Set if and only if kind is site */
             site?: components["schemas"]["HostSiteBody"];
             /** @description Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403. */
@@ -6447,6 +6452,11 @@ export interface components {
             proxy_profile_ids?: string[] | null;
             /** @description Set if and only if kind is redirect */
             redirect?: components["schemas"]["RedirectBody"];
+            /**
+             * @description Security headers nginx adds to every response (replacing the upstream's own). none (default); basic: X-Content-Type-Options nosniff, X-Frame-Options SAMEORIGIN, Referrer-Policy strict-origin-when-cross-origin; strict: X-Content-Type-Options nosniff, X-Frame-Options DENY, Referrer-Policy no-referrer, Permissions-Policy (camera, microphone, geolocation, payment, usb off), Cross-Origin-Opener-Policy same-origin, X-Permitted-Cross-Domain-Policies none. No Content-Security-Policy (add one with a snippet). Kinds proxy, site and app. Update: omitted means none.
+             * @enum {string}
+             */
+            security_headers?: "none" | "basic" | "strict";
             /** @description Set if and only if kind is site */
             site?: components["schemas"]["HostSiteBody"];
             /** @description Raw nginx text inside the server block. Needs the hosts:snippets scope. Hidden (empty) in responses without hosts:snippets. Without hosts:snippets, send it empty or omit it to keep the stored value; any other value is rejected with 403. */

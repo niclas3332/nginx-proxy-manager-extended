@@ -112,9 +112,17 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 	phpPv := proxyHost("0190ab12-0000-7000-8000-000000000014", "")
 	phpPv.Kind, phpPv.Proxy, phpPv.Domains, phpPv.CertificateID = hosts.KindApp, nil, []string{"*.php-preview.example.com"}, "cert-1"
 	phpPv.App, phpPv.AccessListID = &hosts.AppConfig{AppID: phpID, Previews: true}, "acl-1"
+	// strict security headers next to HSTS, the snippet's add_header and the proxy's locations
+	proxyStrict := proxyHost("0190ab12-0000-7000-8000-000000000015", "10.0.0.6")
+	proxyStrict.Domains, proxyStrict.CertificateID, proxyStrict.SecurityHeaders = []string{"strict.example.com"}, "cert-1", "strict"
+	proxyStrict.TLS, proxyStrict.Proxy.Caching, proxyStrict.Proxy.Locations = hosts.TLSOptions{HSTS: true}, true, []hosts.Location{{Path: "/api"}}
+	siteStrict := proxyHost("0190ab12-0000-7000-8000-000000000016", "")
+	siteStrict.Kind, siteStrict.Proxy, siteStrict.Domains, siteStrict.CertificateID = hosts.KindSite, nil, []string{"site-strict.example.com"}, "cert-1"
+	siteStrict.Site, siteStrict.SecurityHeaders = &hosts.SiteConfig{SiteID: site.Site.SiteID, CacheAssets: true}, "strict"
+	siteStrict.TLS, siteStrict.Snippet = hosts.TLSOptions{HSTS: true}, `add_header X-Test 1;`
 	previews := []hosts.AppPreview{{Slug: "feat", Port: 20011, VersionID: "0190ab12-0000-7000-8000-0000000000f3"}, {Slug: "fix-a", Port: 20012, VersionID: "0190ab12-0000-7000-8000-0000000000f4"}}
 	st := hosts.State{
-		Hosts: []hosts.Host{proxy, redirect, dead, admin, status, site, node, php, sitePv, nodePv, phpPv},
+		Hosts: []hosts.Host{proxy, redirect, dead, admin, status, site, node, php, sitePv, nodePv, phpPv, proxyStrict, siteStrict},
 		AccessLists: []hosts.AccessList{{ID: "acl-1", Name: "acl", Satisfy: "any",
 			Users: []hosts.BasicUser{{Username: "u", PasswordHash: "$2a$05$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ01234"}}, Rules: []hosts.IPRule{{Action: "allow", CIDR: "10.0.0.0/8"}}}},
 		Apps: map[string]hosts.AppTarget{

@@ -4810,6 +4810,13 @@ components:
         redirect:
           $ref: "#/components/schemas/RedirectBody"
           description: Set if and only if kind is redirect
+        security_headers:
+          description: "Security headers nginx adds to every response (replacing the upstream's own). none (default); basic: X-Content-Type-Options nosniff, X-Frame-Options SAMEORIGIN, Referrer-Policy strict-origin-when-cross-origin; strict: X-Content-Type-Options nosniff, X-Frame-Options DENY, Referrer-Policy no-referrer, Permissions-Policy (camera, microphone, geolocation, payment, usb off), Cross-Origin-Opener-Policy same-origin, X-Permitted-Cross-Domain-Policies none. No Content-Security-Policy (add one with a snippet). Kinds proxy, site and app. Update: omitted means none."
+          enum:
+            - none
+            - basic
+            - strict
+          type: string
         site:
           $ref: "#/components/schemas/HostSiteBody"
           description: Set if and only if kind is site
@@ -4916,6 +4923,13 @@ components:
         redirect:
           $ref: "#/components/schemas/RedirectBody"
           description: Set if and only if kind is redirect
+        security_headers:
+          description: "Security headers nginx adds to every response (replacing the upstream's own). none (default); basic: X-Content-Type-Options nosniff, X-Frame-Options SAMEORIGIN, Referrer-Policy strict-origin-when-cross-origin; strict: X-Content-Type-Options nosniff, X-Frame-Options DENY, Referrer-Policy no-referrer, Permissions-Policy (camera, microphone, geolocation, payment, usb off), Cross-Origin-Opener-Policy same-origin, X-Permitted-Cross-Domain-Policies none. No Content-Security-Policy (add one with a snippet). Kinds proxy, site and app. Update: omitted means none."
+          enum:
+            - none
+            - basic
+            - strict
+          type: string
         site:
           $ref: "#/components/schemas/HostSiteBody"
           description: Set if and only if kind is site

@@ -98,6 +98,7 @@ type HostFields struct {
 	// ProxyProfileIDs: omitted or null means all enabled profiles; an empty list means none.
 	ProxyProfileIDs []string `json:"proxy_profile_ids,omitempty" nullable:"true" doc:"Omitted or null: all enabled proxy profiles. Empty list: none."`
 	Privacy         string   `json:"privacy,omitempty" doc:"Analytics privacy level: \"\" (use the global setting), full, anonymize_after, anonymous, no_ip or off. Stream hosts: only \"\"."`
+	SecurityHeaders string   `json:"security_headers,omitempty" enum:"none,basic,strict" doc:"Security headers nginx adds to every response (replacing the upstream's own). none (default); basic: X-Content-Type-Options nosniff, X-Frame-Options SAMEORIGIN, Referrer-Policy strict-origin-when-cross-origin; strict: X-Content-Type-Options nosniff, X-Frame-Options DENY, Referrer-Policy no-referrer, Permissions-Policy (camera, microphone, geolocation, payment, usb off), Cross-Origin-Opener-Policy same-origin, X-Permitted-Cross-Domain-Policies none. No Content-Security-Policy (add one with a snippet). Kinds proxy, site and app. Update: omitted means none."`
 	DeployEndpoint  bool     `json:"deploy_endpoint" required:"false" doc:"Accept deploys at https://<domain>/api/deploy (POST, Bearer token with sites:deploy or apps:deploy, HTTPS only) and git webhooks at https://<domain>/api/hooks/git/<webhook id> (POST, HTTPS only). Kinds proxy, site, app and dead; needs certificate_id; not allowed on a preview host."`
 }
 
@@ -173,6 +174,7 @@ func hostModel(b hostInputBody, enabled bool) hosts.Host {
 		},
 		ProxyProfileIDs: slices.Clone(b.ProxyProfileIDs),
 		Privacy:         b.Privacy,
+		SecurityHeaders: securityHeadersModel(b.SecurityHeaders),
 		DeployEndpoint:  b.DeployEndpoint,
 	}
 	if st := b.Site; st != nil {
@@ -201,6 +203,22 @@ func hostModel(b hostInputBody, enabled bool) hosts.Host {
 	return h
 }
 
+// securityHeadersModel maps the REST preset to the stored one: none (or omitted) is "".
+func securityHeadersModel(v string) string {
+	if v == "none" {
+		return ""
+	}
+	return v
+}
+
+// securityHeadersBody maps the stored preset to the REST one: "" is none.
+func securityHeadersBody(v string) string {
+	if v == "" {
+		return "none"
+	}
+	return v
+}
+
 // hostResponse builds the response body. Snippets are hidden (empty) when p lacks hosts:snippets on the host.
 func hostResponse(p authz.Principal, h hosts.Host) hostBody {
 	if !p.Can(authz.ScopeHostsSnippets, authz.KindHost, h.ID) {
@@ -224,8 +242,9 @@ func hostResponse(p authz.Principal, h hosts.Host) hostBody {
 			Network: networkBody{
 				Mode: h.Network.Mode, NetworkIDs: h.Network.NetworkIDs, CIDRs: h.Network.CIDRs, Deny: h.Network.Deny,
 			},
-			Privacy:        h.Privacy,
-			DeployEndpoint: h.DeployEndpoint,
+			Privacy:         h.Privacy,
+			SecurityHeaders: securityHeadersBody(h.SecurityHeaders),
+			DeployEndpoint:  h.DeployEndpoint,
 		},
 	}
 	if st := h.Site; st != nil {

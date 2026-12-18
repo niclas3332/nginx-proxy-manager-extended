@@ -128,6 +128,14 @@ map ${{.Var}} ${{.RootVar}} {
     add_header Strict-Transport-Security "{{.HSTS}}" always;
     {{- end}}
 {{- end}}
+{{- range .SecurityHeaders}}
+    add_header {{.Name}} "{{.Value}}" always;
+{{- end}}
+{{- if .HideDirective}}
+    {{- range .SecurityHeaders}}
+    {{$.HideDirective}} {{.Name}};
+    {{- end}}
+{{- end}}
 {{- if .BlockExploits}}
     if ($request_uri ~* "(\.\./|%2e%2e|<script|%3cscript|union(%20|\+)+select|/etc/passwd|/\.git(/|$))") {
         return 403;

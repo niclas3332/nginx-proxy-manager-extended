@@ -1,10 +1,14 @@
 package hosts
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store/storetest"
 )
 
 func validProxy() *Host {
@@ -294,4 +298,40 @@ func TestValidateAppHost(t *testing.T) {
 	if err := h.Normalize(); !errors.As(err, &ve) || ve.Field != "domains" {
 		t.Errorf("app preview host without wildcard: err = %v, want ValidationError on domains", err)
 	}
+}
+
+func TestValidateSecurityHeaders(t *testing.T) {
+	for _, v := range []string{"", "basic", "strict"} {
+		h := validProxy()
+		h.SecurityHeaders = v
+		if err := h.Normalize(); err != nil {
+			t.Errorf("proxy %q: %v", v, err)
+		}
+	}
+	redirect := &Host{Name: "r", Kind: KindRedirect, Domains: []string{"r.example.test"}, SecurityHeaders: "basic",
+		Redirect: &RedirectConfig{Scheme: "auto", Domain: "example.test", Code: 301}, Network: NetworkPolicy{Mode: "everyone"}}
+	bogus := validProxy()
+	bogus.SecurityHeaders = "bogus"
+	for name, h := range map[string]*Host{"redirect basic": redirect, "bogus": bogus} {
+		var ve *ValidationError
+		if err := h.Normalize(); !errors.As(err, &ve) || ve.Field != "security_headers" {
+			t.Errorf("%s: err = %v, want field security_headers", name, err)
+		}
+	}
+
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx, r := context.Background(), testRepo(s)
+		h := proxyHost("web", "a.example.com")
+		h.SecurityHeaders = "strict"
+		if err := r.CreateHost(ctx, s.DB, h); err != nil {
+			t.Fatal(err)
+		}
+		h.SecurityHeaders = "basic"
+		if err := r.UpdateHost(ctx, s.DB, h); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := r.GetHost(ctx, s.DB, h.ID); err != nil || got.SecurityHeaders != "basic" {
+			t.Fatalf("stored security headers = %q, %v; want basic", got.SecurityHeaders, err)
+		}
+	})
 }

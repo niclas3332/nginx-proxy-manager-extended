@@ -56,9 +56,18 @@ type Host struct {
 	CertificateID string
 	TLS           TLSOptions
 	// Privacy is the analytics privacy level (one of PrivacyLevels); "" = use the global setting. Stream hosts: only "".
-	Privacy              string
+	Privacy string
+	// SecurityHeaders is the security header preset nginx adds to every response: "" (none), basic or strict. Only
+	// proxy, site and app hosts.
+	SecurityHeaders      string
 	CreatedAt, UpdatedAt time.Time
 }
+
+// Security header presets (Host.SecurityHeaders; "" = none).
+const (
+	SecurityHeadersBasic  = "basic"
+	SecurityHeadersStrict = "strict"
+)
 
 // PrivacyLevels are the analytics privacy levels a host can override the global setting with.
 var PrivacyLevels = []string{"full", "anonymize_after", "anonymous", "no_ip", "off"}

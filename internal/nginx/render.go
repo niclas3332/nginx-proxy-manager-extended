@@ -209,6 +209,32 @@ type serverView struct {
 	BlockDir         string // "" = no block check (admin host)
 	CrowdSecBlockDir string // "" = no CrowdSec check (admin host)
 	DeploySocket     string // set for a host with a deploy endpoint: renders location = /api/deploy
+	// SecurityHeaders are added at server level (never in a location: that would drop them, see the site template).
+	// HideDirective (proxy_hide_header or fastcgi_hide_header) removes the same headers from the upstream's answer,
+	// so a response never carries one twice; "" for hosts without an upstream (sites).
+	SecurityHeaders []header
+	HideDirective   string
+}
+
+// header is one response header nginx adds.
+type header struct{ Name, Value string }
+
+// securityHeaders are the fixed header sets of the security header presets (hosts.Host.SecurityHeaders). No CSP: it
+// depends on the app (a snippet can add one).
+var securityHeaders = map[string][]header{
+	hosts.SecurityHeadersBasic: {
+		{"X-Content-Type-Options", "nosniff"},
+		{"X-Frame-Options", "SAMEORIGIN"},
+		{"Referrer-Policy", "strict-origin-when-cross-origin"},
+	},
+	hosts.SecurityHeadersStrict: {
+		{"X-Content-Type-Options", "nosniff"},
+		{"X-Frame-Options", "DENY"},
+		{"Referrer-Policy", "no-referrer"},
+		{"Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()"},
+		{"Cross-Origin-Opener-Policy", "same-origin"},
+		{"X-Permitted-Cross-Domain-Policies", "none"},
+	},
 }
 
 // adminView is the server block of the admin host. Socket is set only with a ready certificate.
@@ -418,6 +444,8 @@ func (r *renderer) renderHost(h hosts.Host) error {
 		Snippet:  r.snippet(h.Snippet),
 		Listens:  []string{strconv.Itoa(r.o.HTTPPort)},
 		ACMERoot: r.o.ACMEWebroot,
+		// Validate allows a preset only on proxy, site and app hosts
+		SecurityHeaders: securityHeaders[h.SecurityHeaders],
 	}
 	if h.Kind != hosts.KindAdmin { // a blocked owner must still reach the admin host to unblock
 		v.BlockDir, v.CrowdSecBlockDir = r.o.BlockDir, r.o.CrowdSecBlockDir
@@ -472,6 +500,9 @@ func (r *renderer) renderHost(h hosts.Host) error {
 	case hosts.KindProxy:
 		p := h.Proxy
 		v.BlockExploits = p.BlockExploits
+		if len(v.SecurityHeaders) > 0 {
+			v.HideDirective = "proxy_hide_header"
+		}
 		main := locationView{Match: "/", Upstream: r.upstream(p.Scheme, p.Host, p.Port), Websockets: p.Websockets, ClearAuth: clearAuth, CFHeader: cf, HostID: h.ID}
 		v.Locations = append(v.Locations, main)
 		if p.Caching {
@@ -536,6 +567,12 @@ func (r *renderer) renderHost(h hosts.Host) error {
 			return err
 		}
 		av.ClearAuth, av.CFHeader = clearAuth, cf
+		if len(av.SecurityHeaders) > 0 {
+			av.HideDirective = "proxy_hide_header"
+			if av.PHP {
+				av.HideDirective = "fastcgi_hide_header"
+			}
+		}
 		return r.execute("app.conf.tmpl", "http/"+h.ID+".conf", av)
 	default: // dead
 		return r.execute("dead.conf.tmpl", "http/"+h.ID+".conf", v)

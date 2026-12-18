@@ -7,6 +7,7 @@ import {
   type Certificate,
   type CertState,
 } from "../../../lib/certs";
+import { hasSecurityHeaders, type SecurityHeaders } from "../model";
 import { errorOf, Section, SwitchField, type HostFormApi } from "./fields";
 
 // Radix Select does not allow "" as a value.
@@ -19,6 +20,30 @@ const stateText: Record<CertState, string> = {
   pending: "waiting to be issued",
   failed: "issuing failed",
 };
+
+const securityHeaderOptions: {
+  value: SecurityHeaders;
+  label: string;
+  description: string;
+}[] = [
+  {
+    value: "none",
+    label: "None",
+    description: "npme adds no headers; the upstream's own pass through.",
+  },
+  {
+    value: "basic",
+    label: "Basic",
+    description:
+      "X-Content-Type-Options: nosniff, X-Frame-Options: SAMEORIGIN, Referrer-Policy: strict-origin-when-cross-origin.",
+  },
+  {
+    value: "strict",
+    label: "Strict",
+    description:
+      "X-Content-Type-Options: nosniff, X-Frame-Options: DENY, Referrer-Policy: no-referrer, Permissions-Policy (camera, microphone, geolocation, payment, usb off), Cross-Origin-Opener-Policy: same-origin, X-Permitted-Cross-Domain-Policies: none.",
+  },
+];
 
 function certOptions(certs: Certificate[], withNone: boolean): SelectOption[] {
   const now = Date.now();
@@ -146,6 +171,28 @@ export function TLSSection({
             label="HSTS for subdomains"
             help="Applies HSTS to every subdomain too. Only when all subdomains have HTTPS."
             disabled={!certId || !hsts}
+          />
+        </div>
+      )}
+      {hasSecurityHeaders(kind) && (
+        <div className="border-t border-line pt-4">
+          <Controller
+            control={form.control}
+            name="security_headers"
+            render={({ field }) => (
+              <FormField
+                label="Security headers"
+                help="Sent with every response, over HTTP and HTTPS, instead of the same headers from the upstream. No Content-Security-Policy: add one with a snippet."
+                error={errorOf(form, "security_headers")}
+              >
+                <Select
+                  value={field.value}
+                  onValueChange={field.onChange}
+                  options={securityHeaderOptions}
+                  className="sm:max-w-96"
+                />
+              </FormField>
+            )}
           />
         </div>
       )}

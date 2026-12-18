@@ -655,3 +655,61 @@ func TestRenderPreviewHosts(t *testing.T) {
 	mustContain(t, "cached proxy host", text, "location ^~ /api {")
 	mustContain(t, "cached proxy host hooks location", hookBlock(text), "proxy_pass http://unix:/run/npme/deploy/deploy.sock:;")
 }
+
+func TestRenderSecurityHeaders(t *testing.T) {
+	const appID, vid, siteID = "0190ab12-0000-7000-8000-0000000000a1", "0190ab12-0000-7000-8000-0000000000f1", "0190ab12-0000-7000-8000-000000000051"
+	basic := []string{`add_header X-Content-Type-Options "nosniff" always;`, `add_header X-Frame-Options "SAMEORIGIN" always;`,
+		`add_header Referrer-Policy "strict-origin-when-cross-origin" always;`}
+	strict := []string{`add_header X-Content-Type-Options "nosniff" always;`, `add_header X-Frame-Options "DENY" always;`,
+		`add_header Referrer-Policy "no-referrer" always;`,
+		`add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()" always;`,
+		`add_header Cross-Origin-Opener-Policy "same-origin" always;`, `add_header X-Permitted-Cross-Domain-Policies "none" always;`}
+
+	proxy := proxyHost(idA, "10.0.0.5")
+	proxy.SecurityHeaders = "basic"
+	proxy.Proxy.Caching, proxy.Proxy.Locations = true, []hosts.Location{{Path: "/api"}}
+	site := hosts.Host{
+		ID: idB, Name: "www", Kind: hosts.KindSite, Enabled: true, Domains: []string{"www.example.test"}, SecurityHeaders: "strict",
+		Site: &hosts.SiteConfig{SiteID: siteID, SPA: true, CacheAssets: true}, Network: hosts.NetworkPolicy{Mode: "everyone", Deny: "403"},
+	}
+	const phpHost = "0190ab12-0000-7000-8000-00000000000c"
+	php := hosts.Host{
+		ID: phpHost, Name: "shop", Kind: hosts.KindApp, Enabled: true, Domains: []string{"shop.example.test"}, SecurityHeaders: "strict",
+		App: &hosts.AppConfig{AppID: appID}, Network: hosts.NetworkPolicy{Mode: "everyone", Deny: "403"},
+	}
+	o := opts()
+	o.SitesDir, o.AppsDir, o.AppMarkerDir = "/data/sites", "/data/apps", "/run/npme/apps"
+	f := mustRender(t, hosts.State{Hosts: []hosts.Host{proxy, site, php},
+		Apps: map[string]hosts.AppTarget{appID: {Port: 20001, Runtime: "php", VersionID: vid, DocumentRoot: "public", UploadMaxMB: 32}}}, o)
+
+	text := string(f["http/"+idA+".conf"])
+	mustContain(t, "basic proxy", text, append(basic, "proxy_hide_header X-Frame-Options;", "proxy_hide_header Referrer-Policy;")...)
+	if strings.Contains(text, "Permissions-Policy") {
+		t.Errorf("basic proxy sends a strict header:\n%s", text)
+	}
+	text = string(f["http/"+idB+".conf"])
+	mustContain(t, "strict site", text, strict...)
+	if strings.Contains(text, "proxy_hide_header") || strings.Contains(text, "fastcgi_hide_header") {
+		t.Errorf("site hides upstream headers:\n%s", text)
+	}
+	text = string(f["http/"+phpHost+".conf"])
+	mustContain(t, "strict php app", text, append(strict, "fastcgi_hide_header X-Frame-Options;", "fastcgi_hide_header Cross-Origin-Opener-Policy;",
+		"fastcgi_param HTTP_X_FORWARDED_FOR $proxy_add_x_forwarded_for;")...)
+	if strings.Contains(text, "proxy_hide_header") {
+		t.Errorf("php app hides proxy headers:\n%s", text)
+	}
+
+	none := proxyHost(idA, "10.0.0.5")
+	if text := all(mustRender(t, hosts.State{Hosts: []hosts.Host{none}}, o)); strings.Contains(text, "X-Content-Type-Options") || strings.Contains(text, "_hide_header") {
+		t.Errorf("host without security headers sends them:\n%s", text)
+	}
+
+	// a header added in a location drops every server-level add_header of that request (nginx inheritance)
+	for name, c := range f {
+		for _, b := range locationBlocks(string(c)) {
+			if strings.Contains(b, "add_header") {
+				t.Errorf("%s: location with add_header:\n%s", name, b)
+			}
+		}
+	}
+}

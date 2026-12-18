@@ -82,7 +82,16 @@ export type HostFormValues = {
   profiles: ProfilesMode;
   proxy_profile_ids: string[];
   privacy: string;
+  /** Security header preset (proxy, site and app hosts). */
+  security_headers: SecurityHeaders;
 };
+
+export type SecurityHeaders = "none" | "basic" | "strict";
+
+/** Kinds that can send a security header preset. */
+export function hasSecurityHeaders(kind: Kind): boolean {
+  return kind === "proxy" || kind === "site" || kind === "app";
+}
 
 /** The empty wildcard entry a preview host starts with; the user completes it (for example *.preview.example.com). */
 export const previewDomain = "*.";
@@ -197,6 +206,7 @@ export function toForm(
     profiles: ids == null ? "all" : ids.length === 0 ? "none" : "pick",
     proxy_profile_ids: ids ?? [],
     privacy: h?.privacy ?? "",
+    security_headers: h?.security_headers ?? "none",
   };
 }
 
@@ -232,6 +242,9 @@ export function toBody(v: HostFormValues, canSnippets = true): HostInput {
     body.certificate_id = v.certificate_id;
     body.tls = { ...v.tls };
   }
+  // Omitted means none.
+  if (hasSecurityHeaders(v.kind) && v.security_headers !== "none")
+    body.security_headers = v.security_headers;
   if (hasDeployEndpoint(v.kind))
     body.deploy_endpoint = previewHost ? false : v.deploy_endpoint;
   if (v.profiles === "none") body.proxy_profile_ids = [];
@@ -415,6 +428,7 @@ export function hasField(
     return true;
   if (name === "privacy") return kind !== "admin";
   if (name === "deploy_endpoint") return hasDeployEndpoint(kind);
+  if (name === "security_headers") return hasSecurityHeaders(kind);
   if (name.startsWith("tls.")) return kind !== "admin";
   if (kind === "site") return name === "site.site_id";
   if (kind === "app") return name === "app.app_id" || name === "app.websockets";

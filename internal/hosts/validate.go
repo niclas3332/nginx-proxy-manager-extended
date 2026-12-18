@@ -297,6 +297,14 @@ func (h *Host) Validate() error {
 	if h.Privacy != "" && !slices.Contains(PrivacyLevels, h.Privacy) {
 		return invalid("privacy", "must be empty, full, anonymize_after, anonymous, no_ip or off")
 	}
+	if h.SecurityHeaders != "" {
+		if !inList(h.SecurityHeaders, SecurityHeadersBasic, SecurityHeadersStrict) {
+			return invalid("security_headers", "must be none, basic or strict")
+		}
+		if !inList(string(h.Kind), "proxy", "site", "app") {
+			return invalid("security_headers", "only proxy, site and app hosts send security headers")
+		}
+	}
 
 	// exactly the matching config
 	if (h.Kind == KindProxy) != (h.Proxy != nil) {
