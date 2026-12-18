@@ -24,6 +24,8 @@ type Row struct {
 	Geo
 	Client
 	Visitor int64
+
+	history bool // queued by EnqueueWait: not counted in the ingest lag
 }
 
 const (
@@ -35,6 +37,10 @@ const (
 	flushTimeout  = 30 * time.Second
 	// finalFlushTimeout bounds the flush after Run's ctx ended (docker stop waits 10 s by default, see README).
 	finalFlushTimeout = 8 * time.Second
+	// historyQueueMax is the queue fill up to which EnqueueWait adds rows: the
+	// rest of the queue stays free for live rows.
+	historyQueueMax = queueSize / 2
+	historyWait     = 10 * time.Millisecond
 )
 
 // errWriterStopped is returned by Exec after Run has returned.
@@ -90,6 +96,45 @@ func (w *Writer) Enqueue(r Row) bool {
 	default:
 		w.m.IngestDropped("queue_full")
 		return false
+	}
+}
+
+// EnqueueWait queues a history row. It waits while the queue is at least half
+// full, so live rows (Enqueue) always find the other half free and the live
+// path never waits for history rows. It returns ctx.Err() when ctx ends and an
+// error when the writer has stopped. A queued row that a failed batch loses is
+// counted as dropped (reason write) like a live row.
+func (w *Writer) EnqueueWait(ctx context.Context, r Row) error {
+	r.history = true
+	var t *time.Timer
+	for {
+		select {
+		case <-w.done:
+			return errWriterStopped
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		if len(w.rows) < historyQueueMax {
+			select {
+			case w.rows <- r:
+				return nil
+			default:
+			}
+		}
+		if t == nil {
+			t = time.NewTimer(historyWait)
+			defer t.Stop()
+		} else {
+			t.Reset(historyWait)
+		}
+		select {
+		case <-w.done:
+			return errWriterStopped
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
 	}
 }
 
@@ -255,9 +300,12 @@ func (w *Writer) flush(ctx context.Context, batch []Row) {
 	}
 	fctx, cancel := context.WithTimeout(ctx, flushTimeout)
 	defer cancel()
-	oldest := batch[0].TS
-	for _, r := range batch[1:] {
-		oldest = min(oldest, r.TS)
+	// The ingest lag counts live rows only: history rows are old on purpose.
+	oldest, live := int64(0), false
+	for _, r := range batch {
+		if !r.history && (!live || r.TS < oldest) {
+			oldest, live = r.TS, true
+		}
 	}
 	if err := w.store(fctx, batch); err != nil {
 		// The commit may have succeeded although it reported an error: read
@@ -275,7 +323,9 @@ func (w *Writer) flush(ctx context.Context, batch []Row) {
 			w.log.Error("analytics: store batch failed, rows dropped", "rows", len(batch), "error", err)
 		}
 	}
-	w.m.SetIngestLag(float64(time.Now().UnixMilli()-oldest) / 1000)
+	if live {
+		w.m.SetIngestLag(float64(time.Now().UnixMilli()-oldest) / 1000)
+	}
 }
 
 // dropShutdown counts n rows that the final flush could not store in time.

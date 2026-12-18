@@ -2,6 +2,7 @@ package analytics
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -199,6 +200,47 @@ func (s *Service) Query() *Query {
 		return nil
 	}
 	return NewQuery(s.o.DB, s.now, s.Settings)
+}
+
+// History returns the dependencies of a history import, or nil when storage
+// is off. Call it once per import job: its snapshots share their own wildcard
+// domain limit, separate from the live pipeline's.
+func (s *Service) History() *HistoryDeps {
+	if s.w == nil {
+		return nil
+	}
+	caps := newWildcardCap()
+	db := s.o.DB
+	return &HistoryDeps{
+		Writer: s.w,
+		Jobs:   s.jobs,
+		Snapshot: func() *Snapshot {
+			snap := &Snapshot{caps: caps}
+			s.hostsMu.Lock()
+			if p := s.pipelineHosts(s.hosts.Load()); p != nil {
+				snap.Hosts = p.Hosts
+			}
+			s.hostsMu.Unlock()
+			return snap
+		},
+		Settings: s.Settings,
+		Geo:      s.o.GeoIP,
+		Reader:   db.R,
+		KV: func(ctx context.Context, key string) (string, bool, error) {
+			var v string
+			err := db.R.QueryRowContext(ctx, db.Rebind("SELECT value FROM an_kv WHERE key = ?"), key).Scan(&v)
+			if errors.Is(err, sql.ErrNoRows) {
+				return "", false, nil
+			}
+			if err != nil {
+				return "", false, fmt.Errorf("read %s: %w", key, err)
+			}
+			return v, true, nil
+		},
+		SetKV: func(ctx context.Context, key, value string) error {
+			return s.w.Exec(ctx, func(ctx context.Context, tx *sql.Tx) error { return setKV(ctx, db, tx, key, value) })
+		},
+	}
 }
 
 // Live returns the live request stream hub, or nil when storage is off.

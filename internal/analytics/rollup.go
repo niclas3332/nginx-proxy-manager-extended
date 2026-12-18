@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -28,6 +29,55 @@ type Jobs struct {
 	now      func() time.Time
 	settings func() Settings
 	log      *slog.Logger
+
+	mu sync.Mutex // Lock: Retention, Prune and the day close of a history import
+
+	holdMu   sync.Mutex
+	holds    map[int]holdRange // retention holds (memory only, gone at restart)
+	nextHold int
+}
+
+// holdRange is a raw-row range [from, to) in unix ms that Retention keeps.
+type holdRange struct{ from, to int64 }
+
+// Lock serializes Retention, Prune and the day close of a history import.
+func (j *Jobs) Lock() { j.mu.Lock() }
+
+// Unlock releases Lock.
+func (j *Jobs) Unlock() { j.mu.Unlock() }
+
+// HoldRetention keeps Retention from deleting raw rows with ts in [from, to)
+// until release is called, so a history import can close its days from them.
+// Holds live in memory only: a restart drops them. Call release on every exit
+// path (defer); calling it again does nothing.
+func (j *Jobs) HoldRetention(from, to int64) (release func()) {
+	j.holdMu.Lock()
+	defer j.holdMu.Unlock()
+	if j.holds == nil {
+		j.holds = map[int]holdRange{}
+	}
+	id := j.nextHold
+	j.nextHold++
+	j.holds[id] = holdRange{from, to}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			j.holdMu.Lock()
+			delete(j.holds, id)
+			j.holdMu.Unlock()
+		})
+	}
+}
+
+// heldRanges returns the current retention holds.
+func (j *Jobs) heldRanges() []holdRange {
+	j.holdMu.Lock()
+	defer j.holdMu.Unlock()
+	out := make([]holdRange, 0, len(j.holds))
+	for _, h := range j.holds {
+		out = append(out, h)
+	}
+	return out
 }
 
 func NewJobs(db *DB, w *Writer, now func() time.Time, settings func() Settings, log *slog.Logger) *Jobs {
@@ -145,7 +195,7 @@ func (j *Jobs) CloseDays(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := j.closeDay(ctx, day); err != nil {
+		if err := j.closeDay(ctx, day, false); err != nil {
 			return fmt.Errorf("close day %s: %w", day.Format(time.DateOnly), err)
 		}
 		day = day.AddDate(0, 0, 1)
@@ -178,12 +228,24 @@ func (j *Jobs) firstOpenDay(ctx context.Context) (time.Time, error) {
 	return time.UnixMilli(oldest.Int64 - oldest.Int64%dayMS).UTC(), nil
 }
 
-// closeDay replaces the visitors and top lists of day. Closed days are never
-// revised: rows that arrive after the close are in the rollups but not in the
-// visitors and top lists of their day. Visitors count only rows with bot = 0;
-// top lists count all requests, their visitors again only bot = 0. Top-list
-// keys are cut to 512 characters, so long keys with the same prefix merge.
-func (j *Jobs) closeDay(ctx context.Context, day time.Time) error {
+// CloseDay recomputes the visitors and top lists of the UTC day of day from
+// its raw rows for a history import. It replaces only that day's rows and
+// moves rollup:closed_day only forward: closing an old day never makes the
+// periodic CloseDays re-close later days whose raw rows retention deleted.
+// The caller holds Lock, has flushed the writer (Exec) and has run Rollup.
+func (j *Jobs) CloseDay(ctx context.Context, day time.Time) error {
+	return j.closeDay(ctx, time.UnixMilli(alignDown(day.UnixMilli(), dayMS)).UTC(), true)
+}
+
+// closeDay replaces the visitors and top lists of day. The periodic close
+// never revises a closed day: rows that arrive after the close are in the
+// rollups but not in the visitors and top lists of their day (only a history
+// import closes an old day again, through CloseDay). Visitors count only rows
+// with bot = 0; top lists count all requests, their visitors again only
+// bot = 0. Top-list keys are cut to 512 characters, so long keys with the
+// same prefix merge. With forwardOnly, rollup:closed_day is written only when
+// day is after the stored value (or none is stored).
+func (j *Jobs) closeDay(ctx context.Context, day time.Time, forwardOnly bool) error {
 	from := day.UnixMilli()
 	to := from + dayMS
 
@@ -257,6 +319,23 @@ FROM an_requests WHERE ts >= ? AND ts < ? AND bot = 0 GROUP BY host_id, domain_i
 			if _, err := tx.ExecContext(ctx, j.db.Rebind(insertValues(
 				"INSERT INTO an_top_day (day, host_id, domain_id, kind, key, requests, visitors) VALUES ", 7, len(chunk))), args...); err != nil {
 				return fmt.Errorf("insert top: %w", err)
+			}
+		}
+		if forwardOnly {
+			var v string
+			err := tx.QueryRowContext(ctx, j.db.Rebind("SELECT value FROM an_kv WHERE key = ?"), kvClosedDay).Scan(&v)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+			case err != nil:
+				return fmt.Errorf("read %s: %w", kvClosedDay, err)
+			default:
+				stored, err := time.Parse(time.DateOnly, v)
+				if err != nil {
+					return fmt.Errorf("%s: %w", kvClosedDay, err)
+				}
+				if !day.After(stored) {
+					return nil
+				}
 			}
 		}
 		return setKV(ctx, j.db, tx, kvClosedDay, day.Format(time.DateOnly))

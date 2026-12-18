@@ -65,11 +65,14 @@ func (j *Jobs) execChunks(ctx context.Context, stmt string, args []any, after fu
 }
 
 // Retention deletes raw rows older than raw_retention_days that the rollup
-// has passed (id <= rollup:last_id) and whose UTC day is closed (day <=
-// rollup:closed_day), error rows older than raw_retention_days, minute buckets
-// older than 7 days and hour buckets older than 365 days. Day rollups,
-// visitors and top lists are kept forever.
+// has passed (id <= rollup:last_id), whose UTC day is closed (day <=
+// rollup:closed_day) and that no retention hold covers, error rows older than
+// raw_retention_days, minute buckets older than 7 days and hour buckets older
+// than 365 days. Day rollups, visitors and top lists are kept forever. It
+// holds Lock for its whole run.
 func (j *Jobs) Retention(ctx context.Context) error {
+	j.Lock()
+	defer j.Unlock()
 	now := j.now().UnixMilli()
 	cutoff := now - int64(j.settings().RawRetentionDays)*dayMS
 
@@ -106,8 +109,13 @@ func (j *Jobs) Retention(ctx context.Context) error {
 	}
 	if closedEnd > 0 && lastID > 0 {
 		before := min(cutoff, closedEnd)
-		if _, err := j.execChunks(ctx, "DELETE FROM an_requests WHERE id IN (SELECT id FROM an_requests WHERE ts < ? AND id <= ? LIMIT "+
-			strconv.Itoa(jobChunk)+")", []any{before, lastID}, nil); err != nil {
+		cond, args := "ts < ? AND id <= ?", []any{before, lastID}
+		for _, h := range j.heldRanges() {
+			cond += " AND NOT (ts >= ? AND ts < ?)"
+			args = append(args, h.from, h.to)
+		}
+		if _, err := j.execChunks(ctx, "DELETE FROM an_requests WHERE id IN (SELECT id FROM an_requests WHERE "+cond+" LIMIT "+
+			strconv.Itoa(jobChunk)+")", args, nil); err != nil {
 			return fmt.Errorf("retention raw rows: %w", err)
 		}
 	}
@@ -127,8 +135,11 @@ func (j *Jobs) Retention(ctx context.Context) error {
 // Prune deletes path, user agent and referrer dictionary entries that no raw
 // row uses, once per UTC day (an_kv retention:pruned_day). Every Exec that
 // deletes entries also clears the writer's dictionary caches, so no batch
-// uses a deleted ID. Domains and ASNs are never pruned: rollups use them.
+// uses a deleted ID. Domains and ASNs are never pruned: rollups use them. It
+// holds Lock for its whole run.
 func (j *Jobs) Prune(ctx context.Context) error {
+	j.Lock()
+	defer j.Unlock()
 	today := utcDay(j.now())
 	var done bool
 	err := j.w.Exec(ctx, func(ctx context.Context, tx *sql.Tx) error {
