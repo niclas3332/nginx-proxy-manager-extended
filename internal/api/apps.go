@@ -1067,7 +1067,7 @@ func registerApps(h huma.API, d Deps) {
 			"event \"line\" whose data is a line object as in get-app-logs. Every 15 seconds the server sends the comment \": ping\" and, " +
 			"when lines were dropped because the client read too slowly (256 lines buffered), an event \"dropped\" with data {\"count\":n}. " +
 			"The stream ends after 10 minutes (EventSource reconnects) and when the app is deleted. At most 8 streams run at the same " +
-			"time, at most 3 per user or token (429 too_many_live_streams). Every 15 seconds the server checks the credentials again.",
+			"time, at most 3 per user or root token (429 too_many_live_streams). Every 15 seconds the server checks the credentials again.",
 		Responses: map[string]*huma.Response{"200": {
 			Description: "Event stream",
 			Content:     map[string]*huma.MediaType{"text/event-stream": {Schema: &huma.Schema{Type: "string"}}},
@@ -1079,11 +1079,11 @@ func registerApps(h huma.API, d Deps) {
 		}
 		p, _ := authz.FromContext(ctx)
 		logs := d.Apps.Logs()
-		c, cancel, err := logs.Subscribe(a.ID, string(p.Kind)+":"+p.UserID+":"+p.TokenID)
+		c, cancel, err := logs.Subscribe(a.ID, streamKey(p))
 		switch {
 		case errors.Is(err, apps.ErrTooManyStreams):
 			return nil, Err(http.StatusTooManyRequests, "too_many_live_streams",
-				"Too many live log streams are open: at most 8 in total and 3 per user or token.",
+				"Too many live log streams are open: at most 8 in total and 3 per user or root token.",
 				"Close a log view in another tab or wait until a stream ends, then try again.")
 		case errors.Is(err, apps.ErrLogsClosed):
 			return nil, shuttingDown()

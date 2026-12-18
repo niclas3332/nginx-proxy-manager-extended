@@ -255,3 +255,37 @@ func TestOAuthGrant(t *testing.T) {
 		}
 	})
 }
+
+// A token created by a token has the root of its creator; a token created by a session is its own root.
+func TestTokenRoot(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		tk := NewTokens(s, func() time.Time { return fixedNow })
+		exp := fixedNow.Add(time.Hour)
+		grants := []Grant{{ScopeAnalyticsRead, KindAll, "*"}}
+		plain, root, err := tk.Create(ctx, admin(), "root", grants, &exp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rp, err := tk.Authenticate(ctx, plain, "")
+		if err != nil || rp.RootTokenID != root.ID {
+			t.Fatalf("root principal %+v %v", rp, err)
+		}
+		plain2, child, err := tk.Create(ctx, rp, "child", grants, &exp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cp, err := tk.Authenticate(ctx, plain2, "")
+		if err != nil || cp.TokenID != child.ID || cp.RootTokenID != root.ID {
+			t.Fatalf("child principal %+v %v", cp, err)
+		}
+		_, grand, err := tk.Create(ctx, cp, "grandchild", grants, &exp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gp, err := tk.PrincipalFor(ctx, grand.ID, "")
+		if err != nil || gp.RootTokenID != root.ID {
+			t.Fatalf("grandchild principal %+v %v", gp, err)
+		}
+	})
+}

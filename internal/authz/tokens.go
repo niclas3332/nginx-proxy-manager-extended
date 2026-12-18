@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -116,6 +117,15 @@ func (t *Tokens) checkExpiry(creator Principal, expiresAt *time.Time) error {
 	return nil
 }
 
+// rootOf is the root token of a token with this id created by creator: the creator's root when a token creates it,
+// else the token itself.
+func rootOf(creator Principal, id string) string {
+	if creator.Kind == PrincipalToken {
+		return cmp.Or(creator.RootTokenID, creator.TokenID, id)
+	}
+	return id
+}
+
 // Create stores a new token and returns its plaintext, which is shown once.
 func (t *Tokens) Create(ctx context.Context, creator Principal, name string, grants []Grant, expiresAt *time.Time) (string, Token, error) {
 	grants, err := normalize(grants)
@@ -154,8 +164,8 @@ func (t *Tokens) Create(ctx context.Context, creator Principal, name string, gra
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.ExecContext(ctx, t.s.Rebind(
-		"INSERT INTO api_tokens (id, name, secret_hash, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)"),
-		id, name, hashSecret(secret), creator.UserID, created.UnixMilli(), exp); err != nil {
+		"INSERT INTO api_tokens (id, name, secret_hash, created_by, created_at, expires_at, root_id) VALUES (?, ?, ?, ?, ?, ?, ?)"),
+		id, name, hashSecret(secret), creator.UserID, created.UnixMilli(), exp, rootOf(creator, id)); err != nil {
 		return "", Token{}, err
 	}
 	for _, g := range grants {
@@ -212,9 +222,9 @@ func (t *Tokens) CreateGrant(ctx context.Context, tx *sql.Tx, creator Principal,
 		defer func() { _ = tx.Rollback() }()
 	}
 	if _, err := tx.ExecContext(ctx, t.s.Rebind(
-		"INSERT INTO api_tokens (id, name, secret_hash, created_by, created_at, expires_at, kind, oauth_client_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"),
+		"INSERT INTO api_tokens (id, name, secret_hash, created_by, created_at, expires_at, kind, oauth_client_id, root_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"),
 		id, name, hashSecret(base64.RawURLEncoding.EncodeToString(raw)), creator.UserID, created.UnixMilli(),
-		expiresAt.UTC().UnixMilli(), TokenKindOAuth, clientID); err != nil {
+		expiresAt.UTC().UnixMilli(), TokenKindOAuth, clientID, rootOf(creator, id)); err != nil {
 		return Token{}, err
 	}
 	for _, g := range grants {
@@ -238,12 +248,12 @@ func (t *Tokens) CreateGrant(ctx context.Context, tx *sql.Tx, creator Principal,
 // use like Authenticate. ErrTokenInvalid otherwise. The caller has already verified the secret.
 func (t *Tokens) PrincipalFor(ctx context.Context, tokenID, ip string) (Principal, error) {
 	var (
-		name, createdBy      string
-		expiresAt, revokedAt sql.NullInt64
+		name, createdBy, root string
+		expiresAt, revokedAt  sql.NullInt64
 	)
 	err := t.s.DB.QueryRowContext(ctx, t.s.Rebind(
-		"SELECT name, created_by, expires_at, revoked_at FROM api_tokens WHERE id = ?"), tokenID).
-		Scan(&name, &createdBy, &expiresAt, &revokedAt)
+		"SELECT name, created_by, expires_at, revoked_at, root_id FROM api_tokens WHERE id = ?"), tokenID).
+		Scan(&name, &createdBy, &expiresAt, &revokedAt, &root)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, ErrTokenInvalid
 	}
@@ -262,7 +272,7 @@ func (t *Tokens) PrincipalFor(ctx context.Context, tokenID, ip string) (Principa
 		"UPDATE api_tokens SET last_used_at = ?, last_used_ip = ? WHERE id = ?"), now, ip, tokenID); err != nil {
 		return Principal{}, err
 	}
-	p := Principal{Kind: PrincipalToken, UserID: createdBy, TokenID: tokenID, Label: name, Grants: grants}
+	p := Principal{Kind: PrincipalToken, UserID: createdBy, TokenID: tokenID, RootTokenID: cmp.Or(root, tokenID), Label: name, Grants: grants}
 	if expiresAt.Valid {
 		e := time.UnixMilli(expiresAt.Int64).UTC()
 		p.ExpiresAt = &e
@@ -312,12 +322,12 @@ func (t *Tokens) Authenticate(ctx context.Context, plaintext, ip string) (Princi
 		return Principal{}, ErrTokenInvalid
 	}
 	var (
-		name, hash, createdBy string
-		expiresAt, revokedAt  sql.NullInt64
+		name, hash, createdBy, root string
+		expiresAt, revokedAt        sql.NullInt64
 	)
 	err := t.s.DB.QueryRowContext(ctx, t.s.Rebind(
-		"SELECT name, secret_hash, created_by, expires_at, revoked_at FROM api_tokens WHERE id = ? AND kind = 'api'"), id).
-		Scan(&name, &hash, &createdBy, &expiresAt, &revokedAt)
+		"SELECT name, secret_hash, created_by, expires_at, revoked_at, root_id FROM api_tokens WHERE id = ? AND kind = 'api'"), id).
+		Scan(&name, &hash, &createdBy, &expiresAt, &revokedAt, &root)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, ErrTokenInvalid
 	}
@@ -339,7 +349,7 @@ func (t *Tokens) Authenticate(ctx context.Context, plaintext, ip string) (Princi
 		"UPDATE api_tokens SET last_used_at = ?, last_used_ip = ? WHERE id = ?"), now, ip, id); err != nil {
 		return Principal{}, err
 	}
-	p := Principal{Kind: PrincipalToken, UserID: createdBy, TokenID: id, Label: name, Grants: grants}
+	p := Principal{Kind: PrincipalToken, UserID: createdBy, TokenID: id, RootTokenID: cmp.Or(root, id), Label: name, Grants: grants}
 	if expiresAt.Valid {
 		e := time.UnixMilli(expiresAt.Int64).UTC()
 		p.ExpiresAt = &e

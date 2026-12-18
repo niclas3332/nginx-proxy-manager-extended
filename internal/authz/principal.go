@@ -19,7 +19,10 @@ type Principal struct {
 	Kind    PrincipalKind
 	UserID  string
 	TokenID string
-	Label   string
+	// RootTokenID is the token at the top of the chain of tokens that created this token (its own ID for a token
+	// created by a session). Live-stream slots are counted per root token.
+	RootTokenID string
+	Label       string
 	Grants  []Grant
 	// ExpiresAt is the expiry of the token for token principals; nil means no expiry.
 	ExpiresAt *time.Time

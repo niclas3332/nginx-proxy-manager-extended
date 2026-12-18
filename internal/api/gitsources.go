@@ -174,7 +174,7 @@ func buildsError(ctx context.Context, d Deps, err error, authKind string) error 
 			"list-previews lists the previews of the source.")
 	case errors.Is(err, builds.ErrTooManyStreams):
 		return Err(http.StatusTooManyRequests, "too_many_live_streams",
-			"Too many live build log streams are open: at most 8 in total and 3 per user or token.",
+			"Too many live build log streams are open: at most 8 in total and 3 per user or root token.",
 			"Close a log view in another tab or wait until a stream ends, then try again.")
 	case errors.Is(err, sites.ErrNotFound):
 		return siteNotFound()

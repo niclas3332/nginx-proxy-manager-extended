@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,7 +37,7 @@ func registerAnalyticsLive(h huma.API, d Deps) {
 			"The stream starts with \"retry: 5000\". Each request is an event \"request\" whose data is a request object as in the request list (id is 0). " +
 			"Every 15 seconds the server sends the comment \": ping\" and, when rows were dropped because the client read too slowly (256 rows buffered), " +
 			"an event \"dropped\" with data {\"count\":n}. The stream ends after 10 minutes; EventSource reconnects. " +
-			"At most 8 streams run at the same time, at most 3 per user or token (429 too_many_live_streams). " +
+			"At most 8 streams run at the same time, at most 3 per user or root token: tokens created by a token share the 3 slots of the token at the top of the chain (429 too_many_live_streams). " +
 			"Every 15 seconds the server checks the credentials again and ends the stream when the session or token is no longer valid.",
 		Responses: map[string]*huma.Response{"200": {
 			Description: "Event stream",
@@ -53,11 +54,11 @@ func registerAnalyticsLive(h huma.API, d Deps) {
 			return nil, err
 		}
 		p, _ := authz.FromContext(ctx)
-		sub, err := d.Analytics.Live().Subscribe(string(p.Kind)+":"+p.UserID+":"+p.TokenID, f)
+		sub, err := d.Analytics.Live().Subscribe(streamKey(p), f)
 		switch {
 		case errors.Is(err, analytics.ErrTooManyStreams):
 			return nil, Err(http.StatusTooManyRequests, "too_many_live_streams",
-				"Too many live streams are open: at most 8 in total and 3 per user or token.",
+				"Too many live streams are open: at most 8 in total and 3 per user or root token.",
 				"Close a live view in another tab or wait until a stream ends, then try again.")
 		case errors.Is(err, analytics.ErrLiveClosed):
 			return nil, Err(http.StatusServiceUnavailable, "analytics_unavailable", "The server is stopping.",
@@ -72,6 +73,13 @@ func registerAnalyticsLive(h huma.API, d Deps) {
 			streamLive(hctx.Context(), w, sub, liveRecheck(hctx, d))
 		}}, nil
 	})
+}
+
+// streamKey is the key the live streams (requests, app logs, build logs) count the per-principal slots by. A token
+// created by a token uses the slots of its root token (P17a R5), so a token cannot get more streams by creating
+// child tokens.
+func streamKey(p authz.Principal) string {
+	return string(p.Kind) + ":" + p.UserID + ":" + cmp.Or(p.RootTokenID, p.TokenID)
 }
 
 // liveRecheck returns a check that authenticates the credentials of the

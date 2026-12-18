@@ -379,7 +379,7 @@ func registerBuilds(h huma.API, d Deps) {
 			"{\"stage\":…}; the end of the build is an event \"done\" with data {\"status\":…}, then the stream closes (also at once " +
 			"for a finished build). Every 15 seconds the server sends \": ping\" and checks the credentials again; lines dropped " +
 			"because the client read too slowly (256 buffered) are counted in an event \"dropped\" with data {\"count\":n}. The " +
-			"stream ends after 10 minutes. At most 8 streams run at the same time, at most 3 per user or token (429 " +
+			"stream ends after 10 minutes. At most 8 streams run at the same time, at most 3 per user or root token (429 " +
 			"too_many_live_streams). 404 not_found while the build has no log yet. Needs sites:read or apps:read on its target.",
 		Responses: map[string]*huma.Response{"200": {
 			Description: "Event stream",
@@ -395,7 +395,7 @@ func registerBuilds(h huma.API, d Deps) {
 			return nil, noLog
 		}
 		p, _ := authz.FromContext(ctx)
-		backlog, ch, cancel, err := d.BuildLogs.Subscribe(b.ID, string(p.Kind)+":"+p.UserID+":"+p.TokenID)
+		backlog, ch, cancel, err := d.BuildLogs.Subscribe(b.ID, streamKey(p))
 		switch {
 		case errors.Is(err, os.ErrNotExist):
 			return nil, noLog
