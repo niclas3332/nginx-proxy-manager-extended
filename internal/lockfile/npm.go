@@ -3,6 +3,7 @@ package lockfile
 import (
 	"encoding/json"
 	"errors"
+	"net/url"
 	"strings"
 )
 
@@ -14,16 +15,35 @@ type npmLock struct {
 }
 
 type npmPkg struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	Dev     bool   `json:"dev"`
-	Link    bool   `json:"link"`
+	Name     string `json:"name"`
+	Version  string `json:"version"`
+	Resolved string `json:"resolved"`
+	Dev      bool   `json:"dev"`
+	Link     bool   `json:"link"`
 }
 
 type npmDep struct {
 	Version      string            `json:"version"`
+	Resolved     string            `json:"resolved"`
+	From         string            `json:"from"`
 	Dev          bool              `json:"dev"`
 	Dependencies map[string]npmDep `json:"dependencies"`
+}
+
+// npmNonRegistry reports whether a resolved URL or a version spec points to git, a local path or a tarball URL
+// that is not a registry tarball (no "/-/" path segment). Such packages are skipped, so their names never leave
+// the instance (Ruling 4); in lockfile v2/v3 their "version" is the package.json version.
+func npmNonRegistry(spec string) bool {
+	for _, p := range []string{"git+", "git:", "github:", "file:", "link:"} {
+		if strings.HasPrefix(spec, p) {
+			return true
+		}
+	}
+	if strings.HasPrefix(spec, "http://") || strings.HasPrefix(spec, "https://") {
+		u, err := url.Parse(spec)
+		return err != nil || !strings.Contains(u.Path, "/-/")
+	}
+	return false
 }
 
 // jsonErr turns a decoder error into a message without any file content.
@@ -51,7 +71,7 @@ func parseNpm(data []byte) ([]Package, error) {
 			if p.Name != "" {
 				name = p.Name
 			}
-			if name == "" || !validNpmVersion(p.Version) {
+			if name == "" || !validNpmVersion(p.Version) || npmNonRegistry(p.Resolved) {
 				continue
 			}
 			out = append(out, Package{Ecosystem: NPM, Name: name, Version: p.Version, Dev: p.Dev})
@@ -78,7 +98,9 @@ func walkNpmDeps(deps map[string]npmDep, depth int, out *[]Package) error {
 				name, v = rest[:i], rest[i+1:]
 			}
 		}
-		if validNpmVersion(v) {
+		_, fromSpec, _ := splitNameAtVersion(d.From) // v1 "from": "<name>@<spec>" or a bare spec
+		local := npmNonRegistry(d.Version) || npmNonRegistry(d.Resolved) || npmNonRegistry(d.From) || npmNonRegistry(fromSpec)
+		if validNpmVersion(v) && !local {
 			*out = append(*out, Package{Ecosystem: NPM, Name: name, Version: v, Dev: d.Dev})
 			if len(*out) > MaxPackages {
 				return ErrTooManyPackages

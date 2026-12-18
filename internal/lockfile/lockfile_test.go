@@ -67,6 +67,17 @@ func TestNpm(t *testing.T) {
 		t.Errorf("hidden lockfile: kind %q err %v", kind, err)
 	}
 
+	// A-I-1: in v2/v3 a git, file: or URL tarball dependency has its package.json version; the source is in resolved
+	_, pkgs, err = Parse("package-lock.json", []byte(`{"lockfileVersion":3,"packages":{"":{"name":"app"},
+"node_modules/@acme/internal-auth":{"version":"2.1.0","resolved":"git+ssh://git@git.acme.example/acme/internal-auth.git#0123abc"},
+"node_modules/acme-local":{"version":"1.0.0","resolved":"file:vendor/acme-local-1.0.0.tgz"},
+"node_modules/acme-tar":{"version":"3.0.0","resolved":"https://files.acme.example/acme-tar-3.0.0.tgz"},
+"node_modules/lodash":{"version":"4.17.21","resolved":"https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, "v3 non-registry", pkgs, "lodash@4.17.21")
+
 	t.Run("deep", func(t *testing.T) {
 		var b strings.Builder
 		b.WriteString(`{"lockfileVersion":1,"dependencies":`)
