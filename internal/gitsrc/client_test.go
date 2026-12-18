@@ -5,9 +5,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +18,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/filemode"
+	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/go-git/go-git/v5/storage/memory"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 )
@@ -240,4 +248,87 @@ func TestClient(t *testing.T) {
 			t.Errorf("ReadFile of a blob above the limit: %v", err)
 		}
 	})
+}
+
+// TestExportFolderBomb: five tree objects of 100 entries, each pointing at the next, are 100^4 folders. Folders count
+// against the limit (A-I1); before, only files did and the export wrote gigabytes.
+func TestExportFolderBomb(t *testing.T) {
+	st := memory.NewStorage()
+	put := func(o interface {
+		Encode(plumbing.EncodedObject) error
+	}) plumbing.Hash {
+		obj := st.NewEncodedObject()
+		if err := o.Encode(obj); err != nil {
+			t.Fatal(err)
+		}
+		h, err := st.SetEncodedObject(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	blob := st.NewEncodedObject()
+	blob.SetType(plumbing.BlobObject)
+	w, _ := blob.Writer()
+	w.Write([]byte("x"))
+	w.Close()
+	h, err := st.SetEncodedObject(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mode := filemode.Regular
+	for level := 0; level < 5; level++ {
+		ents := make([]object.TreeEntry, 100)
+		for i := range ents {
+			ents[i] = object.TreeEntry{Name: fmt.Sprintf("d%03d", i), Mode: mode, Hash: h}
+		}
+		h, mode = put(&object.Tree{Entries: ents}), filemode.Dir
+	}
+	root, err := object.GetTree(st, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Snapshot{Limits: ExportLimits{MaxFiles: 1000, MaxBytes: 1 << 20, MaxDepth: 64}}
+	s.FS = &treeFS{root: root, store: st, lim: &s.Limits}
+	var n countWriter
+	if _, err := s.Export(&n, ""); !errors.Is(err, ErrTooLarge) || n > 1<<20 {
+		t.Fatalf("Export: %v after %d bytes", err, n)
+	}
+}
+
+type countWriter int64
+
+func (c *countWriter) Write(p []byte) (int, error) {
+	*c += countWriter(len(p))
+	return len(p), nil
+}
+
+// TestRefsLimit: a server that streams its ref advertisement without end fails ListHeads with ErrTooLarge after
+// MaxRefsBytes (A-I2); before, go-git read millions of refs into memory.
+func TestRefsLimit(t *testing.T) {
+	pkt := func(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
+	sha := strings.Repeat("a", 40)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+		io.WriteString(w, pkt("# service=git-upload-pack\n")+"0000"+pkt(sha+" HEAD\x00multi_ack side-band-64k\n"))
+		line := []byte(strings.Repeat(pkt(sha+" refs/heads/branch-name-of-some-length\n"), 1000))
+		for r.Context().Err() == nil {
+			if _, err := w.Write(line); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	InstallTransports(srv.Client())
+	u, err := ParseURL(srv.URL+"/repo.git", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err = (&Client{TmpDir: t.TempDir()}).ListHeads(ctx, Remote{URL: u, Auth: Auth{Kind: "none"}})
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("ListHeads: %v after %v", err, time.Since(start))
+	}
 }

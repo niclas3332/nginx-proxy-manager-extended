@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -66,6 +67,10 @@ type Client struct {
 }
 
 const (
+	// MaxRefsBytes caps the ref advertisement (ls-remote and the start of a clone): a server that sends more fails
+	// with ErrTooLarge instead of filling memory. MaxHeads caps the branches ListHeads returns.
+	MaxRefsBytes   = 32 << 20
+	MaxHeads       = 50000
 	sshDialTimeout = 10 * time.Second
 	// largeObject: blobs above this size are streamed from the pack instead of being read into memory.
 	largeObject = 1 << 20
@@ -102,6 +107,7 @@ func installSSH() {
 type sshDial struct {
 	ctx   context.Context
 	id    string
+	lim   *callLimit // the bytes the server may send (nil = no cap)
 	mu    sync.Mutex
 	conns []net.Conn
 	stops []func() bool
@@ -109,6 +115,7 @@ type sshDial struct {
 
 func newSSHDial(ctx context.Context) *sshDial {
 	d := &sshDial{ctx: ctx, id: hex.EncodeToString(randBytes(16))}
+	d.lim, _ = ctx.Value(limitKey{}).(*callLimit)
 	sshDials.Store(d.id, d)
 	return d
 }
@@ -130,6 +137,10 @@ func (d *sshDial) DialContext(_ context.Context, network, addr string) (net.Conn
 		return nil, err
 	}
 	c.SetDeadline(time.Now().Add(sshHandshakeTimeout))
+	if d.lim != nil {
+		// One connection carries the ref advertisement and the pack.
+		c = &limitConn{Conn: c, left: d.lim.refs + d.lim.pack, tooBig: d.lim.tooBig}
+	}
 	stop := context.AfterFunc(d.ctx, func() { c.Close() })
 	d.mu.Lock()
 	d.conns = append(d.conns, c)
@@ -158,6 +169,98 @@ func (d *sshDial) done() {
 	}
 }
 
+// callLimit is what one git call may receive (Ruling A-I2): refs bytes of ref advertisement and pack bytes of
+// pack. tooBig ends the call with ErrTooLarge as its cause. It travels in the call's context (limitKey).
+type callLimit struct {
+	refs, pack int64
+	tooBig     func()
+}
+
+type limitKey struct{}
+
+// withLimit returns ctx with the limits of one call that a cause ErrTooLarge ends, and its cancel function.
+func withLimit(ctx context.Context, pack int64) (context.Context, context.CancelCauseFunc) {
+	cctx, cancel := context.WithCancelCause(ctx)
+	lim := &callLimit{refs: MaxRefsBytes, pack: pack, tooBig: func() { cancel(ErrTooLarge) }}
+	return context.WithValue(cctx, limitKey{}, lim), cancel
+}
+
+// limitedReader returns an error wrapping ErrTooLarge once more than left bytes were read, and calls
+// tooBig.
+type limitedReader struct {
+	r      io.Reader
+	left   int64
+	tooBig func()
+}
+
+func (l *limitedReader) Read(p []byte) (int, error) {
+	if l.left < 0 {
+		return 0, fmt.Errorf("%w: the server sent more than the limit", ErrTooLarge)
+	}
+	if int64(len(p)) > l.left+1 {
+		p = p[:l.left+1]
+	}
+	n, err := l.r.Read(p)
+	if l.left -= int64(n); l.left < 0 {
+		if l.tooBig != nil {
+			l.tooBig()
+		}
+		return n, fmt.Errorf("%w: the server sent more than the limit", ErrTooLarge)
+	}
+	return n, err
+}
+
+// limitConn is an SSH connection that ends the call when the server sends more than its limit.
+type limitConn struct {
+	net.Conn
+	mu     sync.Mutex
+	left   int64
+	tooBig func()
+}
+
+func (c *limitConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	c.mu.Lock()
+	c.left -= int64(n)
+	over := c.left < 0
+	c.mu.Unlock()
+	if over {
+		if c.tooBig != nil {
+			c.tooBig()
+		}
+		c.Conn.Close()
+		return n, fmt.Errorf("%w: the server sent more than the limit", ErrTooLarge)
+	}
+	return n, err
+}
+
+// limitTransport caps the response bodies of git's HTTP requests by the call's limitKey: the ref advertisement
+// (info/refs) at MaxRefsBytes, the upload-pack answer (the pack) at the pack limit plus MaxRefsBytes.
+type limitTransport struct{ inner http.RoundTripper }
+
+func (t limitTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	res, err := t.inner.RoundTrip(req)
+	if err != nil || res.Body == nil {
+		return res, err
+	}
+	lim, _ := req.Context().Value(limitKey{}).(*callLimit)
+	max := int64(MaxRefsBytes)
+	var tooBig func()
+	if lim != nil {
+		max, tooBig = lim.refs, lim.tooBig
+		if !strings.HasSuffix(req.URL.Path, "/info/refs") && lim.pack > 0 {
+			max = lim.refs + lim.pack
+		}
+	} else if !strings.HasSuffix(req.URL.Path, "/info/refs") {
+		return res, nil
+	}
+	res.Body = struct {
+		io.Reader
+		io.Closer
+	}{&limitedReader{r: res.Body, left: max, tooBig: tooBig}, res.Body}
+	return res, nil
+}
+
 // NewHTTPClient returns the HTTP client for git remotes: dial 10 s, TLS 10 s, response headers 30 s,
 // proxy from the environment, redirects only to the same scheme, at most 3.
 func NewHTTPClient() *http.Client {
@@ -171,12 +274,17 @@ func NewHTTPClient() *http.Client {
 
 // InstallTransports registers hc for "https" and "http" in go-git (once, at start; not safe while git
 // operations run). nil = NewHTTPClient(). The redirect rule (same scheme as the previous request, at
-// most 3) is set on a copy of hc.
+// most 3) and the response size caps (limitTransport) are set on a copy of hc.
 func InstallTransports(hc *http.Client) {
 	if hc == nil {
 		hc = NewHTTPClient()
 	}
 	c := *hc
+	inner := c.Transport
+	if inner == nil {
+		inner = http.DefaultTransport
+	}
+	c.Transport = limitTransport{inner: inner}
 	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 3 {
 			return errors.New("git: too many redirects")
@@ -338,25 +446,34 @@ func mapErr(ctx context.Context, err error) error {
 }
 
 // ListHeads returns the branches of the remote: branch name (without refs/heads/) → commit SHA.
-// An empty repository has no branches.
+// An empty repository has no branches. A ref advertisement above MaxRefsBytes or more than MaxHeads branches
+// fail with ErrTooLarge.
 func (c *Client) ListHeads(ctx context.Context, r Remote) (map[string]string, error) {
 	installSSH()
-	raw, auth, done, err := endpoint(ctx, r)
+	cctx, cancel := withLimit(ctx, 0)
+	defer cancel(nil)
+	raw, auth, done, err := endpoint(cctx, r)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
 	rem := git.NewRemote(memory.NewStorage(), &config.RemoteConfig{Name: "origin", URLs: []string{raw}})
-	refs, err := rem.ListContext(ctx, &git.ListOptions{Auth: auth})
+	refs, err := rem.ListContext(cctx, &git.ListOptions{Auth: auth})
+	if cctx.Err() != nil { // the deadline also holds while go-git parses what it read
+		return nil, mapErr(cctx, cctx.Err())
+	}
 	if errors.Is(err, transport.ErrEmptyRemoteRepository) {
 		return map[string]string{}, nil
 	}
 	if err != nil {
-		return nil, mapErr(ctx, err)
+		return nil, mapErr(cctx, err)
 	}
 	heads := map[string]string{}
 	for _, ref := range refs {
 		if ref.Type() == plumbing.HashReference && ref.Name().IsBranch() {
+			if len(heads) >= MaxHeads {
+				return nil, fmt.Errorf("%w: more than %d branches", ErrTooLarge, MaxHeads)
+			}
 			heads[ref.Name().Short()] = ref.Hash().String()
 		}
 	}
@@ -399,7 +516,11 @@ func (s *Snapshot) Close() error {
 // one object above min(maxBytes, MaxObjectBytes) inflated → ErrTooLarge while the pack streams in.
 func (c *Client) Snapshot(ctx context.Context, r Remote, branch string, maxBytes int64) (_ *Snapshot, err error) {
 	installSSH()
-	cctx, cancel := context.WithCancelCause(ctx)
+	pack := maxBytes
+	if pack <= 0 {
+		pack = 16 << 30 // repo_max_mb's maximum
+	}
+	cctx, cancel := withLimit(ctx, pack)
 	defer cancel(nil)
 	raw, auth, done, err := endpoint(cctx, r)
 	if err != nil {
@@ -460,7 +581,7 @@ func (c *Client) Snapshot(ctx context.Context, r Remote, branch string, maxBytes
 		dir:    dir,
 		close:  st.Close,
 	}
-	snap.FS = &treeFS{root: tree, mtime: when, lim: &snap.Limits}
+	snap.FS = &treeFS{root: tree, store: repo.Storer, mtime: when, lim: &snap.Limits}
 	return snap, nil
 }
 
