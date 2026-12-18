@@ -16,11 +16,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/lockfile"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
 )
@@ -28,6 +30,10 @@ import (
 const deployUsage = `usage: npme deploy --site <name|id> [options] <folder|archive>
        npme deploy --site <name|id> --list | --rollback | --activate-version <version>
        npme deploy --app <name|id> [--label <text>] [--no-activate] [--dry-run] [--no-wait] [--timeout 15m] <folder|archive>
+
+--lockfile <file> (only with --site and a folder, repeatable, at most 5) adds a lockfile as .npme/<name> for the
+security scan; .npme/ is never served. Allowed names: package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml,
+yarn.lock, bun.lock, composer.lock. The folder needs index.html at its top.
 
 The token comes from NPME_TOKEN or --token-file (never from an argument). The address of the admin UI comes
 from NPME_URL or --url; --deploy-url <https://domain/api/deploy> uses the public deploy endpoint of a site host
@@ -59,6 +65,8 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 	flags.BoolVar(&rollback, "rollback", false, "")
 	flags.BoolVar(&insecure, "insecure", false, "")
 	flags.BoolVar(&allowHTTP, "allow-http", false, "")
+	var lockfiles []string
+	flags.Func("lockfile", "", func(v string) error { lockfiles = append(lockfiles, v); return nil })
 	// Flags may come before and after the path.
 	var paths []string
 	rest := args
@@ -81,6 +89,14 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 	if app != "" && (list || rollback || activateVersion != "") {
 		return fmt.Errorf("--app only supports an upload (--list, --rollback and --activate-version are for --site)\n%s", deployUsage)
 	}
+	if len(lockfiles) > 0 {
+		if app != "" {
+			return errors.New("--lockfile is for --site (apps keep their lockfiles in the upload)")
+		}
+		if err := checkLockfileArgs(lockfiles); err != nil {
+			return err
+		}
+	}
 	if timeout <= 0 {
 		return errors.New("--timeout must be positive")
 	}
@@ -91,6 +107,9 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 		}
 	}
 	upload := modes == 0
+	if len(lockfiles) > 0 && !upload {
+		return errors.New("--lockfile only works with an upload")
+	}
 	if modes > 1 || (!upload && len(paths) > 0) || (upload && len(paths) != 1) {
 		return fmt.Errorf("give exactly one of: a folder or archive, --list, --rollback, --activate-version\n%s", deployUsage)
 	}
@@ -187,7 +206,7 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 		q.Set("site", site)
 		target = deployURL + "?" + q.Encode()
 	}
-	body, err := openArchive(paths[0])
+	body, err := openArchive(paths[0], lockfiles)
 	if err != nil {
 		return err
 	}
@@ -383,12 +402,16 @@ func skipDeployEntry(name string) bool {
 
 // openArchive returns the body for path: an archive file as it is, a folder as a tar.gz that is created while
 // the request is sent. Symlinks and other non-regular files in a folder are an error (checked before sending).
-func openArchive(path string) (io.ReadCloser, error) {
+// lockfiles (site deploys only) are added as .npme/<base name>.
+func openArchive(path string, lockfiles []string) (io.ReadCloser, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
 	if !info.IsDir() {
+		if len(lockfiles) > 0 {
+			return nil, errors.New("--lockfile works with a directory; put the lockfile into .npme/ of the archive")
+		}
 		return os.Open(path)
 	}
 	root, err := os.OpenRoot(path)
@@ -429,15 +452,30 @@ func openArchive(path string) (io.ReadCloser, error) {
 		root.Close()
 		return nil, errors.New("the folder has no files to deploy")
 	}
+	if len(lockfiles) > 0 {
+		if !slices.Contains(files, "index.html") {
+			root.Close()
+			return nil, errors.New("--lockfile needs index.html at the top of the folder")
+		}
+		for _, l := range lockfiles {
+			if slices.Contains(files, ".npme/"+filepath.Base(l)) {
+				root.Close()
+				return nil, fmt.Errorf("%s/.npme/%s exists", path, filepath.Base(l))
+			}
+		}
+		if !slices.Contains(dirs, ".npme") {
+			dirs = append(dirs, ".npme")
+		}
+	}
 	pr, pw := io.Pipe()
 	go func() {
 		defer root.Close()
-		pw.CloseWithError(writeTarGz(pw, root, dirs, files))
+		pw.CloseWithError(writeTarGz(pw, root, dirs, files, lockfiles))
 	}()
 	return pr, nil
 }
 
-func writeTarGz(w io.Writer, root *os.Root, dirs, files []string) error {
+func writeTarGz(w io.Writer, root *os.Root, dirs, files, lockfiles []string) error {
 	gz := gzip.NewWriter(w)
 	tw := tar.NewWriter(gz)
 	for _, d := range dirs {
@@ -450,10 +488,76 @@ func writeTarGz(w io.Writer, root *os.Root, dirs, files []string) error {
 			return err
 		}
 	}
+	for _, l := range lockfiles {
+		if err := addLockfile(tw, l); err != nil {
+			return err
+		}
+	}
 	if err := tw.Close(); err != nil {
 		return err
 	}
 	return gz.Close()
+}
+
+// checkLockfileArgs validates the --lockfile values: count, allowed base name, regular file (no symlink), size.
+func checkLockfileArgs(lockfiles []string) error {
+	if len(lockfiles) > 5 {
+		return errors.New("at most 5 --lockfile files")
+	}
+	seen := map[string]bool{}
+	for _, l := range lockfiles {
+		base := filepath.Base(l)
+		if base == "bun.lockb" || !slices.Contains(lockfile.Names, base) {
+			var allowed []string
+			for _, n := range lockfile.Names {
+				if n != "bun.lockb" {
+					allowed = append(allowed, n)
+				}
+			}
+			return fmt.Errorf("--lockfile %s: the file name must be one of %s", base, strings.Join(allowed, ", "))
+		}
+		if seen[base] {
+			return fmt.Errorf("--lockfile %s is given twice", base)
+		}
+		seen[base] = true
+		fi, err := os.Lstat(l)
+		if err != nil {
+			return fmt.Errorf("--lockfile: %w", err)
+		}
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("--lockfile %s is not a regular file (symbolic links are not followed)", l)
+		}
+		if fi.Size() > lockfile.MaxFileBytes {
+			return fmt.Errorf("--lockfile %s is larger than %d MiB", l, lockfile.MaxFileBytes>>20)
+		}
+	}
+	return nil
+}
+
+func addLockfile(tw *tar.Writer, p string) error {
+	f, err := os.Open(p)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() > lockfile.MaxFileBytes {
+		return fmt.Errorf("%s changed while packing", p)
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: ".npme/" + filepath.Base(p), Typeflag: tar.TypeReg, Mode: 0o644, Size: info.Size(), ModTime: info.ModTime()}); err != nil {
+		return err
+	}
+	n, err := io.Copy(tw, io.LimitReader(f, info.Size()))
+	if err != nil {
+		return err
+	}
+	if n != info.Size() {
+		return fmt.Errorf("%s changed while packing", p)
+	}
+	return nil
 }
 
 func addFile(tw *tar.Writer, root *os.Root, p string) error {

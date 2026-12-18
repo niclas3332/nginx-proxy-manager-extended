@@ -44,6 +44,10 @@ func TestWorkflow(t *testing.T) {
 			"cache: npm", "npm ci", "npm run build", "tar --exclude=.git -czf site.tar.gz -C dist .",
 			"Authorization: Bearer ${NPME_DEPLOY_TOKEN}", "https://www.example.test/api/deploy?site="+base.SiteID,
 			"secrets.NPME_DEPLOY_TOKEN")
+		has(t, w, `mkdir -p "dist/.npme"`, "for f in package-lock.json")
+		if strings.Index(w.YAML, "for f in package-lock.json") > strings.Index(w.YAML, "tar --exclude") {
+			t.Error("the lockfiles must be copied before the archive step")
+		}
 		if w.Filename != ".github/workflows/npme-deploy-shop.yml" {
 			t.Errorf("filename %q", w.Filename)
 		}
@@ -74,6 +78,10 @@ func TestWorkflow(t *testing.T) {
 			t.Fatal(err)
 		}
 		has(t, w, "contents: write", "zip -qr", "gh release create", "GH_TOKEN: ${{ github.token }}", "site.zip")
+		has(t, w, `mkdir -p "dist/.npme"`, "for f in package-lock.json")
+		if strings.Index(w.YAML, "for f in package-lock.json") > strings.Index(w.YAML, "zip -qr") {
+			t.Error("the lockfiles must be copied before the zip step")
+		}
 		hasNot(t, w, "secrets.")
 		if len(w.Secrets) != 0 {
 			t.Errorf("secrets %+v", w.Secrets)

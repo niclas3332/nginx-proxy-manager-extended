@@ -215,7 +215,7 @@ jobs:
       - uses: <% .CheckoutAction %>
         with:
           persist-credentials: false
-`+wfBuildSteps+`      - name: Pack <% .In.OutputDir %>
+`+wfBuildSteps+wfKeepLockfiles+`      - name: Pack <% .In.OutputDir %>
         run: |
           tar --exclude=.git -czf site.tar.gz -C <% .In.OutputDir %> .
       - name: Upload to npme
@@ -242,7 +242,7 @@ jobs:
       - uses: <% .CheckoutAction %>
         with:
           persist-credentials: false
-`+wfBuildSteps+`      - name: Zip <% .In.OutputDir %>
+`+wfBuildSteps+wfKeepLockfiles+`      - name: Zip <% .In.OutputDir %>
         run: |
           (cd <% .In.OutputDir %> && zip -qr "$GITHUB_WORKSPACE/<% .In.AssetName %>" . -x '.git/*')
       - name: Publish a GitHub release
@@ -251,6 +251,14 @@ jobs:
         run: |
           gh release create "site-${GITHUB_RUN_NUMBER}-${GITHUB_RUN_ATTEMPT}" "<% .In.AssetName %>" --target "$GITHUB_SHA" --title "Site build ${GITHUB_RUN_NUMBER}" --notes "Commit ${GITHUB_SHA}"
 `)
+
+const wfKeepLockfiles = `      - name: Keep the lockfiles for the npme security scan (served as 404)
+        run: |
+          mkdir -p "<% .In.OutputDir %>/.npme"
+          for f in package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock bun.lock composer.lock; do
+            if [ -f "$f" ]; then cp "$f" "<% .In.OutputDir %>/.npme/"; fi
+          done
+`
 
 // wfBuildSteps: optional pnpm and Node setup, dependency install and the build command.
 const wfBuildSteps = `<% if .Pnpm %>      - uses: <% .PnpmAction %>

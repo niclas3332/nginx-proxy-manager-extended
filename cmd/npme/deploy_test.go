@@ -125,6 +125,41 @@ func TestDeployCommand(t *testing.T) {
 		t.Fatalf("archive entries: %v", names)
 	}
 
+	// --lockfile: added as .npme/<name>; archives and unknown names are errors.
+	lock := filepath.Join(t.TempDir(), "package-lock.json")
+	must(os.WriteFile(lock, []byte(`{"lockfileVersion":3}`), 0o644))
+	if _, err := run(env, "--site", "shop", "--insecure", "--lockfile", lock, dir); err != nil {
+		t.Fatal(err)
+	}
+	gz, err = gzip.NewReader(bytes.NewReader(last().body))
+	must(err)
+	tr = tar.NewReader(gz)
+	content := ""
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		must(err)
+		if h.Name == ".npme/package-lock.json" {
+			b, _ := io.ReadAll(tr)
+			content = string(b)
+		}
+	}
+	if content != `{"lockfileVersion":3}` {
+		t.Fatalf("lockfile in the archive: %q", content)
+	}
+	archive := filepath.Join(t.TempDir(), "site.tar.gz")
+	must(os.WriteFile(archive, []byte("x"), 0o644))
+	if _, err := run(env, "--site", "shop", "--insecure", "--lockfile", lock, archive); err == nil || !strings.Contains(err.Error(), "works with a directory") {
+		t.Fatalf("--lockfile with an archive: %v", err)
+	}
+	notes := filepath.Join(t.TempDir(), "notes.txt")
+	must(os.WriteFile(notes, []byte("x"), 0o644))
+	if _, err := run(env, "--site", "shop", "--insecure", "--lockfile", notes, dir); err == nil || !strings.Contains(err.Error(), "package-lock.json") {
+		t.Fatalf("--lockfile notes.txt: %v", err)
+	}
+
 	// Token file, wrong fingerprint, missing token.
 	if _, err := run(map[string]string{"NPME_URL": srv.URL}, "--site", "shop", "--insecure", "--token-file", tokenFile, dir); err != nil {
 		t.Fatal(err)

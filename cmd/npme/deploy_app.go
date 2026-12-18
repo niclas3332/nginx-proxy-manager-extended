@@ -58,7 +58,7 @@ func deployApp(ctx context.Context, c *deployClient, a appDeployArgs) error {
 		}
 		target = a.deployURL + "?" + q.Encode()
 	}
-	body, err := openArchive(a.path)
+	body, err := openArchive(a.path, nil)
 	if err != nil {
 		return err
 	}
