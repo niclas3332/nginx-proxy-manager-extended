@@ -253,6 +253,9 @@ func (r *run) execute(ctx context.Context, remote gitsrc.Remote) (Stage, error) 
 	r.res.Commit = snap.Commit
 	r.b.Commit = snap.Commit // the handoff labels the version with the commit really built (Ruling 11)
 	r.log.Note(StageFetch, "commit %s: %s", snap.Commit.SHA, snap.Commit.Subject)
+	for _, n := range snap.Notes {
+		r.log.Note(StageFetch, "%s", n)
+	}
 
 	plan, err := Detect(snap.FS, r.t.Kind, r.src.Build)
 	if plan.Framework != "" {
@@ -267,8 +270,8 @@ func (r *run) execute(ctx context.Context, remote gitsrc.Remote) (Stage, error) 
 		return StageFetch, err
 	}
 	r.readLockfiles(snap.FS, plan)
-	if s, ok := readText(snap.FS, ".gitattributes"); ok && strings.Contains(s, "filter=lfs") {
-		r.log.Note(StageFetch, "note: Git LFS is not supported; LFS files are deployed as pointer files")
+	if s, ok := readText(snap.FS, ".gitattributes"); ok && strings.Contains(s, "filter=lfs") && !r.src.LFS {
+		r.log.Note(StageFetch, "note: Git LFS is off for this source; LFS files are deployed as pointer files")
 	}
 
 	if r.t.Kind == TargetSite && !needsSandbox(r.plan) {
@@ -459,8 +462,12 @@ func cmpOr(s, def string) string {
 }
 
 func (r *run) skippedNotes(st gitsrc.ExportStats) {
+	why := "submodules are off for this source"
+	if r.src.Submodules {
+		why = "not listed in .gitmodules"
+	}
 	for _, s := range st.Skipped {
-		r.log.Note(r.cur, "note: submodule %q skipped (submodules are not supported)", s)
+		r.log.Note(r.cur, "note: submodule %q skipped (%s)", s, why)
 	}
 	if more := st.SkippedTotal - len(st.Skipped); more > 0 {
 		r.log.Note(r.cur, "note: … and %d more skipped", more)

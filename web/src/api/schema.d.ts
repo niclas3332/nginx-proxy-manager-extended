@@ -5347,6 +5347,11 @@ export interface components {
              */
             enabled: boolean;
             /**
+             * @description Replace Git LFS pointer files by their files (LFS batch API over https; SSH sources use git-lfs-authenticate). Default true; false deploys the pointer files.
+             * @default true
+             */
+            lfs: boolean;
+            /**
              * Format: int64
              * @description Seconds between polls, 30–86400; 0 = no polling (webhook or manual builds only). Default 120.
              * @default 120
@@ -5359,6 +5364,11 @@ export interface components {
              */
             repo_url: string;
             /**
+             * @description Fetch the Git submodules listed in .gitmodules (at most 50, 3 levels). Default true; false deploys without them.
+             * @default true
+             */
+            submodules: boolean;
+            /**
              * @description ID or name of the site or app
              * @example shop
              */
@@ -5367,6 +5377,8 @@ export interface components {
             target_kind: "site" | "app";
             /** @description Accept push webhooks. Turning it on returns the secret once. */
             webhook?: boolean;
+            /** @description Write-only: your own webhook secret instead of a generated one, for example the signing token GitLab generates (whsec_…). Turns the webhook on. Omitted = generate one (create) or keep the stored one (update). */
+            webhook_secret?: string;
         };
         CreateGitSourceOutputBody: {
             /**
@@ -6431,12 +6443,16 @@ export interface components {
             /** @description The newest build; null when none ran */
             last_build: components["schemas"]["BuildBody"] | null;
             last_poll: components["schemas"]["GitLastPollBody"];
+            /** @description Git LFS pointer files are replaced by their files */
+            lfs: boolean;
             /** Format: int64 */
             poll_interval_seconds: number;
             previews: components["schemas"]["GitPreviewsOutBody"];
             /** @description Deploy key (ssh_key): add it to the repository as a read-only deploy key */
             public_key: string;
             repo_url: string;
+            /** @description Submodules listed in .gitmodules are fetched */
+            submodules: boolean;
             target_id: string;
             /** @description site or app */
             target_kind: string;
@@ -9449,6 +9465,11 @@ export interface components {
              */
             enabled: boolean;
             /**
+             * @description Replace Git LFS pointer files by their files (LFS batch API over https; SSH sources use git-lfs-authenticate). Default true; false deploys the pointer files.
+             * @default true
+             */
+            lfs: boolean;
+            /**
              * Format: int64
              * @description Seconds between polls, 30–86400; 0 = no polling (webhook or manual builds only). Default 120.
              * @default 120
@@ -9460,6 +9481,11 @@ export interface components {
              * @example https://git.example.test/octo-org/octo-site.git
              */
             repo_url: string;
+            /**
+             * @description Fetch the Git submodules listed in .gitmodules (at most 50, 3 levels). Default true; false deploys without them.
+             * @default true
+             */
+            submodules: boolean;
             /** @description Omitted or the current target */
             target_id?: string;
             /**
@@ -9469,6 +9495,8 @@ export interface components {
             target_kind?: "site" | "app";
             /** @description Accept push webhooks. Turning it on returns the secret once. */
             webhook?: boolean;
+            /** @description Write-only: your own webhook secret instead of a generated one, for example the signing token GitLab generates (whsec_…). Turns the webhook on. Omitted = generate one (create) or keep the stored one (update). */
+            webhook_secret?: string;
         };
         UpdateGitSourceOutputBody: {
             /**

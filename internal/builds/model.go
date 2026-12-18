@@ -60,6 +60,7 @@ type Source struct {
 	SSHSeed                                                      []byte
 	Token                                                        string
 	AutoDeploy, AutoInstallRuntime                               bool
+	Submodules, LFS                                              bool // fetch options (P18): resolve submodules, fetch Git LFS objects
 	PollIntervalSeconds                                          int
 	WebhookID, WebhookSecret                                     string // WebhookSecret "" = webhook off
 	Build                                                        Overrides

@@ -75,7 +75,8 @@ type Actor struct {
 }
 
 // SourceInput is a new or changed git source. Token nil keeps the stored token (update); BuildEnv entries without a
-// value keep the stored value of a secret variable with the same name.
+// value keep the stored value of a secret variable with the same name. WebhookSecret (nil = generate or keep) sets an
+// own webhook secret, for example the signing token GitLab generates (whsec_…); it turns the webhook on.
 type SourceInput struct {
 	TargetKind                   TargetKind
 	TargetRef, RepoURL, AuthKind string
@@ -85,6 +86,8 @@ type SourceInput struct {
 	AutoInstallRuntime           bool
 	PollIntervalSeconds          int
 	Webhook                      bool
+	WebhookSecret                *string
+	Submodules, LFS              bool
 	Build                        Overrides
 	BuildEnv                     []apps.EnvInput
 	Previews                     PreviewSettings
@@ -496,7 +499,7 @@ func (s *Service) remote(src Source) (gitsrc.Remote, error) {
 		return gitsrc.Remote{}, err
 	}
 	return gitsrc.Remote{URL: u, Auth: gitsrc.Auth{Kind: src.AuthKind, Seed: src.SSHSeed, TokenUser: src.TokenUsername,
-		Token: src.Token, HostKey: src.HostKey}}, nil
+		Token: src.Token, HostKey: src.HostKey}, Submodules: src.Submodules, LFS: src.LFS}, nil
 }
 
 // listHeads runs ls-remote with the 30 s deadline of Ruling 15; the error text is scrubbed.
@@ -654,6 +657,23 @@ func (s *Service) webhookURLs(ctx context.Context, webhookID string) []string {
 	return out
 }
 
+// validWebhookSecret checks an own webhook secret: 16–200 characters without spaces or control characters; a
+// whsec_ secret (Standard Webhooks) must carry at least 16 bytes of base64 after the prefix.
+func validWebhookSecret(v string) error {
+	switch {
+	case len(v) < 16 || len(v) > 200:
+		return invalid("webhook_secret", "must have 16 to 200 characters")
+	case strings.IndexFunc(v, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0:
+		return invalid("webhook_secret", "must not contain spaces or control characters")
+	}
+	if rest, ok := strings.CutPrefix(v, "whsec_"); ok {
+		if key, err := base64.StdEncoding.DecodeString(rest); err != nil || len(key) < 16 {
+			return invalid("webhook_secret", "a whsec_ secret must be followed by at least 16 bytes in base64")
+		}
+	}
+	return nil
+}
+
 func newSecret() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -805,6 +825,7 @@ func (s *Service) apply(src *Source, old *Source, in SourceInput, t Target) erro
 		env = nil
 	}
 	src.AuthKind, src.Branch, src.Enabled, src.AutoDeploy, src.AutoInstallRuntime = in.AuthKind, in.Branch, in.Enabled, in.AutoDeploy, in.AutoInstallRuntime
+	src.Submodules, src.LFS = in.Submodules, in.LFS
 	src.PollIntervalSeconds, src.Build, src.Previews, src.BuildEnv = in.PollIntervalSeconds, o, pv, env
 	return nil
 }
@@ -842,6 +863,7 @@ func auditView(src Source) map[string]any {
 		"auth_kind": src.AuthKind, "token_set": src.Token != "", "webhook_enabled": src.WebhookSecret != "",
 		"key_fingerprint": fp, "enabled": src.Enabled, "auto_deploy": src.AutoDeploy,
 		"poll_interval_seconds": src.PollIntervalSeconds, "previews": src.Previews.Enabled,
+		"submodules": src.Submodules, "lfs": src.LFS,
 	}
 }
 
@@ -862,12 +884,18 @@ func (s *Service) Create(ctx context.Context, a Actor, in SourceInput, dryRun bo
 		return Created{}, err
 	}
 	secret := ""
-	if in.Webhook {
+	switch {
+	case in.WebhookSecret != nil:
+		if err := validWebhookSecret(*in.WebhookSecret); err != nil {
+			return Created{}, err
+		}
+		secret = *in.WebhookSecret
+	case in.Webhook:
 		if secret, err = newSecret(); err != nil {
 			return Created{}, err
 		}
-		src.WebhookSecret = secret
 	}
+	src.WebhookSecret = secret
 	start := ""
 	if in.ApplyStartCommand && src.TargetKind == TargetApp {
 		if start, err = s.startCommand(ctx, src); err != nil {
@@ -956,8 +984,15 @@ func (s *Service) Update(ctx context.Context, a Actor, id string, in SourceInput
 	if probe != nil && src.AuthKind == AuthSSHKey && !slices.Equal(src.SSHSeed, old.SSHSeed) {
 		src.SSHSeed, src.SSHPublic = probe.SSHSeed, probe.SSHPublic // the key the start command was read with
 	}
-	newSecretText := ""
+	newSecretText, customSecret := "", false
 	switch {
+	case in.WebhookSecret != nil:
+		if err := validWebhookSecret(*in.WebhookSecret); err != nil {
+			s.mu.Unlock()
+			return SourceView{}, err
+		}
+		customSecret = *in.WebhookSecret != old.WebhookSecret
+		src.WebhookSecret = *in.WebhookSecret
 	case in.Webhook && old.WebhookSecret == "":
 		if newSecretText, err = newSecret(); err != nil {
 			s.mu.Unlock()
@@ -985,6 +1020,9 @@ func (s *Service) Update(ctx context.Context, a Actor, id string, in SourceInput
 	}
 	s.refreshStats(ctx)
 	s.auditLog(ctx, a, "git_source.updated", src, map[string]any{"before": auditView(old), "after": auditView(src)})
+	if customSecret {
+		s.auditLog(ctx, a, "git_source.webhook_secret_rotated", src, map[string]any{"custom": true})
+	}
 	if start != "" {
 		if err := s.targets.SetStartCommand(ctx, a, src.TargetID, start); err != nil {
 			return SourceView{}, fmt.Errorf("the source was saved, but setting the start command failed: %w", err)
@@ -1208,6 +1246,7 @@ func (s *Service) detect(ctx context.Context, src Source, branch string) (Plan, 
 	if err != nil {
 		return Plan{}, gitsrc.CommitInfo{}, err
 	}
+	r.LFS = false // detection reads small text files only (Ruling P18-2)
 	release, err := s.fetch.Acquire(ctx)
 	if err != nil {
 		return Plan{}, gitsrc.CommitInfo{}, err

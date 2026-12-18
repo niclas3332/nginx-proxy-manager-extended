@@ -240,6 +240,9 @@ type GitSourceFields struct {
 	AutoInstallRuntime  *bool                  `json:"auto_install_runtime,omitempty" default:"true" doc:"Install the Node.js version the repository asks for when none installed matches. Default true."`
 	PollIntervalSeconds *int                   `json:"poll_interval_seconds,omitempty" default:"120" doc:"Seconds between polls, 30–86400; 0 = no polling (webhook or manual builds only). Default 120."`
 	Webhook             bool                   `json:"webhook" required:"false" doc:"Accept push webhooks. Turning it on returns the secret once."`
+	WebhookSecret       *string                `json:"webhook_secret,omitempty" required:"false" writeOnly:"true" minLength:"16" maxLength:"200" doc:"Write-only: your own webhook secret instead of a generated one, for example the signing token GitLab generates (whsec_…). Turns the webhook on. Omitted = generate one (create) or keep the stored one (update)."`
+	Submodules          *bool                  `json:"submodules,omitempty" default:"true" doc:"Fetch the Git submodules listed in .gitmodules (at most 50, 3 levels). Default true; false deploys without them."`
+	LFS                 *bool                  `json:"lfs,omitempty" default:"true" doc:"Replace Git LFS pointer files by their files (LFS batch API over https; SSH sources use git-lfs-authenticate). Default true; false deploys the pointer files."`
 	Build               gitBuildOverridesBody  `json:"build" required:"false" doc:"Overrides of the detected build plan; omitted or null fields are detected"`
 	BuildEnv            []gitBuildEnvInputBody `json:"build_env,omitempty" required:"false" doc:"Sites only: environment of the build (apps build with the app's environment). The whole list; variables not listed are removed."`
 	Previews            gitPreviewsBody        `json:"previews" required:"false"`
@@ -262,7 +265,7 @@ func (f GitSourceFields) input(kind, ref string) builds.SourceInput {
 	in := builds.SourceInput{
 		TargetKind: builds.TargetKind(kind), TargetRef: ref, RepoURL: f.RepoURL, AuthKind: f.Auth.Kind, Token: f.Auth.Token,
 		TokenUsername: f.Auth.TokenUsername, Branch: f.Branch, Enabled: true, AutoDeploy: true, AutoInstallRuntime: true,
-		PollIntervalSeconds: 120, Webhook: f.Webhook, Build: builds.Overrides(f.Build),
+		PollIntervalSeconds: 120, Webhook: f.Webhook, WebhookSecret: f.WebhookSecret, Submodules: true, LFS: true, Build: builds.Overrides(f.Build),
 		Previews:          builds.PreviewSettings{Enabled: f.Previews.Enabled, Branches: f.Previews.Branches, Max: f.Previews.Max, TTLDays: f.Previews.TTLDays},
 		ApplyStartCommand: f.ApplyStartCommand,
 	}
@@ -280,6 +283,12 @@ func (f GitSourceFields) input(kind, ref string) builds.SourceInput {
 	}
 	if f.PollIntervalSeconds != nil {
 		in.PollIntervalSeconds = *f.PollIntervalSeconds
+	}
+	if f.Submodules != nil {
+		in.Submodules = *f.Submodules
+	}
+	if f.LFS != nil {
+		in.LFS = *f.LFS
 	}
 	for _, e := range f.BuildEnv {
 		in.BuildEnv = append(in.BuildEnv, apps.EnvInput{Name: e.Name, Value: e.Value, Secret: e.Secret, Preview: e.Preview})
@@ -347,6 +356,8 @@ type gitSourceBody struct {
 	AutoDeploy          bool                   `json:"auto_deploy"`
 	AutoInstallRuntime  bool                   `json:"auto_install_runtime"`
 	PollIntervalSeconds int                    `json:"poll_interval_seconds"`
+	Submodules          bool                   `json:"submodules" doc:"Submodules listed in .gitmodules are fetched"`
+	LFS                 bool                   `json:"lfs" doc:"Git LFS pointer files are replaced by their files"`
 	Webhook             gitWebhookBody         `json:"webhook"`
 	Build               gitBuildOverridesBody  `json:"build"`
 	BuildEnv            []gitBuildEnvBody      `json:"build_env"`
@@ -363,7 +374,7 @@ func sourceResponse(v builds.SourceView, last *buildBody) gitSourceBody {
 		ID: v.ID, TargetKind: string(v.TargetKind), TargetID: v.TargetID, TargetName: v.TargetName, Enabled: v.Enabled,
 		RepoURL: v.RepoURL, Auth: gitAuthBody{Kind: v.AuthKind, TokenUsername: v.TokenUsername}, TokenSet: v.TokenSet,
 		PublicKey: v.SSHPublic, KeyFingerprint: v.KeyFingerprint, Branch: v.Branch, AutoDeploy: v.AutoDeploy,
-		AutoInstallRuntime: v.AutoInstallRuntime, PollIntervalSeconds: v.PollIntervalSeconds,
+		AutoInstallRuntime: v.AutoInstallRuntime, PollIntervalSeconds: v.PollIntervalSeconds, Submodules: v.Submodules, LFS: v.LFS,
 		Webhook: gitWebhookBody{Enabled: v.WebhookEnabled, URLs: append([]string{}, v.WebhookURLs...)},
 		Build:   gitBuildOverridesBody(v.Build), BuildEnv: []gitBuildEnvBody{},
 		Previews: gitPreviewsOutBody{Enabled: v.Previews.Enabled, Branches: append([]string{}, v.Previews.Branches...),

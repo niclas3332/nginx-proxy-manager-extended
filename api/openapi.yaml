@@ -2859,6 +2859,10 @@ components:
           default: true
           description: Poll and build. Default true.
           type: boolean
+        lfs:
+          default: true
+          description: Replace Git LFS pointer files by their files (LFS batch API over https; SSH sources use git-lfs-authenticate). Default true; false deploys the pointer files.
+          type: boolean
         poll_interval_seconds:
           default: 120
           description: Seconds between polls, 30–86400; 0 = no polling (webhook or manual builds only). Default 120.
@@ -2871,6 +2875,10 @@ components:
           examples:
             - https://git.example.test/octo-org/octo-site.git
           type: string
+        submodules:
+          default: true
+          description: Fetch the Git submodules listed in .gitmodules (at most 50, 3 levels). Default true; false deploys without them.
+          type: boolean
         target_id:
           description: ID or name of the site or app
           examples:
@@ -2884,6 +2892,12 @@ components:
         webhook:
           description: Accept push webhooks. Turning it on returns the secret once.
           type: boolean
+        webhook_secret:
+          description: "Write-only: your own webhook secret instead of a generated one, for example the signing token GitLab generates (whsec_…). Turns the webhook on. Omitted = generate one (create) or keep the stored one (update)."
+          maxLength: 200
+          minLength: 16
+          type: string
+          writeOnly: true
       required:
         - target_kind
         - target_id
@@ -4752,6 +4766,9 @@ components:
             - type: "null"
         last_poll:
           $ref: "#/components/schemas/GitLastPollBody"
+        lfs:
+          description: Git LFS pointer files are replaced by their files
+          type: boolean
         poll_interval_seconds:
           format: int64
           type: integer
@@ -4762,6 +4779,9 @@ components:
           type: string
         repo_url:
           type: string
+        submodules:
+          description: Submodules listed in .gitmodules are fetched
+          type: boolean
         target_id:
           type: string
         target_kind:
@@ -4793,6 +4813,8 @@ components:
         - auto_deploy
         - auto_install_runtime
         - poll_interval_seconds
+        - submodules
+        - lfs
         - webhook
         - build
         - build_env
@@ -10480,6 +10502,10 @@ components:
           default: true
           description: Poll and build. Default true.
           type: boolean
+        lfs:
+          default: true
+          description: Replace Git LFS pointer files by their files (LFS batch API over https; SSH sources use git-lfs-authenticate). Default true; false deploys the pointer files.
+          type: boolean
         poll_interval_seconds:
           default: 120
           description: Seconds between polls, 30–86400; 0 = no polling (webhook or manual builds only). Default 120.
@@ -10492,6 +10518,10 @@ components:
           examples:
             - https://git.example.test/octo-org/octo-site.git
           type: string
+        submodules:
+          default: true
+          description: Fetch the Git submodules listed in .gitmodules (at most 50, 3 levels). Default true; false deploys without them.
+          type: boolean
         target_id:
           description: Omitted or the current target
           type: string
@@ -10504,6 +10534,12 @@ components:
         webhook:
           description: Accept push webhooks. Turning it on returns the secret once.
           type: boolean
+        webhook_secret:
+          description: "Write-only: your own webhook secret instead of a generated one, for example the signing token GitLab generates (whsec_…). Turns the webhook on. Omitted = generate one (create) or keep the stored one (update)."
+          maxLength: 200
+          minLength: 16
+          type: string
+          writeOnly: true
       required:
         - repo_url
         - auth

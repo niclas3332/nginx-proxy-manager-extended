@@ -123,6 +123,8 @@ export function ConnectWizard({
           auto_deploy: true,
           auto_install_runtime: true,
           poll_interval_seconds: 120,
+          submodules: true,
+          lfs: true,
         });
         onStarted();
         setSource(r.source);

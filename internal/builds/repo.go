@@ -136,7 +136,7 @@ func (r *Repo) sealSource(id string, src *Source) (sealedSource, error) {
 const sourceCols = "id, target_kind, target_id, enabled, repo_url, auth_kind, ssh_key_sealed, ssh_public, token_username, " +
 	"token_sealed, host_key, branch, auto_deploy, auto_install_runtime, poll_interval_seconds, webhook_id, " +
 	"webhook_secret_sealed, build_json, build_env_sealed, previews_json, build_uid, next_number, next_poll_at, poll_now, " +
-	"poll_failures, last_poll_at, last_poll_error, created_at, updated_at"
+	"poll_failures, last_poll_at, last_poll_error, created_at, updated_at, submodules, lfs"
 
 func (r *Repo) scanSource(sc scanner) (Source, error) {
 	var (
@@ -144,15 +144,17 @@ func (r *Repo) scanSource(sc scanner) (Source, error) {
 		kind, keySeal, tokSeal, hookSeal       string
 		buildJSON, envSeal, previewsJSON       string
 		enabled, autoDeploy, autoRuntime, pnow int
+		submodules, lfs                        int
 		nextPoll, lastPoll, cre, upd           int64
 	)
 	if err := sc.Scan(&s.ID, &kind, &s.TargetID, &enabled, &s.RepoURL, &s.AuthKind, &keySeal, &s.SSHPublic, &s.TokenUsername,
 		&tokSeal, &s.HostKey, &s.Branch, &autoDeploy, &autoRuntime, &s.PollIntervalSeconds, &s.WebhookID,
 		&hookSeal, &buildJSON, &envSeal, &previewsJSON, &s.BuildUID, &s.NextNumber, &nextPoll, &pnow,
-		&s.PollFailures, &lastPoll, &s.LastPollError, &cre, &upd); err != nil {
+		&s.PollFailures, &lastPoll, &s.LastPollError, &cre, &upd, &submodules, &lfs); err != nil {
 		return Source{}, err
 	}
 	s.TargetKind, s.Enabled, s.AutoDeploy, s.AutoInstallRuntime, s.PollNow = TargetKind(kind), enabled == 1, autoDeploy == 1, autoRuntime == 1, pnow == 1
+	s.Submodules, s.LFS = submodules == 1, lfs == 1
 	s.NextPollAt, s.LastPollAt, s.CreatedAt, s.UpdatedAt = fromMillis(nextPoll), fromMillis(lastPoll), fromMillis(cre), fromMillis(upd)
 	fail := func(what string, err error) (Source, error) {
 		return Source{}, fmt.Errorf("git source %s %s: %w", s.ID, what, err)
@@ -254,11 +256,11 @@ func (r *Repo) InsertSource(ctx context.Context, q hosts.DBTX, src *Source) erro
 		return err
 	}
 	now := r.stamp()
-	_, err = r.exec(ctx, q, "INSERT INTO git_sources ("+sourceCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err = r.exec(ctx, q, "INSERT INTO git_sources ("+sourceCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		id, string(src.TargetKind), src.TargetID, boolInt(src.Enabled), src.RepoURL, src.AuthKind, sealed.key, src.SSHPublic, src.TokenUsername,
 		sealed.token, src.HostKey, src.Branch, boolInt(src.AutoDeploy), boolInt(src.AutoInstallRuntime), src.PollIntervalSeconds, hook,
 		sealed.webhook, string(buildJSON), sealed.env, string(previewsJSON), uid, 1, toMillis(src.NextPollAt), boolInt(src.PollNow),
-		src.PollFailures, toMillis(src.LastPollAt), src.LastPollError, now.UnixMilli(), now.UnixMilli())
+		src.PollFailures, toMillis(src.LastPollAt), src.LastPollError, now.UnixMilli(), now.UnixMilli(), boolInt(src.Submodules), boolInt(src.LFS))
 	if store.IsUniqueViolation(err) {
 		return ErrSourceExists
 	}
@@ -288,11 +290,11 @@ func (r *Repo) UpdateSource(ctx context.Context, q hosts.DBTX, src *Source) erro
 	n, err := r.exec(ctx, q, "UPDATE git_sources SET enabled = ?, repo_url = ?, auth_kind = ?, ssh_key_sealed = ?, ssh_public = ?, "+
 		"token_username = ?, token_sealed = ?, host_key = ?, branch = ?, auto_deploy = ?, auto_install_runtime = ?, "+
 		"poll_interval_seconds = ?, webhook_secret_sealed = ?, build_json = ?, build_env_sealed = ?, previews_json = ?, "+
-		"next_poll_at = ?, poll_now = ?, updated_at = ? WHERE id = ?",
+		"next_poll_at = ?, poll_now = ?, submodules = ?, lfs = ?, updated_at = ? WHERE id = ?",
 		boolInt(src.Enabled), src.RepoURL, src.AuthKind, sealed.key, src.SSHPublic,
 		src.TokenUsername, sealed.token, src.HostKey, src.Branch, boolInt(src.AutoDeploy), boolInt(src.AutoInstallRuntime),
 		src.PollIntervalSeconds, sealed.webhook, string(buildJSON), sealed.env, string(previewsJSON),
-		toMillis(src.NextPollAt), boolInt(src.PollNow), now.UnixMilli(), src.ID)
+		toMillis(src.NextPollAt), boolInt(src.PollNow), boolInt(src.Submodules), boolInt(src.LFS), now.UnixMilli(), src.ID)
 	if err != nil {
 		return err
 	}
