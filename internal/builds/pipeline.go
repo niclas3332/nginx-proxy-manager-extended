@@ -355,7 +355,8 @@ func (r *run) execute(ctx context.Context, remote gitsrc.Remote) (Stage, error) 
 // (P15 Ruling 2b): the build source is deleted after the build and a static output has none. A problem is one npme
 // log line and never fails the build. No lockfile in the tree leaves r.lockfiles nil, so the version's own files are
 // scanned (an app's install writes node_modules/.package-lock.json). When FindFS refused every lockfile of the tree,
-// the refusals are handed over (File.Refused), so the Security page shows why nothing was scanned.
+// the refusals of a site are handed over (File.Refused), so the Security page shows why nothing was scanned; an app
+// keeps nil, so the lockfile its install wrote is still scanned (its own refusals show up there).
 func (r *run) readLockfiles(fsys fs.FS, plan Plan) {
 	files, infos, err := lockfile.FindFS(fsys, plan.RootDir, plan.InstallDir)
 	if err != nil {
@@ -370,7 +371,7 @@ func (r *run) readLockfiles(fsys fs.FS, plan Plan) {
 	}
 	if len(files) > 0 {
 		r.lockfiles = files
-	} else if len(refused) > 0 {
+	} else if len(refused) > 0 && r.t.Kind == TargetSite {
 		r.lockfiles = refused
 	}
 }

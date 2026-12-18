@@ -254,6 +254,12 @@ func (s *Service) doSwitch(appID, vid string, kind switchKind, actor Actor) (err
 	} else {
 		err = s.switchCold(ctx, a, v, kind, r)
 	}
+	if errors.Is(err, errDeployStopped) {
+		// The version is stored as active and the owner stopped the app: the deploy is done (no failed build, no
+		// event); the version did not go live, so no app.deployed either.
+		s.log.Info("app stopped while its new version started", "app", a.Name, "version", v.Number)
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -464,7 +470,7 @@ func (s *Service) switchCold(ctx context.Context, a App, v Version, kind switchK
 }
 
 // errDeployStopped ends a deploy whose new instance was stopped while it started (a Stop of the owner): the version
-// is stored as active, nothing failed, so no app.deploy_failed is published.
+// is stored as active, nothing failed. doSwitch turns it into a done deploy: no app.deploy_failed, no failed build.
 var errDeployStopped = errors.New("the app was stopped while the new version started; start the app to run it")
 
 // coldNote: a deploy of an app without a serving instance stored the new version before starting it.

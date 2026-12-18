@@ -878,13 +878,6 @@ func (s *Service) Create(ctx context.Context, a Actor, in SourceInput, dryRun bo
 		v, err := s.view(ctx, src)
 		return Created{Source: v}, err
 	}
-	// The start command goes first: when it fails, no source exists (the app update has its own tx and reload, so
-	// both cannot share one tx; the builds mutex is not held over it because the memory guard takes it).
-	if start != "" {
-		if err := s.targets.SetStartCommand(ctx, a, src.TargetID, start); err != nil {
-			return Created{}, fmt.Errorf("setting the start command failed, the source was not created: %w", err)
-		}
-	}
 	s.mu.Lock()
 	if _, err = s.repo.SourceByTarget(ctx, s.db(), src.TargetKind, src.TargetID); err == nil {
 		err = ErrSourceExists // created meanwhile
@@ -896,6 +889,14 @@ func (s *Service) Create(ctx context.Context, a Actor, in SourceInput, dryRun bo
 		return Created{}, err
 	}
 	s.auditLog(ctx, a, "git_source.created", src, auditView(src))
+	// The start command comes after the insert (like Update), so a failed insert never leaves a changed app. The
+	// app update has its own tx and reload, so both cannot share one tx; the builds mutex is not held over it
+	// because the memory guard takes it.
+	if start != "" {
+		if err := s.targets.SetStartCommand(ctx, a, src.TargetID, start); err != nil {
+			return Created{}, fmt.Errorf("the source was created, but setting the start command failed: %w", err)
+		}
+	}
 	v, err := s.view(ctx, src)
 	if err != nil {
 		return Created{}, err
