@@ -45,6 +45,11 @@ func TestSeccompProgram(t *testing.T) {
 		{"clone thread", auditArch, unix.SYS_CLONE, [6]uint64{unix.CLONE_VM | unix.CLONE_THREAD}, allow},
 		{"socket mptcp", auditArch, unix.SYS_SOCKET, [6]uint64{unix.AF_INET, unix.SOCK_STREAM, 262}, eperm},
 		{"socket tcp", auditArch, unix.SYS_SOCKET, [6]uint64{unix.AF_INET, unix.SOCK_STREAM, 6}, allow},
+		{"socket alg", auditArch, unix.SYS_SOCKET, [6]uint64{unix.AF_ALG, unix.SOCK_SEQPACKET, 0}, eperm},
+		{"socket udp", auditArch, unix.SYS_SOCKET, [6]uint64{unix.AF_INET6, unix.SOCK_DGRAM, 0}, allow},
+		{"pidfd_getfd", auditArch, unix.SYS_PIDFD_GETFD, [6]uint64{}, eperm},
+		{"personality query", auditArch, unix.SYS_PERSONALITY, [6]uint64{0xffffffff}, allow},
+		{"personality no aslr", auditArch, unix.SYS_PERSONALITY, [6]uint64{0x0040000}, eperm}, // ADDR_NO_RANDOMIZE
 		{"getpid", auditArch, unix.SYS_GETPID, [6]uint64{}, allow},
 		{"foreign arch", foreignArch, unix.SYS_GETPID, [6]uint64{}, kill},
 	}

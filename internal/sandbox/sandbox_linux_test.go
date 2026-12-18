@@ -58,6 +58,12 @@ func testAction(action, arg string) int {
 		if c, err = net.DialTimeout("tcp", arg, 5*time.Second); err == nil {
 			c.Close()
 		}
+	case "udp":
+		var c net.Conn
+		if c, err = net.Dial("udp", arg); err == nil {
+			_, err = c.Write([]byte("ping"))
+			c.Close()
+		}
 	case "abstract":
 		var c net.Conn
 		if c, err = net.Dial("unix", arg); err == nil {
@@ -119,6 +125,7 @@ const (
 	portOwn     = 20001
 	portAllowed = 20100
 	portAdmin   = 18081
+	portUDP     = 20200
 )
 
 type runResult struct {
@@ -239,6 +246,34 @@ func TestSandbox(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("udp", func(t *testing.T) {
+		// Landlock restricts UDP from ABI 10 on (DNS port 53 only). Below ABI 10 an app can send datagrams to any
+		// port (README "Known limits"); seccomp cannot read the destination address, so it cannot close this gap
+		// without breaking DNS.
+		pc, err := net.ListenPacket("udp", fmt.Sprintf("127.0.0.1:%d", portUDP))
+		must(t, err)
+		defer pc.Close()
+		want, wantDelivered := "ok", true
+		if abi >= 10 {
+			want, wantDelivered = "EACCES", false
+		}
+		r := run(t, appSpec("udp", fmt.Sprintf("127.0.0.1:%d", portUDP)), nil)
+		if r.code != 0 || !strings.Contains(r.stdout, "result="+want+"\n") {
+			t.Errorf("udp to %d: exit %d, stdout %q, stderr %q; want result=%s", portUDP, r.code, r.stdout, r.stderr, want)
+		}
+		must(t, pc.SetReadDeadline(time.Now().Add(2*time.Second)))
+		buf := make([]byte, 16)
+		n, _, err := pc.ReadFrom(buf)
+		delivered := err == nil && string(buf[:n]) == "ping"
+		t.Logf("landlock ABI %d: an app's UDP datagram to port %d delivered=%v", abi, portUDP, delivered)
+		if delivered != wantDelivered {
+			t.Errorf("delivered=%v, want %v", delivered, wantDelivered)
+		}
+		if r := run(t, appSpec("udp", "127.0.0.1:53"), nil); r.code != 0 || !strings.Contains(r.stdout, "result=ok\n") {
+			t.Errorf("udp to 53: exit %d, stdout %q, stderr %q; want result=ok", r.code, r.stdout, r.stderr)
+		}
+	})
 
 	t.Run("status", func(t *testing.T) {
 		r := run(t, appSpec("status", ""), nil)

@@ -26,6 +26,10 @@ const (
 	ipprotoMPTCP = 262
 )
 
+// allowedPersonas are the personality(2) values Docker's default profile allows: PER_LINUX, PER_LINUX32, UNAME26,
+// both together, and the query 0xffffffff. Other values (ADDR_NO_RANDOMIZE turns off ASLR for the next exec) → EPERM.
+var allowedPersonas = []uint32{0, 0x0008, 0x20000, 0x20008, 0xffffffff}
+
 // x32Bit marks x32 ABI syscall numbers on amd64.
 const x32Bit = 0x40000000
 
@@ -44,8 +48,10 @@ type step struct {
 }
 
 // filterProgram returns the seccomp program for the build architecture: foreign arch (and x32 on amd64) → kill the
-// process; clone3 → ENOSYS (glibc falls back to clone); clone with namespace flags → EPERM; socket with the MPTCP or
-// SCTP protocol → EPERM; the deny table (also link and linkat) → EPERM; everything else is allowed.
+// process; clone3 → ENOSYS (glibc falls back to clone); clone with namespace flags → EPERM; socket of the AF_ALG or
+// AF_VSOCK family or with the MPTCP or SCTP protocol → EPERM; personality other than allowedPersonas → EPERM; the deny
+// table (also link and linkat) → EPERM; everything else is allowed. The kernel reads the socket family and the
+// persona as 32-bit values, so the low word of the argument is the whole value.
 func filterProgram() ([]bpf.RawInstruction, error) {
 	jeq := func(v uint32, target string) step {
 		return step{ins: bpf.JumpIf{Cond: bpf.JumpEqual, Val: v}, jt: target}
@@ -62,6 +68,7 @@ func filterProgram() ([]bpf.RawInstruction, error) {
 		jeq(uint32(sysClone3), "enosys"),
 		jeq(uint32(sysClone), "clone"),
 		jeq(uint32(sysSocket), "socket"),
+		jeq(uint32(sysPersonality), "personality"),
 	)
 	for _, nr := range denyEPERM {
 		steps = append(steps, jeq(uint32(nr), "eperm"))
@@ -71,10 +78,21 @@ func filterProgram() ([]bpf.RawInstruction, error) {
 		step{label: "clone", ins: bpf.LoadAbsolute{Off: offArg0, Size: 4}},
 		step{ins: bpf.JumpIf{Cond: bpf.JumpBitsSet, Val: cloneNamespaces}, jt: "eperm"},
 		step{ins: bpf.RetConstant{Val: retAllow}},
-		step{label: "socket", ins: bpf.LoadAbsolute{Off: offArg2, Size: 4}},
+		step{label: "socket", ins: bpf.LoadAbsolute{Off: offArg0, Size: 4}},
+		jeq(unix.AF_ALG, "eperm"),
+		jeq(unix.AF_VSOCK, "eperm"),
+		step{ins: bpf.LoadAbsolute{Off: offArg2, Size: 4}},
 		jeq(ipprotoMPTCP, "eperm"),
 		jeq(ipprotoSCTP, "eperm"),
 		step{ins: bpf.RetConstant{Val: retAllow}},
+		step{label: "personality", ins: bpf.LoadAbsolute{Off: offArg0, Size: 4}},
+	)
+	for _, v := range allowedPersonas {
+		steps = append(steps, jeq(v, "allow"))
+	}
+	steps = append(steps,
+		step{ins: bpf.RetConstant{Val: retEPERM}},
+		step{label: "allow", ins: bpf.RetConstant{Val: retAllow}},
 		step{label: "eperm", ins: bpf.RetConstant{Val: retEPERM}},
 		step{label: "enosys", ins: bpf.RetConstant{Val: retNoSys}},
 		step{label: "kill", ins: bpf.RetConstant{Val: retKill}},

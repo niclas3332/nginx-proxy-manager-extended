@@ -6,9 +6,10 @@ const (
 	auditArch = unix.AUDIT_ARCH_AARCH64
 	checkX32  = false // arm64 has no x32 ABI
 
-	sysClone  = unix.SYS_CLONE
-	sysClone3 = unix.SYS_CLONE3
-	sysSocket = unix.SYS_SOCKET
+	sysClone       = unix.SYS_CLONE
+	sysClone3      = unix.SYS_CLONE3
+	sysSocket      = unix.SYS_SOCKET
+	sysPersonality = unix.SYS_PERSONALITY
 )
 
 // denyEPERM are answered with EPERM. arm64 has no legacy syscalls, but every syscall of the list exists here too.
@@ -28,4 +29,12 @@ var denyEPERM = []uintptr{
 	unix.SYS_OPEN_BY_HANDLE_AT, unix.SYS_NAME_TO_HANDLE_AT,
 	unix.SYS_SYSLOG, unix.SYS_VHANGUP,
 	unix.SYS_LINKAT, // hard links (Ruling T9-4b): an app cannot link files it does not own into its folder
+	// Docker's default profile (moby profiles/seccomp/default.json of Docker 29.4) denies these too: npme denies them
+	// itself, so apps stay confined when the container runs without that profile. Under Docker's profile nothing
+	// changes (same EPERM).
+	unix.SYS_FANOTIFY_INIT, unix.SYS_KCMP, unix.SYS_PIDFD_GETFD, unix.SYS_PROCESS_MADVISE, unix.SYS_LOOKUP_DCOOKIE,
+	unix.SYS_MBIND, unix.SYS_GET_MEMPOLICY, unix.SYS_SET_MEMPOLICY, unix.SYS_SET_MEMPOLICY_HOME_NODE,
+	unix.SYS_MIGRATE_PAGES, unix.SYS_MOVE_PAGES,
+	unix.SYS_SETHOSTNAME, unix.SYS_SETDOMAINNAME, unix.SYS_CLOCK_SETTIME, unix.SYS_SETTIMEOFDAY,
+	unix.SYS_LSM_GET_SELF_ATTR, unix.SYS_LSM_SET_SELF_ATTR, unix.SYS_LSM_LIST_MODULES, unix.SYS_OPEN_TREE_ATTR,
 }
