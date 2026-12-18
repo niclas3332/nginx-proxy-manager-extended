@@ -624,6 +624,15 @@ func (r *Repo) BuildsByStatus(ctx context.Context, q hosts.DBTX, statuses ...Sta
 	return r.queryBuilds(ctx, q, "SELECT "+buildCols+" FROM builds WHERE status IN ("+marks+") ORDER BY queued_at, id", args...)
 }
 
+// CountInterrupted counts the earlier builds of b's source, branch and commit that a restart interrupted (status
+// failed, error starting with interruptedText).
+func (r *Repo) CountInterrupted(ctx context.Context, q hosts.DBTX, b Build) (int, error) {
+	var n int
+	err := q.QueryRowContext(ctx, r.s.Rebind("SELECT COUNT(*) FROM builds WHERE source_id = ? AND branch = ? AND commit_sha = ? AND status = ? "+
+		"AND error LIKE ? AND id <> ?"), b.SourceID, b.Branch, b.Commit.SHA, string(StatusFailed), interruptedText+"%", b.ID).Scan(&n)
+	return n, err
+}
+
 // PruneBuilds deletes, per source, every build older than the newest keep builds (by number), except queued and
 // running ones, in chunks of 5000 rows. It returns the removed IDs (their log files are the caller's).
 func (r *Repo) PruneBuilds(ctx context.Context, q hosts.DBTX, keep int) ([]string, error) {

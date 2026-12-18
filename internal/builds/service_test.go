@@ -652,6 +652,43 @@ func TestBuildsService(t *testing.T) {
 		<-stopped
 	})
 
+	t.Run("crash loop", func(t *testing.T) {
+		// A commit interrupted by a restart a second time (it may crash npme) is not queued again (A-I3).
+		f := newSvcFixture(t)
+		id := f.create(t, siteInput()).Source.ID
+		if err := f.svc.repo.PutBranch(ctx, f.st.DB, &Branch{SourceID: id, Name: "main", HeadSHA: "c1", BuiltSHA: "c1"}); err != nil {
+			t.Fatal(err)
+		}
+		var running Build
+		for i := 0; i < 2; i++ {
+			if i == 1 { // the retry queued the commit again
+				if err := f.svc.repo.PutBranch(ctx, f.st.DB, &Branch{SourceID: id, Name: "main", HeadSHA: "c1", BuiltSHA: "c1"}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.st.DB.ExecContext(ctx, "UPDATE git_sources SET poll_now = 0"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			running = Build{SourceID: id, Branch: "main", Commit: gitsrc.CommitInfo{SHA: "c1"}, Trigger: TriggerPoll, Status: StatusRunning, Stage: StageInstall}
+			if err := f.svc.repo.InsertBuild(ctx, f.st.DB, &running); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.newService().Load(ctx); err != nil { // a restart while the build ran
+				t.Fatal(err)
+			}
+		}
+		b, _ := f.svc.Build(ctx, running.ID)
+		if b.Status != StatusFailed || !strings.HasPrefix(b.Error, "interrupted by a restart again") {
+			t.Fatalf("second interruption: %+v", b)
+		}
+		if f.source(t, id).PollNow || f.branches(t, id)["main"].BuiltSHA != "c1" {
+			t.Fatal("the commit is retried again")
+		}
+		if ev := f.pub.ofType(events.SiteDeployFailed); len(ev) != 1 || ev[0].Fields["stage"] != "install" {
+			t.Fatalf("events: %+v", ev)
+		}
+	})
+
 	t.Run("trust host key", func(t *testing.T) {
 		f := newSvcFixture(t)
 		in := siteInput()

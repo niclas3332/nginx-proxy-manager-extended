@@ -138,6 +138,9 @@ var (
 	errPreviewGone    = errors.New("the preview was deleted")
 )
 
+// interruptedText starts the error of a build that ran when npme stopped without a shutdown (Load).
+const interruptedText = "interrupted by a restart"
+
 const (
 	tickInterval     = 5 * time.Second
 	maxParallelPolls = 4
@@ -257,6 +260,8 @@ func (s *Service) stamp() time.Time { return time.UnixMilli(s.now().UnixMilli())
 // Load prepares the folders (<BuildsDir> 0700 when missing, .tmp emptied, logs), reads the settings, marks builds
 // that ran when npme stopped as failed ("interrupted by a restart"; queued builds stay queued) and removes workspaces
 // and logs of sources and builds that no longer exist. Run it after sites and apps are loaded, before nginx starts.
+// An interrupted production build is built again once; when the same commit was interrupted before (it may crash
+// npme), it stays failed with *.deploy_failed until a new commit arrives or a build is started by hand (A-I3).
 func (s *Service) Load(ctx context.Context) error {
 	if s.buildsDir != "" {
 		if _, err := mkdir(s.buildsDir, 0o700); err != nil {
@@ -285,13 +290,26 @@ func (s *Service) Load(ctx context.Context) error {
 		return fmt.Errorf("builds: %w", err)
 	}
 	for _, b := range running {
-		b.Status, b.Error, b.FinishedAt = StatusFailed, "interrupted by a restart", s.stamp()
+		before, err := s.repo.CountInterrupted(ctx, s.db(), b)
+		if err != nil {
+			return fmt.Errorf("builds: %w", err)
+		}
+		b.Status, b.Error, b.FinishedAt = StatusFailed, interruptedText, s.stamp()
+		if before > 0 {
+			b.Error = interruptedText + " again; not built again until a new commit arrives or a build is started by hand"
+		}
 		if err := s.repo.UpdateBuild(ctx, s.db(), b); err != nil {
 			return fmt.Errorf("builds: %w", err)
 		}
-		s.mu.Lock()
-		s.retryLater(ctx, b, b.Commit.SHA)
-		s.mu.Unlock()
+		switch {
+		case before == 0:
+			s.mu.Lock()
+			s.retryLater(ctx, b, b.Commit.SHA)
+			s.mu.Unlock()
+		case b.PreviewSlug == "":
+			t, _ := s.targets.Resolve(ctx, b.TargetKind, b.TargetID)
+			s.publishFailed(ctx, b, t)
+		}
 	}
 	s.cleanOrphans(ctx)
 	s.refreshStats(ctx)
