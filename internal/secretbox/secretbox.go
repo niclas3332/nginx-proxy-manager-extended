@@ -34,24 +34,38 @@ var (
 	ErrMasterKeyMismatch = errors.New("master key does not match this database")
 )
 
-// LoadMasterKey returns the 32-byte AES key derived from the configured master key.
+// LoadMasterSecret returns the configured master key text (trimmed).
 // MasterKey wins over MasterKeyFile.
-func LoadMasterKey(cfg config.Config) ([]byte, error) {
+func LoadMasterSecret(cfg config.Config) (string, error) {
 	secret := strings.TrimSpace(cfg.MasterKey)
 	if secret == "" && cfg.MasterKeyFile != "" {
 		data, err := os.ReadFile(cfg.MasterKeyFile)
 		if err != nil {
-			return nil, fmt.Errorf("read master key file: %w", err)
+			return "", fmt.Errorf("read master key file: %w", err)
 		}
 		secret = strings.TrimSpace(string(data))
 	}
 	if secret == "" {
-		return nil, ErrMasterKeyMissing
+		return "", ErrMasterKeyMissing
 	}
 	if len(secret) < minMasterKeyLen {
-		return nil, ErrMasterKeyInvalid
+		return "", ErrMasterKeyInvalid
 	}
+	return secret, nil
+}
+
+// KeyFromSecret derives the 32-byte AES key from the master key text.
+func KeyFromSecret(secret string) ([]byte, error) {
 	return hkdf.Key(sha256.New, []byte(secret), nil, hkdfInfo, 32)
+}
+
+// LoadMasterKey returns the 32-byte AES key derived from the configured master key.
+func LoadMasterKey(cfg config.Config) ([]byte, error) {
+	secret, err := LoadMasterSecret(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return KeyFromSecret(secret)
 }
 
 // Box encrypts and decrypts secrets with AES-256-GCM.
