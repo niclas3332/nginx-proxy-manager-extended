@@ -250,7 +250,8 @@ func resetAdmin(ctx context.Context, getenv func(string) string, args []string, 
 			return err
 		}
 		if _, err := fmt.Fprintf(out, "Admin %q: new password %s\n"+
-			"Two-factor login and passkeys were removed; all sessions ended.\n"+
+			"Two-factor login, passkeys and single sign-on links were removed; all sessions ended.\n"+
+			"All OAuth grants (MCP clients) were revoked; approve the clients again.\n"+
 			"If sign-in answers 429, wait 15 minutes or restart npme.\n"+
 			"API tokens were not changed; review them under Tokens.\n",
 			user.Username, password); err != nil {

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -202,6 +204,27 @@ func TestFlow(t *testing.T) {
 		svc.TOTPResult(hold, false)
 		if _, _, ok := svc.TOTPUser(hold); ok {
 			t.Fatal("pending login after 5 wrong codes")
+		}
+		// Parallel requests: at most 5 codes are checked, also before the first result.
+		hold = svc.HoldTOTP("user-id", "link-id")
+		var wg sync.WaitGroup
+		var got atomic.Int32
+		for range 20 {
+			wg.Go(func() {
+				if _, _, ok := svc.TOTPUser(hold); ok {
+					got.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		if got.Load() != 5 {
+			t.Fatalf("%d parallel code checks, want 5", got.Load())
+		}
+		for range 5 {
+			svc.TOTPResult(hold, false)
+		}
+		if _, _, ok := svc.TOTPUser(hold); ok {
+			t.Fatal("pending login after 5 parallel wrong codes")
 		}
 		hold = svc.HoldTOTP("user-id", "link-id")
 		svc.TOTPResult(hold, true)

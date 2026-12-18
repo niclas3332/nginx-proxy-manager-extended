@@ -131,8 +131,11 @@ func TestOAuthEndpoints(t *testing.T) {
 		t.Fatalf("clients: %d %s", rec.Code, rec.Body)
 	}
 
-	// Deleting the client revokes its grant (dry run first).
+	// Deleting the client revokes its grant (dry run first); a caller without the grant's scopes cannot.
 	clientPath := "/api/v1/oauth/clients/" + url.PathEscape(reg.ClientID)
+	bearer := map[string]string{"Authorization": "Bearer " + tok}
+	wantProblem(do("DELETE", clientPath+"?dry_run=true", "", false, "", bearer), 403, "grant_exceeds_own")
+	wantProblem(do("DELETE", clientPath, "", false, "", bearer), 403, "grant_exceeds_own")
 	if m := decode(t, do("DELETE", clientPath+"?dry_run=true", "", false, session, nil)); m["revoked_grants"] != float64(1) || m["dry_run"] != true {
 		t.Fatalf("delete dry run: %v", m)
 	}

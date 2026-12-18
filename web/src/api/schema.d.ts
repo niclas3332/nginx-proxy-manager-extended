@@ -2307,7 +2307,7 @@ export interface paths {
         post?: never;
         /**
          * Delete an OAuth client
-         * @description Deletes the client and revokes all its grants and tokens; the client can connect again only after a new approval. Errors: 404 not_found. Recorded in the audit log as oauth.client_deleted.
+         * @description Deletes the client and revokes all its grants and tokens; the client can connect again only after a new approval. Errors: 404 not_found, 403 grant_exceeds_own (an active grant of the client has permissions the caller does not have). Recorded in the audit log as oauth.client_deleted.
          */
         delete: operations["delete-oauth-client"];
         options?: never;

@@ -10,7 +10,8 @@ import (
 )
 
 // ResetAdmin gives the admin account (the only user: the oldest by created_at) a new password, turns TOTP off,
-// deletes its passkeys, OIDC links and ends all its sessions, in one transaction. It returns ErrNotFound when no user exists.
+// deletes its passkeys, OIDC links and ends all its sessions, and revokes every OAuth grant (MCP clients) with
+// its access and refresh tokens, in one transaction. API tokens stay. It returns ErrNotFound when no user exists.
 // It needs no master key: the sealed TOTP secret is deleted, not decrypted.
 func ResetAdmin(ctx context.Context, s *store.Store, password string) (User, error) {
 	if err := checkPassword(password); err != nil {
@@ -57,6 +58,14 @@ func ResetAdmin(ctx context.Context, s *store.Store, password string) (User, err
 		if _, err := tx.ExecContext(ctx, s.Rebind(q), u.ID); err != nil {
 			return User{}, err
 		}
+	}
+	// An attacker with the old password could have approved an own MCP client: end every grant like the links.
+	if _, err := tx.ExecContext(ctx, s.Rebind("UPDATE api_tokens SET revoked_at = ? WHERE kind = 'oauth' AND revoked_at IS NULL"),
+		time.Now().UTC().UnixMilli()); err != nil {
+		return User{}, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM oauth_tokens"); err != nil {
+		return User{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return User{}, err

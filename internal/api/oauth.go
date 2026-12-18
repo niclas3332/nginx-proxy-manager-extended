@@ -387,7 +387,8 @@ func registerOAuth(h huma.API, d Deps) {
 		OperationID: "delete-oauth-client", Method: http.MethodDelete, Path: "/api/v1/oauth/clients/{id}",
 		Summary: "Delete an OAuth client", Tags: []string{tag},
 		Description: "Deletes the client and revokes all its grants and tokens; the client can connect again only after a new approval. " +
-			"Errors: 404 not_found. Recorded in the audit log as oauth.client_deleted.",
+			"Errors: 404 not_found, 403 grant_exceeds_own (an active grant of the client has permissions the caller does not have). " +
+			"Recorded in the audit log as oauth.client_deleted.",
 	}, OpMeta{Scope: authz.ScopeTokensWrite}, func(ctx context.Context, in *oauthClientIDInput) (*deleteOAuthClientOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeTokensWrite); err != nil {
 			return nil, err
@@ -406,6 +407,26 @@ func registerOAuth(h huma.API, d Deps) {
 		if i < 0 {
 			return nil, notFound
 		}
+		// Like revoke-token: a caller cannot revoke a grant that has more than the caller has.
+		p, _ := authz.FromContext(ctx)
+		tokens, err := d.Tokens.List(ctx)
+		if err != nil {
+			d.Log.Error("delete oauth client: list grants", "error", err)
+			return nil, internalError()
+		}
+		now := d.Now()
+		for _, t := range tokens {
+			if t.Kind != authz.TokenKindOAuth || t.OAuthClientID != in.ID || (t.ExpiresAt != nil && !t.ExpiresAt.After(now)) {
+				continue
+			}
+			for _, g := range t.Grants {
+				if !p.Covers(g) {
+					return nil, Err(http.StatusForbidden, "grant_exceeds_own",
+						"A grant of this client has permissions that you do not have.",
+						"Delete the client with a session or a token that has all permissions of its grants (see GET /api/v1/tokens).")
+				}
+			}
+		}
 		out := &deleteOAuthClientOutput{}
 		out.Body.Client, out.Body.RevokedGrants, out.Body.DryRun = oauthClientItemOf(list[i]), list[i].ActiveGrants, in.DryRun
 		if in.DryRun {
@@ -420,7 +441,6 @@ func registerOAuth(h huma.API, d Deps) {
 			return nil, internalError()
 		}
 		out.Body.RevokedGrants = revoked
-		p, _ := authz.FromContext(ctx)
 		d.record(ctx, p, in.ip, "oauth.client_deleted", "oauth_client", in.ID,
 			map[string]any{"client_id": in.ID, "revoked_grants": revoked})
 		return out, nil

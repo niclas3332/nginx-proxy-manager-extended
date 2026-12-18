@@ -56,10 +56,11 @@ type flow struct {
 }
 
 type pending struct {
-	userID  string
-	linkID  string
-	fails   int
-	created time.Time
+	userID   string
+	linkID   string
+	fails    int
+	inflight int // codes being checked: TOTPUser counts them, TOTPResult ends them
+	created  time.Time
 }
 
 // random returns a 128-bit (or more) random value (base32 text, 26 characters).
@@ -296,7 +297,9 @@ func (s *Service) HoldTOTP(userID, linkID string) (cookie string) {
 	return cookie
 }
 
-// TOTPUser returns the user and link of a held login without using it up; false when unknown or expired.
+// TOTPUser returns the user and link of a held login without using it up and counts one code check, which
+// TOTPResult ends; false when unknown, expired, or when the wrong codes and the checks still running reach 5, so
+// parallel requests cannot try more than 5 codes.
 func (s *Service) TOTPUser(cookie string) (userID, linkID string, ok bool) {
 	if cookie == "" {
 		return "", "", false
@@ -311,6 +314,10 @@ func (s *Service) TOTPUser(cookie string) (userID, linkID string, ok bool) {
 		delete(s.pending, cookie)
 		return "", "", false
 	}
+	if p.fails+p.inflight >= maxTOTPFails {
+		return "", "", false
+	}
+	p.inflight++
 	return p.userID, p.linkID, true
 }
 
@@ -326,6 +333,7 @@ func (s *Service) TOTPResult(cookie string, done bool) {
 		delete(s.pending, cookie)
 		return
 	}
+	p.inflight = max(p.inflight-1, 0)
 	if p.fails++; p.fails >= maxTOTPFails {
 		delete(s.pending, cookie)
 	}

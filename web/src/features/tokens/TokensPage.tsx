@@ -188,7 +188,11 @@ export function TokensPage() {
                                     OAuth
                                   </Badge>
                                   {t.oauth_client?.name || "(no name)"}
-                                  {t.oauth_client?.redirect_host && <span className="font-mono">{t.oauth_client.redirect_host}</span>}
+                                  {t.oauth_client?.redirect_host && (
+                                    <span title="First redirect address of the client; not necessarily the one this grant was approved for">
+                                      client <span className="font-mono">{t.oauth_client.redirect_host}</span>
+                                    </span>
+                                  )}
                                 </span>
                               )}
                               <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted">

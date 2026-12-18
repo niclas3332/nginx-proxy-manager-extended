@@ -87,8 +87,15 @@ func newLockedOutDB(t *testing.T, withUser bool) string {
 		"INSERT INTO oidc_links (id, user_id, issuer, subject, created_at) VALUES ('ol-1', ?, 'https://idp.example.com', 'sub-1', 0)",
 		"UPDATE users SET totp_enabled = 1, totp_secret_enc = 'v1.sealed', totp_last_step = 7 WHERE id = ?",
 		"INSERT INTO passkeys (id, user_id, rp_id, credential_id, name, credential_json, created_at) VALUES ('pk-1', ?, 'npme.example.com', 'cred-1', 'Laptop', '{}', 0)",
+		"INSERT INTO api_tokens (id, name, secret_hash, created_by, created_at, kind, oauth_client_id) VALUES ('grant-1', 'OAuth: client', 'h1', ?, 0, 'oauth', 'client-1')",
+		"INSERT INTO oauth_tokens (id, grant_id, kind, secret_hash, resource, created_at, expires_at) VALUES ('rt-1', 'grant-1', 'refresh', 'h2', 'https://npme.example.com/mcp', 0, 9999999999999)",
+		"INSERT INTO api_tokens (id, name, secret_hash, created_by, created_at) VALUES ('api-1', 'deploy', 'h3', ?, 0)",
 	} {
-		if _, err := st.DB.ExecContext(ctx, q, u.ID); err != nil {
+		args := []any{}
+		if strings.Contains(q, "?") {
+			args = append(args, u.ID)
+		}
+		if _, err := st.DB.ExecContext(ctx, q, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -143,6 +150,12 @@ func TestResetAdmin(t *testing.T) {
 		}
 		if count(t, st, "SELECT COUNT(*) FROM sessions") != 0 || count(t, st, "SELECT COUNT(*) FROM passkeys") != 0 || count(t, st, "SELECT COUNT(*) FROM oidc_links") != 0 {
 			t.Error("sessions, passkeys or OIDC links left")
+		}
+		if count(t, st, "SELECT COUNT(*) FROM api_tokens WHERE kind = 'oauth' AND revoked_at IS NULL") != 0 || count(t, st, "SELECT COUNT(*) FROM oauth_tokens") != 0 {
+			t.Error("an OAuth grant or its tokens are left")
+		}
+		if count(t, st, "SELECT COUNT(*) FROM api_tokens WHERE kind = 'api' AND revoked_at IS NULL") != 1 {
+			t.Error("the API token was revoked")
 		}
 		if a := access(t, st); a != adminnet.AccessNetwork {
 			t.Errorf("access %q", a)

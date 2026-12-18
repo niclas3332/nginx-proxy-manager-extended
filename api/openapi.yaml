@@ -17833,7 +17833,7 @@ paths:
         - oauth
   /api/v1/oauth/clients/{id}:
     delete:
-      description: "Deletes the client and revokes all its grants and tokens; the client can connect again only after a new approval. Errors: 404 not_found. Recorded in the audit log as oauth.client_deleted."
+      description: "Deletes the client and revokes all its grants and tokens; the client can connect again only after a new approval. Errors: 404 not_found, 403 grant_exceeds_own (an active grant of the client has permissions the caller does not have). Recorded in the audit log as oauth.client_deleted."
       operationId: delete-oauth-client
       parameters:
         - description: "Client ID (path-escaped: metadata document IDs are URLs)"
