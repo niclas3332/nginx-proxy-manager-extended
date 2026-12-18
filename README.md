@@ -1577,7 +1577,7 @@ npme has 181 tools. Tools by group (an agent only sees the tools its token allow
 | CrowdSec | `get_crowdsec_status`, `get_crowdsec_settings`, `update_crowdsec_settings`, `sync_crowdsec`, `list_crowdsec_decisions` |
 | System | `list_audit`, `nginx_status`, `nginx_config`, `get_me`, `list_token_scopes` |
 
-Not available through MCP: tokens, login and sessions, the OIDC sign-in and linking, the OAuth consent, the live view, CSV export, backup download, upload and restore, the NPM importer, the accesslog-collector import and Web Push subscriptions (they need a browser or a file). Archive uploads (use `create_site_upload_url` or `create_app_upload_url` and let the agent upload with `curl`), the live app log and the live build log are not tools. Trusting an SSH host key needs the web UI (a logged-in user); a new webhook secret needs the web UI or REST.
+Not available through MCP: tokens, login and sessions, the OIDC sign-in and linking, the OAuth consent, creating OAuth clients with a secret, the live view, CSV export, backup download, upload and restore, the NPM importer, the accesslog-collector import and Web Push subscriptions (they need a browser or a file). Archive uploads (use `create_site_upload_url` or `create_app_upload_url` and let the agent upload with `curl`), the live app log and the live build log are not tools. Trusting an SSH host key needs the web UI (a logged-in user); a new webhook secret needs the web UI or REST.
 
 ### Token
 
@@ -1645,9 +1645,9 @@ Instead of a pasted token, an MCP client can connect with a sign-in and a consen
 3. npme shows the consent page "Connect an MCP client": the client name (marked "name not verified"), the verified host of a client that is identified by a metadata document, the host the browser returns to, the permissions (the scopes the client asked for; sensitive scopes are unticked by default) and how long the access lasts (1 day to 1 year, default 90 days). You tick what you allow and press **Approve**, or **Deny**.
 4. The client gets an access token (valid 1 hour) and a refresh token. The refresh token is replaced at every use; a refresh token that is used again after a short grace period ends the whole grant.
 
-Each approval creates a grant. It appears on the **Tokens** page with the label "OAuth", the client name and the host of the client's first redirect address; revoke it there. A grant cannot create API tokens (the MCP tools have no token operations and `/api/v1` does not accept OAuth access tokens), so revoking a grant leaves no API token of that client behind; one-time upload URLs it created stop working with it. **Settings → MCP clients (OAuth)** lists the known clients; deleting a client revokes all its grants. A grant never has more permissions than you had when you approved it, and it gives them on all resources. Grants live at most 365 days, there can be at most 100 active grants, and the event `oauth.client_authorized` ([Notifications](#notifications)) tells you when one is created. The audit log records `oauth.grant_approved`, `oauth.grant_denied`, `oauth.grant_revoked_reuse`, `oauth.client_registered`, `oauth.client_deleted` and `settings.oauth_updated`.
+Each approval creates a grant. It appears on the **Tokens** page with the label "OAuth", the client name and the redirect address you approved (grants approved before v1.1 show the host of the client's first redirect address); revoke it there. A grant cannot create API tokens (the MCP tools have no token operations and `/api/v1` does not accept OAuth access tokens), so revoking a grant leaves no API token of that client behind; one-time upload URLs it created stop working with it. **Settings → MCP clients (OAuth)** lists the known clients; deleting a client revokes all its grants. A grant never has more permissions than you had when you approved it, and it gives them on all resources. Grants live at most 365 days, there can be at most 100 active grants, and the event `oauth.client_authorized` ([Notifications](#notifications)) tells you when one is created. The audit log records `oauth.grant_approved`, `oauth.grant_denied`, `oauth.grant_revoked_reuse`, `oauth.client_registered`, `oauth.client_created`, `oauth.client_deleted` and `settings.oauth_updated`.
 
-Settings → **MCP clients (OAuth)** has three switches:
+Settings → **MCP clients (OAuth)** has three switches and the browser origins for `/mcp` (see [Browser clients](#browser-clients-mcp-inspector)):
 
 - **Allow MCP clients to connect with OAuth**: off = every OAuth endpoint answers 404 and OAuth access tokens stop working.
 - **Clients identified by a metadata document** (client ID metadata documents): the client's ID is an https address and npme fetches the document there. Only the host of that address is verified, not the name in the document.
@@ -1667,12 +1667,24 @@ Rules:
 | claude.ai, Claude Desktop | Add a custom connector with the URL `https://npme.example.com/mcp` and approve in the browser |
 | Others | Any client that supports MCP authorization (OAuth 2.1, metadata discovery) with the MCP URL |
 
+#### Clients with a secret
+
+An MCP client that runs on a server and can keep a secret can use a client you create in npme instead of registering itself. Settings → **MCP clients (OAuth)** → **Add client** (needs `settings:write`; REST `POST /api/v1/oauth/clients` with `name` and `redirect_uris`) returns the client ID and the client secret. The secret is shown once; npme stores only its SHA-256. Enter both in the client. The client still uses PKCE and still needs your approval on the consent page; at the token endpoint it sends the secret with HTTP Basic (`client_secret_basic`) or in the form (`client_secret_post`), one of the two. A token or refresh request of such a client without the right secret answers 401 `invalid_client`. Delete the client to revoke all its grants; to replace a lost secret, delete the client and add a new one.
+
+### Browser clients (MCP Inspector)
+
+`/mcp` refuses browser requests from other origins by default. To use a browser-based client such as the [MCP Inspector](https://github.com/modelcontextprotocol/inspector) in direct mode (the browser calls `/mcp` itself, without the Inspector's proxy), add its origin under Settings → **MCP clients (OAuth)** → **Browser origins for /mcp** (REST: `mcp_cors_origins` in `PUT /api/v1/settings/oauth`), for example `http://localhost:6274` for a local Inspector. Each entry is an exact origin (`scheme://host[:port]`, no path, no wildcard), at most 20; empty turns browser mode off.
+
+For a listed origin, `/mcp` answers the CORS preflight and sends `Access-Control-Allow-Origin` with that origin, allows the headers `Authorization, Content-Type, Mcp-Session-Id, Mcp-Protocol-Version` and never allows credentials: the browser sends no cookie, only the Bearer token the client holds. This works for API tokens and OAuth access tokens, also with OAuth turned off. In the Inspector choose the transport "Streamable HTTP", connection type "Direct", the URL `https://<admin domain>/mcp` and either a token in the `Authorization` header or the OAuth flow (the OAuth endpoints already allow every origin).
+
+Risk: every page served from a listed origin can call `/mcp` with a token it gets hold of, and a token that a browser page holds can be read by any script on that page. List only origins you control (a local Inspector on `localhost`), use a token with few scopes, and remove the origin when you are done.
+
 ### Safety
 
 - The server instructions tell agents to call changing tools with `dry_run=true` first. For hosts, access lists, networks and proxy profiles the result is the nginx config diff.
 - `update_*` replaces the whole object: the agent must read it first and send every field. `update_host` requires `privacy` (`""` keeps the global level) and sets `security_headers` to `none` when it is left out.
 - Errors carry a `code` and a `hint`, as in the REST API.
-- Limits: request body 1 MiB, 5 requests per second per token with bursts of 30, 55 seconds per request. Requests with a wrong or expired token are limited per address (429 with `Retry-After`); a valid token is never slowed by this. JSON-RPC batches and `subscriptions/listen` are rejected (400 `invalid_input`). Cookies are not accepted (Bearer tokens only), and browser requests from another origin are rejected (403 `origin_not_allowed`).
+- Limits: request body 1 MiB, 5 requests per second per token with bursts of 30, 55 seconds per request. Requests with a wrong or expired token are limited per address (429 with `Retry-After`); a valid token is never slowed by this. JSON-RPC batches and `subscriptions/listen` are rejected (400 `invalid_input`). Cookies are not accepted (Bearer tokens only), and browser requests from another origin are rejected (403 `origin_not_allowed`) unless the origin is listed as a [browser origin](#browser-clients-mcp-inspector).
 - Every change is in the audit log with the token as actor.
 
 ## Recovery
@@ -1690,6 +1702,8 @@ docker exec npme npme reset-admin --admin-port-only
 ```
 
 only opens the admin port to the network again (after it was limited to this machine and the admin domain stopped working); with `--revoke-tokens` it also revokes every API token and leaves the account alone. The running npme picks this up within 30 seconds, without a restart.
+
+Both forms also turn **Only sign in with OIDC** off, so password sign-in works again when the identity provider is down (`--admin-port-only` keeps your password, TOTP and passkeys). The output says so, and the audit entry has `oidc_only_disabled: true`.
 
 With [apps](#apps-nodejs-and-php) on, `docker exec` runs as root: `npme reset-admin` then switches to the owner of `/data` before it opens the database, so no file gets a root owner.
 
@@ -1720,11 +1734,13 @@ The admin can sign in with an OpenID Connect provider (for example Authelia, Aut
 
 - Link first: sign in with your password, open **Account → Single sign-on** and press **Link <button label>**. npme stores the issuer and subject (`iss` and `sub`) of that sign-in. The e-mail address is never used to find the account. After that the login page shows **Sign in with <button label>**. **Delete** next to a link removes it.
 - Settings → **Single sign-on (OIDC)**: issuer URL (npme loads `<issuer>/.well-known/openid-configuration`; the issuer in it must match exactly), client ID, client secret (optional: leave it empty for a public client, npme always uses PKCE with S256) and the button label. Saving with the switch on checks the provider. Changing the issuer deletes the links of the old provider.
-- Register this redirect URI at the provider: `https://<admin domain>/api/v1/auth/oidc/callback`. Settings shows the exact address with a copy button. Scopes: `openid profile email`.
+- Register this redirect URI at the provider: `https://<admin domain>/api/v1/auth/oidc/callback`. Settings shows the exact address with a copy button. Scopes: `openid profile email` (plus `groups`, see required groups).
 - It works only through the admin domain over HTTPS, never on port 8081.
 - Two-factor login stays: with TOTP on, npme asks for the 6-digit code after the provider sign-in. You can try up to 5 times within 5 minutes; after the 5th wrong code, or when the time is over, sign in with the provider again.
-- The password and the passkeys stay valid. `npme reset-admin` deletes the OIDC links too (see [Recovery](#recovery)).
-- The audit log records `auth.login` with the method `oidc`, `auth.oidc_linked`, `auth.oidc_unlinked` and `settings.oidc_updated`.
+- The password and the passkeys stay valid, unless you turn on **Only sign in with OIDC** (below). `npme reset-admin` deletes the OIDC links too (see [Recovery](#recovery)).
+- **Only sign in with OIDC** (`oidc_only`): password and passkey sign-in answer 403 `password_login_disabled`, and the login page shows only the provider button (on port 8081 it shows a note to open the admin domain). Turning it on needs OIDC on and an identity linked at the issuer (else 409 `oidc_not_linked`); while it is on, the last linked identity cannot be deleted. API tokens and OAuth grants keep working. If the provider is down or the link is lost, run `npme reset-admin` (see [Recovery](#recovery)): every run turns `oidc_only` off and records it in the audit entry `auth.admin_reset` (`oidc_only_disabled: true`).
+- **Required groups** (`required_groups`, up to 20, and `groups_claim`, default `groups`): a sign-in (and linking) is refused with `oidc_group_missing` unless the claim names one of the groups. npme reads the claim from the ID token and, when it is missing there or has none of the groups, from the userinfo answer of the same subject. The claim may be a string, a list of strings or an object whose keys are the groups (Zitadel roles); groups compare exactly. With required groups npme also asks for the scope `groups` when the provider lists it in its discovery document (Authelia sends groups only for that scope). Groups give no separate rights: npme has one admin, so a group only decides whether the linked identity may sign in.
+- The audit log records `auth.login` with the method `oidc`, `auth.login_failed` with the reason `group_missing`, `auth.oidc_linked`, `auth.oidc_unlinked` and `settings.oidc_updated`.
 
 Examples (menu names depend on the version of your provider):
 

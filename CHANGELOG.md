@@ -23,6 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed: deleting a certificate while a host was saved with it could leave the host pointing at a deleted certificate. The in-use check and the delete now run under the same lock as host changes.
 - The NPM API source documents that NPM's API cannot end or shorten the login token: it stays valid at NPM for NPM's default of one day.
 
+### Identity (OIDC, OAuth, MCP)
+
+- Sign in with OIDC only: the OIDC setting `oidc_only` turns sign-in with password and passkey off (403 `password_login_disabled`); the login page then shows only the OIDC button. It needs OIDC on and an identity linked at the issuer (409 `oidc_not_linked`), and the last linked identity cannot be deleted while it is on. API tokens keep working. `npme reset-admin` turns it off again (audit field `oidc_only_disabled`).
+- Required groups for OIDC: `required_groups` (up to 20) and `groups_claim` (default `groups`). A sign-in or link is refused with `oidc_group_missing` unless the claim of the ID token or of the userinfo answer names one of the groups. npme asks for the scope `groups` when the provider lists it. Groups give no separate rights.
+- Confidential OAuth clients: `POST /api/v1/oauth/clients` (needs `settings:write`) creates a client with a name and redirect URIs and returns its client secret once (npme stores its SHA-256). The token endpoint accepts `client_secret_basic` and `client_secret_post` for these clients; the OAuth settings card lists, adds and deletes them. Audit `oauth.client_created`.
+- OAuth grants keep the redirect URI the admin approved; the Tokens page shows it.
+- MCP browser mode: the OAuth setting `mcp_cors_origins` lists browser origins that may call `/mcp` cross-origin with a Bearer token (CORS preflight, `Access-Control-Allow-Origin` for these origins only, never credentials). Empty (the default) keeps the old behaviour.
+- Database migration `00016` (client secret hash, grant redirect URI).
+
 ## [1.0.0] - 2026-12-18
 
 npme 1.0 adds notifications, uptime monitoring, error reporting, static sites, apps, git deploys, security scanning, backups, single sign-on, OAuth for MCP clients, CrowdSec and HTTP/3 to 0.1.0. Read the upgrade notes at the end of this section first.
