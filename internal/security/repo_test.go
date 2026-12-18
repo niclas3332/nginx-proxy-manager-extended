@@ -115,15 +115,24 @@ func TestSecurityRepo(t *testing.T) {
 			t.Fatalf("delete target: %v %v %v", st, of, hasInv)
 		}
 
-		// prune inventories: 8 versions, v0 (oldest) active
+		// prune inventories: 8 inventories, only the versions w0, w3 and w7 are still stored
+		if _, err := db.ExecContext(ctx, s.Rebind(`INSERT INTO sites (id, name, keep_versions, active_version_id, previous_version_id, next_number, created_at, updated_at) VALUES ('s2', 's2', 10, 'w0', '', 8, 0, 0)`)); err != nil {
+			t.Fatal(err)
+		}
+		for _, i := range []int{0, 3, 7} {
+			if _, err := db.ExecContext(ctx, s.Rebind(`INSERT INTO site_versions (id, site_id, number, source, source_ref, label, files, size_bytes, archive_sha256, created_by, created_at, activated_at)
+VALUES (?, 's2', ?, 'upload', '', '', 1, 1, '', '', 0, 0)`), fmt.Sprintf("w%d", i), i); err != nil {
+				t.Fatal(err)
+			}
+		}
 		for i := range 8 {
 			in := StoredInventory{Kind: "site", TargetID: "s2", VersionID: fmt.Sprintf("w%d", i), Origin: "files", CreatedAt: testNow.Add(time.Duration(i) * time.Minute)}
 			if err := r.PutInventory(ctx, db, in); err != nil {
 				t.Fatal(err)
 			}
 		}
-		n, err := r.PruneInventories(ctx, db, map[string]bool{"site:w0": true}, 5)
-		if err != nil || n != 2 {
+		n, err := r.PruneInventories(ctx, db)
+		if err != nil || n != 5 {
 			t.Fatalf("prune inventories: %d %v", n, err)
 		}
 		for _, v := range []string{"w0", "w3", "w7"} {

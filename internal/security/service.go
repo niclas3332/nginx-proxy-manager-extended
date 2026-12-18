@@ -30,7 +30,6 @@ const (
 	scanNowLimit    = 10
 	scanNowWindow   = time.Minute
 	staleAfter      = 3 * 24 * time.Hour
-	keepInventories = 5
 	defaultPkgLimit = 500
 )
 
@@ -181,13 +180,22 @@ func (s *Service) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
-			s.drain(ctx)
+			s.drain(ctx, nil)
 			return
 		case op := <-s.hooks:
-			if err := s.handleHook(ctx, op); err != nil && ctx.Err() == nil {
-				s.log.Error("security hook failed", "target_kind", op.kind, "target_id", op.id, "error", err)
+			if ctx.Err() == nil {
+				err := s.handleHook(ctx, op)
+				if err == nil || ctx.Err() == nil {
+					if err != nil {
+						s.log.Error("security hook failed", "target_kind", op.kind, "target_id", op.id, "error", err)
+					}
+					schedule(debounce)
+					continue
+				}
 			}
-			schedule(debounce)
+			// taken (select picks a ready case at random) or interrupted after the stop: the drain records it
+			s.drain(ctx, &op)
+			return
 		case <-s.wake:
 			run()
 		case <-timer.C:
@@ -196,22 +204,30 @@ func (s *Service) Run(ctx context.Context) {
 	}
 }
 
-// drain records the inventories of queued VersionReady hooks (Ruling 23); TargetChanged ops are left to the version
-// comparison of the next start (R18 removes deleted targets).
-func (s *Service) drain(ctx context.Context) {
+// drain records the inventories of queued VersionReady hooks (Ruling 23), first (when set) the op the worker took
+// after the stop; TargetChanged ops are left to the version comparison of the next start (R18 removes deleted
+// targets).
+func (s *Service) drain(ctx context.Context, first *hookOp) {
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), drainBudget)
 	defer cancel()
+	record := func(op hookOp) bool { // false: the budget is over
+		if op.version == nil {
+			return true
+		}
+		if err := s.handleHook(dctx, op); err != nil {
+			s.log.Warn("recording an inventory on stop failed", "target_kind", op.kind, "target_id", op.id, "error", err)
+			return dctx.Err() == nil
+		}
+		return true
+	}
+	if first != nil && !record(*first) {
+		return
+	}
 	for {
 		select {
 		case op := <-s.hooks:
-			if op.version == nil {
-				continue
-			}
-			if err := s.handleHook(dctx, op); err != nil {
-				s.log.Warn("recording an inventory on stop failed", "target_kind", op.kind, "target_id", op.id, "error", err)
-				if dctx.Err() != nil {
-					return
-				}
+			if !record(op) {
+				return
 			}
 		default:
 			return
@@ -222,22 +238,12 @@ func (s *Service) drain(ctx context.Context) {
 // ScanOnce runs one tick: list the targets, compare versions and scan the due ones (preflight R8).
 func (s *Service) ScanOnce(ctx context.Context) error { return s.tick(ctx) }
 
-// prune removes old findings, cached records and inventories (Ruling 5, 7, 9).
+// prune removes old findings, cached records and the inventories of deleted versions (Ruling 5, 7, 9).
 func (s *Service) prune(ctx context.Context) error {
 	if err := s.repo.Prune(ctx, s.now()); err != nil {
 		return err
 	}
-	list, err := s.targets.ListTargets(ctx)
-	if err != nil {
-		return err
-	}
-	active := map[string]bool{}
-	for _, t := range list {
-		if t.VersionID != "" {
-			active[t.Kind+":"+t.VersionID] = true
-		}
-	}
-	_, err = s.repo.PruneInventories(ctx, s.st.DB, active, keepInventories)
+	_, err := s.repo.PruneInventories(ctx, s.st.DB)
 	return err
 }
 

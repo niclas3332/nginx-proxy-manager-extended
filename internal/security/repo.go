@@ -120,35 +120,12 @@ FROM sec_inventories WHERE target_kind = ? AND version_id = ?`), kind, versionID
 	return inv, true, nil
 }
 
-// PruneInventories keeps every version in active ("<kind>:<version id>") and the keepPerTarget newest per target.
-func (r *Repo) PruneInventories(ctx context.Context, q hosts.DBTX, active map[string]bool, keepPerTarget int) (int64, error) {
-	rows, err := q.QueryContext(ctx, r.s.Rebind(`SELECT target_kind, target_id, version_id FROM sec_inventories ORDER BY target_kind, target_id, created_at DESC, version_id DESC`))
-	if err != nil {
-		return 0, err
-	}
-	type key struct{ kind, version string }
-	var drop []key
-	seen := map[string]int{}
-	for rows.Next() {
-		var kind, id, ver string
-		if err := rows.Scan(&kind, &id, &ver); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		tk := kind + ":" + id
-		seen[tk]++
-		if seen[tk] > keepPerTarget && !active[kind+":"+ver] {
-			drop = append(drop, key{kind, ver})
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return 0, err
-	}
-	rows.Close()
+// PruneInventories removes the inventories whose version row is gone (tables site_versions and app_versions of the
+// sites and apps packages). Inventories of stored versions stay, so a rollback finds its build inventory.
+func (r *Repo) PruneInventories(ctx context.Context, q hosts.DBTX) (int64, error) {
 	var n int64
-	for _, k := range drop {
-		c, err := r.exec(ctx, q, `DELETE FROM sec_inventories WHERE target_kind = ? AND version_id = ?`, k.kind, k.version)
+	for _, k := range []struct{ kind, table string }{{lockfile.KindSite, "site_versions"}, {lockfile.KindApp, "app_versions"}} {
+		c, err := r.exec(ctx, q, `DELETE FROM sec_inventories WHERE target_kind = ? AND version_id NOT IN (SELECT id FROM `+k.table+`)`, k.kind)
 		if err != nil {
 			return n, err
 		}

@@ -816,14 +816,10 @@ func (s *Service) storeVersion(ctx context.Context, a Actor, site Site, f *os.Fi
 	// The version is stored: prune and the event's host list must not stop when the request ends now.
 	ctx = context.WithoutCancel(ctx)
 	s.storage.Add(v.SizeBytes)
-	var swapErr error
-	if o.Activate {
-		swapErr = s.files.swapCurrent(site.ID, v.ID)
-	}
-	s.prune(ctx, site.ID)
-	lk.Unlock()
 	if v.PreviewSlug == "" {
 		// P15 Ruling 1: only production versions; Dir only when the deploy brought no lockfiles of its own.
+		// Queued right after the commit (the hooks only enqueue), so a scan pass never sees the new live version
+		// without its inventory while current is swapped and old versions are pruned.
 		info := lockfile.VersionInfo{TargetKind: lockfile.KindSite, TargetID: site.ID, VersionID: v.ID, Files: o.Lockfiles}
 		if o.Lockfiles == nil {
 			info.Dir = final
@@ -833,6 +829,12 @@ func (s *Service) storeVersion(ctx context.Context, a Actor, site Site, f *os.Fi
 			s.lockHook.TargetChanged(lockfile.KindSite, site.ID)
 		}
 	}
+	var swapErr error
+	if o.Activate {
+		swapErr = s.files.swapCurrent(site.ID, v.ID)
+	}
+	s.prune(ctx, site.ID)
+	lk.Unlock()
 
 	s.auditLog(ctx, a, "site.version_deployed", site.ID, map[string]any{
 		"version_id": v.ID, "number": v.Number, "source": string(v.Source), "source_ref": v.SourceRef, "label": v.Label,
