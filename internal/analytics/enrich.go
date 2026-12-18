@@ -32,6 +32,15 @@ type Request struct {
 	Cache, RequestID, CFRay, CFCountry       string
 	PID                                      int   // nginx worker PID; 0 = unknown
 	Conn                                     int64 // nginx connection serial number; 0 = unknown
+	// LongLived marks a WebSocket upgrade (status 101) or a server-sent events answer (Content-Type
+	// text/event-stream): its RequestMS is how long the connection stayed open, so it counts as a request but never
+	// in response times.
+	LongLived bool
+}
+
+// longLived reports whether a request with this status and response Content-Type kept its connection open.
+func longLived(status int, ctype string) bool {
+	return status == 101 || strings.HasPrefix(strings.ToLower(strings.TrimSpace(ctype)), "text/event-stream")
 }
 
 // Byte limits of stored strings.
@@ -85,6 +94,7 @@ func Normalize(l Line, s *Snapshot) (Request, error) {
 	}
 	r.UpstreamError = r.UpstreamStatus >= 500 || (r.UpstreamStatus == 0 && (r.Status == 502 || r.Status == 504))
 	r.UpstreamAddr = clean(lastValue(l.UpstreamAddr), maxUpstreamAddr)
+	r.LongLived = longLived(r.Status, l.CType)
 
 	if hostIDRe.MatchString(l.HostID) {
 		r.HostID = l.HostID

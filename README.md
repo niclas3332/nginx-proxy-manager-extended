@@ -1127,6 +1127,8 @@ Queries need the `analytics:read` scope (a token limited to some hosts sees only
 - `GET /api/v1/analytics/top/{dimension}`: `domains`, `paths`, `referrers`, `browsers`, `os`, `devices`, `countries`, `asns`, `status`, `ips`, `slowest_paths`, `bots`. Keys of the top lists are cut at 512 characters, so a longer path from a top list does not match the exact `path` filter.
 - `GET /api/v1/analytics/requests`: raw requests, newest first, with a cursor.
 
+Long-lived connections (WebSocket upgrades with status 101 and server-sent events answers with `Content-Type: text/event-stream`) count as requests and bytes, but never in response times: averages, `slowest_paths`, the response-time chart, the `npme_http_request_duration_seconds` histogram and the passive uptime check leave them out; a raw request has `long_lived: true`, and its `request_ms` is how long the connection stayed open.
+
 All take `from` and `to` (unix ms or RFC 3339, default the last 24 hours) and the filters `host`, `domain`, `country`, `status_class` and `bots` (`include`, `exclude`, `only`). Ranges older than the raw retention are answered from the rollups; lists that need raw data answer 422 `range_outside_raw_retention` there. A query that runs longer than 15 s answers 503 `analytics_query_timeout`.
 
 ```sh

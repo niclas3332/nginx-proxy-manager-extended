@@ -125,7 +125,7 @@ type AnalyticsTotalsBody struct {
 	BytesIn       int64   `json:"bytes_in" doc:"Request bytes received"`
 	Visitors      *int64  `json:"visitors" nullable:"true" doc:"Unique visitors without bots: the daily visitors of the whole closed UTC days in the range plus the distinct visitors of the raw rows of the rest. The visitor hash changes every UTC day, so a visitor on several days counts once per day. With the country, status_class or bots filter only raw rows count; null when the range then starts before the raw retention. With a raw-only filter: the distinct visitors of the raw rows of the range."`
 	ErrorRate     float64 `json:"error_rate" doc:"5xx responses / requests (0..1)"`
-	AvgResponseMS float64 `json:"avg_response_ms" doc:"Average request time in milliseconds"`
+	AvgResponseMS float64 `json:"avg_response_ms" doc:"Average request time in milliseconds of the requests that are not long-lived (WebSocket upgrades and server-sent events count as requests, never in response times); 0 without such requests"`
 }
 
 type analyticsSummaryBody struct {
@@ -147,7 +147,8 @@ type analyticsPointBody struct {
 	Requests      int64   `json:"requests"`
 	BytesOut      int64   `json:"bytes_out"`
 	Errors        int64   `json:"errors" doc:"5xx responses"`
-	AvgResponseMS float64 `json:"avg_response_ms"`
+	AvgResponseMS float64 `json:"avg_response_ms" doc:"Average request time of the timed requests (without WebSocket and server-sent events); 0 without them"`
+	TimedRequests int64   `json:"timed_requests" doc:"Requests that are not long-lived: the weight of avg_response_ms when buckets or series are merged"`
 }
 
 type analyticsSeriesBody struct {
@@ -175,7 +176,7 @@ type analyticsTopItemBody struct {
 	Label         string   `json:"label" doc:"Display name: the ASN organization for asns, else the key"`
 	Requests      int64    `json:"requests"`
 	Visitors      *int64   `json:"visitors" nullable:"true" doc:"Unique visitors without bots; null where not known: bots, and with source daily or mixed countries, status and domains with the country, status_class or bots filter"`
-	AvgResponseMS *float64 `json:"avg_response_ms" nullable:"true" doc:"Average request time in milliseconds; null for paths, referrers, browsers, os, devices and asns from the daily top lists (source daily or mixed)"`
+	AvgResponseMS *float64 `json:"avg_response_ms" nullable:"true" doc:"Average request time in milliseconds without long-lived requests (WebSocket, server-sent events); null for paths, referrers, browsers, os, devices and asns from the daily top lists (source daily or mixed) and for keys with only long-lived requests. slowest_paths leaves long-lived requests out completely."`
 }
 
 type analyticsTopBody struct {
@@ -230,6 +231,7 @@ type analyticsRequestBody struct {
 	Cache          string `json:"cache"`
 	RequestID      string `json:"request_id"`
 	CFRay          string `json:"cf_ray"`
+	LongLived      bool   `json:"long_lived" doc:"A WebSocket upgrade (status 101) or server-sent events answer: request_ms is how long the connection stayed open, not a response time"`
 }
 
 type analyticsRequestsBody struct {

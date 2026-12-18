@@ -39,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Error spike detection starts at once after a restart: it seeds the last 24 hours of every host from the hourly analytics data instead of waiting 30 minutes.
 - Error spike incidents store the time of their peak error rate; the end notification names the peak.
 - Live streams (analytics live view, app logs, build logs): tokens created by a token now share the 3 slots of the token at the top of their chain.
+- Analytics: WebSocket upgrades and server-sent events no longer distort response times. They still count as requests and bytes, but averages, "Slowest pages", the response-time chart, the request duration metric and the passive uptime check leave them out; the request detail shows "Connection open for 5 min (WebSocket)" instead of a response time. Raw requests have the new field `long_lived` (also in the CSV export). Requests stored before count as timed.
 
 ## [1.0.0] - 2026-12-18
 

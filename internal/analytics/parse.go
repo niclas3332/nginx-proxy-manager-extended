@@ -35,6 +35,7 @@ type Line struct {
 	CFRay            string `json:"cf_ray"`
 	CFCountry        string `json:"cf_country"`
 	TrustedProxy     string `json:"trusted_proxy"`
+	CType            string `json:"ctype"` // response Content-Type ($sent_http_content_type)
 }
 
 // syslogTag is the tag nginx sets with "nohostname,tag=npme".

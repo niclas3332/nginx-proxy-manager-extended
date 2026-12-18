@@ -27,7 +27,7 @@ const csvTimeFormat = "2006-01-02T15:04:05.000Z07:00"
 var csvHeader = []string{"time", "host_id", "domain", "method", "path", "query", "status", "proto", "bytes_out", "bytes_in",
 	"request_ms", "upstream_ms", "upstream_addr", "upstream_status", "upstream_error", "ip", "ip_state", "country", "region",
 	"city", "asn", "asn_org", "user_agent", "browser", "os", "device", "bot", "referrer", "referrer_domain", "tls", "cache",
-	"request_id", "cf_ray"}
+	"request_id", "cf_ray", "long_lived"}
 
 type analyticsCSVInput struct {
 	AnalyticsFilterParams
@@ -63,7 +63,7 @@ func csvLine(r analytics.RequestRow) string {
 		csvText(r.IP), csvText(r.IPState), csvText(r.Country), csvText(r.Region),
 		csvText(r.City), i(r.ASN, 10), csvText(r.ASNOrg), csvText(r.UserAgent), csvText(r.Browser), csvText(r.OS), csvText(r.Device),
 		strconv.FormatBool(r.Bot), csvText(r.Referrer), csvText(r.ReferrerDomain), csvText(r.TLS), csvText(r.Cache),
-		csvText(r.RequestID), csvText(r.CFRay),
+		csvText(r.RequestID), csvText(r.CFRay), strconv.FormatBool(r.LongLived),
 	}, ",") + "\r\n"
 }
 

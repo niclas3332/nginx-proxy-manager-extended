@@ -152,12 +152,13 @@ func (j *Jobs) Rollup(ctx context.Context) error {
 }
 
 // rollupSQL aggregates the raw rows with id in (?, ?] into table and adds them
-// to existing buckets.
+// to existing buckets. Long-lived rows (WebSocket, server-sent events) count in
+// requests and long_lived, never in time_sum_ms.
 func rollupSQL(table string, size int64) string {
 	b := "ts - ts % " + strconv.FormatInt(size, 10)
-	return "INSERT INTO " + table + ` (bucket, host_id, domain_id, country, status_class, bot, requests, bytes_out, bytes_in, time_sum_ms, upstream_errors)
+	return "INSERT INTO " + table + ` (bucket, host_id, domain_id, country, status_class, bot, requests, bytes_out, bytes_in, time_sum_ms, upstream_errors, long_lived)
 SELECT ` + b + `, host_id, domain_id, country, CASE WHEN status BETWEEN 100 AND 599 THEN status / 100 ELSE 0 END, bot,
-	COUNT(*), SUM(bytes_out), SUM(bytes_in), SUM(request_ms), SUM(upstream_error)
+	COUNT(*), SUM(bytes_out), SUM(bytes_in), SUM(CASE WHEN long_lived = 0 THEN request_ms ELSE 0 END), SUM(upstream_error), SUM(long_lived)
 FROM an_requests WHERE id > ? AND id <= ?
 GROUP BY 1, 2, 3, 4, 5, 6
 ON CONFLICT (bucket, host_id, domain_id, country, status_class, bot) DO UPDATE SET
@@ -165,7 +166,8 @@ ON CONFLICT (bucket, host_id, domain_id, country, status_class, bot) DO UPDATE S
 	bytes_out = ` + table + `.bytes_out + excluded.bytes_out,
 	bytes_in = ` + table + `.bytes_in + excluded.bytes_in,
 	time_sum_ms = ` + table + `.time_sum_ms + excluded.time_sum_ms,
-	upstream_errors = ` + table + `.upstream_errors + excluded.upstream_errors`
+	upstream_errors = ` + table + `.upstream_errors + excluded.upstream_errors,
+	long_lived = ` + table + `.long_lived + excluded.long_lived`
 }
 
 // topKinds are the daily top lists: kind, join and key expression.

@@ -59,3 +59,25 @@ const tenths = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 1 });
 export function fineMs(n: number): string {
   return n > 0 && n < 10 ? `${tenths.format(n)} ms` : formatMs(n);
 }
+
+/** 42_000 → "42 s", 300_000 → "5 min", 3_780_000 → "1 h 3 min": how long a long-lived connection stayed open. */
+export function openFor(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m} min`;
+  return m % 60 === 0 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 60)} h ${m % 60} min`;
+}
+
+/**
+ * A long-lived request (WebSocket upgrade or server-sent events) has no response time: its request_ms is how long the
+ * connection stayed open. "WebSocket" or "server-sent events".
+ */
+export function longLivedKind(status: number): string {
+  return status === 101 ? "WebSocket" : "server-sent events";
+}
+
+/** The time column of a request list: the response time, or "open 5 min" for a long-lived request. */
+export function durationText(r: { request_ms: number; long_lived: boolean }): string {
+  return r.long_lived ? `open ${openFor(r.request_ms)}` : fineMs(r.request_ms);
+}

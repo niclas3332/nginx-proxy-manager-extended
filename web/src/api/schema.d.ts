@@ -3884,7 +3884,10 @@ export interface components {
             allowlist: string[] | null;
         };
         AnalyticsPointBody: {
-            /** Format: double */
+            /**
+             * Format: double
+             * @description Average request time of the timed requests (without WebSocket and server-sent events); 0 without them
+             */
             avg_response_ms: number;
             /** Format: int64 */
             bytes_out: number;
@@ -3900,6 +3903,11 @@ export interface components {
              * @description Bucket start (unix ms)
              */
             t: number;
+            /**
+             * Format: int64
+             * @description Requests that are not long-lived: the weight of avg_response_ms when buckets or series are merged
+             */
+            timed_requests: number;
         };
         AnalyticsRequestBody: {
             /**
@@ -3934,6 +3942,8 @@ export interface components {
             ip_anon_at: number;
             /** @description full, truncated or none */
             ip_state: string;
+            /** @description A WebSocket upgrade (status 101) or server-sent events answer: request_ms is how long the connection stayed open, not a response time */
+            long_lived: boolean;
             method: string;
             os: string;
             path: string;
@@ -4057,7 +4067,7 @@ export interface components {
             readonly $schema?: string;
             /**
              * Format: double
-             * @description Average request time in milliseconds
+             * @description Average request time in milliseconds of the requests that are not long-lived (WebSocket upgrades and server-sent events count as requests, never in response times); 0 without such requests
              */
             avg_response_ms: number;
             /**
@@ -4131,7 +4141,7 @@ export interface components {
         AnalyticsTopItemBody: {
             /**
              * Format: double
-             * @description Average request time in milliseconds; null for paths, referrers, browsers, os, devices and asns from the daily top lists (source daily or mixed)
+             * @description Average request time in milliseconds without long-lived requests (WebSocket, server-sent events); null for paths, referrers, browsers, os, devices and asns from the daily top lists (source daily or mixed) and for keys with only long-lived requests. slowest_paths leaves long-lived requests out completely.
              */
             avg_response_ms: number | null;
             /** @description Value to filter by: domain, path, referrer domain, browser, OS, device, country code, ASN, status code (source raw) or class (source daily or mixed, 2xx), IP or CIDR, bot name */
@@ -4149,7 +4159,7 @@ export interface components {
         AnalyticsTotalsBody: {
             /**
              * Format: double
-             * @description Average request time in milliseconds
+             * @description Average request time in milliseconds of the requests that are not long-lived (WebSocket upgrades and server-sent events count as requests, never in response times); 0 without such requests
              */
             avg_response_ms: number;
             /**

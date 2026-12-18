@@ -352,7 +352,8 @@ func statusClass(status int) string {
 	return "other"
 }
 
-// ObserveRequest counts one request. host is the host ID, DefaultHost for the default server.
+// ObserveRequest counts one request. host is the host ID, DefaultHost for the default server. seconds < 0 (a
+// long-lived WebSocket or server-sent events request) counts the request but adds no duration.
 func (m *Metrics) ObserveRequest(host string, status int, seconds float64, bytesOut, bytesIn int64, upstreamError bool) {
 	// The lock keeps SetHosts from deleting a host's series between the
 	// bookkeeping and the updates below (a series would stay forever).
@@ -360,7 +361,9 @@ func (m *Metrics) ObserveRequest(host string, status int, seconds float64, bytes
 	defer m.mu.Unlock()
 	m.seen[host] = struct{}{}
 	m.requests.WithLabelValues(host, statusClass(status)).Inc()
-	m.duration.WithLabelValues(host).Observe(seconds)
+	if seconds >= 0 {
+		m.duration.WithLabelValues(host).Observe(seconds)
+	}
 	if bytesOut > 0 {
 		m.respBytes.WithLabelValues(host).Add(float64(bytesOut))
 	}

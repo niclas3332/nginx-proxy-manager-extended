@@ -12,7 +12,7 @@ import { liveParams, type AnalyticsRequest } from "./api";
 import { AnalyticsViews, BotsSelect } from "./components/AnalyticsNav";
 import { FilterBar } from "./components/FilterBar";
 import { countryName } from "./isoNumeric";
-import { domainLabel, fineMs } from "./labels";
+import { domainLabel, durationText, longLivedKind } from "./labels";
 import { requestClock, requestTimeFull, RequestDetail, statusTone } from "./RequestDetail";
 import { useAnalyticsState, type AnalyticsState } from "./state";
 import { LIVE_MAX_ROWS, liveRowKey, useLiveStream, type LiveStream } from "./useLiveStream";
@@ -90,7 +90,12 @@ function LiveRow({ r, onOpen }: { r: AnalyticsRequest; onOpen: (r: AnalyticsRequ
           </span>
           <span className="block truncate text-xs text-muted sm:hidden">{domain}</span>
         </span>
-        <span className="text-right tabular-nums">{fineMs(r.request_ms)}</span>
+        <span
+          className={cn("text-right tabular-nums", r.long_lived && "text-muted")}
+          title={r.long_lived ? `${longLivedKind(r.status)}: connection open, not a response time` : undefined}
+        >
+          {durationText(r)}
+        </span>
         <span className="hidden text-muted sm:block" title={r.country ? countryName(r.country) : "Unknown country"}>
           {r.country || "–"}
         </span>

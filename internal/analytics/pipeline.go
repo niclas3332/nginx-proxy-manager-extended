@@ -308,10 +308,16 @@ func (p *Pipeline) Handle(b []byte) {
 	} else if _, ok := hosts.Hosts[label]; hosts == nil || !ok {
 		label = metrics.UnknownHost // one label for all of them, not one per ID until the next SetHosts
 	}
-	p.m.ObserveRequest(label, r.Status, float64(r.RequestMS)/1000, r.BytesOut, r.BytesIn, r.UpstreamError)
+	// a long-lived request (WebSocket, server-sent events) counts, but its time is how long it stayed open: no
+	// response time for the duration histogram and the passive uptime check
+	seconds, upstreamMS := float64(r.RequestMS)/1000, r.UpstreamMS
+	if r.LongLived {
+		seconds, upstreamMS = -1, -1
+	}
+	p.m.ObserveRequest(label, r.Status, seconds, r.BytesOut, r.BytesIn, r.UpstreamError)
 	if r.HostID != "" && (r.UpstreamStatus != 0 || r.UpstreamError) {
 		if o := p.upstream.Load(); o != nil {
-			(*o).ObserveUpstream(r.HostID, r.TS, r.UpstreamError, r.UpstreamMS)
+			(*o).ObserveUpstream(r.HostID, r.TS, r.UpstreamError, upstreamMS)
 		}
 	}
 	if obs := p.observers.Load(); obs != nil {

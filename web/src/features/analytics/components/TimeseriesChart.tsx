@@ -55,7 +55,7 @@ const STEP_MS: Record<string, number> = { minute: 60_000, hour: 3_600_000, day: 
 type SeriesLine = { key: string; name: string; color: string; total: number; filter: { key: FilterKey; value: string } | null };
 type Row = { t: number } & Record<string, number | null>;
 
-/** Folds series into one: sums, and the average response time weighted by requests. */
+/** Folds series into one: sums, and the average response time weighted by the timed requests. */
 function fold(list: Series[]): Point[] {
   const base = list[0]?.points ?? [];
   return base.map((p, i) => {
@@ -63,15 +63,17 @@ function fold(list: Series[]): Point[] {
     let bytes = 0;
     let errors = 0;
     let time = 0;
+    let timed = 0;
     for (const s of list) {
       const q = s.points?.[i];
       if (!q) continue;
       requests += q.requests;
       bytes += q.bytes_out;
       errors += q.errors;
-      time += q.avg_response_ms * q.requests;
+      time += q.avg_response_ms * q.timed_requests;
+      timed += q.timed_requests;
     }
-    return { t: p.t, requests, bytes_out: bytes, errors, avg_response_ms: requests > 0 ? time / requests : 0 };
+    return { t: p.t, requests, bytes_out: bytes, errors, avg_response_ms: timed > 0 ? time / timed : 0, timed_requests: timed };
   });
 }
 
@@ -230,11 +232,11 @@ export function TimeseriesChart({ state, now, onChange }: { state: AnalyticsStat
 
     const single = list.length === 1 && group === "none";
     const lines: SeriesLine[] = list.map((s, i) => {
-      const requests = s.points.reduce((a, p) => a + p.requests, 0);
+      const timed = s.points.reduce((a, p) => a + p.timed_requests, 0);
       const total =
         metric === "avg_response_ms"
-          ? requests > 0
-            ? s.points.reduce((a, p) => a + p.avg_response_ms * p.requests, 0) / requests
+          ? timed > 0
+            ? s.points.reduce((a, p) => a + p.avg_response_ms * p.timed_requests, 0) / timed
             : 0
           : s.points.reduce((a, p) => a + p[metric], 0);
       return {
@@ -251,8 +253,8 @@ export function TimeseriesChart({ state, now, onChange }: { state: AnalyticsStat
       const row: Row = { t: list[0].points[i].t };
       for (let j = 0; j < list.length; j++) {
         const p = list[j].points[i];
-        // Buckets without requests have no response time: a gap, not a drop to 0 ms.
-        row[`s${j}`] = !p ? null : metric === "avg_response_ms" ? (p.requests > 0 ? p.avg_response_ms : null) : p[metric];
+        // Buckets without timed requests have no response time: a gap, not a drop to 0 ms.
+        row[`s${j}`] = !p ? null : metric === "avg_response_ms" ? (p.timed_requests > 0 ? p.avg_response_ms : null) : p[metric];
       }
       rows[i] = row;
     }

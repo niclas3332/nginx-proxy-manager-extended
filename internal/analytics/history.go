@@ -93,6 +93,7 @@ func HistoryRow(d CollectorDoc, in HistoryInput) (Row, time.Time, bool, error) {
 	}
 	r.UpstreamAddr = clean(lastValue(d.Text("upstream")), maxUpstreamAddr)
 	r.UpstreamError = r.Status == 502 || r.Status == 504
+	r.LongLived = longLived(r.Status, "") // the collector has no response Content-Type: only WebSocket upgrades
 
 	host := d.Text("http_host")
 	if host == "" {

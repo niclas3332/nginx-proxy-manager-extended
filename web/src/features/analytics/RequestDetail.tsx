@@ -6,7 +6,7 @@ import { cn } from "../../lib/cn";
 import { formatBytes, formatNumber } from "../../lib/format";
 import { useHostName, type AnalyticsRequest } from "./api";
 import { countryName } from "./isoNumeric";
-import { deviceLabel, domainLabel, fineMs } from "./labels";
+import { deviceLabel, domainLabel, fineMs, longLivedKind, openFor } from "./labels";
 
 /** Badge color of an HTTP status: 2xx ok, 3xx accent, 4xx warn, 5xx danger. */
 export function statusTone(status: number): BadgeTone {
@@ -125,9 +125,15 @@ function Details({ r, now }: { r: AnalyticsRequest; now: number }) {
             {r.status}
           </Badge>
         </Field>
-        <Field label="Response time" help="From the first byte nginx read until the answer was sent.">
-          {fineMs(r.request_ms)}
-        </Field>
+        {r.long_lived ? (
+          <Field label="Connection" help="WebSocket and server-sent events connections stay open; they never count in response times.">
+            Connection open for {openFor(r.request_ms)} ({longLivedKind(r.status)})
+          </Field>
+        ) : (
+          <Field label="Response time" help="From the first byte nginx read until the answer was sent.">
+            {fineMs(r.request_ms)}
+          </Field>
+        )}
         <Field label="Sent" help="Bytes sent to the client.">
           {formatBytes(r.bytes_out)} <span className="text-muted">({formatNumber(r.bytes_out)} bytes)</span>
         </Field>

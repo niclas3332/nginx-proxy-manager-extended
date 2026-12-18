@@ -145,8 +145,10 @@ type Totals struct {
 	// With a country, status class or bot filter only raw rows count; nil
 	// when the range then starts before the raw retention. With a raw-only
 	// filter: the distinct visitor hashes of the raw rows of the range.
-	Visitors      *int64
-	ErrorRate     float64 // 5xx / requests
+	Visitors  *int64
+	ErrorRate float64 // 5xx / requests
+	// AvgResponseMS is the average over the timed requests: long-lived ones (WebSocket, server-sent events) are left
+	// out. 0 without timed requests.
 	AvgResponseMS float64
 }
 
@@ -160,7 +162,8 @@ type Summary struct {
 // Point is one bucket of a series. T is the bucket start (unix ms).
 type Point struct {
 	T, Requests, BytesOut, Errors int64
-	AvgResponseMS                 float64
+	AvgResponseMS                 float64 // over the timed requests (without long-lived ones)
+	TimedRequests                 int64   // requests that are not long-lived: the weight of AvgResponseMS
 }
 
 type Series struct {
@@ -207,6 +210,7 @@ type RequestRow struct {
 	Bot                                      bool
 	Referrer, ReferrerDomain                 string
 	TLS, Cache, RequestID, CFRay             string
+	LongLived                                bool // WebSocket or server-sent events: RequestMS is how long it stayed open
 }
 
 type Page struct {
@@ -428,6 +432,14 @@ func rawStatusClass(p string) string {
 	return "CASE WHEN " + p + "status BETWEEN 100 AND 599 THEN " + p + "status / 100 ELSE 0 END"
 }
 
+// timedMS is the request time of a raw row for averages: 0 for a long-lived row (WebSocket, server-sent events).
+func timedMS(p string) string {
+	return "CASE WHEN " + p + "long_lived = 0 THEN " + p + "request_ms ELSE 0 END"
+}
+
+// timedOne is 1 for a raw row that counts in averages (not long-lived), else 0.
+func timedOne(p string) string { return "CASE WHEN " + p + "long_lived = 0 THEN 1 ELSE 0 END" }
+
 // storedHostID maps the API host ID "_" (default server) to the stored "".
 func storedHostID(id string) string {
 	if id == "_" {
@@ -498,16 +510,19 @@ func (q *Query) totals(ctx context.Context, f Filter, table string, from, to int
 	scope(&w, f, "", "bucket", from, to)
 	dims(&w, f, "", "status_class")
 	var t Totals
-	var timeSum, errs int64
+	var timeSum, timed, errs int64
 	err := q.db.R.QueryRowContext(ctx, q.db.Rebind(`SELECT COALESCE(SUM(requests), 0), COALESCE(SUM(bytes_out), 0),
-	COALESCE(SUM(bytes_in), 0), COALESCE(SUM(time_sum_ms), 0), COALESCE(SUM(CASE WHEN status_class = 5 THEN requests ELSE 0 END), 0)
-FROM `+table+` WHERE `+w.String()), w.args...).Scan(&t.Requests, &t.BytesOut, &t.BytesIn, &timeSum, &errs)
+	COALESCE(SUM(bytes_in), 0), COALESCE(SUM(time_sum_ms), 0), COALESCE(SUM(requests - long_lived), 0),
+	COALESCE(SUM(CASE WHEN status_class = 5 THEN requests ELSE 0 END), 0)
+FROM `+table+` WHERE `+w.String()), w.args...).Scan(&t.Requests, &t.BytesOut, &t.BytesIn, &timeSum, &timed, &errs)
 	if err != nil {
 		return Totals{}, fmt.Errorf("totals: %w", err)
 	}
 	if t.Requests > 0 {
 		t.ErrorRate = float64(errs) / float64(t.Requests)
-		t.AvgResponseMS = float64(timeSum) / float64(t.Requests)
+	}
+	if timed > 0 {
+		t.AvgResponseMS = float64(timeSum) / float64(timed)
 	}
 	if t.Visitors, err = q.visitors(ctx, f, from, to); err != nil {
 		return Totals{}, err
@@ -521,17 +536,19 @@ func (q *Query) rawTotals(ctx context.Context, f Filter, from, to int64) (Totals
 	var w where
 	rawScope(&w, f, "", from, to)
 	var t Totals
-	var timeSum, errs, visitors int64
+	var timeSum, timed, errs, visitors int64
 	err := q.db.R.QueryRowContext(ctx, q.db.Rebind(`SELECT COUNT(*), COALESCE(SUM(bytes_out), 0), COALESCE(SUM(bytes_in), 0),
-	COALESCE(SUM(request_ms), 0), COALESCE(SUM(CASE WHEN status BETWEEN 500 AND 599 THEN 1 ELSE 0 END), 0),
-	COUNT(DISTINCT CASE WHEN bot = 0 THEN visitor END)
-FROM an_requests WHERE `+w.String()), w.args...).Scan(&t.Requests, &t.BytesOut, &t.BytesIn, &timeSum, &errs, &visitors)
+	COALESCE(SUM(`+timedMS("")+`), 0), COALESCE(SUM(`+timedOne("")+`), 0),
+	COALESCE(SUM(CASE WHEN status BETWEEN 500 AND 599 THEN 1 ELSE 0 END), 0), COUNT(DISTINCT CASE WHEN bot = 0 THEN visitor END)
+FROM an_requests WHERE `+w.String()), w.args...).Scan(&t.Requests, &t.BytesOut, &t.BytesIn, &timeSum, &timed, &errs, &visitors)
 	if err != nil {
 		return Totals{}, fmt.Errorf("raw totals: %w", err)
 	}
 	if t.Requests > 0 {
 		t.ErrorRate = float64(errs) / float64(t.Requests)
-		t.AvgResponseMS = float64(timeSum) / float64(t.Requests)
+	}
+	if timed > 0 {
+		t.AvgResponseMS = float64(timeSum) / float64(timed)
 	}
 	t.Visitors = &visitors
 	return t, nil
@@ -620,7 +637,7 @@ func (q *Query) Timeseries(ctx context.Context, f Filter, groupBy string) (Times
 	}
 	var w where
 	query := `SELECT r.bucket, ` + key + `, SUM(r.requests), SUM(r.bytes_out),
-	SUM(CASE WHEN r.status_class = 5 THEN r.requests ELSE 0 END), SUM(r.time_sum_ms)
+	SUM(CASE WHEN r.status_class = 5 THEN r.requests ELSE 0 END), SUM(r.time_sum_ms), SUM(r.requests - r.long_lived)
 FROM ` + table + ` r`
 	if raw {
 		if !q.inRaw(f.From) {
@@ -628,7 +645,7 @@ FROM ` + table + ` r`
 		}
 		rawScope(&w, f, "r.", from, to)
 		query = `SELECT r.ts - r.ts % ` + strconv.FormatInt(size, 10) + `, ` + key + `, COUNT(*), SUM(r.bytes_out),
-	SUM(CASE WHEN r.status BETWEEN 500 AND 599 THEN 1 ELSE 0 END), SUM(r.request_ms)
+	SUM(CASE WHEN r.status BETWEEN 500 AND 599 THEN 1 ELSE 0 END), SUM(` + timedMS("r.") + `), SUM(` + timedOne("r.") + `)
 FROM an_requests r`
 	} else {
 		scope(&w, f, "r.", "bucket", from, to)
@@ -639,7 +656,7 @@ FROM an_requests r`
 		group += ", 2"
 	}
 
-	type acc struct{ req, bytes, errs, time int64 }
+	type acc struct{ req, bytes, errs, time, timed int64 }
 	buckets := map[string]map[int64]*acc{}
 	totals := map[string]int64{}
 	err := q.run(ctx, func(ctx context.Context) error {
@@ -647,7 +664,7 @@ FROM an_requests r`
 			var t int64
 			var k string
 			var a acc
-			if err := rs.Scan(&t, &k, &a.req, &a.bytes, &a.errs, &a.time); err != nil {
+			if err := rs.Scan(&t, &k, &a.req, &a.bytes, &a.errs, &a.time, &a.timed); err != nil {
 				return err
 			}
 			switch groupBy {
@@ -666,7 +683,7 @@ FROM an_requests r`
 				buckets[k] = m
 			}
 			if b := m[t]; b != nil {
-				b.req, b.bytes, b.errs, b.time = b.req+a.req, b.bytes+a.bytes, b.errs+a.errs, b.time+a.time
+				b.req, b.bytes, b.errs, b.time, b.timed = b.req+a.req, b.bytes+a.bytes, b.errs+a.errs, b.time+a.time, b.timed+a.timed
 			} else {
 				m[t] = &a
 			}
@@ -694,7 +711,7 @@ FROM an_requests r`
 		for _, k := range keys[seriesMax:] {
 			for t, a := range buckets[k] {
 				if b := other[t]; b != nil {
-					b.req, b.bytes, b.errs, b.time = b.req+a.req, b.bytes+a.bytes, b.errs+a.errs, b.time+a.time
+					b.req, b.bytes, b.errs, b.time, b.timed = b.req+a.req, b.bytes+a.bytes, b.errs+a.errs, b.time+a.time, b.timed+a.timed
 				} else {
 					c := *a
 					other[t] = &c
@@ -710,9 +727,9 @@ FROM an_requests r`
 		for t := from; t < to; t += size {
 			p := Point{T: t}
 			if a := buckets[k][t]; a != nil {
-				p.Requests, p.BytesOut, p.Errors = a.req, a.bytes, a.errs
-				if a.req > 0 {
-					p.AvgResponseMS = float64(a.time) / float64(a.req)
+				p.Requests, p.BytesOut, p.Errors, p.TimedRequests = a.req, a.bytes, a.errs, a.timed
+				if a.timed > 0 {
+					p.AvgResponseMS = float64(a.time) / float64(a.timed)
 				}
 			}
 			s.Points = append(s.Points, p)
@@ -819,23 +836,28 @@ func (q *Query) rawTop(ctx context.Context, f Filter, dim string, limit int) ([]
 	w.add(d.key + " <> ''")
 	order := "2 DESC, 1"
 	if dim == "slowest_paths" {
+		// long-lived requests have no response time: the slowest paths are ranked by their timed requests only
+		w.add("r.long_lived = 0")
 		order = "CAST(SUM(r.request_ms) AS DOUBLE PRECISION) / COUNT(*) DESC, 1"
 	}
 	items := []TopItem{}
-	err := q.each(ctx, `SELECT `+d.key+`, COUNT(*), COUNT(DISTINCT CASE WHEN r.bot = 0 THEN r.visitor END), COALESCE(SUM(r.request_ms), 0)
+	err := q.each(ctx, `SELECT `+d.key+`, COUNT(*), COUNT(DISTINCT CASE WHEN r.bot = 0 THEN r.visitor END),
+	COALESCE(SUM(`+timedMS("r.")+`), 0), COALESCE(SUM(`+timedOne("r.")+`), 0)
 FROM an_requests r `+d.join+` WHERE `+w.String()+` GROUP BY 1 ORDER BY `+order+` LIMIT `+strconv.Itoa(limit), w.args,
 		func(rs *sql.Rows) error {
 			var it TopItem
-			var visitors, timeSum int64
-			if err := rs.Scan(&it.Key, &it.Requests, &visitors, &timeSum); err != nil {
+			var visitors, timeSum, timed int64
+			if err := rs.Scan(&it.Key, &it.Requests, &visitors, &timeSum, &timed); err != nil {
 				return err
 			}
 			it.Label = it.Key
 			if dim != "bots" {
 				it.Visitors = &visitors
 			}
-			avg := float64(timeSum) / float64(it.Requests)
-			it.AvgResponseMS = &avg
+			if timed > 0 {
+				avg := float64(timeSum) / float64(timed)
+				it.AvgResponseMS = &avg
+			}
 			items = append(items, it)
 			return nil
 		})
@@ -857,15 +879,15 @@ const mergeKeys = 1000
 // and have no average response time. Each part contributes at most mergeKeys
 // keys.
 func (q *Query) mergedTop(ctx context.Context, f Filter, dim string, limit int, days span, raw []span) ([]TopItem, error) {
-	type acc struct{ req, vis, time int64 }
+	type acc struct{ req, vis, time, timed int64 }
 	sums := map[string]*acc{}
-	add := func(key string, req, vis, time int64) {
+	add := func(key string, req, vis, time, timed int64) {
 		a := sums[key]
 		if a == nil {
 			a = &acc{}
 			sums[key] = a
 		}
-		a.req, a.vis, a.time = a.req+req, a.vis+vis, a.time+time
+		a.req, a.vis, a.time, a.timed = a.req+req, a.vis+vis, a.time+time, a.timed+timed
 	}
 	rollup := dailyTopKinds[dim] == ""
 	withVisitors := !rollup || dim == "domains" && f.onlyHostFilters()
@@ -882,14 +904,14 @@ func (q *Query) mergedTop(ctx context.Context, f Filter, dim string, limit int, 
 		scope(&w, f, "r.", "bucket", days.from, days.to)
 		dims(&w, f, "r.", "r.status_class")
 		w.add(key + " <> ''")
-		err := q.each(ctx, `SELECT `+key+`, SUM(r.requests), SUM(r.time_sum_ms) FROM an_rollup_day r `+join+`
+		err := q.each(ctx, `SELECT `+key+`, SUM(r.requests), SUM(r.time_sum_ms), SUM(r.requests - r.long_lived) FROM an_rollup_day r `+join+`
 WHERE `+w.String()+` GROUP BY 1`, w.args, func(rs *sql.Rows) error {
 			var k string
-			var req, timeSum int64
-			if err := rs.Scan(&k, &req, &timeSum); err != nil {
+			var req, timeSum, timed int64
+			if err := rs.Scan(&k, &req, &timeSum, &timed); err != nil {
 				return err
 			}
-			add(k, req, 0, timeSum)
+			add(k, req, 0, timeSum, timed)
 			return nil
 		})
 		if err != nil {
@@ -924,7 +946,7 @@ GROUP BY key ORDER BY 2 DESC, 1 LIMIT `+strconv.Itoa(mergeKeys), w.args, func(rs
 			if err := rs.Scan(&k, &req, &vis); err != nil {
 				return err
 			}
-			add(k, req, vis, 0)
+			add(k, req, vis, 0, 0)
 			return nil
 		})
 		if err != nil {
@@ -941,15 +963,16 @@ GROUP BY key ORDER BY 2 DESC, 1 LIMIT `+strconv.Itoa(mergeKeys), w.args, func(rs
 		var w where
 		rawScope(&w, f, "r.", p.from, p.to)
 		w.add(key + " <> ''")
-		err := q.each(ctx, `SELECT `+key+`, COUNT(*), COUNT(DISTINCT CASE WHEN r.bot = 0 THEN r.visitor END), COALESCE(SUM(r.request_ms), 0)
+		err := q.each(ctx, `SELECT `+key+`, COUNT(*), COUNT(DISTINCT CASE WHEN r.bot = 0 THEN r.visitor END),
+	COALESCE(SUM(`+timedMS("r.")+`), 0), COALESCE(SUM(`+timedOne("r.")+`), 0)
 FROM an_requests r `+d.join+` WHERE `+w.String()+` GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT `+strconv.Itoa(mergeKeys), w.args,
 			func(rs *sql.Rows) error {
 				var k string
-				var req, vis, timeSum int64
-				if err := rs.Scan(&k, &req, &vis, &timeSum); err != nil {
+				var req, vis, timeSum, timed int64
+				if err := rs.Scan(&k, &req, &vis, &timeSum, &timed); err != nil {
 					return err
 				}
-				add(k, req, vis, timeSum)
+				add(k, req, vis, timeSum, timed)
 				return nil
 			})
 		if err != nil {
@@ -971,8 +994,8 @@ FROM an_requests r `+d.join+` WHERE `+w.String()+` GROUP BY 1 ORDER BY 2 DESC, 1
 			vis := a.vis
 			it.Visitors = &vis
 		}
-		if rollup {
-			avg := float64(a.time) / float64(a.req)
+		if rollup && a.timed > 0 {
+			avg := float64(a.time) / float64(a.timed)
 			it.AvgResponseMS = &avg
 		}
 		items = append(items, it)
@@ -1055,7 +1078,7 @@ func (q *Query) Requests(ctx context.Context, f Filter, cursor string, limit int
 	r.status, r.proto, r.bytes_out, r.bytes_in, r.request_ms, r.upstream_ms, r.upstream_addr, r.upstream_status, r.upstream_error,
 	CASE WHEN r.ip_state < 2 THEN r.ip ELSE '' END, r.ip_state, r.ip_anon_at, r.country, r.region, r.city, r.asn, COALESCE(s.org, ''),
 	COALESCE(a.ua, ''), COALESCE(a.browser, ''), COALESCE(a.os, ''), COALESCE(a.device, ''), r.bot,
-	COALESCE(x.url, ''), COALESCE(x.domain, ''), r.tls, r.cache, r.request_id, r.cf_ray
+	COALESCE(x.url, ''), COALESCE(x.domain, ''), r.tls, r.cache, r.request_id, r.cf_ray, r.long_lived
 FROM an_requests r
 LEFT JOIN an_domains d ON d.id = r.domain_id
 LEFT JOIN an_paths p ON p.id = r.path_id
@@ -1064,16 +1087,16 @@ LEFT JOIN an_referrers x ON x.id = r.referrer_id
 LEFT JOIN an_asns s ON s.asn = r.asn
 WHERE `+w.String()+` ORDER BY r.ts DESC, r.id DESC LIMIT `+strconv.Itoa(limit+1), w.args, func(rs *sql.Rows) error {
 			var r RequestRow
-			var upErr, ipState, bot int
+			var upErr, ipState, bot, longLived int
 			if err := rs.Scan(&r.ID, &r.TS, &r.HostID, &r.Domain, &r.Method, &r.Path, &r.Query,
 				&r.Status, &r.Proto, &r.BytesOut, &r.BytesIn, &r.RequestMS, &r.UpstreamMS, &r.UpstreamAddr, &r.UpstreamStatus, &upErr,
 				&r.IP, &ipState, &r.IPAnonAt, &r.Country, &r.Region, &r.City, &r.ASN, &r.ASNOrg,
 				&r.UserAgent, &r.Browser, &r.OS, &r.Device, &bot,
-				&r.Referrer, &r.ReferrerDomain, &r.TLS, &r.Cache, &r.RequestID, &r.CFRay); err != nil {
+				&r.Referrer, &r.ReferrerDomain, &r.TLS, &r.Cache, &r.RequestID, &r.CFRay, &longLived); err != nil {
 				return err
 			}
 			r.HostID = apiHostID(r.HostID)
-			r.UpstreamError, r.Bot = upErr != 0, bot != 0
+			r.UpstreamError, r.Bot, r.LongLived = upErr != 0, bot != 0, longLived != 0
 			if ipState >= 0 && ipState < len(ipStates) {
 				r.IPState = ipStates[ipState]
 			}

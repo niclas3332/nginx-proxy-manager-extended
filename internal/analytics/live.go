@@ -134,6 +134,7 @@ func (r Row) RequestRow() RequestRow {
 		IPAnonAt: r.IPAnonAt, Country: r.Country, Region: r.Region, City: r.City, ASN: int64(r.ASN), ASNOrg: r.ASNOrg,
 		UserAgent: r.UA, Browser: r.Browser, OS: r.OS, Device: r.Device, Bot: r.Bot,
 		Referrer: r.Referrer, ReferrerDomain: r.ReferrerDomain, TLS: r.TLS, Cache: r.Cache, RequestID: r.RequestID, CFRay: r.CFRay,
+		LongLived: r.LongLived,
 	}
 	if r.IPState < 2 {
 		out.IP = r.IP

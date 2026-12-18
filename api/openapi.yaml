@@ -362,6 +362,7 @@ components:
       additionalProperties: false
       properties:
         avg_response_ms:
+          description: Average request time of the timed requests (without WebSocket and server-sent events); 0 without them
           format: double
           type: number
         bytes_out:
@@ -378,12 +379,17 @@ components:
           description: Bucket start (unix ms)
           format: int64
           type: integer
+        timed_requests:
+          description: "Requests that are not long-lived: the weight of avg_response_ms when buckets or series are merged"
+          format: int64
+          type: integer
       required:
         - t
         - requests
         - bytes_out
         - errors
         - avg_response_ms
+        - timed_requests
       type: object
     AnalyticsRequestBody:
       additionalProperties: false
@@ -433,6 +439,9 @@ components:
         ip_state:
           description: full, truncated or none
           type: string
+        long_lived:
+          description: "A WebSocket upgrade (status 101) or server-sent events answer: request_ms is how long the connection stayed open, not a response time"
+          type: boolean
         method:
           type: string
         os:
@@ -514,6 +523,7 @@ components:
         - cache
         - request_id
         - cf_ray
+        - long_lived
       type: object
     AnalyticsRequestsBody:
       additionalProperties: false
@@ -647,7 +657,7 @@ components:
           readOnly: true
           type: string
         avg_response_ms:
-          description: Average request time in milliseconds
+          description: Average request time in milliseconds of the requests that are not long-lived (WebSocket upgrades and server-sent events count as requests, never in response times); 0 without such requests
           format: double
           type: number
         bytes_in:
@@ -765,7 +775,7 @@ components:
       additionalProperties: false
       properties:
         avg_response_ms:
-          description: Average request time in milliseconds; null for paths, referrers, browsers, os, devices and asns from the daily top lists (source daily or mixed)
+          description: Average request time in milliseconds without long-lived requests (WebSocket, server-sent events); null for paths, referrers, browsers, os, devices and asns from the daily top lists (source daily or mixed) and for keys with only long-lived requests. slowest_paths leaves long-lived requests out completely.
           format: double
           type:
             - number
@@ -796,7 +806,7 @@ components:
       additionalProperties: false
       properties:
         avg_response_ms:
-          description: Average request time in milliseconds
+          description: Average request time in milliseconds of the requests that are not long-lived (WebSocket upgrades and server-sent events count as requests, never in response times); 0 without such requests
           format: double
           type: number
         bytes_in:

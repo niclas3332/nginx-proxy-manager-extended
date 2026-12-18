@@ -32,7 +32,7 @@ const (
 	queueSize     = 20000
 	batchSize     = 1000
 	flushInterval = time.Second
-	rowsPerInsert = 100 // 31 columns: 3100 parameters per statement (Postgres limit 65535)
+	rowsPerInsert = 100 // 32 columns: 3200 parameters per statement (Postgres limit 65535)
 	maxCache      = 100000
 	flushTimeout  = 30 * time.Second
 	// finalFlushTimeout bounds the flush after Run's ctx ended (docker stop waits 10 s by default, see README).
@@ -365,7 +365,7 @@ func (w *Writer) store(ctx context.Context, batch []Row) (err error) {
 			r.Status, r.Proto, r.BytesOut, r.BytesIn, r.RequestMS, r.UpstreamMS,
 			r.UpstreamAddr, r.UpstreamStatus, boolInt(r.UpstreamError), r.IP, r.IPState, r.IPAnonAt,
 			r.Country, r.Region, r.City, int64(r.ASN), ids.agent, ids.ref, r.TLS,
-			r.Cache, r.RequestID, r.CFRay, r.Visitor, boolInt(r.Bot))
+			r.Cache, r.RequestID, r.CFRay, r.Visitor, boolInt(r.Bot), boolInt(r.LongLived))
 		w.nextReq++
 		n++
 		if n == rowsPerInsert || i == len(batch)-1 {
@@ -390,7 +390,7 @@ var requestCols = []string{"id", "ts", "host_id", "domain_id", "method", "path_i
 	"status", "proto", "bytes_out", "bytes_in", "request_ms", "upstream_ms",
 	"upstream_addr", "upstream_status", "upstream_error", "ip", "ip_state", "ip_anon_at",
 	"country", "region", "city", "asn", "agent_id", "referrer_id", "tls",
-	"cache", "request_id", "cf_ray", "visitor", "bot"}
+	"cache", "request_id", "cf_ray", "visitor", "bot", "long_lived"}
 
 // insertRequests returns the INSERT statement for n rows.
 func (w *Writer) insertRequests(n int) string {

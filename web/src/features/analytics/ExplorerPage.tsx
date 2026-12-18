@@ -18,7 +18,7 @@ import { AnalyticsViews, BotsSelect, CsvLink } from "./components/AnalyticsNav";
 import { FilterBar } from "./components/FilterBar";
 import { RangePicker } from "./components/RangePicker";
 import { countryName } from "./isoNumeric";
-import { deviceLabel, domainLabel, filterNames, filterValueLabel, fineMs } from "./labels";
+import { deviceLabel, domainLabel, durationText, filterNames, filterValueLabel, longLivedKind } from "./labels";
 import { requestTime, requestTimeFull, RequestDetail, statusTone } from "./RequestDetail";
 import { cleanFilter, DAY_MS, resolveRange, useAnalyticsNow, useAnalyticsState, withFilter, withoutFilter, type AnalyticsState, type FilterKey } from "./state";
 
@@ -116,7 +116,12 @@ function Rows({ rows, state, onChange, now, onOpen }: { rows: AnalyticsRequest[]
                 </Badge>
               </FilterValue>
             </TD>
-            <TD className="text-right text-[13px] whitespace-nowrap tabular-nums">{fineMs(r.request_ms)}</TD>
+            <TD
+              className={cn("text-right text-[13px] whitespace-nowrap tabular-nums", r.long_lived && "text-muted")}
+              title={r.long_lived ? `${longLivedKind(r.status)}: connection open, not a response time` : undefined}
+            >
+              {durationText(r)}
+            </TD>
             <TD className="hidden text-right text-[13px] whitespace-nowrap tabular-nums sm:table-cell" title={`${formatNumber(r.bytes_out)} bytes`}>
               {formatBytes(r.bytes_out)}
             </TD>
