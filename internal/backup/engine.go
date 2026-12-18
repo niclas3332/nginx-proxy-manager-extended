@@ -115,7 +115,8 @@ func (e *Engine) ensureDirs() error {
 const tmpMaxAge = 6 * time.Hour
 
 // CleanTmp removes leftover spool files and partial archives older than 6 h in <backup dir>/.tmp (they hold
-// plaintext table data). Call it once at start, before any backup or upload runs.
+// plaintext table data). The server calls it at start and Service.Run every 10 minutes; younger files are kept, so
+// running jobs (also an `npme backup` next to serve) keep their files.
 func (e *Engine) CleanTmp() error {
 	ents, err := os.ReadDir(e.tmpDir())
 	if errors.Is(err, fs.ErrNotExist) {

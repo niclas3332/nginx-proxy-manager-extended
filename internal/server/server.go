@@ -1174,13 +1174,18 @@ func BackupEngine(cfg config.Config, log *slog.Logger) (*backup.Engine, error) {
 }
 
 // prepareBackupDir creates the backup folder and its spool folder .tmp (both 0700; .tmp holds plaintext table data
-// while a backup runs) and removes the spool files and part files an earlier run left.
+// while a backup runs) and removes the spool files and part files an earlier run left. The mode of a backup folder
+// that already exists is the owner's choice (backups are encrypted; it may be a share npme does not own): only a
+// folder npme creates and .tmp are set to 0700.
 func prepareBackupDir(e *backup.Engine) error {
-	tmp := filepath.Join(e.Paths.BackupDir, ".tmp")
-	if err := os.MkdirAll(tmp, 0o700); err != nil {
+	dirs := []string{filepath.Join(e.Paths.BackupDir, ".tmp")}
+	if _, err := os.Stat(e.Paths.BackupDir); errors.Is(err, fs.ErrNotExist) {
+		dirs = append(dirs, e.Paths.BackupDir)
+	}
+	if err := os.MkdirAll(dirs[0], 0o700); err != nil {
 		return err
 	}
-	for _, dir := range []string{e.Paths.BackupDir, tmp} { // MkdirAll keeps the mode of an existing directory
+	for _, dir := range dirs { // MkdirAll keeps the mode of an existing directory and applies the umask
 		if err := os.Chmod(dir, 0o700); err != nil {
 			return err
 		}

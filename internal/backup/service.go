@@ -592,7 +592,8 @@ func (s *Service) CancelRestore() error {
 
 // Run runs the schedule until ctx ends; then it cancels running jobs (they remove their part files and record
 // "interrupted by shutdown") and waits for them. An unconfirmed stage stays on disk until ApplyPending removes it at
-// the next start. The server calls Engine.CleanTmp once before it serves (an upload spool may be in flight later).
+// the next start. The server calls Engine.CleanTmp once before it serves; Run calls it again every 10 minutes, so a
+// spool a crashed backup left (plaintext table data) is gone within 6 h (the age rule protects running jobs).
 func (s *Service) Run(ctx context.Context) {
 	s.refreshBytes()
 	tick := time.NewTicker(tickEvery)
@@ -607,6 +608,9 @@ func (s *Service) Run(ctx context.Context) {
 			return
 		case <-bytes.C:
 			s.refreshBytes()
+			if err := s.o.Engine.CleanTmp(); err != nil {
+				s.o.Log.Warn("backup: remove old spool files", "err", err)
+			}
 		case <-tick.C:
 			s.expire()
 			s.schedule()

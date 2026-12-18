@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -60,5 +61,38 @@ func TestRestoreNginxWarning(t *testing.T) {
 	}
 	if r := read(); r.NginxChecked || r.Warning != "" {
 		t.Fatalf("an old result got the outcome: %+v", r)
+	}
+}
+
+// prepareBackupDir sets 0700 only on a backup folder it creates and on .tmp; an existing folder keeps its mode.
+func TestPrepareBackupDirMode(t *testing.T) {
+	parent := t.TempDir()
+	mode := func(p string) os.FileMode {
+		t.Helper()
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Mode().Perm()
+	}
+	created := filepath.Join(parent, "new")
+	if err := prepareBackupDir(&backup.Engine{Paths: backup.Paths{BackupDir: created}}); err != nil {
+		t.Fatal(err)
+	}
+	if m, mt := mode(created), mode(filepath.Join(created, ".tmp")); m != 0o700 || mt != 0o700 {
+		t.Errorf("created folder %o, .tmp %o; want 700", m, mt)
+	}
+	existing := filepath.Join(parent, "share")
+	if err := os.Mkdir(existing, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(existing, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareBackupDir(&backup.Engine{Paths: backup.Paths{BackupDir: existing}}); err != nil {
+		t.Fatal(err)
+	}
+	if m, mt := mode(existing), mode(filepath.Join(existing, ".tmp")); m != 0o750 || mt != 0o700 {
+		t.Errorf("existing folder %o (want 750), .tmp %o (want 700)", m, mt)
 	}
 }
