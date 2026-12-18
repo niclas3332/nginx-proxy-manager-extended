@@ -525,7 +525,7 @@ func registerSecurity(h huma.API, d Deps) {
 		OperationID: "scan-security", Method: http.MethodPost, Path: "/api/v1/security/scan",
 		Summary: "Scan sites and apps now", Tags: []string{tag}, DefaultStatus: http.StatusAccepted,
 		Description: "Makes the targets due and starts a scan in the background (at most 5 requests per minute per token or user and 10 per " +
-				"minute in total: 429 rate_limited with Retry-After). " +
+			"minute in total: 429 rate_limited with Retry-After). " +
 			"Sends the ecosystem, name and version of each package to OSV.dev. Needs sites:deploy or apps:deploy on each target; without " +
 			"targets every site and app the caller may deploy is scanned. 409 security_scan_disabled while scanning is off. " +
 			"get-security-overview shows the result.",
