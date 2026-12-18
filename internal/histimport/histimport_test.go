@@ -16,6 +16,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
@@ -84,6 +85,7 @@ func (f *fakeCollector) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // testEnv is a running analytics service (raw rows kept 10 years, so the hourly retention never removes imported rows
 // during a test) with host ha (a.example.test) and a stream host.
 type testEnv struct {
+	an    *analytics.Service
 	cfg   *store.Store
 	adb   *analytics.DB
 	deps  *analytics.HistoryDeps
@@ -120,7 +122,7 @@ func newTestEnv(t *testing.T, driver config.DBDriver, dsn string) *testEnv {
 	go func() { an.Run(actx); close(aran) }()
 	t.Cleanup(func() { astop(); <-aran })
 	<-an.Ready()
-	return &testEnv{cfg: cfg, adb: adb, deps: an.History(), state: state}
+	return &testEnv{an: an, cfg: cfg, adb: adb, deps: an.History(), state: state}
 }
 
 // start runs a history import service until the test ends.
@@ -459,4 +461,96 @@ func TestNativeStartCountsRawRows(t *testing.T) {
 			t.Fatalf("rows = %v", got)
 		}
 	})
+}
+
+// TestRangeDays: the UI sends the end of the last selected day (next midnight); from = to imports that one day
+// (Ruling B-I1).
+func TestRangeDays(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "analytics.db"))
+	native := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
+	env.seedRollupDay(t, native)
+	fc := &fakeCollector{}
+	fc.add("2026-10-20T10:00:00.000+00:00", "a.example.test", "d1")
+	fc.add("2026-10-24T10:00:00.000+00:00", "a.example.test", "d5")
+	fc.add("2026-10-25T10:00:00.000+00:00", "a.example.test", "d6")
+	srv := httptest.NewServer(fc)
+	t.Cleanup(srv.Close)
+	hist := env.start(t, 100)
+	mappings := map[string]string{"a.example.test": "ha"}
+	run := func(from, to time.Time) Job {
+		t.Helper()
+		sess, err := hist.Open(ctx, srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j, err := hist.Start(ctx, Actor{}, RunInput{SessionID: sess.ID, Mappings: mappings, From: from, To: to})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done := waitJob(t, hist); done.State != StateDone {
+			t.Fatalf("job: %+v", done)
+		}
+		return j
+	}
+	d1 := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
+	if j := run(d1, d1); j.WindowsTotal != windowsPerDay {
+		t.Fatalf("one day: %d windows", j.WindowsTotal)
+	}
+	if got := env.requestIDs(t); !slices.Equal(got, []string{"d1"}) {
+		t.Fatalf("rows after one day = %v", got)
+	}
+	if j := run(d1, d1.AddDate(0, 0, 5)); j.WindowsTotal != 5*windowsPerDay {
+		t.Fatalf("five days: %d windows", j.WindowsTotal)
+	}
+	if got := env.requestIDs(t); !slices.Equal(got, []string{"d1", "d5"}) {
+		t.Fatalf("rows after five days = %v", got)
+	}
+}
+
+// TestRetentionHoldOnlyOpenDay: while a job imports its second day, the raw rows of its closed first day are subject
+// to the normal raw retention; the rollups of that day stay (Ruling B-I2).
+func TestRetentionHoldOnlyOpenDay(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t, config.DriverSQLite, "file:"+filepath.Join(t.TempDir(), "analytics.db"))
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	d1, d2, native := today.AddDate(0, 0, -10), today.AddDate(0, 0, -9), today.AddDate(0, 0, -5)
+	env.seedRollupDay(t, native)
+	fc := &fakeCollector{blocked: make(chan struct{}, 1), block: d2.AddDate(0, 0, 1).Format("2006-01-02") + "T00:00:00.000"}
+	fc.add(d1.Format("2006-01-02")+"T10:00:00.000+00:00", "a.example.test", "r1")
+	fc.add(d2.Format("2006-01-02")+"T10:00:00.000+00:00", "a.example.test", "r2")
+	srv := httptest.NewServer(fc)
+	t.Cleanup(srv.Close)
+	hist := env.start(t, 100)
+	sess, err := hist.Open(ctx, srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hist.Start(ctx, Actor{}, RunInput{SessionID: sess.ID, Mappings: map[string]string{"a.example.test": "ha"},
+		From: d1, To: d2.AddDate(0, 0, 1)}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-fc.blocked:
+	case <-time.After(60 * time.Second):
+		t.Fatal("the job did not reach day 2")
+	}
+	if _, err := env.an.UpdateSettings(ctx, authz.Principal{}, "local",
+		analytics.Settings{Privacy: "full", AnonymizeDays: 1, RawRetentionDays: 1, Bots: "store"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.deps.Jobs.Retention(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// r1 (closed day 1) is gone; r2 (the open day 2, held) stays
+	if got := env.requestIDs(t); !slices.Equal(got, []string{"r2"}) {
+		t.Fatalf("raw rows after retention: %v", got)
+	}
+	if n := env.rolledUp(t, d2); n != 1 {
+		t.Fatalf("day rollups of the closed day count %d requests, want 1", n)
+	}
+	hist.Cancel()
+	if j := waitJob(t, hist); j.State != StateCancelled {
+		t.Fatalf("job: %+v", j)
+	}
 }

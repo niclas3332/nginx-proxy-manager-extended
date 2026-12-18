@@ -82,8 +82,8 @@ type Session struct {
 }
 
 // RunInput starts a job. Mappings: collector host (http_host, else server_name) → npme host ID; "" or a missing
-// host = not imported. From and To are cut to whole UTC days (zero = the session's range); To is capped at the
-// native start.
+// host = not imported. From and To are cut to whole UTC days (zero = the session's range; From = To is that one
+// day); To is capped at the native start.
 type RunInput struct {
 	SessionID string
 	Mappings  map[string]string
@@ -252,6 +252,9 @@ func (s *Service) Start(ctx context.Context, a Actor, in RunInput) (Job, error) 
 	if t := to.UTC().Truncate(day); t.Before(to) {
 		to = t.Add(day)
 	}
+	if to.Equal(from) { // from = to: that one day (Ruling B-I1)
+		to = from.Add(day)
+	}
 	to = minTime(to.UTC(), sess.NativeStart)
 	if !from.Before(to) {
 		return Job{}, &hosts.ValidationError{Field: "from", Reason: "must be before to and before the native start " +
@@ -418,9 +421,10 @@ func (s *Service) importRange(ctx context.Context, r jobReq) error {
 		return nil
 	}
 
-	// The hold covers every imported ts; it is taken before the first row is queued and released after the
-	// unfinished day (if any) was wiped.
-	release := d.Jobs.HoldRetention(start.UnixMilli(), r.to.UnixMilli())
+	// The retention hold covers only the open day (Ruling B-I2): it is taken before the day's first row is queued and
+	// released after its close and done marker, or after the unfinished day was wiped. A closed day needs its raw
+	// rows no longer (they are rolled up), so the normal raw retention applies to it during the job too.
+	var release func() // the hold of the open day; nil between days
 	var open time.Time // the day whose rows may be queued but not closed
 	defer func() {
 		if !open.IsZero() {
@@ -433,7 +437,9 @@ func (s *Service) importRange(ctx context.Context, r jobReq) error {
 			}
 			cancel()
 		}
-		release()
+		if release != nil {
+			release()
+		}
 	}()
 
 	open = start
@@ -445,6 +451,7 @@ func (s *Service) importRange(ctx context.Context, r jobReq) error {
 		if err := d.SetKV(ctx, kvOpenDay, dd.Format(time.RFC3339)); err != nil {
 			return err
 		}
+		release = d.Jobs.HoldRetention(dd.UnixMilli(), dd.Add(day).UnixMilli())
 		n, err := s.importDay(ctx, r, dd)
 		if err != nil {
 			return err
@@ -458,6 +465,8 @@ func (s *Service) importRange(ctx context.Context, r jobReq) error {
 			return err
 		}
 		open = time.Time{}
+		release()
+		release = nil
 		if err := d.SetKV(ctx, kvOpenDay, ""); err != nil {
 			return err
 		}

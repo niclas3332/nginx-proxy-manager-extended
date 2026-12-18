@@ -79,7 +79,7 @@ type runAccesslogImportInput struct {
 		SessionID string                 `json:"session_id"`
 		Mappings  []accesslogMappingBody `json:"mappings" maxItems:"10000"`
 		From      time.Time              `json:"from,omitempty" doc:"Cut to the start of its UTC day; default: the session's from"`
-		To        time.Time              `json:"to,omitempty" doc:"Cut to the end of its UTC day and to native_start; default: native_start"`
+		To        time.Time              `json:"to,omitempty" doc:"End of the range, exclusive: a time inside a day counts to the end of that day, a midnight is the end itself; the same day as from imports that one day. Capped at native_start; default: native_start"`
 	}
 }
 
