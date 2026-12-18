@@ -171,7 +171,7 @@ func (p *Pipeline) Run(ctx context.Context, src Source, t Target, b Build, remot
 	}
 	r := &run{p: p, parent: ctx, src: src, t: t, b: b, set: set, cur: StageFetch,
 		errTimeout: fmt.Errorf("the build took longer than %d minutes", set.TimeoutMinutes),
-		errDisk:    fmt.Errorf("the build used more than %d MB of disk", set.WorkspaceMaxMB)}
+		errDisk:    fmt.Errorf("the build used more than %d MB of disk (workspace_max_mb + cache_max_mb)", set.WorkspaceMaxMB+set.CacheMaxMB)}
 	r.log = p.Logs.Open(b.ID, NewScrubber(secrets...))
 
 	bctx, cancel := context.WithCancelCause(ctx)
@@ -400,7 +400,8 @@ func missingOutput(dir string, found []string) error {
 	return fmt.Errorf("output folder %s does not exist after the build (folders found: %s)", dirLabel(dir), list)
 }
 
-// extract exports the tree into a spool file in <BuildsDir>/.tmp and extracts it into Src/repo as the build uid.
+// extract exports the tree into a spool file in <BuildsDir>/.tmp and extracts it into Src/repo as the build uid. The
+// spool is capped at what sites.Extract reads of an archive at most (the limits' bytes, 64 MiB and 4 KiB per entry).
 func (r *run) extract(ctx context.Context, snap *gitsrc.Snapshot) error {
 	f, err := os.CreateTemp(filepath.Join(r.p.BuildsDir, ".tmp"), "export-*.tar")
 	if err != nil {
@@ -410,7 +411,9 @@ func (r *run) extract(ctx context.Context, snap *gitsrc.Snapshot) error {
 		f.Close()
 		os.Remove(f.Name())
 	}()
-	stats, err := snap.Export(f, "")
+	lim := sites.AppLimits
+	lim.NoStrip = true
+	stats, err := snap.Export(&capWriter{w: f, left: lim.MaxBytes + 64<<20 + int64(lim.MaxFiles)*4096}, "")
 	if err != nil {
 		return err
 	}
@@ -418,8 +421,6 @@ func (r *run) extract(ctx context.Context, snap *gitsrc.Snapshot) error {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("builds: spool the tree: %w", err)
 	}
-	lim := sites.AppLimits
-	lim.NoStrip = true
 	var out bytes.Buffer
 	exit, err := r.p.Sandbox.Run(ctx, r.t, sandbox.Spec{Mode: sandbox.ModeExtract, ExtractDst: r.ws.Repo(), ExtractLimits: lim}, f, &out)
 	var le *apps.LaunchError
@@ -435,6 +436,20 @@ func (r *run) extract(ctx context.Context, snap *gitsrc.Snapshot) error {
 	}
 	r.log.Note(StagePrepare, "%d files extracted", stats.Files)
 	return nil
+}
+
+// capWriter fails the write that would take it past left bytes.
+type capWriter struct {
+	w    io.Writer
+	left int64
+}
+
+func (c *capWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > c.left {
+		return 0, fmt.Errorf("%w: the exported tree is larger than the extraction limit", gitsrc.ErrTooLarge)
+	}
+	c.left -= int64(len(p))
+	return c.w.Write(p)
 }
 
 // resolveRuntimes finds the Node and PHP runtime dirs of the build (Ruling 8): sites and the Node part of PHP apps
@@ -813,9 +828,10 @@ func (r *run) du(ctx context.Context, dir string) (int64, error) {
 	return u.Bytes, nil
 }
 
-// watchDisk sums src and tmp every half minute and cancels the build above workspace_max_mb.
+// watchDisk sums src, tmp and home every half minute and cancels the build above workspace_max_mb + cache_max_mb
+// (r.errDisk). A folder du cannot measure counts as over the limit.
 func (r *run) watchDisk(ctx context.Context) (stop func()) {
-	limit := int64(r.set.WorkspaceMaxMB) << 20
+	limit := int64(r.set.WorkspaceMaxMB+r.set.CacheMaxMB) << 20
 	wctx, wcancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -829,10 +845,13 @@ func (r *run) watchDisk(ctx context.Context) (stop func()) {
 			case <-tick.C:
 			}
 			var sum int64
-			for _, d := range []string{r.ws.Src, r.ws.Tmp} {
-				if n, err := r.du(wctx, d); err == nil {
-					sum += n
+			for _, d := range []string{r.ws.Src, r.ws.Tmp, r.ws.Home} {
+				n, err := r.du(wctx, d)
+				var le *apps.LaunchError
+				if errors.As(err, &le) && le.Code == sandbox.ExitMode {
+					n = limit + 1 // a folder du could not read (mode du failed)
 				}
+				sum += n
 			}
 			if sum > limit {
 				r.cancel(r.errDisk)
@@ -869,7 +888,12 @@ func (r *run) afterBuild() {
 	}
 	limit := int64(r.set.CacheMaxMB) << 20
 	n, err := r.du(ctx, r.ws.Home)
-	if err != nil {
+	why := fmt.Sprintf("%d MB is above the limit of %d MB (cache_max_mb)", n>>20, r.set.CacheMaxMB)
+	var le *apps.LaunchError
+	switch {
+	case errors.As(err, &le) && le.Code == sandbox.ExitMode:
+		n, why = limit+1, "a folder in it could not be measured" // never kept unmeasured
+	case err != nil:
 		r.log.Note(r.cur, "cleanup: measuring the build cache failed: %v", err)
 		return
 	}
@@ -878,7 +902,7 @@ func (r *run) afterBuild() {
 			r.log.Note(r.cur, "cleanup: %v", err)
 			return
 		}
-		r.log.Note(r.cur, "build cache emptied: %d MB is above the limit of %d MB (cache_max_mb)", n>>20, r.set.CacheMaxMB)
+		r.log.Note(r.cur, "build cache emptied: %s", why)
 	}
 }
 

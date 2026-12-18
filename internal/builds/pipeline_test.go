@@ -41,6 +41,7 @@ type fakeSandbox struct {
 	uids       []int
 	swept      int
 	duBytes    int64
+	duOnly     string // base name of the one folder duBytes is reported for ("" = every folder)
 	extractErr error
 	build      func(ctx context.Context, s sandbox.Spec, out io.Writer) (apps.Exit, error)
 }
@@ -55,7 +56,7 @@ func (f *fakeSandbox) Run(ctx context.Context, t Target, s sandbox.Spec, stdin *
 			return apps.Exit{Code: sandbox.ExitMode}, f.extractErr
 		}
 	case sandbox.ModeDU:
-		if f.duBytes > 0 {
+		if f.duBytes > 0 && (f.duOnly == "" || filepath.Base(s.Target) == f.duOnly) {
 			fmt.Fprintf(out, `{"bytes":%d,"files":1}`+"\n", f.duBytes)
 			return apps.Exit{}, nil
 		}
@@ -360,13 +361,14 @@ func TestPipeline(t *testing.T) {
 	})
 
 	t.Run("disk", func(t *testing.T) {
+		// The dependency cache (home) counts too (A-I4): workspace_max_mb + cache_max_mb over src, tmp and home.
 		e := newPipeEnv(t, viteRepo())
-		e.p.minute, e.set.TimeoutMinutes, e.set.WorkspaceMaxMB = 100*time.Millisecond, 180, 512
-		e.sb.duBytes = 600 << 20
+		e.p.minute, e.set.TimeoutMinutes, e.set.WorkspaceMaxMB, e.set.CacheMaxMB = 100*time.Millisecond, 180, 512, 0
+		e.sb.duBytes, e.sb.duOnly = 600<<20, "home"
 		var saw atomic.Bool
 		e.sb.build = blockUntilCancel(&saw)
 		res := e.run(ctx, "b-disk")
-		if res.Status != StatusFailed || res.Error != "the build used more than 512 MB of disk" {
+		if res.Status != StatusFailed || res.Error != "the build used more than 512 MB of disk (workspace_max_mb + cache_max_mb)" {
 			t.Fatalf("result %+v", res)
 		}
 	})

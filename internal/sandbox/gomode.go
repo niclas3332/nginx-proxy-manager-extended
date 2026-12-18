@@ -134,17 +134,23 @@ func removeContents(dir string) error {
 	return nil
 }
 
-// du sums the sizes of everything below dir except folders. A folder the app made unreadable counts as empty.
+// du sums the sizes of everything below dir except folders. A folder the build made unreadable (chmod 000) is opened
+// up to 0700 before du enters it, like clean does (the uid owns it, so it may); a folder that stays unreadable is an
+// error, so the caller counts it as over the limit instead of as empty. A folder removed meanwhile is skipped.
 func du(dir string) (Usage, error) {
 	var u Usage
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			if p == dir {
+			if p == dir || !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
 			return nil
 		}
 		if d.IsDir() {
+			// WalkDir calls this for a folder before it reads the folder, so the chmod lets it enter.
+			if info, err := d.Info(); err == nil && info.Mode().Perm()&0o500 != 0o500 {
+				_ = os.Chmod(p, info.Mode().Perm()|0o700)
+			}
 			return nil
 		}
 		info, err := d.Info()

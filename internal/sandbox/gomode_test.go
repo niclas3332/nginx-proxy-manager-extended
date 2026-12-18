@@ -118,3 +118,27 @@ func TestPackMode(t *testing.T) {
 		t.Errorf("single top folder public/ was not kept: %v", err)
 	}
 }
+
+// TestDUUnreadable: a folder the build made unreadable is counted, not taken as empty (A-I4); before, chmod 000 hid
+// any amount of data from the disk watchdog and the cache cap.
+func TestDUUnreadable(t *testing.T) {
+	dir := t.TempDir()
+	hidden := filepath.Join(dir, "x", "y")
+	if err := os.MkdirAll(hidden, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hidden, "big"), make([]byte, 1<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(dir, "x"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(dir, "x"), 0o755) })
+	var out bytes.Buffer
+	if err := RunGoMode(context.Background(), Spec{Mode: ModeDU, Target: dir}, nil, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"bytes":1048576`) {
+		t.Errorf("du: %s", out.String())
+	}
+}
