@@ -36,6 +36,9 @@ const AppUploadsPath = "/api/v1/app-uploads"
 // BackupUploadPath is the backup upload (up to 8 GiB, limited by its handler).
 const BackupUploadPath = "/api/v1/backups/upload"
 
+// SetupRestorePath is the restore of an uploaded backup before the claim (up to 8 GiB, limited by its handler).
+const SetupRestorePath = "/api/v1/setup/restore"
+
 // ConfigImportPath is the YAML config import (up to 4 MiB, limited by its handler).
 const ConfigImportPath = "/api/v1/config/import"
 
@@ -51,7 +54,7 @@ func IsUploadPath(method, path string) bool {
 		return false
 	}
 	return path == NPMImportUploadPath || path == SiteUploadsPath || path == AppUploadsPath || versionsPath.MatchString(path) ||
-		path == BackupUploadPath || path == ConfigImportPath
+		path == BackupUploadPath || path == ConfigImportPath || path == SetupRestorePath
 }
 
 const (

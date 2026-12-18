@@ -160,6 +160,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	h.UseMiddleware(authMiddleware(d))
 	registerSystem(h, d)
 	registerSetup(h, d)
+	registerSetupRestore(h, d)
 	registerAuth(h, d)
 	registerPasskeys(h, d)
 	registerOIDC(h, d)

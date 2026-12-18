@@ -147,3 +147,24 @@ func (st *Setup) Claim(ctx context.Context, code, username, password string) (Us
 	}
 	return user, nil
 }
+
+// CheckCode verifies the setup code without claiming (the restore before the claim, P18): ErrAlreadyClaimed once an
+// admin exists, ErrInvalidSetupCode for a wrong or missing code.
+func (st *Setup) CheckCode(ctx context.Context, code string) error {
+	claimed, err := st.Claimed(ctx)
+	if err != nil {
+		return err
+	}
+	if claimed {
+		return ErrAlreadyClaimed
+	}
+	stored, ok, err := st.s.KVGet(ctx, setupCodeKey)
+	if err != nil {
+		return err
+	}
+	got := hashCode(normalizeCode(code))
+	if !ok || subtle.ConstantTimeCompare([]byte(got), []byte(stored)) != 1 {
+		return ErrInvalidSetupCode
+	}
+	return nil
+}

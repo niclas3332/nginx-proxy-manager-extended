@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/apps"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/backup"
 )
@@ -49,6 +51,32 @@ func (b *backupUploadBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// receiveBackup checks the length of an upload, sets the transfer deadlines and hands the limited body to store.
+func receiveBackup(ctx context.Context, d Deps, in *uploadBackupInput, store func(io.Reader) (backup.Info, error)) (backup.Info, error) {
+	if in.size <= 0 {
+		return backup.Info{}, invalidAnalyticsInput("Content-Length", "is required; send the file with its length, not chunked")
+	}
+	if in.size > maxBackupUpload {
+		return backup.Info{}, backupError(ctx, d, &http.MaxBytesError{Limit: maxBackupUpload})
+	}
+	rc := http.NewResponseController(in.w)
+	deadline := time.Now().Add(backupTransferDeadline)
+	_ = rc.SetReadDeadline(deadline) // not supported by every writer (tests)
+	_ = rc.SetWriteDeadline(deadline)
+	body := &backupUploadBody{r: http.MaxBytesReader(in.w, io.NopCloser(in.body), maxBackupUpload)}
+	info, err := store(body)
+	var tooBig *http.MaxBytesError
+	if err != nil && body.err != nil && !errors.As(body.err, &tooBig) && ctx.Err() == nil {
+		// the client stopped sending (connection lost, body shorter than Content-Length): not a server error
+		return backup.Info{}, Err(http.StatusBadRequest, "invalid_input", "The upload ended before the whole file arrived.",
+			"Send the file again; check the connection and that Content-Length is the file size.")
+	}
+	if err != nil {
+		return backup.Info{}, backupError(ctx, d, err)
+	}
+	return info, nil
+}
+
 // backupError maps an error of the backup service to an API problem. Unknown errors are logged and become a 500.
 func backupError(ctx context.Context, d Deps, err error) error {
 	var tooBig *http.MaxBytesError
@@ -81,6 +109,26 @@ func backupError(ctx context.Context, d Deps, err error) error {
 	case errors.As(err, &tooBig):
 		return Err(http.StatusRequestEntityTooLarge, "body_too_large", "The backup is larger than 8 GiB.",
 			"Copy the file into the backup folder on the server instead.")
+	case errors.Is(err, backup.ErrRemoteOff):
+		return Err(http.StatusConflict, "backup_remote_off", "No remote target is set for the backups.",
+			"Set an S3 or SFTP target in the backup settings first.")
+	case errors.Is(err, backup.ErrHostKey):
+		var hk *backup.HostKeyError
+		fp := ""
+		if errors.As(err, &hk) {
+			fp = hk.Presented
+		}
+		return Err(http.StatusConflict, "host_key_mismatch", "The SFTP server presented the host key "+fp+", which is not the trusted one.",
+			"Check the fingerprint with the server's admin; if the key changed on purpose, test the connection and save the new fingerprint as remote.host_key.")
+	case errors.Is(err, backup.ErrRemote):
+		return Err(http.StatusBadGateway, "backup_remote_failed", strings.TrimPrefix(err.Error(), backup.ErrRemote.Error()+": "),
+			"Check the remote target settings and that the server is reachable from npme, then test the connection.")
+	case errors.Is(err, backup.ErrExists):
+		return Err(http.StatusConflict, "backup_exists", "A local backup with this name exists.", "Restore the local backup instead.")
+	case errors.Is(err, backup.ErrRateLimited):
+		return Err(http.StatusTooManyRequests, "rate_limited", "At most 10 connection tests per minute.", "Wait a minute and try again.")
+	case errors.Is(err, apps.ErrDisabled):
+		return Err(http.StatusConflict, "apps_disabled", "The folders belong to app users; npme can delete them only in apps mode.", appsOffHint)
 	}
 	if ctx.Err() == nil {
 		d.Log.Error("backup service", "error", err)
@@ -96,6 +144,14 @@ type backupSitesBody struct {
 	Bytes int64 `json:"bytes" doc:"Uncompressed size of the site files"`
 }
 
+type backupAppsBody struct {
+	Apps     int   `json:"apps" doc:"Apps whose files are in the backup"`
+	Versions int   `json:"versions" doc:"App versions (the active and the previous one of each app)"`
+	Data     int   `json:"data" doc:"App data folders"`
+	Files    int   `json:"files"`
+	Bytes    int64 `json:"bytes" doc:"Uncompressed size of the app files"`
+}
+
 type backupBody struct {
 	Name              string          `json:"name" example:"npme-20261217T033000Z-scheduled.npmebak"`
 	Kind              string          `json:"kind" enum:"manual,scheduled,pre_restore,uploaded"`
@@ -107,13 +163,22 @@ type backupBody struct {
 	AnalyticsSchema   int64           `json:"analytics_schema" doc:"Version of the analytics schema; 0 without analytics"`
 	IncludesAnalytics bool            `json:"includes_analytics"`
 	Sites             backupSitesBody `json:"sites"`
+	IncludesApps      bool            `json:"includes_apps" doc:"The backup has app files (versions and data folders)"`
+	Apps              backupAppsBody  `json:"apps"`
+	Notes             []string        `json:"notes" doc:"What the backup left out (files it could not read, app files while apps mode is off); at most 20 lines"`
+	Remote            string          `json:"remote" enum:"uploaded,failed,none" doc:"The copy on the remote target"`
 	Valid             bool            `json:"valid" doc:"false when the listing file of the backup is missing or unreadable"`
 }
 
 func backupResponse(i backup.Info) backupBody {
-	return backupBody{Name: i.Name, Kind: i.Kind, CreatedAt: i.CreatedAt, SizeBytes: i.SizeBytes, SHA256: i.SHA256,
+	b := backupBody{Name: i.Name, Kind: i.Kind, CreatedAt: i.CreatedAt, SizeBytes: i.SizeBytes, SHA256: i.SHA256,
 		NPMEVersion: i.NPMEVersion, ConfigSchema: i.ConfigSchema, AnalyticsSchema: i.AnalyticsSchema,
-		IncludesAnalytics: i.IncludesAnalytics, Sites: backupSitesBody(i.Sites), Valid: i.Valid}
+		IncludesAnalytics: i.IncludesAnalytics, Sites: backupSitesBody(i.Sites), IncludesApps: i.IncludesApps,
+		Apps: backupAppsBody(i.Apps), Notes: i.Notes, Remote: cmp.Or(i.Remote, "none"), Valid: i.Valid}
+	if b.Notes == nil {
+		b.Notes = []string{}
+	}
+	return b
 }
 
 type backupRunningBody struct {
@@ -143,6 +208,7 @@ type createBackupInput struct {
 	DryRun bool `query:"dry_run" doc:"Only check the free disk space"`
 	Body   struct {
 		IncludeAnalytics bool `json:"include_analytics" doc:"Include the analytics database (can be large); 503 analytics_unavailable when analytics storage is off"`
+		IncludeApps      bool `json:"include_apps,omitempty" doc:"Include the app files: the active and previous version and the data folder of every app. Ignored with a note in the backup when apps mode is off"`
 	}
 }
 
@@ -190,20 +256,88 @@ type deleteBackupOutput struct {
 	}
 }
 
+// BackupRemoteBody is the remote target without its secrets.
+type BackupRemoteBody struct {
+	Type        string `json:"type" enum:"off,s3,sftp" doc:"off, s3 (any S3-compatible storage) or sftp"`
+	Endpoint    string `json:"endpoint,omitempty" maxLength:"253" example:"s3.example.com" doc:"S3: host[:port] of the endpoint, without scheme"`
+	Region      string `json:"region,omitempty" maxLength:"64" doc:"S3: region; empty = the endpoint's default"`
+	Bucket      string `json:"bucket,omitempty" maxLength:"63" doc:"S3: bucket (must exist)"`
+	Prefix      string `json:"prefix,omitempty" maxLength:"200" example:"npme/" doc:"S3: key prefix (folder) of the backup files"`
+	AccessKeyID string `json:"access_key_id,omitempty" maxLength:"128" doc:"S3: access key ID"`
+	PathStyle   bool   `json:"path_style,omitempty" doc:"S3: path-style URLs (MinIO and most self-hosted servers)"`
+	Insecure    bool   `json:"insecure,omitempty" doc:"S3: plain http instead of https (only for a server in your own network)"`
+	Host        string `json:"host,omitempty" maxLength:"253" example:"backup.example.com" doc:"SFTP: server host name or address"`
+	Port        int    `json:"port,omitempty" minimum:"0" maximum:"65535" doc:"SFTP: port; 0 = 22"`
+	User        string `json:"user,omitempty" maxLength:"64" doc:"SFTP: user"`
+	Path        string `json:"path,omitempty" maxLength:"512" example:"backups/npme" doc:"SFTP: folder of the backup files (created when missing)"`
+	HostKey     string `json:"host_key,omitempty" maxLength:"60" example:"SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU" doc:"SFTP: SHA-256 fingerprint of the server's host key; test the connection to see it, then save it here"`
+}
+
+func (b BackupRemoteBody) settings() backup.RemoteSettings {
+	return backup.RemoteSettings{Type: b.Type, Endpoint: b.Endpoint, Region: b.Region, Bucket: b.Bucket, Prefix: b.Prefix,
+		AccessKeyID: b.AccessKeyID, PathStyle: b.PathStyle, Insecure: b.Insecure, Host: b.Host, Port: b.Port, User: b.User,
+		Path: b.Path, HostKey: b.HostKey}
+}
+
+func remoteBody(r backup.RemoteSettings) BackupRemoteBody {
+	return BackupRemoteBody{Type: cmp.Or(r.Type, backup.RemoteOff), Endpoint: r.Endpoint, Region: r.Region, Bucket: r.Bucket,
+		Prefix: r.Prefix, AccessKeyID: r.AccessKeyID, PathStyle: r.PathStyle, Insecure: r.Insecure, Host: r.Host, Port: r.Port,
+		User: r.User, Path: r.Path, HostKey: r.HostKey}
+}
+
+// backupRemoteSecretsBody says which secrets of the remote target are stored (outside settings, so a GET answer's
+// settings are a valid PUT body and the YAML export has no secret state).
+type backupRemoteSecretsBody struct {
+	SecretKeySet  bool `json:"secret_key_set" doc:"S3: a secret key is stored (never returned)"`
+	PasswordSet   bool `json:"password_set" doc:"SFTP: a password is stored (never returned)"`
+	PrivateKeySet bool `json:"private_key_set" doc:"SFTP: a private key is stored (never returned)"`
+}
+
+// backupRemoteInBody adds the secrets: absent keeps the stored value, empty removes it. Stored secrets are kept only
+// while the type and the server (S3 endpoint + access key ID, SFTP host + user) stay the same.
+type backupRemoteInBody struct {
+	BackupRemoteBody
+	SecretKey  *string `json:"secret_key,omitempty" maxLength:"256" doc:"S3: secret access key; absent: keep the stored one"`
+	Password   *string `json:"password,omitempty" maxLength:"256" doc:"SFTP: password; absent: keep the stored one"`
+	PrivateKey *string `json:"private_key,omitempty" maxLength:"16384" doc:"SFTP: unencrypted private key (OpenSSH or PEM); absent: keep the stored one"`
+}
+
+func (b *backupRemoteInBody) secrets() *backup.RemoteSecretsInput {
+	if b == nil {
+		return nil
+	}
+	return &backup.RemoteSecretsInput{SecretKey: b.SecretKey, Password: b.Password, PrivateKey: b.PrivateKey}
+}
+
 type backupSettingsBody struct {
-	Schedule         string `json:"schedule" example:"daily" doc:"off, daily or weekly"`
-	Time             string `json:"time" example:"03:30" doc:"HH:MM in the server's time zone"`
-	Weekday          int    `json:"weekday" doc:"0-6, Sunday = 0; used by the weekly schedule"`
-	Keep             int    `json:"keep" doc:"1-365: scheduled backups to keep; older scheduled backups are deleted after a successful scheduled run"`
-	IncludeAnalytics bool   `json:"include_analytics" doc:"Scheduled backups include the analytics database"`
+	Schedule         string           `json:"schedule" example:"daily" doc:"off, daily or weekly"`
+	Time             string           `json:"time" example:"03:30" doc:"HH:MM in the server's time zone"`
+	Weekday          int              `json:"weekday" doc:"0-6, Sunday = 0; used by the weekly schedule"`
+	Keep             int              `json:"keep" doc:"1-365: scheduled backups to keep; older scheduled backups are deleted after a successful scheduled run (on the remote target too)"`
+	IncludeAnalytics bool             `json:"include_analytics" doc:"Scheduled backups include the analytics database"`
+	IncludeApps      bool             `json:"include_apps" doc:"Scheduled backups include the app files (active and previous version, data folder); ignored while apps mode is off"`
+	Remote           BackupRemoteBody `json:"remote" doc:"Every successful manual or scheduled backup is copied there"`
+}
+
+// backupSettingsInBody is the PUT body: include_apps and remote are optional (absent keeps the stored value).
+type backupSettingsInBody struct {
+	Schedule         string              `json:"schedule" example:"daily" doc:"off, daily or weekly"`
+	Time             string              `json:"time" example:"03:30" doc:"HH:MM in the server's time zone"`
+	Weekday          int                 `json:"weekday" doc:"0-6, Sunday = 0; used by the weekly schedule"`
+	Keep             int                 `json:"keep" doc:"1-365: scheduled backups to keep; older scheduled backups are deleted after a successful scheduled run (on the remote target too)"`
+	IncludeAnalytics bool                `json:"include_analytics" doc:"Scheduled backups include the analytics database"`
+	IncludeApps      *bool               `json:"include_apps,omitempty" doc:"Scheduled backups include the app files; absent: keep the stored value"`
+	Remote           *backupRemoteInBody `json:"remote,omitempty" doc:"The remote target; absent: keep the stored target and secrets"`
 }
 
 type backupStateBody struct {
-	LastSuccessAt time.Time `json:"last_success_at"`
-	LastAttemptAt time.Time `json:"last_attempt_at"`
-	LastName      string    `json:"last_name"`
-	LastError     string    `json:"last_error" doc:"Why the last backup failed; empty after a success"`
-	LastSizeBytes int64     `json:"last_size_bytes"`
+	LastSuccessAt   time.Time `json:"last_success_at"`
+	LastAttemptAt   time.Time `json:"last_attempt_at"`
+	LastName        string    `json:"last_name"`
+	LastError       string    `json:"last_error" doc:"Why the last backup failed; empty after a success"`
+	LastSizeBytes   int64     `json:"last_size_bytes"`
+	LastUploadAt    time.Time `json:"last_upload_at" doc:"The last successful copy to the remote target"`
+	LastUploadError string    `json:"last_upload_error" doc:"Why the last copy to the remote target failed; empty after a success"`
 }
 
 type restoreAppBody struct {
@@ -242,11 +376,13 @@ func backupResultResponse(ctx context.Context, r backup.Result) backupResultBody
 }
 
 type BackupSettingsOutputBody struct {
-	Settings    backupSettingsBody       `json:"settings"`
-	State       backupStateBody          `json:"state"`
-	LastRestore orNull[backupResultBody] `json:"last_restore" doc:"The last restore that was applied; null when there was none"`
-	NextRunAt   time.Time                `json:"next_run_at" doc:"The next scheduled backup; the zero time when the schedule is off"`
-	Directory   string                   `json:"directory"`
+	Settings      backupSettingsBody       `json:"settings"`
+	RemoteSecrets backupRemoteSecretsBody  `json:"remote_secrets" doc:"Which secrets of the remote target are stored (never their values)"`
+	State         backupStateBody          `json:"state"`
+	LastRestore   orNull[backupResultBody] `json:"last_restore" doc:"The last restore that was applied; null when there was none"`
+	NextRunAt     time.Time                `json:"next_run_at" doc:"The next scheduled backup; the zero time when the schedule is off"`
+	Directory     string                   `json:"directory"`
+	AppsMode      bool                     `json:"apps_mode" doc:"Apps mode is on: backups can include the app files"`
 }
 
 type getBackupSettingsOutput struct{ Body BackupSettingsOutputBody }
@@ -255,7 +391,7 @@ type updateBackupSettingsInput struct {
 	clientInfo
 	DryRun bool `query:"dry_run" doc:"Validate the settings without saving them"`
 	Body   struct {
-		Settings backupSettingsBody `json:"settings"`
+		Settings backupSettingsInBody `json:"settings"`
 	}
 }
 
@@ -275,8 +411,14 @@ func backupSettingsResponse(ctx context.Context, d Deps, set backup.Settings) (B
 	if err != nil {
 		return BackupSettingsOutputBody{}, err
 	}
-	b := BackupSettingsOutputBody{Settings: backupSettingsBody(set), State: backupStateBody(st), NextRunAt: next,
-		Directory: d.Backups.Directory()}
+	sec := d.Backups.RemoteSecretsStored(ctx)
+	b := BackupSettingsOutputBody{Settings: backupSettingsBody{Schedule: set.Schedule, Time: set.Time, Weekday: set.Weekday,
+		Keep: set.Keep, IncludeAnalytics: set.IncludeAnalytics, IncludeApps: set.IncludeApps,
+		Remote: remoteBody(set.Remote)},
+		RemoteSecrets: backupRemoteSecretsBody{SecretKeySet: sec.SecretKey, PasswordSet: sec.Password, PrivateKeySet: sec.PrivateKey},
+		State: backupStateBody{LastSuccessAt: st.LastSuccessAt, LastAttemptAt: st.LastAttemptAt, LastName: st.LastName,
+			LastError: st.LastError, LastSizeBytes: st.LastSizeBytes, LastUploadAt: st.LastUploadAt, LastUploadError: st.LastUploadError},
+		NextRunAt: next, Directory: d.Backups.Directory(), AppsMode: d.Backups.AppsAvailable()}
 	if !res.At.IsZero() {
 		r := backupResultResponse(ctx, res)
 		b.LastRestore = orNull[backupResultBody]{&r}
@@ -295,6 +437,7 @@ type restoreSummaryBody struct {
 	CurrentSchema  int64            `json:"current_schema" doc:"The schema version of this npme; a smaller backup schema is migrated"`
 	Counts         map[string]int64 `json:"counts" doc:"Rows per kind: hosts, certificates, users, api_tokens, sites, apps, notify_channels, uptime_monitors"`
 	SitesBytes     int64            `json:"sites_bytes"`
+	Apps           backupAppsBody   `json:"apps" doc:"App files in the backup: npme extracts them as the app users at the start after the restore, then installs the runtimes the apps use and starts them"`
 	HasAnalytics   bool             `json:"has_analytics"`
 	AnalyticsRows  int64            `json:"analytics_rows"`
 	AppsMovedAside []restoreAppBody `json:"apps_moved_aside" doc:"Apps of this instance that the backup does not have: the restore moves their folders (with their data) to <data>/restore/orphaned-apps-<time> instead of deleting them"`
@@ -302,7 +445,7 @@ type restoreSummaryBody struct {
 
 func restoreSummaryResponse(s backup.Summary) restoreSummaryBody {
 	return restoreSummaryBody{Backup: s.Backup, CreatedAt: s.CreatedAt, NPMEVersion: s.NPMEVersion, ConfigSchema: s.ConfigSchema,
-		CurrentSchema: s.CurrentSchema, Counts: s.Counts, SitesBytes: s.SitesBytes, HasAnalytics: s.HasAnalytics,
+		CurrentSchema: s.CurrentSchema, Counts: s.Counts, SitesBytes: s.SitesBytes, Apps: backupAppsBody(s.Apps), HasAnalytics: s.HasAnalytics,
 		AnalyticsRows: s.AnalyticsRows, AppsMovedAside: restoreApps(s.AppsMovedAside)}
 }
 
@@ -409,10 +552,10 @@ func registerBackups(h huma.API, d Deps) {
 		if in.Body.IncludeAnalytics && !d.Backups.AnalyticsAvailable() {
 			return nil, analyticsUnavailable()
 		}
-		o := backup.CreateOptions{Kind: "manual", IncludeAnalytics: in.Body.IncludeAnalytics, DryRun: in.DryRun}
+		o := backup.CreateOptions{Kind: "manual", IncludeAnalytics: in.Body.IncludeAnalytics, IncludeApps: in.Body.IncludeApps, DryRun: in.DryRun}
 		out := &createBackupOutput{}
 		if in.DryRun {
-			est, err := d.Backups.Estimate(ctx, in.Body.IncludeAnalytics)
+			est, err := d.Backups.EstimateWithApps(ctx, in.Body.IncludeAnalytics, in.Body.IncludeApps)
 			if err != nil {
 				return nil, backupError(ctx, d, err)
 			}
@@ -485,26 +628,11 @@ func registerBackups(h huma.API, d Deps) {
 		if d.Backups == nil {
 			return nil, noBackups()
 		}
-		if in.size <= 0 {
-			return nil, invalidAnalyticsInput("Content-Length", "is required; send the file with its length, not chunked")
-		}
-		if in.size > maxBackupUpload {
-			return nil, backupError(ctx, d, &http.MaxBytesError{Limit: maxBackupUpload})
-		}
-		rc := http.NewResponseController(in.w)
-		deadline := time.Now().Add(backupTransferDeadline)
-		_ = rc.SetReadDeadline(deadline) // not supported by every writer (tests)
-		_ = rc.SetWriteDeadline(deadline)
-		body := &backupUploadBody{r: http.MaxBytesReader(in.w, io.NopCloser(in.body), maxBackupUpload)}
-		info, err := d.Backups.Upload(ctx, backupActor(ctx, in.ip), body, in.size)
-		var tooBig *http.MaxBytesError
-		if err != nil && body.err != nil && !errors.As(body.err, &tooBig) && ctx.Err() == nil {
-			// the client stopped sending (connection lost, body shorter than Content-Length): not a server error
-			return nil, Err(http.StatusBadRequest, "invalid_input", "The upload ended before the whole file arrived.",
-				"Send the file again; check the connection and that Content-Length is the file size.")
-		}
+		info, err := receiveBackup(ctx, d, in, func(r io.Reader) (backup.Info, error) {
+			return d.Backups.Upload(ctx, backupActor(ctx, in.ip), r, in.size)
+		})
 		if err != nil {
-			return nil, backupError(ctx, d, err)
+			return nil, err
 		}
 		return &getBackupOutput{Body: backupResponse(info)}, nil
 	})
@@ -549,21 +677,37 @@ func registerBackups(h huma.API, d Deps) {
 		OperationID: "update-backup-settings", Method: http.MethodPut, Path: "/api/v1/settings/backups",
 		Summary: "Change the backup settings", Tags: []string{tag},
 		Description: "Replaces all backup settings and returns the saved settings; with dry_run=true it only validates them. " +
-			"Recorded in the audit log as settings.backups_updated.",
+			"include_apps and remote are optional: absent keeps the stored value; remote secrets (secret_key, password, private_key) are never " +
+			"returned, absent keeps the stored one, empty removes it, and they are kept only while the server stays the same. A new SFTP target " +
+			"needs host_key: test the connection first (test-backup-remote) to see the server's fingerprint. " +
+			"Recorded in the audit log as settings.backups_updated (secret names only).",
 	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *updateBackupSettingsInput) (*updateBackupSettingsOutput, error) {
 		if d.Backups == nil {
 			return nil, noBackups()
 		}
-		saved, err := d.Backups.UpdateSettings(ctx, backupActor(ctx, in.ip), backup.Settings(in.Body.Settings), in.DryRun)
+		cur, _, _, err := d.Backups.Settings(ctx)
 		if err != nil {
 			return nil, backupError(ctx, d, err)
 		}
-		b, err := backupSettingsResponse(ctx, d, saved)
+		b := in.Body.Settings
+		set := backup.Settings{Schedule: b.Schedule, Time: b.Time, Weekday: b.Weekday, Keep: b.Keep,
+			IncludeAnalytics: b.IncludeAnalytics, IncludeApps: cur.IncludeApps, Remote: cur.Remote}
+		if b.IncludeApps != nil {
+			set.IncludeApps = *b.IncludeApps
+		}
+		if b.Remote != nil {
+			set.Remote = b.Remote.settings()
+		}
+		saved, err := d.Backups.UpdateSettingsSecrets(ctx, backupActor(ctx, in.ip), set, b.Remote.secrets(), in.DryRun)
+		if err != nil {
+			return nil, backupError(ctx, d, err)
+		}
+		resp, err := backupSettingsResponse(ctx, d, saved)
 		if err != nil {
 			return nil, backupError(ctx, d, err)
 		}
 		out := &updateBackupSettingsOutput{}
-		out.Body.BackupSettingsOutputBody, out.Body.DryRun = b, in.DryRun
+		out.Body.BackupSettingsOutputBody, out.Body.DryRun = resp, in.DryRun
 		return out, nil
 	})
 
@@ -638,4 +782,7 @@ func registerBackups(h huma.API, d Deps) {
 		}
 		return nil, nil
 	})
+
+	registerBackupRemote(h, d, tag)
+	registerOrphanedApps(h, d, tag)
 }

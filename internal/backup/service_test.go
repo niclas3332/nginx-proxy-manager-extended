@@ -1,9 +1,11 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -189,5 +191,46 @@ func TestServiceRestoreFlow(t *testing.T) {
 	}
 	if err := s.CancelRestore(); !errors.Is(err, ErrBusy) {
 		t.Fatalf("cancel: %v", err)
+	}
+}
+
+// TestRestoreUnclaimed: the restore before the claim uploads (the spool is read back), prepares and confirms at once;
+// a backup of another master key is refused.
+func TestRestoreUnclaimed(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t)
+	st, err := store.Open(ctx, config.DriverSQLite, "file:"+filepath.Join(e.Paths.DataDir, "svc.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	info, err := e.Create(ctx, CreateOptions{Kind: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := e.Path(info.Name)
+	b, _ := os.ReadFile(p)
+	restarted := make(chan struct{}, 2)
+	s := NewService(Options{Engine: e, Store: st, Restart: func() { restarted <- struct{}{} }})
+	s.restartDelay = time.Millisecond
+	a := Actor{Principal: authz.Principal{Kind: authz.PrincipalSystem, Label: "setup restore"}, IP: "192.0.2.1"}
+	up, err := s.RestoreUnclaimed(ctx, a, bytes.NewReader(b), int64(len(b)), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-restarted:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("no restart: %+v", s.RestoreStatus())
+	}
+	if rs := s.RestoreStatus(); rs.State != "restarting" || rs.Backup != up.Name {
+		t.Fatalf("status %+v", rs)
+	}
+	// wrong key
+	e2, _ := newEngine(t)
+	e2.MasterKey = "another-key-another-key-another-key-0123456789"
+	s2 := NewService(Options{Engine: e2, Store: st})
+	if _, err := s2.RestoreUnclaimed(ctx, a, bytes.NewReader(b), int64(len(b)), false); !errors.Is(err, ErrKeyMismatch) {
+		t.Fatalf("wrong key: %v", err)
 	}
 }
