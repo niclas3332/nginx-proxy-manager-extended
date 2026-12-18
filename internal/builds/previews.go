@@ -158,6 +158,10 @@ func (s *Service) expirePreviews(ctx context.Context) {
 		}
 		var drops []drop
 		s.mu.Lock()
+		if s.isDeleting(src.ID) {
+			s.mu.Unlock()
+			continue
+		}
 		rows, err := s.repo.Branches(ctx, s.db(), src.ID)
 		if err != nil {
 			s.mu.Unlock()

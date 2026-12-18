@@ -44,7 +44,7 @@ func (s *Service) tick(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, src := range due {
 		s.mu.Lock()
-		skip := s.closed || s.polling[src.ID]
+		skip := s.closed || s.polling[src.ID] || s.isDeleting(src.ID)
 		if !skip {
 			s.polling[src.ID] = true
 		}
@@ -235,6 +235,9 @@ func previewCandidate(src Source, branch string) bool {
 func (s *Service) syncBranches(ctx context.Context, sourceID string, heads map[string]string, trigger string) (changed bool, drops []Branch) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.isDeleting(sourceID) {
+		return false, nil
+	}
 	src, err := s.repo.GetSource(ctx, s.db(), sourceID)
 	if err != nil {
 		return false, nil
@@ -437,6 +440,11 @@ func (s *Service) runNext(ctx context.Context) bool {
 		s.mu.Unlock()
 		return false
 	}
+	if s.isDeleting(b.SourceID) { // queued before the delete started (stopSource cancels these too)
+		s.cancelQueued(ctx, func(q Build) bool { return q.ID == b.ID }, errSourceDeleted)
+		s.mu.Unlock()
+		return true
+	}
 	queuedSHA := b.Commit.SHA
 	b.Status, b.Stage, b.StartedAt = StatusRunning, StageFetch, s.stamp()
 	if err := s.repo.UpdateBuild(ctx, s.db(), b); err != nil {
@@ -465,8 +473,11 @@ func (s *Service) execute(ctx context.Context, act *active, queuedSHA string) {
 	b := act.b
 	sctx := context.WithoutCancel(ctx)
 	src, t, res := s.runBuild(ctx, b)
+	shutdown := false
 	if res.Status == StatusCancelled {
 		switch cause := context.Cause(ctx); {
+		case errors.Is(cause, errShutdown):
+			res.Error, shutdown = cause.Error(), true
 		case errors.Is(cause, apps.ErrMemoryGuard):
 			res.Status, res.Error = StatusFailed, cause.Error()
 		case cause != nil && !errors.Is(cause, context.Canceled):
@@ -490,7 +501,9 @@ func (s *Service) execute(ctx context.Context, act *active, queuedSHA string) {
 	s.mu.Lock()
 	row, ok, err := s.branch(sctx, b.SourceID, b.Branch)
 	drop := false
-	if err == nil && ok {
+	if shutdown {
+		s.retryLater(sctx, b, queuedSHA)
+	} else if err == nil && ok {
 		if row.BuiltSHA == queuedSHA && res.Commit.SHA != "" && res.Commit.SHA != queuedSHA {
 			row.BuiltSHA = res.Commit.SHA
 			if err := s.repo.PutBranch(sctx, s.db(), &row); err != nil {
@@ -507,6 +520,30 @@ func (s *Service) execute(ctx context.Context, act *active, queuedSHA string) {
 	// Events (Ruling 24): production failures only; an app build that failed at deploy is published by apps.
 	if b.PreviewSlug == "" && b.Status == StatusFailed && !(b.TargetKind == TargetApp && b.Stage == StageDeploy) {
 		s.publishFailed(sctx, b, t)
+	}
+}
+
+// retryLater makes the next poll build the production head of b again: b ended without a result (restart or
+// shutdown), and built_sha was set when it was queued. Previews and disabled sources are left alone. Caller holds s.mu.
+func (s *Service) retryLater(ctx context.Context, b Build, queuedSHA string) {
+	if b.PreviewSlug != "" {
+		return
+	}
+	src, err := s.repo.GetSource(ctx, s.db(), b.SourceID)
+	if err != nil || !src.Enabled || b.Branch != src.Branch {
+		return
+	}
+	row, ok, err := s.branch(ctx, src.ID, b.Branch)
+	if err != nil || !ok || row.BuiltSHA != queuedSHA {
+		return // a newer head was queued meanwhile
+	}
+	row.BuiltSHA = ""
+	if err := s.repo.PutBranch(ctx, s.db(), &row); err != nil {
+		s.log.Warn("storing a branch failed", "source", src.ID, "branch", row.Name, "error", err)
+		return
+	}
+	if err := s.requestPoll(ctx, src.ID, TriggerRestart); err != nil {
+		s.log.Warn("requesting a poll failed", "source", src.ID, "error", err)
 	}
 }
 

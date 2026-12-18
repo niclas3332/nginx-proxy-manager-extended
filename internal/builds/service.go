@@ -129,12 +129,13 @@ var (
 	// ErrSourceBusy: a build of the source runs, the action must wait (409).
 	ErrSourceBusy = errors.New("a build of this source is running; try again when it has finished")
 
-	errCancelled     = errors.New("the build was cancelled")
-	errShutdown      = errors.New("the build was cancelled because npme is shutting down")
-	errTargetDeleted = errors.New("the build was cancelled because its target is being deleted")
-	errSourceDeleted = errors.New("the build was cancelled because its git source was deleted")
-	errBranchDeleted = errors.New("the branch was deleted")
-	errPreviewGone   = errors.New("the preview was deleted")
+	errCancelled      = errors.New("the build was cancelled")
+	errShutdown       = errors.New("the build was cancelled because npme is shutting down")
+	errTargetDeleted  = errors.New("the build was cancelled because its target is being deleted")
+	errSourceDeleted  = errors.New("the build was cancelled because its git source was deleted")
+	errSourceDisabled = errors.New("the build was cancelled because its git source was disabled")
+	errBranchDeleted  = errors.New("the branch was deleted")
+	errPreviewGone    = errors.New("the preview was deleted")
 )
 
 const (
@@ -188,8 +189,11 @@ type Service struct {
 	pollGen    map[string]int    // source ID → poll_now requests since start (a request during a poll is kept)
 	pollReason map[string]string // source ID → trigger of the pending poll_now (webhook, manual)
 	polling    map[string]bool
-	hooks      map[string][]time.Time // source ID → accepted webhook deliveries within the last minute
-	wake       chan struct{}
+	// deleting holds sources whose builds were stopped for a delete (until the given time): nothing is queued, polled
+	// or started for them, so no build deploys into a target after its source or the target itself was deleted.
+	deleting map[string]time.Time
+	hooks    map[string][]time.Time // source ID → accepted webhook deliveries within the last minute
+	wake     chan struct{}
 
 	statsMu  sync.Mutex
 	queued   int
@@ -214,14 +218,34 @@ func New(o Options) *Service {
 		st: o.Store, repo: NewRepo(o.Store, o.Box, now), hostsRepo: hosts.NewRepo(o.Store, now), audit: o.Audit, events: ev,
 		metrics: o.Metrics, git: o.Git, slot: o.Slot, targets: o.Targets, logs: o.Logs, buildsDir: o.BuildsDir,
 		allowFile: o.AllowFileURLs, now: now, log: log, settings: DefaultSettings(),
-		pollGen: map[string]int{}, pollReason: map[string]string{}, polling: map[string]bool{}, hooks: map[string][]time.Time{},
+		pollGen: map[string]int{}, pollReason: map[string]string{}, polling: map[string]bool{}, deleting: map[string]time.Time{}, hooks: map[string][]time.Time{},
 		wake: make(chan struct{}, 1), previews: map[string]float64{},
 	}
 	if o.Pipeline != nil {
 		s.run = o.Pipeline.Run
 		s.sandbox = o.Pipeline.Sandbox
+		if o.Pipeline.OnStage == nil {
+			o.Pipeline.OnStage = s.setStage
+		}
 	}
 	return s
+}
+
+// setStage stores the stage a running build has reached (Pipeline.OnStage).
+func (s *Service) setStage(buildID string, st Stage) {
+	if _, err := s.repo.exec(context.Background(), s.db(), "UPDATE builds SET stage = ? WHERE id = ? AND status = ?", string(st), buildID, string(StatusRunning)); err != nil {
+		s.log.Warn("storing the stage of a git build failed", "build", buildID, "error", err)
+	}
+}
+
+// isDeleting reports whether the source is being deleted. Caller holds s.mu.
+func (s *Service) isDeleting(sourceID string) bool {
+	until, ok := s.deleting[sourceID]
+	if ok && !s.now().Before(until) {
+		delete(s.deleting, sourceID)
+		return false
+	}
+	return ok
 }
 
 func (s *Service) db() *sql.DB { return s.st.DB }
@@ -265,6 +289,9 @@ func (s *Service) Load(ctx context.Context) error {
 		if err := s.repo.UpdateBuild(ctx, s.db(), b); err != nil {
 			return fmt.Errorf("builds: %w", err)
 		}
+		s.mu.Lock()
+		s.retryLater(ctx, b, b.Commit.SHA)
+		s.mu.Unlock()
 	}
 	s.cleanOrphans(ctx)
 	s.refreshStats(ctx)
@@ -816,7 +843,11 @@ func (s *Service) Create(ctx context.Context, a Actor, in SourceInput, dryRun bo
 		return Created{Source: v}, err
 	}
 	s.mu.Lock()
-	err = s.repo.InsertSource(ctx, s.db(), &src)
+	if _, err = s.repo.SourceByTarget(ctx, s.db(), src.TargetKind, src.TargetID); err == nil {
+		err = ErrSourceExists // created meanwhile
+	} else if errors.Is(err, ErrNotFound) {
+		err = s.repo.InsertSource(ctx, s.db(), &src)
+	}
 	s.mu.Unlock()
 	if err != nil {
 		return Created{}, err
@@ -856,12 +887,18 @@ func (s *Service) Update(ctx context.Context, a Actor, id string, in SourceInput
 		return SourceView{}, invalid("target_id", "the target of a source cannot change")
 	}
 	start := ""
+	var probe *Source
 	if in.ApplyStartCommand && first.TargetKind == TargetApp {
-		probe := first
-		if err := s.apply(&probe, &first, in, t); err != nil {
+		p := first
+		if err := s.apply(&p, &first, in, t); err != nil {
 			return SourceView{}, err
 		}
-		if start, err = s.startCommand(ctx, probe); err != nil {
+		probe = &p
+		if start, err = s.startCommand(ctx, p); err != nil {
+			if p.AuthKind == AuthSSHKey && !slices.Equal(p.SSHSeed, first.SSHSeed) {
+				return SourceView{}, fmt.Errorf("the start command needs the repository, and the new deploy key is not added at the git host yet: "+
+					"save the source without apply_start_command, add the deploy key, then apply the start command: %w", err)
+			}
 			return SourceView{}, err
 		}
 	}
@@ -876,6 +913,9 @@ func (s *Service) Update(ctx context.Context, a Actor, id string, in SourceInput
 	if err := s.apply(&src, &old, in, t); err != nil {
 		s.mu.Unlock()
 		return SourceView{}, err
+	}
+	if probe != nil && src.AuthKind == AuthSSHKey && !slices.Equal(src.SSHSeed, old.SSHSeed) {
+		src.SSHSeed, src.SSHPublic = probe.SSHSeed, probe.SSHPublic // the key the start command was read with
 	}
 	newSecretText := ""
 	switch {
@@ -897,10 +937,14 @@ func (s *Service) Update(ctx context.Context, a Actor, id string, in SourceInput
 		return v, err
 	}
 	err = s.repo.UpdateSource(ctx, s.db(), &src)
+	if err == nil && old.Enabled && !src.Enabled {
+		s.cancelQueued(ctx, func(b Build) bool { return b.SourceID == src.ID }, errSourceDisabled)
+	}
 	s.mu.Unlock()
 	if err != nil {
 		return SourceView{}, err
 	}
+	s.refreshStats(ctx)
 	s.auditLog(ctx, a, "git_source.updated", src, map[string]any{"before": auditView(old), "after": auditView(src)})
 	if start != "" {
 		if err := s.targets.SetStartCommand(ctx, a, src.TargetID, start); err != nil {
@@ -921,7 +965,12 @@ func (s *Service) Delete(ctx context.Context, a Actor, id string, dryRun bool) e
 	if err != nil || dryRun {
 		return err
 	}
-	if err := s.stopSource(ctx, src.ID, errSourceDeleted); err != nil {
+	defer func() {
+		s.mu.Lock()
+		delete(s.deleting, src.ID)
+		s.mu.Unlock()
+	}()
+	if err := s.stopSource(ctx, src.ID, errSourceDeleted, 24*time.Hour); err != nil {
 		return err
 	}
 	rows, err := s.repo.Branches(ctx, s.db(), src.ID)
@@ -1234,6 +1283,9 @@ func (s *Service) branch(ctx context.Context, sourceID, name string) (Branch, bo
 // enqueue stores a queued build of branch at sha; a queued build of the same source and branch is superseded. At
 // most 50 git builds wait (ErrQueueFull). Caller holds s.mu.
 func (s *Service) enqueue(ctx context.Context, src Source, branch, slug, sha, trigger, createdBy string) (Build, error) {
+	if s.isDeleting(src.ID) {
+		return Build{}, ErrNotFound
+	}
 	queued, err := s.repo.BuildsByStatus(ctx, s.db(), StatusQueued)
 	if err != nil {
 		return Build{}, err
@@ -1297,9 +1349,11 @@ func (s *Service) cancelQueued(ctx context.Context, match func(Build) bool, reas
 	}
 }
 
-// stopSource cancels the queued builds of a source and the running one, and waits up to 15 s for the running one.
-func (s *Service) stopSource(ctx context.Context, sourceID string, cause error) error {
+// stopSource marks the source as being deleted for hold (nothing is queued, polled or started for it meanwhile),
+// cancels its queued builds and the running one, and waits up to 15 s for the running one.
+func (s *Service) stopSource(ctx context.Context, sourceID string, cause error, hold time.Duration) error {
 	s.mu.Lock()
+	s.deleting[sourceID] = s.now().Add(hold)
 	s.cancelQueued(ctx, func(b Build) bool { return b.SourceID == sourceID }, cause)
 	act := s.running
 	if act != nil && act.b.SourceID == sourceID {
@@ -1373,7 +1427,8 @@ func (s *Service) BeforeTargetDelete(ctx context.Context, kind, id string) error
 	if err != nil {
 		return err
 	}
-	if err := s.stopSource(ctx, src.ID, errTargetDeleted); err != nil {
+	// The source row goes with the target; the mark ends after 2 minutes in case the target delete fails.
+	if err := s.stopSource(ctx, src.ID, errTargetDeleted, 2*time.Minute); err != nil {
 		return err
 	}
 	s.removeWorkspace(ctx, src, true)

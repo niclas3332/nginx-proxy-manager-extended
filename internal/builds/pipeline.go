@@ -84,6 +84,8 @@ type Pipeline struct {
 	Now       func() time.Time
 	Chown     func(path string, uid, gid int) error      // nil = os.Chown (tests pass a no-op)
 	Statfs    func(path string) (free uint64, err error) // nil = syscall.Statfs; tests set it
+	// OnStage is called when a stage starts (nil = no call); builds.New sets it to store the stage of the build row.
+	OnStage func(buildID string, s Stage)
 
 	// minute is the unit of the timeouts and watchdog intervals (0 = time.Minute); tests shorten it.
 	minute time.Duration
@@ -204,6 +206,9 @@ func (p *Pipeline) Run(ctx context.Context, src Source, t Target, b Build, remot
 func (r *run) stage(s Stage, format string, args ...any) {
 	r.cur = s
 	r.log.Note(s, "==> %s: %s", s, fmt.Sprintf(format, args...))
+	if r.p.OnStage != nil {
+		r.p.OnStage(r.b.ID, s)
+	}
 }
 
 func (r *run) activate() bool { return r.src.AutoDeploy && r.b.PreviewSlug == "" }

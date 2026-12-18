@@ -83,6 +83,7 @@ type stubTargets struct {
 	mu       sync.Mutex
 	previews map[TargetKind]bool
 	deleted  []string
+	hold     chan struct{} // when set, DeletePreview waits for it to close
 }
 
 func (f *stubTargets) Resolve(_ context.Context, kind TargetKind, ref string) (Target, error) {
@@ -101,8 +102,12 @@ func (f *stubTargets) HostsOf(context.Context, TargetKind, string) ([]string, []
 
 func (f *stubTargets) DeletePreview(_ context.Context, _ TargetKind, _, slug string) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.deleted = append(f.deleted, slug)
+	hold := f.hold
+	f.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
 	return nil
 }
 
@@ -547,10 +552,62 @@ func TestBuildsService(t *testing.T) {
 		}
 	})
 
+	t.Run("disable and delete", func(t *testing.T) {
+		f := newSvcFixture(t)
+		in := siteInput()
+		in.Previews = PreviewSettings{Enabled: true}
+		id := f.create(t, in).Source.ID
+		f.git.set(map[string]string{"main": "a1", "feature": "f1"}, nil)
+		f.svc.tick(ctx)
+		f.drain()
+		// Disabling cancels queued builds.
+		f.git.set(map[string]string{"main": "a2", "feature": "f1"}, nil)
+		f.pollNow()
+		off := in
+		off.Enabled, off.Token = false, nil
+		if _, err := f.svc.Update(ctx, testActor, id, off, false); err != nil {
+			t.Fatal(err)
+		}
+		if b := f.builds(t, id); b[len(b)-1].Commit.SHA != "a2" || b[len(b)-1].Status != StatusCancelled {
+			t.Fatalf("after disable: %s", summary(b))
+		}
+		on := in
+		on.Token = nil
+		if _, err := f.svc.Update(ctx, testActor, id, on, false); err != nil {
+			t.Fatal(err)
+		}
+		// A poll and a trigger while Delete removes the previews start nothing.
+		f.targets.hold = make(chan struct{})
+		f.git.set(map[string]string{"main": "a3", "feature": "f2"}, nil)
+		deleted := make(chan error, 1)
+		go func() { deleted <- f.svc.Delete(ctx, testActor, id, false) }()
+		for len(f.targets.deletedSlugs()) == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		n := len(f.builds(t, id))
+		f.pollNow()
+		if _, err := f.svc.Trigger(ctx, testActor, id, ""); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("trigger during delete: %v", err)
+		}
+		if len(f.builds(t, id)) != n || f.svc.runNext(ctx) {
+			t.Fatalf("build during delete: %s", summary(f.builds(t, id)))
+		}
+		close(f.targets.hold)
+		if err := <-deleted; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.svc.Get(ctx, id); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("source after delete: %v", err)
+		}
+	})
+
 	t.Run("restart", func(t *testing.T) {
 		f := newSvcFixture(t)
 		id := f.create(t, siteInput()).Source.ID
 		f.git.set(map[string]string{"main": "a1"}, nil)
+		if err := f.svc.repo.PutBranch(ctx, f.st.DB, &Branch{SourceID: id, Name: "main", HeadSHA: "r0", BuiltSHA: "r0"}); err != nil {
+			t.Fatal(err)
+		}
 		var running, queued Build
 		for i, st := range []Status{StatusRunning, StatusQueued} {
 			b := Build{SourceID: id, Branch: "main", Commit: gitsrc.CommitInfo{SHA: fmt.Sprint("r", i)}, Trigger: TriggerPoll, Status: st, Stage: StageQueued}
@@ -569,6 +626,10 @@ func TestBuildsService(t *testing.T) {
 		}
 		if b, _ := svc.Build(ctx, running.ID); b.Status != StatusFailed || b.Error != "interrupted by a restart" {
 			t.Fatalf("running after restart: %+v", b)
+		}
+		// The interrupted production head is built again by the next poll.
+		if br := f.branches(t, id)["main"]; br.BuiltSHA != "" || !f.source(t, id).PollNow {
+			t.Fatalf("interrupted head not retried: %+v", br)
 		}
 		rctx, cancel := context.WithCancel(ctx)
 		stopped := make(chan struct{})
