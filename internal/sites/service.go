@@ -524,8 +524,18 @@ func (s *Service) Delete(ctx context.Context, a Actor, ref string, dryRun bool) 
 	if err != nil {
 		return Site{}, err
 	}
-	// Before the claim: a running build holds it while it deploys, so the hook must be able to cancel it first.
+	// Before the claim: a running build holds it while it deploys, so the hook must be able to cancel it first. A
+	// site a host serves is refused before the hook stops anything; the guard below decides.
 	if s.beforeDelete != nil && !dryRun {
+		hl, err := s.hosts.ListHosts(ctx)
+		if err != nil {
+			return Site{}, err
+		}
+		for _, h := range hl {
+			if serves(h, site.ID) {
+				return Site{}, errSiteInUse
+			}
+		}
 		if err := s.beforeDelete(ctx, "site", site.ID); err != nil {
 			return Site{}, err
 		}

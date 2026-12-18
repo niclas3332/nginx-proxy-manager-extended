@@ -1453,6 +1453,18 @@ func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bo
 	if err != nil {
 		return App{}, err
 	}
+	// Refuse before anything stops (also the builds of the hook below); the guard further down decides.
+	if !dryRun {
+		hl, err := s.hosts.ListHosts(ctx)
+		if err != nil {
+			return App{}, err
+		}
+		for _, h := range hl {
+			if serves(h, a.ID) {
+				return App{}, errAppInUse
+			}
+		}
+	}
 	// Before the claim: a running git build holds it while it deploys, so the hook must be able to cancel it first.
 	if s.beforeDelete != nil && !dryRun {
 		if err := s.beforeDelete(ctx, "app", a.ID); err != nil {
@@ -1488,10 +1500,6 @@ func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bo
 		}
 		a.Env = publicEnv(a.Env)
 		return a, nil
-	}
-	// Refuse before anything stops; the guard below decides.
-	if len(s.hostIDs(ctx, a.ID)) > 0 {
-		return App{}, errAppInUse
 	}
 	ctx = context.WithoutCancel(ctx)
 	previews, err := s.repo.Previews(ctx, s.st.DB, a.ID) // the rows cascade with the app
