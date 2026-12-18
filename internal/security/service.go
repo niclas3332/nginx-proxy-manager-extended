@@ -1,6 +1,7 @@
 package security
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -71,9 +72,9 @@ type scanReq struct {
 }
 
 // principalKey identifies a principal for the per-principal scan limit, like the other per-principal limits (live
-// streams, upload URLs): one token, or one user's sessions.
+// streams, upload URLs): one root token (tokens created by tokens share it), or one user's sessions.
 func principalKey(p authz.Principal) string {
-	return string(p.Kind) + "\x00" + p.UserID + "\x00" + p.TokenID
+	return string(p.Kind) + "\x00" + p.UserID + "\x00" + cmp.Or(p.RootTokenID, p.TokenID)
 }
 
 // hookOp is one queued hook call: version set = VersionReady, else TargetChanged(kind, id).
