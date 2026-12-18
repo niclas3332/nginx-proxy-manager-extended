@@ -61,7 +61,18 @@ type Manifest struct {
 	AnalyticsSchema int64            `json:"analytics_schema"` // 0 = not included
 	Tables          map[string]int64 `json:"tables"`           // "config/<t>" | "analytics/<t>" -> rows
 	Sites           SitesInfo        `json:"sites"`
-	Missing         []string         `json:"missing,omitempty"`
+	// Apps counts the app files (P18); zero when the backup has none.
+	Apps    AppsInfo `json:"apps,omitzero"`
+	Missing []string `json:"missing,omitempty"`
+}
+
+// AppsInfo counts the archived app files: apps with files, versions (active and previous) and data folders.
+type AppsInfo struct {
+	Apps     int   `json:"apps"`
+	Versions int   `json:"versions"`
+	Data     int   `json:"data"`
+	Files    int   `json:"files"`
+	Bytes    int64 `json:"bytes"`
 }
 
 // SitesInfo counts the archived static site files.
@@ -97,7 +108,12 @@ func NewWriter(dst io.Writer, masterKey, tmpDir string) (*Writer, error) {
 
 // File writes a regular file (0644) of exactly size bytes.
 func (w *Writer) File(name string, size int64, r io.Reader) error {
-	hdr := &tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: 0o644, Size: size}
+	return w.FileMode(name, size, 0o644, r)
+}
+
+// FileMode is File with mode 0755 (exec) or 0644 (app files keep their exec bit).
+func (w *Writer) FileMode(name string, size int64, mode int64, r io.Reader) error {
+	hdr := &tar.Header{Typeflag: tar.TypeReg, Name: name, Mode: mode, Size: size}
 	if err := w.tw.WriteHeader(hdr); err != nil {
 		return err
 	}
@@ -167,6 +183,7 @@ type Entry struct {
 	Type   byte   // tar.TypeReg, tar.TypeDir or tar.TypeSymlink
 	Size   int64
 	Target string // symlinks only
+	Exec   bool   // a regular file with an x bit (app files)
 }
 
 type nameKind int
@@ -277,7 +294,7 @@ func (r *Reader) Manifest() (Manifest, bool) { return r.manifest, r.done }
 
 // checkEntry applies the archive entry safety rules.
 func (r *Reader) checkEntry(hdr *tar.Header) (Entry, error) {
-	e := Entry{Type: hdr.Typeflag, Size: hdr.Size}
+	e := Entry{Type: hdr.Typeflag, Size: hdr.Size, Exec: hdr.Mode&0o111 != 0}
 	switch hdr.Typeflag {
 	case tar.TypeReg:
 	case tar.TypeDir:
@@ -332,6 +349,21 @@ func (r *Reader) checkEntry(hdr *tar.Header) (Entry, error) {
 				return e, invalid("symlink %q points outside its site", name)
 			}
 		}
+	case len(parts) >= 2 && parts[0] == "files" && parts[1] == "apps":
+		base, ok := appBase(parts)
+		switch {
+		case !ok:
+			return e, invalid("entry name %q is not allowed", name)
+		case len(parts) <= base && !isDir:
+			return e, invalid("entry name %q is not allowed", name)
+		case hdr.Typeflag == tar.TypeSymlink:
+			switch err := checkLink(nil, strings.Join(parts[base:], "/"), hdr.Linkname); {
+			case errors.Is(err, errLinkTarget):
+				return e, invalid("symlink %q has a forbidden target", name)
+			case err != nil:
+				return e, invalid("symlink %q points outside its folder", name)
+			}
+		}
 	default:
 		return e, invalid("entry name %q is not allowed", name)
 	}
@@ -342,6 +374,38 @@ func (r *Reader) checkEntry(hdr *tar.Header) (Entry, error) {
 		return e, err
 	}
 	return e, nil
+}
+
+// appBase checks the folder part of an app entry name and returns the number of parts of its root folder:
+// files/apps/<app id>/data (4) or files/apps/<app id>/versions/<version id>/app (6). Entries above a root are folders
+// (len(parts) <= base). ok is false for any other name.
+func appBase(parts []string) (base int, ok bool) {
+	n := len(parts)
+	if n == 2 {
+		return 3, true // files/apps
+	}
+	if !siteIDRe.MatchString(parts[2]) {
+		return 0, false
+	}
+	if n == 3 {
+		return 4, true
+	}
+	switch parts[3] {
+	case "data":
+		return 4, true
+	case "versions":
+		if n == 4 {
+			return 5, true
+		}
+		if !siteIDRe.MatchString(parts[4]) {
+			return 0, false
+		}
+		if n >= 6 && parts[5] != "app" {
+			return 0, false
+		}
+		return 6, true
+	}
+	return 0, false
 }
 
 // Link refusals of checkLink (the writer and the reader use the same rules, so a backup npme writes restores).
@@ -466,11 +530,16 @@ func Extract(src io.Reader, masterKey, dst string, free func() (int64, error)) (
 		return nil
 	}
 	var links []Entry
+	spools := newAppSpools(root)
+	defer spools.close()
 	for {
 		e, content, err := r.Next()
 		if err == io.EOF {
 			if err := checkExtractedLinks(root, links); err != nil {
 				return Manifest{}, err
+			}
+			if err := spools.finish(); err != nil {
+				return Manifest{}, storageErr(err)
 			}
 			m, _ := r.Manifest()
 			return m, nil
@@ -480,6 +549,14 @@ func Extract(src io.Reader, masterKey, dst string, free func() (int64, error)) (
 		}
 		if err := check(0); err != nil {
 			return Manifest{}, err
+		}
+		if strings.HasPrefix(e.Name, "files/apps/") || e.Name == "files/apps" {
+			// app files are not unpacked by npme: they go into one tar per folder, which the apps service extracts as
+			// the app uid after the restore (P18)
+			if err := spools.add(e, content, check); err != nil {
+				return Manifest{}, storageErr(err)
+			}
+			continue
 		}
 		switch e.Type {
 		case tar.TypeDir:

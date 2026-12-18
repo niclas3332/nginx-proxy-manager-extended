@@ -280,6 +280,23 @@ func (r *Runner) RunUID(ctx context.Context, uid int, s sandbox.Spec, stdin *os.
 	return r.run(ctx, s, stdin, out, r.checkBuildGrants)
 }
 
+// RunIn runs mode clean or du as app uid uid on a folder below root, a folder outside every app's own folder (the
+// app folders a restore moved aside, P18): every path of the spec must be below root.
+func (r *Runner) RunIn(ctx context.Context, uid int, root string, s sandbox.Spec, out io.Writer) (Exit, error) {
+	if !appUID(uid) {
+		return Exit{}, fmt.Errorf("apps: uid %d is not an app uid", uid)
+	}
+	if s.Mode != sandbox.ModeClean && s.Mode != sandbox.ModeDU {
+		return Exit{}, fmt.Errorf("apps: RunIn does not run mode %q", s.Mode)
+	}
+	if root == "" || !filepath.IsAbs(root) {
+		return Exit{}, errors.New("apps: RunIn needs an absolute root")
+	}
+	s.UID, s.GID = uid, uid
+	s.Limits = limitsOf(DefaultConfig(RuntimeNode))
+	return r.run(ctx, s, nil, out, func(s sandbox.Spec) error { return r.grantsWithin(s, root, 0) })
+}
+
 // run is RunMode after the uid and the limits are set; check refuses grants the caller may not give.
 func (r *Runner) run(ctx context.Context, s sandbox.Spec, stdin *os.File, out io.Writer, check func(sandbox.Spec) error) (Exit, error) {
 	switch s.Mode {

@@ -106,8 +106,10 @@ type Options struct {
 	Checker func(App) Checker
 	// BuildSlot is the instance-wide build slot shared with git builds (Ruling 12); nil = a slot of its own (tests).
 	BuildSlot *buildq.Slot
-	Now       func() time.Time
-	Log       *slog.Logger
+	// RestoredDir is where a backup restore leaves app files (<data>/restore/apps-pending, P18); Load extracts them.
+	RestoredDir string
+	Now         func() time.Time
+	Log         *slog.Logger
 }
 
 // AppInput creates or changes an app. On update an empty Name, Runtime or RuntimeVersion keeps the stored value and a
@@ -237,6 +239,8 @@ type Service struct {
 	logs      *LogStore
 	mon       *Monitor
 	slot      *buildq.Slot
+	// restoredDir holds the app files of a restore (Options.RestoredDir).
+	restoredDir string
 
 	// Timings (Ruling 19); export_test.go shortens them.
 	poll         time.Duration // health poll of a new instance
@@ -323,7 +327,7 @@ func New(o Options) *Service {
 		st: o.Store, repo: NewRepo(o.Store, o.Box, o.Now), audit: o.Audit, events: o.Events, metrics: o.Metrics,
 		hosts: o.Hosts, runtimes: o.Runtimes, layout: o.Layout, adminPort: o.AdminPort, reserved: slices.Clone(o.ReservedPorts),
 		available: o.Available, reason: o.Reason, prot: o.Protections, exec: o.Exec, checker: o.Checker,
-		now: o.Now, log: o.Log, logs: logs, slot: o.BuildSlot,
+		now: o.Now, log: o.Log, logs: logs, slot: o.BuildSlot, restoredDir: o.RestoredDir,
 		poll: time.Second, drain: 10 * time.Second,
 		startSlots: make(chan struct{}, maxStarting), buildWake: make(chan struct{}, 1),
 		runs: map[string]*appRun{}, busy: map[string]string{}, live: map[int]*liveInst{},
@@ -353,6 +357,9 @@ func (s *Service) Logs() *LogStore { return s.logs }
 // mode it does nothing (no folder is created).
 func (s *Service) Load(ctx context.Context) error {
 	if !s.available {
+		if s.restoredDir != "" && !gone(s.restoredDir) {
+			s.log.Warn("a restore left app files; they are extracted once apps mode is on (NPME_APPS=on)", "dir", s.restoredDir)
+		}
 		return nil
 	}
 	tmp := filepath.Join(s.layout.AppsDir, ".tmp")
@@ -425,6 +432,7 @@ func (s *Service) Load(ctx context.Context) error {
 			}
 		}
 	}
+	s.loadRestored(ctx, list) // P18: app files of a restore, after the folders exist and before anything starts
 	ents, err := os.ReadDir(s.layout.AppsDir)
 	if err != nil {
 		return fmt.Errorf("apps: read %s: %w", s.layout.AppsDir, err)
@@ -469,8 +477,20 @@ func (s *Service) Run(ctx context.Context) {
 	if err != nil {
 		s.log.Error("listing apps failed; no app is started", "error", err)
 	}
+	// P18: a runtime an app uses that is not installed (a restore: runtimes are not in backups) is installed first;
+	// its apps start once it is ready.
+	missing := s.missingRuntimes(list)
+	waiting := map[string]bool{}
+	for _, as := range missing {
+		for _, a := range as {
+			waiting[a.ID] = true
+		}
+	}
 	for _, a := range list {
 		run := s.ensureRun(a)
+		if waiting[a.ID] {
+			continue
+		}
 		if run != nil && a.DesiredState == DesiredRunning && a.ActiveVersionID != "" && a.StopReason == "" {
 			run.sup.Start()
 		}
@@ -479,6 +499,9 @@ func (s *Service) Run(ctx context.Context) {
 		}
 	}
 	s.mu.Lock()
+	if !s.closed && len(missing) > 0 {
+		s.runWG.Go(func() { s.reinstallRuntimes(rctx, missing) })
+	}
 	if !s.closed {
 		s.runWG.Add(2)
 		go func() {

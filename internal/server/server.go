@@ -393,6 +393,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Self:      self,
 		AdminPort: adminPort, ReservedPorts: []int{cfg.HTTPPort, cfg.HTTPSPort, adminPort},
 		Available: appsOK, Reason: appsReason, Protections: appsProt, BuildSlot: slot, Now: now, Log: log,
+		RestoredDir: backup.PendingAppsPath(dataDir), // P18: app files of a restore, extracted by Load
 	})
 	if err := appsSvc.Load(ctx); err != nil {
 		log.Error("apps: files could not be prepared", "dir", appsDir, "error", err)
@@ -444,13 +445,16 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		return err
 	}
 	backupEng.DB.AnalyticsEnabled = adb != nil
+	if available, _, _ := appsSvc.Status(); available {
+		backupEng.Apps = backupApps{appsSvc} // P18: app files in backups are read as the app uids
+	}
 	if err := prepareBackupDir(backupEng); err != nil {
 		log.Error("backups: the backup folder cannot be prepared (check NPME_BACKUP_DIR)", "dir", backupEng.Paths.BackupDir, "error", err)
 	}
 	restart := make(chan struct{})
 	var restartOnce sync.Once
 	backupSvc := backup.NewService(backup.Options{
-		Engine: backupEng, Store: st, Audit: auditLog, Events: notifySvc, Metrics: m,
+		Engine: backupEng, Store: st, Audit: auditLog, Events: notifySvc, Metrics: m, Box: box, Orphans: backupOrphans{appsSvc},
 		Restart: func() { restartOnce.Do(func() { close(restart) }) }, Now: now, Log: log,
 	})
 	// History import from an accesslog-collector: only with analytics storage (nil answers 503 analytics_unavailable).
@@ -1193,6 +1197,44 @@ func BackupEngine(cfg config.Config, log *slog.Logger) (*backup.Engine, error) {
 	}, nil
 }
 
+// BackupAppFiles returns the reader of app files for npme backup --apps (P18): nil and the reason when apps cannot
+// run (apps mode off, or a missing container flag). It checks like npme serve, without changing the data folder.
+func BackupAppFiles(cfg config.Config, log *slog.Logger) (backup.AppFiles, string) {
+	if !cfg.Apps {
+		return nil, "apps mode is off (NPME_APPS)"
+	}
+	dataDir, err := filepath.Abs(cfg.DataDir)
+	if err != nil {
+		return nil, err.Error()
+	}
+	runDir, err := filepath.Abs(cfg.RunDir)
+	if err != nil {
+		return nil, err.Error()
+	}
+	eff, _ := privdrop.EffectiveCaps()
+	var drop *privdrop.Result
+	if os.Getuid() != 0 && eff != 0 {
+		drop = &privdrop.Result{UID: os.Getuid(), GID: os.Getgid()}
+	}
+	if ok, reason := appsAvailability(cfg, drop, eff, secretFiles(cfg), sandbox.Probe()); !ok {
+		return nil, reason
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return nil, "the npme binary cannot be found: " + err.Error()
+	}
+	r := &apps.Runner{Self: self, Log: log, Layout: apps.Layout{AppsDir: filepath.Join(dataDir, "apps"), RunDir: runDir,
+		RuntimesDir: filepath.Join(dataDir, "runtimes"), BuildsDir: filepath.Join(dataDir, "builds"), GID: os.Getgid()}}
+	return cliAppFiles{r}, ""
+}
+
+// cliAppFiles packs app folders through a Runner (npme backup --apps runs next to npme serve, without its service).
+type cliAppFiles struct{ r *apps.Runner }
+
+func (c cliAppFiles) Pack(ctx context.Context, appID string, uid int, dir, target string, w, notes io.Writer) error {
+	return apps.PackFolderWith(ctx, c.r, appID, uid, dir, target, w, notes)
+}
+
 // prepareBackupDir creates the backup folder and its spool folder .tmp (both 0700; .tmp holds plaintext table data
 // while a backup runs) and removes the spool files and part files an earlier run left. The mode of a backup folder
 // that already exists is the owner's choice (backups are encrypted; it may be a share npme does not own): only a
@@ -1666,4 +1708,21 @@ func writeProblem(w http.ResponseWriter, err error) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(p.Status)
 	_ = json.NewEncoder(w).Encode(p)
+}
+
+// backupApps reads app folders for backups through the apps service (P18).
+type backupApps struct{ s *apps.Service }
+
+func (b backupApps) Pack(ctx context.Context, appID string, uid int, dir, target string, w, notes io.Writer) error {
+	return b.s.PackFolder(ctx, appID, uid, dir, target, w, notes)
+}
+
+// backupOrphans measures and removes the app folders a restore moved aside as the app uids (P18).
+type backupOrphans struct{ s *apps.Service }
+
+func (b backupOrphans) Usage(ctx context.Context, root string) (int64, bool) {
+	return b.s.ForeignUsage(ctx, root)
+}
+func (b backupOrphans) Remove(ctx context.Context, root string) error {
+	return b.s.RemoveForeign(ctx, root)
 }

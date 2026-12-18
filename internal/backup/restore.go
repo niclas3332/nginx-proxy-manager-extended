@@ -50,6 +50,9 @@ type Summary struct {
 	// AppsMovedAside are the live apps the backup does not have (AppsNotInBackup; set by the caller of Prepare):
 	// the restore moves their folders to <data>/restore/orphaned-apps-<time> (Ruling C-1).
 	AppsMovedAside []OrphanedApp `json:"apps_moved_aside"`
+	// Apps counts the app files in the backup (P18): the restore gives them to the apps service, which extracts them
+	// as the app uids at the next start.
+	Apps AppsInfo `json:"apps"`
 }
 
 // Stage is a backup unpacked into <data>/restore/<ID> (Ruling 6): stage-config.db, stage-analytics.db (when the
@@ -168,7 +171,7 @@ func (e *Engine) buildStage(ctx context.Context, dir string, m Manifest) (Summar
 		return Summary{}, invalid("the manifest has no config schema version")
 	}
 	sum := Summary{CreatedAt: m.CreatedAt, NPMEVersion: m.NPMEVersion, ConfigSchema: m.ConfigSchema,
-		Counts: map[string]int64{}, SitesBytes: m.Sites.Bytes}
+		Counts: map[string]int64{}, SitesBytes: m.Sites.Bytes, Apps: m.Apps}
 	cfgPath := filepath.Join(dir, stageConfigDB)
 	cur, err := e.loadStage(ctx, ConfigSet, cfgPath, dir, m)
 	if err != nil {

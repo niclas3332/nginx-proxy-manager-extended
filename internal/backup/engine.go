@@ -48,6 +48,8 @@ type Engine struct {
 	Now       func() time.Time
 	Log       *slog.Logger
 	Free      func(path string) (int64, error) // default diskFree
+	// Apps packs app files (P18); nil outside apps mode: a backup with IncludeApps then has none (a note in Missing).
+	Apps AppFiles
 
 	applyFail string // test hook: ApplyPending stops like a crash at "after_sites_swap" or "after_commit"
 }
@@ -56,6 +58,7 @@ type Engine struct {
 type CreateOptions struct {
 	Kind             string // manual | scheduled | pre_restore
 	IncludeAnalytics bool
+	IncludeApps      bool // the app files (P18); ignored with a note when Engine.Apps is nil
 	DryRun           bool // only check the free space
 	// CreatedAt is the time of the file name (zero = now). Service.start sets it, so the name it returns is the name
 	// of the file (unless the -N suffix applies).
@@ -74,7 +77,14 @@ type Info struct {
 	AnalyticsSchema   int64     `json:"analytics_schema"`
 	IncludesAnalytics bool      `json:"includes_analytics"`
 	Sites             SitesInfo `json:"sites"`
-	Valid             bool      `json:"-"` // false: no or unreadable sidecar
+	// IncludesApps and Apps describe the app files (P18).
+	IncludesApps bool     `json:"includes_apps,omitempty"`
+	Apps         AppsInfo `json:"apps,omitzero"`
+	// Notes are the missing lines of the manifest (skipped files, apps mode off), at most 20.
+	Notes []string `json:"notes,omitempty"`
+	// Remote is the copy on the remote target: uploaded, failed or "" (none).
+	Remote string `json:"remote,omitempty"`
+	Valid  bool   `json:"-"` // false: no or unreadable sidecar
 }
 
 // Estimate is the space a backup needs and the space that is free.
@@ -142,9 +152,20 @@ func (e *Engine) CleanTmp() error {
 // Estimate returns the bytes a backup needs: the databases twice (archive and spool of the largest table) plus the
 // site files. FreeBytes is what the backup folder has.
 func (e *Engine) Estimate(ctx context.Context, includeAnalytics bool) (Estimate, error) {
+	return e.estimate(ctx, includeAnalytics, false)
+}
+
+// estimate adds the stored disk use of the apps when the backup includes their files.
+func (e *Engine) estimate(ctx context.Context, includeAnalytics, includeApps bool) (Estimate, error) {
 	db, err := e.dbBytes(ctx, ConfigSet, e.DB.DSN)
 	if err != nil {
 		return Estimate{}, err
+	}
+	if includeApps && e.Apps != nil {
+		if snap, err := OpenSnapshot(ctx, e.DB.Driver, e.DB.DSN); err == nil {
+			db += appsDiskBytes(ctx, snap.Tx)
+			snap.Close()
+		}
 	}
 	if includeAnalytics && e.DB.AnalyticsEnabled {
 		n, err := e.dbBytes(ctx, AnalyticsSet, e.DB.AnalyticsDSN)
@@ -216,7 +237,7 @@ func (e *Engine) Create(ctx context.Context, o CreateOptions) (Info, error) {
 		return Info{}, fmt.Errorf("backup: unknown kind %q", o.Kind)
 	}
 	include := o.IncludeAnalytics && e.DB.AnalyticsEnabled
-	est, err := e.Estimate(ctx, include)
+	est, err := e.estimate(ctx, include, o.IncludeApps)
 	if err != nil {
 		return Info{}, err
 	}
@@ -253,7 +274,7 @@ func (e *Engine) Create(ctx context.Context, o CreateOptions) (Info, error) {
 	}
 	m := Manifest{Kind: o.Kind, CreatedAt: created, NPMEVersion: version.Version, Dialect: string(e.DB.Driver),
 		Tables: map[string]int64{}}
-	siteIDs, err := e.dumpSet(ctx, w, &m, ConfigSet, "config", e.DB.DSN)
+	rows, err := e.dumpSet(ctx, w, &m, ConfigSet, "config", e.DB.DSN)
 	if err != nil {
 		return Info{}, err
 	}
@@ -262,9 +283,20 @@ func (e *Engine) Create(ctx context.Context, o CreateOptions) (Info, error) {
 			return Info{}, err
 		}
 	}
-	m.Sites, m.Missing, err = sitesWalk(w, e.Paths.DataDir, siteIDs)
+	m.Sites, m.Missing, err = sitesWalk(w, e.Paths.DataDir, rows.sites)
 	if err != nil {
 		return Info{}, err
+	}
+	withApps := false
+	switch {
+	case o.IncludeApps && e.Apps == nil:
+		m.Missing = append(m.Missing, "apps: apps mode is off (NPME_APPS), the app files are not included")
+	case o.IncludeApps:
+		info, missing, err := appsWalk(ctx, w, e.Apps, e.Paths.DataDir, rows.apps)
+		if err != nil {
+			return Info{}, err
+		}
+		m.Apps, m.Missing, withApps = info, append(m.Missing, missing...), true
 	}
 	if err := w.Close(m); err != nil {
 		return Info{}, err
@@ -279,7 +311,7 @@ func (e *Engine) Create(ctx context.Context, o CreateOptions) (Info, error) {
 	ok = true
 	info := Info{Name: name, Kind: o.Kind, CreatedAt: created, SizeBytes: hc.n, SHA256: hex.EncodeToString(sum.Sum(nil)),
 		NPMEVersion: m.NPMEVersion, ConfigSchema: m.ConfigSchema, AnalyticsSchema: m.AnalyticsSchema,
-		IncludesAnalytics: include, Sites: m.Sites, Valid: true}
+		IncludesAnalytics: include, Sites: m.Sites, IncludesApps: withApps, Apps: m.Apps, Notes: firstNotes(m.Missing), Valid: true}
 	if err := e.writeSidecar(info); err != nil {
 		e.log().Warn("backup: write listing file failed", "name", name, "err", err)
 		info.Valid = false
@@ -311,16 +343,31 @@ func (e *Engine) reserve(created time.Time, kind string) (string, *os.File, erro
 	return "", nil, errors.New("backup: no free file name")
 }
 
-// dumpSet dumps all tables of one schema inside one snapshot. For the config set it also returns the site ids.
-func (e *Engine) dumpSet(ctx context.Context, w *Writer, m *Manifest, set Set, dir, dsn string) ([]string, error) {
+// snapRows are rows of the config snapshot the file walks need.
+type snapRows struct {
+	sites []string
+	apps  []appRow
+}
+
+// firstNotes returns at most 20 missing lines for the listing.
+func firstNotes(missing []string) []string {
+	if len(missing) > 20 {
+		return append(missing[:20:20], fmt.Sprintf("… and %d more", len(missing)-20))
+	}
+	return missing
+}
+
+// dumpSet dumps all tables of one schema inside one snapshot. For the config set it also returns the site ids and
+// the apps.
+func (e *Engine) dumpSet(ctx context.Context, w *Writer, m *Manifest, set Set, dir, dsn string) (snapRows, error) {
 	snap, err := OpenSnapshot(ctx, e.DB.Driver, dsn)
 	if err != nil {
-		return nil, err
+		return snapRows{}, err
 	}
 	defer snap.Close()
 	tables, err := Tables(ctx, snap.Tx, e.DB.Driver, set)
 	if err != nil {
-		return nil, err
+		return snapRows{}, err
 	}
 	goose := "goose_db_version"
 	if set == AnalyticsSet {
@@ -328,14 +375,14 @@ func (e *Engine) dumpSet(ctx context.Context, w *Writer, m *Manifest, set Set, d
 	}
 	v, err := store.SchemaVersion(ctx, snap.Tx, goose)
 	if err != nil {
-		return nil, err
+		return snapRows{}, err
 	}
 	if set == AnalyticsSet {
 		m.AnalyticsSchema = v
 	} else {
 		m.ConfigSchema = v
 	}
-	var sites []string
+	var out snapRows
 	for _, t := range tables {
 		key := dir + "/" + t.Name
 		err := w.Stream(key+".jsonl", func(o io.Writer) error {
@@ -344,15 +391,20 @@ func (e *Engine) dumpSet(ctx context.Context, w *Writer, m *Manifest, set Set, d
 			return err
 		})
 		if err != nil {
-			return nil, err
+			return snapRows{}, err
 		}
 		if set == ConfigSet && t.Name == "sites" {
-			if sites, err = siteIDs(ctx, snap.Tx); err != nil {
-				return nil, err
+			if out.sites, err = siteIDs(ctx, snap.Tx); err != nil {
+				return snapRows{}, err
+			}
+		}
+		if set == ConfigSet && t.Name == "apps" {
+			if out.apps, err = appRows(ctx, snap.Tx); err != nil {
+				return snapRows{}, err
 			}
 		}
 	}
-	return sites, nil
+	return out, nil
 }
 
 func siteIDs(ctx context.Context, q Querier) ([]string, error) {
@@ -417,7 +469,8 @@ func (e *Engine) Adopt(tmpPath string, m Manifest) (Info, error) {
 	}
 	info := Info{Name: name, Kind: "uploaded", CreatedAt: created, SizeBytes: n, SHA256: hex.EncodeToString(h.Sum(nil)),
 		NPMEVersion: m.NPMEVersion, ConfigSchema: m.ConfigSchema, AnalyticsSchema: m.AnalyticsSchema,
-		IncludesAnalytics: m.AnalyticsSchema > 0, Sites: m.Sites, Valid: true}
+		IncludesAnalytics: m.AnalyticsSchema > 0, Sites: m.Sites, IncludesApps: m.Apps.Apps > 0, Apps: m.Apps,
+		Notes: firstNotes(m.Missing), Valid: true}
 	if err := e.writeSidecar(info); err != nil {
 		e.log().Warn("backup: write listing file failed", "name", name, "err", err)
 		info.Valid = false

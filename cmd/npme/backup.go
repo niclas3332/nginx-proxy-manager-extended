@@ -152,12 +152,16 @@ func mib(n int64) string { return fmt.Sprintf("%.1f MiB", float64(n)/(1<<20)) }
 // backupCmd is "npme backup [--analytics]" (Ruling 10): a manual backup while npme serve runs. It only reads the
 // databases and prints the file name.
 func backupCmd(ctx context.Context, getenv func(string) string, args []string, out io.Writer) error {
-	withAnalytics := false
+	withAnalytics, withApps := false, false
 	for _, a := range args {
-		if a != "--analytics" && a != "-analytics" {
-			return fmt.Errorf("unknown argument %q (usage: npme backup [--analytics])", a)
+		switch a {
+		case "--analytics", "-analytics":
+			withAnalytics = true
+		case "--apps", "-apps":
+			withApps = true
+		default:
+			return fmt.Errorf("unknown argument %q (usage: npme backup [--analytics] [--apps])", a)
 		}
-		withAnalytics = true
 	}
 	cfg, err := config.Load(getenv)
 	if err != nil {
@@ -175,7 +179,13 @@ func backupCmd(ctx context.Context, getenv func(string) string, args []string, o
 	if err != nil {
 		return err
 	}
-	info, err := e.Create(ctx, backup.CreateOptions{Kind: "manual", IncludeAnalytics: withAnalytics})
+	if withApps {
+		var reason string
+		if e.Apps, reason = server.BackupAppFiles(cfg, cliLog()); e.Apps == nil {
+			fmt.Fprintf(out, "Note: the app files are not included: %s\n", reason)
+		}
+	}
+	info, err := e.Create(ctx, backup.CreateOptions{Kind: "manual", IncludeAnalytics: withAnalytics, IncludeApps: withApps})
 	if errors.Is(err, backup.ErrStorageFull) {
 		return fmt.Errorf("not enough free disk space in %s (a backup needs its estimated size plus 256 MiB)", e.Paths.BackupDir)
 	}

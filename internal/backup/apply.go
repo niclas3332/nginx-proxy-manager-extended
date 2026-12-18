@@ -191,6 +191,9 @@ func (e *Engine) apply(ctx context.Context, st *store.Store, p Pending, dir stri
 		if err := e.moveOrphanedApps(ctx, st, dir, p); err != nil {
 			return false, fmt.Errorf("restore: move aside the folders of apps that are not in the backup: %w", err)
 		}
+		if err := e.moveAppFiles(dir); err != nil {
+			return false, fmt.Errorf("restore: hand over the app files: %w", err)
+		}
 		if e.applyFail == "cancel_before_commit" {
 			c, cancel := context.WithCancel(ctx)
 			cancel()
@@ -228,6 +231,9 @@ func (e *Engine) fail(ctx context.Context, st *store.Store, p Pending, dir strin
 		}
 		if err := e.unmoveApps(dir); err != nil {
 			return fmt.Errorf("%w; moving the app folders back failed (%v): the restore runs again at the next start", cause, err)
+		}
+		if err := e.unmoveAppFiles(dir); err != nil {
+			return fmt.Errorf("%w; moving the app files back failed (%v): the restore runs again at the next start", cause, err)
 		}
 	}
 	failed := filepath.Join(e.restoreDir(), "failed-"+e.now().UTC().Format(nameTimeLayout)+".json")
@@ -281,8 +287,8 @@ func (e *Engine) pruneFailed() {
 	}
 }
 
-// removeStages removes every stage folder (and a leftover temp file) in <data>/restore. failed-*.json and the
-// orphaned-apps-* folders (app data the owner deletes) stay.
+// removeStages removes every stage folder (and a leftover temp file) in <data>/restore. failed-*.json, the
+// orphaned-apps-* folders (app data the owner deletes) and apps-pending (app files the apps service extracts) stay.
 func (e *Engine) removeStages() error {
 	ents, err := os.ReadDir(e.restoreDir())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -292,7 +298,7 @@ func (e *Engine) removeStages() error {
 		return err
 	}
 	for _, d := range ents {
-		if strings.HasPrefix(d.Name(), orphanedPrefix) {
+		if strings.HasPrefix(d.Name(), orphanedPrefix) || d.Name() == PendingAppsDir {
 			continue
 		}
 		if d.IsDir() || d.Name() == pendingFile+".tmp" {
@@ -528,7 +534,7 @@ func (e *Engine) fixApps(ctx context.Context, tx *sql.Tx, d config.DBDriver, tab
 				if v.slug != "" {
 					dir = layout.PreviewDirs(v.app, v.slug, v.id).Version
 				}
-				gone = missing(filepath.Join(dir, "app"))
+				gone = missing(filepath.Join(dir, "app")) && (v.slug != "" || !e.hasPendingVersion(v.app, v.id))
 			}
 			if !gone {
 				continue

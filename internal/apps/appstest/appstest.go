@@ -121,3 +121,8 @@ func (e *Exec) RunMode(ctx context.Context, _ apps.App, s sandbox.Spec, stdin *o
 func (e *Exec) RunUID(ctx context.Context, _ int, s sandbox.Spec, stdin *os.File, out io.Writer) (apps.Exit, error) {
 	return e.RunMode(ctx, apps.App{}, s, stdin, out)
 }
+
+// RunIn is Runner.RunIn in process (the uid is not used).
+func (e *Exec) RunIn(ctx context.Context, _ int, _ string, s sandbox.Spec, out io.Writer) (apps.Exit, error) {
+	return e.RunMode(ctx, apps.App{}, s, nil, out)
+}

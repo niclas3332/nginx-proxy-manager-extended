@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 	_ "time/tzdata" // the slim image has no zone database: TZ (quiet hours) still works
@@ -91,9 +92,14 @@ func main() {
 		}
 	case "backup", "restore":
 		// like reset-admin: in apps mode `docker exec` runs as root, and backups, database and site files must keep the
-		// data owner
+		// data owner. npme backup --apps keeps the capabilities apps need: it reads the app folders as the app uids
+		// through npme sandbox-exec (P18).
 		if os.Getenv("NPME_APPS") == "on" && os.Geteuid() == 0 {
-			if _, err := privdrop.ToDataOwner(dataDirEnv(), nil); err != nil {
+			var caps []privdrop.Cap
+			if os.Args[1] == "backup" && slices.Contains(os.Args[2:], "--apps") {
+				caps = privdrop.AppCaps
+			}
+			if _, err := privdrop.ToDataOwner(dataDirEnv(), caps); err != nil {
 				fmt.Fprintln(os.Stderr, os.Args[1]+":", err)
 				os.Exit(1)
 			}
@@ -130,7 +136,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: npme <serve|genkey|openapi|healthcheck|reset-admin [--admin-port-only] [--revoke-tokens]|backup [--analytics]|"+
+	fmt.Fprintln(os.Stderr, "usage: npme <serve|genkey|openapi|healthcheck|reset-admin [--admin-port-only] [--revoke-tokens]|backup [--analytics] [--apps]|"+
 		"restore <file> [--analytics] [--yes]|deploy --site <site>|--app <app> <folder|archive>|version>")
 }
 
