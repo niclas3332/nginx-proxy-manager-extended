@@ -269,29 +269,26 @@ func (s *Service) Load(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("sites: read %s: %w", s.files.dir, err)
 	}
-	// With no site in the database, folders of sites mean the database is new or not the one these files belong to
-	// (an empty or wrong DSN): keep them.
-	if len(list) == 0 {
-		kept := 0
-		for _, e := range ents {
-			if e.Name() != tmpName {
-				kept++
-			}
-		}
-		if kept > 0 {
-			s.log.Warn("the database has no sites, but site folders exist: they are kept; check the database settings, "+
-				"or delete the folders by hand when they are not needed", "dir", s.files.dir, "folders", kept)
-			ents = nil
-		}
-	}
+	// A folder without a row is removed only when Delete marked it (deletedName): a folder without the mark means the
+	// database is new or not the one these files belong to (an empty or wrong DSN, or a restore of another
+	// instance), so it is kept. Decided per folder, also when the database has other sites.
+	unknown := 0
 	for _, e := range ents {
 		if e.Name() == tmpName || known[e.Name()] {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(s.files.dir, e.Name(), deletedName)); err != nil {
+			unknown++
 			continue
 		}
 		s.log.Info("removing the files of a deleted site", "site", e.Name())
 		if err := os.RemoveAll(filepath.Join(s.files.dir, e.Name())); err != nil {
 			s.log.Warn("removing the files of a deleted site failed", "site", e.Name(), "error", err)
 		}
+	}
+	if unknown > 0 {
+		s.log.Warn("site folders without a site in the database exist: they are kept; check the database settings, "+
+			"or delete the folders by hand when they are not needed", "dir", s.files.dir, "folders", unknown)
 	}
 	for _, site := range list {
 		s.syncSite(site, rows[site.ID], previews[site.ID])
@@ -583,6 +580,14 @@ func (s *Service) Delete(ctx context.Context, a Actor, ref string, dryRun bool) 
 	lk := s.siteLock(site.ID)
 	lk.Lock()
 	defer lk.Unlock()
+	// Mark the folder before the row goes, so Load removes it after a crash or a failed removal and keeps every
+	// unmarked folder (a wrong database). A marker next to a row (the delete failed) is removed by syncSite.
+	marker := filepath.Join(s.files.site(site.ID), deletedName)
+	if !dryRun {
+		if err := os.WriteFile(marker, nil, 0o600); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return Site{}, storageErr(fmt.Errorf("sites: mark the folder of a deleted site: %w", err))
+		}
+	}
 	var freed int64
 	err = s.hosts.GuardSites(ctx, func(ctx context.Context, tx *sql.Tx, st hosts.State) error {
 		for _, h := range st.Hosts {
@@ -613,6 +618,9 @@ func (s *Service) Delete(ctx context.Context, a Actor, ref string, dryRun bool) 
 		return site, nil
 	}
 	if err != nil {
+		if !dryRun {
+			os.Remove(marker) // the site stays: never leave the mark next to its row
+		}
 		return Site{}, err
 	}
 	s.storage.Add(-freed)

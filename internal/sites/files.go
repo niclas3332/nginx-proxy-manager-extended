@@ -15,6 +15,8 @@ import (
 //	<site id>/versions/<id>/   one immutable directory per stored version
 //	<site id>/current          relative symlink "versions/<id>" to the active version
 //	<site id>/previews/<slug>  relative symlink "../versions/<id>" to a preview version
+//	<site id>/.deleted         Delete marks the folder before its row goes; Load removes only marked folders without
+//	                           a row (a marker next to a row is stale and removed by syncSite)
 //
 // Every path is built from IDs that come from the database, never from client input.
 type layout struct{ dir string }
@@ -24,6 +26,7 @@ const (
 	currentName  = "current"
 	versionsName = "versions"
 	previewsName = "previews"
+	deletedName  = ".deleted"
 )
 
 func (l layout) tmp() string                 { return filepath.Join(l.dir, tmpName) }

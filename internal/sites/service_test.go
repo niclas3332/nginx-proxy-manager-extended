@@ -333,6 +333,10 @@ func TestSitesService(t *testing.T) {
 		if err := os.WriteFile(tmpFile, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		// P18: Load removes a folder without a row only when Delete marked it
+		if err := os.WriteFile(filepath.Join(unknown, deletedName), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
 		if err := New(opts).Load(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -593,7 +597,8 @@ func TestResolveRefs(t *testing.T) {
 }
 
 // TestLoadEmptyDBKeepsSites: started against a database without sites, Load keeps the site folders (an empty or
-// wrong DSN must not wipe them); with one site row, a folder without a row is removed as before.
+// wrong DSN must not wipe them); with one site row the decision is per folder (P18): a folder without a row is
+// kept unless Delete marked it.
 func TestLoadEmptyDBKeepsSites(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, config.DriverSQLite, filepath.Join(t.TempDir(), "npme.db"))
@@ -611,7 +616,7 @@ func TestLoadEmptyDBKeepsSites(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
-	svc := New(Options{Store: st, Dir: dir, Now: func() time.Time { return testNow }, Log: slog.New(slog.NewTextHandler(&logs, nil))})
+	svc := New(Options{Store: st, Hosts: &stubHosts{st: st}, Dir: dir, Now: func() time.Time { return testNow }, Log: slog.New(slog.NewTextHandler(&logs, nil))})
 	if err := svc.Load(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -628,7 +633,37 @@ func TestLoadEmptyDBKeepsSites(t *testing.T) {
 	if err := svc.Load(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := os.Stat(index); err != nil {
+		t.Fatalf("unmarked folder without a row removed next to a site row: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(stray, deletedName), nil, 0o600); err != nil { // a delete whose removal failed
+		t.Fatal(err)
+	}
+	if err := svc.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(stray); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("folder without a row kept next to a site row: %v", err)
+		t.Fatalf("marked folder of a deleted site kept: %v", err)
+	}
+
+	// Delete marks the folder before the row goes; the files are removed at once
+	shop, err := svc.Resolve(ctx, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, shop.ID, "versions"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Delete(ctx, Actor{}, "shop", true); err != nil { // a dry run leaves no mark
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, shop.ID, deletedName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dry run marked the folder: %v", err)
+	}
+	if _, err := svc.Delete(ctx, Actor{}, "shop", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, shop.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("folder of a deleted site kept: %v", err)
 	}
 }
