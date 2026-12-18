@@ -6,6 +6,8 @@
 
 Independent project, not affiliated with Nginx Proxy Manager; it can import an NPM configuration (see [Import](#import-from-nginx-proxy-manager)).
 
+Like npme? You can support it with [GitHub Sponsors](https://github.com/sponsors/niclas3332) or [PayPal](https://www.paypal.com/paypalme/niclas3332).
+
 ## Quick start
 
 New to reverse proxies? The [setup guide](docs/setup.md) explains every step in plain words, with screenshots: install on Unraid or with Docker Compose, the setup code, the setup wizard and what to do when something fails.
@@ -1926,6 +1928,13 @@ Not in 1.0, possible later:
 World map: Natural Earth (public domain) via [world-atlas](https://github.com/topojson/world-atlas) (ISC).
 
 Vulnerability data from [OSV.dev](https://osv.dev); for npm and Packagist mostly the GitHub Advisory Database (CC-BY 4.0).
+
+## Support the project
+
+npme is free and open source. If it saves you time, you can support its development:
+
+- [GitHub Sponsors](https://github.com/sponsors/niclas3332)
+- [PayPal](https://www.paypal.com/paypalme/niclas3332)
 
 ## License
 
