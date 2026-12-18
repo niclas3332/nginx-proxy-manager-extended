@@ -261,6 +261,33 @@ func TestRenderHTTP3(t *testing.T) {
 	}
 }
 
+// HTTP/3 connection coalescing: a request for a host without a QUIC listen (the admin host, HTTP/2 off) that arrives on
+// another host's QUIC connection gets 421, so the browser retries over its own TCP connection; the same for a Host that
+// matches no server.
+func TestRenderHTTP3CoalescingGuard(t *testing.T) {
+	a := proxyHost(idA, "10.0.0.5")
+	a.Domains, a.CertificateID, a.TLS = []string{"*.example.com"}, "cert-1", hosts.TLSOptions{HTTP2: true} // covers the admin
+	off := proxyHost(idB, "10.0.0.6")
+	off.Domains, off.CertificateID = []string{"off.example.com"}, "cert-1" // HTTP/2 off: no QUIC
+	admin := proxyHost("0190ab12-0000-7000-8000-00000000000d", "")
+	admin.Kind, admin.Proxy, admin.Domains, admin.CertificateID = hosts.KindAdmin, nil, []string{"npme.example.com"}, "cert-1"
+	st := hosts.State{Hosts: []hosts.Host{a, off, admin}, ReadyCerts: map[string]bool{"cert-1": true}}
+	o := opts()
+	o.HTTP3, o.AdminSocket = true, "/run/npme/admin/admin.sock"
+	conf := string(mustRender(t, st, o)["nginx.conf"])
+	guard := "        listen 8443 quic;\n        listen [::]:8443 quic;\n        server_name off.example.com npme.example.com;\n" +
+		"        set $npme_host \"\";\n        ssl_reject_handshake on;\n        return 421;\n"
+	mustContain(t, "nginx.conf", conf, guard)
+	if strings.Count(conf, "return 421;") != 2 { // the guard and the default TLS server
+		t.Errorf("want 421 in the guard and the default TLS server:\n%s", conf)
+	}
+
+	o.HTTP3 = false
+	if conf := string(mustRender(t, st, o)["nginx.conf"]); strings.Contains(conf, "quic") || strings.Count(conf, "return 421;") != 1 {
+		t.Errorf("HTTP3=false: want no guard, only the default server's 421:\n%s", conf)
+	}
+}
+
 func TestRenderACMEAndProto(t *testing.T) {
 	h := proxyHost(idA, "10.0.0.5")
 	h.Network = hosts.NetworkPolicy{Mode: "local", Deny: "404"}

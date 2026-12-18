@@ -153,7 +153,27 @@ http {
         server_name _;
         set $npme_host "";
         ssl_reject_handshake on;
+        # reached only by a request whose Host matches no server on a connection made for another name (a browser
+        # reuses a connection when the certificate covers both): 421 makes the browser retry on its own connection
+        return 421;
     }
+{{- if and .HTTP3 .H3Guard}}
+
+    # HTTP/3 connection coalescing: a browser may send a request for one of these names over the QUIC connection of
+    # another host whose certificate covers it. These hosts have no QUIC listen (the admin host never has one), so
+    # nginx would pick a wildcard QUIC host or the default server; 421 makes the browser retry over its own TCP
+    # connection. A QUIC handshake for these names is rejected, so the browser uses TCP.
+    server {
+        listen {{.HTTPSPort}} quic;
+{{- if .IPv6}}
+        listen [::]:{{.HTTPSPort}} quic;
+{{- end}}
+        server_name {{.H3Guard}};
+        set $npme_host "";
+        ssl_reject_handshake on;
+        return 421;
+    }
+{{- end}}
 
     include {{.GenDir}}/http/*.conf;
 }

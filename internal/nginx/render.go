@@ -155,6 +155,9 @@ type mainView struct {
 	ACMERoot       string
 	Geos           []geoView
 	TrustedProxies []string // union of the CIDRs of all enabled proxy profiles
+	// H3Guard are the domains of every rendered HTTP host without a QUIC listen (Options.HTTP3 only), joined for
+	// server_name: see the guard server in nginx.conf.tmpl.
+	H3Guard string
 }
 
 // tlsView is the HTTPS part of a server block, set only for hosts with a ready certificate.
@@ -362,6 +365,7 @@ type renderer struct {
 	networks map[string]*hosts.Network
 	files    Files
 	geos     []geoView
+	h3Guard  []string // domains of hosts without a QUIC listen
 }
 
 // Render turns the state into nginx config files. Disabled hosts are not rendered.
@@ -406,7 +410,8 @@ func Render(st hosts.State, o Options) (Files, error) {
 		return nil, err
 	}
 	var buf bytes.Buffer
-	if err := tmpl.ExecuteTemplate(&buf, "nginx.conf.tmpl", mainView{Options: o, ACMERoot: o.ACMEWebroot, Geos: r.geos, TrustedProxies: trusted}); err != nil {
+	if err := tmpl.ExecuteTemplate(&buf, "nginx.conf.tmpl", mainView{Options: o, ACMERoot: o.ACMEWebroot, Geos: r.geos, TrustedProxies: trusted,
+		H3Guard: strings.Join(r.h3Guard, " ")}); err != nil {
 		return nil, err
 	}
 	r.files["nginx.conf"] = buf.Bytes()
@@ -482,6 +487,9 @@ func (r *renderer) renderHost(h hosts.Host) error {
 				v.Listens = append(v.Listens, a+" quic")
 			}
 		}
+	}
+	if r.o.HTTP3 && (v.TLS == nil || !v.TLS.HTTP3) {
+		r.h3Guard = append(r.h3Guard, h.Domains...)
 	}
 
 	var err error
