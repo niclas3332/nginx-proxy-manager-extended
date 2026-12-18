@@ -234,6 +234,7 @@ func scanFinding(sc scanner) (Finding, error) {
 			return Finding{}, fmt.Errorf("finding %s: %w", f.ID, err)
 		}
 	}
+	f.TargetID, f.Preview = SplitKey(f.TargetID)
 	f.Malicious, f.Dev = mal != 0, dev != 0
 	f.PublishedAt, f.FirstSeenAt, f.LastSeenAt, f.ResolvedAt = fromMillis(pub), fromMillis(first), fromMillis(last), fromMillis(res)
 	return f, nil
@@ -275,7 +276,7 @@ func findingKey(f Finding) string {
 	return f.Ecosystem + "\x00" + f.Package + "\x00" + f.VulnID
 }
 
-// ApplyFindings makes current the open set of the target: new findings are inserted, known ones updated (a resolved one is
+// ApplyFindings makes current the open set of the target (id = the stored target ID, PreviewKey for a preview): new findings are inserted, known ones updated (a resolved one is
 // reopened and keeps its ID and first_seen), open ones missing from current are resolved at now.
 func (r *Repo) ApplyFindings(ctx context.Context, q hosts.DBTX, kind, id string, current []Finding, now time.Time) ([]Finding, int, error) {
 	existing, err := r.queryFindings(ctx, q, `WHERE target_kind = ? AND target_id = ?`, kind, id)
@@ -351,8 +352,13 @@ func (r *Repo) ListFindings(ctx context.Context, q hosts.DBTX, f FindingFilter) 
 	if f.Kind != "" {
 		where, args = append(where, "target_kind = ?"), append(args, f.Kind)
 	}
-	if f.TargetID != "" {
+	switch {
+	case f.TargetID != "" && f.Previews:
+		where, args = append(where, "(target_id = ? OR target_id LIKE ?)"), append(args, f.TargetID, f.TargetID+":%")
+	case f.TargetID != "":
 		where, args = append(where, "target_id = ?"), append(args, f.TargetID)
+	case !f.Previews:
+		where = append(where, "target_id NOT LIKE '%:%'")
 	}
 	switch f.Status {
 	case "resolved":
@@ -407,7 +413,7 @@ func (r *Repo) ListFindings(ctx context.Context, q hosts.DBTX, f FindingFilter) 
 	return out, more, nil
 }
 
-// OpenCounts returns "<kind>:<id>" -> severity -> number of open findings.
+// OpenCounts returns "<kind>:<stored target id>" -> severity -> number of open findings (previews under PreviewKey).
 func (r *Repo) OpenCounts(ctx context.Context, q hosts.DBTX) (map[string]map[string]int, error) {
 	rows, err := q.QueryContext(ctx, r.s.Rebind(`SELECT target_kind, target_id, severity, COUNT(*) FROM sec_findings WHERE resolved_at = 0 GROUP BY target_kind, target_id, severity`))
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
@@ -13,12 +14,31 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/osv"
 )
 
-// Target is a site or app that can be scanned (from Targets.ListTargets).
+// Target is a site or app, or a preview of one, that can be scanned (from Targets.ListTargets).
 type Target struct {
-	Kind, ID, Name          string
+	Kind, ID, Name          string // ID and Name of the site or app (also for a preview)
+	Preview                 string // slug of the preview; "" = production
 	VersionID, VersionLabel string // "" = no active version
 	Dir                     string // version root for FindDir
 	HostIDs                 []string
+}
+
+// storeID is the target_id of the target's rows in sec_targets and sec_findings.
+func (t Target) storeID() string { return PreviewKey(t.ID, t.Preview) }
+
+// PreviewKey is the stored target ID of preview slug of target id: "<id>:<slug>" (id when slug is empty). Site and
+// app IDs are UUIDs, so they never hold ":".
+func PreviewKey(id, slug string) string {
+	if slug == "" {
+		return id
+	}
+	return id + ":" + slug
+}
+
+// SplitKey splits a stored target ID into the target ID and the preview slug ("" = production).
+func SplitKey(key string) (id, slug string) {
+	id, slug, _ = strings.Cut(key, ":")
+	return id, slug
 }
 
 type Targets interface {
@@ -55,6 +75,7 @@ type StoredInventory struct {
 
 type Finding struct {
 	ID, TargetKind, TargetID, Ecosystem, Package, VulnID string
+	Preview                                              string // slug of the preview; "" = production
 	Versions, Aliases, Lockfiles                         []string
 	Summary, Severity                                    string
 	Score                                                float64
@@ -67,6 +88,7 @@ type FindingFilter struct {
 	Kind, TargetID, MinSeverity, Status string // Status: open|resolved|all (empty = open)
 	Package                             string // case-insensitive part of the package name
 	IncludeDev                          bool
+	Previews                            bool // also findings of previews (TargetID matches their target too)
 	Limit                               int
 	Allow                               func(kind, id string) bool // nil = all
 }

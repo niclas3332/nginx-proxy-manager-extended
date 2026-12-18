@@ -4,6 +4,7 @@ import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import type { SecurityFinding } from "./api";
 import { FindingDialog } from "./FindingDialog";
+import { targetLabel } from "./model";
 import { SeverityBadge } from "./SeverityBadge";
 
 /** The CVE alias shown next to a GHSA/MAL ID (the first one that starts with CVE-). */
@@ -59,7 +60,7 @@ export function FindingsTable({ findings }: { findings: SecurityFinding[] }) {
                   <span title={formatDateTime(f.first_seen_at)}>{formatRelative(f.first_seen_at)}</span>
                 </TD>
                 <TD className="hidden align-top text-[13px] sm:table-cell">
-                  {f.target.name || <span className="text-muted">deleted</span>}
+                  {f.target.name ? targetLabel(f.target.name, f.preview) : <span className="text-muted">deleted</span>}
                   <span className="block text-xs text-muted">{f.target.kind === "app" ? "App" : "Site"}</span>
                 </TD>
               </TR>

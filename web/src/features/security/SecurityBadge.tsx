@@ -11,7 +11,7 @@ import { severityBadgeTone } from "./SeverityBadge";
  */
 export function SecurityBadge({ kind, id }: { kind: "site" | "app"; id: string }) {
   const overview = useSecurityOverview();
-  const target = overview.data?.targets?.find((t) => t.kind === kind && t.id === id);
+  const target = overview.data?.targets?.find((t) => t.kind === kind && t.id === id && !t.preview);
   if (!target) return null;
   const n = totalCount(target.counts);
   const worst = highestSeverity(target.counts);

@@ -98,12 +98,14 @@ export function SecurityPage() {
   const min = (minOptions.some((o) => o.value === params.get("min")) ? params.get("min") : "any") as Min | "any";
   const status = (statusOptions.some((o) => o.value === params.get("status")) ? params.get("status") : "open") as FindingFilter["status"];
   const includeDev = params.get("dev") !== "0";
+  const includePreviews = params.get("previews") === "1";
   const pkg = params.get("q") ?? "";
   const deferredPkg = useDeferredValue(pkg.trim());
   const findings = useSecurityFindings(
     {
       status,
       include_dev: includeDev,
+      previews: includePreviews,
       ...(targetValue && { target: targetValue }),
       ...(min !== "any" && { min_severity: min }),
       ...(deferredPkg && { package: deferredPkg }),
@@ -114,6 +116,7 @@ export function SecurityPage() {
   const canScan = can("sites:deploy", "site", "*") || can("apps:deploy", "app", "*");
   const o = overview.data;
   const scanDisabled = !o || o.forced_off || !o.enabled || (o.targets ?? []).length === 0;
+  const hasPreviews = (o?.targets ?? []).some((t) => t.preview);
   const onScan = () =>
     scan.mutate([], {
       onSuccess: (res) => {
@@ -124,7 +127,7 @@ export function SecurityPage() {
     });
 
   const counts = o?.counts;
-  const selectedName = targetValue ? ((o?.targets ?? []).find((t) => `${t.kind}:${t.id}` === targetValue)?.name ?? target?.id) : null;
+  const selectedName = targetValue ? ((o?.targets ?? []).find((t) => !t.preview && `${t.kind}:${t.id}` === targetValue)?.name ?? target?.id) : null;
   return (
     <>
       <PageHeader
@@ -170,10 +173,18 @@ export function SecurityPage() {
           <div className="space-y-8">
             <Banners o={d} />
             <section aria-labelledby={`${searchId}-targets`} className="space-y-3">
-              <h2 id={`${searchId}-targets`} className="text-[15px] font-semibold">
-                Sites and apps
-              </h2>
-              <TargetsTable targets={d.targets ?? []} selected={targetValue} onSelect={(v) => set("target", v === targetValue ? null : v)} />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 id={`${searchId}-targets`} className="text-[15px] font-semibold">
+                  Sites and apps
+                </h2>
+                {hasPreviews && (
+                  <label className="flex items-center gap-2 text-sm">
+                    <Checkbox checked={includePreviews} onCheckedChange={(c) => set("previews", c === true ? "1" : null)} />
+                    Include previews
+                  </label>
+                )}
+              </div>
+              <TargetsTable targets={(d.targets ?? []).filter((t) => includePreviews || !t.preview)} selected={targetValue} onSelect={(v) => set("target", v === targetValue ? null : v)} />
             </section>
             <section aria-labelledby={`${searchId}-findings`} className="space-y-3">
               <h2 id={`${searchId}-findings`} className="text-[15px] font-semibold">

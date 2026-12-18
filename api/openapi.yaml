@@ -8950,6 +8950,9 @@ components:
           type: boolean
         package:
           type: string
+        preview:
+          description: Slug of the preview whose version has the finding; empty for the site or app itself
+          type: string
         published_at:
           format: date-time
           type: string
@@ -8982,6 +8985,7 @@ components:
       required:
         - id
         - target
+        - preview
         - ecosystem
         - package
         - versions
@@ -9147,6 +9151,7 @@ components:
           $ref: "#/components/schemas/SecurityCountsBody"
           description: Open findings by severity
         id:
+          description: ID of the site or app (also for a preview)
           type: string
         kind:
           description: site or app
@@ -9178,11 +9183,14 @@ components:
           description: Packages of the live version
           format: int64
           type: integer
+        preview:
+          description: Slug of the preview; empty for the site or app itself. Previews send no event and are not counted in the totals.
+          type: string
         status:
           description: pending, ok, no_version, no_lockfile, failed or disabled
           type: string
         version_id:
-          description: The live version; empty when nothing is deployed
+          description: "The live version (of a preview: the version it shows); empty when nothing is deployed"
           type: string
         version_label:
           examples:
@@ -9192,6 +9200,7 @@ components:
         - kind
         - id
         - name
+        - preview
         - version_id
         - version_label
         - status
@@ -18483,7 +18492,7 @@ paths:
         - scanner
   /api/v1/security:
     get:
-      description: The sites and apps the caller has sites:read or apps:read on, with the scan state, the lockfiles and the open findings by severity of their live version, and the totals of these targets. npme checks the packages of the live versions against OSV.dev once a day, 10 s after a deploy and on scan-security.
+      description: The sites and apps the caller has sites:read or apps:read on, with the scan state, the lockfiles and the open findings by severity of their live version, and the totals of these targets. npme checks the packages of the live versions against OSV.dev once a day, 10 s after a deploy and on scan-security. Previews that show a version are listed after their site or app (field preview) and are not counted in the totals.
       operationId: get-security-overview
       responses:
         "200":
@@ -18506,7 +18515,7 @@ paths:
         - security
   /api/v1/security/findings:
     get:
-      description: Known vulnerabilities in the packages of the live versions, worst first. Lists the findings of the sites and apps the caller has sites:read or apps:read on; a target filter the caller cannot see is 404 site_not_found or app_not_found.
+      description: Known vulnerabilities in the packages of the live versions, worst first; with previews=true also those of the previews (field preview). Lists the findings of the sites and apps the caller has sites:read or apps:read on; a target filter the caller cannot see is 404 site_not_found or app_not_found.
       operationId: list-security-findings
       parameters:
         - description: "Only findings of this target: site:<id or name> or app:<id or name>"
@@ -18550,6 +18559,13 @@ paths:
           schema:
             default: true
             description: Include findings in development-only packages (default true)
+            type: boolean
+        - description: "Include findings of previews (default false: only the sites and apps themselves)"
+          explode: false
+          in: query
+          name: previews
+          schema:
+            description: "Include findings of previews (default false: only the sites and apps themselves)"
             type: boolean
         - description: Only packages whose name contains this text (case-insensitive)
           explode: false
@@ -18676,6 +18692,14 @@ paths:
           required: true
           schema:
             description: ID or name of the site or app
+            maxLength: 64
+            type: string
+        - description: "Slug of a preview: its packages instead of those of the live version"
+          explode: false
+          in: query
+          name: preview
+          schema:
+            description: "Slug of a preview: its packages instead of those of the live version"
             maxLength: 64
             type: string
         - description: Only packages whose name contains this text (case-insensitive)

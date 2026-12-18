@@ -6,11 +6,11 @@ import { useSecurityOverview } from "./api";
 import { highestSeverity, severityRank, severities, totalCount, asSeverity } from "./model";
 import { SeverityBadge } from "./SeverityBadge";
 
-/** Dashboard card: open findings by severity and the three targets with the worst ones; hidden without targets. */
+/** Dashboard card: open findings by severity and the three targets with the worst ones (no previews); hidden without targets. */
 export function SecurityCard() {
   const overview = useSecurityOverview();
   const o = overview.data;
-  const targets = o?.targets ?? [];
+  const targets = (o?.targets ?? []).filter((t) => !t.preview);
   if (!o || targets.length === 0) return null;
   const worst = targets
     .map((t) => ({ t, s: highestSeverity(t.counts) }))

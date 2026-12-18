@@ -499,16 +499,20 @@ func TestSitesService(t *testing.T) {
 			len(ready[0].Files) != 1 || ready[0].Files[0].Path != "package-lock.json" {
 			t.Fatalf("deploy with lockfiles: %+v", ready)
 		}
-		for name, o := range map[string]DeployOptions{
-			"preview": {Source: SourceGit, PreviewSlug: "feat", Activate: true, Lockfiles: lock},
-			"dry run": {Source: SourceUpload, Activate: true, DryRun: true},
-		} {
-			if _, err := svc.Deploy(ctx, actor, "locks", bytes.NewReader(site(name)), o); err != nil {
-				t.Fatal(err)
-			}
-			if calls, _ := h.take(); len(calls) != 0 {
-				t.Fatalf("%s: %v", name, calls)
-			}
+		// A preview version is reported too (P17b), never as a change of the live version.
+		pres, err := svc.Deploy(ctx, actor, "locks", bytes.NewReader(site("preview")), DeployOptions{Source: SourceGit, PreviewSlug: "feat", Activate: true, Lockfiles: lock})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if calls, ready := h.take(); !slices.Equal(calls, []string{"ready " + pres.Version.ID}) || ready[0].Preview != "feat" || ready[0].Dir != "" ||
+			len(ready[0].Files) != 1 {
+			t.Fatalf("preview: %v %+v", calls, ready)
+		}
+		if _, err := svc.Deploy(ctx, actor, "locks", bytes.NewReader(site("dry run")), DeployOptions{Source: SourceUpload, Activate: true, DryRun: true}); err != nil {
+			t.Fatal(err)
+		}
+		if calls, _ := h.take(); len(calls) != 0 {
+			t.Fatalf("dry run: %v", calls)
 		}
 	})
 

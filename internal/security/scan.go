@@ -44,8 +44,9 @@ const (
 
 func targetKey(kind, id string) string { return kind + ":" + id }
 
-// handleHook runs one queued hook: VersionReady records the inventory of the version and makes the target due;
-// TargetChanged makes the target due, or removes its rows when ListTargets no longer has it.
+// handleHook runs one queued hook: VersionReady records the inventory of the version and makes the target (op.id is
+// the stored ID: PreviewKey for a preview) due; TargetChanged makes the target due, or removes its rows when
+// ListTargets no longer has it.
 func (s *Service) handleHook(ctx context.Context, op hookOp) error {
 	if op.version != nil {
 		if err := s.recordInventory(ctx, *op.version); err != nil {
@@ -57,7 +58,7 @@ func (s *Service) handleHook(ctx context.Context, op hookOp) error {
 	if err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(list, func(t Target) bool { return t.Kind == op.kind && t.ID == op.id }) {
+	if !slices.ContainsFunc(list, func(t Target) bool { return t.Kind == op.kind && t.storeID() == op.id }) {
 		if err := s.deleteTarget(ctx, op.kind, op.id); err != nil {
 			return err
 		}
@@ -69,7 +70,9 @@ func (s *Service) handleHook(ctx context.Context, op hookOp) error {
 
 // recordInventory stores the inventory of a new version: from the build's lockfiles (origin build) or from the
 // version files (origin files). A build inventory is never replaced by a files one (preflight R21). Build lockfiles
-// come from the commit tree, not from the served version, so they never get the "served publicly" note.
+// come from the commit tree, not from the served version, so they never get the "served publicly" note. The
+// inventory is stored under the target's own ID also for a preview version: a promoted preview version keeps it when
+// the preview's rows are deleted.
 func (s *Service) recordInventory(ctx context.Context, v lockfile.VersionInfo) error {
 	origin := originBuild
 	var inv lockfile.Inventory
@@ -158,7 +161,7 @@ func (s *Service) tick(ctx context.Context) error {
 	}
 	listed := make(map[string]bool, len(list))
 	for _, t := range list {
-		listed[targetKey(t.Kind, t.ID)] = true
+		listed[targetKey(t.Kind, t.storeID())] = true
 	}
 	byKey := make(map[string]TargetState, len(states))
 	for _, st := range states {
@@ -183,10 +186,10 @@ func (s *Service) tick(ctx context.Context) error {
 	now := s.now()
 	var due []Target
 	for _, t := range list {
-		k := targetKey(t.Kind, t.ID)
-		st, ok := byKey[k]
-		// A disabled target is due at once when scanning is on again (env switched back on with a restart).
-		if all || forced[k] || !ok || st.VersionID != t.VersionID || !st.NextScanAt.After(now) || (on && st.Status == StatusDisabled) {
+		st, ok := byKey[targetKey(t.Kind, t.storeID())]
+		// A disabled target is due at once when scanning is on again (env switched back on with a restart). ScanNow
+		// of a site or app also scans its previews.
+		if all || forced[targetKey(t.Kind, t.ID)] || !ok || st.VersionID != t.VersionID || !st.NextScanAt.After(now) || (on && st.Status == StatusDisabled) {
 			due = append(due, t)
 		}
 	}
@@ -233,7 +236,7 @@ func (s *Service) pass(ctx context.Context, due []Target) error {
 
 	works := make([]*work, 0, len(due))
 	for _, t := range due {
-		w := &work{t: t, prev: prev[targetKey(t.Kind, t.ID)], status: StatusOK}
+		w := &work{t: t, prev: prev[targetKey(t.Kind, t.storeID())], status: StatusOK}
 		works = append(works, w)
 		if t.VersionID == "" {
 			w.status = StatusNoVersion
@@ -249,7 +252,7 @@ func (s *Service) pass(ctx context.Context, due []Target) error {
 				return ctx.Err()
 			}
 			// one broken target must not stop the pass for the others (it is retried with the failure backoff)
-			s.log.Error("reading the inventory of a target failed", "target_kind", t.Kind, "target_id", t.ID, "error", err)
+			s.log.Error("reading the inventory of a target failed", "target_kind", t.Kind, "target_id", t.storeID(), "error", err)
 			w.status, w.lastErr = StatusFailed, errInventory
 			continue
 		}
@@ -266,7 +269,7 @@ func (s *Service) pass(ctx context.Context, due []Target) error {
 	if s.forcedOff || !set.Enabled {
 		for _, w := range works {
 			st := w.prev
-			st.Kind, st.ID, st.VersionID = w.t.Kind, w.t.ID, w.t.VersionID
+			st.Kind, st.ID, st.VersionID = w.t.Kind, w.t.storeID(), w.t.VersionID
 			st.Status, st.Packages, st.Note, st.LastError, st.Failures = StatusDisabled, len(w.inv.Packages), "", "", 0
 			st.NextScanAt = start.Add(successPeriod)
 			if err := s.repo.PutTargetState(ctx, s.st.DB, st); err != nil {
@@ -316,7 +319,13 @@ func (s *Service) pass(ctx context.Context, due []Target) error {
 	}
 
 	for _, w := range works {
-		st := TargetState{Kind: w.t.Kind, ID: w.t.ID, VersionID: w.t.VersionID, Packages: len(w.inv.Packages), LastScanAt: start}
+		st := TargetState{Kind: w.t.Kind, ID: w.t.storeID(), VersionID: w.t.VersionID, Packages: len(w.inv.Packages), LastScanAt: start}
+		// Previews are not counted in the metrics and send no event.
+		count := func(result string) {
+			if w.t.Preview == "" {
+				s.countScan(result)
+			}
+		}
 		markFailed := func(lastErr string) error {
 			st.Status, st.LastError, st.Note = StatusFailed, lastErr, ""
 			st.LastSuccessAt = w.prev.LastSuccessAt
@@ -325,7 +334,7 @@ func (s *Service) pass(ctx context.Context, due []Target) error {
 			if err := s.repo.PutTargetState(ctx, s.st.DB, st); err != nil {
 				return err
 			}
-			s.countScan("failed")
+			count("failed")
 			return nil
 		}
 		failed := w.status == StatusFailed || (w.needsOSV && osvErr != "")
@@ -360,16 +369,18 @@ func (s *Service) pass(ctx context.Context, due []Target) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			s.log.Error("storing the scan of a target failed", "target_kind", w.t.Kind, "target_id", w.t.ID, "error", err)
+			s.log.Error("storing the scan of a target failed", "target_kind", w.t.Kind, "target_id", w.t.storeID(), "error", err)
 			if err := markFailed(errStoreResults); err != nil {
 				return err
 			}
 			continue
 		}
-		s.countScan("ok")
+		count("ok")
 		// Published right after the commit (Publish only enqueues): a later error or a cancel of this pass must not
 		// lose the event, because the next pass no longer sees these findings as new.
-		s.publish(w.t, added, set, start)
+		if w.t.Preview == "" {
+			s.publish(w.t, added, set, start)
+		}
 	}
 	return nil
 }
@@ -383,7 +394,7 @@ func (s *Service) apply(ctx context.Context, t Target, current []Finding, partia
 	}
 	defer func() { _ = tx.Rollback() }()
 	if partial {
-		open, err := s.repo.OpenFindings(ctx, tx, t.Kind, t.ID)
+		open, err := s.repo.OpenFindings(ctx, tx, t.Kind, t.storeID())
 		if err != nil {
 			return nil, err
 		}
@@ -397,7 +408,7 @@ func (s *Service) apply(ctx context.Context, t Target, current []Finding, partia
 			}
 		}
 	}
-	added, _, err := s.repo.ApplyFindings(ctx, tx, t.Kind, t.ID, current, now)
+	added, _, err := s.repo.ApplyFindings(ctx, tx, t.Kind, t.storeID(), current, now)
 	if err != nil {
 		return nil, err
 	}

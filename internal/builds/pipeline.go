@@ -74,8 +74,8 @@ type Target struct {
 // Handoff stores the packed output as a version of the target (Ruling 11). The tar must be read to its end, or the
 // call must return (the pipeline then fails the writer). An error for which the target service published its
 // *.deploy_failed already is marked with apps.MarkEventSent (the builds service then publishes none). lockfiles are
-// the lockfiles of the commit tree for the security scan (P15); nil for preview builds and when the tree has none
-// (the version's own files are read then, e.g. node_modules/.package-lock.json of an app).
+// the lockfiles of the commit tree for the security scan (P15; also for preview builds, P17b); nil when the tree has
+// none (the version's own files are read then, e.g. node_modules/.package-lock.json of an app).
 type Handoff interface {
 	DeploySite(ctx context.Context, b Build, siteID string, tar io.Reader, activate bool, lockfiles []lockfile.File) (versionID string, err error)
 	// DeployApp uploads a prebuilt version and waits for the switch (WaitDeploy) when activate is set.
@@ -165,7 +165,7 @@ type run struct {
 	ws              Workspace
 	wsReady         bool
 	nodeDir, phpDir string
-	lockfiles       []lockfile.File // of the commit tree; nil for preview builds and when the tree has none
+	lockfiles       []lockfile.File // of the commit tree; nil when the tree has none
 
 	errTimeout, errDisk error
 }
@@ -266,9 +266,7 @@ func (r *run) execute(ctx context.Context, remote gitsrc.Remote) (Stage, error) 
 	if err != nil {
 		return StageFetch, err
 	}
-	if r.b.PreviewSlug == "" {
-		r.readLockfiles(snap.FS, plan)
-	}
+	r.readLockfiles(snap.FS, plan)
 	if s, ok := readText(snap.FS, ".gitattributes"); ok && strings.Contains(s, "filter=lfs") {
 		r.log.Note(StageFetch, "note: Git LFS is not supported; LFS files are deployed as pointer files")
 	}

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -839,18 +840,16 @@ func (s *Service) storeVersion(ctx context.Context, a Actor, site Site, f *os.Fi
 	// The version is stored: prune and the event's host list must not stop when the request ends now.
 	ctx = context.WithoutCancel(ctx)
 	s.storage.Add(v.SizeBytes)
-	if v.PreviewSlug == "" {
-		// P15 Ruling 1: only production versions; Dir only when the deploy brought no lockfiles of its own.
-		// Queued right after the commit (the hooks only enqueue), so a scan pass never sees the new live version
-		// without its inventory while current is swapped and old versions are pruned.
-		info := lockfile.VersionInfo{TargetKind: lockfile.KindSite, TargetID: site.ID, VersionID: v.ID, Files: o.Lockfiles}
-		if o.Lockfiles == nil {
-			info.Dir = final
-		}
-		s.lockHook.VersionReady(info)
-		if o.Activate {
-			s.lockHook.TargetChanged(lockfile.KindSite, site.ID)
-		}
+	// Production and preview versions (P17b); Dir only when the deploy brought no lockfiles of its own. Queued right
+	// after the commit (the hooks only enqueue), so a scan pass never sees the new live version without its
+	// inventory while current is swapped and old versions are pruned.
+	info := lockfile.VersionInfo{TargetKind: lockfile.KindSite, TargetID: site.ID, VersionID: v.ID, Preview: v.PreviewSlug, Files: o.Lockfiles}
+	if o.Lockfiles == nil {
+		info.Dir = final
+	}
+	s.lockHook.VersionReady(info)
+	if o.Activate {
+		s.lockHook.TargetChanged(lockfile.KindSite, site.ID)
 	}
 	var swapErr error
 	if o.Activate {
@@ -1113,6 +1112,37 @@ func (s *Service) Previews(ctx context.Context, ref string) ([]Preview, error) {
 		return nil, err
 	}
 	return s.repo.Previews(ctx, s.st.DB, site.ID)
+}
+
+// PreviewVersion is the version a preview of a site or app shows (the security scan lists them).
+type PreviewVersion struct {
+	TargetID, Slug, VersionID, VersionLabel string // VersionLabel "#<number> <label>"
+}
+
+// ListPreviewVersions lists the previews of every site that show a version.
+func (s *Service) ListPreviewVersions(ctx context.Context) ([]PreviewVersion, error) {
+	pl, err := s.repo.AllPreviews(ctx, s.st.DB)
+	if err != nil {
+		return nil, err
+	}
+	all, err := s.repo.AllVersions(ctx, s.st.DB)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]Version, len(all))
+	for _, v := range all {
+		byID[v.ID] = v
+	}
+	out := make([]PreviewVersion, 0, len(pl))
+	for _, p := range pl {
+		v, ok := byID[p.VersionID]
+		if !ok || v.SiteID != p.SiteID {
+			continue
+		}
+		out = append(out, PreviewVersion{TargetID: p.SiteID, Slug: p.Slug, VersionID: v.ID,
+			VersionLabel: strings.TrimSpace(fmt.Sprintf("#%d %s", v.Number, v.Label))})
+	}
+	return out, nil
 }
 
 // SetPreview points <site>/previews/<slug> at the version (a link swap like `current`) and replaces the row. The

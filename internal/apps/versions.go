@@ -511,15 +511,16 @@ func (s *Service) runBuild(j buildJob) {
 	s.finishDeploy(a.ID, v.ID, nil, j.release)
 }
 
-// versionReady tells the lockfile hook about a version that became ready (P15). Preview versions are never reported
-// (P15 Ruling 1). The version's app folder is read only when the deploy brought no lockfiles of its own.
+// versionReady tells the lockfile hook about a version that became ready (P15), also a preview version (P17b). The
+// version's app folder (a preview's own copy for a preview version) is read only when the deploy brought no lockfiles
+// of its own.
 func (s *Service) versionReady(a App, v Version, lockfiles []lockfile.File) {
-	if v.PreviewSlug != "" {
-		return
-	}
-	info := lockfile.VersionInfo{TargetKind: lockfile.KindApp, TargetID: a.ID, VersionID: v.ID, Files: lockfiles}
+	info := lockfile.VersionInfo{TargetKind: lockfile.KindApp, TargetID: a.ID, VersionID: v.ID, Preview: v.PreviewSlug, Files: lockfiles}
 	if lockfiles == nil {
 		info.Dir = filepath.Join(s.layout.VersionDir(a.ID, v.ID), "app")
+		if v.PreviewSlug != "" {
+			info.Dir = filepath.Join(s.layout.PreviewDirs(a.ID, v.PreviewSlug, v.ID).Version, "app")
+		}
 	}
 	s.lockHook.VersionReady(info)
 }

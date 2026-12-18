@@ -6,15 +6,16 @@ import { Input } from "../../components/ui/input";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatNumber } from "../../lib/format";
 import { useSecurityPackages } from "./api";
+import { targetLabel } from "./model";
 
 /** The packages npme read from the lockfiles of the live version of one target, with a name search. */
-export function PackagesDialog({ target, onClose }: { target: { kind: "site" | "app"; id: string; name: string }; onClose: () => void }) {
+export function PackagesDialog({ target, onClose }: { target: { kind: "site" | "app"; id: string; name: string; preview: string }; onClose: () => void }) {
   const [q, setQ] = useState("");
   const deferred = useDeferredValue(q.trim());
-  const packages = useSecurityPackages(target.kind, target.id, deferred);
+  const packages = useSecurityPackages(target.kind, target.id, target.preview, deferred);
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent wide title={`Packages of ${target.name}`} description="Ecosystem, name and version of every package in the lockfiles of the live version.">
+      <DialogContent wide title={`Packages of ${targetLabel(target.name, target.preview)}`} description="Ecosystem, name and version of every package in the lockfiles of the live version.">
         <Input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search packages" aria-label="Search packages" className="mb-3" />
         <QueryState query={packages} empty={null} isEmpty={() => false}>
           {(res) => {

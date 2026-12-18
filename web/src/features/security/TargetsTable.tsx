@@ -7,7 +7,7 @@ import { cn } from "../../lib/cn";
 import { formatDateTime, formatNumber, formatRelative } from "../../lib/format";
 import type { SecurityTarget } from "./api";
 import { PackagesDialog } from "./PackagesDialog";
-import { severities } from "./model";
+import { severities, targetLabel } from "./model";
 import { SeverityBadge } from "./SeverityBadge";
 
 const statusLabels: Record<string, string> = {
@@ -45,26 +45,29 @@ export function TargetsTable({ targets, selected, onSelect }: { targets: Securit
         </THead>
         <TBody>
           {targets.map((t) => {
+            // A preview row selects its site or app (with "Include previews" the findings list covers the previews then).
             const value = `${t.kind}:${t.id}`;
             const lockfiles = t.lockfiles ?? [];
+            const label = targetLabel(t.name, t.preview);
+            const active = selected === value && !t.preview;
             return (
-              <TR key={value} className={cn(selected === value && "bg-accent-soft/40")}>
+              <TR key={t.preview ? `${value}:${t.preview}` : value} className={cn(active && "bg-accent-soft/40")}>
                 <TD className="max-w-48 align-top">
                   <button
                     type="button"
                     onClick={() => onSelect(value)}
-                    aria-pressed={selected === value}
+                    aria-pressed={active}
                     className="block max-w-full truncate rounded text-left font-medium hover:underline"
                     title="Show the findings of this target"
                   >
-                    {t.name}
+                    {label}
                   </button>
                   <span className="mt-0.5 flex items-center gap-2 text-xs text-muted">
                     {t.kind === "app" ? "App" : "Site"}
                     <Link to={targetPath(t)} className="inline-flex items-center gap-0.5 text-accent hover:underline">
                       Open
                       <ExternalLink className="size-3" aria-hidden />
-                      <span className="sr-only"> {t.name}</span>
+                      <span className="sr-only"> {label}</span>
                     </Link>
                   </span>
                 </TD>
@@ -89,7 +92,7 @@ export function TargetsTable({ targets, selected, onSelect }: { targets: Securit
                   {t.packages > 0 && (
                     <button type="button" onClick={() => setPackages(t)} className="mt-1.5 rounded text-accent hover:underline">
                       Packages ({formatNumber(t.packages)})
-                      <span className="sr-only"> of {t.name}</span>
+                      <span className="sr-only"> of {label}</span>
                     </button>
                   )}
                 </TD>
@@ -116,7 +119,9 @@ export function TargetsTable({ targets, selected, onSelect }: { targets: Securit
           })}
         </TBody>
       </Table>
-      {packages && <PackagesDialog target={{ kind: packages.kind as "site" | "app", id: packages.id, name: packages.name }} onClose={() => setPackages(null)} />}
+      {packages && (
+        <PackagesDialog target={{ kind: packages.kind as "site" | "app", id: packages.id, name: packages.name, preview: packages.preview }} onClose={() => setPackages(null)} />
+      )}
     </>
   );
 }

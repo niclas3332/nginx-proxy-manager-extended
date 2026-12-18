@@ -67,6 +67,11 @@ export function safeLink(url: string): string | null {
   }
 }
 
+/** "shop" or, for a preview, "shop · preview feat-x". */
+export function targetLabel(name: string, preview: string): string {
+  return preview ? `${name} · preview ${preview}` : name;
+}
+
 /** "site:<id>" → {kind, id}; invalid → null. */
 export function parseTarget(v: string | null): { kind: "site" | "app"; id: string } | null {
   if (!v) return null;

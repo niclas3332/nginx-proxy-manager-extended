@@ -156,6 +156,7 @@ func (s *Service) DeployPreview(ctx context.Context, actor Actor, ref, slug, bra
 		s.dropPreviewVersion(ctx, a, p, vid)
 		return Version{}, err
 	}
+	s.versionReady(a, v, o.Lockfiles)
 	s.auditLog(ctx, actor, "app.version_deployed", a.ID, map[string]any{
 		"version_id": v.ID, "number": v.Number, "source": string(v.Source), "source_ref": v.SourceRef, "label": v.Label,
 		"files": v.Files, "size_bytes": v.SizeBytes, "sha256": v.SHA256, "preview_slug": slug,
@@ -200,6 +201,31 @@ func (s *Service) DeployPreview(ctx context.Context, actor Actor, ref, slug, bra
 		return v, fmt.Errorf("the preview did not start: %w", err)
 	}
 	return v, nil
+}
+
+// ListPreviewVersions lists the previews of every app that show a version (the security scan lists them; also outside
+// apps mode).
+func (s *Service) ListPreviewVersions(ctx context.Context) ([]sites.PreviewVersion, error) {
+	ps, err := s.repo.AllPreviews(ctx, s.st.DB)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sites.PreviewVersion, 0, len(ps))
+	for _, p := range ps {
+		if p.VersionID == "" {
+			continue
+		}
+		v, err := s.repo.Version(ctx, s.st.DB, p.AppID, p.VersionID)
+		if errors.Is(err, ErrVersionNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sites.PreviewVersion{TargetID: p.AppID, Slug: p.Slug, VersionID: v.ID,
+			VersionLabel: strings.TrimSpace(fmt.Sprintf("#%d %s", v.Number, v.Label))})
+	}
+	return out, nil
 }
 
 // DeletePreview stops the preview slug of an app, removes its files and its row (its uid slot is free again) and its

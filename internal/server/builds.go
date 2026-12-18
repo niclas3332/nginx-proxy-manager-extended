@@ -191,7 +191,7 @@ func (h buildHandoff) DeployApp(ctx context.Context, b builds.Build, appID strin
 	}
 	defer removeSpool(f)
 	actor := apps.Actor{Principal: buildPrincipal(b), IP: "local"}
-	o := apps.DeployOptions{Source: sites.SourceGit, SourceRef: b.Commit.SHA, Label: buildLabel(b), Prebuilt: true}
+	o := apps.DeployOptions{Source: sites.SourceGit, SourceRef: b.Commit.SHA, Label: buildLabel(b), Prebuilt: true, Lockfiles: lockfiles}
 	if b.PreviewSlug != "" {
 		v, err := h.apps.DeployPreview(ctx, actor, appID, b.PreviewSlug, b.Branch, f, size, sum, o)
 		if err != nil {
@@ -199,7 +199,7 @@ func (h buildHandoff) DeployApp(ctx context.Context, b builds.Build, appID strin
 		}
 		return v.ID, nil
 	}
-	o.Activate, o.Lockfiles = activate, lockfiles // previews above never pass lockfiles (P15 Ruling 1)
+	o.Activate = activate
 	v, err := h.apps.UploadFile(ctx, actor, appID, f, size, sum, o)
 	if err != nil || !activate {
 		return v.ID, err // apps.EventSent tells whether apps published app.deploy_failed

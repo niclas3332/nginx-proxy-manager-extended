@@ -141,9 +141,10 @@ func lockfilesResponse(list []lockfile.Info) []securityLockfileBody {
 
 type securityTargetBody struct {
 	Kind          string                 `json:"kind" doc:"site or app"`
-	ID            string                 `json:"id"`
+	ID            string                 `json:"id" doc:"ID of the site or app (also for a preview)"`
 	Name          string                 `json:"name"`
-	VersionID     string                 `json:"version_id" doc:"The live version; empty when nothing is deployed"`
+	Preview       string                 `json:"preview" doc:"Slug of the preview; empty for the site or app itself. Previews send no event and are not counted in the totals."`
+	VersionID     string                 `json:"version_id" doc:"The live version (of a preview: the version it shows); empty when nothing is deployed"`
 	VersionLabel  string                 `json:"version_label" example:"#3 first release"`
 	Status        string                 `json:"status" doc:"pending, ok, no_version, no_lockfile, failed or disabled"`
 	Note          string                 `json:"note"`
@@ -165,6 +166,7 @@ type securityTargetRefBody struct {
 type securityFindingBody struct {
 	ID              string                `json:"id"`
 	Target          securityTargetRefBody `json:"target"`
+	Preview         string                `json:"preview" doc:"Slug of the preview whose version has the finding; empty for the site or app itself"`
 	Ecosystem       string                `json:"ecosystem" doc:"npm or Packagist"`
 	Package         string                `json:"package"`
 	Versions        []string              `json:"versions" doc:"Installed versions that are affected"`
@@ -186,6 +188,7 @@ type securityFindingBody struct {
 func findingResponse(r *buildResolver, f security.Finding) securityFindingBody {
 	return securityFindingBody{
 		ID: f.ID, Target: securityTargetRefBody{Kind: f.TargetKind, ID: f.TargetID, Name: r.name(builds.TargetKind(f.TargetKind), f.TargetID)},
+		Preview:   f.Preview,
 		Ecosystem: f.Ecosystem, Package: f.Package, Versions: orEmpty(f.Versions), VulnerabilityID: f.VulnID,
 		Aliases: orEmpty(f.Aliases), Summary: f.Summary, Severity: f.Severity, Score: f.Score, FixedVersion: f.FixedVersion,
 		Malicious: f.Malicious, Dev: f.Dev, Lockfiles: orEmpty(f.Lockfiles), PublishedAt: f.PublishedAt,
@@ -293,6 +296,7 @@ type listSecurityFindingsInput struct {
 	MinSeverity string `query:"min_severity" enum:"low,medium,high,critical" doc:"Lowest severity (unknown counts as medium)"`
 	Status      string `query:"status" enum:"open,resolved,all" default:"open" doc:"open (default), resolved (kept 90 days) or all"`
 	IncludeDev  bool   `query:"include_dev" default:"true" doc:"Include findings in development-only packages (default true)"`
+	Previews    bool   `query:"previews" doc:"Include findings of previews (default false: only the sites and apps themselves)"`
 	Package     string `query:"package" maxLength:"214" doc:"Only packages whose name contains this text (case-insensitive)"`
 	Limit       int    `query:"limit" minimum:"1" maximum:"1000" default:"500" doc:"Maximum number of findings"`
 }
@@ -317,10 +321,11 @@ type getSecurityFindingOutput struct {
 }
 
 type listSecurityPackagesInput struct {
-	Kind  string `path:"kind" enum:"site,app"`
-	ID    string `path:"id" maxLength:"64" doc:"ID or name of the site or app"`
-	Q     string `query:"q" maxLength:"214" doc:"Only packages whose name contains this text (case-insensitive)"`
-	Limit int    `query:"limit" minimum:"1" maximum:"5000" default:"1000" doc:"Maximum number of packages"`
+	Kind    string `path:"kind" enum:"site,app"`
+	ID      string `path:"id" maxLength:"64" doc:"ID or name of the site or app"`
+	Preview string `query:"preview" maxLength:"64" doc:"Slug of a preview: its packages instead of those of the live version"`
+	Q       string `query:"q" maxLength:"214" doc:"Only packages whose name contains this text (case-insensitive)"`
+	Limit   int    `query:"limit" minimum:"1" maximum:"5000" default:"1000" doc:"Maximum number of packages"`
 }
 
 type listSecurityPackagesOutput struct {
@@ -374,7 +379,8 @@ func registerSecurity(h huma.API, d Deps) {
 		Summary: "Get the security scan overview", Tags: []string{tag},
 		Description: "The sites and apps the caller has sites:read or apps:read on, with the scan state, the lockfiles and the open " +
 			"findings by severity of their live version, and the totals of these targets. npme checks the packages of the live " +
-			"versions against OSV.dev once a day, 10 s after a deploy and on scan-security.",
+			"versions against OSV.dev once a day, 10 s after a deploy and on scan-security. Previews that show a version are listed " +
+			"after their site or app (field preview) and are not counted in the totals.",
 	}, OpMeta{}, func(ctx context.Context, _ *struct{}) (*getSecurityOverviewOutput, error) {
 		if d.Security == nil {
 			return nil, noSecurity()
@@ -391,7 +397,7 @@ func registerSecurity(h huma.API, d Deps) {
 		b.Targets = make([]securityTargetBody, 0, len(ov.Targets))
 		for _, t := range ov.Targets {
 			b.Targets = append(b.Targets, securityTargetBody{
-				Kind: t.Kind, ID: t.ID, Name: t.Name, VersionID: t.VersionID, VersionLabel: t.VersionLabel, Status: string(t.State.Status),
+				Kind: t.Kind, ID: t.ID, Name: t.Name, Preview: t.Preview, VersionID: t.VersionID, VersionLabel: t.VersionLabel, Status: string(t.State.Status),
 				Note: t.State.Note, Packages: t.State.Packages, Lockfiles: lockfilesResponse(t.Lockfiles), Counts: countsResponse(t.Counts),
 				LastScanAt: t.State.LastScanAt, LastSuccessAt: t.State.LastSuccessAt, NextScanAt: t.State.NextScanAt, LastError: t.State.LastError,
 			})
@@ -402,8 +408,9 @@ func registerSecurity(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "list-security-findings", Method: http.MethodGet, Path: "/api/v1/security/findings",
 		Summary: "List vulnerability findings", Tags: []string{tag},
-		Description: "Known vulnerabilities in the packages of the live versions, worst first. Lists the findings of the sites and apps " +
-			"the caller has sites:read or apps:read on; a target filter the caller cannot see is 404 site_not_found or app_not_found.",
+		Description: "Known vulnerabilities in the packages of the live versions, worst first; with previews=true also those of the " +
+			"previews (field preview). Lists the findings of the sites and apps the caller has sites:read or apps:read on; a target " +
+			"filter the caller cannot see is 404 site_not_found or app_not_found.",
 	}, OpMeta{}, func(ctx context.Context, in *listSecurityFindingsInput) (*listSecurityFindingsOutput, error) {
 		if d.Security == nil {
 			return nil, noSecurity()
@@ -413,7 +420,7 @@ func registerSecurity(h huma.API, d Deps) {
 		}
 		p, _ := authz.FromContext(ctx)
 		f := security.FindingFilter{MinSeverity: in.MinSeverity, Status: in.Status, Package: in.Package, IncludeDev: in.IncludeDev,
-			Limit: in.Limit, Allow: securityAllow(p, accessRead)}
+			Previews: in.Previews, Limit: in.Limit, Allow: securityAllow(p, accessRead)}
 		if in.Target != "" {
 			kind, ref, err := parseSecurityTarget("target", in.Target)
 			if err != nil {
@@ -477,14 +484,14 @@ func registerSecurity(h huma.API, d Deps) {
 		if d.Security == nil {
 			return nil, noSecurity()
 		}
-		if err := checkText("q", in.Q); err != nil {
+		if err := checkText("q", in.Q, "preview", in.Preview); err != nil {
 			return nil, err
 		}
 		id, _, err := securityTarget(ctx, d, in.Kind, in.ID, accessRead)
 		if err != nil {
 			return nil, err
 		}
-		inv, more, err := d.Security.Packages(ctx, in.Kind, id, in.Q, in.Limit)
+		inv, more, err := d.Security.Packages(ctx, in.Kind, id, in.Preview, in.Q, in.Limit)
 		if err != nil {
 			return nil, securityError(ctx, d, err)
 		}
@@ -550,6 +557,9 @@ func registerSecurity(h huma.API, d Deps) {
 				return nil, missingScope(authz.ScopeSitesDeploy)
 			}
 			for _, t := range ov.Targets {
+				if t.Preview != "" {
+					continue // scanned with its site or app
+				}
 				if !all {
 					refs = append(refs, security.TargetRef{Kind: t.Kind, ID: t.ID})
 				}

@@ -516,3 +516,108 @@ func TestScan(t *testing.T) {
 		}
 	})
 }
+
+func (e *env) preview(slug, vid, dir string) Target {
+	return Target{Kind: "site", ID: "s1", Name: "shop", Preview: slug, VersionID: vid, VersionLabel: vid, Dir: dir, HostIDs: []string{"h1"}}
+}
+
+func (e *env) previewFindings(t *testing.T, status string) []Finding {
+	t.Helper()
+	fs, _, err := e.s.Findings(e.ctx, FindingFilter{Status: status, IncludeDev: true, Previews: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fs
+}
+
+func TestPreviewTargetScanned(t *testing.T) {
+	e := newEnv(t, false)
+	e.defaultOSV()
+	e.targets.set(e.site("v1", e.version(t, "v1", "")), e.preview("feature-x", "pv1", e.version(t, "pv1", "4.17.15")))
+	e.tick(t, 0)
+	key := PreviewKey("s1", "feature-x")
+	stored, err := e.s.repo.OpenFindings(e.ctx, e.st.DB, "site", key)
+	if err != nil || len(stored) != 3 {
+		t.Fatalf("findings stored under %s: %+v %v", key, stored, err)
+	}
+	if evs := e.pub.take(); len(evs) != 0 {
+		t.Fatalf("events of a preview %+v", evs)
+	}
+	for sev, n := range e.s.FindingCounts() {
+		if n != 0 {
+			t.Fatalf("metrics count preview findings: %s=%d", sev, n)
+		}
+	}
+	ov, err := e.s.Overview(e.ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sev, n := range ov.Counts {
+		if n != 0 {
+			t.Fatalf("overview counts preview findings: %s=%d", sev, n)
+		}
+	}
+	if len(ov.Targets) != 2 || ov.Targets[0].Preview != "" || ov.Targets[1].Preview != "feature-x" || ov.Targets[1].State.Status != StatusOK {
+		t.Fatalf("overview targets %+v", ov.Targets)
+	}
+	if fs := e.findings(t, "open"); len(fs) != 0 {
+		t.Fatalf("preview findings listed without previews: %+v", fs)
+	}
+	fs := e.previewFindings(t, "open")
+	if len(fs) != 3 {
+		t.Fatalf("findings with previews %+v", fs)
+	}
+	for _, f := range fs {
+		if f.Preview != "feature-x" || f.TargetID != "s1" {
+			t.Fatalf("preview finding %+v", f)
+		}
+	}
+	byTarget, _, err := e.s.Findings(e.ctx, FindingFilter{Kind: "site", TargetID: "s1", IncludeDev: true, Previews: true})
+	if err != nil || len(byTarget) != 3 {
+		t.Fatalf("findings of s1 with previews %+v %v", byTarget, err)
+	}
+}
+
+func TestPromotedPreviewKeepsInventory(t *testing.T) {
+	e := newEnv(t, false)
+	e.defaultOSV()
+	dir := e.version(t, "pv1", "") // the served files have no lockfile: only the build's lockfiles know the packages
+	files := []lockfile.File{{Path: "package-lock.json", Data: []byte(lockJSON("4.17.15"))}}
+	e.s.VersionReady(lockfile.VersionInfo{TargetKind: "site", TargetID: "s1", VersionID: "pv1", Preview: "feature-x", Files: files})
+	if err := e.s.handleHook(e.ctx, <-e.s.hooks); err != nil {
+		t.Fatal(err)
+	}
+	e.targets.set(e.site("", ""), e.preview("feature-x", "pv1", dir))
+	e.tick(t, 10*time.Second)
+
+	e.targets.set(e.site("pv1", dir)) // promoted, then the preview was deleted
+	e.tick(t, time.Minute)
+	inv, ok, err := e.s.repo.Inventory(e.ctx, e.st.DB, "site", "pv1")
+	if err != nil || !ok || inv.Origin != originBuild {
+		t.Fatalf("inventory of the promoted version %+v %v %v", inv, ok, err)
+	}
+	st := e.state(t)
+	if st.ID != "s1" || st.VersionID != "pv1" || st.Status != StatusOK || st.Packages == 0 || len(e.findings(t, "open")) != 3 {
+		t.Fatalf("promoted version: state %+v", st)
+	}
+}
+
+func TestPreviewGoneRowsDeleted(t *testing.T) {
+	e := newEnv(t, false)
+	e.defaultOSV()
+	prod := e.site("v1", e.version(t, "v1", "4.17.20"))
+	e.targets.set(prod, e.preview("feature-x", "pv1", e.version(t, "pv1", "4.17.15")))
+	e.tick(t, 0)
+	if fs := e.previewFindings(t, "all"); len(fs) != 5 {
+		t.Fatalf("findings before %+v", fs)
+	}
+	e.targets.set(prod)
+	e.tick(t, time.Minute)
+	if st := e.state(t); st.ID != "s1" {
+		t.Fatalf("state left %+v", st)
+	}
+	fs := e.previewFindings(t, "all")
+	if len(fs) != 2 || slices.ContainsFunc(fs, func(f Finding) bool { return f.Preview != "" }) {
+		t.Fatalf("findings after the preview is gone %+v", fs)
+	}
+}

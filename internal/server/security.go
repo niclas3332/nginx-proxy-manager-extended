@@ -13,9 +13,9 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 )
 
-// secTargets lists every site and app with its live version folder for the security service. A listing error is
-// returned as it is, never a partial list (the service deletes the rows of targets missing from the list). Apps are
-// listed outside apps mode too: stored apps keep their findings.
+// secTargets lists every site and app with its live version folder for the security service, and every preview of
+// them that shows a version (P17b). A listing error is returned as it is, never a partial list (the service deletes
+// the rows of targets missing from the list). Apps are listed outside apps mode too: stored apps keep their findings.
 type secTargets struct {
 	sites    *sites.Service
 	apps     *apps.Service
@@ -36,7 +36,16 @@ func (t secTargets) ListTargets(ctx context.Context) ([]security.Target, error) 
 	if err != nil {
 		return nil, fmt.Errorf("list apps: %w", err)
 	}
-	out := make([]security.Target, 0, len(sl)+len(al))
+	sp, err := t.sites.ListPreviewVersions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list site previews: %w", err)
+	}
+	ap, err := t.apps.ListPreviewVersions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list app previews: %w", err)
+	}
+	out := make([]security.Target, 0, len(sl)+len(al)+len(sp)+len(ap))
+	siteTargets := make(map[string]security.Target, len(sl))
 	for _, s := range sl {
 		tg := security.Target{Kind: lockfile.KindSite, ID: s.ID, Name: s.Name, HostIDs: s.HostIDs}
 		if s.Active != nil {
@@ -45,8 +54,10 @@ func (t secTargets) ListTargets(ctx context.Context) ([]security.Target, error) 
 			tg.Dir = filepath.Join(t.sitesDir, s.ID, "versions", s.Active.ID)
 		}
 		out = append(out, tg)
+		siteTargets[s.ID] = tg
 	}
 	layout := apps.Layout{AppsDir: t.appsDir}
+	appTargets := make(map[string]security.Target, len(al))
 	for _, a := range al {
 		tg := security.Target{Kind: lockfile.KindApp, ID: a.ID, Name: a.Name, HostIDs: a.HostIDs}
 		if a.Active != nil {
@@ -55,6 +66,22 @@ func (t secTargets) ListTargets(ctx context.Context) ([]security.Target, error) 
 			tg.Dir = filepath.Join(layout.VersionDir(a.ID, a.Active.ID), "app")
 		}
 		out = append(out, tg)
+		appTargets[a.ID] = tg
+	}
+	// A preview is a target of its own with the name and hosts of its site or app.
+	for _, p := range sp {
+		if parent, ok := siteTargets[p.TargetID]; ok {
+			out = append(out, security.Target{Kind: lockfile.KindSite, ID: p.TargetID, Name: parent.Name, Preview: p.Slug,
+				VersionID: p.VersionID, VersionLabel: p.VersionLabel, HostIDs: parent.HostIDs,
+				Dir: filepath.Join(t.sitesDir, p.TargetID, "versions", p.VersionID)})
+		}
+	}
+	for _, p := range ap {
+		if parent, ok := appTargets[p.TargetID]; ok {
+			out = append(out, security.Target{Kind: lockfile.KindApp, ID: p.TargetID, Name: parent.Name, Preview: p.Slug,
+				VersionID: p.VersionID, VersionLabel: p.VersionLabel, HostIDs: parent.HostIDs,
+				Dir: filepath.Join(layout.PreviewDirs(p.TargetID, p.Slug, p.VersionID).Version, "app")})
+		}
 	}
 	return out, nil
 }

@@ -121,9 +121,9 @@ func New(o Options) *Service {
 
 // ---- hooks (lockfile.Hook): never block, never touch the database ----
 
-// VersionReady queues the recording of the inventory of a new non-preview version.
+// VersionReady queues the recording of the inventory of a new version (production or preview).
 func (s *Service) VersionReady(v lockfile.VersionInfo) {
-	s.enqueue(hookOp{version: &v, kind: v.TargetKind, id: v.TargetID})
+	s.enqueue(hookOp{version: &v, kind: v.TargetKind, id: PreviewKey(v.TargetID, v.Preview)})
 }
 
 // TargetChanged queues a rescan (active version changed) or the removal (target deleted) of a target.
@@ -273,7 +273,7 @@ func (s *Service) prune(ctx context.Context) error {
 	return err
 }
 
-// refreshStats reloads the in-memory numbers of the metrics.
+// refreshStats reloads the in-memory numbers of the metrics (previews are not counted).
 func (s *Service) refreshStats(ctx context.Context) {
 	counts, err := s.repo.OpenCounts(ctx, s.st.DB)
 	if err != nil {
@@ -284,14 +284,17 @@ func (s *Service) refreshStats(ctx context.Context) {
 		return
 	}
 	sev := map[string]int{}
-	for _, m := range counts {
+	for key, m := range counts {
+		if _, id, _ := strings.Cut(key, ":"); strings.Contains(id, ":") { // "<kind>:<id>:<slug>" = a preview
+			continue
+		}
 		for k, n := range m {
 			sev[k] += n
 		}
 	}
 	var last time.Time
 	for _, st := range states {
-		if st.LastSuccessAt.After(last) {
+		if _, slug := SplitKey(st.ID); slug == "" && st.LastSuccessAt.After(last) {
 			last = st.LastSuccessAt
 		}
 	}
@@ -346,6 +349,7 @@ type Overview struct {
 }
 
 // Overview lists the targets allow accepts (nil = all) with their state, lockfiles of the live version and counts.
+// Previews are listed after their site or app, but the totals, the last success and stale count production only.
 func (s *Service) Overview(ctx context.Context, allow func(kind, id string) bool) (Overview, error) {
 	set, invalid, err := s.loadSettings(ctx)
 	if err != nil {
@@ -377,14 +381,18 @@ func (s *Service) Overview(ctx context.Context, allow func(kind, id string) bool
 		if allow != nil && !allow(t.Kind, t.ID) {
 			continue
 		}
-		key := t.Kind + ":" + t.ID
+		key := t.Kind + ":" + t.storeID()
 		st, ok := byKey[key]
 		if !ok {
-			st = TargetState{Kind: t.Kind, ID: t.ID, Status: StatusPending}
+			st = TargetState{Kind: t.Kind, ID: t.storeID(), Status: StatusPending}
 		}
 		v := TargetView{Target: t, State: st, Lockfiles: []lockfile.Info{}, Counts: copyCounts(counts[key])}
 		if sum, ok := sums[t.Kind+":"+t.VersionID]; ok && t.VersionID != "" && sum.Lockfiles != nil {
 			v.Lockfiles = sum.Lockfiles
+		}
+		ov.Targets = append(ov.Targets, v)
+		if t.Preview != "" {
+			continue
 		}
 		for sev, n := range v.Counts {
 			ov.Counts[sev] += n
@@ -395,14 +403,16 @@ func (s *Service) Overview(ctx context.Context, allow func(kind, id string) bool
 		if !st.LastSuccessAt.IsZero() && now.Sub(st.LastSuccessAt) > staleAfter {
 			ov.Stale = true
 		}
-		ov.Targets = append(ov.Targets, v)
 	}
 	sort.SliceStable(ov.Targets, func(i, j int) bool {
 		a, b := ov.Targets[i], ov.Targets[j]
 		if a.Kind != b.Kind {
 			return a.Kind > b.Kind // sites first
 		}
-		return a.Name < b.Name
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return a.Preview < b.Preview // production first
 	})
 	return ov, nil
 }
@@ -428,16 +438,17 @@ func (s *Service) Finding(ctx context.Context, id string) (Finding, *osv.Vuln, e
 	return f, nil, nil
 }
 
-// Packages returns the inventory of the live version of a target with the packages whose name contains query
-// (case-insensitive), at most limit (default 500). The bool is true when more packages matched. A target without a
-// live version or without a recorded inventory gives an empty inventory.
-func (s *Service) Packages(ctx context.Context, kind, id, query string, limit int) (StoredInventory, bool, error) {
+// Packages returns the inventory of the live version of a target (preview = slug of one of its previews, "" =
+// production) with the packages whose name contains query (case-insensitive), at most limit (default 500). The bool is
+// true when more packages matched. A target without a live version or without a recorded inventory gives an empty
+// inventory.
+func (s *Service) Packages(ctx context.Context, kind, id, preview, query string, limit int) (StoredInventory, bool, error) {
 	list, err := s.targets.ListTargets(ctx)
 	if err != nil {
 		return StoredInventory{}, false, err
 	}
 	empty := StoredInventory{Kind: kind, TargetID: id, Inventory: lockfile.Inventory{Lockfiles: []lockfile.Info{}, Packages: []lockfile.Package{}}}
-	i := slices.IndexFunc(list, func(t Target) bool { return t.Kind == kind && t.ID == id })
+	i := slices.IndexFunc(list, func(t Target) bool { return t.Kind == kind && t.ID == id && t.Preview == preview })
 	if i < 0 || list[i].VersionID == "" {
 		return empty, false, nil
 	}

@@ -2558,7 +2558,7 @@ export interface paths {
         };
         /**
          * Get the security scan overview
-         * @description The sites and apps the caller has sites:read or apps:read on, with the scan state, the lockfiles and the open findings by severity of their live version, and the totals of these targets. npme checks the packages of the live versions against OSV.dev once a day, 10 s after a deploy and on scan-security.
+         * @description The sites and apps the caller has sites:read or apps:read on, with the scan state, the lockfiles and the open findings by severity of their live version, and the totals of these targets. npme checks the packages of the live versions against OSV.dev once a day, 10 s after a deploy and on scan-security. Previews that show a version are listed after their site or app (field preview) and are not counted in the totals.
          */
         get: operations["get-security-overview"];
         put?: never;
@@ -2578,7 +2578,7 @@ export interface paths {
         };
         /**
          * List vulnerability findings
-         * @description Known vulnerabilities in the packages of the live versions, worst first. Lists the findings of the sites and apps the caller has sites:read or apps:read on; a target filter the caller cannot see is 404 site_not_found or app_not_found.
+         * @description Known vulnerabilities in the packages of the live versions, worst first; with previews=true also those of the previews (field preview). Lists the findings of the sites and apps the caller has sites:read or apps:read on; a target filter the caller cannot see is 404 site_not_found or app_not_found.
          */
         get: operations["list-security-findings"];
         put?: never;
@@ -8556,6 +8556,8 @@ export interface components {
             /** @description A malicious package (MAL- record) */
             malicious: boolean;
             package: string;
+            /** @description Slug of the preview whose version has the finding; empty for the site or app itself */
+            preview: string;
             /** Format: date-time */
             published_at?: string;
             /**
@@ -8660,6 +8662,7 @@ export interface components {
         SecurityTargetBody: {
             /** @description Open findings by severity */
             counts: components["schemas"]["SecurityCountsBody"];
+            /** @description ID of the site or app (also for a preview) */
             id: string;
             /** @description site or app */
             kind: string;
@@ -8680,9 +8683,11 @@ export interface components {
              * @description Packages of the live version
              */
             packages: number;
+            /** @description Slug of the preview; empty for the site or app itself. Previews send no event and are not counted in the totals. */
+            preview: string;
             /** @description pending, ok, no_version, no_lockfile, failed or disabled */
             status: string;
-            /** @description The live version; empty when nothing is deployed */
+            /** @description The live version (of a preview: the version it shows); empty when nothing is deployed */
             version_id: string;
             /** @example #3 first release */
             version_label: string;
@@ -15998,6 +16003,8 @@ export interface operations {
                 status?: "open" | "resolved" | "all";
                 /** @description Include findings in development-only packages (default true) */
                 include_dev?: boolean;
+                /** @description Include findings of previews (default false: only the sites and apps themselves) */
+                previews?: boolean;
                 /** @description Only packages whose name contains this text (case-insensitive) */
                 package?: string;
                 /** @description Maximum number of findings */
@@ -16100,6 +16107,8 @@ export interface operations {
     "list-security-packages": {
         parameters: {
             query?: {
+                /** @description Slug of a preview: its packages instead of those of the live version */
+                preview?: string;
                 /** @description Only packages whose name contains this text (case-insensitive) */
                 q?: string;
                 /** @description Maximum number of packages */

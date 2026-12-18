@@ -6,7 +6,7 @@ import { Dialog, DialogContent } from "../../components/ui/dialog";
 import { Skeleton } from "../../components/ui/skeleton";
 import { formatDateTime } from "../../lib/format";
 import { useSecurityFinding } from "./api";
-import { fixHint, safeLink } from "./model";
+import { fixHint, safeLink, targetLabel } from "./model";
 import { SeverityBadge } from "./SeverityBadge";
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -56,7 +56,7 @@ export function FindingDialog({ id, onClose }: { id: string; onClose: () => void
                   <span className="font-mono text-[13px]">{(f.versions ?? []).join(", ")}</span>
                 </Row>
                 <Row label="Target">
-                  {f.target.name || "deleted"} <span className="text-muted">({f.target.kind})</span>
+                  {f.target.name ? targetLabel(f.target.name, f.preview) : "deleted"} <span className="text-muted">({f.target.kind})</span>
                 </Row>
                 <Row label="Lockfiles">
                   <span className="font-mono text-xs break-all">{(f.lockfiles ?? []).join(", ") || "–"}</span>

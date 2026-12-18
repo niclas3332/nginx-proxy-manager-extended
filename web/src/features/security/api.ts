@@ -32,6 +32,7 @@ export type FindingFilter = {
   min_severity?: "low" | "medium" | "high" | "critical";
   status: "open" | "resolved" | "all";
   include_dev: boolean;
+  previews: boolean;
   package?: string;
 };
 
@@ -40,6 +41,7 @@ export function useSecurityFindings(filter: FindingFilter, fastUntil = 0) {
   const key: Record<string, string> = {
     status: filter.status,
     include_dev: String(filter.include_dev),
+    previews: String(filter.previews),
     ...(filter.target && { target: filter.target }),
     ...(filter.min_severity && { min_severity: filter.min_severity }),
     ...(filter.package && { package: filter.package }),
@@ -62,12 +64,17 @@ export function useSecurityFinding(id: string) {
   });
 }
 
-/** The package inventory of the live version of a target; q filters by name. */
-export function useSecurityPackages(kind: "site" | "app", id: string, q: string) {
+/** The package inventory of the live version of a target (or of one of its previews); q filters by name. */
+export function useSecurityPackages(kind: "site" | "app", id: string, preview: string, q: string) {
   return useQuery({
-    queryKey: qk.securityPackages(kind, id, q),
+    queryKey: qk.securityPackages(kind, preview ? `${id}:${preview}` : id, q),
     queryFn: async ({ signal }): Promise<SecurityPackages> =>
-      unwrap(await api.GET("/api/v1/security/targets/{kind}/{id}/packages", { params: { path: { kind, id }, query: { ...(q && { q }), limit: 500 } }, signal })),
+      unwrap(
+        await api.GET("/api/v1/security/targets/{kind}/{id}/packages", {
+          params: { path: { kind, id }, query: { ...(preview && { preview }), ...(q && { q }), limit: 500 } },
+          signal,
+        }),
+      ),
   });
 }
 

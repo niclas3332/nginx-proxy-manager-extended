@@ -474,8 +474,8 @@ func TestPipeline(t *testing.T) {
 
 		e = newPipeEnv(t, files("index.html", "<h1>hi</h1>", "package-lock.json", "{}"))
 		res = e.p.Run(ctx, e.src, e.t, Build{ID: "b-lock-pv", Number: 1, Branch: "feat", PreviewSlug: "feat"}, gitsrc.Remote{})
-		if res.Status != StatusSucceeded || e.h.calls != 1 || e.h.lockfiles != nil {
-			t.Fatalf("preview: result %+v, lockfiles %+v", res, e.h.lockfiles)
+		if res.Status != StatusSucceeded || e.h.calls != 1 || len(e.h.lockfiles) != 1 || e.h.lockfiles[0].Path != "package-lock.json" {
+			t.Fatalf("preview: result %+v, lockfiles %+v", res, e.h.lockfiles) // handed over like production (P17b)
 		}
 
 		// No lockfile in the tree: nil, so the version's own files are read (site and app alike).
