@@ -31,13 +31,22 @@ type Settings struct {
 	AllowCIDRs        []string `json:"allow_cidrs"`
 	BuiltinPatterns   bool     `json:"builtin_patterns"`
 	CustomPatterns    []string `json:"custom_patterns"`
+	// IPv6PrefixBlock is off or 64: with 64 an automatic block of an IPv6 address blocks its /64.
+	IPv6PrefixBlock string `json:"ipv6_prefix_block"`
 }
+
+// IPv6 prefix block settings.
+const (
+	IPv6PrefixOff = "off"
+	IPv6Prefix64  = "64"
+)
 
 // DefaultSettings returns the settings used until an admin saves others.
 func DefaultSettings() Settings {
 	return Settings{
 		Enabled: true, Threshold: 5, WindowMinutes: 10, BlockMinutes: 1440, Escalate: true,
 		NeverBlockPrivate: true, AllowCIDRs: []string{}, BuiltinPatterns: true, CustomPatterns: []string{},
+		IPv6PrefixBlock: IPv6PrefixOff,
 	}
 }
 
@@ -56,6 +65,13 @@ func (s *Settings) Normalize() error {
 	}
 	if s.NotFoundThreshold != 0 && (s.NotFoundThreshold < 20 || s.NotFoundThreshold > 10000) {
 		return &hosts.ValidationError{Field: "not_found_threshold", Reason: "must be 0 (off) or between 20 and 10000"}
+	}
+	switch s.IPv6PrefixBlock {
+	case "":
+		s.IPv6PrefixBlock = IPv6PrefixOff
+	case IPv6PrefixOff, IPv6Prefix64:
+	default:
+		return &hosts.ValidationError{Field: "ipv6_prefix_block", Reason: "must be off or 64"}
 	}
 	if len(s.AllowCIDRs) > maxAllowCIDRs {
 		return &hosts.ValidationError{Field: "allow_cidrs", Reason: fmt.Sprintf("at most %d entries", maxAllowCIDRs)}

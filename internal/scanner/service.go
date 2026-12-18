@@ -19,6 +19,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/blocknet"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
@@ -58,9 +59,24 @@ type Options struct {
 	Events   events.Publisher // nil = events.Nop{}
 	Metrics  *metrics.Metrics // nil in tests
 	BlockDir string           // absolute
-	Now      func() time.Time
-	Log      *slog.Logger
+	// Nets takes the blocked ranges (source scanner); nil = range blocks are stored but not enforced (tests).
+	Nets blocknet.Sink
+	// Alerts gets every automatic block (CrowdSec alert push); nil = none. PushBlock must not block.
+	Alerts AlertSink
+	Now    func() time.Time
+	Log    *slog.Logger
 }
+
+// AlertSink gets every automatic block: the blocked address or range, the end of the block and its patterns.
+type AlertSink interface {
+	PushBlock(target netip.Prefix, until time.Time, patterns []string)
+}
+
+// Range block limits of manual CIDR blocks (P18 g3a #6): at most a /16 of IPv4 and a /48 of IPv6.
+const (
+	minV4Bits = 16
+	minV6Bits = 48
+)
 
 // config is the immutable part of the state Observe reads: the settings and what is built from them.
 type config struct {
@@ -110,6 +126,7 @@ type Service struct {
 	mu      sync.Mutex // the hot state below; held only for short in-memory work
 	tr      tracker
 	active  map[netip.Addr]activeBlock
+	nets    map[netip.Prefix]activeBlock // range blocks (enforced through blocknet, not marker files)
 	queued  map[netip.Addr]struct{}
 	agg     aggregate
 	refused uint64 // tracker.refused at the last tracker sweep
@@ -135,7 +152,7 @@ func New(o Options) *Service {
 		o.Log = slog.Default()
 	}
 	s := &Service{o: o, m: o.Metrics, now: o.Now, log: o.Log, queue: make(chan Suspect, queueSize),
-		recheck: make(chan struct{}, 1), active: map[netip.Addr]activeBlock{}, queued: map[netip.Addr]struct{}{}}
+		recheck: make(chan struct{}, 1), active: map[netip.Addr]activeBlock{}, nets: map[netip.Prefix]activeBlock{}, queued: map[netip.Addr]struct{}{}}
 	if o.Store != nil {
 		s.repo = NewRepo(o.Store, o.Now)
 	}
@@ -181,6 +198,7 @@ func (s *Service) Load(ctx context.Context) error {
 	}
 	now := s.now()
 	active := make(map[netip.Addr]activeBlock, len(blocks))
+	nets := map[netip.Prefix]activeBlock{}
 	for _, b := range blocks {
 		if !b.Active(now) {
 			if err := s.repo.Release(ctx, s.o.Store.DB, b.ID, now, "expired"); err != nil && !errors.Is(err, hosts.ErrNotFound) {
@@ -188,18 +206,23 @@ func (s *Service) Load(ctx context.Context) error {
 			}
 			continue
 		}
-		if c.allow.contains(b.IP) {
+		if (b.Net.IsValid() && c.allow.overlaps(b.Net)) || (!b.Net.IsValid() && c.allow.contains(b.IP)) {
 			if err := s.repo.Release(ctx, s.o.Store.DB, b.ID, now, releasedByAllowList); err != nil && !errors.Is(err, hosts.ErrNotFound) {
 				return fmt.Errorf("release never-blocked scanner block: %w", err)
 			}
 			continue
 		}
+		if b.Net.IsValid() {
+			nets[b.Net] = activeBlock{id: b.ID, expires: b.ExpiresAt}
+			continue
+		}
 		active[b.IP] = activeBlock{id: b.ID, expires: b.ExpiresAt}
 	}
 	s.mu.Lock()
-	s.active = active
+	s.active, s.nets = active, nets
 	addrs := s.activeAddrs()
 	s.mu.Unlock()
+	s.pushNets()
 	if err := syncFiles(s.o.BlockDir, addrs); err != nil {
 		return fmt.Errorf("sync block files: %w: %w", ErrBlockDir, err)
 	}
@@ -213,6 +236,33 @@ func (s *Service) activeAddrs() []netip.Addr {
 		out = append(out, ip)
 	}
 	return out
+}
+
+// pushNets hands the current range blocks to the range file. The caller holds opMu (or runs in Load).
+func (s *Service) pushNets() {
+	if s.o.Nets == nil {
+		return
+	}
+	s.mu.Lock()
+	l := make([]netip.Prefix, 0, len(s.nets))
+	for p := range s.nets {
+		l = append(l, p)
+	}
+	s.mu.Unlock()
+	s.o.Nets.Set(blocknet.SourceScanner, l)
+}
+
+// coveredLocked reports whether ip is blocked by an address or a range block. The caller holds s.mu.
+func (s *Service) coveredLocked(ip netip.Addr) bool {
+	if _, ok := s.active[ip]; ok {
+		return true
+	}
+	for p := range s.nets {
+		if p.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // SetHosts rebuilds the never-block set from the enabled proxy profiles and tells Run to release blocks inside
@@ -269,7 +319,7 @@ func (s *Service) Observe(r *analytics.Request) {
 	}
 	full := false
 	s.mu.Lock()
-	_, blocked := s.active[ip]
+	blocked := s.coveredLocked(ip)
 	_, queued := s.queued[ip]
 	if !blocked && !queued {
 		if sus, reached := s.tr.observe(ip, at, pattern, r.HostID, r.Status == 404, c.set); reached {
@@ -374,8 +424,8 @@ func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 	}
 	c := s.cfg.Load()
 	s.mu.Lock()
-	_, blocked := s.active[ip]
-	n := len(s.active)
+	blocked := s.coveredLocked(ip)
+	n := len(s.active) + len(s.nets)
 	s.mu.Unlock()
 	if !c.set.Enabled || blocked || c.allow.contains(ip) {
 		done(true)
@@ -390,14 +440,25 @@ func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 	}
 	now := s.now()
 	db := s.o.Store.DB
-	recent, err := s.repo.RecentAuto(ctx, db, ip, now.Add(-escalateWindow))
+	// ipv6_prefix_block 64: the /64 of an IPv6 address, unless it holds a never-blocked address (then the address only)
+	var net netip.Prefix
+	if c.set.IPv6PrefixBlock == IPv6Prefix64 && ip.Is6() {
+		if p := netip.PrefixFrom(ip, 64).Masked(); !c.allow.overlaps(p) {
+			net = p
+		}
+	}
+	target := ip.String()
+	if net.IsValid() {
+		target = net.String()
+	}
+	recent, err := s.repo.RecentAuto(ctx, db, target, now.Add(-escalateWindow))
 	if err != nil {
 		s.logError("scanner: reading earlier blocks failed", err)
 		done(false)
 		return
 	}
 	b := Block{
-		IP: ip, Reason: "auto", Patterns: sus.Patterns, HostIDs: sus.HostIDs, Hits: max(sus.Hits, sus.NotFound),
+		IP: ip, Net: net, Reason: "auto", Patterns: sus.Patterns, HostIDs: sus.HostIDs, Hits: max(sus.Hits, sus.NotFound),
 		CreatedAt: now, CreatedBy: "auto", ExpiresAt: now.Add(time.Duration(blockMinutes(c.set, recent)) * time.Minute),
 	}
 	if err := s.repo.Insert(ctx, db, &b); err != nil {
@@ -405,16 +466,32 @@ func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 		done(false)
 		return
 	}
+	if net.IsValid() {
+		b.IP = net.Addr()
+	}
 	s.mu.Lock()
-	s.active[ip] = activeBlock{id: b.ID, expires: b.ExpiresAt}
+	if net.IsValid() {
+		s.nets[net] = activeBlock{id: b.ID, expires: b.ExpiresAt}
+	} else {
+		s.active[ip] = activeBlock{id: b.ID, expires: b.ExpiresAt}
+	}
 	delete(s.queued, ip)
 	s.tr.forget(ip)
 	s.addAggregate(b, now)
 	s.mu.Unlock()
-	if err := addFiles(s.o.BlockDir, ip); err != nil {
+	if net.IsValid() {
+		s.pushNets()
+	} else if err := addFiles(s.o.BlockDir, ip); err != nil {
 		s.logError("scanner: creating block files failed", err)
 	}
 	s.m.ScannerBlock("auto")
+	if s.o.Alerts != nil {
+		t := net
+		if !t.IsValid() {
+			t = netip.PrefixFrom(ip, ip.BitLen())
+		}
+		s.o.Alerts.PushBlock(t, b.ExpiresAt, b.Patterns)
+	}
 }
 
 // blockMinutes returns the duration of an automatic block after recent earlier automatic blocks.
@@ -503,30 +580,57 @@ func (s *Service) sweep(ctx context.Context) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	now := s.now()
-	type exp struct {
-		ip netip.Addr
-		id string
-	}
-	var due []exp
+	var due []rel
 	s.mu.Lock()
 	for ip, a := range s.active {
 		if !a.expires.IsZero() && !now.Before(a.expires) {
-			due = append(due, exp{ip, a.id})
+			due = append(due, rel{ip: ip, id: a.id})
+		}
+	}
+	for p, a := range s.nets {
+		if !a.expires.IsZero() && !now.Before(a.expires) {
+			due = append(due, rel{net: p, id: a.id})
 		}
 	}
 	s.mu.Unlock()
+	s.release(ctx, due, now, "expired", "scanner: releasing an expired block failed")
+}
+
+// rel is one active block to release: an address or a range.
+type rel struct {
+	ip  netip.Addr
+	net netip.Prefix
+	id  string
+}
+
+// release releases blocks with released_by by and removes their files or ranges. The caller holds opMu. It reports
+// how many were released and whether every release worked.
+func (s *Service) release(ctx context.Context, due []rel, now time.Time, by, errMsg string) (int, bool) {
+	n, ok, nets := 0, true, false
 	for _, d := range due {
-		if err := s.repo.Release(ctx, s.o.Store.DB, d.id, now, "expired"); err != nil && !errors.Is(err, hosts.ErrNotFound) {
-			s.logError("scanner: releasing an expired block failed", err)
+		if err := s.repo.Release(ctx, s.o.Store.DB, d.id, now, by); err != nil && !errors.Is(err, hosts.ErrNotFound) {
+			s.logError(errMsg, err)
+			ok = false
 			continue
 		}
+		n++
 		s.mu.Lock()
-		delete(s.active, d.ip)
+		if d.net.IsValid() {
+			delete(s.nets, d.net)
+		} else {
+			delete(s.active, d.ip)
+		}
 		s.mu.Unlock()
-		if err := removeFiles(s.o.BlockDir, d.ip); err != nil {
+		if d.net.IsValid() {
+			nets = true
+		} else if err := removeFiles(s.o.BlockDir, d.ip); err != nil {
 			s.logError("scanner: removing block files failed", err)
 		}
 	}
+	if nets {
+		s.pushNets()
+	}
+	return n, ok
 }
 
 // releaseAllowed releases the active blocks of addresses the never-block set contains (released_by "allow_list")
@@ -539,33 +643,23 @@ func (s *Service) releaseAllowed(ctx context.Context) bool {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	allow := s.cfg.Load().allow
-	type rel struct {
-		ip netip.Addr
-		id string
-	}
 	// copy under the Observe mutex, check outside it: the set can hold 50 000 addresses
 	s.mu.Lock()
-	all := make([]rel, 0, len(s.active))
+	all := make([]rel, 0, len(s.active)+len(s.nets))
 	for ip, a := range s.active {
-		all = append(all, rel{ip, a.id})
+		all = append(all, rel{ip: ip, id: a.id})
+	}
+	for p, a := range s.nets {
+		all = append(all, rel{net: p, id: a.id})
 	}
 	s.mu.Unlock()
-	due := slices.DeleteFunc(all, func(r rel) bool { return !allow.contains(r.ip) })
-	now, ok, n := s.now(), true, 0
-	for _, d := range due {
-		if err := s.repo.Release(ctx, s.o.Store.DB, d.id, now, releasedByAllowList); err != nil && !errors.Is(err, hosts.ErrNotFound) {
-			s.logError("scanner: releasing a block inside the never-block set failed", err)
-			ok = false
-			continue
+	due := slices.DeleteFunc(all, func(r rel) bool {
+		if r.net.IsValid() {
+			return !allow.overlaps(r.net)
 		}
-		s.mu.Lock()
-		delete(s.active, d.ip)
-		s.mu.Unlock()
-		if err := removeFiles(s.o.BlockDir, d.ip); err != nil {
-			s.logError("scanner: removing block files failed", err)
-		}
-		n++
-	}
+		return !allow.contains(r.ip)
+	})
+	n, ok := s.release(ctx, due, s.now(), releasedByAllowList, "scanner: releasing a block inside the never-block set failed")
 	if n > 0 {
 		s.log.Info("scanner: released blocks of addresses that are never blocked", "count", n)
 	}
@@ -677,39 +771,70 @@ func (s *Service) ListBlocks(ctx context.Context, f BlockFilter) ([]Block, error
 	}
 	if a, err := netip.ParseAddr(f.IP); err == nil {
 		f.IP = a.WithZone("").Unmap().String()
+	} else if p, err := canonicalPrefix(f.IP); err == nil {
+		f.IP = p.String()
+		if p.Bits() == p.Addr().BitLen() {
+			f.IP = p.Addr().String()
+		}
 	}
 	return s.repo.List(ctx, s.o.Store.DB, f)
 }
 
-// BlockInput is a manual block: DurationMinutes 0 = until unblocked, else 1–525 600; Note ≤ 200 characters.
+// BlockInput is a manual block of an address or a CIDR range (IPv4 /16 or longer, IPv6 /48 or longer; a /32 or /128
+// is the address): DurationMinutes 0 = until unblocked, else 1–525 600; Note ≤ 200 characters.
 type BlockInput struct {
 	IP              string
 	DurationMinutes int
 	Note            string
 }
 
-func (in BlockInput) validate() (netip.Addr, error) {
-	a, err := netip.ParseAddr(strings.TrimSpace(in.IP))
+// validate returns the address, or for a range the range (then the address is its first address).
+func (in BlockInput) validate() (netip.Addr, netip.Prefix, error) {
+	a, net, err := ParseTarget(in.IP)
 	if err != nil {
-		return netip.Addr{}, &hosts.ValidationError{Field: "ip", Reason: "must be an IP address"}
+		return netip.Addr{}, netip.Prefix{}, err
 	}
 	if in.DurationMinutes < 0 || in.DurationMinutes > maxManualMinutes {
-		return netip.Addr{}, &hosts.ValidationError{Field: "duration_minutes", Reason: "must be 0 (until unblocked) or between 1 and 525600"}
+		return netip.Addr{}, netip.Prefix{}, &hosts.ValidationError{Field: "duration_minutes", Reason: "must be 0 (until unblocked) or between 1 and 525600"}
 	}
 	if !utf8.ValidString(in.Note) || strings.ContainsRune(in.Note, 0) {
-		return netip.Addr{}, &hosts.ValidationError{Field: "note", Reason: "must be valid text"}
+		return netip.Addr{}, netip.Prefix{}, &hosts.ValidationError{Field: "note", Reason: "must be valid text"}
 	}
 	if utf8.RuneCountInString(in.Note) > maxNoteChars {
-		return netip.Addr{}, &hosts.ValidationError{Field: "note", Reason: "at most 200 characters"}
+		return netip.Addr{}, netip.Prefix{}, &hosts.ValidationError{Field: "note", Reason: "at most 200 characters"}
 	}
-	return a.WithZone("").Unmap(), nil
+	return a, net, nil
+}
+
+// ParseTarget parses an address or a CIDR range to block (IPv4 /16 or longer, IPv6 /48 or longer, no host bits). A
+// /32 or /128 is the address (net invalid). IPv4-mapped forms are unmapped, zones dropped. Errors are
+// *hosts.ValidationError for field ip.
+func ParseTarget(v string) (netip.Addr, netip.Prefix, error) {
+	v = strings.TrimSpace(v)
+	if a, err := netip.ParseAddr(v); err == nil {
+		return a.WithZone("").Unmap(), netip.Prefix{}, nil
+	}
+	if !strings.Contains(v, "/") {
+		return netip.Addr{}, netip.Prefix{}, &hosts.ValidationError{Field: "ip", Reason: "must be an IP address or a CIDR range"}
+	}
+	p, err := canonicalPrefix(v)
+	if err != nil {
+		return netip.Addr{}, netip.Prefix{}, &hosts.ValidationError{Field: "ip", Reason: err.Error()}
+	}
+	if p.Bits() == p.Addr().BitLen() {
+		return p.Addr(), netip.Prefix{}, nil
+	}
+	if (p.Addr().Is4() && p.Bits() < minV4Bits) || (p.Addr().Is6() && p.Bits() < minV6Bits) {
+		return netip.Addr{}, netip.Prefix{}, &hosts.ValidationError{Field: "ip", Reason: "a range must be at most an IPv4 /16 or an IPv6 /48"}
+	}
+	return p.Addr(), p, nil
 }
 
 // Block blocks an address manually. A manual block of an actively blocked address updates that block (same ID,
 // reason manual, new expiry and note) and reports replaced. Addresses that are never blocked give ErrNotBlockable.
 // With dryRun it validates and returns the block it would store. ip is the address of the requester (audit).
 func (s *Service) Block(ctx context.Context, actor authz.Principal, ip string, in BlockInput, dryRun bool) (b Block, replaced bool, err error) {
-	addr, err := in.validate()
+	addr, net, err := in.validate()
 	if err != nil {
 		return Block{}, false, err
 	}
@@ -719,7 +844,7 @@ func (s *Service) Block(ctx context.Context, actor authz.Principal, ip string, i
 	by := cmp.Or(actor.Label, string(actor.Kind))
 	s.opMu.Lock()
 	// under opMu: a releaseAllowed for a wider never-block set cannot run between this check and the insert
-	if s.cfg.Load().allow.contains(addr) {
+	if allow := s.cfg.Load().allow; (net.IsValid() && allow.overlaps(net)) || (!net.IsValid() && allow.contains(addr)) {
 		s.opMu.Unlock()
 		return Block{}, false, ErrNotBlockable
 	}
@@ -731,6 +856,9 @@ func (s *Service) Block(ctx context.Context, actor authz.Principal, ip string, i
 	db := s.o.Store.DB
 	s.mu.Lock()
 	cur, replaced := s.active[addr]
+	if net.IsValid() {
+		cur, replaced = s.nets[net]
+	}
 	s.mu.Unlock()
 	if replaced {
 		if b, err = s.repo.Get(ctx, db, cur.id); err != nil {
@@ -742,7 +870,7 @@ func (s *Service) Block(ctx context.Context, actor authz.Principal, ip string, i
 			err = s.repo.Update(ctx, db, b)
 		}
 	} else {
-		b = Block{IP: addr, Reason: "manual", Note: in.Note, Patterns: []string{}, HostIDs: []string{}, CreatedAt: now, CreatedBy: by, ExpiresAt: expires}
+		b = Block{IP: addr, Net: net, Reason: "manual", Note: in.Note, Patterns: []string{}, HostIDs: []string{}, CreatedAt: now, CreatedBy: by, ExpiresAt: expires}
 		if !dryRun {
 			err = s.repo.Insert(ctx, db, &b)
 		}
@@ -752,10 +880,16 @@ func (s *Service) Block(ctx context.Context, actor authz.Principal, ip string, i
 		return b, replaced, err
 	}
 	s.mu.Lock()
-	s.active[addr] = activeBlock{id: b.ID, expires: b.ExpiresAt}
-	s.tr.forget(addr)
+	if net.IsValid() {
+		s.nets[net] = activeBlock{id: b.ID, expires: b.ExpiresAt}
+	} else {
+		s.active[addr] = activeBlock{id: b.ID, expires: b.ExpiresAt}
+		s.tr.forget(addr)
+	}
 	s.mu.Unlock()
-	if err := addFiles(s.o.BlockDir, addr); err != nil {
+	if net.IsValid() {
+		s.pushNets()
+	} else if err := addFiles(s.o.BlockDir, addr); err != nil {
 		s.logError("scanner: creating block files failed", err)
 	}
 	if !replaced {
@@ -763,7 +897,7 @@ func (s *Service) Block(ctx context.Context, actor authz.Principal, ip string, i
 	}
 	s.opMu.Unlock()
 	s.audit(ctx, actor, ip, "scanner.ip_blocked", b.ID, map[string]any{
-		"ip": addr.String(), "duration_minutes": in.DurationMinutes, "note": in.Note, "replaced": replaced,
+		"ip": b.Target(), "duration_minutes": in.DurationMinutes, "note": in.Note, "replaced": replaced,
 	})
 	return b, replaced, nil
 }
@@ -792,16 +926,24 @@ func (s *Service) Unblock(ctx context.Context, actor authz.Principal, ip, id str
 	}
 	b.ReleasedAt, b.ReleasedBy = fromMillis(now.UnixMilli()), by
 	s.mu.Lock()
-	if s.active[b.IP].id == b.ID {
-		delete(s.active, b.IP)
+	if b.Net.IsValid() {
+		if s.nets[b.Net].id == b.ID {
+			delete(s.nets, b.Net)
+		}
+	} else {
+		if s.active[b.IP].id == b.ID {
+			delete(s.active, b.IP)
+		}
+		s.tr.forget(b.IP)
 	}
-	s.tr.forget(b.IP)
 	s.mu.Unlock()
-	if err := removeFiles(s.o.BlockDir, b.IP); err != nil {
+	if b.Net.IsValid() {
+		s.pushNets()
+	} else if err := removeFiles(s.o.BlockDir, b.IP); err != nil {
 		s.logError("scanner: removing block files failed", err)
 	}
 	s.opMu.Unlock()
-	s.audit(ctx, actor, ip, "scanner.ip_unblocked", b.ID, map[string]any{"ip": b.IP.String(), "reason": b.Reason})
+	s.audit(ctx, actor, ip, "scanner.ip_unblocked", b.ID, map[string]any{"ip": b.Target(), "reason": b.Reason})
 	return b, nil
 }
 
@@ -821,9 +963,47 @@ func (s *Service) Blockable(a netip.Addr) bool {
 	return !s.cfg.Load().allow.contains(a)
 }
 
-// ActiveCount returns the number of actively blocked addresses.
+// BlockableNet reports whether every address of p may be blocked (no address of the never-block set inside).
+func (s *Service) BlockableNet(p netip.Prefix) bool {
+	return !s.cfg.Load().allow.overlaps(p)
+}
+
+// ActiveCount returns the number of active blocks (addresses and ranges).
 func (s *Service) ActiveCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.active)
+	return len(s.active) + len(s.nets)
+}
+
+// Covering returns the active blocks that cover ip (its address block and the range blocks that contain it), newest
+// first, and whether ip is never blocked.
+func (s *Service) Covering(ctx context.Context, ip netip.Addr) (list []Block, neverBlocked bool, err error) {
+	if s.repo == nil {
+		return nil, false, errors.New("scanner: no config store")
+	}
+	ip = ip.WithZone("").Unmap()
+	var ids []string
+	s.mu.Lock()
+	if a, ok := s.active[ip]; ok {
+		ids = append(ids, a.id)
+	}
+	for p, a := range s.nets {
+		if p.Contains(ip) {
+			ids = append(ids, a.id)
+		}
+	}
+	s.mu.Unlock()
+	list = []Block{}
+	for _, id := range ids {
+		b, err := s.repo.Get(ctx, s.o.Store.DB, id)
+		if errors.Is(err, hosts.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		list = append(list, b)
+	}
+	slices.SortFunc(list, func(a, b Block) int { return b.CreatedAt.Compare(a.CreatedAt) })
+	return list, s.cfg.Load().allow.contains(ip), nil
 }

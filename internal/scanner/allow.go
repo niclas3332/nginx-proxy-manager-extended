@@ -61,3 +61,20 @@ func (a *allowSet) contains(ip netip.Addr) bool {
 	}
 	return false
 }
+
+// overlaps reports whether any address of p must never be blocked (a range block is refused or released then).
+func (a *allowSet) overlaps(p netip.Prefix) bool {
+	if !p.IsValid() {
+		return true
+	}
+	if p.Addr().Is4In6() && p.Bits() >= 96 {
+		p = netip.PrefixFrom(p.Addr().Unmap(), p.Bits()-96)
+	}
+	p = p.Masked()
+	for _, q := range a.prefixes {
+		if q.Overlaps(p) {
+			return true
+		}
+	}
+	return false
+}

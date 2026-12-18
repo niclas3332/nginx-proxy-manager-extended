@@ -36,6 +36,17 @@ type Block struct {
 	ExpiresAt         time.Time // zero = until unblocked
 	ReleasedAt        time.Time
 	ReleasedBy        string // "expired" | "allow_list" | principal label
+	// Net is the blocked range of a range block (a manual CIDR or the /64 of an IPv6 auto block); invalid for a
+	// single address. IP is then the first address of the range.
+	Net netip.Prefix
+}
+
+// Target is the stored form of the blocked addresses: the address, or the range in CIDR notation.
+func (b Block) Target() string {
+	if b.Net.IsValid() {
+		return b.Net.String()
+	}
+	return b.IP.String()
 }
 
 // Active reports whether the block is not released and not expired at now.
@@ -98,7 +109,7 @@ func (r *Repo) Insert(ctx context.Context, q hosts.DBTX, b *Block) error {
 		b.CreatedAt = fromMillis(r.now().UnixMilli())
 	}
 	_, err := q.ExecContext(ctx, r.s.Rebind("INSERT INTO scanner_blocks ("+blockCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-		b.ID, b.IP.String(), b.Reason, b.Note, jsonList(b.Patterns), jsonList(b.HostIDs), b.Hits,
+		b.ID, b.Target(), b.Reason, b.Note, jsonList(b.Patterns), jsonList(b.HostIDs), b.Hits,
 		b.CreatedAt.UnixMilli(), b.CreatedBy, toMillis(b.ExpiresAt), toMillis(b.ReleasedAt), b.ReleasedBy)
 	return err
 }
@@ -171,11 +182,11 @@ func (r *Repo) List(ctx context.Context, q hosts.DBTX, f BlockFilter) ([]Block, 
 	return r.query(ctx, q, query, args...)
 }
 
-// RecentAuto counts the automatic blocks of ip created at or after since (escalation).
-func (r *Repo) RecentAuto(ctx context.Context, q hosts.DBTX, ip netip.Addr, since time.Time) (int, error) {
+// RecentAuto counts the automatic blocks of target (Block.Target) created at or after since (escalation).
+func (r *Repo) RecentAuto(ctx context.Context, q hosts.DBTX, target string, since time.Time) (int, error) {
 	var n int
 	err := q.QueryRowContext(ctx, r.s.Rebind("SELECT COUNT(*) FROM scanner_blocks WHERE ip = ? AND reason = 'auto' AND created_at >= ?"),
-		ip.String(), since.UnixMilli()).Scan(&n)
+		target, since.UnixMilli()).Scan(&n)
 	return n, err
 }
 
@@ -223,7 +234,12 @@ func (r *Repo) query(ctx context.Context, q hosts.DBTX, query string, args ...an
 		if err := rows.Scan(&b.ID, &ip, &b.Reason, &b.Note, &patterns, &hostIDs, &b.Hits, &created, &b.CreatedBy, &expires, &released, &b.ReleasedBy); err != nil {
 			return nil, err
 		}
-		if b.IP, err = netip.ParseAddr(ip); err != nil {
+		if strings.Contains(ip, "/") {
+			if b.Net, err = netip.ParsePrefix(ip); err != nil {
+				return nil, fmt.Errorf("scanner block %s: %w", b.ID, err)
+			}
+			b.IP = b.Net.Addr()
+		} else if b.IP, err = netip.ParseAddr(ip); err != nil {
 			return nil, fmt.Errorf("scanner block %s: %w", b.ID, err)
 		}
 		if err := errors.Join(json.Unmarshal([]byte(patterns), &b.Patterns), json.Unmarshal([]byte(hostIDs), &b.HostIDs)); err != nil {
