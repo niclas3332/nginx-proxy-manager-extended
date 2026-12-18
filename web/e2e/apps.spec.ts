@@ -377,6 +377,114 @@ test.describe.serial("apps", () => {
     expect((await request("/escape.php", PHP_HOST)).body).toBe("blocked");
   });
 
+  // P18: nginx runs as its own user (uid 199000) in apps mode. Every file and socket of the blockers must reach it: the
+  // scanner's marker files, the range file it includes, the CrowdSec captcha markers and the AppSec socket. Site hosts
+  // (disable_symlinks on) and PHP hosts (if_not_owner) open a marker file instead of a stat.
+  test("blocks, captcha and AppSec as the nginx user", async ({ page }) => {
+    test.setTimeout(180_000);
+    await login(page);
+    const api = page.request;
+    const SITE = "blocks.e2e.test";
+    const status = (host: string) =>
+      request("/", host).then(
+        (r) => r.status,
+        () => "closed",
+      );
+    const both = async () => `${await status(SITE)} ${await status(PHP_HOST)}`;
+    const scannerSettings = async (neverPrivate: boolean) => {
+      const s = await (await api.get("/api/v1/settings/scanner")).json();
+      const res = await api.put("/api/v1/settings/scanner", {
+        headers,
+        data: {
+          enabled: s.enabled,
+          threshold: s.threshold,
+          window_minutes: s.window_minutes,
+          block_minutes: s.block_minutes,
+          escalate: s.escalate,
+          not_found_threshold: s.not_found_threshold,
+          never_block_private: neverPrivate,
+          allow_cidrs: s.allow_cidrs ?? [],
+          builtin_patterns: s.builtin_patterns,
+          custom_patterns: s.custom_patterns ?? [],
+        },
+      });
+      expect(res.status(), await res.text()).toBe(200);
+    };
+    const releaseAll = async () => {
+      const { blocks } = await (await api.get("/api/v1/scanner/blocks?state=active")).json();
+      for (const b of blocks ?? []) await api.delete(`/api/v1/scanner/blocks/${b.id}`, { headers });
+    };
+
+    const created = await api.post("/api/v1/sites", { headers, data: { name: "e2e-blocks" } });
+    expect(created.status(), await created.text()).toBe(201);
+    const siteId: string = (await created.json()).site.id;
+    const hostIds: string[] = [];
+    try {
+      const uploaded = await api.post("/api/v1/sites/e2e-blocks/versions", {
+        headers: { ...headers, "Content-Type": "application/octet-stream" },
+        data: archive({ "index.html": "<h1>blocks</h1>" }),
+      });
+      expect(uploaded.status(), await uploaded.text()).toBe(201);
+      hostIds.push(await createHost(api, { kind: "site", name: "E2E blocks", domains: [SITE], site: { site_id: siteId } }));
+
+      // AppSec on the PHP host: nginx asks npme's AppSec socket first. CrowdSec is off, so the check fails open (200);
+      // a socket nginx cannot connect to would answer 500.
+      const appsec = await api.put(`/api/v1/hosts/${phpHostId}`, {
+        headers,
+        data: {
+          kind: "app",
+          name: "E2E php",
+          domains: [PHP_HOST],
+          network: { mode: "everyone" },
+          app: { app_id: (await getApp(api, "e2e-php")).id },
+          crowdsec_appsec: true,
+        },
+      });
+      expect(appsec.status(), await appsec.text()).toBe(200);
+      await expect.poll(both, { timeout: 10_000 }).toBe("200 200");
+      expect((await request("/", PHP_HOST)).body).toBe("php ok");
+
+      // The runner reaches nginx through a private Docker bridge address: make private addresses blockable, then five
+      // hits of /.env* block it automatically (marker files).
+      await scannerSettings(false);
+      for (let i = 0; i < 5; i++) await request("/.env", "nothing.e2e.test").catch(() => undefined);
+      await expect.poll(both, { timeout: 10_000, intervals: [250] }).toBe("closed closed");
+      const { blocks } = await (await api.get("/api/v1/scanner/blocks?state=active")).json();
+      const auto = (blocks ?? []).find((b: { reason: string }) => b.reason === "auto");
+      expect(auto, JSON.stringify(blocks)).toBeTruthy();
+      const ip: string = auto.ip;
+      expect(ip).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+      expect((await api.delete(`/api/v1/scanner/blocks/${auto.id}`, { headers })).status()).toBe(200);
+      await expect.poll(both, { timeout: 5_000, intervals: [250] }).toBe("200 200");
+
+      // A range block goes into the range file and an nginx reload (at most every 10 s).
+      const range = `${ip.split(".").slice(0, 3).join(".")}.0/24`;
+      const blocked = await api.post("/api/v1/scanner/blocks", { headers, data: { ip: range, note: "e2e range" } });
+      expect(blocked.status(), await blocked.text()).toBe(201);
+      await expect.poll(both, { timeout: 25_000, intervals: [500] }).toBe("closed closed");
+      expect((await api.delete(`/api/v1/scanner/blocks/${(await blocked.json()).block.id}`, { headers })).status()).toBe(200);
+      await expect.poll(both, { timeout: 25_000, intervals: [500] }).toBe("200 200");
+      await scannerSettings(true);
+
+      // A CrowdSec captcha marker (written here by hand as npme's user; no LAPI in this test): the request goes to the
+      // captcha socket. Without a captcha provider the page lets the address through at once (303 back, marker gone).
+      for (const host of [SITE, PHP_HOST]) {
+        inContainer(`touch /tmp/npme/blocks-captcha/${ip}`, "10001");
+        const r = await request("/", host);
+        expect(r.status, `${host}: ${r.body}`).toBe(303);
+        expect(await status(host)).toBe(200);
+      }
+    } finally {
+      try {
+        await releaseAll();
+        await scannerSettings(true);
+      } catch (e) {
+        console.warn(e);
+      }
+      await cleanup(api, hostIds, "", `sites/${siteId}`);
+    }
+  });
+
   test("git site build", async ({ page }) => {
     test.setTimeout(420_000);
     await login(page);

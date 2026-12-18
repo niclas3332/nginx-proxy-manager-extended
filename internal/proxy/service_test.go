@@ -381,7 +381,8 @@ func TestServiceAppHost(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := hosts.AppTarget{Port: 20001, Runtime: "node", VersionID: vid, DocumentRoot: "web/public", UploadMaxMB: 7}
+		// P18 g4c: max_body_mb (default 1 for Node) travels with the target
+		want := hosts.AppTarget{Port: 20001, Runtime: "node", VersionID: vid, DocumentRoot: "web/public", UploadMaxMB: 7, MaxBodyMB: 1}
 		if got := ap.last.Apps[a.ID]; !reflect.DeepEqual(got, want) {
 			t.Fatalf("app target = %+v, want %+v", got, want)
 		}
