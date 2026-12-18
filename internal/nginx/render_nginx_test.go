@@ -20,9 +20,8 @@ import (
 )
 
 // TestRenderedTLSConfigPasses runs "nginx -t" on a rendered config with TLS hosts (and the admin, status, site, app and
-// preview hosts), the access and
-// error log sockets set to paths that do not exist yet and the block check on. It skips when nginx is not on PATH, unless
-// NPME_TEST_NGINX=1 (then it fails).
+// preview hosts), the access and error log sockets set to paths that do not exist yet and the block check on. It skips
+// when nginx is not on PATH, unless NPME_TEST_NGINX=1 (then it fails).
 func TestRenderedTLSConfigPasses(t *testing.T) {
 	bin, err := exec.LookPath("nginx")
 	if err != nil {
@@ -74,6 +73,8 @@ func TestRenderedTLSConfigPasses(t *testing.T) {
 	proxy.CertificateID = "cert-1"
 	proxy.TLS = hosts.TLSOptions{ForceHTTPS: true, HTTP2: true, HSTS: true, HSTSSubdomains: true}
 	proxy.Network = hosts.NetworkPolicy{Mode: "local", Deny: "404"}
+	// caching renders "^~ /api" next to the "^~ /api/hooks/git/" block of the deploy endpoint
+	proxy.Proxy.Caching, proxy.Proxy.Locations, proxy.DeployEndpoint = true, []hosts.Location{{Path: "/api"}}, true
 	redirect := proxyHost(idB, "")
 	redirect.Kind, redirect.Proxy, redirect.Domains = hosts.KindRedirect, nil, []string{"old.example.com"}
 	redirect.Redirect = &hosts.RedirectConfig{Scheme: "auto", Domain: "example.org", Code: 301}

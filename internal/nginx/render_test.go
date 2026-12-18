@@ -615,12 +615,24 @@ func TestRenderPreviewHosts(t *testing.T) {
 	dep := hosts.Host{ID: idA, Name: "www", Kind: hosts.KindSite, Enabled: true, Domains: []string{"www.example.test"},
 		Site: &hosts.SiteConfig{SiteID: siteID}, CertificateID: "cert-1", DeployEndpoint: true, Network: local}
 	text = string(mustRender(t, hosts.State{Hosts: []hosts.Host{dep}, ReadyCerts: map[string]bool{"cert-1": true}}, o)["http/"+idA+".conf"])
-	var hook string
-	for _, b := range locationBlocks(text) {
-		if strings.HasPrefix(b, `    location ~ "^/api/hooks/git/[A-Za-z0-9_-]{22}$" {`) {
-			hook = b
+	hookBlock := func(text string) string {
+		for _, b := range locationBlocks(text) {
+			if strings.HasPrefix(b, "    location ^~ /api/hooks/git/ {") {
+				return b
+			}
 		}
+		return ""
 	}
-	mustContain(t, "hooks location", hook, `if ($npme_proto != "https") { return 403; }`, "limit_except POST { deny all; }",
-		"auth_basic off;", "client_max_body_size 5m;", `proxy_set_header X-NPME-Proxied "";`, "proxy_pass http://unix:/run/npme/deploy/deploy.sock:;")
+	mustContain(t, "hooks location", hookBlock(text), `        location ~ "^/api/hooks/git/[A-Za-z0-9_-]{22}$" {`,
+		`if ($npme_proto != "https") { return 403; }`, "limit_except POST { deny all; }", "auth_basic off;",
+		"client_max_body_size 5m;", `proxy_set_header X-NPME-Proxied "";`, "proxy_pass http://unix:/run/npme/deploy/deploy.sock:;",
+		"        return 404;")
+
+	// a cached proxy host renders custom locations as ^~ prefixes: /api must not catch the hooks (longest prefix wins)
+	px := proxyHost(idB, "10.0.0.5")
+	px.CertificateID, px.DeployEndpoint = "cert-1", true
+	px.Proxy.Caching, px.Proxy.Locations = true, []hosts.Location{{Path: "/api"}}
+	text = string(mustRender(t, hosts.State{Hosts: []hosts.Host{px}, ReadyCerts: map[string]bool{"cert-1": true}}, o)["http/"+idB+".conf"])
+	mustContain(t, "cached proxy host", text, "location ^~ /api {")
+	mustContain(t, "cached proxy host hooks location", hookBlock(text), "proxy_pass http://unix:/run/npme/deploy/deploy.sock:;")
 }
