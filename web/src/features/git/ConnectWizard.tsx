@@ -468,13 +468,15 @@ function SettingsSteps({
           <ArrowLeft aria-hidden />
           Back
         </Button>
+        {/* Own keys: React must not reuse the Continue button as the submit button, or the click that opens the
+            last step also submits the form (the browser submits after the click when the type became submit). */}
         {step < 5 ? (
-          <Button type="button" onClick={() => setStep(step + 1)}>
+          <Button key="next" type="button" onClick={() => setStep(step + 1)}>
             Continue
             <ArrowRight aria-hidden />
           </Button>
         ) : (
-          <Button type="submit" pending={busy}>
+          <Button key="finish" type="submit" pending={busy}>
             Finish and build
           </Button>
         )}
