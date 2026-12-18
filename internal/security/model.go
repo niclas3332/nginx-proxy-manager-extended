@@ -82,15 +82,21 @@ type Finding struct {
 	FixedVersion                                         string
 	Malicious, Dev                                       bool
 	PublishedAt, FirstSeenAt, LastSeenAt, ResolvedAt     time.Time
+	// Usage is the import check of the package (lockfile.Usage*), read from the inventory of the version the target
+	// was last scanned with; not stored with the finding.
+	Usage string
 }
 
 type FindingFilter struct {
 	Kind, TargetID, MinSeverity, Status string // Status: open|resolved|all (empty = open)
 	Package                             string // case-insensitive part of the package name
 	IncludeDev                          bool
-	Previews                            bool // also findings of previews (TargetID matches their target too)
+	Previews                            bool   // also findings of previews (TargetID matches their target too)
+	Usage                               string // only findings with this usage (lockfile.Usage*); "" = all
 	Limit                               int
 	Allow                               func(kind, id string) bool // nil = all
+	// UsageOf sets Finding.Usage before the Usage filter (set by the service).
+	UsageOf func(Finding) string
 }
 
 // CachedVuln is a stored OSV record.

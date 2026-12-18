@@ -387,6 +387,12 @@ func (r *Repo) ListFindings(ctx context.Context, q hosts.DBTX, f FindingFilter) 
 		if f.Allow != nil && !f.Allow(x.TargetKind, x.TargetID) {
 			continue
 		}
+		if f.UsageOf != nil {
+			x.Usage = f.UsageOf(x)
+		}
+		if f.Usage != "" && x.Usage != f.Usage {
+			continue
+		}
 		out = append(out, x)
 	}
 	sort.SliceStable(out, func(i, j int) bool {

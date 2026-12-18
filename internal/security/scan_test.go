@@ -434,6 +434,42 @@ func TestScan(t *testing.T) {
 		}
 	})
 
+	t.Run("import check", func(t *testing.T) { // P18
+		e := newEnv(t, false)
+		e.defaultOSV()
+		app := filepath.Join(e.root, "a1")
+		if err := os.MkdirAll(filepath.Join(app, "src"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(app, "package-lock.json"), []byte(lockJSON("4.17.15")), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(app, "src", "index.js"), []byte("import { defineConfig } from 'vite'\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		e.targets.set(e.site("v1", e.version(t, "v1", "4.17.15")),
+			Target{Kind: "app", ID: "a1", Name: "api", VersionID: "av1", Dir: app})
+		e.tick(t, 0)
+		usage := map[string]string{}
+		for _, f := range e.findings(t, "open") {
+			usage[f.TargetKind+":"+f.Package+":"+f.VulnID] = f.Usage
+		}
+		want := map[string]string{
+			"app:lodash:" + highID: lockfile.UsageNotImported, "app:lodash:" + medID: lockfile.UsageNotImported, "app:vite:GHSA-dev1": lockfile.UsageImported,
+			"site:lodash:" + highID: lockfile.UsageUnknown, "site:lodash:" + medID: lockfile.UsageUnknown, "site:vite:GHSA-dev1": lockfile.UsageUnknown,
+		}
+		if !reflect.DeepEqual(usage, want) {
+			t.Fatalf("usage %v, want %v", usage, want)
+		}
+		fs, _, err := e.s.Findings(e.ctx, FindingFilter{IncludeDev: true, Usage: lockfile.UsageImported})
+		if err != nil || len(fs) != 1 || fs[0].VulnID != "GHSA-dev1" || fs[0].TargetKind != "app" {
+			t.Fatalf("usage filter %+v %v", fs, err)
+		}
+		if f, _, err := e.s.Finding(e.ctx, fs[0].ID); err != nil || f.Usage != lockfile.UsageImported {
+			t.Fatalf("finding %+v %v", f, err)
+		}
+	})
+
 	t.Run("scan now and settings", func(t *testing.T) {
 		e := newEnv(t, false)
 		a := Actor{Principal: authz.SessionPrincipal("u1", "admin"), IP: "192.0.2.1"}

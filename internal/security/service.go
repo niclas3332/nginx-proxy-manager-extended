@@ -27,8 +27,8 @@ const (
 	firstPassDelay  = 2 * time.Minute
 	pruneInterval   = 24 * time.Hour
 	drainBudget     = 5 * time.Second // Ruling 23: hook queue drained into inventories on stop
-	scanNowLimit    = 10 // instance-wide per scanNowWindow
-	scanNowLimitOne = 5  // per principal (P18): one token or user cannot use the whole instance limit
+	scanNowLimit    = 10              // instance-wide per scanNowWindow
+	scanNowLimitOne = 5               // per principal (P18): one token or user cannot use the whole instance limit
 	scanNowWindow   = time.Minute
 	staleAfter      = 3 * 24 * time.Hour
 	defaultPkgLimit = 500
@@ -431,7 +431,64 @@ func (s *Service) Overview(ctx context.Context, allow func(kind, id string) bool
 }
 
 func (s *Service) Findings(ctx context.Context, f FindingFilter) ([]Finding, bool, error) {
-	return s.repo.ListFindings(ctx, s.st.DB, f)
+	usage, uerr := s.usageOf(ctx)
+	f.UsageOf = usage
+	list, more, err := s.repo.ListFindings(ctx, s.st.DB, f)
+	if err == nil {
+		err = *uerr
+	}
+	return list, more, err
+}
+
+// usageOf returns the lookup of a finding's usage: the Usage of its package in the inventory of the version its
+// target (or preview) was last scanned with; unknown when the package or the inventory is not there. Each inventory
+// is read once; the first read error is kept in *err (the lookup then answers unknown).
+func (s *Service) usageOf(ctx context.Context) (func(Finding) string, *error) {
+	var (
+		firstErr error
+		versions map[string]string                // "<kind>:<stored target id>" -> version of the last scan
+		byTarget = map[string]map[string]string{} // same key -> "<ecosystem>\x00<name>" -> usage
+	)
+	return func(f Finding) string {
+		if firstErr != nil {
+			return lockfile.UsageUnknown
+		}
+		if versions == nil {
+			states, err := s.repo.TargetStates(ctx, s.st.DB)
+			if err != nil {
+				firstErr = err
+				return lockfile.UsageUnknown
+			}
+			versions = make(map[string]string, len(states))
+			for _, st := range states {
+				versions[targetKey(st.Kind, st.ID)] = st.VersionID
+			}
+		}
+		key := targetKey(f.TargetKind, PreviewKey(f.TargetID, f.Preview))
+		m, ok := byTarget[key]
+		if !ok {
+			m = map[string]string{}
+			if vid := versions[key]; vid != "" {
+				inv, found, err := s.repo.Inventory(ctx, s.st.DB, f.TargetKind, vid)
+				if err != nil {
+					firstErr = err
+					return lockfile.UsageUnknown
+				}
+				if found {
+					for _, p := range inv.Packages {
+						if p.Usage != "" {
+							m[string(p.Ecosystem)+"\x00"+p.Name] = p.Usage
+						}
+					}
+				}
+			}
+			byTarget[key] = m
+		}
+		if u, ok := m[f.Ecosystem+"\x00"+f.Package]; ok {
+			return u
+		}
+		return lockfile.UsageUnknown
+	}, &firstErr
 }
 
 // Finding returns one finding and its OSV record from the cache (nil when not cached).
@@ -439,6 +496,10 @@ func (s *Service) Finding(ctx context.Context, id string) (Finding, *osv.Vuln, e
 	f, err := s.repo.GetFinding(ctx, s.st.DB, id)
 	if err != nil {
 		return Finding{}, nil, err
+	}
+	usage, uerr := s.usageOf(ctx)
+	if f.Usage = usage(f); *uerr != nil {
+		return Finding{}, nil, *uerr
 	}
 	cached, err := s.repo.CachedVulns(ctx, s.st.DB, []string{f.VulnID})
 	if err != nil {

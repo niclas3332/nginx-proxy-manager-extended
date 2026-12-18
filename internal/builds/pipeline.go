@@ -370,6 +370,23 @@ func (r *run) readLockfiles(fsys fs.FS, plan Plan) {
 		}
 	}
 	if len(files) > 0 {
+		// P18 import check over the install folder (the lockfile covers all of it, also other workspaces), without the
+		// build output folder; the result travels with the lockfiles to the security scan.
+		root := plan.InstallDir
+		if root == "" {
+			root = plan.RootDir
+		}
+		var skip []string
+		if plan.OutputDir != "" {
+			skip = append(skip, path.Join(plan.RootDir, plan.OutputDir))
+		}
+		imp := lockfile.ScanImportsFS(fsys, root, skip...)
+		if !imp.Complete {
+			r.log.Note(StageFetch, "import check: %s, the usage of packages is unknown", imp.Reason)
+		}
+		for i := range files {
+			files[i].Imports = imp
+		}
 		r.lockfiles = files
 	} else if len(refused) > 0 && r.t.Kind == TargetSite {
 		r.lockfiles = refused

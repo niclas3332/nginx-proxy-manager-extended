@@ -78,6 +78,13 @@ func (s *Service) recordInventory(ctx context.Context, v lockfile.VersionInfo) e
 	var inv lockfile.Inventory
 	if v.Files != nil {
 		inv = lockfile.BuildInventory(v.Files, nil, false)
+		// P18 import check: the build scanned the commit tree and handed the result over with the lockfiles.
+		for _, f := range v.Files {
+			if f.Imports != nil {
+				lockfile.MarkUsage(&inv, f.Imports, v.Files)
+				break
+			}
+		}
 	} else {
 		old, ok, err := s.repo.Inventory(ctx, s.st.DB, v.TargetKind, v.VersionID)
 		if err != nil {
@@ -95,12 +102,18 @@ func (s *Service) recordInventory(ctx context.Context, v lockfile.VersionInfo) e
 		Origin: origin, Inventory: inv, CreatedAt: s.now()})
 }
 
+// inventoryFromDir reads the lockfiles of a version folder. For an app it also runs the import check (P18) on the
+// folder's own source files; a site version from a folder is built output, so its packages stay unknown.
 func (s *Service) inventoryFromDir(kind, dir string) (lockfile.Inventory, error) {
 	files, refused, err := lockfile.FindDir(dir, kind == lockfile.KindApp)
 	if err != nil {
 		return lockfile.Inventory{}, errVersionFiles
 	}
-	return lockfile.BuildInventory(files, refused, kind == lockfile.KindSite), nil
+	inv := lockfile.BuildInventory(files, refused, kind == lockfile.KindSite)
+	if kind == lockfile.KindApp && len(inv.Packages) > 0 {
+		lockfile.MarkUsage(&inv, lockfile.ScanImportsDir(dir), files)
+	}
+	return inv, nil
 }
 
 // inventoryFor returns the stored inventory of the live version, or builds it from the version files and stores it

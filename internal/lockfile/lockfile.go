@@ -31,6 +31,8 @@ type Package struct {
 	Version   string    `json:"v"`
 	Dev       bool      `json:"d,omitempty"`
 	Lockfiles []int     `json:"l,omitempty"` // indexes into Inventory.Lockfiles (set by BuildInventory)
+	// Usage is UsageImported or UsageNotImported (set by MarkUsage); empty = unknown.
+	Usage string `json:"u,omitempty"`
 }
 
 // File is a lockfile read from a version or a commit tree.
@@ -43,6 +45,9 @@ type File struct {
 	// Manifest is the package.json next to a yarn.lock (≤ 1 MiB), nil when absent or unreadable; it tells
 	// dev from prod dependencies. It does not count against the lockfile budget.
 	Manifest []byte
+	// Imports is the import check of the source tree the lockfile came from (P18; set by git builds on every file of
+	// the commit tree); nil = not scanned.
+	Imports *Imports
 }
 
 // Info describes one lockfile of an inventory.
