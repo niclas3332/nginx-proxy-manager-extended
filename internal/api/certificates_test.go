@@ -76,3 +76,42 @@ func TestCertificateScopes(t *testing.T) {
 		t.Fatalf("GET: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestHostCertificateMismatchWarning(t *testing.T) {
+	f := newFixture(t)
+	cookie := f.sessionCookie(t)
+	rec := f.do("POST", "/api/v1/certificates", `{"name":"wild","source":"acme","domains":["*.example.com"],"challenge":"dns","dns_credential_id":"`+
+		createCredential(t, f, cookie)+`"}`, csrfHdr, cookie)
+	if rec.Code != 201 {
+		t.Fatalf("certificate: %d %s", rec.Code, rec.Body)
+	}
+	certID := decode(t, rec)["certificate"].(map[string]any)["id"].(string)
+
+	rec = f.do("POST", "/api/v1/hosts", hostJSON("web", "example.com", `,"certificate_id":"`+certID+`"`), csrfHdr, cookie)
+	if rec.Code != 201 {
+		t.Fatalf("host: %d %s", rec.Code, rec.Body)
+	}
+	body := decode(t, rec)
+	w, _ := body["warnings"].([]any)
+	if len(w) != 1 || w[0].(map[string]any)["code"] != "certificate_mismatch" || !strings.Contains(w[0].(map[string]any)["message"].(string), "example.com") {
+		t.Fatalf("warnings: %v", body["warnings"])
+	}
+	id := body["host"].(map[string]any)["id"].(string)
+	rec = f.do("PUT", "/api/v1/hosts/"+id, hostJSON("web", "a.example.com", `,"privacy":"","certificate_id":"`+certID+`"`), csrfHdr, cookie)
+	if rec.Code != 200 || decode(t, rec)["warnings"] != nil {
+		t.Fatalf("covered: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func createCredential(t *testing.T, f *fixture, cookie string) string {
+	t.Helper()
+	rec := f.do("POST", "/api/v1/dns-credentials", `{"name":"cf","provider":"cloudflare","values":{"CF_DNS_API_TOKEN":"token-value-1234"}}`, csrfHdr, cookie)
+	if rec.Code != 201 {
+		t.Fatalf("credential: %d %s", rec.Code, rec.Body)
+	}
+	c := decode(t, rec)["dns_credential"].(map[string]any)
+	if c["check"].(map[string]any)["state"] != "untested" {
+		t.Fatalf("check: %v", c["check"])
+	}
+	return c["id"].(string)
+}

@@ -122,3 +122,21 @@ func TestCertificateValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestCovers(t *testing.T) {
+	cert := []string{"*.example.com", "shop.example.org"}
+	for domain, want := range map[string]bool{
+		"a.example.com":    true,
+		"A.Example.COM":    true,
+		"example.com":      false,
+		"b.a.example.com":  false,
+		"*.example.com":    true,
+		"shop.example.org": true,
+		"www.example.org":  false,
+		"*.example.org":    false,
+	} {
+		if got := Covers(cert, domain); got != want {
+			t.Errorf("Covers(%q) = %v, want %v", domain, got, want)
+		}
+	}
+}

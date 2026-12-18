@@ -245,3 +245,33 @@ func keyType(key any) string {
 	}
 	return "ec256"
 }
+
+// Covers reports whether a certificate for certDomains serves domain without a name error: an exact match (case
+// insensitive), or a wildcard *.a.b for a name with exactly one more label (x.a.b, not a.b or y.x.a.b). A host
+// wildcard *.a.b is covered only by the same wildcard.
+func Covers(certDomains []string, domain string) bool {
+	domain = strings.TrimSuffix(strings.ToLower(domain), ".")
+	for _, c := range certDomains {
+		c = strings.TrimSuffix(strings.ToLower(c), ".")
+		if c == domain {
+			return true
+		}
+		if base, ok := strings.CutPrefix(c, "*."); ok && !strings.HasPrefix(domain, "*.") {
+			if label, rest, found := strings.Cut(domain, "."); found && label != "" && rest == base {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Uncovered returns the domains that a certificate for certDomains does not cover (see Covers), in input order.
+func Uncovered(certDomains, domains []string) []string {
+	var out []string
+	for _, d := range domains {
+		if !Covers(certDomains, d) {
+			out = append(out, d)
+		}
+	}
+	return out
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
@@ -118,9 +119,15 @@ type hostBody struct {
 }
 
 type hostChangeBody struct {
-	Host   hostBody `json:"host"`
-	Diff   string   `json:"diff" doc:"Unified diff of the nginx config; empty if nothing changed"`
-	DryRun bool     `json:"dry_run"`
+	Host     hostBody          `json:"host"`
+	Diff     string            `json:"diff" doc:"Unified diff of the nginx config; empty if nothing changed"`
+	DryRun   bool              `json:"dry_run"`
+	Warnings []hostWarningBody `json:"warnings,omitempty" doc:"Problems that do not stop the save (create and update only)"`
+}
+
+type hostWarningBody struct {
+	Code    string `json:"code" example:"certificate_mismatch" doc:"certificate_mismatch: the certificate does not cover every domain of the host"`
+	Message string `json:"message"`
 }
 
 type hostChangeOutput struct {
@@ -462,6 +469,25 @@ func hostChange(ctx context.Context, res proxy.Result[hosts.Host]) hostChangeBod
 	return hostChangeBody{Host: hostResponse(p, res.Item), Diff: res.Diff, DryRun: res.DryRun}
 }
 
+// hostWarnings returns the warnings of a saved (or dry-run) host: certificate_mismatch when its certificate does not
+// cover every domain. A certificate that cannot be read gives no warning.
+func hostWarnings(ctx context.Context, d Deps, h hosts.Host) []hostWarningBody {
+	if h.CertificateID == "" || len(h.Domains) == 0 || d.Certs == nil {
+		return nil
+	}
+	c, err := d.Certs.GetCertificate(ctx, h.CertificateID)
+	if err != nil {
+		return nil
+	}
+	missing := certs.Uncovered(c.Domains, h.Domains)
+	if len(missing) == 0 {
+		return nil
+	}
+	return []hostWarningBody{{Code: "certificate_mismatch",
+		Message: "The certificate does not cover " + strings.Join(missing, ", ") + ". Browsers show a certificate error for these domains; " +
+			"add them to the certificate or pick another one."}}
+}
+
 func registerHosts(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "list-hosts",
@@ -541,7 +567,9 @@ func registerHosts(h huma.API, d Deps) {
 		if in.DryRun {
 			status = http.StatusOK
 		}
-		return &hostChangeOutput{Status: status, Body: hostChange(ctx, res)}, nil
+		body := hostChange(ctx, res)
+		body.Warnings = hostWarnings(ctx, d, res.Item)
+		return &hostChangeOutput{Status: status, Body: body}, nil
 	})
 
 	Register(h, huma.Operation{
@@ -589,7 +617,9 @@ func registerHosts(h huma.API, d Deps) {
 		if err != nil {
 			return nil, proxyError(ctx, d.Log, err, "host_not_found")
 		}
-		return &hostChangeOutput{Status: http.StatusOK, Body: hostChange(ctx, res)}, nil
+		body := hostChange(ctx, res)
+		body.Warnings = hostWarnings(ctx, d, res.Item)
+		return &hostChangeOutput{Status: http.StatusOK, Body: body}, nil
 	})
 
 	Register(h, huma.Operation{
