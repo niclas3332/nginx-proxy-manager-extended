@@ -73,6 +73,10 @@ type Metrics struct {
 
 	crowdsecSyncs   *prometheus.CounterVec
 	crowdsecSkipped *prometheus.CounterVec
+	crowdsecAlerts  *prometheus.CounterVec
+	crowdsecAppSec  *prometheus.CounterVec
+	crowdsecCaptcha *prometheus.CounterVec
+	accessLogFile   *prometheus.CounterVec
 
 	backupRuns        *prometheus.CounterVec
 	backupLastSuccess prometheus.Gauge
@@ -230,6 +234,22 @@ func New() *Metrics {
 			Name: "npme_crowdsec_skipped_total",
 			Help: "CrowdSec decisions that block no address, counted when the reason is first seen, by reason.",
 		}, []string{"reason"}),
+		crowdsecAlerts: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_crowdsec_alerts_total",
+			Help: "Scanner blocks pushed to the CrowdSec Local API as alerts, by result (sent, failed: a send attempt failed, dropped: given up).",
+		}, []string{"result"}),
+		crowdsecAppSec: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_crowdsec_appsec_requests_total",
+			Help: "Requests checked with the CrowdSec AppSec component, by result (allow, block, error: allowed because the check failed).",
+		}, []string{"result"}),
+		crowdsecCaptcha: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_crowdsec_captcha_total",
+			Help: "Answers to the CrowdSec captcha page, by result (solved, failed, error).",
+		}, []string{"result"}),
+		accessLogFile: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_access_log_file_lines_total",
+			Help: "Lines of the access log file for CrowdSec, by result (written, dropped).",
+		}, []string{"result"}),
 		backupRuns: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "npme_backup_runs_total",
 			Help: "Finished backups by kind (manual, scheduled, pre_restore) and result (success, failed).",
@@ -270,6 +290,18 @@ func New() *Metrics {
 	}
 	for _, r := range []string{"ok", "failed"} {
 		m.crowdsecSyncs.WithLabelValues(r)
+	}
+	for _, r := range []string{"sent", "failed", "dropped"} {
+		m.crowdsecAlerts.WithLabelValues(r)
+	}
+	for _, r := range []string{"allow", "block", "error"} {
+		m.crowdsecAppSec.WithLabelValues(r)
+	}
+	for _, r := range []string{"solved", "failed", "error"} {
+		m.crowdsecCaptcha.WithLabelValues(r)
+	}
+	for _, r := range []string{"written", "dropped"} {
+		m.accessLogFile.WithLabelValues(r)
 	}
 	for _, r := range []string{"unsupported_type", "unsupported_scope", "invalid_value", "range_too_large", "protected", "limit"} {
 		m.crowdsecSkipped.WithLabelValues(r)
@@ -323,7 +355,7 @@ func New() *Metrics {
 		m.appRestarts, m.appBuilds, m.appGuardStops,
 		m.builds, m.buildDuration, m.gitPolls, m.gitWebhooks,
 		m.securityScans, m.oauthTokens,
-		m.crowdsecSyncs, m.crowdsecSkipped,
+		m.crowdsecSyncs, m.crowdsecSkipped, m.crowdsecAlerts, m.crowdsecAppSec, m.crowdsecCaptcha, m.accessLogFile,
 	)
 	return m
 }
@@ -560,6 +592,26 @@ func (m *Metrics) OAuthTokenIssued(grantType string) { m.oauthTokens.WithLabelVa
 
 // CrowdSecSync counts one decision sync with the CrowdSec LAPI: result ok or failed.
 func (m *Metrics) CrowdSecSync(result string) { m.crowdsecSyncs.WithLabelValues(result).Inc() }
+
+// CrowdSecAlert counts one alert push outcome: sent, failed (an attempt failed) or dropped (given up).
+func (m *Metrics) CrowdSecAlert(result string, n int) {
+	if n > 0 {
+		m.crowdsecAlerts.WithLabelValues(result).Add(float64(n))
+	}
+}
+
+// CrowdSecAppSec counts one AppSec check: allow, block or error (allowed because the check failed).
+func (m *Metrics) CrowdSecAppSec(result string) { m.crowdsecAppSec.WithLabelValues(result).Inc() }
+
+// CrowdSecCaptcha counts one captcha answer: solved, failed or error.
+func (m *Metrics) CrowdSecCaptcha(result string) { m.crowdsecCaptcha.WithLabelValues(result).Inc() }
+
+// AccessLogFile counts lines of the access log file: written or dropped.
+func (m *Metrics) AccessLogFile(result string, n int) {
+	if n > 0 {
+		m.accessLogFile.WithLabelValues(result).Add(float64(n))
+	}
+}
 
 // CrowdSecSkipped counts n decisions that newly block no address for reason.
 func (m *Metrics) CrowdSecSkipped(reason string, n int) {
