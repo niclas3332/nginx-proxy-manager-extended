@@ -177,10 +177,31 @@ e2e-apps:
 		$(MAKE) gitserve-down; $(MAKE) e2e-apps-down; exit $$rc
 
 # screenshots renews docs/images/setup-*.png (docs/setup.md) from a fresh e2e container and always removes it.
+# The container runs on the Docker network npme-shots with a Pebble ACME server (every domain validates), so step 4
+# issues a real certificate and steps 5 and 6 run on https://npme.example.com:18443. The alias pebble matches the names
+# in Pebble's own certificate. Its issuing root joins its minica root in bin/shots-ca.pem (SSL_CERT_FILE of the
+# container), so npme trusts the certificate it issued.
 # Never together with the smoke tests: both claim the instance.
+SHOTS_CONTAINER := npme-e2e-shots
 screenshots:
 	$(MAKE) e2e-image
-	$(MAKE) e2e-up && (cd web && npx playwright install chromium && NPME_SCREENSHOTS=1 npx playwright test e2e/screenshots.spec.ts); \
-		rc=$$?; $(MAKE) e2e-down; exit $$rc
+	@mkdir -p bin
+	@cleanup() { docker rm -fv $(SHOTS_CONTAINER) npme-test-pebble >/dev/null 2>&1; docker network rm npme-shots >/dev/null 2>&1; rm -f bin/shots-ca.pem; }; \
+	trap cleanup EXIT INT TERM; cleanup; \
+	set -e; \
+	docker network create npme-shots >/dev/null; \
+	docker run -d --rm --name npme-test-pebble --network npme-shots --network-alias pebble -e PEBBLE_VA_ALWAYS_VALID=1 -e PEBBLE_VA_NOSLEEP=1 \
+		-p 127.0.0.1:15000:15000 ghcr.io/letsencrypt/pebble:2.10.3 >/dev/null; \
+	for i in $$(seq 60); do curl -sk -o /dev/null https://127.0.0.1:15000/roots/0 && break; sleep 1; done; \
+	{ cat internal/certs/testdata/pebble.minica.pem; curl -sk https://127.0.0.1:15000/roots/0; } > bin/shots-ca.pem; \
+	docker run -d --rm --name $(SHOTS_CONTAINER) --network npme-shots --read-only --tmpfs /tmp --cap-drop ALL \
+		--security-opt no-new-privileges:true --sysctl net.unix.max_dgram_qlen=512 \
+		-p 127.0.0.1:18080:8080 -p 127.0.0.1:18081:8081 -p 127.0.0.1:18443:8443 \
+		-v "$(CURDIR)/bin/shots-ca.pem":/etc/npme/pebble-ca.pem:ro -e SSL_CERT_FILE=/etc/npme/pebble-ca.pem \
+		-e NPME_ACME_CA_URL=https://pebble:14000/dir \
+		-e NPME_MASTER_KEY=e2e-0123456789abcdef0123456789abcdef -e NPME_GEOIP=off npme:e2e >/dev/null; \
+	ok=; for i in $$(seq 60); do curl -sfk -o /dev/null https://127.0.0.1:18081/healthz && ok=1 && break; sleep 1; done; \
+	[ -n "$$ok" ] || { echo "$(SHOTS_CONTAINER) is not healthy after 60 s"; docker logs $(SHOTS_CONTAINER); exit 1; }; \
+	cd web && npx playwright install chromium && NPME_E2E_CONTAINER=$(SHOTS_CONTAINER) NPME_SCREENSHOTS=1 npx playwright test e2e/screenshots.spec.ts
 
 .PHONY: web dev-api e2e-image e2e-up e2e-down gitserve-up gitserve-down e2e-test e2e e2e-apps-up e2e-apps-down e2e-apps screenshots pebble-up pebble-down test-acme openapi dnsproviders phpcatalog nodekeys test test-nginx test-sandbox pg-up pg-down test-pg vuln check

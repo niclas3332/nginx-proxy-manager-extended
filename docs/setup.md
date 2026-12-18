@@ -174,6 +174,8 @@ The step asks: **Can the internet reach this server on port 80 for `npme.example
 
 ## 8. Step 4: Admin host
 
+![Admin host step with the button Create admin host and the note that the certificate is issued](images/setup-admin-host.png)
+
 Click **Create admin host**. Why: the admin host makes nginx (the web server inside npme) serve the admin page under your domain with the certificate. npme creates it as **local only**: only private addresses (your home network, such as `192.168.x.x` or `10.x.x.x`) can open it, not the internet. You can change this later on the **Hosts** page.
 
 Then the step waits for the certificate. Let's Encrypt usually needs less than a minute. If the order fails, the step shows the error from Let's Encrypt with two buttons:
@@ -187,6 +189,8 @@ If you already have stream hosts, the step shows a warning: a stream that forwar
 
 ## 9. Step 5: Switch to HTTPS
 
+![Switch to HTTPS step after a successful test, with the button Open https://npme.example.com](images/setup-switch.png)
+
 Click **Test**. npme checks that nginx serves the trusted certificate for your domain and that the admin host answers. If it says "Not ready yet", wait a moment and test again.
 
 Then click **Open https://npme.example.com** and log in again there. Why: from now on you use npme on your domain with a trusted certificate. Your browser treats the new address as a new site, so it asks for the login again. The rest of the wizard runs there.
@@ -194,6 +198,8 @@ Then click **Open https://npme.example.com** and log in again there. Why: from n
 If the test passes but the domain does not open in your browser, your router probably has no NAT loopback (it cannot reach its own public address from inside your network). Add a DNS entry in your home network (for example in your router or Pi-hole) that points `npme.example.com` to the server, `192.0.2.10`. On Unraid with the ports 1880 and 18443, open `https://npme.example.com:18443` in your home network then.
 
 ## 10. Step 6: Admin port
+
+![Admin port step with the choice Only this machine (recommended) selected](images/setup-admin-port.png)
 
 If you skipped two-factor login, the wizard offers it again first. Then it offers **Add a passkey (optional)**: sign in with the fingerprint, face or PIN of your device instead of a password. See [Passkeys](#passkeys).
 
