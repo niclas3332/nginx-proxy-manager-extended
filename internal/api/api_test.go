@@ -29,6 +29,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/gitsrc"
@@ -139,6 +140,11 @@ func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixtur
 	}
 	d.Scanner = scanner.New(scanner.Options{Store: s, Audit: d.Audit, Events: d.Events, BlockDir: t.TempDir(), Now: now, Log: log})
 	if err := d.Scanner.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	d.CrowdSec = crowdsec.New(crowdsec.Options{Store: s, Box: box, Dir: filepath.Join(t.TempDir(), "blocks-cs"), Blocker: d.Scanner,
+		Events: d.Events, Version: "test", Now: now, Log: log})
+	if err := d.CrowdSec.Load(ctx); err != nil {
 		t.Fatal(err)
 	}
 	d.Import = npmimport.New(npmimport.Deps{Proxy: d.Proxy, Certs: d.Certs, Audit: d.Audit,

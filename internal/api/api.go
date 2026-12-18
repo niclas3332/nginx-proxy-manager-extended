@@ -24,6 +24,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/backup"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/histimport"
@@ -93,6 +94,8 @@ type Deps struct {
 	Errors *errorlog.Service
 	// Scanner serves the scanner blocker: status, blocks and settings.
 	Scanner *scanner.Service
+	// CrowdSec serves the CrowdSec bouncer: status, settings, decisions and sync; nil answers with 503 (OpenAPI export).
+	CrowdSec *crowdsec.Service
 	// Sites serves the static sites, their versions, upload URLs, release sources and workflows.
 	Sites *sites.Service
 	// Apps serves the apps, their versions, logs and settings; outside apps mode it answers apps_disabled.
@@ -171,6 +174,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerStatusPages(h, d)
 	registerErrors(h, d)
 	registerScanner(h, d)
+	registerCrowdSec(h, d)
 	registerSites(h, d)
 	registerApps(h, d)
 	registerGitSources(h, d)

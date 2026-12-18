@@ -614,6 +614,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Uptime:   up,
 		Errors:   errs,
 		Scanner:  scan,
+		CrowdSec: csSvc,
 		Sites:    sitesSvc,
 		Apps:     appsSvc,
 		Runtimes: rt,

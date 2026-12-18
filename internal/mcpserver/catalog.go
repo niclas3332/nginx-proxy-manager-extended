@@ -229,6 +229,20 @@ var catalog = []catalogEntry{
 	{op: "export-config"},
 	{op: "import-config", notes: []string{noteImport}},
 
+	{op: "get-oidc-settings"},
+	{op: "update-oidc-settings", notes: []string{noteReplace}},
+	{op: "list-oidc-links"},
+	{op: "delete-oidc-link", notes: []string{noteDelete}},
+	{op: "get-oauth-settings"},
+	{op: "update-oauth-settings", notes: []string{noteReplace}},
+	{op: "list-oauth-clients"},
+	{op: "delete-oauth-client", notes: []string{noteDelete}},
+	{op: "get-crowdsec-status"},
+	{op: "get-crowdsec-settings"},
+	{op: "update-crowdsec-settings", notes: []string{noteReplace}},
+	{op: "sync-crowdsec"},
+	{op: "list-crowdsec-decisions", notes: []string{noteRows}},
+
 	{op: "list-audit"},
 	{op: "nginx-status"},
 	{op: "nginx-config"},
@@ -237,7 +251,7 @@ var catalog = []catalogEntry{
 }
 
 // openWorld are the operations that talk to an outside system (ACME CA, DNS provider, notification channel,
-// the target of an uptime monitor, GitHub, nodejs.org, a git repository or OSV.dev).
+// the target of an uptime monitor, GitHub, nodejs.org, a git repository, OSV.dev or the CrowdSec Local API).
 var openWorld = map[string]bool{
 	"create-certificate":        true,
 	"update-certificate":        true,
@@ -254,6 +268,8 @@ var openWorld = map[string]bool{
 	"create-git-source":         true,
 	"trigger-build":             true,
 	"scan-security":             true,
+	"update-crowdsec-settings":  true,
+	"sync-crowdsec":             true,
 }
 
 type goOp struct {

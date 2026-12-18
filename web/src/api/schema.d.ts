@@ -1259,6 +1259,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/crowdsec/decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the current CrowdSec decisions, newest first
+         * @description The decisions of the last sync with whether each blocks an address and why not. Filter by an address with ip. Needs logs:read on all resources.
+         */
+        get: operations["list-crowdsec-decisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/crowdsec/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the CrowdSec bouncer status
+         * @description State of the decision sync, current decisions, blocked addresses and the decisions that block nothing by reason. Needs logs:read on all resources.
+         */
+        get: operations["get-crowdsec-status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/crowdsec/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start a full CrowdSec sync now
+         * @description Asks the bouncer for a full sync now (also after a rejected key) and returns the status before it ran; read get-crowdsec-status a few seconds later. 409 crowdsec_disabled while CrowdSec is off, at most 6 per minute (429 rate_limited). Recorded in the audit log as crowdsec.sync_requested. Needs scanner:write on all resources.
+         */
+        post: operations["sync-crowdsec"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dns-credentials": {
         parameters: {
             query?: never;
@@ -2679,6 +2739,30 @@ export interface paths {
          * @description Replaces the timeout and disk limits of git builds; they apply to the next build. Recorded in the audit log as settings.builds_updated.
          */
         put: operations["update-build-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/crowdsec": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the CrowdSec bouncer settings
+         * @description The settings and whether a bouncer key is stored (the key is never returned). Needs logs:read on all resources.
+         */
+        get: operations["get-crowdsec-settings"];
+        /**
+         * Change the CrowdSec bouncer settings
+         * @description Replaces the settings. With enabled=true npme first calls GET <lapi_url>/v1/decisions?ip=192.0.2.1 with the key (422 crowdsec_unreachable with the reason). A saved change starts a full sync; turning CrowdSec off removes its blocks. nginx is never reloaded. With dry_run=true it only validates and checks. Recorded in the audit log as settings.crowdsec_updated (never the key).
+         */
+        put: operations["update-crowdsec-settings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -5300,6 +5384,99 @@ export interface components {
             /** @description Label of the uploaded version, up to 200 characters */
             label?: string;
         };
+        CrowdSecSettingsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CrowdSecSettingsBody.json
+             */
+            readonly $schema?: string;
+            /** @description Pull ban decisions from the CrowdSec Local API and block their addresses */
+            enabled: boolean;
+            /** @description True when lapi_url is http with a public host name or address: the key then crosses the network in plain text */
+            insecure_transport: boolean;
+            /** @description True when a bouncer key is stored; the key is never returned */
+            key_set: boolean;
+            /**
+             * @description URL of the CrowdSec Local API (http or https, optional path prefix)
+             * @example http://crowdsec:8080
+             */
+            lapi_url: string;
+            /**
+             * @description Decision origins to pull: crowdsec, cscli, CAPI, lists, console; empty = all
+             * @example [
+             *       "crowdsec",
+             *       "CAPI"
+             *     ]
+             */
+            origins: string[] | null;
+            /**
+             * Format: int64
+             * @description Seconds between two syncs (10..300)
+             * @example 10
+             */
+            poll_seconds: number;
+        };
+        CrowdSecStatusBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CrowdSecStatusBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Blocked addresses (at most 100000)
+             */
+            addresses: number;
+            /**
+             * Format: int64
+             * @description Current decisions
+             */
+            decisions: number;
+            /** @description Reason of the last failed sync: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response, bouncer key rejected or response too large; empty after a success */
+            last_error: string;
+            /**
+             * Format: date-time
+             * @description Last successful sync; absent before the first
+             */
+            last_success_at?: string;
+            /**
+             * Format: date-time
+             * @description Last sync attempt; absent before the first
+             */
+            last_sync_at?: string;
+            /** @description Current decisions that block nothing, by reason: unsupported_type (not ban), unsupported_scope (not ip or range), invalid_value, range_too_large (IPv4 shorter than /24, IPv6 shorter than /120), protected (never blocked: loopback, trusted proxy, allow list, private network), limit (100000 addresses reached) */
+            skipped: {
+                [key: string]: number;
+            };
+            /** @description off, starting (no sync yet), ok or failing (the current blocks stay) */
+            state: string;
+        };
+        CrowdsecDecisionBody: {
+            /** @description True when the decision blocks at least one address */
+            applied: boolean;
+            /**
+             * Format: int64
+             * @description Decision ID at the LAPI
+             */
+            id: number;
+            /** @example CAPI */
+            origin: string;
+            /** @example crowdsecurity/ssh-bf */
+            scenario: string;
+            /** @example Ip */
+            scope: string;
+            /** @description Why nothing is blocked (see skipped of the status); empty when applied */
+            skip_reason: string;
+            /**
+             * Format: date-time
+             * @description When the decision ends
+             */
+            until: string;
+            /** @example 203.0.113.9 */
+            value: string;
+        };
         DeleteBackupOutputBody: {
             /**
              * Format: uri
@@ -6536,6 +6713,18 @@ export interface components {
              */
             readonly $schema?: string;
             certificates: components["schemas"]["CertificateBody"][] | null;
+        };
+        ListCrowdSecDecisionsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListCrowdSecDecisionsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Newest (highest ID) first */
+            decisions: components["schemas"]["CrowdsecDecisionBody"][] | null;
+            /** @description True when more decisions match than limit */
+            truncated: boolean;
         };
         ListDNSCredentialsOutputBody: {
             /**
@@ -8643,6 +8832,44 @@ export interface components {
              */
             protocol: string;
         };
+        SyncCrowdSecOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SyncCrowdSecOutputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * Format: int64
+             * @description Blocked addresses (at most 100000)
+             */
+            addresses: number;
+            /**
+             * Format: int64
+             * @description Current decisions
+             */
+            decisions: number;
+            /** @description true when no sync was started */
+            dry_run: boolean;
+            /** @description Reason of the last failed sync: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response, bouncer key rejected or response too large; empty after a success */
+            last_error: string;
+            /**
+             * Format: date-time
+             * @description Last successful sync; absent before the first
+             */
+            last_success_at?: string;
+            /**
+             * Format: date-time
+             * @description Last sync attempt; absent before the first
+             */
+            last_sync_at?: string;
+            /** @description Current decisions that block nothing, by reason: unsupported_type (not ban), unsupported_scope (not ip or range), invalid_value, range_too_large (IPv4 shorter than /24, IPv6 shorter than /120), protected (never blocked: loopback, trusted proxy, allow list, private network), limit (100000 addresses reached) */
+            skipped: {
+                [key: string]: number;
+            };
+            /** @description off, starting (no sync yet), ok or failing (the current blocks stay) */
+            state: string;
+        };
         TestGitSourceOutputBody: {
             /**
              * Format: uri
@@ -8875,6 +9102,66 @@ export interface components {
              * @description Disk a build may use for the checkout, dependencies and output in MiB, 512–65536. Default 4096.
              */
             workspace_max_mb: number;
+        };
+        UpdateCrowdSecSettingsInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateCrowdSecSettingsInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Pull ban decisions from the CrowdSec Local API and block their addresses */
+            enabled: boolean;
+            /** @description Bouncer key from cscli bouncers add npme. Absent: keep the stored key; empty: remove it; required when enabled */
+            key?: string;
+            /**
+             * @description URL of the CrowdSec Local API (http or https, optional path prefix, no user, query or fragment); required when enabled
+             * @example http://crowdsec:8080
+             */
+            lapi_url: string;
+            /** @description Decision origins to pull: crowdsec, cscli, CAPI, lists, console; empty or absent = all */
+            origins?: string[] | null;
+            /**
+             * Format: int64
+             * @description Seconds between two syncs (10..300); 0 or absent = 10
+             * @example 10
+             */
+            poll_seconds?: number;
+        };
+        UpdateCrowdSecSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateCrowdSecSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description true when the settings were only validated and checked, not saved */
+            dry_run: boolean;
+            /** @description Pull ban decisions from the CrowdSec Local API and block their addresses */
+            enabled: boolean;
+            /** @description True when lapi_url is http with a public host name or address: the key then crosses the network in plain text */
+            insecure_transport: boolean;
+            /** @description True when a bouncer key is stored; the key is never returned */
+            key_set: boolean;
+            /**
+             * @description URL of the CrowdSec Local API (http or https, optional path prefix)
+             * @example http://crowdsec:8080
+             */
+            lapi_url: string;
+            /**
+             * @description Decision origins to pull: crowdsec, cscli, CAPI, lists, console; empty = all
+             * @example [
+             *       "crowdsec",
+             *       "CAPI"
+             *     ]
+             */
+            origins: string[] | null;
+            /**
+             * Format: int64
+             * @description Seconds between two syncs (10..300)
+             * @example 10
+             */
+            poll_seconds: number;
         };
         UpdateErrorSettingsOutputBody: {
             /**
@@ -12642,6 +12929,101 @@ export interface operations {
             };
         };
     };
+    "list-crowdsec-decisions": {
+        parameters: {
+            query?: {
+                /** @description Only decisions that cover this address */
+                ip?: string;
+                /** @description Maximum number of decisions */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListCrowdSecDecisionsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-crowdsec-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrowdSecStatusBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "sync-crowdsec": {
+        parameters: {
+            query?: {
+                /** @description Check that CrowdSec is on without starting a sync */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncCrowdSecOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-dns-credentials": {
         parameters: {
             query?: never;
@@ -15985,6 +16367,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateBuildSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-crowdsec-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrowdSecSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-crowdsec-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate the settings and check the LAPI without saving */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCrowdSecSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateCrowdSecSettingsOutputBody"];
                 };
             };
             /** @description Error */

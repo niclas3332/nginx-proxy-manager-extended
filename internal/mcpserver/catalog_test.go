@@ -16,8 +16,8 @@ func TestCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildCatalog: %v", err)
 	}
-	if len(tools) != 166 {
-		t.Fatalf("len(tools) = %d, want 166", len(tools))
+	if len(tools) != 179 {
+		t.Fatalf("len(tools) = %d, want 179", len(tools))
 	}
 	byName := map[string]Tool{}
 	for _, tl := range tools {
@@ -95,6 +95,8 @@ func TestCatalog(t *testing.T) {
 		"scan_security":         "", "update_security_settings": "settings:write",
 		"create_backup": "config:export", "delete_backup": "settings:write",
 		"export_config": "config:export", "import_config": "settings:write",
+		"update_oidc_settings": "settings:write", "delete_oauth_client": "tokens:write",
+		"sync_crowdsec": "scanner:write", "list_crowdsec_decisions": "logs:read",
 	} {
 		if got := byName[name].Scope; got != want {
 			t.Errorf("%s scope = %q, want %q", name, got, want)

@@ -50,6 +50,14 @@ var Origins = []string{"crowdsec", "cscli", "CAPI", "lists", "console"}
 // ErrDisabled is returned by SyncNow while CrowdSec is off.
 var ErrDisabled = errors.New("crowdsec disabled")
 
+// ErrRateLimited is returned by SyncNow above 6 calls per minute.
+var ErrRateLimited = errors.New("too many sync requests, wait a minute")
+
+const (
+	syncNowLimit  = 6
+	syncNowWindow = time.Minute
+)
+
 // CheckError is the error of SaveSettings when the LAPI check failed; Class is a fixed ErrorClass text.
 type CheckError struct{ Class string }
 
@@ -128,7 +136,8 @@ type Service struct {
 	keyRejected bool
 	failures    int
 	failSince   time.Time
-	published   bool // crowdsec.lapi_unreachable is open
+	published   bool        // crowdsec.lapi_unreachable is open
+	syncReqs    []time.Time // SyncNow calls of the last minute
 	st          Status
 	scopes      map[string]int
 
@@ -473,13 +482,28 @@ func (s *Service) Decisions(ip string, limit int) (list []DecisionView, truncate
 	return list, truncated
 }
 
-// SyncNow asks Run for a full sync now (also after a rejected key). ErrDisabled while CrowdSec is off.
+// Enabled reports whether CrowdSec is on.
+func (s *Service) Enabled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.set.Enabled
+}
+
+// SyncNow asks Run for a full sync now (also after a rejected key). ErrDisabled while CrowdSec is off,
+// ErrRateLimited above 6 calls per minute.
 func (s *Service) SyncNow() error {
 	s.mu.Lock()
 	if !s.set.Enabled {
 		s.mu.Unlock()
 		return ErrDisabled
 	}
+	now := s.now()
+	s.syncReqs = slices.DeleteFunc(s.syncReqs, func(t time.Time) bool { return now.Sub(t) >= syncNowWindow })
+	if len(s.syncReqs) >= syncNowLimit {
+		s.mu.Unlock()
+		return ErrRateLimited
+	}
+	s.syncReqs = append(s.syncReqs, now)
 	s.force = true
 	s.mu.Unlock()
 	s.signal()
