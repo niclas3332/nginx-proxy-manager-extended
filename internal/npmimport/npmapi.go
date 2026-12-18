@@ -156,7 +156,9 @@ type tokenAnswer struct {
 	ChallengeToken string `json:"challenge_token"`
 }
 
-// login returns the bearer token (Ruling 21).
+// login returns the bearer token (Ruling 21). NPM has no call to revoke a token, and its POST /api/tokens schema
+// (additionalProperties false) has no expiry field, so the token keeps NPM's default lifetime of one day; npme only
+// drops it from memory after the read (P18 ruling, documented in the README).
 func (c *apiClient) login(ctx context.Context, conn APIConn) (string, error) {
 	post := func(p string, body any) (tokenAnswer, error) {
 		status, b, err := c.do(ctx, http.MethodPost, p, body, maxAPIBody)

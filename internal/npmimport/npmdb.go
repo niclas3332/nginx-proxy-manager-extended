@@ -3,11 +3,13 @@ package npmimport
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strconv"
@@ -42,10 +44,82 @@ func OpenSQLite(path string) (*sql.DB, error) {
 	return db, nil
 }
 
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// isPrivateHost reports whether host is a private address: loopback, private (RFC 1918, ULA), link-local or CGNAT
+// (100.64.0.0/10), a single-label name (a Docker container name) or a name that resolves only to such addresses. A
+// name that does not resolve counts as private (the connection fails anyway; the old behaviour stays).
+func isPrivateHost(ctx context.Context, host string) bool {
+	private := func(a netip.Addr) bool {
+		a = a.Unmap()
+		return a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast() || a.IsUnspecified() || cgnat.Contains(a)
+	}
+	if a, err := netip.ParseAddr(host); err == nil {
+		return private(a)
+	}
+	if !strings.Contains(strings.TrimSuffix(host, "."), ".") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
+		return true
+	}
+	lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupNetIP(lctx, "ip", host)
+	if err != nil || len(addrs) == 0 {
+		return true
+	}
+	for _, a := range addrs {
+		if !private(a) {
+			return false
+		}
+	}
+	return true
+}
+
+// tlsMode returns the TLS mode of c: c.TLS, or for "" TLSOff on a private address and TLSVerify otherwise.
+func tlsMode(ctx context.Context, c DBConn) string {
+	if c.TLS != "" {
+		return c.TLS
+	}
+	if isPrivateHost(ctx, c.Host) {
+		return TLSOff
+	}
+	return TLSVerify
+}
+
+// tlsConfig returns the TLS config of a required-TLS mode (nil for TLSOff).
+func tlsConfig(mode string, c DBConn) (*tls.Config, error) {
+	switch mode {
+	case TLSOff:
+		return nil, nil
+	case TLSVerify:
+		return &tls.Config{ServerName: c.Host, MinVersion: tls.VersionTLS12}, nil
+	case TLSCA:
+		if strings.TrimSpace(c.CAPEM) == "" {
+			return nil, dbErr("TLS with a CA needs the CA certificate (PEM)")
+		}
+		if len(c.CAPEM) > MaxCAPEM {
+			return nil, dbErr("the CA certificate must be at most 64 KiB")
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM([]byte(c.CAPEM)) {
+			return nil, dbErr("the CA certificate is not a PEM certificate")
+		}
+		return &tls.Config{ServerName: c.Host, RootCAs: pool, MinVersion: tls.VersionTLS12}, nil
+	case TLSSkipVerify:
+		return &tls.Config{ServerName: c.Host, InsecureSkipVerify: true}, nil //nolint:gosec // chosen explicitly, labelled insecure
+	}
+	return nil, dbErr("unknown TLS mode %q", mode)
+}
+
 // OpenServer connects to a MySQL/MariaDB or PostgreSQL server. The password never goes into a DSN string.
+// The connection uses the TLS mode of c (see DBConn.TLS).
 func OpenServer(ctx context.Context, c DBConn) (*sql.DB, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	mode := tlsMode(ctx, c)
+	tc, err := tlsConfig(mode, c)
+	if err != nil {
+		return nil, err
+	}
 	var db *sql.DB
 	switch c.Engine {
 	case "mysql":
@@ -58,6 +132,7 @@ func OpenServer(ctx context.Context, c DBConn) (*sql.DB, error) {
 		cfg.Timeout = 10 * time.Second
 		cfg.ReadTimeout = 30 * time.Second
 		cfg.WriteTimeout = 30 * time.Second
+		cfg.TLS = tc // nil = no TLS
 		conn, err := mysql.NewConnector(cfg)
 		if err != nil {
 			return nil, dbErr("mysql config: %v", err)
@@ -75,9 +150,14 @@ func OpenServer(ctx context.Context, c DBConn) (*sql.DB, error) {
 		cfg.Database = c.Name
 		cfg.ConnectTimeout = 10 * time.Second
 		// ParseConfig("") reads PG* env vars and .pgpass: every connection field is overwritten here.
-		// Like sslmode=prefer: TLS without certificate verification, plaintext fallback.
-		cfg.TLSConfig = &tls.Config{InsecureSkipVerify: true, ServerName: c.Host} //nolint:gosec // sslmode=prefer semantics
-		cfg.Fallbacks = []*pgconn.FallbackConfig{{Host: c.Host, Port: uint16(c.Port)}}
+		if tc == nil {
+			// TLSOff keeps the old behaviour, like sslmode=prefer: TLS without certificate verification, plaintext fallback.
+			cfg.TLSConfig = &tls.Config{InsecureSkipVerify: true, ServerName: c.Host} //nolint:gosec // sslmode=prefer semantics
+			cfg.Fallbacks = []*pgconn.FallbackConfig{{Host: c.Host, Port: uint16(c.Port)}}
+		} else {
+			cfg.TLSConfig = tc // required, no plaintext fallback
+			cfg.Fallbacks = nil
+		}
 		cfg.RuntimeParams = map[string]string{"default_transaction_read_only": "on"}
 		db = stdlib.OpenDB(*cfg)
 	default:

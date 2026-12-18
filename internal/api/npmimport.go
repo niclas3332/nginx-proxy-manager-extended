@@ -189,6 +189,8 @@ type openNPMImportDatabaseInput struct {
 		User     string `json:"user" maxLength:"256"`
 		Password string `json:"password" writeOnly:"true" doc:"Used for this connection only; never stored or returned"`
 		Name     string `json:"name" maxLength:"128" doc:"Database name"`
+		TLS      string `json:"tls,omitempty" enum:"off,verify,ca,skip_verify" doc:"off: no verified TLS (MySQL plain, PostgreSQL tries TLS without checking it); verify: TLS checked against the system roots; ca: TLS checked against ca_pem; skip_verify: TLS without any check (insecure). Default: off for a private address (private ranges, loopback, a container name), verify otherwise"`
+		CAPEM    string `json:"ca_pem,omitempty" maxLength:"65536" doc:"tls ca: the CA certificate(s) in PEM that signed the server certificate; used for this connection only"`
 	}
 }
 
@@ -511,7 +513,8 @@ func registerNPMImport(h huma.API, d Deps) {
 		OperationID: "open-npm-import-database", Method: http.MethodPost, Path: "/api/v1/import/npm/database",
 		Summary: "Open NPM's MySQL/MariaDB or PostgreSQL database",
 		Description: "Reads NPM's database (read-only). The certificate files of the current session (upload or folder) are kept. " +
-			"Replaces the current session. The password is used for this connection only.",
+			"Replaces the current session. The password is used for this connection only. " +
+			"tls chooses the TLS mode; without it a private address connects as before (off) and any other address needs a verified TLS connection (verify).",
 		Tags:          []string{tag},
 		DefaultStatus: http.StatusCreated,
 	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *openNPMImportDatabaseInput) (*importSessionOutput, error) {
@@ -522,6 +525,7 @@ func registerNPMImport(h huma.API, d Deps) {
 		b := in.Body
 		sess, err := d.Import.OpenDatabase(ctx, actorOf(ctx, in.ip), npmimport.DBConn{
 			Engine: b.Engine, Host: b.Host, Port: b.Port, User: b.User, Password: b.Password, Name: b.Name,
+			TLS: b.TLS, CAPEM: b.CAPEM,
 		})
 		return opened(ctx, sess, err)
 	})

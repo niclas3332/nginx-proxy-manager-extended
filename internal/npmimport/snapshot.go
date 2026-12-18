@@ -81,7 +81,27 @@ type DBConn struct {
 	Port           int
 	User, Password string
 	Name           string
+	// TLS is one of the TLS* modes; "" = TLSOff for a private address, TLSVerify otherwise (see tlsMode).
+	TLS string
+	// CAPEM holds the CA certificates (PEM) that TLSCA trusts instead of the system roots.
+	CAPEM string
 }
+
+// TLS modes of a database connection.
+const (
+	// TLSOff: no verified TLS. MySQL connects without TLS; PostgreSQL tries TLS without checking the certificate and
+	// falls back to plain text (sslmode=prefer), as before v1.1.
+	TLSOff = "off"
+	// TLSVerify: TLS required, the server certificate is checked against the system roots and the host name.
+	TLSVerify = "verify"
+	// TLSCA: TLS required, the server certificate is checked against CAPEM and the host name.
+	TLSCA = "ca"
+	// TLSSkipVerify: TLS required, the server certificate is not checked (insecure: anyone on the path can read along).
+	TLSSkipVerify = "skip_verify"
+)
+
+// MaxCAPEM is the largest accepted CA PEM, in bytes.
+const MaxCAPEM = 64 << 10
 
 // ErrDatabase is wrapped by every error of OpenSQLite, OpenServer and ReadDB.
 var ErrDatabase = errors.New("npm database unreadable")
