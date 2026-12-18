@@ -10,7 +10,7 @@ export type CrowdSecStatus = components["schemas"]["CrowdSecStatusBody"];
 
 /** Texts of the skip reasons of decisions that block nothing. */
 export const skipText: Record<string, string> = {
-  unsupported_type: "not a ban",
+  unsupported_type: "not a ban (or a captcha without a captcha provider)",
   unsupported_scope: "not an address or range",
   invalid_value: "invalid value",
   range_too_large: "range too large",
@@ -52,11 +52,19 @@ export function useSyncCrowdSec() {
   });
 }
 
-export function useCrowdSecDecisions(ip: string) {
+export type DecisionScope = "" | "ip" | "range" | "other";
+export type DecisionType = "" | "ban" | "captcha" | "other";
+
+export function useCrowdSecDecisions(ip: string, scope: DecisionScope = "", type: DecisionType = "", cursor = "", enabled = true) {
   return useQuery({
-    queryKey: qk.crowdsecDecisions(ip),
+    queryKey: [...qk.crowdsecDecisions(ip), scope, type, cursor],
+    enabled,
     queryFn: async () =>
-      unwrap(await api.GET("/api/v1/crowdsec/decisions", { params: { query: { ...(ip && { ip }), limit: 200 } } })),
+      unwrap(
+        await api.GET("/api/v1/crowdsec/decisions", {
+          params: { query: { ...(ip && { ip }), ...(scope && { scope }), ...(type && { type }), ...(cursor && { cursor }), limit: 200 } },
+        }),
+      ),
   });
 }
 

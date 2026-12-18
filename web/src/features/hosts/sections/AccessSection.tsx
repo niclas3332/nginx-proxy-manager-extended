@@ -3,7 +3,8 @@ import { Link } from "react-router";
 import { FormField } from "../../../components/FormField";
 import { Select, type SelectOption } from "../../../components/ui/select";
 import type { AccessList } from "../api";
-import { errorOf, Section, type HostFormApi } from "./fields";
+import { hasSecurityHeaders } from "../model";
+import { errorOf, Section, SwitchField, type HostFormApi } from "./fields";
 
 const none = "none";
 
@@ -21,6 +22,7 @@ export function AccessSection({
   accessLists: AccessList[];
 }) {
   const current = form.watch("access_list_id");
+  const kind = form.watch("kind");
   const options: SelectOption[] = [
     {
       value: none,
@@ -74,6 +76,31 @@ export function AccessSection({
           </FormField>
         )}
       />
+      {hasSecurityHeaders(kind) && (
+        <div className="border-t border-line pt-4">
+          <SwitchField
+            form={form}
+            name="crowdsec_appsec"
+            label="CrowdSec AppSec"
+            help={
+              <>
+                Every request is checked by the CrowdSec AppSec component first
+                (method, address and headers; never the body); requests it
+                rejects get 403. If the check fails or takes longer than 500 ms,
+                the request is allowed. Set the AppSec URL in{" "}
+                <Link
+                  to="/settings#crowdsec"
+                  className="text-accent underline-offset-2 hover:underline"
+                >
+                  Settings → CrowdSec
+                </Link>
+                . Not with an access list that lets a visitor in when any rule
+                passes.
+              </>
+            }
+          />
+        </div>
+      )}
     </Section>
   );
 }

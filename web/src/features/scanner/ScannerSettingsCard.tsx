@@ -27,6 +27,8 @@ type Values = {
   escalate: boolean;
   not_found_threshold: number;
   never_block_private: boolean;
+  /** ipv6_prefix_block "64" */
+  ipv6_64: boolean;
   /** One address or CIDR per line. */
   allow: string;
   builtin_patterns: boolean;
@@ -34,7 +36,7 @@ type Values = {
   custom: string;
 };
 
-type SwitchName = "enabled" | "escalate" | "never_block_private" | "builtin_patterns";
+type SwitchName = "enabled" | "escalate" | "never_block_private" | "ipv6_64" | "builtin_patterns";
 
 const toValues = (s: ScannerSettings): Values => ({
   enabled: s.enabled,
@@ -44,6 +46,7 @@ const toValues = (s: ScannerSettings): Values => ({
   escalate: s.escalate,
   not_found_threshold: s.not_found_threshold,
   never_block_private: s.never_block_private,
+  ipv6_64: s.ipv6_prefix_block === "64",
   allow: (s.allow_cidrs ?? []).join("\n"),
   builtin_patterns: s.builtin_patterns,
   custom: (s.custom_patterns ?? []).join("\n"),
@@ -63,6 +66,7 @@ const toBody = (v: Values): ScannerSettingsInput => ({
   escalate: v.escalate,
   not_found_threshold: v.not_found_threshold,
   never_block_private: v.never_block_private,
+  ipv6_prefix_block: v.ipv6_64 ? "64" : "off",
   allow_cidrs: lines(v.allow),
   builtin_patterns: v.builtin_patterns,
   custom_patterns: parsePatternLines(v.custom).patterns,
@@ -211,6 +215,12 @@ function SettingsForm({ saved, readOnly }: { saved: ScannerSettings; readOnly: b
           </FormField>
         </div>
         <SwitchRow control={form.control} name="escalate" label="Longer blocks for repeat offenders" help="Repeat offenders are blocked twice as long each time, up to 30 days." />
+        <SwitchRow
+          control={form.control}
+          name="ipv6_64"
+          label="Block the whole IPv6 /64"
+          help="An automatic block of an IPv6 address blocks its /64 network, because one client usually owns a whole /64 and can change its address in it at will. If the /64 contains a never-blocked address, only the address is blocked. Range blocks take effect within about 10 seconds (nginx reload)."
+        />
         <SwitchRow
           control={form.control}
           name="never_block_private"

@@ -84,6 +84,8 @@ export type HostFormValues = {
   privacy: string;
   /** Security header preset (proxy, site and app hosts). */
   security_headers: SecurityHeaders;
+  /** Every request is checked by the CrowdSec AppSec component first (proxy, site and app hosts). */
+  crowdsec_appsec: boolean;
 };
 
 export type SecurityHeaders = "none" | "basic" | "strict";
@@ -207,6 +209,7 @@ export function toForm(
     proxy_profile_ids: ids ?? [],
     privacy: h?.privacy ?? "",
     security_headers: h?.security_headers ?? "none",
+    crowdsec_appsec: h?.crowdsec_appsec ?? false,
   };
 }
 
@@ -245,6 +248,8 @@ export function toBody(v: HostFormValues, canSnippets = true): HostInput {
   // Omitted means none.
   if (hasSecurityHeaders(v.kind) && v.security_headers !== "none")
     body.security_headers = v.security_headers;
+  // Omitted means off.
+  if (hasSecurityHeaders(v.kind) && v.crowdsec_appsec) body.crowdsec_appsec = true;
   if (hasDeployEndpoint(v.kind))
     body.deploy_endpoint = previewHost ? false : v.deploy_endpoint;
   if (v.profiles === "none") body.proxy_profile_ids = [];
@@ -428,7 +433,7 @@ export function hasField(
     return true;
   if (name === "privacy") return kind !== "admin";
   if (name === "deploy_endpoint") return hasDeployEndpoint(kind);
-  if (name === "security_headers") return hasSecurityHeaders(kind);
+  if (name === "security_headers" || name === "crowdsec_appsec") return hasSecurityHeaders(kind);
   if (name.startsWith("tls.")) return kind !== "admin";
   if (kind === "site") return name === "site.site_id";
   if (kind === "app") return name === "app.app_id" || name === "app.websockets";

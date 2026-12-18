@@ -42,17 +42,17 @@ function BlockForm({ ip, onDone }: { ip: string; onDone: () => void }) {
   return (
     <form noValidate onSubmit={submit} className="space-y-5">
       <FormField
-        label="IP address"
+        label="IP address or range"
         required
         error={errors.ip?.message ?? serverErrors.ip}
-        help="One IPv4 or IPv6 address. An address that is already blocked gets the new duration and note."
+        help="One IPv4 or IPv6 address, or a range in CIDR notation (IPv4 /16 or smaller, IPv6 /48 or smaller, for example 203.0.113.0/24). A range takes effect within about 10 seconds (nginx reload). An address or range that is already blocked gets the new duration and note."
       >
         <Input
           autoFocus={!ip}
           placeholder="203.0.113.9"
           maxLength={64}
           className="font-mono"
-          {...form.register("ip", { validate: (v) => v.trim() !== "" || "Enter an IP address." })}
+          {...form.register("ip", { validate: (v) => v.trim() !== "" || "Enter an IP address or range." })}
         />
       </FormField>
       <Controller
@@ -89,7 +89,7 @@ export function BlockDialog({ open, onOpenChange, ip = "" }: { open: boolean; on
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         title="Block IP"
-        description="nginx closes every connection of the address without an answer, on all hosts except the admin host. Loopback, trusted proxy addresses, the allow list and (while “Never block private addresses” is on) private addresses are never blocked."
+        description="nginx closes every connection of the address without an answer, on all hosts except the admin host. Loopback, trusted proxy addresses, the allow list and (while “Never block private addresses” is on) private addresses are never blocked, nor is a range that contains one of them."
       >
         {/* Mounted per opening, so the form starts empty (or with the picked address) every time. */}
         {open && <BlockForm key={ip} ip={ip} onDone={() => onOpenChange(false)} />}

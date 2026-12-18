@@ -21,8 +21,11 @@ import { useCrowdSecStatus } from "../settings/crowdsec";
 import { useHostNames } from "../uptime/api";
 import { useScannerBlocks, useScannerSettings, useScannerStatus, useUnblockIP, type ScannerBlock, type ScannerStatus, type ScannerSuspect } from "./api";
 import { BlockDialog } from "./BlockDialog";
+import { CrowdSecTab } from "./CrowdSecTab";
+import { IPCheck } from "./IPCheck";
 
 type State = "active" | "released";
+type Tab = State | "crowdsec";
 
 function Tile({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -101,15 +104,11 @@ function Ends({ b, state }: { b: ScannerBlock; state: State }) {
   return b.expires_at ? <span title={formatDateTime(b.expires_at)}>{formatRelative(b.expires_at)}</span> : <span className="text-muted">until unblocked</span>;
 }
 
-/** Shown while CrowdSec is on: its blocks are separate and not listed on this page. */
+/** Shown while CrowdSec is on: its blocks are separate from the scanner's list. */
 function CrowdSecNote({ addresses }: { addresses: number }) {
   return (
     <p role="note" className="text-[13px] text-muted">
-      CrowdSec blocks {formatNumber(addresses)} more {addresses === 1 ? "address" : "addresses"}, separately from this list. See{" "}
-      <Link to="/settings#crowdsec" className="font-medium text-accent hover:underline">
-        Settings → CrowdSec → Decisions
-      </Link>
-      .
+      CrowdSec blocks {formatNumber(addresses)} more {addresses === 1 ? "address" : "addresses"}, separately from the scanner blocks. See the CrowdSec tab.
     </p>
   );
 }
@@ -126,7 +125,7 @@ function UnblockButton({ b, crowdsec }: { b: ScannerBlock; crowdsec: boolean }) 
       title={`Unblock ${b.ip}?`}
       description={
         crowdsec
-          ? "The scanner blocker releases this address from its next request on, and its scanner score starts from zero. If CrowdSec also bans it, it stays blocked; check Settings → CrowdSec → Decisions."
+          ? "The scanner blocker releases this address from its next request on, and its scanner score starts from zero. If CrowdSec also bans it, it stays blocked; check the CrowdSec tab."
           : "nginx answers this address again from its next request on, and its scanner score starts from zero."
       }
       confirmLabel="Unblock"
@@ -345,9 +344,10 @@ function Watching({
   );
 }
 
-const tabs: { value: State; label: string }[] = [
+const tabs: { value: Tab; label: string }[] = [
   { value: "active", label: "Active" },
   { value: "released", label: "History" },
+  { value: "crowdsec", label: "CrowdSec" },
 ];
 
 /** /blocked-ips: blocks of the scanner blocker and by hand, the addresses close to a block, and manual blocks. */
@@ -356,7 +356,7 @@ export function BlockedIPsPage() {
   const allowed = can("logs:read", "*");
   const canWrite = can("scanner:write", "*");
   const [sp, setSp] = useSearchParams();
-  const state: State = sp.get("state") === "released" ? "released" : "active";
+  const tab: Tab = sp.get("state") === "released" ? "released" : sp.get("state") === "crowdsec" ? "crowdsec" : "active";
   const status = useScannerStatus(allowed);
   const settings = useScannerSettings(allowed);
   const crowdsec = useCrowdSecStatus(allowed);
@@ -403,9 +403,10 @@ export function BlockedIPsPage() {
           </>
         )}
         {crowdsecOn && <CrowdSecNote addresses={crowdsec.data?.addresses ?? 0} />}
+        <IPCheck />
         <section aria-label="Blocks">
           <div className="mb-4 flex items-center gap-2">
-            <Tabs value={state} onValueChange={(v) => setSp(v === "released" ? { state: v } : {}, { replace: true })}>
+            <Tabs value={tab} onValueChange={(v) => setSp(v === "active" ? {} : { state: v }, { replace: true })}>
               <TabsList aria-label="Blocks">
                 {tabs.map((t) => (
                   <TabsTrigger key={t.value} value={t.value}>
@@ -420,12 +421,19 @@ export function BlockedIPsPage() {
               className="ml-auto"
               aria-label="Refresh now"
               title="Refresh now"
-              onClick={() => void qc.invalidateQueries({ queryKey: qk.scanner })}
+              onClick={() => {
+                void qc.invalidateQueries({ queryKey: qk.scanner });
+                void qc.invalidateQueries({ queryKey: ["crowdsec"] });
+              }}
             >
               <RotateCw className={fetching ? "animate-spin" : undefined} aria-hidden />
             </Button>
           </div>
-          <BlockList key={state} state={state} canWrite={canWrite} hostNames={hostNames} crowdsec={crowdsecOn} />
+          {tab === "crowdsec" ? (
+            <CrowdSecTab on={crowdsecOn} />
+          ) : (
+            <BlockList key={tab} state={tab} canWrite={canWrite} hostNames={hostNames} crowdsec={crowdsecOn} />
+          )}
         </section>
         {status.data && (
           <Watching

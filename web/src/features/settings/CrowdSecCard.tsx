@@ -1,6 +1,6 @@
 import { TriangleAlert } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import { Controller, useForm, useWatch } from "react-hook-form";
+import { Controller, useForm, useWatch, type UseFormReturn } from "react-hook-form";
 import type { Problem } from "../../api/client";
 import { FormField } from "../../components/FormField";
 import { ProblemAlert } from "../../components/ProblemAlert";
@@ -10,6 +10,7 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
+import { Select } from "../../components/ui/select";
 import { Skeleton } from "../../components/ui/skeleton";
 import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
@@ -22,15 +23,31 @@ import { CrowdSecDecisionsDialog } from "./CrowdSecDecisionsDialog";
 
 const origins = ["crowdsec", "cscli", "CAPI", "lists", "console"];
 
+/** keep = send nothing, replace = send the value, remove = send "" */
+type SecretAction = "keep" | "replace" | "remove";
+
+type Provider = "none" | "turnstile" | "hcaptcha";
+
 type Values = {
   enabled: boolean;
   lapi_url: string;
   poll_seconds: number;
   origins: string[];
-  /** keep = send nothing, replace = send the key, remove = send "" */
-  key_action: "keep" | "replace" | "remove";
+  key_action: SecretAction;
   key: string;
+  machine_id: string;
+  machine_password_action: SecretAction;
+  machine_password: string;
+  appsec_url: string;
+  access_log_file: boolean;
+  captcha_provider: Provider;
+  captcha_site_id: string;
+  captcha_secret_action: SecretAction;
+  captcha_secret: string;
+  captcha_grace_minutes: number;
 };
+
+type SecretName = "key" | "machine_password" | "captcha_secret";
 
 const toValues = (s: CrowdSecSettings): Values => ({
   enabled: s.enabled,
@@ -39,7 +56,30 @@ const toValues = (s: CrowdSecSettings): Values => ({
   origins: s.origins ?? [],
   key_action: "keep",
   key: "",
+  machine_id: s.machine_id,
+  machine_password_action: "keep",
+  machine_password: "",
+  appsec_url: s.appsec_url,
+  access_log_file: s.access_log_file,
+  captcha_provider: (s.captcha_provider || "none") as Provider,
+  captcha_site_id: s.captcha_site_id,
+  captcha_secret_action: "keep",
+  captcha_secret: "",
+  captcha_grace_minutes: s.captcha_grace_minutes || 240,
 });
+
+const providers = [
+  { value: "none", label: "None (captcha decisions are skipped)" },
+  { value: "turnstile", label: "Cloudflare Turnstile" },
+  { value: "hcaptcha", label: "hCaptcha" },
+];
+
+/** The value to send for a secret: undefined keeps the stored one. */
+function secretValue(action: SecretAction, value: string): string | undefined {
+  if (action === "replace") return value;
+  if (action === "remove") return "";
+  return undefined;
+}
 
 function StatusLine({ s }: { s: CrowdSecStatus }) {
   const tone = s.state === "ok" ? "ok" : s.state === "failing" ? "danger" : "neutral";
@@ -51,14 +91,100 @@ function StatusLine({ s }: { s: CrowdSecStatus }) {
           {s.state}
         </Badge>
         <span>
-          {s.addresses.toLocaleString()} address{s.addresses === 1 ? "" : "es"} blocked from {s.decisions.toLocaleString()} decision{s.decisions === 1 ? "" : "s"}
+          {s.addresses.toLocaleString()} address{s.addresses === 1 ? "" : "es"}
+          {s.ranges > 0 && ` and ${s.ranges.toLocaleString()} range${s.ranges === 1 ? "" : "s"}`} blocked from {s.decisions.toLocaleString()} decision
+          {s.decisions === 1 ? "" : "s"}
+          {s.captcha > 0 && `, ${s.captcha.toLocaleString()} with captcha`}
         </span>
         <span className="text-muted">{s.last_success_at ? `last success ${formatDateTime(s.last_success_at)}` : "no successful sync yet"}</span>
       </p>
       {s.last_error && <p className="text-danger">Last sync failed: {s.last_error}. The current blocks stay.</p>}
+      {s.alerts === "failing" && <p className="text-danger">Pushing scanner blocks failed: {s.alert_error}. npme retries.</p>}
       {skipped.length > 0 && (
         <p className="text-[13px] text-muted">Skipped: {skipped.map(([k, n]) => `${n} ${skipText[k] ?? k}`).join(", ")}</p>
       )}
+    </div>
+  );
+}
+
+/** A stored secret: shows set or not set, with Set/Replace and Remove; the value is never shown. */
+function SecretField({
+  form,
+  name,
+  label,
+  isSet,
+  help,
+  required,
+}: {
+  form: UseFormReturn<Values>;
+  name: SecretName;
+  label: string;
+  isSet: boolean;
+  help: React.ReactNode;
+  required: string;
+}) {
+  const actionName = (name === "key" ? "key_action" : `${name}_action`) as "key_action" | "machine_password_action" | "captcha_secret_action";
+  const action = useWatch({ control: form.control, name: actionName });
+  const error = form.formState.errors[name]?.message;
+  return (
+    <div>
+      <p className="mb-1.5 text-sm font-medium">{label}</p>
+      {action === "replace" ? (
+        <div className="flex max-w-md gap-2">
+          <Input
+            type="password"
+            autoComplete="new-password"
+            aria-label={`New ${label.toLowerCase()}`}
+            autoFocus
+            {...form.register(name, { validate: (v) => v !== "" || form.getValues(actionName) !== "replace" || required })}
+          />
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => {
+              form.setValue(actionName, "keep", { shouldDirty: true });
+              form.setValue(name, "");
+            }}
+          >
+            Cancel
+          </Button>
+        </div>
+      ) : action === "remove" ? (
+        <div className="flex items-center gap-2 text-sm">
+          <span>It will be removed.</span>
+          <Button type="button" variant="ghost" size="sm" onClick={() => form.setValue(actionName, "keep", { shouldDirty: true })}>
+            Undo
+          </Button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-muted">{isSet ? "set" : "not set"}</span>
+          <Button type="button" variant="secondary" size="sm" onClick={() => form.setValue(actionName, "replace", { shouldDirty: true })}>
+            {isSet ? "Replace" : "Set"}
+          </Button>
+          {isSet && (
+            <Button type="button" variant="secondary" size="sm" onClick={() => form.setValue(actionName, "remove", { shouldDirty: true })}>
+              Remove
+            </Button>
+          )}
+        </div>
+      )}
+      {error && <p className="mt-1.5 text-[13px] text-danger">{error}</p>}
+      <p className="mt-1.5 text-[13px] text-muted">{help}</p>
+    </div>
+  );
+}
+
+function SwitchRow({ id, label, help, children }: { id: string; label: string; help: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div className="flex items-start justify-between gap-4">
+      <div className="min-w-0">
+        <label htmlFor={id} className="text-sm font-medium">
+          {label}
+        </label>
+        <p className="mt-0.5 text-[13px] text-muted">{help}</p>
+      </div>
+      {children}
     </div>
   );
 }
@@ -72,8 +198,8 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
   const guard = useStaleGuard(form, JSON.stringify(toValues(saved)), () => toValues(saved), pending);
   const server = problem ? fieldErrors(problem) : {};
   const errors = form.formState.errors;
-  const keyAction = useWatch({ control: form.control, name: "key_action" });
   const enabled = useWatch({ control: form.control, name: "enabled" });
+  const provider = useWatch({ control: form.control, name: "captcha_provider" });
   const status = useCrowdSecStatus(saved.enabled);
   const sync = useSyncCrowdSec();
   const lapiUrl = useWatch({ control: form.control, name: "lapi_url" });
@@ -87,14 +213,24 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
         lapi_url: v.lapi_url.trim(),
         poll_seconds: v.poll_seconds,
         origins: v.origins,
-        key: v.key_action === "replace" ? v.key : v.key_action === "remove" ? "" : undefined,
+        key: secretValue(v.key_action, v.key),
+        machine_id: v.machine_id.trim(),
+        machine_password: secretValue(v.machine_password_action, v.machine_password),
+        appsec_url: v.appsec_url.trim(),
+        access_log_file: v.access_log_file,
+        captcha_provider: v.captcha_provider,
+        captcha_site_id: v.captcha_provider === "none" ? "" : v.captcha_site_id.trim(),
+        captcha_secret: secretValue(v.captcha_secret_action, v.captcha_secret),
+        captcha_grace_minutes: v.captcha_grace_minutes,
       });
-      // Drop the key from the form state right after the request.
+      // Drop the secrets from the form state right after the request.
       form.reset(toValues(res));
       toast({ title: "CrowdSec settings saved" });
     } catch (e) {
       setProblem(toProblem(e));
       form.setValue("key", "");
+      form.setValue("machine_password", "");
+      form.setValue("captcha_secret", "");
     } finally {
       setPending(false);
     }
@@ -120,19 +256,17 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
       <form noValidate onSubmit={submit} className="space-y-5">
         {guard.stale && <StaleNote what="configuration" onReload={guard.reload} />}
         <fieldset disabled={readOnly} className="min-w-0 space-y-5">
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <label htmlFor={`${id}-enabled`} className="text-sm font-medium">
-                Block addresses from CrowdSec
-              </label>
-              <p className="mt-0.5 text-[13px] text-muted">npme pulls ban decisions from the Local API and closes the connection of those addresses, like the scanner blocker.</p>
-            </div>
+          <SwitchRow
+            id={`${id}-enabled`}
+            label="Block addresses from CrowdSec"
+            help="npme pulls ban decisions from the Local API and closes the connection of those addresses, like the scanner blocker."
+          >
             <Controller
               control={form.control}
               name="enabled"
               render={({ field }) => <Switch id={`${id}-enabled`} checked={field.value} onCheckedChange={field.onChange} disabled={readOnly} className="mt-0.5" />}
             />
-          </div>
+          </SwitchRow>
           <div className="grid gap-5 sm:grid-cols-2">
             <FormField label="Local API URL" error={errors.lapi_url?.message ?? server.lapi_url} help="For example http://crowdsec:8080">
               <Input mono autoComplete="off" {...form.register("lapi_url")} />
@@ -151,51 +285,18 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
               />
             </FormField>
           </div>
-          <div>
-            <p className="mb-1.5 text-sm font-medium">Bouncer key</p>
-            {keyAction === "replace" ? (
-              <div className="flex max-w-md gap-2">
-                <Input
-                  type="password"
-                  autoComplete="new-password"
-                  aria-label="New bouncer key"
-                  autoFocus
-                  {...form.register("key", { validate: (v) => v !== "" || form.getValues("key_action") !== "replace" || "Enter the key." })}
-                />
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={() => {
-                    form.setValue("key_action", "keep", { shouldDirty: true });
-                    form.setValue("key", "");
-                  }}
-                >
-                  Cancel
-                </Button>
-              </div>
-            ) : keyAction === "remove" ? (
-              <div className="flex items-center gap-2 text-sm">
-                <span>The key will be removed.</span>
-                <Button type="button" variant="ghost" size="sm" onClick={() => form.setValue("key_action", "keep", { shouldDirty: true })}>
-                  Undo
-                </Button>
-              </div>
-            ) : (
-              <div className="flex flex-wrap items-center gap-2 text-sm">
-                <span className="text-muted">{saved.key_set ? "set" : "not set"}</span>
-                <Button type="button" variant="secondary" size="sm" onClick={() => form.setValue("key_action", "replace", { shouldDirty: true })}>
-                  {saved.key_set ? "Replace" : "Set"}
-                </Button>
-                {saved.key_set && (
-                  <Button type="button" variant="secondary" size="sm" onClick={() => form.setValue("key_action", "remove", { shouldDirty: true })}>
-                    Remove
-                  </Button>
-                )}
-              </div>
-            )}
-            {errors.key?.message && <p className="mt-1.5 text-[13px] text-danger">{errors.key.message}</p>}
-            <p className="mt-1.5 text-[13px] text-muted">From <span className="font-mono">cscli bouncers add npme</span>. Never shown again after saving.</p>
-          </div>
+          <SecretField
+            form={form}
+            name="key"
+            label="Bouncer key"
+            isSet={saved.key_set}
+            required="Enter the key."
+            help={
+              <>
+                From <span className="font-mono">cscli bouncers add npme</span>. Never shown again after saving.
+              </>
+            }
+          />
           <fieldset>
             <legend className="mb-1.5 text-sm font-medium">Decision origins</legend>
             <Controller
@@ -220,6 +321,118 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
             />
             <p className="mt-1.5 text-[13px] text-muted">None ticked = all origins.</p>
           </fieldset>
+
+          <div className="space-y-5 border-t border-line pt-5">
+            <h3 className="text-sm font-semibold">Report scanner blocks</h3>
+            <p className="-mt-3 text-[13px] text-muted">
+              With a machine login, npme sends every automatic scanner block to the Local API as an alert with a ban (scenario{" "}
+              <span className="font-mono">npme/scanner</span>), so your other bouncers block the address too.
+            </p>
+            <FormField label="Machine name" error={errors.machine_id?.message ?? server.machine_id} help="Empty: nothing is reported.">
+              <Input mono autoComplete="off" className="max-w-md" maxLength={255} {...form.register("machine_id")} />
+            </FormField>
+            <SecretField
+              form={form}
+              name="machine_password"
+              label="Machine password"
+              isSet={saved.machine_password_set}
+              required="Enter the password."
+              help={
+                <>
+                  From <span className="font-mono">cscli machines add npme --password &lt;password&gt;</span>.
+                </>
+              }
+            />
+          </div>
+
+          <div className="space-y-5 border-t border-line pt-5">
+            <h3 className="text-sm font-semibold">AppSec (web application firewall)</h3>
+            <FormField
+              label="AppSec URL"
+              error={errors.appsec_url?.message ?? server.appsec_url}
+              help={`Hosts with "CrowdSec AppSec" on check every request here (method, address and headers; never the body). Empty: ${saved.appsec_effective_url || "http://<Local API host>:7422/"}. If the check fails or takes longer than 500 ms, the request is allowed.`}
+            >
+              <Input mono autoComplete="off" className="max-w-md" placeholder="http://crowdsec:7422" {...form.register("appsec_url")} />
+            </FormField>
+          </div>
+
+          <div className="space-y-5 border-t border-line pt-5">
+            <SwitchRow
+              id={`${id}-accesslog`}
+              label="Write an access log file for CrowdSec"
+              help={
+                <>
+                  Every request goes to <span className="font-mono">{saved.access_log_path || "/data/logs/access.log"}</span> in nginx's combined format with
+                  the host in front, so the CrowdSec nginx parser reads it. Share the folder with the CrowdSec container (see README). Works also while
+                  blocking is off.
+                </>
+              }
+            >
+              <Controller
+                control={form.control}
+                name="access_log_file"
+                render={({ field }) => <Switch id={`${id}-accesslog`} checked={field.value} onCheckedChange={field.onChange} disabled={readOnly} className="mt-0.5" />}
+              />
+            </SwitchRow>
+          </div>
+
+          <div className="space-y-5 border-t border-line pt-5">
+            <h3 className="text-sm font-semibold">Captcha</h3>
+            <p className="-mt-3 text-[13px] text-muted">
+              Addresses with a CrowdSec captcha decision get a check page on proxy, site and app hosts. After they solve it, they are not asked again for the grace
+              time.
+            </p>
+            <Controller
+              control={form.control}
+              name="captcha_provider"
+              render={({ field }) => (
+                <FormField label="Provider" error={server.captcha_provider}>
+                  <Select value={field.value} onValueChange={(v) => field.onChange(v as Provider)} options={providers} className="sm:max-w-80" />
+                </FormField>
+              )}
+            />
+            {provider !== "none" && (
+              <>
+                <div className="grid gap-5 sm:grid-cols-2">
+                  <FormField label="Site key" error={errors.captcha_site_id?.message ?? server.captcha_site_id}>
+                    <Input
+                      mono
+                      autoComplete="off"
+                      maxLength={255}
+                      {...form.register("captcha_site_id", {
+                        validate: (v) => form.getValues("captcha_provider") === "none" || v.trim() !== "" || "Enter the site key.",
+                      })}
+                    />
+                  </FormField>
+                  <FormField
+                    label="Grace time in minutes"
+                    error={errors.captcha_grace_minutes?.message ?? server.captcha_grace_minutes}
+                    help="5 to 10080 (7 days)."
+                  >
+                    <Input
+                      type="number"
+                      inputMode="numeric"
+                      min={5}
+                      max={10080}
+                      className="sm:max-w-32"
+                      {...form.register("captcha_grace_minutes", {
+                        valueAsNumber: true,
+                        validate: (v) => (Number.isInteger(v) && v >= 5 && v <= 10080) || "Enter a number from 5 to 10080.",
+                      })}
+                    />
+                  </FormField>
+                </div>
+                <SecretField
+                  form={form}
+                  name="captcha_secret"
+                  label="Secret key"
+                  isSet={saved.captcha_secret_set}
+                  required="Enter the secret key."
+                  help="The secret key of the site at the provider. Never shown again after saving."
+                />
+              </>
+            )}
+          </div>
         </fieldset>
         {warn && (
           <p role="status" className="flex gap-2 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[13px]">
@@ -228,7 +441,10 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
           </p>
         )}
         {enabled && !saved.enabled && <p className="text-[13px] text-muted">Saving checks the Local API with the key before CrowdSec turns on.</p>}
-        <ProblemAlert problem={problem} fields={["lapi_url", "poll_seconds"]} />
+        <ProblemAlert
+          problem={problem}
+          fields={["lapi_url", "poll_seconds", "machine_id", "appsec_url", "captcha_provider", "captcha_site_id", "captcha_grace_minutes"]}
+        />
         {readOnly ? (
           <p className="text-[13px] text-muted">You can see these settings, but changing them needs the settings:write permission.</p>
         ) : (
@@ -269,7 +485,7 @@ export function CrowdSecCard() {
     <Card id="crowdsec" className="scroll-mt-20">
       <CardHeader
         title="CrowdSec"
-        description="Close the connection of addresses that CrowdSec bans. npme only reads decisions from the Local API; it does not report anything."
+        description="Close the connection of addresses that CrowdSec bans, show captcha decisions a check page, check requests with AppSec, and report scanner blocks back to CrowdSec."
       />
       <CardContent>
         <QueryState query={settings} loading={<Skeleton className="h-40" />}>

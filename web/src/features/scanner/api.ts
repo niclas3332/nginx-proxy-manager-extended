@@ -61,6 +61,18 @@ export function useUnblockIP() {
   });
 }
 
+export type IPBlockCheck = components["schemas"]["CheckIPBlockOutputBody"];
+
+/** Whether an address is blocked by the scanner (also by a range), by CrowdSec or gets the captcha page. ip "" = off. */
+export function useCheckIPBlock(ip: string) {
+  return useQuery({
+    queryKey: [...qk.scanner, "check", ip],
+    enabled: ip !== "",
+    retry: false,
+    queryFn: async ({ signal }): Promise<IPBlockCheck> => unwrap(await api.GET("/api/v1/scanner/check", { params: { query: { ip } }, signal })),
+  });
+}
+
 /** Scanner blocker settings and the built-in patterns; needs logs:read on all resources (enabled false skips it). */
 export function useScannerSettings(enabled = true) {
   return useQuery({
