@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"os"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -167,31 +166,79 @@ func TestPnpm(t *testing.T) {
 		t.Errorf("version 7.0: %v", err)
 	}
 
-	t.Run("alias bomb", func(t *testing.T) {
-		var b bytes.Buffer
-		b.WriteString("lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies: &z\n")
-		items := strings.TrimSuffix(strings.Repeat(`"x",`, 9), ",")
-		b.WriteString("      a: &a [" + items + "]\n")
-		prev := "a"
-		for _, n := range []string{"b", "c", "d", "e", "f", "g", "h", "i"} {
-			refs := strings.TrimSuffix(strings.Repeat("*"+prev+",", 9), ",")
-			b.WriteString("      " + n + ": &" + n + " [" + refs + "]\n")
-			prev = n
+	t.Run("private registry key", func(t *testing.T) {
+		doc := "lockfileVersion: 5.4\npackages:\n  registry.corp.example/foo/1.2.3:\n    dev: false\n  /bar/2.0.0:\n    dev: false\n"
+		_, pkgs, err := Parse("pnpm-lock.yaml", []byte(doc))
+		if err != nil {
+			t.Fatal(err)
 		}
-		// The parser decodes into a struct, so unknown keys are never expanded: the document is
-		// accepted or refused by yaml.v3, but it must be fast and small either way.
-		var before, after runtime.MemStats
-		runtime.ReadMemStats(&before)
+		expect(t, "v5 private", pkgs, "bar@2.0.0")
+	})
+
+	t.Run("alias bomb", func(t *testing.T) {
+		// aliases under snapshots.*.dependencies, where the parser reads values
+		var b bytes.Buffer
+		b.WriteString("lockfileVersion: '9.0'\nsnapshots:\n  base@1.0.0:\n    dependencies: &d\n")
+		for i := 0; i < 5000; i++ {
+			fmt.Fprintf(&b, "      p%d: 1.0.0\n", i)
+		}
+		for i := 0; i < 3000; i++ {
+			fmt.Fprintf(&b, "  s%d@1.0.0:\n    dependencies: *d\n", i)
+		}
 		start := time.Now()
-		Parse("pnpm-lock.yaml", b.Bytes())
-		runtime.ReadMemStats(&after)
+		_, _, err := Parse("pnpm-lock.yaml", b.Bytes())
+		if err == nil {
+			t.Error("expected an error")
+		}
 		if d := time.Since(start); d > time.Second {
 			t.Errorf("took %v", d)
 		}
-		if n := after.TotalAlloc - before.TotalAlloc; n > 64<<20 {
-			t.Errorf("allocated %d bytes", n)
-		}
 	})
+}
+
+func TestLimits(t *testing.T) {
+	const n = 60000
+	// C-1: big YAML maps must parse in linear time (yaml.v3 map decoding is quadratic)
+	var pn, yb bytes.Buffer
+	pn.WriteString("lockfileVersion: '6.0'\npackages:\n")
+	yb.WriteString("__metadata:\n  version: 8\n")
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&pn, "  /pkg%d@1.0.0:\n    dev: false\n", i)
+		fmt.Fprintf(&yb, "\"pkg%d@npm:^1.0.0\":\n  version: 1.0.0\n  resolution: \"pkg%d@npm:1.0.0\"\n", i, i)
+	}
+	for _, c := range []struct {
+		name string
+		data []byte
+	}{{"pnpm-lock.yaml", pn.Bytes()}, {"yarn.lock", yb.Bytes()}} {
+		start := time.Now()
+		_, _, err := Parse(c.name, c.data)
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%s: took %v", c.name, d)
+		}
+		if err != ErrTooManyPackages {
+			t.Errorf("%s: err %v, want the package cap error", c.name, err)
+		}
+	}
+
+	// I-1: the cap applies while parsing, for every format
+	var yc, bn bytes.Buffer
+	bn.WriteString(`{"packages":{`)
+	for i := 0; i <= MaxPackages; i++ {
+		fmt.Fprintf(&yc, "pkg%d@^1.0.0:\n  version \"1.0.0\"\n", i)
+		if i > 0 {
+			bn.WriteString(",")
+		}
+		fmt.Fprintf(&bn, `"pkg%d":["pkg%d@1.0.0"]`, i, i)
+	}
+	bn.WriteString("}}")
+	for _, c := range []struct {
+		name string
+		data []byte
+	}{{"yarn.lock", yc.Bytes()}, {"bun.lock", bn.Bytes()}} {
+		if _, _, err := Parse(c.name, c.data); err != ErrTooManyPackages {
+			t.Errorf("%s: err %v, want the package cap error", c.name, err)
+		}
+	}
 }
 
 func TestYarn(t *testing.T) {

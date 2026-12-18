@@ -26,6 +26,9 @@ func parseComposer(data []byte) ([]Package, error) {
 	var out []Package
 	add := func(list []composerPkg, dev bool) {
 		for _, p := range list {
+			if len(out) > MaxPackages {
+				return
+			}
 			if p.Name == "" || p.Dist.Type == "path" || !validComposerVersion(p.Version) {
 				continue
 			}
@@ -34,5 +37,8 @@ func parseComposer(data []byte) ([]Package, error) {
 	}
 	add(l.Packages, false)
 	add(l.PackagesDev, true)
+	if len(out) > MaxPackages {
+		return nil, ErrTooManyPackages
+	}
 	return out, nil
 }

@@ -2,6 +2,7 @@ package lockfile
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -15,25 +16,34 @@ func parseYarn(data []byte) ([]Package, error) {
 	if isYarnBerry(data) {
 		return parseYarnBerry(data)
 	}
-	return parseYarnClassic(data), nil
+	return parseYarnClassic(data)
 }
 
 func parseYarnBerry(data []byte) ([]Package, error) {
-	var entries map[string]struct {
-		Version    string `yaml:"version"`
-		Resolution string `yaml:"resolution"`
-	}
-	if err := yaml.Unmarshal(data, &entries); err != nil {
-		return nil, fail("yarn", "invalid YAML")
+	root, err := yamlRoot("yarn", data)
+	if err != nil {
+		return nil, err
 	}
 	var out []Package
-	for key, e := range entries {
+	err = eachPair(root, func(key string, e *yaml.Node) error {
 		if key == "__metadata" {
-			continue
+			return nil
 		}
-		name, rest, ok := splitNameAtVersion(e.Resolution)
+		var version, resolution string
+		if err := eachPair(e, func(k string, v *yaml.Node) error {
+			switch k {
+			case "version":
+				version = scalar(v)
+			case "resolution":
+				resolution = scalar(v)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		name, rest, ok := splitNameAtVersion(resolution)
 		if !ok {
-			continue
+			return nil
 		}
 		switch {
 		case strings.HasPrefix(rest, "npm:"):
@@ -44,21 +54,31 @@ func parseYarnBerry(data []byte) ([]Package, error) {
 		case strings.HasPrefix(rest, "patch:"):
 			// "<name>@patch:<name>@npm%3A<version>#..." counts as the npm package
 			if !strings.Contains(rest, "@npm%3A") && !strings.Contains(rest, "@npm:") {
-				continue
+				return nil
 			}
 		default:
-			continue
+			return nil
 		}
-		if validNpmVersion(e.Version) {
-			out = append(out, Package{Ecosystem: NPM, Name: name, Version: e.Version})
+		if validNpmVersion(version) {
+			out = append(out, Package{Ecosystem: NPM, Name: name, Version: version})
+			if len(out) > MaxPackages {
+				return ErrTooManyPackages
+			}
 		}
+		return nil
+	})
+	if errors.Is(err, ErrTooManyPackages) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, fail("yarn", "%s", err.Error())
 	}
 	return out, nil
 }
 
 var yarnSkipRanges = []string{"file:", "link:", "workspace:", "portal:", "git", "github:", "http"}
 
-func parseYarnClassic(data []byte) []Package {
+func parseYarnClassic(data []byte) ([]Package, error) {
 	var out []Package
 	name := "" // empty = current entry skipped
 	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r", ""), "\n") {
@@ -78,10 +98,13 @@ func parseYarnClassic(data []byte) []Package {
 			v = strings.TrimSuffix(v, `"`)
 			if validNpmVersion(v) {
 				out = append(out, Package{Ecosystem: NPM, Name: name, Version: v})
+				if len(out) > MaxPackages {
+					return nil, ErrTooManyPackages
+				}
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // yarnPackageName returns the registry package name of a descriptor "<name>@<range>", or "" for

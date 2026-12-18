@@ -56,6 +56,9 @@ const (
 // Names are the lockfile base names npme reads.
 var Names = []string{"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb", "composer.lock"}
 
+// ErrTooManyPackages is returned by every parser as soon as a lockfile lists more than MaxPackages packages.
+var ErrTooManyPackages = errors.New("lockfile has more than 50000 packages")
+
 const bunBinaryMessage = "bun.lockb is binary and cannot be read. Run bun install --save-text-lockfile --frozen-lockfile --lockfile-only (Bun 1.2+) and commit bun.lock."
 
 // Parse dispatches by base name ("node_modules/.package-lock.json" is npm).

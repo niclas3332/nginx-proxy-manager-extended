@@ -33,6 +33,9 @@ func parseBun(data []byte) ([]Package, error) {
 		}
 		if validNpmVersion(res) {
 			out = append(out, Package{Ecosystem: NPM, Name: name, Version: res})
+			if len(out) > MaxPackages {
+				return nil, ErrTooManyPackages
+			}
 		}
 	}
 	return out, nil

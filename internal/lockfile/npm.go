@@ -55,6 +55,9 @@ func parseNpm(data []byte) ([]Package, error) {
 				continue
 			}
 			out = append(out, Package{Ecosystem: NPM, Name: name, Version: p.Version, Dev: p.Dev})
+			if len(out) > MaxPackages {
+				return nil, ErrTooManyPackages
+			}
 		}
 		return out, nil
 	}
@@ -77,6 +80,9 @@ func walkNpmDeps(deps map[string]npmDep, depth int, out *[]Package) error {
 		}
 		if validNpmVersion(v) {
 			*out = append(*out, Package{Ecosystem: NPM, Name: name, Version: v, Dev: d.Dev})
+			if len(*out) > MaxPackages {
+				return ErrTooManyPackages
+			}
 		}
 		if err := walkNpmDeps(d.Dependencies, depth+1, out); err != nil {
 			return err

@@ -6,57 +6,96 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-type pnpmVersion string
-
-func (v *pnpmVersion) UnmarshalYAML(n *yaml.Node) error {
-	if n.Kind == yaml.ScalarNode {
-		*v = pnpmVersion(n.Value)
-	}
-	return nil
-}
-
-// pnpmDep is an importer dependency: a bare version string (v5) or {specifier, version}.
-type pnpmDep struct{ Version string }
-
-func (d *pnpmDep) UnmarshalYAML(n *yaml.Node) error {
-	switch n.Kind {
-	case yaml.ScalarNode:
-		d.Version = n.Value
-	case yaml.MappingNode:
-		var m struct {
-			Version string `yaml:"version"`
-		}
-		if err := n.Decode(&m); err != nil {
-			return err
-		}
-		d.Version = m.Version
-	}
-	return nil
-}
-
 type pnpmImporter struct {
-	Dependencies         map[string]pnpmDep `yaml:"dependencies"`
-	OptionalDependencies map[string]pnpmDep `yaml:"optionalDependencies"`
+	deps []map[string]string // dependencies and optionalDependencies: name -> version
 }
 
 type pnpmLock struct {
-	LockfileVersion pnpmVersion             `yaml:"lockfileVersion"`
-	Importers       map[string]pnpmImporter `yaml:"importers"`
-	Packages        map[string]struct {
-		Dev bool `yaml:"dev"`
-	} `yaml:"packages"`
-	Snapshots map[string]struct {
-		Dependencies         map[string]string `yaml:"dependencies"`
-		OptionalDependencies map[string]string `yaml:"optionalDependencies"`
-	} `yaml:"snapshots"`
+	version   string
+	importers map[string]pnpmImporter
+	packages  map[string]bool // key -> dev flag
+	snapshots map[string][]map[string]string
+}
+
+// readPnpm walks the YAML nodes by hand (see yamlRoot).
+func readPnpm(root *yaml.Node) (*pnpmLock, error) {
+	l := &pnpmLock{importers: map[string]pnpmImporter{}, packages: map[string]bool{}, snapshots: map[string][]map[string]string{}}
+	l.version = scalar(child(root, "lockfileVersion"))
+	// depMap reads a mapping name -> version (bare string or {specifier, version}).
+	depMap := func(n *yaml.Node) (map[string]string, error) {
+		m := map[string]string{}
+		err := eachPair(n, func(name string, v *yaml.Node) error {
+			if v.Kind == yaml.ScalarNode {
+				m[name] = v.Value
+				return nil
+			}
+			ver := ""
+			if err := eachPair(v, func(k string, x *yaml.Node) error {
+				if k == "version" {
+					ver = scalar(x)
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+			m[name] = ver
+			return nil
+		})
+		return m, err
+	}
+	pair := func(n *yaml.Node) ([]map[string]string, error) {
+		var out []map[string]string
+		for _, k := range []string{"dependencies", "optionalDependencies"} {
+			m, err := depMap(child(n, k))
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, m)
+		}
+		return out, nil
+	}
+	if err := eachPair(child(root, "importers"), func(key string, v *yaml.Node) error {
+		d, err := pair(v)
+		l.importers[key] = pnpmImporter{deps: d}
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if err := eachPair(child(root, "packages"), func(key string, v *yaml.Node) error {
+		dev := false
+		if err := eachPair(v, func(k string, x *yaml.Node) error {
+			if k == "dev" {
+				dev = scalar(x) == "true"
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		l.packages[key] = dev
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := eachPair(child(root, "snapshots"), func(key string, v *yaml.Node) error {
+		d, err := pair(v)
+		l.snapshots[key] = d
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	return l, nil
 }
 
 func parsePnpm(data []byte) ([]Package, error) {
-	var l pnpmLock
-	if err := yaml.Unmarshal(data, &l); err != nil {
-		return nil, fail("pnpm", "invalid YAML")
+	root, err := yamlRoot("pnpm", data)
+	if err != nil {
+		return nil, err
 	}
-	v := string(l.LockfileVersion)
+	l, err := readPnpm(root)
+	if err != nil {
+		return nil, fail("pnpm", "%s", err.Error())
+	}
+	v := l.version
 	major, minor, _ := strings.Cut(v, ".")
 	switch {
 	case major == "5" && (minor == "3" || minor == "4"), major == "6", major == "9":
@@ -70,25 +109,37 @@ func parsePnpm(data []byte) ([]Package, error) {
 	var out []Package
 	var dev map[string]bool // v9: package keys not reachable from the importers
 	if major == "9" {
-		dev = pnpmUnreachable(&l)
+		dev = pnpmUnreachable(l)
 	}
-	for key := range l.Packages {
+	for key, pkgDev := range l.packages {
 		var name, ver string
 		var ok bool
 		switch major {
-		case "5":
-			name, ver, ok = splitPnpmV5(key)
+		case "5", "6":
+			// keys of a non-default registry have no leading "/": skip them (private host names stay local)
+			rest, has := strings.CutPrefix(key, "/")
+			if !has {
+				continue
+			}
+			if major == "5" {
+				name, ver, ok = splitPnpmV5(rest)
+			} else {
+				name, ver, ok = splitNameAtVersion(cutAt(rest, "("))
+			}
 		default:
-			name, ver, ok = splitNameAtVersion(strings.TrimPrefix(cutAt(key, "("), "/"))
+			name, ver, ok = splitNameAtVersion(cutAt(key, "("))
 		}
 		if !ok || !validNpmVersion(ver) {
 			continue
 		}
-		isDev := l.Packages[key].Dev
+		isDev := pkgDev
 		if major == "9" {
 			isDev = dev[name+"@"+ver]
 		}
 		out = append(out, Package{Ecosystem: NPM, Name: name, Version: ver, Dev: isDev})
+		if len(out) > MaxPackages {
+			return nil, ErrTooManyPackages
+		}
 	}
 	return out, nil
 }
@@ -100,9 +151,8 @@ func cutAt(s, sep string) string {
 	return s
 }
 
-// splitPnpmV5 splits "/<name>/<version>[_peers]" at the last "/".
+// splitPnpmV5 splits "<name>/<version>[_peers]" (key without its leading "/") at the last "/".
 func splitPnpmV5(key string) (name, ver string, ok bool) {
-	key = strings.TrimPrefix(key, "/")
 	i := strings.LastIndexByte(key, '/')
 	if i <= 0 {
 		return "", "", false
@@ -134,17 +184,17 @@ func pnpmUnreachable(l *pnpmLock) map[string]bool {
 			queue = append(queue, k)
 		}
 	}
-	for _, imp := range l.Importers {
-		for _, m := range []map[string]pnpmDep{imp.Dependencies, imp.OptionalDependencies} {
-			for name, d := range m {
-				push(pnpmKey(name, d.Version))
+	for _, imp := range l.importers {
+		for _, m := range imp.deps {
+			for name, ver := range m {
+				push(pnpmKey(name, ver))
 			}
 		}
 	}
 	snaps := map[string][]map[string]string{}
-	for k, s := range l.Snapshots {
+	for k, d := range l.snapshots {
 		k = cutAt(k, "(")
-		snaps[k] = append(snaps[k], s.Dependencies, s.OptionalDependencies)
+		snaps[k] = append(snaps[k], d...)
 	}
 	for len(queue) > 0 {
 		k := queue[0]
@@ -156,10 +206,10 @@ func pnpmUnreachable(l *pnpmLock) map[string]bool {
 		}
 	}
 	dev := map[string]bool{}
-	if len(l.Importers) == 0 {
+	if len(l.importers) == 0 {
 		return dev
 	}
-	for key := range l.Packages {
+	for key := range l.packages {
 		if k := cutAt(key, "("); !reached[k] {
 			dev[k] = true
 		}
