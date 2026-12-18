@@ -471,7 +471,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		scan.SetHosts(state)
 	})
 	an.Pipeline().SetUpstreamObserver(up.Tracker())
-	an.Pipeline().SetRequestObservers(errs, scan)
+	// proxyHints: requests with a forwarding header from addresses no enabled proxy profile trusts (suggestions).
+	proxyHints := analytics.NewProxyHints(now)
+	an.Pipeline().SetRequestObservers(errs, scan, proxyHints)
 	m.RegisterErrorSpikes(errs.OpenSpikes)
 	m.RegisterScannerBlocked(scan.ActiveCount)
 	m.RegisterUptime(up.MetricsStates)
@@ -655,6 +657,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		LoginIPs: loginIPs,
 		Now:      now,
 		Log:      log,
+
+		ProxyHints: proxyHints,
 
 		BuildLogs: buildLogs, // the LogStore of buildsSvc
 		Metrics:   m,

@@ -15,6 +15,7 @@ import { useCan } from "../auth/useMe";
 import { useHosts, type Host } from "../hosts/api";
 import { useDeleteProxyProfile, useProxyProfiles, type ProxyProfile } from "./api";
 import { kindLabel, ProxyProfileDialog } from "./ProxyProfileDialog";
+import { ProxySuggestions } from "./ProxySuggestions";
 
 /**
  * HTTP hosts (every kind but stream) the profile applies to: hosts that picked it, and (while enabled) hosts on
@@ -52,6 +53,7 @@ export function ProxyProfilesPage() {
         description="When Cloudflare or another proxy sits in front of npme, every request seems to come from that proxy. A profile tells npme which proxies to trust, so IP rules, networks and analytics see each visitor's real address."
         actions={addButton}
       />
+      <ProxySuggestions />
       <QueryState
         query={profiles}
         empty={

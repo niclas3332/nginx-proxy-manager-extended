@@ -121,8 +121,10 @@ type Deps struct {
 	Metrics *metrics.Metrics
 	// LoginIPs remembers the networks of successful logins; nil disables "login from a new address".
 	LoginIPs *auth.LoginIPs
-	Now      func() time.Time
-	Log      *slog.Logger // nil uses slog.Default()
+	// ProxyHints counts requests with a forwarding header from untrusted addresses; nil lists no suggestions.
+	ProxyHints *analytics.ProxyHints
+	Now        func() time.Time
+	Log        *slog.Logger // nil uses slog.Default()
 
 	// AdminGate may be nil (tests, OpenAPI export): a changed admin port access then applies at the next re-read.
 	AdminGate *adminnet.Gate

@@ -36,6 +36,9 @@ type Request struct {
 	// text/event-stream): its RequestMS is how long the connection stayed open, so it counts as a request but never
 	// in response times.
 	LongLived bool
+	// Forwarded is ForwardedCF or ForwardedXFF when the request carried that header while no enabled proxy profile
+	// trusts IP (then IP is the proxy's address); empty otherwise.
+	Forwarded string
 }
 
 // longLived reports whether a request with this status and response Content-Type kept its connection open.
@@ -116,6 +119,8 @@ func Normalize(l Line, s *Snapshot) (Request, error) {
 	if l.TrustedProxy == "1" {
 		r.CFRay = clean(dash(l.CFRay), maxField)
 		r.CFCountry = clean(dash(l.CFCountry), maxField)
+	} else if l.Fwd == ForwardedCF || l.Fwd == ForwardedXFF {
+		r.Forwarded = l.Fwd
 	}
 	return r, nil
 }

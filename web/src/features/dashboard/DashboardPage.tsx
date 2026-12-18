@@ -40,6 +40,7 @@ import { formatRate, type ErrorIncident } from "../errors/model";
 import { useHosts, type Host } from "../hosts/api";
 import { kindMeta } from "../hosts/kinds";
 import { kinds } from "../hosts/model";
+import { ProxySuggestions } from "../proxy-profiles/ProxySuggestions";
 import { SecurityCard } from "../security/SecurityCard";
 import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
 import { isNginxNotManaged, NginxNotManaged, useNginxStatus, type NginxStatus } from "../settings/NginxStatusCard";
@@ -710,6 +711,7 @@ export function DashboardPage() {
     <>
       <PageHeader title="Dashboard" />
       <div className="space-y-6">
+        <ProxySuggestions className="space-y-2" />
         {canAnalytics && <TrafficCard />}
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
           <div className="min-w-0 space-y-6">

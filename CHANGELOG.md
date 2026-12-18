@@ -56,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HTTP/3: a browser that reuses a QUIC connection of one host for another host's domain (connection coalescing, for example onto the admin domain with a wildcard certificate) gets 421, so it opens a new connection for that domain.
 - "Check now" of a GitHub release source runs in the background: `POST …/release-source/check?async=true` answers 202 with a check ID, `GET /api/v1/sites/{id}/release-source/checks/{check}` reports the result. The UI shows the running check; MCP `check_site_release` waits up to 50 seconds and then answers 202 (`get_site_release_check` reads the result).
 - Site folders without a site in the database are only removed when npme marked them while deleting the site; other unknown folders are kept with a warning.
+- Untrusted proxy hint: when one address sends at least 50 requests in 24 hours with `CF-Connecting-IP` or `X-Forwarded-For` while no enabled proxy profile trusts it, the Proxy profiles page and the dashboard offer to trust it with one click. REST `GET /api/v1/proxy-profiles/suggestions`, MCP `list_proxy_profile_suggestions`.
 - Fixed the React Router warning "leaf route without element" on the notification tabs.
 
 ## [1.0.0] - 2026-12-18

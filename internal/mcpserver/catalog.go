@@ -82,6 +82,7 @@ var catalog = []catalogEntry{
 	{op: "create-proxy-profile"},
 	{op: "update-proxy-profile", notes: []string{noteReplace}},
 	{op: "delete-proxy-profile", notes: []string{noteDelete}},
+	{op: "list-proxy-profile-suggestions"},
 
 	{op: "list-certificates"},
 	{op: "get-certificate"},

@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/netip"
 	"slices"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
@@ -87,8 +89,78 @@ func proxyProfileChange(res proxy.Result[hosts.ProxyProfile]) *proxyProfileChang
 	return out
 }
 
+type proxyProfileSuggestionBody struct {
+	Address  string    `json:"address" doc:"Address the requests came from (the proxy, for example cloudflared)"`
+	Header   string    `json:"header" doc:"CF-Connecting-IP or X-Forwarded-For: the header the requests carried (never its value)"`
+	Requests int       `json:"requests" doc:"Such requests in the last 24 hours"`
+	LastSeen time.Time `json:"last_seen"`
+	// The profile the "Trust" button creates.
+	Profile ProxyProfileInputBody `json:"profile" doc:"An enabled profile that trusts this address: create it with create-proxy-profile"`
+}
+
+type proxyProfileSuggestionsOutput struct {
+	Body struct {
+		Suggestions []proxyProfileSuggestionBody `json:"suggestions"`
+	}
+}
+
+// proxySuggestions lists the untrusted proxies of d.ProxyHints that no enabled profile trusts by now (a profile that
+// was just created trusts the address, while its old requests still count for 24 hours).
+func proxySuggestions(ctx context.Context, d Deps) ([]proxyProfileSuggestionBody, error) {
+	out := []proxyProfileSuggestionBody{}
+	if d.ProxyHints == nil {
+		return out, nil
+	}
+	profiles, err := d.Proxy.ListProxyProfiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var trusted []netip.Prefix
+	for _, p := range profiles {
+		if !p.Enabled {
+			continue
+		}
+		for _, c := range p.CIDRs {
+			if pfx, err := netip.ParsePrefix(c); err == nil {
+				trusted = append(trusted, pfx)
+			}
+		}
+	}
+	for _, s := range d.ProxyHints.Suggestions(analytics.HintMinRequests) {
+		if slices.ContainsFunc(trusted, func(p netip.Prefix) bool { return p.Contains(s.Address) }) {
+			continue
+		}
+		b := proxyProfileSuggestionBody{Address: s.Address.String(), Requests: s.Requests, LastSeen: s.LastSeen}
+		b.Profile = ProxyProfileInputBody{Kind: "generic", Header: "X-Forwarded-For", Name: "Proxy " + b.Address,
+			CIDRs: []string{netip.PrefixFrom(s.Address, s.Address.BitLen()).String()}, Enabled: true}
+		if s.Header == analytics.ForwardedCF {
+			b.Profile.Kind, b.Profile.Header, b.Profile.Name = "cloudflare_tunnel", "CF-Connecting-IP", "Cloudflare Tunnel "+b.Address
+		}
+		b.Header = b.Profile.Header
+		out = append(out, b)
+	}
+	return out, nil
+}
+
 func registerProxyProfiles(h huma.API, d Deps) {
 	const nf = "proxy_profile_not_found"
+	Register(h, huma.Operation{
+		OperationID: "list-proxy-profile-suggestions", Method: http.MethodGet, Path: "/api/v1/proxy-profiles/suggestions",
+		Summary: "List proxies that no profile trusts", Tags: []string{"proxy-profiles"},
+		Description: "Addresses that sent at least 50 requests in the last 24 hours with CF-Connecting-IP or X-Forwarded-For " +
+			"while no enabled proxy profile trusts them: npme logs these addresses instead of the visitors. Each entry has " +
+			"the profile that would trust it (create it with create-proxy-profile); npme never trusts an address by itself. " +
+			"Counted in memory since the start.",
+	}, OpMeta{Scope: authz.ScopeHostsRead}, func(ctx context.Context, _ *struct{}) (*proxyProfileSuggestionsOutput, error) {
+		list, err := proxySuggestions(ctx, d)
+		if err != nil {
+			return nil, proxyError(ctx, d.Log, err, nf)
+		}
+		out := &proxyProfileSuggestionsOutput{}
+		out.Body.Suggestions = list
+		return out, nil
+	})
+
 	Register(h, huma.Operation{
 		OperationID: "list-proxy-profiles", Method: http.MethodGet, Path: "/api/v1/proxy-profiles",
 		Summary: "List proxy profiles", Tags: []string{"proxy-profiles"},

@@ -36,6 +36,9 @@ type Line struct {
 	CFCountry        string `json:"cf_country"`
 	TrustedProxy     string `json:"trusted_proxy"`
 	CType            string `json:"ctype"` // response Content-Type ($sent_http_content_type)
+	// Fwd is "cf" (CF-Connecting-IP) or "xff" (X-Forwarded-For) when the request carried that header while no enabled
+	// proxy profile trusts the address it came from; only the presence, never the value.
+	Fwd string `json:"fwd"`
 }
 
 // syslogTag is the tag nginx sets with "nohostname,tag=npme".
