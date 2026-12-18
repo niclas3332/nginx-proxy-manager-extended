@@ -27,7 +27,8 @@ const (
 	firstPassDelay  = 2 * time.Minute
 	pruneInterval   = 24 * time.Hour
 	drainBudget     = 5 * time.Second // Ruling 23: hook queue drained into inventories on stop
-	scanNowLimit    = 10
+	scanNowLimit    = 10 // instance-wide per scanNowWindow
+	scanNowLimitOne = 5  // per principal (P18): one token or user cannot use the whole instance limit
 	scanNowWindow   = time.Minute
 	staleAfter      = 3 * 24 * time.Hour
 	defaultPkgLimit = 500
@@ -63,6 +64,18 @@ type Options struct {
 	Log       *slog.Logger
 }
 
+// scanReq is one ScanNow call: when and by which principal (principalKey).
+type scanReq struct {
+	at  time.Time
+	key string
+}
+
+// principalKey identifies a principal for the per-principal scan limit, like the other per-principal limits (live
+// streams, upload URLs): one token, or one user's sessions.
+func principalKey(p authz.Principal) string {
+	return string(p.Kind) + "\x00" + p.UserID + "\x00" + p.TokenID
+}
+
 // hookOp is one queued hook call: version set = VersionReady, else TargetChanged(kind, id).
 type hookOp struct {
 	version  *lockfile.VersionInfo
@@ -88,7 +101,7 @@ type Service struct {
 	wake  chan struct{}
 
 	mu          sync.Mutex
-	scanReqs    []time.Time     // ScanNow calls of the last minute
+	scanReqs    []scanReq       // ScanNow calls of the last minute
 	forced      map[string]bool // "<kind>:<id>" marked due by ScanNow
 	forceAll    bool            // ScanNow for all targets or a settings change
 	sevCounts   map[string]int  // open findings by severity (metrics)
@@ -507,7 +520,8 @@ func (s *Service) loadSettings(ctx context.Context) (Settings, bool, error) {
 }
 
 // ScanNow marks the targets due (all when refs is empty) and wakes the worker (Ruling 10). ErrDisabled when scanning
-// is off; ErrRateLimited above 10 calls per minute. dryRun checks only the switch and takes no slot of the limit.
+// is off; ErrRateLimited above 10 calls per minute on the instance or 5 calls per minute of one principal. dryRun
+// checks only the switch and takes no slot of the limit.
 func (s *Service) ScanNow(ctx context.Context, a Actor, refs []TargetRef, dryRun bool) error {
 	on, err := s.enabled(ctx)
 	if err != nil {
@@ -521,12 +535,19 @@ func (s *Service) ScanNow(ctx context.Context, a Actor, refs []TargetRef, dryRun
 	}
 	s.mu.Lock()
 	now := s.now()
-	s.scanReqs = slices.DeleteFunc(s.scanReqs, func(t time.Time) bool { return now.Sub(t) >= scanNowWindow })
-	if len(s.scanReqs) >= scanNowLimit {
+	s.scanReqs = slices.DeleteFunc(s.scanReqs, func(r scanReq) bool { return now.Sub(r.at) >= scanNowWindow })
+	key := principalKey(a.Principal)
+	own := 0
+	for _, r := range s.scanReqs {
+		if r.key == key {
+			own++
+		}
+	}
+	if len(s.scanReqs) >= scanNowLimit || own >= scanNowLimitOne {
 		s.mu.Unlock()
 		return ErrRateLimited
 	}
-	s.scanReqs = append(s.scanReqs, now)
+	s.scanReqs = append(s.scanReqs, scanReq{at: now, key: key})
 	var targets any = "all"
 	if len(refs) == 0 {
 		s.forceAll = true

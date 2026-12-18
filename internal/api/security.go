@@ -97,7 +97,7 @@ func securityError(ctx context.Context, d Deps, err error) error {
 			"Turn scanning on in Settings → Security scanning (NPME_SECURITY_SCAN=off wins).")
 	case errors.Is(err, security.ErrRateLimited):
 		return huma.ErrorWithHeaders(
-			Err(http.StatusTooManyRequests, "rate_limited", "More than 10 scan requests within a minute.",
+			Err(http.StatusTooManyRequests, "rate_limited", "Too many scan requests within a minute (at most 5 per token or user, 10 in total).",
 				"Wait a minute and try again."),
 			http.Header{"Retry-After": {"60"}})
 	case errors.As(err, &verr):
@@ -514,7 +514,8 @@ func registerSecurity(h huma.API, d Deps) {
 	Register(h, huma.Operation{
 		OperationID: "scan-security", Method: http.MethodPost, Path: "/api/v1/security/scan",
 		Summary: "Scan sites and apps now", Tags: []string{tag}, DefaultStatus: http.StatusAccepted,
-		Description: "Makes the targets due and starts a scan in the background (at most 10 requests per minute: 429 rate_limited). " +
+		Description: "Makes the targets due and starts a scan in the background (at most 5 requests per minute per token or user and 10 per " +
+				"minute in total: 429 rate_limited with Retry-After). " +
 			"Sends the ecosystem, name and version of each package to OSV.dev. Needs sites:deploy or apps:deploy on each target; without " +
 			"targets every site and app the caller may deploy is scanned. 409 security_scan_disabled while scanning is off. " +
 			"get-security-overview shows the result.",

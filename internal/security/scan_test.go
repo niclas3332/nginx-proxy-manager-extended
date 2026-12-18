@@ -437,14 +437,22 @@ func TestScan(t *testing.T) {
 	t.Run("scan now and settings", func(t *testing.T) {
 		e := newEnv(t, false)
 		a := Actor{Principal: authz.SessionPrincipal("u1", "admin"), IP: "192.0.2.1"}
+		tok := Actor{Principal: authz.Principal{Kind: authz.PrincipalToken, UserID: "u1", TokenID: "t1"}, IP: "192.0.2.2"}
+		other := Actor{Principal: authz.Principal{Kind: authz.PrincipalToken, UserID: "u1", TokenID: "t2"}, IP: "192.0.2.3"}
 		refs := []TargetRef{{Kind: "site", ID: "s1"}}
-		for i := range 10 {
-			if err := e.s.ScanNow(e.ctx, a, refs, false); err != nil {
-				t.Fatalf("scan now %d: %v", i+1, err)
+		// P18: 5 per principal, 10 on the instance
+		for _, actor := range []Actor{a, tok} {
+			for i := range 5 {
+				if err := e.s.ScanNow(e.ctx, actor, refs, false); err != nil {
+					t.Fatalf("scan now %d: %v", i+1, err)
+				}
+			}
+			if err := e.s.ScanNow(e.ctx, actor, refs, false); !errors.Is(err, ErrRateLimited) {
+				t.Fatalf("6th scan now of one principal: %v", err)
 			}
 		}
-		if err := e.s.ScanNow(e.ctx, a, refs, false); !errors.Is(err, ErrRateLimited) {
-			t.Fatalf("11th scan now: %v", err)
+		if err := e.s.ScanNow(e.ctx, other, refs, false); !errors.Is(err, ErrRateLimited) {
+			t.Fatalf("11th scan now on the instance: %v", err)
 		}
 		entries, err := audit.NewLogger(e.st, time.Now).List(e.ctx, 50, nil)
 		if err != nil || len(entries) != 10 || entries[0].Action != "security.scan_requested" {

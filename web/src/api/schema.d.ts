@@ -2620,7 +2620,7 @@ export interface paths {
         put?: never;
         /**
          * Scan sites and apps now
-         * @description Makes the targets due and starts a scan in the background (at most 10 requests per minute: 429 rate_limited). Sends the ecosystem, name and version of each package to OSV.dev. Needs sites:deploy or apps:deploy on each target; without targets every site and app the caller may deploy is scanned. 409 security_scan_disabled while scanning is off. get-security-overview shows the result.
+         * @description Makes the targets due and starts a scan in the background (at most 5 requests per minute per token or user and 10 per minute in total: 429 rate_limited with Retry-After). Sends the ecosystem, name and version of each package to OSV.dev. Needs sites:deploy or apps:deploy on each target; without targets every site and app the caller may deploy is scanned. 409 security_scan_disabled while scanning is off. get-security-overview shows the result.
          */
         post: operations["scan-security"];
         delete?: never;
