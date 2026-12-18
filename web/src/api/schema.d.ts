@@ -4562,6 +4562,8 @@ export interface components {
             stage: string;
             /** Format: date-time */
             started_at: string;
+            /** @description A done deploy whose new instance was stopped (by you or the memory guard) while it started: the version is active, the app does not run. Absent when false. */
+            stopped?: boolean;
             version_id: string;
         };
         AppEnvInputVar: {
@@ -4816,6 +4818,8 @@ export interface components {
             /** Format: date-time */
             created_at?: string;
             created_by: string;
+            /** @description list-app-versions only: the last deploy of this version since npme started (also one that a newer deploy replaced); absent when none is known */
+            deploy?: components["schemas"]["AppDeployBody"];
             error: string;
             /** Format: int64 */
             files: number;

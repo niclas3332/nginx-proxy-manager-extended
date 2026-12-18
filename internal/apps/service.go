@@ -155,6 +155,9 @@ type Deploy struct {
 	StartedAt, FinishedAt   time.Time
 	// EventSent: app.deploy_failed was published for this failed deploy.
 	EventSent bool
+	// Stopped: a done deploy whose new instance the owner (or the memory guard) stopped while it started: the version
+	// is active, the app does not run.
+	Stopped bool
 }
 
 // Deploy stages.
@@ -261,6 +264,7 @@ type Service struct {
 	runs            map[string]*appRun
 	live            map[int]*liveInst // port → instance
 	deploys         map[string]*Deploy
+	pastDeploys     map[string][]Deploy      // finished deploys a newer deploy replaced, per app (newest last, at most maxPastDeploys)
 	deployCh        map[string]chan struct{} // closed and replaced at every change of deploys[app]
 	restartRequired map[string]bool
 	builds          []buildJob
@@ -270,8 +274,11 @@ type Service struct {
 	heavySeq        int
 	appLocks        map[string]*sync.Mutex // see appLock
 	lingering       map[string]*Instance   // old instances kept after a switch whose nginx reload failed
-	buildGuard      func() bool            // SetBuildGuard
-	previewRuns     map[string]*appRun     // previewKey → the supervisor of a preview
+	// deployFailedOpen holds the apps with an app.deploy_failed this service published and nobody resolved yet: the
+	// supervisor's first healthy start resolves it, later starts do not (in memory only).
+	deployFailedOpen map[string]bool
+	buildGuard       func() bool        // SetBuildGuard
+	previewRuns      map[string]*appRun // previewKey → the supervisor of a preview
 
 	beforeDelete func(ctx context.Context, kind, id string) error // set once before serving (SetBeforeDelete)
 	lockHook     lockfile.Hook                                    // set once before serving (SetLockfileHook)
@@ -331,9 +338,10 @@ func New(o Options) *Service {
 		poll: time.Second, drain: 10 * time.Second,
 		startSlots: make(chan struct{}, maxStarting), buildWake: make(chan struct{}, 1),
 		runs: map[string]*appRun{}, busy: map[string]string{}, live: map[int]*liveInst{},
-		deploys: map[string]*Deploy{}, deployCh: map[string]chan struct{}{}, restartRequired: map[string]bool{},
+		deploys: map[string]*Deploy{}, pastDeploys: map[string][]Deploy{}, deployCh: map[string]chan struct{}{}, restartRequired: map[string]bool{},
 		modes: map[string]int{}, heavy: map[string]map[int]context.CancelCauseFunc{}, appLocks: map[string]*sync.Mutex{}, lingering: map[string]*Instance{},
-		previewRuns: map[string]*appRun{}, heldUIDs: map[int]bool{}, lockHook: lockfile.NopHook{},
+		deployFailedOpen: map[string]bool{},
+		previewRuns:      map[string]*appRun{}, heldUIDs: map[int]bool{}, lockHook: lockfile.NopHook{},
 	}
 	s.repo.held = s.uidHeld
 	s.opCtx, s.opCancel = context.WithCancel(context.Background())
@@ -596,6 +604,29 @@ func (s *Service) Shutdown(ctx context.Context) {
 	}
 }
 
+// supervisorResolve resolves an event for a supervisor: app.crashed and app.crash_loop always, app.deploy_failed only
+// when this service published one that is still open (a healthy start ends a failed deploy once, not at every start).
+func (s *Service) supervisorResolve(typ, key string) {
+	if typ == events.AppDeployFailed {
+		s.mu.Lock()
+		open := s.deployFailedOpen[key]
+		delete(s.deployFailedOpen, key)
+		s.mu.Unlock()
+		if !open {
+			return
+		}
+	}
+	s.events.Resolve(typ, key)
+}
+
+// resolveDeployFailed resolves app.deploy_failed of an app after a successful deploy.
+func (s *Service) resolveDeployFailed(appID string) {
+	s.mu.Lock()
+	delete(s.deployFailedOpen, appID)
+	s.mu.Unlock()
+	s.events.Resolve(events.AppDeployFailed, appID)
+}
+
 // ensureRun creates and starts the supervisor of a (once Run has started; nil before or after Shutdown).
 func (s *Service) ensureRun(a App) *appRun {
 	s.mu.Lock()
@@ -610,7 +641,7 @@ func (s *Service) ensureRun(a App) *appRun {
 	sup := NewSupervisor(id, a.Config.RestartPolicy, s.layout.MarkerPath(id), s.checker(a), Hooks{
 		Start:    func(ctx context.Context) (*Instance, error) { return s.startHook(ctx, id) },
 		Publish:  func(e events.Event) { s.publish(id, e) },
-		Resolve:  s.events.Resolve,
+		Resolve:  func(typ, key string) { s.supervisorResolve(typ, key) },
 		Restarts: func(reason string) { s.countRestart(id, reason) },
 		Sweep:    func() { s.sweepIfAlone(id, uid) },
 		Exited:   func() { s.exitedHook(id) },
@@ -1696,6 +1727,8 @@ func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bo
 	s.mu.Lock()
 	delete(s.runs, a.ID)
 	delete(s.deploys, a.ID)
+	delete(s.pastDeploys, a.ID)
+	delete(s.deployFailedOpen, a.ID)
 	delete(s.restartRequired, a.ID)
 	old := s.lingering[a.ID]
 	delete(s.lingering, a.ID)

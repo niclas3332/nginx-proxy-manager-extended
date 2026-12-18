@@ -314,17 +314,63 @@ func (s *Service) PrepareBuild(ctx context.Context, ref, slug, branch string) (P
 		Tmp: filepath.Join(root, "tmp")}, nil
 }
 
+// releaseRetryEvery is the pause between tries of a ReleaseFailedPreview that found the app busy.
+var releaseRetryEvery = 15 * time.Second
+
 // ReleaseFailedPreview removes preview slug of app appID when it has no version yet (its first build failed): its
-// row, its folders and its uid slot. A preview that serves a version, or one that is gone, is left alone.
+// row, its folders and its uid slot. A preview that serves a version, or one that is gone, is left alone. While
+// another operation of the app runs (ErrBusy), it tries again every 15 s in the background until it gets the app or
+// npme stops (the next start removes such a preview too) and returns nil.
 func (s *Service) ReleaseFailedPreview(ctx context.Context, appID, slug string) error {
 	if err := s.mutable(); err != nil {
 		return err
 	}
 	release, err := s.claim(appID, "delete_preview")
+	if errors.Is(err, ErrBusy) {
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			return ErrShuttingDown
+		}
+		s.wg.Add(1)
+		s.mu.Unlock()
+		s.log.Info("the app is busy: removing the preview that never deployed is tried again later", "app", appID, "preview", slug)
+		go func() {
+			defer s.wg.Done()
+			t := time.NewTicker(releaseRetryEvery)
+			defer t.Stop()
+			for {
+				select {
+				case <-s.opCtx.Done():
+					return
+				case <-t.C:
+				}
+				rel, err := s.claim(appID, "delete_preview")
+				if errors.Is(err, ErrBusy) {
+					continue
+				}
+				if err != nil {
+					return
+				}
+				err = s.releaseFailedPreview(s.opCtx, appID, slug)
+				rel()
+				if err != nil && s.opCtx.Err() == nil {
+					s.log.Warn("removing the preview that never deployed failed", "app", appID, "preview", slug, "error", err)
+				}
+				return
+			}
+		}()
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	defer release()
+	return s.releaseFailedPreview(ctx, appID, slug)
+}
+
+// releaseFailedPreview is ReleaseFailedPreview with the app claimed.
+func (s *Service) releaseFailedPreview(ctx context.Context, appID, slug string) error {
 	a, err := s.repo.Get(ctx, s.st.DB, appID)
 	if err != nil {
 		return err

@@ -28,6 +28,8 @@ type appDeployState struct {
 	Error      string    `json:"error"`
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at"`
+	// Stopped: the deploy is done, but the app was stopped while the new version started.
+	Stopped bool `json:"stopped"`
 }
 
 type appDeployVersion struct {
@@ -39,6 +41,8 @@ type appDeployVersion struct {
 	Error  string `json:"error"`
 	// ActivatedAt is the last activation; set once the version went live.
 	ActivatedAt time.Time `json:"activated_at"`
+	// Deploy is the last deploy of the version (list-app-versions), also one that a newer deploy replaced.
+	Deploy *appDeployState `json:"deploy"`
 }
 
 // deployApp uploads a folder or archive as a new version of an app and, unless told not to, waits for the build.
@@ -133,6 +137,9 @@ func (c *deployClient) pollApp(ctx context.Context, a appDeployArgs, v appDeploy
 		if d != nil && d.VersionID != v.ID {
 			d = nil
 		}
+		if d == nil && cur.Deploy != nil && cur.Deploy.VersionID == v.ID {
+			d = cur.Deploy // a newer deploy replaced it: its own result, not a guess from activated_at
+		}
 		switch {
 		case d != nil && (d.Stage == "done" || d.Stage == "failed"):
 			return c.finishApp(ctx, a, cur, d, st.Port, true)
@@ -219,9 +226,12 @@ func (c *deployClient) finishApp(ctx context.Context, a appDeployArgs, v appDepl
 		built = fmt.Sprintf("built in %ds", int(d.FinishedAt.Sub(d.StartedAt).Round(time.Second).Seconds()))
 	}
 	live := "live"
-	if !a.activate {
+	switch {
+	case !a.activate:
 		live = "built, not activated"
-	} else if port > 0 {
+	case d.Stopped:
+		live = "active, but stopped (the app was stopped while it started; start the app to run it)"
+	case port > 0:
 		live = fmt.Sprintf("live on port %d", port)
 	}
 	if built != "" {

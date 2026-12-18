@@ -1123,6 +1123,9 @@ components:
         started_at:
           format: date-time
           type: string
+        stopped:
+          description: "A done deploy whose new instance was stopped (by you or the memory guard) while it started: the version is active, the app does not run. Absent when false."
+          type: boolean
         version_id:
           type: string
       required:
@@ -1556,6 +1559,9 @@ components:
           type: string
         created_by:
           type: string
+        deploy:
+          $ref: "#/components/schemas/AppDeployBody"
+          description: "list-app-versions only: the last deploy of this version since npme started (also one that a newer deploy replaced); absent when none is known"
         error:
           type: string
         files:

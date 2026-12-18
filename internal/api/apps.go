@@ -336,6 +336,7 @@ type appDeployBody struct {
 	Error      string    `json:"error" doc:"Why the deploy failed"`
 	StartedAt  time.Time `json:"started_at"`
 	FinishedAt time.Time `json:"finished_at,omitzero" doc:"Absent while the deploy runs"`
+	Stopped    bool      `json:"stopped,omitempty" doc:"A done deploy whose new instance was stopped (by you or the memory guard) while it started: the version is active, the app does not run. Absent when false."`
 }
 
 type appResourcesBody struct {
@@ -368,6 +369,8 @@ type appVersionBody struct {
 	ActivatedAt     time.Time `json:"activated_at,omitzero" doc:"Last activation; absent when never live"`
 	Active          bool      `json:"active" doc:"This version is live"`
 	Previous        bool      `json:"previous" doc:"rollback-app activates this version"`
+	// Deploy is set by list-app-versions only.
+	Deploy *appDeployBody `json:"deploy,omitempty" doc:"list-app-versions only: the last deploy of this version since npme started (also one that a newer deploy replaced); absent when none is known"`
 }
 
 type appBody struct {
@@ -408,7 +411,7 @@ func appVersionResponse(v apps.Version, a apps.App) appVersionBody {
 }
 
 func appDeployResponse(dp apps.Deploy) appDeployBody {
-	return appDeployBody{VersionID: dp.VersionID, Stage: dp.Stage, Error: dp.Error, StartedAt: dp.StartedAt, FinishedAt: dp.FinishedAt}
+	return appDeployBody{VersionID: dp.VersionID, Stage: dp.Stage, Error: dp.Error, StartedAt: dp.StartedAt, FinishedAt: dp.FinishedAt, Stopped: dp.Stopped}
 }
 
 // appResponse builds the body of an app; hl are all hosts (those of kind app that serve it and p can read are listed).
@@ -1170,7 +1173,12 @@ func registerApps(h huma.API, d Deps) {
 		out := &listAppVersionsOutput{}
 		out.Body.Versions = make([]appVersionBody, 0, len(vs))
 		for _, v := range vs {
-			out.Body.Versions = append(out.Body.Versions, appVersionResponse(v, a))
+			vb := appVersionResponse(v, a)
+			if dp, ok := d.Apps.DeployOf(a.ID, v.ID); ok {
+				b := appDeployResponse(dp)
+				vb.Deploy = &b
+			}
+			out.Body.Versions = append(out.Body.Versions, vb)
 		}
 		return out, nil
 	})

@@ -819,6 +819,9 @@ func (s *Service) removeOwnedAs(ctx context.Context, key string, a App, dir stri
 func (s *Service) deployFailed(a App, v Version, stage string, err error, note string) {
 	msg := shortErr(err)
 	s.npmeLine(a.ID, fmt.Sprintf("version %d: %s failed: %s", v.Number, stage, msg))
+	s.mu.Lock()
+	s.deployFailedOpen[a.ID] = true
+	s.mu.Unlock()
 	s.events.Publish(events.Event{
 		Type: events.AppDeployFailed, Key: a.ID, HostIDs: s.hostIDs(context.Background(), a.ID),
 		Title:   fmt.Sprintf("App deploy failed: %s #%d", a.Name, v.Number),

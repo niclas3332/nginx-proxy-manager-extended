@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
@@ -110,12 +111,39 @@ func (s *Service) WaitDeploy(ctx context.Context, appID, versionID string) (Depl
 	}
 }
 
-// setDeploy replaces the deploy state of an app and wakes WaitDeploy.
+// maxPastDeploys is how many replaced deploys DeployOf remembers per app.
+const maxPastDeploys = 10
+
+// setDeploy replaces the deploy state of an app and wakes WaitDeploy. A finished deploy of another version is kept
+// for DeployOf.
 func (s *Service) setDeploy(appID string, d Deploy) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if old := s.deploys[appID]; old != nil && !old.FinishedAt.IsZero() && old.VersionID != d.VersionID {
+		past := slices.DeleteFunc(s.pastDeploys[appID], func(p Deploy) bool { return p.VersionID == old.VersionID })
+		if past = append(past, *old); len(past) > maxPastDeploys {
+			past = past[len(past)-maxPastDeploys:]
+		}
+		s.pastDeploys[appID] = past
+	}
 	s.deploys[appID] = &d
 	s.wakeDeployLocked(appID)
+}
+
+// DeployOf returns the last deploy of version versionID of an app since npme started: the current one, or a finished
+// one a newer deploy replaced (so a client that waited for it learns its real result). false: none known.
+func (s *Service) DeployOf(appID, versionID string) (Deploy, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d := s.deploys[appID]; d != nil && d.VersionID == versionID {
+		return *d, true
+	}
+	for _, p := range slices.Backward(s.pastDeploys[appID]) {
+		if p.VersionID == versionID {
+			return p, true
+		}
+	}
+	return Deploy{}, false
 }
 
 // updateDeploy changes the deploy of versionID (nothing when another deploy replaced it).
@@ -258,6 +286,7 @@ func (s *Service) doSwitch(appID, vid string, kind switchKind, actor Actor) (err
 		// The version is stored as active and the owner stopped the app: the deploy is done (no failed build, no
 		// event); the version did not go live, so no app.deployed either.
 		s.log.Info("app stopped while its new version started", "app", a.Name, "version", v.Number)
+		s.updateDeploy(a.ID, v.ID, func(d *Deploy) { d.Stopped = true })
 		return nil
 	}
 	if err != nil {
@@ -266,7 +295,7 @@ func (s *Service) doSwitch(appID, vid string, kind switchKind, actor Actor) (err
 	if kind != switchRestart {
 		s.publishDeployed(a, v)
 	}
-	s.events.Resolve(events.AppDeployFailed, a.ID)
+	s.resolveDeployFailed(a.ID)
 	return nil
 }
 
