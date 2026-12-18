@@ -16,6 +16,14 @@ const kindLabel: Record<ConfigItem["kind"], string> = {
   dns_credential: "DNS credential",
   certificate: "Certificate",
   host: "Host",
+  site: "Site",
+  app: "App",
+  git_source: "Git source",
+  notification_channel: "Notification channel",
+  notification_rule: "Notification rule",
+  uptime_monitor: "Uptime monitor",
+  status_page: "Status page",
+  setting: "Setting",
 };
 const severityClass: Record<ConfigMessage["severity"], string> = { info: "text-muted", warning: "text-warn", blocking: "text-danger" };
 

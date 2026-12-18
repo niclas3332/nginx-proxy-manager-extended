@@ -1248,7 +1248,7 @@ export interface paths {
         };
         /**
          * Export the configuration as YAML
-         * @description Returns networks, proxy profiles, access lists, DNS credentials, certificates and hosts (kinds proxy, redirect, dead, stream) as one YAML document; references between objects use names. With host_id only that host and the objects it uses (404 host_not_found for an unknown ID). Without secrets the document holds no secret value, password hash, private key, certificate PEM or snippet text; secrets=true includes them in plain text and needs config:export-secrets. Recorded in the audit log as config.exported.
+         * @description Returns one YAML document (apiVersion npme/v2): networks, proxy profiles, access lists, DNS credentials, certificates and hosts, plus sites, apps, git sources, notifications (channels, rules), uptime (monitors, status pages) and settings; references between objects use names. A section is included only when the caller has its read scope on all resources (sites:read, apps:read, both for git sources, notifications:read, uptime:read); a setting the caller cannot read is left out; every part left out is a line in skipped. The admin port access is never exported. With host_id only that host and the objects it uses (404 host_not_found for an unknown ID). Without secrets the document holds no secret value, password hash, private key, certificate PEM or snippet text; secrets=true includes them in plain text and needs config:export-secrets. Secrets of sites, apps, git sources, notification channels and settings are never exported. Recorded in the audit log as config.exported.
          */
         get: operations["export-config"];
         put?: never;
@@ -1270,7 +1270,7 @@ export interface paths {
         put?: never;
         /**
          * Import a YAML configuration
-         * @description Merges a document from export-config into npme; nothing is ever deleted. Each object is matched to an existing one by its natural key (networks, proxy profiles, access lists and DNS credentials by name; certificates by name, else by source and domains; hosts by kind and domains, streams by port and protocol) and gets a status: new, update (replaced like a PUT), unchanged or blocked (the messages say why). DNS credentials and certificates are only created, never changed. Access-list users without password keep their stored password; snippets left out of an export without secrets stay as stored. Everything is written in one change with one nginx test and one reload. With dry_run=true nothing is saved and the result shows the plan and the nginx config diff; without it, any blocked item answers 422 config_import_blocked. 422 config_invalid for a document that is not valid YAML of this format (the detail names the line). Needs settings:write, hosts:write, hosts:snippets and certs:write on all resources. Recorded in the audit log per object and as config.imported.
+         * @description Merges a document from export-config (apiVersion npme/v1 or npme/v2) into npme; nothing is ever deleted. Each object is matched to an existing one by its natural key (networks, proxy profiles, access lists and DNS credentials by name; certificates by name, else by source and domains; hosts by kind and domains, streams by port and protocol; sites, apps, channels, rules, monitors and status pages by name; settings by key) and gets a status: new, update, unchanged or blocked (the messages say why). DNS credentials and certificates are only created, never changed. Access-list users without password keep their stored password; snippets left out of an export without secrets stay as stored; a setting field the document leaves out keeps its stored value. Sites, apps, git sources, uptime, notifications and settings run through their REST operations as the caller (each audited on its own); a pre-flight checks every operation with dry_run=true. The import runs in stages: 1 sites and apps, 2 networks to hosts (one change with one nginx test and one reload), 3 git sources, 4 uptime monitors and status pages, 5 notifications, 6 settings. With dry_run=true nothing is saved and the result shows the plan and the nginx config diff; without it, any blocked item answers 422 config_import_blocked and nothing is saved. A failure in a later stage answers 409 config_import_partial: the detail names what was saved and what failed; saved objects stay, and importing the fixed document again shows them as unchanged. The admin port access is never imported. 422 config_invalid for a document that is not valid YAML of this format (the detail names the line). Needs settings:write, plus for the networks-to-hosts part hosts:write, hosts:snippets and certs:write, and per section its write scope (sites:write, apps:write, notifications:write, uptime:write), all on all resources. Recorded in the audit log per object and as config.imported.
          */
         post: operations["import-config"];
         delete?: never;
@@ -5163,21 +5163,37 @@ export interface components {
             /** Format: int64 */
             access_lists: number;
             /** Format: int64 */
+            apps: number;
+            /** Format: int64 */
             certificates: number;
             /** Format: int64 */
             dns_credentials: number;
+            /** Format: int64 */
+            git_sources: number;
             /** Format: int64 */
             hosts: number;
             /** Format: int64 */
             networks: number;
             /** Format: int64 */
+            notification_channels: number;
+            /** Format: int64 */
+            notification_rules: number;
+            /** Format: int64 */
             proxy_profiles: number;
+            /** Format: int64 */
+            settings: number;
+            /** Format: int64 */
+            sites: number;
+            /** Format: int64 */
+            status_pages: number;
+            /** Format: int64 */
+            uptime_monitors: number;
         };
         ConfigItemBody: {
             /** @description The matched npme object; empty for a new one */
             existing_id: string;
             /** @enum {string} */
-            kind: "network" | "proxy_profile" | "access_list" | "dns_credential" | "certificate" | "host";
+            kind: "network" | "proxy_profile" | "access_list" | "dns_credential" | "certificate" | "host" | "site" | "app" | "git_source" | "notification_channel" | "notification_rule" | "uptime_monitor" | "status_page" | "setting";
             messages: components["schemas"]["ConfigMessageBody"][] | null;
             name: string;
             /** @enum {string} */
@@ -5857,9 +5873,9 @@ export interface components {
             readonly $schema?: string;
             /** @description Objects in the document */
             counts: components["schemas"]["ConfigCountsBody"];
-            /** @description What the export left out, one line each (for example hosts of kinds YAML v1 does not carry) */
+            /** @description What the export left out, one line each (for example the admin host, or a section or setting the caller may not read) */
             skipped: string[] | null;
-            /** @description The YAML document (apiVersion npme/v1, kind Config) */
+            /** @description The YAML document (apiVersion npme/v2, kind Config) */
             yaml: string;
         };
         FinishOIDCTOTPInputBody: {
@@ -6531,7 +6547,7 @@ export interface components {
              * @example https://example.com/api/v1/schemas/ImportConfigInputBody.json
              */
             readonly $schema?: string;
-            /** @description The YAML document from export-config, at most 4 MiB */
+            /** @description The YAML document from export-config (apiVersion npme/v1 or npme/v2), at most 4 MiB */
             yaml: string;
         };
         ImportConfigOutputBody: {
@@ -6546,7 +6562,7 @@ export interface components {
             /** @description nginx config diff of the changes; empty when nothing changes */
             diff: string;
             dry_run: boolean;
-            /** @description Every document object in the order networks, proxy profiles, access lists, DNS credentials, certificates, hosts */
+            /** @description Every document object in import stage order: sites, apps, networks, proxy profiles, access lists, DNS credentials, certificates, hosts, git sources, uptime monitors, status pages, notification channels, notification rules, settings */
             items: components["schemas"]["ConfigItemBody"][] | null;
             /** @description Dry run only: nginx -t rejected the configuration of the import (excerpt of its output); a real run would answer 422 nginx_config_invalid */
             nginx_output?: string;
@@ -12946,7 +12962,7 @@ export interface operations {
             query?: {
                 /** @description Export only this host and the objects it uses */
                 host_id?: string;
-                /** @description Include DNS credential values, certificate PEM and private keys, password hashes and snippets in plain text (needs config:export-secrets) */
+                /** @description Include DNS credential values, certificate PEM and private keys, password hashes and snippets in plain text (needs config:export-secrets). Secrets of sites, apps, git sources, notification channels and settings are never exported. */
                 secrets?: boolean;
             };
             header?: never;
@@ -12978,7 +12994,7 @@ export interface operations {
     "import-config": {
         parameters: {
             query?: {
-                /** @description Plan the import and check it with nginx without saving anything */
+                /** @description Plan the import and check it (nginx and every REST operation with dry_run) without saving anything */
                 dry_run?: boolean;
             };
             header?: never;

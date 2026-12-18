@@ -1,7 +1,8 @@
-// Package configdoc is the YAML config document of npme (apiVersion npme/v1, kind Config): the export of networks,
-// proxy profiles, access lists, DNS credentials, certificates and hosts, its strict parser and the import plan that
-// matches the document objects to the stored ones by natural keys. References between objects use names, never IDs.
-// Field names are the snake_case JSON names of the REST bodies.
+// Package configdoc is the YAML config document of npme (apiVersion npme/v2, kind Config; npme/v1 is still read): the
+// export of networks, proxy profiles, access lists, DNS credentials, certificates and hosts, its strict parser and the
+// import plan that matches the document objects to the stored ones by natural keys. YAML v2 adds sites, apps, git
+// sources, notifications, uptime and settings, which run through the REST operations in process (REST). References
+// between objects use names, never IDs. Field names are the snake_case JSON names of the REST bodies.
 package configdoc
 
 import (
@@ -11,6 +12,7 @@ import (
 	"io"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +23,8 @@ import (
 )
 
 const (
-	APIVersion, KindConfig = "npme/v1", "Config"
+	// APIVersion is what Export writes; Parse also reads APIVersionV1.
+	APIVersion, APIVersionV1, KindConfig = "npme/v2", "npme/v1", "Config"
 	// MaxBytes is the largest document Parse accepts.
 	MaxBytes = 4 << 20
 )
@@ -29,19 +32,27 @@ const (
 // Doc is one config document. Without Secrets it holds no secret value, no password hash, no private key, no
 // certificate PEM and no snippet text; the *_omitted flags say what was left out.
 type Doc struct {
-	APIVersion     string          `yaml:"apiVersion"`
-	Kind           string          `yaml:"kind"`
-	ExportedAt     time.Time       `yaml:"exported_at"`
-	NPMEVersion    string          `yaml:"npme_version"`
-	Secrets        bool            `yaml:"secrets"`
+	APIVersion  string    `yaml:"apiVersion"`
+	Kind        string    `yaml:"kind"`
+	ExportedAt  time.Time `yaml:"exported_at"`
+	NPMEVersion string    `yaml:"npme_version"`
+	Secrets     bool      `yaml:"secrets"`
+	// Skipped lists what the export left out, one line each (for example hosts of kinds the document does not carry
+	// or a section the caller may not read).
+	Skipped        []string        `yaml:"skipped,omitempty"`
 	Networks       []Network       `yaml:"networks,omitempty"`
 	ProxyProfiles  []ProxyProfile  `yaml:"proxy_profiles,omitempty"`
 	AccessLists    []AccessList    `yaml:"access_lists,omitempty"`
 	DNSCredentials []DNSCredential `yaml:"dns_credentials,omitempty"`
 	Certificates   []Certificate   `yaml:"certificates,omitempty"`
-	Hosts          []Host          `yaml:"hosts,omitempty"`
-	// Skipped lists what the export left out, one line each (for example hosts of kinds YAML v1 does not carry).
-	Skipped []string `yaml:"skipped,omitempty"`
+	// YAML v2 sections (doc_v2.go); a v1 document cannot carry them.
+	Sites         []Site                    `yaml:"sites,omitempty"`
+	Apps          []App                     `yaml:"apps,omitempty"`
+	GitSources    []GitSource               `yaml:"git_sources,omitempty"`
+	Notifications *Notifications            `yaml:"notifications,omitempty"`
+	Uptime        *Uptime                   `yaml:"uptime,omitempty"`
+	Settings      map[string]map[string]any `yaml:"settings,omitempty"`
+	Hosts         []Host                    `yaml:"hosts,omitempty"`
 }
 
 // Network is a named set of CIDRs.
@@ -108,7 +119,8 @@ type Certificate struct {
 	PEMOmitted    bool       `yaml:"pem_omitted,omitempty"`
 }
 
-// Host is one nginx host of kind proxy, redirect, dead or stream. Enabled absent means true. ProxyProfiles absent
+// Host is one nginx host of kind proxy, redirect, dead or stream (site and app carry Site and App, filled by the
+// hosting section). Enabled absent means true. ProxyProfiles absent
 // means all enabled profiles, an empty list none. SnippetOmitted: the export left out the snippets (server and
 // location snippets); the import then keeps the stored ones.
 type Host struct {
@@ -119,6 +131,8 @@ type Host struct {
 	Proxy           *ProxyConfig    `yaml:"proxy,omitempty"`
 	Redirect        *RedirectConfig `yaml:"redirect,omitempty"`
 	Stream          *StreamConfig   `yaml:"stream,omitempty"`
+	Site            *SiteRef        `yaml:"site,omitempty"`
+	App             *AppRef         `yaml:"app,omitempty"`
 	AccessList      string          `yaml:"access_list,omitempty"`
 	Network         NetworkPolicy   `yaml:"network"`
 	ProxyProfiles   *[]string       `yaml:"proxy_profiles,omitempty"`
@@ -216,8 +230,9 @@ var lineRe = regexp.MustCompile(`^(?:yaml: )?line (\d+): (.*)$`)
 // the duplicate-key check of yaml.v3, which compares every key of a mapping with every other one.
 const maxKeys = 64
 
-// Parse reads one document of at most MaxBytes: exactly one YAML document, apiVersion npme/v1, kind Config and only
-// known fields. Every error is a *ParseError; its text can quote document values (also secrets), so callers must
+// Parse reads one document of at most MaxBytes: exactly one YAML document, apiVersion npme/v1 or npme/v2, kind
+// Config and only known fields (a struct with an inline map takes any other key; the REST operation checks them). A
+// v1 document with a v2 section is refused. Every error is a *ParseError; its text can quote document values (also secrets), so callers must
 // never log or audit it.
 //
 // Hostile input stays linear: the size of the node tree is estimated before anything is parsed
@@ -248,7 +263,7 @@ func Parse(b []byte) (Doc, error) {
 	if err := checkHeader(&root); err != nil {
 		return Doc{}, err
 	}
-	c := checker{fields: map[reflect.Type]map[string]reflect.Type{}}
+	c := checker{fields: map[reflect.Type]map[string]reflect.Type{}, open: map[reflect.Type]reflect.Type{}}
 	if err := c.walk(root.Content[0], reflect.TypeFor[Doc]()); err != nil {
 		return Doc{}, err
 	}
@@ -263,12 +278,13 @@ func Parse(b []byte) (Doc, error) {
 type checker struct {
 	nodes  int
 	fields map[reflect.Type]map[string]reflect.Type // struct type → yaml field name → field type
+	open   map[reflect.Type]reflect.Type            // struct type with an inline map → the map's value type
 }
 
 var timeType = reflect.TypeFor[time.Time]()
 
 // walk refuses aliases, anchors, merge keys, non-scalar keys, duplicate keys, mappings with more than maxKeys keys
-// and unknown fields of structs. t is the type n decodes into (nil = not known, only the generic checks).
+// and unknown fields of structs (a struct with an inline map takes any other key with the map's value type). t is the type n decodes into (nil = not known, only the generic checks).
 func (c *checker) walk(n *yaml.Node, t reflect.Type) error {
 	if c.nodes++; c.nodes > lockfile.MaxYAMLCost {
 		return &ParseError{Line: n.Line, Msg: "the document has too many YAML entries"}
@@ -301,9 +317,11 @@ func (c *checker) walk(n *yaml.Node, t reflect.Type) error {
 			return &ParseError{Line: n.Line, Msg: fmt.Sprintf("a mapping has more than %d keys", maxKeys)}
 		}
 		var fields map[string]reflect.Type
-		var elem reflect.Type
+		var elem, open reflect.Type
+		inline := false
 		if t != nil && t.Kind() == reflect.Struct {
 			fields = c.fieldsOf(t)
+			open, inline = c.open[t]
 		} else if t != nil && t.Kind() == reflect.Map {
 			elem = t.Elem()
 		}
@@ -325,10 +343,14 @@ func (c *checker) walk(n *yaml.Node, t reflect.Type) error {
 			vt := elem
 			if fields != nil {
 				ft, ok := fields[k.Value]
-				if !ok {
+				switch {
+				case ok:
+					vt = ft
+				case inline:
+					vt = open
+				default:
 					return &ParseError{Line: k.Line, Msg: "unknown field " + quote(k.Value)}
 				}
-				vt = ft
 			}
 			if err := c.walk(v, vt); err != nil {
 				return err
@@ -338,14 +360,19 @@ func (c *checker) walk(n *yaml.Node, t reflect.Type) error {
 	return nil
 }
 
-// fieldsOf maps the yaml names of the fields of struct type t to their types.
+// fieldsOf maps the yaml names of the fields of struct type t to their types. An inline map field (`yaml:",inline"`)
+// is recorded in c.open.
 func (c *checker) fieldsOf(t reflect.Type) map[string]reflect.Type {
 	if f, ok := c.fields[t]; ok {
 		return f
 	}
 	f := map[string]reflect.Type{}
 	for sf := range t.Fields() {
-		name, _, _ := strings.Cut(sf.Tag.Get("yaml"), ",")
+		name, opts, _ := strings.Cut(sf.Tag.Get("yaml"), ",")
+		if sf.IsExported() && name == "" && opts == "inline" && sf.Type.Kind() == reflect.Map {
+			c.open[t] = sf.Type.Elem()
+			continue
+		}
 		if sf.IsExported() && name != "" && name != "-" {
 			f[name] = sf.Type
 		}
@@ -362,27 +389,44 @@ func quote(s string) string {
 	return strconv.Quote(s)
 }
 
+// v2Sections are the top-level keys a document needs apiVersion npme/v2 for.
+var v2Sections = []string{"sites", "apps", "git_sources", "notifications", "uptime", "settings"}
+
 // checkHeader checks apiVersion and kind before the fields are decoded, so a document of another version gets a
-// version error instead of unknown-field errors.
+// version error instead of unknown-field errors. A v1 document with a v2 section is refused.
 func checkHeader(root *yaml.Node) error {
+	both := APIVersionV1 + " or " + APIVersion
 	if root.Kind != yaml.DocumentNode || len(root.Content) != 1 || root.Content[0].Kind != yaml.MappingNode {
 		return &ParseError{Line: root.Line, Msg: "the document must be a mapping with apiVersion: " + APIVersion + " and kind: " + KindConfig}
 	}
 	m := root.Content[0]
-	want := map[string]string{"apiVersion": APIVersion, "kind": KindConfig}
-	for _, key := range []string{"apiVersion", "kind"} {
-		var val *yaml.Node
+	value := func(key string) *yaml.Node {
 		for i := 0; i+1 < len(m.Content); i += 2 {
 			if m.Content[i].Value == key {
-				val = m.Content[i+1]
-				break
+				return m.Content[i+1]
 			}
 		}
+		return nil
+	}
+	want := map[string]string{"apiVersion": both, "kind": KindConfig}
+	for _, key := range []string{"apiVersion", "kind"} {
+		val := value(key)
 		if val == nil {
 			return &ParseError{Line: m.Line, Msg: fmt.Sprintf("%s is missing: it must be %s", key, want[key])}
 		}
-		if val.Kind != yaml.ScalarNode || val.Value != want[key] {
+		ok := val.Kind == yaml.ScalarNode && val.Value == KindConfig
+		if key == "apiVersion" {
+			ok = val.Kind == yaml.ScalarNode && (val.Value == APIVersion || val.Value == APIVersionV1)
+		}
+		if !ok {
 			return &ParseError{Line: val.Line, Msg: fmt.Sprintf("%s must be %s", key, want[key])}
+		}
+	}
+	if value("apiVersion").Value == APIVersionV1 {
+		for i := 0; i+1 < len(m.Content); i += 2 {
+			if k := m.Content[i]; slices.Contains(v2Sections, k.Value) {
+				return &ParseError{Line: k.Line, Msg: "section " + k.Value + " needs apiVersion " + APIVersion}
+			}
 		}
 	}
 	return nil

@@ -42,6 +42,15 @@ const (
 	KindDNSCredential = "dns_credential"
 	KindCertificate   = "certificate"
 	KindHost          = "host"
+	// YAML v2 kinds (REST sections)
+	KindSite                = "site"
+	KindApp                 = "app"
+	KindGitSource           = "git_source"
+	KindUptimeMonitor       = "uptime_monitor"
+	KindStatusPage          = "status_page"
+	KindNotificationChannel = "notification_channel"
+	KindNotificationRule    = "notification_rule"
+	KindSetting             = "setting"
 )
 
 // Message is one finding about an item: Severity info, warning or blocking; Code a stable snake_case identifier;

@@ -291,7 +291,7 @@ func TestParseRejects(t *testing.T) {
 		line           int
 	}{
 		{"unknown key", head + "hostz: []\n", `unknown field "hostz"`, 3},
-		{"version", "apiVersion: npme/v2\nkind: Config\n", "apiVersion must be npme/v1", 1},
+		{"version", "apiVersion: npme/v3\nkind: Config\n", "apiVersion must be npme/v1 or npme/v2", 1},
 		{"two documents", head + "---\n" + head, "more than one YAML document", 3},
 		{"alias bomb", bomb, "anchors (&name) are not supported", 4},
 		{"duplicate key", head + "networks:\n  - {name: a, cidrs: [], name: b}\n", `duplicate key "name"`, 4},

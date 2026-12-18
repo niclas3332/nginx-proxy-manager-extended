@@ -30,41 +30,58 @@ const configImportReadTimeout = 2 * time.Minute
 const maxBlockedNames = 5
 
 type configCountsBody struct {
-	Networks       int `json:"networks"`
-	ProxyProfiles  int `json:"proxy_profiles"`
-	AccessLists    int `json:"access_lists"`
-	DNSCredentials int `json:"dns_credentials"`
-	Certificates   int `json:"certificates"`
-	Hosts          int `json:"hosts"`
+	Networks             int `json:"networks"`
+	ProxyProfiles        int `json:"proxy_profiles"`
+	AccessLists          int `json:"access_lists"`
+	DNSCredentials       int `json:"dns_credentials"`
+	Certificates         int `json:"certificates"`
+	Hosts                int `json:"hosts"`
+	Sites                int `json:"sites"`
+	Apps                 int `json:"apps"`
+	GitSources           int `json:"git_sources"`
+	NotificationChannels int `json:"notification_channels"`
+	NotificationRules    int `json:"notification_rules"`
+	UptimeMonitors       int `json:"uptime_monitors"`
+	StatusPages          int `json:"status_pages"`
+	Settings             int `json:"settings"`
 }
 
 type exportConfigInput struct {
 	clientInfo
+	r       *http.Request
 	HostID  string `query:"host_id" maxLength:"64" doc:"Export only this host and the objects it uses"`
-	Secrets bool   `query:"secrets" doc:"Include DNS credential values, certificate PEM and private keys, password hashes and snippets in plain text (needs config:export-secrets)"`
+	Secrets bool   `query:"secrets" doc:"Include DNS credential values, certificate PEM and private keys, password hashes and snippets in plain text (needs config:export-secrets). Secrets of sites, apps, git sources, notification channels and settings are never exported."`
+}
+
+// Resolve keeps the request: the export calls REST operations in process with its address.
+func (in *exportConfigInput) Resolve(ctx huma.Context) []error {
+	in.clientInfo.Resolve(ctx)
+	in.r, _ = humago.Unwrap(ctx)
+	return nil
 }
 
 type exportConfigOutput struct {
 	Body struct {
-		YAML    string           `json:"yaml" doc:"The YAML document (apiVersion npme/v1, kind Config)"`
+		YAML    string           `json:"yaml" doc:"The YAML document (apiVersion npme/v2, kind Config)"`
 		Counts  configCountsBody `json:"counts" doc:"Objects in the document"`
-		Skipped []string         `json:"skipped" doc:"What the export left out, one line each (for example hosts of kinds YAML v1 does not carry)"`
+		Skipped []string         `json:"skipped" doc:"What the export left out, one line each (for example the admin host, or a section or setting the caller may not read)"`
 	}
 }
 
 type importConfigInput struct {
 	clientInfo
 	w      http.ResponseWriter
-	DryRun bool `query:"dry_run" doc:"Plan the import and check it with nginx without saving anything"`
+	r      *http.Request
+	DryRun bool `query:"dry_run" doc:"Plan the import and check it (nginx and every REST operation with dry_run) without saving anything"`
 	Body   struct {
-		YAML string `json:"yaml" doc:"The YAML document from export-config, at most 4 MiB"`
+		YAML string `json:"yaml" doc:"The YAML document from export-config (apiVersion npme/v1 or npme/v2), at most 4 MiB"`
 	}
 }
 
-// Resolve keeps the ResponseWriter for the write deadline.
+// Resolve keeps the ResponseWriter for the write deadline and the request for the in-process REST calls.
 func (in *importConfigInput) Resolve(ctx huma.Context) []error {
 	in.clientInfo.Resolve(ctx)
-	_, in.w = humago.Unwrap(ctx)
+	in.r, in.w = humago.Unwrap(ctx)
 	return nil
 }
 
@@ -75,7 +92,7 @@ type configMessageBody struct {
 }
 
 type configItemBody struct {
-	Kind       string              `json:"kind" enum:"network,proxy_profile,access_list,dns_credential,certificate,host"`
+	Kind       string              `json:"kind" enum:"network,proxy_profile,access_list,dns_credential,certificate,host,site,app,git_source,notification_channel,notification_rule,uptime_monitor,status_page,setting"`
 	Name       string              `json:"name"`
 	Status     string              `json:"status" enum:"new,update,unchanged,blocked"`
 	ExistingID string              `json:"existing_id" doc:"The matched npme object; empty for a new one"`
@@ -92,7 +109,7 @@ type configPlanCountsBody struct {
 type importConfigOutput struct {
 	Body struct {
 		DryRun bool                 `json:"dry_run"`
-		Items  []configItemBody     `json:"items" doc:"Every document object in the order networks, proxy profiles, access lists, DNS credentials, certificates, hosts"`
+		Items  []configItemBody     `json:"items" doc:"Every document object in import stage order: sites, apps, networks, proxy profiles, access lists, DNS credentials, certificates, hosts, git sources, uptime monitors, status pages, notification channels, notification rules, settings"`
 		Counts configPlanCountsBody `json:"counts" doc:"Items by status"`
 		Diff   string               `json:"diff" doc:"nginx config diff of the changes; empty when nothing changes"`
 		// NginxOutput is set only by a dry run that nginx rejected: the plan stays visible with the reason
@@ -116,8 +133,111 @@ func (exportSource) AccessListHashes(context.Context, string) (map[string]string
 }
 
 func configCounts(doc configdoc.Doc) configCountsBody {
-	return configCountsBody{Networks: len(doc.Networks), ProxyProfiles: len(doc.ProxyProfiles), AccessLists: len(doc.AccessLists),
-		DNSCredentials: len(doc.DNSCredentials), Certificates: len(doc.Certificates), Hosts: len(doc.Hosts)}
+	c := configCountsBody{Networks: len(doc.Networks), ProxyProfiles: len(doc.ProxyProfiles), AccessLists: len(doc.AccessLists),
+		DNSCredentials: len(doc.DNSCredentials), Certificates: len(doc.Certificates), Hosts: len(doc.Hosts),
+		Sites: len(doc.Sites), Apps: len(doc.Apps), GitSources: len(doc.GitSources), Settings: len(doc.Settings)}
+	if n := doc.Notifications; n != nil {
+		c.NotificationChannels, c.NotificationRules = len(n.Channels), len(n.Rules)
+	}
+	if u := doc.Uptime; u != nil {
+		c.UptimeMonitors, c.StatusPages = len(u.Monitors), len(u.StatusPages)
+	}
+	return c
+}
+
+// configReadSkips are the v2 sections the caller may not read (read scope on all resources): section key → reason.
+// Settings are checked per setting by its GET.
+func configReadSkips(ctx context.Context) map[string]string {
+	p, _ := authz.FromContext(ctx)
+	skip := map[string]string{}
+	need := func(key string, scopes ...authz.Scope) {
+		for _, s := range scopes {
+			if !p.Can(s, authz.KindAll, "*") {
+				skip[key] = fmt.Sprintf("not exported (needs %s on all resources)", s)
+				return
+			}
+		}
+	}
+	need("sites", authz.ScopeSitesRead)
+	need("apps", authz.ScopeAppsRead)
+	need("git_sources", authz.ScopeSitesRead, authz.ScopeAppsRead)
+	need("notifications", authz.ScopeNotificationsRead)
+	need("uptime", authz.ScopeUptimeRead)
+	return skip
+}
+
+// configWriteScope checks the write scopes the sections of doc need on all resources (403 missing_scope).
+func configWriteScope(ctx context.Context, doc configdoc.Doc) error {
+	if doc.HasV1() {
+		if err := importScope(ctx); err != nil {
+			return err
+		}
+	}
+	var need []authz.Scope
+	if len(doc.Sites) > 0 {
+		need = append(need, authz.ScopeSitesWrite)
+	}
+	if len(doc.Apps) > 0 {
+		need = append(need, authz.ScopeAppsWrite)
+	}
+	for _, g := range doc.GitSources {
+		if g.Target.Kind == "app" {
+			need = append(need, authz.ScopeAppsWrite)
+		} else {
+			need = append(need, authz.ScopeSitesWrite)
+		}
+	}
+	if n := doc.Notifications; n != nil && len(n.Channels)+len(n.Rules) > 0 {
+		need = append(need, authz.ScopeNotificationsWrite)
+	}
+	if u := doc.Uptime; u != nil && len(u.Monitors)+len(u.StatusPages) > 0 {
+		need = append(need, authz.ScopeUptimeWrite)
+	}
+	if len(doc.Settings) > 0 {
+		need = append(need, authz.ScopeSettingsWrite)
+	}
+	for _, s := range need {
+		if err := requireGlobal(ctx, s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// configKindCounts counts the plan items by kind and status (audit entry config.imported).
+func configKindCounts(p configdoc.Plan) map[string]map[string]int {
+	out := map[string]map[string]int{}
+	for _, it := range p.Items {
+		if out[it.Kind] == nil {
+			out[it.Kind] = map[string]int{}
+		}
+		out[it.Kind][it.Status]++
+	}
+	return out
+}
+
+// configPartial is the 409 config_import_partial problem of an import that failed after earlier stages were saved.
+func configPartial(ctx context.Context, log *slog.Logger, pe *configdoc.PartialError) error {
+	var detail string
+	var re *configdoc.RESTError
+	var item *configdoc.ItemFailure
+	switch {
+	case errors.As(pe.Err, &re):
+		detail = re.Detail
+	case errors.As(pe.Err, &item):
+		detail = problemDetail(itemProblem(ctx, log, item.Err))
+	default:
+		detail = problemDetail(configImportError(ctx, log, pe.Err))
+	}
+	return Err(http.StatusConflict, "config_import_partial", pe.Detail(detail),
+		"Fix the document and import it again; objects already imported show as unchanged.")
+}
+
+func problemDetail(err error) string {
+	if p, ok := err.(*Problem); ok {
+		return p.Detail
+	}
+	return "internal error"
 }
 
 func configImportResponse(res configdoc.Result) *importConfigOutput {
@@ -186,17 +306,23 @@ func configImportError(ctx context.Context, log *slog.Logger, err error) error {
 	return proxyError(ctx, log, err, "not_found")
 }
 
-func registerConfig(h huma.API, d Deps) {
+// registerConfig registers export-config and import-config; root is the API's own handler (set by New after the
+// router is built), through which the YAML v2 sections run their REST operations in process.
+func registerConfig(h huma.API, d Deps, root *rootHandler) {
 	const tag = "config"
 
 	Register(h, huma.Operation{
 		OperationID: "export-config", Method: http.MethodGet, Path: "/api/v1/config/export",
 		Summary: "Export the configuration as YAML", Tags: []string{tag},
-		Description: "Returns networks, proxy profiles, access lists, DNS credentials, certificates and hosts (kinds proxy, redirect, dead, " +
-			"stream) as one YAML document; references between objects use names. With host_id only that host and the objects it uses " +
-			"(404 host_not_found for an unknown ID). Without secrets the document holds no secret value, password hash, private key, " +
-			"certificate PEM or snippet text; secrets=true includes them in plain text and needs config:export-secrets. " +
-			"Recorded in the audit log as config.exported.",
+		Description: "Returns one YAML document (apiVersion npme/v2): networks, proxy profiles, access lists, DNS credentials, " +
+			"certificates and hosts, plus sites, apps, git sources, notifications (channels, rules), uptime (monitors, status pages) " +
+			"and settings; references between objects use names. A section is included only when the caller has its read scope on " +
+			"all resources (sites:read, apps:read, both for git sources, notifications:read, uptime:read); a setting the caller cannot " +
+			"read is left out; every part left out is a line in skipped. The admin port access is never exported. With host_id " +
+			"only that host and the objects it uses (404 host_not_found for an unknown ID). Without secrets the document holds no " +
+			"secret value, password hash, private key, certificate PEM or snippet text; secrets=true includes them in plain text " +
+			"and needs config:export-secrets. Secrets of sites, apps, git sources, notification channels and settings are never " +
+			"exported. Recorded in the audit log as config.exported.",
 	}, OpMeta{Scope: authz.ScopeConfigExport}, func(ctx context.Context, in *exportConfigInput) (*exportConfigOutput, error) {
 		if err := requireGlobal(ctx, authz.ScopeConfigExport); err != nil {
 			return nil, err
@@ -212,6 +338,10 @@ func registerConfig(h huma.API, d Deps) {
 		doc, err := configdoc.ExportSnapshot(ctx, d.Store, d.Certs, wrap,
 			configdoc.ExportOptions{HostID: in.HostID, Secrets: in.Secrets, Now: d.Now(), Version: version.Version})
 		if err != nil {
+			return nil, proxyError(ctx, d.Log, err, "host_not_found")
+		}
+		e := &configdoc.Exporter{REST: newInProcessREST(root.h, root.oapi, in.r), Secrets: in.Secrets, HostID: in.HostID}
+		if err := configdoc.ExportSections(ctx, e, &doc, configReadSkips(ctx)); err != nil {
 			return nil, proxyError(ctx, d.Log, err, "host_not_found")
 		}
 		text, err := configdoc.Marshal(doc)
@@ -232,19 +362,24 @@ func registerConfig(h huma.API, d Deps) {
 		OperationID: "import-config", Method: http.MethodPost, Path: ConfigImportPath,
 		Summary: "Import a YAML configuration", Tags: []string{tag}, MaxBodyBytes: maxConfigImportBody,
 		BodyReadTimeout: configImportReadTimeout,
-		Description: "Merges a document from export-config into npme; nothing is ever deleted. Each object is matched to an existing one by " +
-			"its natural key (networks, proxy profiles, access lists and DNS credentials by name; certificates by name, else by source and " +
-			"domains; hosts by kind and domains, streams by port and protocol) and gets a status: new, update (replaced like a PUT), " +
-			"unchanged or blocked (the messages say why). DNS credentials and certificates are only created, never changed. Access-list " +
-			"users without password keep their stored password; snippets left out of an export without secrets stay as stored. " +
-			"Everything is written in one change with one nginx test and one reload. With dry_run=true nothing is saved and the result " +
-			"shows the plan and the nginx config diff; without it, any blocked item answers 422 config_import_blocked. 422 config_invalid " +
-			"for a document that is not valid YAML of this format (the detail names the line). Needs settings:write, hosts:write, " +
-			"hosts:snippets and certs:write on all resources. Recorded in the audit log per object and as config.imported.",
+		Description: "Merges a document from export-config (apiVersion npme/v1 or npme/v2) into npme; nothing is ever deleted. Each object " +
+			"is matched to an existing one by its natural key (networks, proxy profiles, access lists and DNS credentials by name; " +
+			"certificates by name, else by source and domains; hosts by kind and domains, streams by port and protocol; sites, apps, " +
+			"channels, rules, monitors and status pages by name; settings by key) and gets a status: new, update, unchanged or blocked " +
+			"(the messages say why). DNS credentials and certificates are only created, never changed. Access-list users without " +
+			"password keep their stored password; snippets left out of an export without secrets stay as stored; a setting field the " +
+			"document leaves out keeps its stored value. Sites, apps, git sources, uptime, notifications and settings run through " +
+			"their REST operations as the caller (each audited on its own); a pre-flight checks every operation with dry_run=true. " +
+			"The import runs in stages: 1 sites and apps, 2 networks to hosts (one change with one nginx test and one reload), " +
+			"3 git sources, 4 uptime monitors and status pages, 5 notifications, 6 settings. With dry_run=true nothing is saved and " +
+			"the result shows the plan and the nginx config diff; without it, any blocked item answers 422 config_import_blocked and " +
+			"nothing is saved. A failure in a later stage answers 409 config_import_partial: the detail names what was saved and what " +
+			"failed; saved objects stay, and importing the fixed document again shows them as unchanged. The admin port access is " +
+			"never imported. 422 config_invalid for a document that is not valid YAML of this format (the detail names the line). " +
+			"Needs settings:write, plus for the networks-to-hosts part hosts:write, hosts:snippets and certs:write, and per section " +
+			"its write scope (sites:write, apps:write, notifications:write, uptime:write), all on all resources. Recorded in the " +
+			"audit log per object and as config.imported.",
 	}, OpMeta{Scope: authz.ScopeSettingsWrite}, func(ctx context.Context, in *importConfigInput) (*importConfigOutput, error) {
-		if err := importScope(ctx); err != nil {
-			return nil, err
-		}
 		if len(in.Body.YAML) > configdoc.MaxBytes {
 			return nil, Err(http.StatusRequestEntityTooLarge, "body_too_large", "The YAML document is larger than 4 MiB.",
 				"Split the document, for example export and import one host at a time (export-config with host_id).")
@@ -253,13 +388,23 @@ func registerConfig(h huma.API, d Deps) {
 		if err != nil {
 			// the text can quote document values (also secrets): return it, never log or audit it
 			return nil, Err(http.StatusUnprocessableEntity, "config_invalid", err.Error(),
-				"Fix the document at the named line; export-config shows the expected format (apiVersion npme/v1, kind Config).")
+				"Fix the document at the named line; export-config shows the expected format (apiVersion npme/v2, kind Config).")
+		}
+		if err := configWriteScope(ctx, doc); err != nil {
+			return nil, err
 		}
 		extendWriteDeadline(d.Log, in.w, openDeadline)
 		a := actorOf(ctx, in.ip)
-		res, err := configdoc.Import(ctx, d.Proxy, d.Certs, a, doc, in.DryRun)
+		res, err := configdoc.ImportV2(ctx, d.Proxy, d.Certs, newInProcessREST(root.h, root.oapi, in.r), a, doc, in.DryRun)
 		if errors.Is(err, configdoc.ErrBlocked) {
 			return nil, configBlocked(res.Plan)
+		}
+		if pe := (*configdoc.PartialError)(nil); errors.As(err, &pe) {
+			if aerr := d.Audit.Record(context.WithoutCancel(ctx), a.Principal, in.ip, "config.imported", "config", "",
+				map[string]any{"counts": configKindCounts(res.Plan), "partial": true}); aerr != nil {
+				d.Log.Error("writing audit entry failed", "action", "config.imported", "error", aerr)
+			}
+			return nil, configPartial(ctx, d.Log, pe)
 		}
 		if testErr := (*nginx.TestError)(nil); in.DryRun && errors.As(err, &testErr) {
 			// a dry run keeps the plan: the caller sees which items there are and why nginx rejects them
@@ -273,7 +418,7 @@ func registerConfig(h huma.API, d Deps) {
 		c := res.Plan.Counts
 		if !in.DryRun && c[configdoc.StatusNew]+c[configdoc.StatusUpdate] > 0 {
 			if aerr := d.Audit.Record(context.WithoutCancel(ctx), a.Principal, in.ip, "config.imported", "config", "",
-				map[string]any{"counts": c}); aerr != nil {
+				map[string]any{"counts": configKindCounts(res.Plan)}); aerr != nil {
 				d.Log.Error("writing audit entry failed", "action", "config.imported", "error", aerr)
 			}
 		}

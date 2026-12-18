@@ -58,7 +58,7 @@ function ExportCard() {
     <Card>
       <CardHeader
         title="Export"
-        description="Hosts of the kinds proxy, redirect, 404 and stream with the networks, proxy profiles, access lists, DNS credentials and certificates they use, as one YAML file."
+        description="Hosts of the kinds proxy, redirect, 404 and stream with the networks, proxy profiles, access lists, DNS credentials and certificates they use, plus sites, apps, git sources, notifications, uptime monitors, status pages and settings, as one YAML file. Secrets of sites, apps, git sources, notification channels and settings are never exported; the admin port access is never part of the file."
       />
       <CardContent className="space-y-4">
         <FormField label="What to export">
@@ -94,7 +94,8 @@ function ExportCard() {
             </div>
             {secrets && (
               <p className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-[13px]">
-                The file then contains DNS credentials, private keys, password hashes and snippets in plain text.
+                The file then contains DNS credentials, private keys, password hashes and snippets in plain text. Secrets of sites, apps, git
+                sources, notification channels and settings stay out.
               </p>
             )}
           </div>
@@ -104,7 +105,10 @@ function ExportCard() {
           <div role="status" className="space-y-1 text-[13px]">
             <p>
               Downloaded {done.counts.hosts} hosts, {done.counts.certificates} certificates, {done.counts.access_lists} access lists,{" "}
-              {done.counts.networks} networks, {done.counts.proxy_profiles} proxy profiles and {done.counts.dns_credentials} DNS credentials.
+              {done.counts.networks} networks, {done.counts.proxy_profiles} proxy profiles, {done.counts.dns_credentials} DNS credentials,{" "}
+              {done.counts.sites} sites, {done.counts.apps} apps, {done.counts.git_sources} git sources, {done.counts.notification_channels}{" "}
+              notification channels, {done.counts.notification_rules} notification rules, {done.counts.uptime_monitors} uptime monitors,{" "}
+              {done.counts.status_pages} status pages and {done.counts.settings} settings.
             </p>
             {(done.skipped ?? []).length > 0 && (
               <>
@@ -180,6 +184,10 @@ function ImportCard() {
       if (savedButNotLoaded(e, "import")) {
         setPlan(null);
         setText("");
+      } else if (toProblem(e).code === "config_import_partial") {
+        // part of the document is saved: the plan is stale, the file stays for a fixed second run
+        setPlan(null);
+        setProblem(toProblem(e));
       } else {
         setProblem(toProblem(e));
       }
@@ -231,7 +239,10 @@ function ImportCard() {
 export function ConfigPage() {
   return (
     <>
-      <PageHeader title="Export and import" description="Move hosts and their certificates, access lists, networks and profiles between instances, or keep them in version control." />
+      <PageHeader
+        title="Export and import"
+        description="Move hosts with their certificates, access lists, networks and profiles, plus sites, apps, git sources, notifications, uptime and settings between instances, or keep them in version control."
+      />
       <div className="space-y-6">
         <ExportCard />
         <ImportCard />

@@ -14,10 +14,10 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
-// ErrBlocked is returned by Import for a run that is not a dry run while the plan has blocked items. Nothing is changed.
+// ErrBlocked is returned by ImportV2 for a run that is not a dry run while the plan has blocked items. Nothing is changed.
 var ErrBlocked = errors.New("config import: the plan has blocked items")
 
-// Result is the outcome of Import: the plan and the nginx config diff of the changes (empty when nothing changes).
+// Result is the outcome of ImportV2: the plan and the nginx config diff of the changes (empty when nothing changes).
 type Result struct {
 	Plan   Plan
 	Diff   string
@@ -169,27 +169,6 @@ func LoadCurrent(ctx context.Context, src Source) (Current, error) {
 		}
 	}
 	return cur, nil
-}
-
-// Import plans the document against the stored state and applies the plan. A run that is not a dry run with a blocked
-// item returns the plan and ErrBlocked without changing anything; a dry run applies the items that are not blocked
-// and discards them, so the diff shows their effect.
-func Import(ctx context.Context, p *proxy.Service, c *certs.Service, a proxy.Actor, d Doc, dryRun bool) (Result, error) {
-	cur, err := LoadCurrent(ctx, NewSource(p, c))
-	if err != nil {
-		return Result{}, err
-	}
-	cur.CheckHost = func(h hosts.Host) error { _, err := p.CheckHost(ctx, h); return err }
-	plan, ch, err := BuildPlan(d, cur)
-	if err != nil {
-		return Result{}, err
-	}
-	res := Result{Plan: plan, DryRun: dryRun}
-	if plan.Blocked && !dryRun {
-		return res, ErrBlocked
-	}
-	res.Diff, err = Apply(ctx, p, c, a, ch, dryRun)
-	return res, err
 }
 
 // empty reports whether the changes write nothing.

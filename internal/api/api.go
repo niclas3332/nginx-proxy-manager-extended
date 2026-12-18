@@ -154,6 +154,7 @@ func New(d Deps) (http.Handler, huma.API) {
 
 	mux := http.NewServeMux()
 	h := humago.New(mux, cfg)
+	root := &rootHandler{}
 	h.UseMiddleware(authMiddleware(d))
 	registerSystem(h, d)
 	registerSetup(h, d)
@@ -186,13 +187,16 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerBuilds(h, d)
 	registerSecurity(h, d)
 	registerBackups(h, d)
-	registerConfig(h, d)
+	registerConfig(h, d, root)
 	registerNPMImport(h, d)
 	registerHistoryImport(h, d)
 	registerAdminPort(h, d)
 	registerWizard(h, d)
 	registerDocs(mux)
-	return rejectBadText(problemFallback(mux)), h
+	handler := rejectBadText(problemFallback(mux))
+	// set once, before any request: the config export and import call operations through it
+	root.h, root.oapi = handler, h.OpenAPI()
+	return handler, h
 }
 
 // rejectBadText answers 422 invalid_input before any handler when the decoded path, a query key or value, or the

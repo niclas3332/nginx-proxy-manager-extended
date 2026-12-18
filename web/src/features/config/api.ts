@@ -21,14 +21,15 @@ export async function exportConfig(opts: { hostId?: string; secrets?: boolean })
 
 /**
  * Plans (dryRun) or applies a YAML document. After a real run every list of the imported kinds is invalidated, also
- * after nginx_reload_failed (the objects are saved then).
+ * after nginx_reload_failed and config_import_partial (objects are saved then).
  */
 export async function importConfig(yaml: string, dryRun: boolean): Promise<ConfigImportResult> {
   try {
     return unwrap(await api.POST("/api/v1/config/import", { params: { query: { dry_run: dryRun } }, body: { yaml } }));
   } finally {
     if (!dryRun) {
-      for (const queryKey of [qk.hosts, qk.accessLists, qk.networks, qk.proxyProfiles, qk.certificates, qk.dnsCredentials, qk.audit]) {
+      const keys = [qk.hosts, qk.accessLists, qk.networks, qk.proxyProfiles, qk.certificates, qk.dnsCredentials, qk.audit];
+      for (const queryKey of [...keys, qk.sites, qk.apps, qk.git, qk.notifyChannels, qk.notifyRules, qk.uptime, qk.statusPages, ["settings"]]) {
         void queryClient.invalidateQueries({ queryKey });
       }
     }

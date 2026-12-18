@@ -1,0 +1,113 @@
+package configdoc
+
+// YAML v2 sections. Every entry has typed name and reference fields; the other fields are the body of the REST
+// create/update operation of the object, kept as they are in Body (`yaml:",inline"`). Parse accepts any key there;
+// the REST operation refuses unknown fields in the pre-flight (dry run). An export never holds a secret of these
+// sections, also not with secrets=true; a document may carry one typed in by hand (for example `secrets` of a
+// channel, `token` of a git or release source, `value` of a secret app variable, `key` of crowdsec or
+// `client_secret` of oidc in settings): it is sent to the REST operation as it is.
+
+// Site is a static site: the body of update-site plus its GitHub release source (body of put-site-release-source).
+type Site struct {
+	Name          string         `yaml:"name"`
+	ReleaseSource map[string]any `yaml:"release_source,omitempty"`
+	Body          map[string]any `yaml:",inline"`
+}
+
+// App is a Node.js or PHP app: the body of update-app plus its environment.
+type App struct {
+	Name string         `yaml:"name"`
+	Env  []AppEnv       `yaml:"env,omitempty"`
+	Body map[string]any `yaml:",inline"`
+}
+
+// AppEnv is one environment variable of an app. Value is never exported for a secret variable; absent keeps the
+// stored value.
+type AppEnv struct {
+	Name    string  `yaml:"name"`
+	Value   *string `yaml:"value,omitempty"`
+	Secret  bool    `yaml:"secret,omitempty"`
+	Preview bool    `yaml:"preview,omitempty"`
+}
+
+// GitSource connects a site or app (one source per target) to a repository: the body of update-git-source.
+type GitSource struct {
+	Target GitTarget      `yaml:"target"`
+	Body   map[string]any `yaml:",inline"`
+}
+
+// GitTarget names the site or app of a git source.
+type GitTarget struct {
+	Kind string `yaml:"kind"` // site or app
+	Name string `yaml:"name"`
+}
+
+// Notifications are the notification channels and rules.
+type Notifications struct {
+	Channels []Channel `yaml:"channels,omitempty"`
+	Rules    []Rule    `yaml:"rules,omitempty"`
+}
+
+// Channel is a notification channel: the body of update-notification-channel.
+type Channel struct {
+	Name string         `yaml:"name"`
+	Body map[string]any `yaml:",inline"`
+}
+
+// Rule is a notification rule: the body of update-notification-rule with channel and host names instead of IDs.
+type Rule struct {
+	Name     string         `yaml:"name"`
+	Channels []string       `yaml:"channels,omitempty"`
+	Hosts    []string       `yaml:"hosts,omitempty"`
+	Body     map[string]any `yaml:",inline"`
+}
+
+// Uptime are the uptime monitors and status pages.
+type Uptime struct {
+	Monitors    []Monitor    `yaml:"monitors,omitempty"`
+	StatusPages []StatusPage `yaml:"status_pages,omitempty"`
+}
+
+// Monitor is an uptime monitor: the body of update-uptime-monitor. Host is the name of its host (empty: none);
+// Managed (http, tcp or passive) marks a monitor npme manages for its host.
+type Monitor struct {
+	Name    string         `yaml:"name"`
+	Host    string         `yaml:"host,omitempty"`
+	Managed string         `yaml:"managed,omitempty"`
+	Body    map[string]any `yaml:",inline"`
+}
+
+// StatusPage is a public status page: the body of update-status-page with the status host and monitors by name.
+type StatusPage struct {
+	Name     string              `yaml:"name"`
+	Host     string              `yaml:"host,omitempty"`
+	Monitors []StatusPageMonitor `yaml:"monitors,omitempty"`
+	Body     map[string]any      `yaml:",inline"`
+}
+
+// StatusPageMonitor is one monitor of a status page.
+type StatusPageMonitor struct {
+	Monitor string `yaml:"monitor"`
+	Label   string `yaml:"label,omitempty"`
+}
+
+// SiteRef is the site config of a host of kind site (the hosting section fills it).
+type SiteRef struct {
+	Site        string `yaml:"site"`
+	SPA         bool   `yaml:"spa,omitempty"`
+	CacheAssets bool   `yaml:"cache_assets"`
+	Previews    bool   `yaml:"previews,omitempty"`
+}
+
+// AppRef is the app config of a host of kind app (the hosting section fills it).
+type AppRef struct {
+	App        string `yaml:"app"`
+	Websockets bool   `yaml:"websockets"`
+	Previews   bool   `yaml:"previews,omitempty"`
+}
+
+// HasV1 reports whether d has YAML v1 content (networks, proxy profiles, access lists, DNS credentials,
+// certificates, hosts): the proxy engine stage runs only then.
+func (d Doc) HasV1() bool {
+	return len(d.Networks)+len(d.ProxyProfiles)+len(d.AccessLists)+len(d.DNSCredentials)+len(d.Certificates)+len(d.Hosts) > 0
+}
