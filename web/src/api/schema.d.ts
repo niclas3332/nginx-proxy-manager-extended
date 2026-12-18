@@ -7057,7 +7057,7 @@ export interface components {
             id: string;
             /** @description site or app */
             kind: string;
-            /** @description Error class of the last failed scan: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response or version files unreadable */
+            /** @description Error class of the last failed scan: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response, version files unreadable, stored inventory unreadable or storing the results failed */
             last_error: string;
             /** Format: date-time */
             last_scan_at?: string;

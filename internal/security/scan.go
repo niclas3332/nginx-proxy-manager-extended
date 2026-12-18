@@ -34,6 +34,12 @@ const (
 // errVersionFiles hides the path of the version (never logged, P15 privacy).
 var errVersionFiles = errors.New("version files unreadable")
 
+// Fixed last_error texts of a target whose stored data broke (the error itself is only logged).
+const (
+	errInventory    = "stored inventory unreadable"
+	errStoreResults = "storing the results failed"
+)
+
 func targetKey(kind, id string) string { return kind + ":" + id }
 
 // handleHook runs one queued hook: VersionReady records the inventory of the version and makes the target due;
@@ -236,7 +242,13 @@ func (s *Service) pass(ctx context.Context, due []Target) error {
 			continue
 		}
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			// one broken target must not stop the pass for the others (it is retried with the failure backoff)
+			s.log.Error("reading the inventory of a target failed", "target_kind", t.Kind, "target_id", t.ID, "error", err)
+			w.status, w.lastErr = StatusFailed, errInventory
+			continue
 		}
 		w.inv = inv
 		if len(inv.Packages) == 0 && len(inv.Lockfiles) == 0 {
@@ -298,12 +310,8 @@ func (s *Service) pass(ctx context.Context, due []Target) error {
 
 	for _, w := range works {
 		st := TargetState{Kind: w.t.Kind, ID: w.t.ID, VersionID: w.t.VersionID, Packages: len(w.inv.Packages), LastScanAt: start}
-		failed := w.status == StatusFailed || (w.needsOSV && osvErr != "")
-		if failed {
-			st.Status, st.LastError = StatusFailed, w.lastErr
-			if st.LastError == "" {
-				st.LastError = osvErr
-			}
+		markFailed := func(lastErr string) error {
+			st.Status, st.LastError, st.Note = StatusFailed, lastErr, ""
 			st.LastSuccessAt = w.prev.LastSuccessAt
 			st.Failures = w.prev.Failures + 1
 			st.NextScanAt = start.Add(backoff(st.Failures))
@@ -311,6 +319,17 @@ func (s *Service) pass(ctx context.Context, due []Target) error {
 				return err
 			}
 			s.countScan("failed")
+			return nil
+		}
+		failed := w.status == StatusFailed || (w.needsOSV && osvErr != "")
+		if failed {
+			lastErr := w.lastErr
+			if lastErr == "" {
+				lastErr = osvErr
+			}
+			if err := markFailed(lastErr); err != nil {
+				return err
+			}
 			continue
 		}
 		st.Status, st.LastSuccessAt = w.status, start
@@ -328,7 +347,14 @@ func (s *Service) pass(ctx context.Context, due []Target) error {
 		}
 		added, err := s.apply(ctx, w.t, current, partial, st, start)
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			s.log.Error("storing the scan of a target failed", "target_kind", w.t.Kind, "target_id", w.t.ID, "error", err)
+			if err := markFailed(errStoreResults); err != nil {
+				return err
+			}
+			continue
 		}
 		s.countScan("ok")
 		// Published right after the commit (Publish only enqueues): a later error or a cancel of this pass must not

@@ -7507,7 +7507,7 @@ components:
           description: site or app
           type: string
         last_error:
-          description: "Error class of the last failed scan: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response or version files unreadable"
+          description: "Error class of the last failed scan: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response, version files unreadable, stored inventory unreadable or storing the results failed"
           type: string
         last_scan_at:
           format: date-time

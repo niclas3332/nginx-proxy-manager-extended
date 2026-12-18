@@ -153,7 +153,7 @@ type securityTargetBody struct {
 	LastScanAt    time.Time              `json:"last_scan_at,omitzero"`
 	LastSuccessAt time.Time              `json:"last_success_at,omitzero"`
 	NextScanAt    time.Time              `json:"next_scan_at,omitzero"`
-	LastError     string                 `json:"last_error" doc:"Error class of the last failed scan: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response or version files unreadable"`
+	LastError     string                 `json:"last_error" doc:"Error class of the last failed scan: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response, version files unreadable, stored inventory unreadable or storing the results failed"`
 }
 
 type securityTargetRefBody struct {
