@@ -1,0 +1,17 @@
+lockfileVersion: 5.4
+
+specifiers:
+  react: ^18.2.0
+
+dependencies:
+  react: 18.2.0
+
+packages:
+
+  /@babel/core/7.24.0:
+    resolution: {integrity: sha512-fake}
+    dev: true
+
+  /react/18.2.0_peer@1.0.0:
+    resolution: {integrity: sha512-fake}
+    dev: false

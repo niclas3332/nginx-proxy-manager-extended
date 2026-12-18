@@ -1,10 +1,13 @@
 package lockfile
 
 import (
+	"bytes"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func readFixture(t *testing.T, name string) []byte {
@@ -140,4 +143,75 @@ func TestCompareVersions(t *testing.T) {
 	if fmt.Sprint(CompareVersions("4.17.21", "4.17.20")) != "1" {
 		t.Error("4.17.21 should be > 4.17.20")
 	}
+}
+
+func TestPnpm(t *testing.T) {
+	cases := []struct {
+		file string
+		want []string
+	}{
+		{"pnpm-lock-v5.yaml", []string{"@babel/core@7.24.0!dev", "react@18.2.0"}},
+		{"pnpm-lock-v6.yaml", []string{"react-dom@18.2.0"}},
+		{"pnpm-lock-v9.yaml", []string{"esbuild@0.19.0!dev", "loose-envify@1.4.0", "react@18.2.0", "vite@5.0.0!dev"}},
+	}
+	for _, c := range cases {
+		kind, pkgs, err := Parse("pnpm-lock.yaml", readFixture(t, c.file))
+		if err != nil || kind != "pnpm" {
+			t.Fatalf("%s: kind %q err %v", c.file, kind, err)
+		}
+		expect(t, c.file, pkgs, c.want...)
+	}
+
+	_, _, err := Parse("pnpm-lock.yaml", []byte("lockfileVersion: '7.0'\n"))
+	if err == nil || !strings.Contains(err.Error(), "unsupported pnpm lockfile version 7.0") {
+		t.Errorf("version 7.0: %v", err)
+	}
+
+	t.Run("alias bomb", func(t *testing.T) {
+		var b bytes.Buffer
+		b.WriteString("lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies: &z\n")
+		items := strings.TrimSuffix(strings.Repeat(`"x",`, 9), ",")
+		b.WriteString("      a: &a [" + items + "]\n")
+		prev := "a"
+		for _, n := range []string{"b", "c", "d", "e", "f", "g", "h", "i"} {
+			refs := strings.TrimSuffix(strings.Repeat("*"+prev+",", 9), ",")
+			b.WriteString("      " + n + ": &" + n + " [" + refs + "]\n")
+			prev = n
+		}
+		// The parser decodes into a struct, so unknown keys are never expanded: the document is
+		// accepted or refused by yaml.v3, but it must be fast and small either way.
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		Parse("pnpm-lock.yaml", b.Bytes())
+		runtime.ReadMemStats(&after)
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("took %v", d)
+		}
+		if n := after.TotalAlloc - before.TotalAlloc; n > 64<<20 {
+			t.Errorf("allocated %d bytes", n)
+		}
+	})
+}
+
+func TestYarn(t *testing.T) {
+	classic := readFixture(t, "yarn-classic.lock")
+	want := []string{"@babel/core@7.1.0", "react@18.2.0", "string-width@4.2.3"}
+	kind, pkgs, err := Parse("yarn.lock", classic)
+	if err != nil || kind != "yarn" {
+		t.Fatalf("classic: kind %q err %v", kind, err)
+	}
+	expect(t, "classic", pkgs, want...)
+
+	crlf := bytes.ReplaceAll(classic, []byte("\n"), []byte("\r\n"))
+	if _, pkgs, err = Parse("yarn.lock", crlf); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, "classic CRLF", pkgs, want...)
+
+	kind, pkgs, err = Parse("yarn.lock", readFixture(t, "yarn-berry.lock"))
+	if err != nil || kind != "yarn-berry" {
+		t.Fatalf("berry: kind %q err %v", kind, err)
+	}
+	expect(t, "berry", pkgs, "lodash@4.17.21", "resolve@1.22.8")
 }

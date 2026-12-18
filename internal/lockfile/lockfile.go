@@ -69,6 +69,9 @@ func Parse(p string, data []byte) (kind string, pkgs []Package, err error) {
 		kind = "pnpm"
 	case "yarn.lock":
 		kind = "yarn"
+		if isYarnBerry(data) {
+			kind = "yarn-berry"
+		}
 	case "bun.lock", "bun.lockb":
 		kind = "bun"
 	case "composer.lock":
@@ -82,8 +85,10 @@ func Parse(p string, data []byte) (kind string, pkgs []Package, err error) {
 	switch kind {
 	case "npm":
 		pkgs, err = parseNpm(data)
-	case "pnpm", "yarn", "yarn-berry":
-		return kind, nil, fail(kind, "not supported yet")
+	case "pnpm":
+		pkgs, err = parsePnpm(data)
+	case "yarn", "yarn-berry":
+		pkgs, err = parseYarn(data)
 	case "bun":
 		if base == "bun.lockb" {
 			return kind, nil, errors.New(bunBinaryMessage)
