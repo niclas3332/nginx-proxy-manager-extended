@@ -162,23 +162,39 @@ func yarnClassicDep(line string) (name, rng string, ok bool) {
 	return name, strings.Trim(s, `"`), name != ""
 }
 
-// parseYarnClassic walks the lines in place (no copy of the file).
+// parseYarnClassic walks the lines in place (no copy of the file). The dependency graph (descriptor index,
+// dependency lists) is built only when the manifest allows the dev marking, and only up to maxDevEdges
+// descriptors.
 func parseYarnClassic(data, manifest []byte) ([]Package, string, error) {
+	note := noteDevNoManif
+	var m rootManifest
+	if manifest != nil {
+		var ok bool
+		switch m, ok = parseManifest(manifest); {
+		case !ok:
+			note = noteDevBadManif
+		case m.workspaces:
+			note = noteDevWorkspace
+		default:
+			note = ""
+		}
+	}
+	graph := note == ""
 	var out []Package
 	var nodes []devNode
 	idx := map[string]int{}
-	var descs []string // descriptors of the current entry
+	descCount := 0
+	var descs []string // descriptors of the current entry (only the first one without the graph)
 	cur := devNode{pkg: -1}
 	name := "" // empty = current entry skipped
 	inDeps := false
 	flush := func() {
-		if descs == nil {
-			return
+		if graph && descs != nil {
+			for _, d := range descs {
+				idx[d] = len(nodes)
+			}
+			nodes = append(nodes, cur)
 		}
-		for _, d := range descs {
-			idx[d] = len(nodes)
-		}
-		nodes = append(nodes, cur)
 		descs, cur = nil, devNode{pkg: -1}
 	}
 	for rest := data; len(rest) > 0; {
@@ -199,14 +215,25 @@ func parseYarnClassic(data, manifest []byte) ([]Package, string, error) {
 			if !strings.HasSuffix(line, ":") {
 				continue
 			}
-			for _, d := range strings.Split(strings.TrimSuffix(line, ":"), ", ") {
-				descs = append(descs, strings.Trim(d, `"`))
+			header := strings.TrimSuffix(line, ":")
+			if graph {
+				if descCount += strings.Count(header, ", ") + 1; descCount > maxDevEdges {
+					graph, note, idx, nodes = false, noteDevTooLarge, nil, nil
+				}
+			}
+			if graph {
+				for _, d := range strings.Split(header, ", ") {
+					descs = append(descs, strings.Trim(d, `"`))
+				}
+			} else {
+				first, _, _ := strings.Cut(header, ", ")
+				descs = []string{strings.Trim(first, `"`)}
 			}
 			name = yarnPackageName(descs[0])
 			continue
 		}
 		if strings.HasPrefix(line, "    ") {
-			if inDeps {
+			if inDeps && graph {
 				if n, r, ok := yarnClassicDep(line); ok {
 					cur.deps = append(cur.deps, n+"@"+r)
 				}
@@ -226,15 +253,8 @@ func parseYarnClassic(data, manifest []byte) ([]Package, string, error) {
 		}
 	}
 	flush()
-	if manifest == nil {
-		return out, noteDevNoManif, nil
-	}
-	m, ok := parseManifest(manifest)
-	if !ok {
-		return out, noteDevBadManif, nil
-	}
-	if m.workspaces {
-		return out, noteDevWorkspace, nil
+	if !graph {
+		return out, note, nil
 	}
 	var prod, dev []string
 	for n, r := range m.prod {

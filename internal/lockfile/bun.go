@@ -13,6 +13,9 @@ type bunWorkspace struct {
 	DevDependencies      map[string]json.RawMessage `json:"devDependencies"`
 }
 
+// maxResolveBytes bounds the key bytes the bun dependency resolution looks up (the parent walk of all edges).
+const maxResolveBytes = 64 << 20
+
 // bunKeyParent drops the last segment of a nested package key ("@scope/a/b" -> "@scope/a", "a" -> "").
 func bunKeyParent(k string) string {
 	i := strings.LastIndexByte(k, '/')
@@ -77,9 +80,22 @@ func parseBun(data []byte) ([]Package, string, error) {
 		nodes = append(nodes, node)
 		nodeKeys = append(nodeKeys, k)
 	}
+	// resolve walks the parents of a node's key; each step costs the key length, so a very deep key would
+	// make the walk quadratic. The bytes looked up count against maxResolveBytes; when they run out, the
+	// dev marking is dropped (noteDevTooLarge).
+	work, exhausted := 0, false
+	var buf []byte
 	resolve := func(from int, dep string) (int, bool) {
+		if exhausted {
+			return 0, false
+		}
 		for k := nodeKeys[from]; k != ""; k = bunKeyParent(k) {
-			if i, ok := idx[k+"/"+dep]; ok {
+			if work += len(k) + 1 + len(dep); work > maxResolveBytes {
+				exhausted = true
+				return 0, false
+			}
+			buf = append(append(append(buf[:0], k...), '/'), dep...)
+			if i, ok := idx[string(buf)]; ok {
 				return i, true
 			}
 		}
@@ -101,6 +117,12 @@ func parseBun(data []byte) ([]Package, string, error) {
 		add(&dev, w.DevDependencies)
 	}
 	if !markDev(out, nodes, resolve, prod, dev) {
+		return out, noteDevTooLarge, nil
+	}
+	if exhausted { // the graph is incomplete: no dev marks at all
+		for i := range out {
+			out[i].Dev = false
+		}
 		return out, noteDevTooLarge, nil
 	}
 	return out, "", nil

@@ -458,6 +458,35 @@ func TestBunDev(t *testing.T) {
 	expect(t, "bun", pkgs, "ansi-styles@4.3.0", "ansi-styles@5.2.0!dev", "jest@29.0.0!dev", "lodash@4.17.21", "loose-envify@1.4.0", "pretty-format@29.0.1!dev", "react@18.2.0")
 }
 
+// A deep nested key made the parent walk of the dev marking quadratic (minutes for a small file).
+func TestBunDeepKey(t *testing.T) {
+	var deps []string
+	for i := range 50 {
+		deps = append(deps, fmt.Sprintf(`"d%d": "1.0.0"`, i))
+	}
+	key := strings.Repeat("a/", 20000) + "a"
+	lock := fmt.Sprintf(`{"lockfileVersion": 1,
+  "workspaces": {"": {"name": "x", "dependencies": {"a": "1.0.0"}, "devDependencies": {"b": "1.0.0"}}},
+  "packages": {
+    "a": ["a@1.0.0", "", {}, ""],
+    "b": ["b@1.0.0", "", {}, ""],
+    %q: ["a@1.0.1", "", {"dependencies": {%s}}, ""]
+  }}`, key, strings.Join(deps, ", "))
+	start := time.Now()
+	_, pkgs, note, err := ParseFile(File{Path: "bun.lock", Data: []byte(lock)})
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("parse took %s", took)
+	}
+	if err != nil || note != noteDevTooLarge || len(pkgs) != 3 {
+		t.Fatalf("note %q err %v pkgs %v", note, err, summary(pkgs))
+	}
+	for _, p := range pkgs {
+		if p.Dev {
+			t.Errorf("%s marked dev", p.Name)
+		}
+	}
+}
+
 func TestYarnWorkspacesNoDev(t *testing.T) {
 	_, pkgs, note, err := ParseFile(devFixture(t, "dev-yarn-workspaces", "yarn.lock", true))
 	if err != nil || !strings.Contains(note, "yarn workspaces") {
