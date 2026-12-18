@@ -412,6 +412,9 @@ func (r *run) skippedNotes(st gitsrc.ExportStats) {
 	for _, s := range st.Skipped {
 		r.log.Note(r.cur, "note: submodule %q skipped (submodules are not supported)", s)
 	}
+	if more := st.SkippedTotal - len(st.Skipped); more > 0 {
+		r.log.Note(r.cur, "note: … and %d more skipped", more)
+	}
 }
 
 func missingOutput(dir string, found []string) error {

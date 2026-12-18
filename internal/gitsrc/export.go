@@ -16,11 +16,17 @@ import (
 	"github.com/go-git/go-git/v5/plumbing/storer"
 )
 
-// ExportStats counts the written entries. Skipped lists gitlink (submodule) paths, relative to subdir.
+// maxSkippedNames is how many skipped paths ExportStats keeps; SkippedTotal counts all of them.
+const maxSkippedNames = 20
+
+// ExportStats counts the written entries. Skipped lists the first maxSkippedNames gitlink (submodule) and
+// unsupported-mode paths, relative to subdir; SkippedTotal is the number of all skipped entries. Skipped entries
+// count against ExportLimits.MaxFiles like written files.
 type ExportStats struct {
-	Files   int
-	Bytes   int64
-	Skipped []string
+	Files        int
+	Bytes        int64
+	Skipped      []string
+	SkippedTotal int
 }
 
 // ExportLimits bound an export: MaxFiles entries that are not folders and MaxFiles folders (counted apart, like
@@ -109,11 +115,23 @@ func (x *exporter) entry(rel string, size int64, regular bool) error {
 	if err := x.depth(rel); err != nil {
 		return err
 	}
-	if x.lim.MaxFiles > 0 && x.stats.Files >= x.lim.MaxFiles {
+	if x.lim.MaxFiles > 0 && x.stats.Files+x.stats.SkippedTotal >= x.lim.MaxFiles {
 		return fmt.Errorf("%w: more than %d files", ErrTooLarge, x.lim.MaxFiles)
 	}
 	if regular && x.lim.MaxBytes > 0 && size > x.lim.MaxBytes-x.stats.Bytes {
 		return fmt.Errorf("%w: files larger than %d bytes in total", ErrTooLarge, x.lim.MaxBytes)
+	}
+	return nil
+}
+
+// skip records a skipped entry (gitlink or unsupported mode); it counts against MaxFiles like a file.
+func (x *exporter) skip(rel string) error {
+	if err := x.entry(rel, 0, false); err != nil {
+		return err
+	}
+	x.stats.SkippedTotal++
+	if len(x.stats.Skipped) < maxSkippedNames {
+		x.stats.Skipped = append(x.stats.Skipped, rel)
 	}
 	return nil
 }
@@ -170,7 +188,9 @@ func (x *exporter) walkTree(t *treeFS, tree *object.Tree, prefix string) error {
 				return err
 			}
 		case filemode.Submodule:
-			x.stats.Skipped = append(x.stats.Skipped, rel)
+			if err := x.skip(rel); err != nil {
+				return err
+			}
 		case filemode.Symlink:
 			target, err := t.blobText(e, maxLinkTarget)
 			if err != nil {
@@ -197,7 +217,9 @@ func (x *exporter) walkTree(t *treeFS, tree *object.Tree, prefix string) error {
 				return err
 			}
 		default:
-			x.stats.Skipped = append(x.stats.Skipped, rel)
+			if err := x.skip(rel); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -241,8 +263,7 @@ func (x *exporter) walkFS(fsys fs.FS, root string) error {
 			}
 			return x.file(rel, fi.Mode()&0o111 != 0, fi.Size(), f)
 		default:
-			x.stats.Skipped = append(x.stats.Skipped, rel)
-			return nil
+			return x.skip(rel)
 		}
 	})
 }

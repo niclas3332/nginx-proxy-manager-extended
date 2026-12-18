@@ -332,3 +332,48 @@ func TestRefsLimit(t *testing.T) {
 		t.Fatalf("ListHeads: %v after %v", err, time.Since(start))
 	}
 }
+
+// TestExportSkippedGitlinks: 50 folders pointing at one tree of 50 gitlinks are 2 500 skipped entries. They count
+// against MaxFiles and only a few names are kept (a hostile repository must not grow memory per gitlink).
+func TestExportSkippedGitlinks(t *testing.T) {
+	st := memory.NewStorage()
+	put := func(o *object.Tree) plumbing.Hash {
+		obj := st.NewEncodedObject()
+		if err := o.Encode(obj); err != nil {
+			t.Fatal(err)
+		}
+		h, err := st.SetEncodedObject(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	links := make([]object.TreeEntry, 50)
+	for i := range links {
+		links[i] = object.TreeEntry{Name: fmt.Sprintf("m%02d", i), Mode: filemode.Submodule, Hash: plumbing.NewHash("1111111111111111111111111111111111111111")}
+	}
+	shared := put(&object.Tree{Entries: links})
+	dirs := make([]object.TreeEntry, 50)
+	for i := range dirs {
+		dirs[i] = object.TreeEntry{Name: fmt.Sprintf("d%02d", i), Mode: filemode.Dir, Hash: shared}
+	}
+	root, err := object.GetTree(st, put(&object.Tree{Entries: dirs}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	export := func(maxFiles int) (ExportStats, error) {
+		s := &Snapshot{Limits: ExportLimits{MaxFiles: maxFiles, MaxBytes: 1 << 20, MaxDepth: 64}}
+		s.FS = &treeFS{root: root, store: st, lim: &s.Limits}
+		return s.Export(io.Discard, "")
+	}
+	if _, err := export(1000); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("Export with MaxFiles 1000: %v", err)
+	}
+	stats, err := export(100000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.SkippedTotal != 2500 || len(stats.Skipped) != maxSkippedNames {
+		t.Fatalf("SkippedTotal %d, %d names", stats.SkippedTotal, len(stats.Skipped))
+	}
+}
