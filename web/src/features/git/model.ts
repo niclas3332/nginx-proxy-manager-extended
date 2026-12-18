@@ -35,7 +35,7 @@ export function overridesBody(on: Partial<Record<OverrideField, boolean>>, value
   return out;
 }
 
-export type Provider = "github" | "gitlab" | "gitea" | "other";
+export type Provider = "github" | "gitlab" | "gitea" | "bitbucket" | "other";
 
 /** Host name of a repository URL (https, ssh:// and user@host:path); "" when it cannot be read. */
 export function hostOf(repoUrl: string): string {
@@ -50,16 +50,17 @@ export function hostOf(repoUrl: string): string {
   return host.toLowerCase();
 }
 
-/** Provider from the repo URL host: "github" | "gitlab" | "gitea" | "other" (codeberg.org → "gitea"). */
+/** Provider from the repo URL host: "github" | "gitlab" | "gitea" | "bitbucket" | "other" (codeberg.org → "gitea"). */
 export function providerOf(repoUrl: string): Provider {
   const h = hostOf(repoUrl);
   if (h === "github.com" || h.startsWith("github.")) return "github";
   if (h === "gitlab.com" || h.startsWith("gitlab.")) return "gitlab";
   if (h === "codeberg.org" || h === "gitea.com" || h.startsWith("gitea.") || h.startsWith("forgejo.")) return "gitea";
+  if (h === "bitbucket.org") return "bitbucket";
   return "other";
 }
 
-export const providerName: Record<Provider, string> = { github: "GitHub", gitlab: "GitLab", gitea: "Gitea / Forgejo", other: "your git server" };
+export const providerName: Record<Provider, string> = { github: "GitHub", gitlab: "GitLab", gitea: "Gitea / Forgejo", bitbucket: "Bitbucket", other: "your git server" };
 
 /** Where to paste the deploy key (read-only). */
 export function deployKeySteps(p: Provider): string[] {
@@ -70,6 +71,8 @@ export function deployKeySteps(p: Provider): string[] {
       return ["Open the project on GitLab → Settings → Repository → Deploy keys → Add new key.", "Paste the key. Leave “Grant write permissions to this key” off.", "Click Add key."];
     case "gitea":
       return ["Open the repository → Settings → Deploy Keys → Add Deploy Key.", "Paste the key. Leave “Enable write access” off.", "Click Add Key."];
+    case "bitbucket":
+      return ["Open the repository on Bitbucket → Repository settings → Access keys → Add key.", "Paste the key (access keys are read-only).", "Click Add SSH key."];
     default:
       return ["Add the key to the repository as a read-only deploy key in your git server."];
   }
@@ -88,6 +91,8 @@ export function tokenSteps(p: Provider): string[] {
       return ["On GitLab: project → Settings → Access tokens (or Repository → Deploy tokens) → scope read_repository.", "User name: for a deploy token its user name, otherwise x-access-token."];
     case "gitea":
       return ["Gitea / Forgejo → Settings → Applications → Generate New Token → permission read:repository.", "User name: your user name."];
+    case "bitbucket":
+      return ["Bitbucket → repository → Repository settings → Access tokens → Create Repository Access Token → scope Repositories: Read.", "User name: x-token-auth."];
     default:
       return ["Create an access token that can only read this repository.", "User name: the one your git server expects with the token (often x-access-token)."];
   }
@@ -104,13 +109,24 @@ export function webhookSteps(p: Provider): string[] {
         "Which events: Just the push event. Click Add webhook.",
       ];
     case "gitlab":
-      return ["Open the project on GitLab → Settings → Webhooks → Add new webhook.", "URL: the URL above. Secret token: the secret above.", "Trigger: Push events. Click Add webhook."];
+      return [
+        "Open the project on GitLab → Settings → Webhooks → Add new webhook.",
+        "URL: the URL above. Secret token: the secret above.",
+        "Or, safer (the body is signed): leave Secret token empty, click Generate signing token, copy the whsec_… token and paste it under “Use a secret from your git provider” on this page.",
+        "Trigger: Push events. Click Add webhook.",
+      ];
     case "gitea":
       return [
         "Open the repository → Settings → Webhooks → Add Webhook → Gitea (or Forgejo).",
         "Target URL: the URL above. HTTP method: POST. POST content type: application/json.",
         "Secret: the secret above.",
         "Trigger on: Push events. Click Add Webhook.",
+      ];
+    case "bitbucket":
+      return [
+        "Open the repository on Bitbucket → Repository settings → Webhooks → Add webhook.",
+        "Title: npme. URL: the URL above. Secret: the secret above.",
+        "Triggers: Repository → Push. Click Save.",
       ];
     default:
       return ["In your git server add a webhook for push events.", "URL: the URL above. Method POST, content type application/json.", "Secret: the secret above (GitHub-style HMAC signature)."];
@@ -135,6 +151,8 @@ export type SettingsValues = {
   buildEnv: EnvRow[];
   pollSeconds: string;
   webhook: boolean;
+  submodules: boolean;
+  lfs: boolean;
   previewsEnabled: boolean;
   previewBranches: string;
   previewMax: string;
@@ -160,6 +178,8 @@ export function toValues(s: GitSource, plan?: Plan | null): SettingsValues {
     buildEnv: (s.build_env ?? []).map((e) => ({ name: e.name, value: e.secret ? "" : e.value, secret: e.secret, preview: !!e.preview, stored: e.secret })),
     pollSeconds: String(s.poll_interval_seconds),
     webhook: s.webhook.enabled,
+    submodules: s.submodules,
+    lfs: s.lfs,
     previewsEnabled: s.previews.enabled,
     previewBranches: (s.previews.branches ?? []).join("\n"),
     previewMax: String(s.previews.max),
@@ -200,6 +220,8 @@ export function updateBody(s: GitSource, v: SettingsValues, patch: Partial<Updat
     auto_install_runtime: v.autoInstallRuntime,
     poll_interval_seconds: num(v.pollSeconds, 120),
     webhook: v.webhook,
+    submodules: v.submodules,
+    lfs: v.lfs,
     build: overridesBody(v.on, v.vals),
     build_env:
       s.target_kind === "site"

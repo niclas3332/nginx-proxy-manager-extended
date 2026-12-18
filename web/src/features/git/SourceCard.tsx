@@ -8,6 +8,7 @@ import { ProblemAlert } from "../../components/ProblemAlert";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
+import { Input } from "../../components/ui/input";
 import { toast } from "../../components/ui/toast";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
@@ -187,6 +188,7 @@ export function SourceCard({ source, kind, onEdit, onDisconnected }: { source: G
           </div>
         )}
         {source.webhook.enabled && <WebhookHelp source={source} />}
+        {source.webhook.enabled && can("write") && <OwnWebhookSecret source={source} />}
 
         {can("write") && (
           <div className="flex flex-wrap gap-2">
@@ -278,6 +280,55 @@ function WebhookHelp({ source }: { source: GitSource }) {
           <WebhookCard repoUrl={source.repo_url} urls={source.webhook.urls ?? []} />
         </div>
       )}
+    </div>
+  );
+}
+
+/** Stores a webhook secret the git provider made (GitLab signing tokens, whsec_…) in place of npme's own. */
+function OwnWebhookSecret({ source }: { source: GitSource }) {
+  const [open, setOpen] = useState(false);
+  const [value, setValue] = useState("");
+  const [pending, setPending] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const close = () => {
+    setOpen(false);
+    setValue("");
+    setProblem(null);
+  };
+  const save = async () => {
+    setPending(true);
+    setProblem(null);
+    try {
+      await updateGitSource(source.id, updateBody(source, toValues(source), { webhook_secret: value.trim() }));
+      toast({ title: "Webhook secret saved" });
+      close();
+    } catch (e) {
+      setProblem(toProblem(e));
+    } finally {
+      setPending(false);
+    }
+  };
+  if (!open) {
+    return (
+      <Button variant="ghost" size="sm" onClick={() => setOpen(true)}>
+        Use a secret from your git provider
+      </Button>
+    );
+  }
+  return (
+    <div className="space-y-2 rounded-lg border border-line px-3.5 py-3">
+      <p className="text-sm font-medium">Use a secret from your git provider</p>
+      <p className="text-[13px] text-muted">For example the signing token GitLab generates (whsec_…). It replaces the current secret. 16 to 200 characters.</p>
+      <Input mono type="password" autoComplete="off" spellCheck={false} aria-label="Webhook secret" value={value} onChange={(e) => setValue(e.target.value)} />
+      <ProblemAlert problem={problem} />
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" pending={pending} disabled={value.trim().length < 16} onClick={save}>
+          Save secret
+        </Button>
+        <Button size="sm" variant="secondary" onClick={close}>
+          Cancel
+        </Button>
+      </div>
     </div>
   );
 }

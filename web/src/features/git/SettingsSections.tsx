@@ -11,7 +11,7 @@ import type { Plan, TargetKind } from "./api";
 import { DetectionTable } from "./DetectionTable";
 import type { SettingsValues } from "./model";
 
-function SwitchRow({ form, name, label, help, disabled }: { form: UseFormReturn<SettingsValues>; name: "autoDeploy" | "autoInstallRuntime" | "applyStartCommand" | "webhook" | "previewsEnabled"; label: string; help: string; disabled?: boolean }) {
+function SwitchRow({ form, name, label, help, disabled }: { form: UseFormReturn<SettingsValues>; name: "autoDeploy" | "autoInstallRuntime" | "applyStartCommand" | "webhook" | "previewsEnabled" | "submodules" | "lfs"; label: string; help: string; disabled?: boolean }) {
   return (
     <div className="flex items-start justify-between gap-4 py-2">
       <div className="min-w-0">
@@ -92,6 +92,8 @@ export function BuildSection({ form, kind, plan, branches, disabled }: { form: U
       <div className="divide-y divide-line">
         <SwitchRow form={form} name="autoDeploy" label="Deploy automatically" help="A successful build of the production branch goes live at once. Off: the version is stored and you activate it." disabled={disabled} />
         <SwitchRow form={form} name="autoInstallRuntime" label="Install the Node.js version the repository asks for" help="npme downloads it when no installed version matches." disabled={disabled} />
+        <SwitchRow form={form} name="submodules" label="Fetch submodules" help="Submodules listed in .gitmodules are fetched at their commit (at most 50, 3 levels deep). Off: they are left out." disabled={disabled} />
+        <SwitchRow form={form} name="lfs" label="Fetch Git LFS files" help="Files stored with Git LFS are downloaded in place of their pointer files. Off: the pointer files are deployed." disabled={disabled} />
         {kind === "app" && (
           <SwitchRow form={form} name="applyStartCommand" label="Use the start command for the app" help="Writes the detected (or overridden) start command into the app's settings." disabled={disabled} />
         )}
