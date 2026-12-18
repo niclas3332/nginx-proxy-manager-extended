@@ -42,6 +42,16 @@ var errTooManyRedirects = errors.New("too many redirects")
 
 func failed(class string) Outcome { return Outcome{MS: -1, Error: class} }
 
+// failedConn is failed(classify(err)) plus the expiry of the server certificate when its verification failed.
+func failedConn(err error) Outcome {
+	out := failed(classify(err))
+	var ve *tls.CertificateVerificationError
+	if errors.As(err, &ve) && len(ve.UnverifiedCertificates) > 0 {
+		out.CertNotAfter = ve.UnverifiedCertificates[0].NotAfter
+	}
+	return out
+}
+
 func sinceMS(start time.Time) int { return int(time.Since(start) / time.Millisecond) }
 
 func (p *Prober) now() time.Time {
@@ -113,7 +123,7 @@ func (p *Prober) checkHTTP(ctx context.Context, c *HTTPConfig) Outcome {
 	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
-		return failed(classify(err))
+		return failedConn(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	out := Outcome{MS: sinceMS(start), StatusCode: resp.StatusCode}
@@ -127,11 +137,11 @@ func (p *Prober) checkHTTP(ctx context.Context, c *HTTPConfig) Outcome {
 	}
 	if c.Keyword != "" && c.Method != http.MethodHead {
 		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyRead))
-		if err != nil {
+		found := bytes.Contains(body, []byte(c.Keyword))
+		if err != nil && !found { // a keyword read before the error counts as found
 			out.Error = classify(err)
 			return out
 		}
-		found := bytes.Contains(body, []byte(c.Keyword))
 		switch {
 		case c.KeywordMode == "absent" && found:
 			out.Error = "keyword found"
@@ -181,7 +191,7 @@ func (p *Prober) checkCert(ctx context.Context, c *CertConfig) Outcome {
 	start := time.Now()
 	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(c.Host, strconv.Itoa(c.Port)))
 	if err != nil {
-		return failed(classify(err))
+		return failedConn(err)
 	}
 	defer func() { _ = conn.Close() }()
 	out := Outcome{MS: sinceMS(start)}

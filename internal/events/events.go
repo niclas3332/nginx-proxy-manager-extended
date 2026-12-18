@@ -51,6 +51,10 @@ type Event struct {
 	Time     time.Time         // zero = now
 }
 
+// QueueSize is the length of the publisher queue: Publish and Resolve never block, a full queue drops. 2048 holds
+// the down and up events of a mass outage of every monitor.
+const QueueSize = 2048
+
 // Publisher is what other packages use to raise and resolve events.
 type Publisher interface {
 	Publish(e Event)

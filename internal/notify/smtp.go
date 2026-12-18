@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net/textproto"
 	"strconv"
 	"time"
@@ -62,12 +63,35 @@ func sendSMTP(ctx context.Context, _ *sendEnv, ch Channel, m Message) error {
 	msg.SetMessageID()
 
 	// go-mail honours ctx only while dialling; after that a slow server holds the send for up to its 15 s
-	// timeout. Return when ctx ends (shutdown, send timeout); the send goroutine finishes on its own.
+	// timeout. Return when ctx ends (shutdown, send timeout) and close the connection, so the abandoned send
+	// cannot finish later (a duplicate when the delivery is sent again after a restart).
+	dialed := make(chan struct{})
 	done := make(chan error, 1)
-	go func() { done <- client.DialAndSendWithContext(ctx, msg) }()
+	go func() {
+		err := client.DialWithContext(ctx)
+		close(dialed)
+		if err != nil {
+			done <- fmt.Errorf("dial failed: %w", err)
+			return
+		}
+		if ctx.Err() != nil {
+			_ = client.Close()
+			done <- ctx.Err()
+			return
+		}
+		err = client.Send(msg)
+		if cerr := client.Close(); cerr != nil {
+			err = errors.Join(err, cerr)
+		}
+		done <- err
+	}()
 	select {
 	case err = <-done:
 	case <-ctx.Done():
+		go func() {
+			<-dialed
+			_ = client.Close()
+		}()
 		return ctx.Err()
 	}
 	if err == nil {

@@ -59,7 +59,6 @@ type Options struct {
 var ErrRateLimited = errors.New("too many test messages, wait a minute")
 
 const (
-	queueSize        = 256
 	maxNameLen       = 100
 	maxRuleChannels  = 20
 	maxSubscriptions = 20
@@ -111,6 +110,9 @@ type Service struct {
 
 	testMu sync.Mutex
 	tests  []time.Time // send times of the test messages of the last minute
+
+	warnMu sync.Mutex
+	warned map[string]time.Time // channel ID → time of the last "secrets cannot be read" warning
 }
 
 func New(o Options) *Service {
@@ -126,7 +128,7 @@ func New(o Options) *Service {
 	s := &Service{
 		st: o.Store, box: o.Box, audit: o.Audit, metrics: o.Metrics, hosts: o.Hosts, certs: o.Certs, release: o.Release,
 		loc: o.Location, version: o.Version, now: o.Now, log: o.Log,
-		queue: make(chan queued, queueSize), wake: make(chan struct{}, 1),
+		queue: make(chan queued, events.QueueSize), wake: make(chan struct{}, 1),
 	}
 	s.repo = NewRepo(o.Store, o.Box, o.Now)
 	s.env = &sendEnv{HTTP: newHTTPClient(), Now: o.Now, push: &pushEnv{keys: s.vapid, subject: s.pushSubject, repo: s.repo, db: o.Store.DB, log: o.Log}}
@@ -276,10 +278,24 @@ func channelDetails(c Channel) map[string]any {
 // secretsUnreadableText is the delivery error of a channel whose secrets cannot be opened.
 const secretsUnreadableText = "cannot read channel secrets"
 
+// warnUnreadable logs at most once per channel and hour.
 func (s *Service) warnUnreadable(c Channel) {
-	if c.secretsUnreadable {
-		s.log.Warn("the secrets of a notification channel cannot be read; enter them again", "channel", c.ID, "name", c.Name)
+	if !c.secretsUnreadable {
+		return
 	}
+	now := s.now()
+	s.warnMu.Lock()
+	last, seen := s.warned[c.ID]
+	if seen && now.Sub(last) < time.Hour {
+		s.warnMu.Unlock()
+		return
+	}
+	if s.warned == nil {
+		s.warned = map[string]time.Time{}
+	}
+	s.warned[c.ID] = now
+	s.warnMu.Unlock()
+	s.log.Warn("the secrets of a notification channel cannot be read; enter them again", "channel", c.ID, "name", c.Name)
 }
 
 // ListChannels returns every channel. A channel whose secrets cannot be read is listed without secret fields.

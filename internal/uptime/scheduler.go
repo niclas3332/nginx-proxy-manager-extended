@@ -29,6 +29,7 @@ type entry struct {
 	st               monitorState
 	cause            string // cause of the open incident
 	next             time.Time
+	grid             time.Time // while a retry is planned: the grid time it replaced (zero otherwise)
 	running          bool
 	idle             chan struct{} // closed when the running check ends
 	lastDownNotified time.Time     // memory only (Ruling 15)
@@ -51,9 +52,10 @@ func (e *entry) syncState() {
 }
 
 // scheduler keeps the state of every monitor in memory under one mutex (Ruling 5), runs the due checks on at most
-// maxWorkers goroutines and hands every change to the writer as a record. Records are queued under the mutex, so
-// the records of one monitor reach the writer in the order of the changes. The writer must run while the
-// scheduler runs, and stop after it.
+// maxWorkers goroutines and hands every change to the writer as a record. Records are collected in pending under
+// the mutex and handed to the writer by drain after the mutex is released (a full writer queue never blocks the
+// mutex); drain keeps their order, so the records of one monitor reach the writer in the order of the changes.
+// The writer must run while the scheduler runs, and stop after it.
 type scheduler struct {
 	// probe runs one check; tests replace it.
 	probe   func(ctx context.Context, m Monitor) Outcome
@@ -68,8 +70,11 @@ type scheduler struct {
 	workers sync.WaitGroup
 	wake    chan struct{}
 
-	mu     sync.Mutex
-	states map[string]*entry
+	mu      sync.Mutex
+	states  map[string]*entry
+	pending []record // records not yet handed to the writer; under mu
+
+	drainMu sync.Mutex // one drain at a time, so records reach the writer in order
 }
 
 func newScheduler(p *Prober, w *writer, met *metrics.Metrics, now func() time.Time, log *slog.Logger) *scheduler {
@@ -81,6 +86,28 @@ func newScheduler(p *Prober, w *writer, met *metrics.Metrics, now func() time.Ti
 }
 
 func (s *scheduler) stamp() time.Time { return time.UnixMilli(s.now().UnixMilli()).UTC() }
+
+// queue adds r to the records for the writer. s.mu is held; call drain after releasing it.
+func (s *scheduler) queue(r record) { s.pending = append(s.pending, r) }
+
+// drain hands the pending records to the writer, in order; it blocks while the writer queue is full. s.mu must not
+// be held.
+func (s *scheduler) drain() {
+	s.drainMu.Lock()
+	defer s.drainMu.Unlock()
+	for {
+		s.mu.Lock()
+		recs := s.pending
+		s.pending = nil
+		s.mu.Unlock()
+		if len(recs) == 0 {
+			return
+		}
+		for _, r := range recs {
+			s.w.enqueue(r)
+		}
+	}
+}
 
 func (s *scheduler) signal() {
 	select {
@@ -172,6 +199,7 @@ func (s *scheduler) load(ctx context.Context) error {
 // monitor, enabling resumes it.
 func (s *scheduler) upsert(m Monitor) {
 	now := s.stamp()
+	defer s.drain()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e := s.states[m.ID]
@@ -188,23 +216,26 @@ func (s *scheduler) upsert(m Monitor) {
 		e.syncState()
 		e.m.LastCheckAt, e.m.LastMS, e.m.LastError, e.m.CertNotAfter = old.LastCheckAt, old.LastMS, old.LastError, old.CertNotAfter
 		if soon := now.Add(m.Interval); m.Interval < old.Interval && soon.Before(e.next) {
-			e.next = soon
+			e.next, e.grid = soon, time.Time{}
 		}
 	}
 	s.applyPause(e, now)
 	s.signal()
 }
 
-// remove forgets the monitor; a running check of it is dropped and queued records find no row.
+// remove forgets the deleted monitor; a running check of it is dropped and queued records find no row. Its down
+// key is resolved, so the deduplication row of an open outage does not stay behind.
 func (s *scheduler) remove(id string) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	delete(s.states, id)
+	s.mu.Unlock()
+	s.w.pub.Resolve(events.MonitorDown, id)
 }
 
 // setHostDisabled pauses the managed monitors of the hosts in ids and resumes the others.
 func (s *scheduler) setHostDisabled(ids map[string]bool) {
 	now := s.stamp()
+	defer s.drain()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, e := range s.states {
@@ -227,12 +258,12 @@ func (s *scheduler) applyPause(e *entry, now time.Time) {
 		e.st, e.cause = monitorState{State: StatePaused, Since: now}, ""
 		e.syncState()
 		r.Monitor = e.m
-		s.w.enqueue(r)
+		s.queue(r)
 	case !e.paused() && e.st.State == StatePaused:
 		e.st = monitorState{State: StatePending, Since: now}
-		e.next = s.firstRun(now, e.m.Interval)
+		e.next, e.grid = s.firstRun(now, e.m.Interval), time.Time{}
 		e.syncState()
-		s.w.enqueue(record{Monitor: e.m})
+		s.queue(record{Monitor: e.m})
 	}
 }
 
@@ -293,8 +324,13 @@ func (s *scheduler) runDue(ctx context.Context) {
 	for i, e := range due {
 		defs[i] = e.m
 		e.running, e.idle = true, make(chan struct{})
-		// every interval from the planned time; missed slots are skipped
-		e.next = e.next.Add(e.m.Interval)
+		// every interval from the planned time; missed slots are skipped. A retry keeps the grid: the next check
+		// is the grid time it replaced.
+		if !e.grid.IsZero() {
+			e.next, e.grid = e.grid, time.Time{}
+		} else {
+			e.next = e.next.Add(e.m.Interval)
+		}
 		if !e.next.After(now) {
 			e.next = e.next.Add((now.Sub(e.next)/e.m.Interval + 1) * e.m.Interval)
 		}
@@ -325,6 +361,7 @@ func (s *scheduler) check(ctx context.Context, e *entry, m Monitor) {
 	o := s.probe(cctx, m)
 	cancel()
 
+	defer s.drain()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.endRun(e)
@@ -387,6 +424,7 @@ func (s *scheduler) checkNow(ctx context.Context, id string) (Result, Outcome, e
 	o := s.probe(cctx, m)
 	cancel()
 
+	defer s.drain()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.endRun(e)
@@ -435,6 +473,9 @@ func (s *scheduler) apply(e *entry, o Outcome, at time.Time) Result {
 		e.m.CertNotAfter = o.CertNotAfter.UTC()
 	}
 	if retry := at.Add(min(e.m.Interval, retryAfter)); st.State != StateDown && st.Failures > 0 && retry.Before(e.next) {
+		if e.grid.IsZero() {
+			e.grid = e.next
+		}
 		e.next = retry
 	}
 
@@ -452,7 +493,7 @@ func (s *scheduler) apply(e *entry, o Outcome, at time.Time) Result {
 		r.Result = &res
 	}
 	r.Monitor = e.m
-	s.w.enqueue(r)
+	s.queue(r)
 
 	if s.metrics != nil {
 		result := "failed"
@@ -471,6 +512,7 @@ func (s *scheduler) apply(e *entry, o Outcome, at time.Time) Result {
 // at least 15 minutes old (Ruling 15).
 func (s *scheduler) flapTick(_ context.Context) {
 	now := s.stamp()
+	defer s.drain()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, e := range s.states {
@@ -481,7 +523,7 @@ func (s *scheduler) flapTick(_ context.Context) {
 			continue
 		}
 		e.st.Notified, e.lastDownNotified = true, now
-		s.w.enqueue(record{
+		s.queue(record{
 			Monitor: e.m, NotifyID: e.st.IncidentID,
 			Resolve: [][2]string{{events.MonitorUp, e.m.ID}},
 			Publish: []events.Event{downEvent(e.m, e.st.Since, e.cause, now)},

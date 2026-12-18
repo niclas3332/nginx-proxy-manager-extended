@@ -130,7 +130,8 @@ func createAllowed(managed string, set Settings) bool {
 
 // reconcile makes the managed monitors follow the hosts (Rulings 6 and 7): it creates missing ones the settings
 // allow, updates the derived fields (the ID and the editable fields stay), deletes those of hosts that are gone or
-// no longer qualify (with results, rollups and incidents), turns status pages whose host is gone or no longer of
+// no longer qualify (with results, rollups and incidents), clears the host of user monitors whose host is gone
+// (except traffic checks), turns status pages whose host is gone or no longer of
 // kind status into drafts, and pauses the managed monitors of disabled hosts. Nothing of this is audited.
 func (s *Service) reconcile(ctx context.Context, st hosts.State) error {
 	s.mu.Lock()
@@ -181,6 +182,16 @@ func (s *Service) reconcileLocked(ctx context.Context, st hosts.State) error {
 		have := map[string]bool{}
 		for _, e := range existing {
 			if e.Managed == "" {
+				// A user monitor of a deleted host loses the host link (a traffic check needs its host and keeps it).
+				if _, ok := kinds[e.HostID]; e.HostID == "" || ok || e.Type == TypePassive {
+					continue
+				}
+				u := e.clone()
+				u.HostID = ""
+				if err := s.repo.UpdateMonitor(ctx, tx, &u); err != nil {
+					return err
+				}
+				upserts = append(upserts, u)
 				continue
 			}
 			k := managedKey(e.HostID, e.Managed)
