@@ -27,6 +27,7 @@ const (
 const (
 	flowTTL      = 10 * time.Minute
 	maxFlows     = 64
+	maxAddrFlows = 8 // open flows per client address (BeginFrom)
 	pendingTTL   = 5 * time.Minute
 	maxTOTPFails = 5 // wrong codes per pending login
 	maxPending   = 64
@@ -52,6 +53,7 @@ type flow struct {
 	next, userID          string
 	sessionID             string
 	issuer, clientID      string
+	addr                  string // client address key of BeginFrom; "" = not limited
 	created               time.Time
 }
 
@@ -80,6 +82,12 @@ func oauthConfig(p *oidc.Provider, cfg Config, secret, redirectURI string) *oaut
 // userID and sessionID (the session that starts it) for link flows. ErrUnavailable when OIDC is off, ErrProvider
 // when discovery fails.
 func (s *Service) Begin(ctx context.Context, kind FlowKind, redirectURI, next, userID, sessionID string) (authURL, flowCookie string, err error) {
+	return s.BeginFrom(ctx, "", kind, redirectURI, next, userID, sessionID)
+}
+
+// BeginFrom is Begin for a client address key (auth.IPKey; "" = not limited): ErrTooManyFlows when the address
+// already has 8 open flows, so unauthenticated starts of one address cannot push out the flows of others.
+func (s *Service) BeginFrom(ctx context.Context, addr string, kind FlowKind, redirectURI, next, userID, sessionID string) (authURL, flowCookie string, err error) {
 	cfg, secret, err := s.load(ctx)
 	if err != nil {
 		return "", "", err
@@ -92,13 +100,17 @@ func (s *Service) Begin(ctx context.Context, kind FlowKind, redirectURI, next, u
 		return "", "", fmt.Errorf("%w: %w", ErrProvider, err)
 	}
 	f := &flow{kind: kind, state: random(), nonce: random(), cookie: random(), verifier: oauth2.GenerateVerifier(),
-		redirectURI: redirectURI, next: next, userID: userID, sessionID: sessionID, issuer: cfg.Issuer, clientID: cfg.ClientID, created: s.now()}
+		redirectURI: redirectURI, next: next, userID: userID, sessionID: sessionID, issuer: cfg.Issuer, clientID: cfg.ClientID,
+		addr: addr, created: s.now()}
 	authURL = oauthConfig(p, cfg, secret, redirectURI).AuthCodeURL(f.state,
 		oauth2.S256ChallengeOption(f.verifier), oidc.Nonce(f.nonce))
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sweepLocked()
+	if addr != "" && s.addrFlowsLocked(addr) >= maxAddrFlows {
+		return "", "", ErrTooManyFlows
+	}
 	if len(s.flows) >= maxFlows { // drop the oldest
 		var oldest *flow
 		for _, o := range s.flows {
@@ -110,6 +122,17 @@ func (s *Service) Begin(ctx context.Context, kind FlowKind, redirectURI, next, u
 	}
 	s.flows[f.state] = f
 	return authURL, f.cookie, nil
+}
+
+// addrFlowsLocked counts the open flows of addr. s.mu is held.
+func (s *Service) addrFlowsLocked(addr string) int {
+	n := 0
+	for _, f := range s.flows {
+		if f.addr == addr {
+			n++
+		}
+	}
+	return n
 }
 
 // sweepLocked removes expired flows and pending TOTP logins. s.mu is held.
@@ -319,6 +342,16 @@ func (s *Service) TOTPUser(cookie string) (userID, linkID string, ok bool) {
 	}
 	p.inflight++
 	return p.userID, p.linkID, true
+}
+
+// TOTPRelease ends a code check of TOTPUser that could not be decided (internal error): the slot is free again and
+// no wrong code is counted.
+func (s *Service) TOTPRelease(cookie string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p, found := s.pending[cookie]; found {
+		p.inflight = max(p.inflight-1, 0)
+	}
 }
 
 // TOTPResult ends a held login after success (or when it can no longer finish); a wrong code ends it at the 5th.

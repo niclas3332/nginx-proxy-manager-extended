@@ -16,7 +16,7 @@ export function AppLoading() {
 
 /**
  * Layout of every page behind the login: loads the user, sends a 401 to /login?next=<this page> and, while the setup
- * wizard is in progress, every other page to /wizard.
+ * wizard is in progress, every other page (except /account and the OAuth consent page) to /wizard.
  */
 export function RequireAuth() {
   const me = useMe();
@@ -32,12 +32,13 @@ export function RequireAuth() {
       </div>
     );
   }
-  // While the setup wizard runs, every page except the wizard and the account page leads to it.
+  // The OAuth consent page is a standalone page, not part of the app shell; the wizard does not take it over, so a
+  // pending authorization request is not lost.
+  if (loc.pathname.startsWith("/oauth/")) return <Outlet />;
+  // While the setup wizard runs, every other page except the wizard and the account page leads to it.
   if (me.data.setup_wizard === "in_progress" && loc.pathname !== "/wizard" && loc.pathname !== "/account") {
     return <Navigate to="/wizard" replace />;
   }
-  // The OAuth consent page is a standalone page, not part of the app shell.
-  if (loc.pathname.startsWith("/oauth/")) return <Outlet />;
   return (
     <AppShell me={me.data}>
       <Outlet />

@@ -1384,15 +1384,16 @@ func socketClientIP(socket string, next http.Handler) http.Handler {
 
 // adminRequest marks a request on the admin socket as a request through the admin host (api.WithAdminRequest):
 // host = the request host (nginx $host) without port, origin = "https://" + X-Forwarded-Host (nginx $http_host,
-// keeps a published port other than 443) when its hostname equals host, else "https://<host>". Only the socket
-// chain uses it: on the admin port X-Forwarded-Host is never read.
+// keeps a published port other than 443; ":443" is dropped, so the issuer and resource strings have one form) when
+// its hostname equals host, else "https://<host>". Only the socket chain uses it: on the admin port X-Forwarded-Host
+// is never read.
 func adminRequest(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := hostnameOf(r.Host)
 		if host != "" {
 			origin := "https://" + host
 			if fh := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))); fh != "" && hostnameOf(fh) == host && validPort(fh) {
-				origin = "https://" + fh
+				origin = "https://" + strings.TrimSuffix(fh, ":443")
 			}
 			r = r.WithContext(api.WithAdminRequest(r.Context(), host, origin))
 		}

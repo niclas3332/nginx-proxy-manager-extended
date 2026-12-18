@@ -407,8 +407,13 @@ func registerOAuth(h huma.API, d Deps) {
 		if i < 0 {
 			return nil, notFound
 		}
-		// Like revoke-token: a caller cannot revoke a grant that has more than the caller has.
+		// Like revoke-token: a caller cannot revoke a grant that has more than the caller has. The check here serves
+		// the dry run; DeleteClient repeats it in the transaction of the delete.
 		p, _ := authz.FromContext(ctx)
+		exceeds := func() error {
+			return Err(http.StatusForbidden, "grant_exceeds_own", "A grant of this client has permissions that you do not have.",
+				"Delete the client with a session or a token that has all permissions of its grants (see GET /api/v1/tokens).")
+		}
 		tokens, err := d.Tokens.List(ctx)
 		if err != nil {
 			d.Log.Error("delete oauth client: list grants", "error", err)
@@ -421,9 +426,7 @@ func registerOAuth(h huma.API, d Deps) {
 			}
 			for _, g := range t.Grants {
 				if !p.Covers(g) {
-					return nil, Err(http.StatusForbidden, "grant_exceeds_own",
-						"A grant of this client has permissions that you do not have.",
-						"Delete the client with a session or a token that has all permissions of its grants (see GET /api/v1/tokens).")
+					return nil, exceeds()
 				}
 			}
 		}
@@ -432,10 +435,12 @@ func registerOAuth(h huma.API, d Deps) {
 		if in.DryRun {
 			return out, nil
 		}
-		revoked, err := d.OAuth.DeleteClient(ctx, in.ID)
+		revoked, err := d.OAuth.DeleteClient(ctx, in.ID, p.Covers)
 		switch {
 		case errors.Is(err, oauth.ErrClientNotFound):
 			return nil, notFound
+		case errors.Is(err, authz.ErrGrantExceedsOwn): // a grant created after the check above
+			return nil, exceeds()
 		case err != nil:
 			d.Log.Error("delete oauth client", "error", err)
 			return nil, internalError()

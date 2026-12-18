@@ -7,7 +7,7 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatDateTime } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
-import { useCrowdSecDecisions } from "./crowdsec";
+import { skipText, useCrowdSecDecisions } from "./crowdsec";
 
 function Decisions({ ip }: { ip: string }) {
   const q = useCrowdSecDecisions(ip);
@@ -39,7 +39,7 @@ function Decisions({ ip }: { ip: string }) {
                   {d.scenario}
                 </TD>
                 <TD className="text-[13px]">{formatDateTime(d.until)}</TD>
-                <TD className="text-[13px]">{d.applied ? "yes" : d.skip_reason || "no"}</TD>
+                <TD className="text-[13px]">{d.applied ? "yes" : d.skip_reason ? `no: ${skipText[d.skip_reason] ?? d.skip_reason}` : "no"}</TD>
               </TR>
             ))}
           </TBody>
@@ -59,7 +59,7 @@ export function CrowdSecDecisionsDialog() {
       <DialogTrigger asChild>
         <Button variant="secondary">Decisions</Button>
       </DialogTrigger>
-      <DialogContent title="CrowdSec decisions" description="Ban decisions at the CrowdSec Local API, newest first." className="max-w-4xl">
+      <DialogContent title="CrowdSec decisions" description="Decisions of the CrowdSec Local API, newest first. Only bans of addresses and ranges block requests." className="max-w-4xl">
         <form
           className="mb-4 flex gap-2"
           onSubmit={(e) => {

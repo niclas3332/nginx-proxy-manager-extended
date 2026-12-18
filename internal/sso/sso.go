@@ -30,6 +30,8 @@ var (
 	ErrNotLinked = errors.New("sso: identity not linked")
 	// ErrDiscovery: the discovery document of the issuer could not be loaded or does not match.
 	ErrDiscovery = errors.New("sso: discovery failed")
+	// ErrTooManyFlows: the address already has 8 open sign-in flows.
+	ErrTooManyFlows = errors.New("sso: too many open sign-in flows")
 )
 
 const (

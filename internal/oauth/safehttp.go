@@ -31,6 +31,7 @@ var blockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("198.18.0.0/15"),
 	netip.MustParsePrefix("240.0.0.0/4"),
 	netip.MustParsePrefix("::1/128"),
+	netip.MustParsePrefix("2001::/32"), // Teredo: a relay connects to the IPv4 address it carries
 	netip.MustParsePrefix("fc00::/7"),
 	netip.MustParsePrefix("fe80::/10"),
 }
@@ -61,7 +62,7 @@ func embeddedIPv4(a netip.Addr) (netip.Addr, bool) {
 }
 
 // publicAddr reports whether a may be dialled by the CIMD client: global unicast and in no blocked range, also in its
-// IPv4-mapped, IPv4-compatible, SIIT, NAT64 and 6to4 forms.
+// IPv4-mapped, IPv4-compatible, SIIT, NAT64 and 6to4 forms; Teredo addresses are never public.
 func publicAddr(a netip.Addr) bool {
 	a = a.WithZone("").Unmap()
 	if a.Is6() {

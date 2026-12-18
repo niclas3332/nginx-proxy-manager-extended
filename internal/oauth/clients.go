@@ -322,9 +322,10 @@ func (s *Service) ResolveClient(ctx context.Context, clientID string) (Client, *
 func (s *Service) Clients(ctx context.Context) ([]Client, error) { return s.listClients(ctx) }
 
 // DeleteClient deletes a stored client and revokes all its grants. Its pending authorization requests and codes are
-// dropped too. ErrClientNotFound when there is no row.
-func (s *Service) DeleteClient(ctx context.Context, id string) (revoked int, err error) {
-	revoked, found, err := s.deleteClient(ctx, id)
+// dropped too. ErrClientNotFound when there is no row; authz.ErrGrantExceedsOwn (nothing changed) when covers
+// (nil = no check) refuses a grant of an active grant of the client, checked in the same transaction as the delete.
+func (s *Service) DeleteClient(ctx context.Context, id string, covers func(authz.Grant) bool) (revoked int, err error) {
+	revoked, found, err := s.deleteClient(ctx, id, covers)
 	if err != nil {
 		return 0, err
 	}

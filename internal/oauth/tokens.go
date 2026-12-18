@@ -279,8 +279,11 @@ func (s *Service) issued(grantType string) {
 	}
 }
 
-// issueGrant creates the grant, its first access and refresh token and the client row in one transaction.
+// issueGrant creates the grant, its first access and refresh token and the client row in one transaction, under
+// grantMu with the count of the cap.
 func (s *Service) issueGrant(ctx context.Context, c *code, now time.Time) (TokenResponse, string, error) {
+	s.grantMu.Lock()
+	defer s.grantMu.Unlock()
 	tx, err := s.st.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return TokenResponse{}, "", err

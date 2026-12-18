@@ -116,7 +116,7 @@ func (c *Client) Stream(ctx context.Context, startup bool) (Stream, error) {
 	}
 	var out Stream
 	err := c.get(ctx, "/v1/decisions/stream?"+q, maxStreamBytes, func(dec *json.Decoder) error {
-		return decodeStream(dec, &out)
+		return decodeStream(dec, &out, startup)
 	})
 	if err != nil {
 		return Stream{}, err
@@ -175,9 +175,10 @@ func (c *Client) get(ctx context.Context, pathQuery string, limit int64, decode 
 	return nil
 }
 
-// decodeStream reads {"new": [...]|null, "deleted": [...]|null} one decision at a time. The LAPI always writes both
-// keys (null or [] when empty); an answer with neither is invalid, never an empty state.
-func decodeStream(dec *json.Decoder, out *Stream) error {
+// decodeStream reads {"new": [...]|null, "deleted": [...]|null} one decision at a time. The LAPI writes both keys
+// (null or [] when empty) in a startup answer, so a startup answer with neither is invalid, never an empty state; a
+// delta answer without changes may be {}.
+func decodeStream(dec *json.Decoder, out *Stream, startup bool) error {
 	if err := expectDelim(dec, '{'); err != nil {
 		return err
 	}
@@ -209,7 +210,7 @@ func decodeStream(dec *json.Decoder, out *Stream) error {
 	if err := expectDelim(dec, '}'); err != nil {
 		return err
 	}
-	if !seen {
+	if startup && !seen {
 		return errInvalid
 	}
 	return expectEOF(dec)

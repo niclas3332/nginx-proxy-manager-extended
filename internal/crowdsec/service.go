@@ -40,7 +40,8 @@ const (
 	maxBackoff   = 5 * time.Minute
 	eventAfter   = 5 * time.Minute // failing syncs this long publish crowdsec.lapi_unreachable
 	checkTimeout = 15 * time.Second
-	idleWait     = time.Minute // disabled or key rejected: local expiry runs, the LAPI is not asked
+	idleWait     = time.Minute   // disabled or key rejected: local expiry runs, the LAPI is not asked
+	fullResync   = 6 * time.Hour // a full sync this often, so deltas cannot drift (LAPI database recreated, cut answer)
 	settingsPath = "/settings#crowdsec"
 )
 
@@ -52,6 +53,9 @@ var ErrDisabled = errors.New("crowdsec disabled")
 
 // ErrRateLimited is returned by SyncNow above 6 calls per minute.
 var ErrRateLimited = errors.New("too many sync requests, wait a minute")
+
+// errKeyUnreadable: CrowdSec is on but the stored bouncer key cannot be opened (another master key, damaged value).
+var errKeyUnreadable = classError("bouncer key unreadable; save the key again")
 
 const (
 	syncNowLimit  = 6
@@ -131,8 +135,10 @@ type Service struct {
 	gen         uint64 // bumped by every saved settings change
 	force       bool   // SyncNow: a full sync now, also after a rejected key
 	tab         *table
-	synced      bool // the table holds the answer of a successful full sync
+	synced      bool      // the table holds the answer of a successful full sync
+	lastFull    time.Time // last successful full sync
 	needFull    bool
+	cancelSync  context.CancelFunc // ends the running LAPI request (SaveSettings)
 	keyRejected bool
 	failures    int
 	failSince   time.Time
@@ -177,7 +183,7 @@ func (s *Service) Load(ctx context.Context) error {
 	if !filepath.IsAbs(s.o.Dir) {
 		return errors.New("crowdsec: the block directory must be an absolute path")
 	}
-	set, key, err := s.read(ctx)
+	set, key, _, err := s.read(ctx)
 	if err != nil {
 		return err
 	}
@@ -232,26 +238,31 @@ func (s *Service) pruneKept() {
 	s.mu.Unlock()
 }
 
-// read returns the stored settings and the plain key ("" when none or unreadable).
-func (s *Service) read(ctx context.Context) (Settings, string, error) {
+// read returns the stored settings, the plain key ("" when none or unreadable) and whether the stored settings are
+// invalid (then the defaults, CrowdSec off, are returned).
+func (s *Service) read(ctx context.Context) (Settings, string, bool, error) {
 	set := DefaultSettings()
 	raw, ok, err := s.o.Store.KVGet(ctx, settingsKey)
 	if err != nil {
-		return Settings{}, "", fmt.Errorf("crowdsec: read settings: %w", err)
+		return Settings{}, "", false, fmt.Errorf("crowdsec: read settings: %w", err)
 	}
+	invalidStored := false
 	if ok {
 		var v Settings
 		if json.Unmarshal([]byte(raw), &v) != nil {
-			s.log.Error("crowdsec: the stored settings are invalid; CrowdSec is off until its settings are saved again")
+			invalidStored = true
 		} else if n, err := v.normalize(); err != nil {
-			s.log.Error("crowdsec: the stored settings are invalid; CrowdSec is off until its settings are saved again")
+			invalidStored = true
 		} else {
 			set = n
+		}
+		if invalidStored {
+			s.log.Error("crowdsec: the stored settings are invalid; CrowdSec is off until its settings are saved again")
 		}
 	}
 	sealed, ok, err := s.o.Store.KVGet(ctx, keyKey)
 	if err != nil {
-		return Settings{}, "", fmt.Errorf("crowdsec: read key: %w", err)
+		return Settings{}, "", false, fmt.Errorf("crowdsec: read key: %w", err)
 	}
 	key := ""
 	if ok && sealed != "" {
@@ -262,7 +273,7 @@ func (s *Service) read(ctx context.Context) (Settings, string, error) {
 			key = string(b)
 		}
 	}
-	return set, key, nil
+	return set, key, invalidStored, nil
 }
 
 func invalid(field, reason string) error { return &hosts.ValidationError{Field: field, Reason: reason} }
@@ -343,8 +354,15 @@ func InsecureTransport(u string) bool {
 
 // Settings returns the stored settings and whether a bouncer key is stored.
 func (s *Service) Settings(ctx context.Context) (Settings, bool, error) {
-	set, key, err := s.read(ctx)
-	return set, key != "", err
+	set, keySet, _, err := s.SettingsState(ctx)
+	return set, keySet, err
+}
+
+// SettingsState is Settings plus storedInvalid: the stored settings could not be read, CrowdSec is off until valid
+// settings are saved.
+func (s *Service) SettingsState(ctx context.Context) (set Settings, keySet, storedInvalid bool, err error) {
+	set, key, storedInvalid, err := s.read(ctx)
+	return set, key != "", storedInvalid, err
 }
 
 // SaveSettings validates v (Ruling 26) and the key (nil = keep, "" = clear, else replace), checks the LAPI with
@@ -359,7 +377,7 @@ func (s *Service) SaveSettings(ctx context.Context, v Settings, key *string, che
 	if key != nil && *key != "" && !validKey(strings.TrimSpace(*key)) {
 		return Settings{}, Settings{}, false, invalid("key", "must be 1 to 512 printable characters without spaces")
 	}
-	before, oldKey, err := s.read(ctx)
+	before, oldKey, _, err := s.read(ctx)
 	if err != nil {
 		return Settings{}, Settings{}, false, err
 	}
@@ -398,6 +416,9 @@ func (s *Service) SaveSettings(ctx context.Context, v Settings, key *string, che
 	s.mu.Lock()
 	s.set, s.key, s.loaded = after, newKey, true
 	s.gen++
+	if s.cancelSync != nil { // a request with the old settings would hold the change up to 60 s
+		s.cancelSync()
+	}
 	s.needFull, s.keyRejected, s.failures = true, false, 0
 	if after.Enabled && s.st.State == "off" {
 		s.st.State = "starting"
@@ -477,7 +498,8 @@ func (s *Service) MetricsState() metrics.CrowdSecState {
 }
 
 // Decisions lists the current decisions, newest (highest ID) first; ip "" = all, else the decisions that cover ip.
-// truncated reports that more than limit decisions match.
+// truncated reports that more than limit decisions match. With ip, a range decision that blocks other addresses but
+// never ip (a protected address) is shown as not applied with reason protected.
 func (s *Service) Decisions(ip string, limit int) (list []DecisionView, truncated bool) {
 	var addr netip.Addr
 	if ip != "" {
@@ -501,8 +523,12 @@ func (s *Service) Decisions(ip string, limit int) (list []DecisionView, truncate
 	list = make([]DecisionView, 0, len(ids))
 	for _, id := range ids {
 		x := s.tab.byID[id]
+		skip := x.skip
+		if skip == "" && addr.IsValid() && (builtinProtected(addr) || !s.blockable(addr)) {
+			skip = SkipProtected
+		}
 		list = append(list, DecisionView{ID: id, Origin: x.d.Origin, Scenario: x.d.Scenario, Scope: x.d.Scope, Value: x.d.Value,
-			Until: x.until.UnixMilli(), Applied: x.skip == "", SkipReason: x.skip})
+			Until: x.until.UnixMilli(), Applied: skip == "", SkipReason: skip})
 	}
 	s.mu.Unlock()
 	return list, truncated
@@ -564,7 +590,7 @@ func (s *Service) step(ctx context.Context) time.Duration {
 	s.mu.Lock()
 	if !s.loaded {
 		s.mu.Unlock()
-		set, key, err := s.read(ctx)
+		set, key, _, err := s.read(ctx)
 		if err != nil {
 			s.logError("crowdsec: reading the settings failed", err)
 			return idleWait
@@ -578,7 +604,7 @@ func (s *Service) step(ctx context.Context) time.Duration {
 	s.force = false
 	if !set.Enabled {
 		resolve := s.published
-		s.tab, s.synced, s.needFull, s.keyRejected, s.failures, s.failSince, s.published = newTable(), false, true, false, 0, time.Time{}, false
+		s.tab, s.synced, s.lastFull, s.needFull, s.keyRejected, s.failures, s.failSince, s.published = newTable(), false, time.Time{}, true, false, 0, time.Time{}, false
 		s.st = Status{State: "off", Skipped: map[string]int{}}
 		s.scopes = map[string]int{}
 		s.mu.Unlock()
@@ -597,7 +623,10 @@ func (s *Service) step(ctx context.Context) time.Duration {
 	s.cleared = false
 	poll := time.Duration(set.PollSeconds) * time.Second
 	ask := !s.keyRejected || force
-	full := s.needFull || force || !s.synced
+	full := s.needFull || force || !s.synced || s.now().Sub(s.lastFull) >= fullResync
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.cancelSync = cancel
 	s.mu.Unlock()
 
 	var (
@@ -606,17 +635,24 @@ func (s *Service) step(ctx context.Context) time.Duration {
 	)
 	switch {
 	case ask && key == "":
-		err = ErrKeyRejected // only an unreadable stored key gets here: no request without a key
+		err = errKeyUnreadable // only an unreadable stored key gets here: no request without a key
 	case ask:
 		c := &Client{BaseURL: set.LAPIURL, Key: key, Version: s.o.Version, Origins: set.Origins, HTTP: s.o.HTTP}
-		stream, err = c.Stream(ctx, full)
+		stream, err = c.Stream(sctx, full)
 		if ctx.Err() != nil {
 			return 0
 		}
 	}
 	now := s.now()
+	// A full answer becomes a new table before the lock is taken: the Run goroutine is the only writer of s.tab,
+	// so reading it here is safe, and Status, Decisions and the metrics scrape do not wait for the work.
+	var next *table
+	if ask && err == nil && full {
+		next = s.tab.replaced(stream.New, now)
+	}
 
 	s.mu.Lock()
+	s.cancelSync = nil
 	if s.gen != gen { // the settings changed during the request: start over with the new ones
 		s.mu.Unlock()
 		return 0
@@ -632,6 +668,7 @@ func (s *Service) step(ctx context.Context) time.Duration {
 	case err != nil:
 		class := ErrorClass(err)
 		rejected := errors.Is(err, ErrKeyRejected)
+		keyErr := rejected || errors.Is(err, errKeyUnreadable) // no request until the key changes
 		if s.st.State != "failing" || s.st.LastError != class {
 			s.log.Warn("crowdsec: the decision sync failed; the current blocks stay", "error", class)
 		}
@@ -641,20 +678,20 @@ func (s *Service) step(ctx context.Context) time.Duration {
 			s.failSince = now
 		}
 		s.st.LastSyncAt, s.st.State, s.st.LastError = now.UnixMilli(), "failing", class
-		s.keyRejected = rejected
-		if rejected {
+		s.keyRejected = keyErr
+		if keyErr {
 			wait = idleWait
 		} else {
 			wait = backoff(poll, s.failures)
 		}
-		if !s.published && (rejected || now.Sub(s.failSince) >= eventAfter) {
+		if !s.published && (keyErr || now.Sub(s.failSince) >= eventAfter) {
 			s.published = true
 			event = s.unreachableEvent(set.LAPIURL, class, rejected, now)
 		}
 		s.m.CrowdSecSync("failed")
 	default:
 		if full {
-			s.tab.replace(stream.New, now)
+			s.tab, s.lastFull = next, now
 		} else {
 			s.tab.delta(stream, now)
 		}
@@ -668,16 +705,17 @@ func (s *Service) step(ctx context.Context) time.Duration {
 	}
 	apply := s.synced // before the first successful full sync the files of the last run stay (fail closed)
 	fullFiles := full && ask && err == nil
-	var (
-		want  map[netip.Addr]struct{}
-		newly map[string]int
-	)
-	if apply {
-		s.tab.expire(now)
-		want, newly = s.tab.apply(s.blockable)
-		s.st.Decisions, s.st.Skipped, s.scopes = len(s.tab.byID), s.tab.skipped(), s.tab.scopes()
-	}
+	tab := s.tab
 	s.mu.Unlock()
+
+	var p plan
+	if apply {
+		p = tab.plan(now, s.blockable) // outside the lock, see above
+		s.mu.Lock()
+		tab.commit(p)
+		s.st.Decisions, s.st.Skipped, s.scopes = p.decisions, p.skipped, p.scopes
+		s.mu.Unlock()
+	}
 
 	if event != nil {
 		s.ev.Publish(*event)
@@ -685,11 +723,11 @@ func (s *Service) step(ctx context.Context) time.Duration {
 	if resolve {
 		s.ev.Resolve(events.CrowdSecLAPIUnreachable, "lapi")
 	}
-	for reason, n := range newly {
+	for reason, n := range p.newlySkipped {
 		s.m.CrowdSecSkipped(reason, n)
 	}
 	if apply {
-		s.writeFiles(want, fullFiles)
+		s.writeFiles(p.want, fullFiles)
 		s.mu.Lock()
 		s.st.Addresses = len(s.files)
 		s.mu.Unlock()

@@ -23,6 +23,7 @@ type CrowdSecSettingsBody struct {
 	Origins           []string `json:"origins" example:"[\"crowdsec\",\"CAPI\"]" doc:"Decision origins to pull: crowdsec, cscli, CAPI, lists, console; empty = all"`
 	KeySet            bool     `json:"key_set" doc:"True when a bouncer key is stored; the key is never returned"`
 	InsecureTransport bool     `json:"insecure_transport" doc:"True when lapi_url is http with a public host name or address: the key then crosses the network in plain text"`
+	StoredInvalid     bool     `json:"stored_invalid" doc:"true when the stored settings could not be read: CrowdSec is off until valid settings are saved; always false after a save"`
 }
 
 type crowdsecSettingsOutput struct{ Body CrowdSecSettingsBody }
@@ -50,7 +51,7 @@ type CrowdSecStatusBody struct {
 	State         string         `json:"state" doc:"off, starting (no sync yet), ok or failing (the current blocks stay)"`
 	LastSyncAt    time.Time      `json:"last_sync_at,omitzero" doc:"Last sync attempt; absent before the first"`
 	LastSuccessAt time.Time      `json:"last_success_at,omitzero" doc:"Last successful sync; absent before the first"`
-	LastError     string         `json:"last_error" doc:"Reason of the last failed sync: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response, bouncer key rejected or response too large; empty after a success"`
+	LastError     string         `json:"last_error" doc:"Reason of the last failed sync: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response, bouncer key rejected bouncer key unreadable; save the key again, or response too large; empty after a success"`
 	Decisions     int            `json:"decisions" doc:"Current decisions"`
 	Addresses     int            `json:"addresses" doc:"Blocked addresses (at most 100000)"`
 	Skipped       map[string]int `json:"skipped" doc:"Current decisions that block nothing, by reason: unsupported_type (not ban), unsupported_scope (not ip or range), invalid_value, range_too_large (IPv4 shorter than /24, IPv6 shorter than /120), protected (never blocked: loopback, trusted proxy, allow list, private network), limit (100000 addresses reached)"`
@@ -82,7 +83,7 @@ type crowdsecDecisionBody struct {
 	Scope      string    `json:"scope" example:"Ip"`
 	Value      string    `json:"value" example:"203.0.113.9"`
 	Until      time.Time `json:"until" doc:"When the decision ends"`
-	Applied    bool      `json:"applied" doc:"True when the decision blocks at least one address"`
+	Applied    bool      `json:"applied" doc:"True when the decision blocks at least one address; with ip, when it blocks that address (a protected address in a blocking range shows false with skip_reason protected)"`
 	SkipReason string    `json:"skip_reason" doc:"Why nothing is blocked (see skipped of the status); empty when applied"`
 }
 
@@ -117,9 +118,9 @@ func crowdsecStatusOf(s crowdsec.Status) CrowdSecStatusBody {
 	return b
 }
 
-func crowdsecSettingsOf(s crowdsec.Settings, keySet bool) CrowdSecSettingsBody {
+func crowdsecSettingsOf(s crowdsec.Settings, keySet, storedInvalid bool) CrowdSecSettingsBody {
 	return CrowdSecSettingsBody{Enabled: s.Enabled, LAPIURL: s.LAPIURL, PollSeconds: s.PollSeconds, Origins: orEmpty(s.Origins),
-		KeySet: keySet, InsecureTransport: crowdsec.InsecureTransport(s.LAPIURL)}
+		KeySet: keySet, InsecureTransport: crowdsec.InsecureTransport(s.LAPIURL), StoredInvalid: storedInvalid}
 }
 
 func registerCrowdSec(h huma.API, d Deps) {
@@ -152,12 +153,12 @@ func registerCrowdSec(h huma.API, d Deps) {
 		if d.CrowdSec == nil {
 			return nil, noCrowdSec()
 		}
-		s, keySet, err := d.CrowdSec.Settings(ctx)
+		s, keySet, storedInvalid, err := d.CrowdSec.SettingsState(ctx)
 		if err != nil {
 			d.Log.Error("read crowdsec settings", "error", err)
 			return nil, internalError()
 		}
-		return &crowdsecSettingsOutput{Body: crowdsecSettingsOf(s, keySet)}, nil
+		return &crowdsecSettingsOutput{Body: crowdsecSettingsOf(s, keySet, storedInvalid)}, nil
 	})
 
 	Register(h, huma.Operation{
@@ -209,7 +210,7 @@ func registerCrowdSec(h huma.API, d Deps) {
 				map[string]any{"before": before, "after": after, "key_changed": keyChanged})
 		}
 		out := &updateCrowdSecSettingsOutput{}
-		out.Body.CrowdSecSettingsBody, out.Body.DryRun = crowdsecSettingsOf(after, keySet), in.DryRun
+		out.Body.CrowdSecSettingsBody, out.Body.DryRun = crowdsecSettingsOf(after, keySet, false), in.DryRun
 		return out, nil
 	})
 

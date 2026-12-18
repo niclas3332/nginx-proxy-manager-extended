@@ -17,7 +17,7 @@ import { formatDateTime } from "../../lib/format";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
-import { insecureTransport, saveCrowdSecSettings, useCrowdSecSettings, useCrowdSecStatus, useSyncCrowdSec, type CrowdSecSettings, type CrowdSecStatus } from "./crowdsec";
+import { insecureTransport, saveCrowdSecSettings, skipText, useCrowdSecSettings, useCrowdSecStatus, useSyncCrowdSec, type CrowdSecSettings, type CrowdSecStatus } from "./crowdsec";
 import { CrowdSecDecisionsDialog } from "./CrowdSecDecisionsDialog";
 
 const origins = ["crowdsec", "cscli", "CAPI", "lists", "console"];
@@ -40,15 +40,6 @@ const toValues = (s: CrowdSecSettings): Values => ({
   key_action: "keep",
   key: "",
 });
-
-const skipText: Record<string, string> = {
-  unsupported_type: "not a ban",
-  unsupported_scope: "not an address or range",
-  invalid_value: "invalid value",
-  range_too_large: "range too large",
-  protected: "protected address",
-  limit: "limit reached",
-};
 
 function StatusLine({ s }: { s: CrowdSecStatus }) {
   const tone = s.state === "ok" ? "ok" : s.state === "failing" ? "danger" : "neutral";

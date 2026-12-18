@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 )
 
 // activeGrant is the SQL condition of an OAuth grant that is neither revoked nor expired (one ? = now in ms).
@@ -81,8 +83,11 @@ func (s *Service) listClients(ctx context.Context) ([]Client, error) {
 }
 
 // deleteClient revokes the client's grants, removes their access and refresh tokens and deletes the row, in one
-// transaction. found is false when there is no client row.
-func (s *Service) deleteClient(ctx context.Context, id string) (revoked int, found bool, err error) {
+// transaction. found is false when there is no client row. covers (nil = no check) must allow every grant of the
+// client's active grants, else authz.ErrGrantExceedsOwn and nothing changes; the check runs after the row is deleted
+// in the same transaction, so a grant created at the same moment is either seen by the check or created after the
+// delete (a new approval).
+func (s *Service) deleteClient(ctx context.Context, id string, covers func(authz.Grant) bool) (revoked int, found bool, err error) {
 	tx, err := s.st.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, false, err
@@ -94,6 +99,11 @@ func (s *Service) deleteClient(ctx context.Context, id string) (revoked int, fou
 	}
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return 0, false, err
+	}
+	if covers != nil {
+		if err := s.checkClientGrants(ctx, tx, id, covers); err != nil {
+			return 0, false, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, s.st.Rebind(
 		"DELETE FROM oauth_tokens WHERE grant_id IN (SELECT id FROM api_tokens WHERE kind = 'oauth' AND oauth_client_id = ?)"), id); err != nil {
@@ -110,6 +120,27 @@ func (s *Service) deleteClient(ctx context.Context, id string) (revoked int, fou
 		return 0, false, err
 	}
 	return int(n), true, tx.Commit()
+}
+
+// checkClientGrants returns authz.ErrGrantExceedsOwn when covers refuses a grant of an active grant of the client.
+func (s *Service) checkClientGrants(ctx context.Context, tx *sql.Tx, clientID string, covers func(authz.Grant) bool) error {
+	rows, err := tx.QueryContext(ctx, s.st.Rebind(
+		"SELECT g.scope, g.resource_kind, g.resource_id FROM token_grants g JOIN api_tokens t ON t.id = g.token_id "+
+			"WHERE t.oauth_client_id = ? AND "+activeGrant), clientID, s.now().UTC().UnixMilli())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var scope, kind, rid string
+		if err := rows.Scan(&scope, &kind, &rid); err != nil {
+			return err
+		}
+		if !covers(authz.Grant{Scope: authz.Scope(scope), Kind: authz.ResourceKind(kind), ID: rid}) {
+			return authz.ErrGrantExceedsOwn
+		}
+	}
+	return rows.Err()
 }
 
 // msTime converts unix ms to UTC; 0 stays the zero time.
@@ -246,8 +277,14 @@ const dcrPruneTo = 180
 // noGrant is the SQL condition of a client without a grant that is not revoked.
 const noGrant = "NOT EXISTS (SELECT 1 FROM api_tokens t WHERE t.kind = 'oauth' AND t.oauth_client_id = oauth_clients.id AND t.revoked_at IS NULL)"
 
-// prune deletes expired tokens and the tokens of revoked or expired grants, DCR clients without a grant after 24 h,
-// CIMD client rows without a grant, the oldest DCR clients without a grant down to 180 once there are 200, and expired
+// orphanGrant is the SQL condition of an active OAuth grant without an unused, unexpired refresh token (two ? = now in
+// ms): its client can never get a new access token (refresh token unused for 30 days, or its row is gone).
+const orphanGrant = "kind = 'oauth' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) AND NOT EXISTS (" +
+	"SELECT 1 FROM oauth_tokens o WHERE o.grant_id = api_tokens.id AND o.kind = 'refresh' AND o.used_at = 0 AND o.expires_at > ?)"
+
+// prune deletes expired tokens, revokes grants without a usable refresh token (they would stay listed and count to
+// the cap of 100), deletes the tokens of revoked or expired grants, DCR clients without a grant after 24 h, CIMD
+// client rows without a grant, the oldest DCR clients without a grant down to 180 once there are 200, and expired
 // state in memory (Rulings 14, 20).
 func (s *Service) prune(ctx context.Context) error {
 	now := s.now()
@@ -257,6 +294,7 @@ func (s *Service) prune(ctx context.Context) error {
 		args []any
 	}{
 		{"DELETE FROM oauth_tokens WHERE expires_at <= ?", []any{ms}},
+		{"UPDATE api_tokens SET revoked_at = ? WHERE " + orphanGrant, []any{ms, ms, ms}},
 		{"DELETE FROM oauth_tokens WHERE grant_id IN (SELECT id FROM api_tokens WHERE revoked_at IS NOT NULL OR (expires_at IS NOT NULL AND expires_at <= ?))", []any{ms}},
 		{"DELETE FROM oauth_clients WHERE kind = 'dcr' AND created_at <= ? AND " + noGrant, []any{now.Add(-24 * time.Hour).UnixMilli()}},
 		{"DELETE FROM oauth_clients WHERE kind = 'cimd' AND " + noGrant, nil},

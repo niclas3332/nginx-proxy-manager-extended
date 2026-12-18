@@ -8,6 +8,16 @@ export type CrowdSecSettings = components["schemas"]["CrowdSecSettingsBody"];
 export type CrowdSecSettingsInput = components["schemas"]["UpdateCrowdSecSettingsInputBody"];
 export type CrowdSecStatus = components["schemas"]["CrowdSecStatusBody"];
 
+/** Texts of the skip reasons of decisions that block nothing. */
+export const skipText: Record<string, string> = {
+  unsupported_type: "not a ban",
+  unsupported_scope: "not an address or range",
+  invalid_value: "invalid value",
+  range_too_large: "range too large",
+  protected: "protected address",
+  limit: "limit reached",
+};
+
 export function useCrowdSecSettings(enabled = true) {
   return useQuery({
     queryKey: qk.crowdsecSettings,

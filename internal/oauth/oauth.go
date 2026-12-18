@@ -5,6 +5,7 @@
 package oauth
 
 import (
+	"container/list"
 	"context"
 	"log/slog"
 	"net/http"
@@ -68,6 +69,10 @@ type Service struct {
 	requests  map[string]*Request // pending authorization requests by ID
 	codes     map[string]*code    // authorization codes by SHA-256 of the code
 
+	// grantMu makes the count of active grants and the insert of a new one one step (the cap of 100 holds also on
+	// Postgres, where two transactions could both count 99).
+	grantMu sync.Mutex
+
 	registrations *window // DCR per IP
 	authorizes    *window // authorize calls per IP
 	tokenFails    *window // failed token requests per IP
@@ -105,22 +110,27 @@ const (
 	authorizesPerMinute  = 20
 	tokenFailures        = 20
 	tokenFailWindow      = 15 * time.Minute
-	// maxWindowKeys bounds the memory of one limiter. A new address in a full table evicts the address whose last
-	// event is oldest; it is never refused for the table being full.
+	// maxWindowKeys bounds the memory of one limiter. A new address in a full table evicts the oldest address below
+	// its limit (insertion order), or the address whose last event is oldest when every address reached its limit; it
+	// is never refused for the table being full.
 	maxWindowKeys = 10000
 )
 
 // window counts events per client network (auth.IPKey) in a sliding window.
 type window struct {
-	mu        sync.Mutex
-	limit     int
-	per       time.Duration
-	hits      map[string][]time.Time
+	mu    sync.Mutex
+	limit int
+	per   time.Duration
+	hits  map[string][]time.Time
+	// open lists the keys of hits below the limit in insertion order (a key that reaches the limit leaves it), so a
+	// full table evicts its front without a scan and never a blocked key while an open one exists.
+	open      *list.List
+	openEl    map[string]*list.Element
 	lastSweep time.Time
 }
 
 func newWindow(limit int, per time.Duration) *window {
-	return &window{limit: limit, per: per, hits: map[string][]time.Time{}}
+	return &window{limit: limit, per: per, hits: map[string][]time.Time{}, open: list.New(), openEl: map[string]*list.Element{}}
 }
 
 // recent drops the entries of list that left the window.
@@ -131,32 +141,56 @@ func (w *window) recent(list []time.Time, now time.Time) []time.Time {
 	return list
 }
 
+// deleteLocked removes key; w.mu is held.
+func (w *window) deleteLocked(key string) {
+	delete(w.hits, key)
+	if e, ok := w.openEl[key]; ok {
+		w.open.Remove(e)
+		delete(w.openEl, key)
+	}
+}
+
 // sweepLocked drops addresses without an event in the window; w.mu is held.
 func (w *window) sweepLocked(now time.Time) {
 	for k, list := range w.hits {
 		if len(w.recent(list, now)) == 0 {
-			delete(w.hits, k)
+			w.deleteLocked(k)
 		}
 	}
 	w.lastSweep = now
 }
 
-// record appends one event of key; a new key in a full table evicts expired keys, then the key whose last event is
-// oldest. w.mu is held.
-func (w *window) record(key string, list []time.Time, now time.Time) {
-	if _, known := w.hits[key]; !known && len(w.hits) >= maxWindowKeys {
-		w.sweepLocked(now)
-		if len(w.hits) >= maxWindowKeys {
-			oldest, at := "", time.Time{}
-			for k, l := range w.hits {
-				if last := l[len(l)-1]; oldest == "" || last.Before(at) {
-					oldest, at = k, last
-				}
-			}
-			delete(w.hits, oldest)
+// evictLocked removes the oldest open key, else (every key reached its limit) the key whose last event is oldest;
+// w.mu is held.
+func (w *window) evictLocked() {
+	if e := w.open.Front(); e != nil {
+		w.deleteLocked(e.Value.(string))
+		return
+	}
+	oldest, at := "", time.Time{}
+	for k, l := range w.hits {
+		if last := l[len(l)-1]; oldest == "" || last.Before(at) {
+			oldest, at = k, last
 		}
 	}
-	w.hits[key] = append(list, now)
+	w.deleteLocked(oldest)
+}
+
+// record appends one event of key; a new key in a full table evicts one key first (evictLocked). w.mu is held.
+func (w *window) record(key string, list []time.Time, now time.Time) {
+	if _, known := w.hits[key]; !known && len(w.hits) >= maxWindowKeys {
+		w.evictLocked()
+	}
+	list = append(list, now)
+	w.hits[key] = list
+	e, open := w.openEl[key]
+	switch {
+	case len(list) >= w.limit && open:
+		w.open.Remove(e)
+		delete(w.openEl, key)
+	case len(list) < w.limit && !open:
+		w.openEl[key] = w.open.PushBack(key)
+	}
 }
 
 // check reports whether ip may act now; wait is the time until the next allowed event. add counts the event when it
@@ -178,7 +212,7 @@ func (w *window) check(ip string, now time.Time, add bool) (wait time.Duration, 
 	case add:
 		w.record(key, list, now)
 	case known && len(list) == 0:
-		delete(w.hits, key)
+		w.deleteLocked(key)
 	case known:
 		w.hits[key] = list
 	}

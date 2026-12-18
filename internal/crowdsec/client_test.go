@@ -123,3 +123,17 @@ func TestClient(t *testing.T) {
 		checkErr("down", c.Check(ctx), "connection failed")
 	})
 }
+
+// TestStreamEmptyDelta: a delta answer without changes may be {}, a startup answer may not (it would empty the
+// blocks).
+func TestStreamEmptyDelta(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{}`) }))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL, Key: testKey, Version: "test"}
+	if s, err := c.Stream(context.Background(), false); err != nil || len(s.New) != 0 || len(s.Deleted) != 0 {
+		t.Fatalf("delta {}: %+v %v", s, err)
+	}
+	if _, err := c.Stream(context.Background(), true); ErrorClass(err) != "invalid response" {
+		t.Fatalf("startup {}: %v", err)
+	}
+}

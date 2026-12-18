@@ -693,7 +693,7 @@ export interface paths {
         put?: never;
         /**
          * Start a sign-in with the OIDC provider
-         * @description Works only through the admin host while OIDC is on (else 409 oidc_unavailable). Returns the URL of the identity provider and sets the flow cookie; the provider sends the browser back to GET /api/v1/auth/oidc/callback. At most 10 starts per minute per address (429 too_many_attempts); 502 oidc_provider_error when the provider cannot be reached. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).
+         * @description Works only through the admin host while OIDC is on (else 409 oidc_unavailable). Returns the URL of the identity provider and sets the flow cookie; the provider sends the browser back to GET /api/v1/auth/oidc/callback. At most 10 starts per minute per address (429 too_many_attempts) and 8 open sign-ins per address (429 rate_limited, they end after 10 minutes); 502 oidc_provider_error when the provider cannot be reached. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).
          */
         post: operations["begin-oidc-login"];
         delete?: never;
@@ -5416,6 +5416,8 @@ export interface components {
              * @example 10
              */
             poll_seconds: number;
+            /** @description true when the stored settings could not be read: CrowdSec is off until valid settings are saved; always false after a save */
+            stored_invalid: boolean;
         };
         CrowdSecStatusBody: {
             /**
@@ -5434,7 +5436,7 @@ export interface components {
              * @description Current decisions
              */
             decisions: number;
-            /** @description Reason of the last failed sync: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response, bouncer key rejected or response too large; empty after a success */
+            /** @description Reason of the last failed sync: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response, bouncer key rejected bouncer key unreadable; save the key again, or response too large; empty after a success */
             last_error: string;
             /**
              * Format: date-time
@@ -5454,7 +5456,7 @@ export interface components {
             state: string;
         };
         CrowdsecDecisionBody: {
-            /** @description True when the decision blocks at least one address */
+            /** @description True when the decision blocks at least one address; with ip, when it blocks that address (a protected address in a blocking range shows false with skip_reason protected) */
             applied: boolean;
             /**
              * Format: int64
@@ -8851,7 +8853,7 @@ export interface components {
             decisions: number;
             /** @description true when no sync was started */
             dry_run: boolean;
-            /** @description Reason of the last failed sync: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response, bouncer key rejected or response too large; empty after a success */
+            /** @description Reason of the last failed sync: timeout, connection failed, TLS error, redirect not followed, HTTP <status>, invalid response, bouncer key rejected bouncer key unreadable; save the key again, or response too large; empty after a success */
             last_error: string;
             /**
              * Format: date-time
@@ -9162,6 +9164,8 @@ export interface components {
              * @example 10
              */
             poll_seconds: number;
+            /** @description true when the stored settings could not be read: CrowdSec is off until valid settings are saved; always false after a save */
+            stored_invalid: boolean;
         };
         UpdateErrorSettingsOutputBody: {
             /**

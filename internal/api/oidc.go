@@ -270,7 +270,8 @@ func registerOIDC(h huma.API, d Deps) {
 		Summary: "Start a sign-in with the OIDC provider", Tags: []string{"auth"},
 		Description: "Works only through the admin host while OIDC is on (else 409 oidc_unavailable). Returns the URL of the identity " +
 			"provider and sets the flow cookie; the provider sends the browser back to GET /api/v1/auth/oidc/callback. At most 10 " +
-			"starts per minute per address (429 too_many_attempts); 502 oidc_provider_error when the provider cannot be reached. " +
+			"starts per minute per address (429 too_many_attempts) and 8 open sign-ins per address (429 rate_limited, they end after " +
+			"10 minutes); 502 oidc_provider_error when the provider cannot be reached. " +
 			"Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).",
 	}, OpMeta{Public: true}, func(ctx context.Context, in *beginOIDCLoginInput) (*oidcRedirectOutput, error) {
 		_, redirectURI, err := d.oidcReady(ctx)
@@ -280,7 +281,7 @@ func registerOIDC(h huma.API, d Deps) {
 		if wait, ok := starts.take(limitKey(in.ip)); !ok {
 			return nil, tooManyAttempts(wait)
 		}
-		return d.beginOIDC(ctx, sso.FlowLogin, redirectURI, safeNext(in.Body.Next), "", "")
+		return d.beginOIDC(ctx, limitKey(in.ip), sso.FlowLogin, redirectURI, safeNext(in.Body.Next), "", "")
 	})
 
 	Register(h, huma.Operation{
@@ -305,7 +306,7 @@ func registerOIDC(h huma.API, d Deps) {
 			return nil, Err(http.StatusForbidden, "session_required", "This operation is only available to a logged-in user.",
 				"Log in with your username and password first.")
 		}
-		return d.beginOIDC(ctx, sso.FlowLink, redirectURI, "", p.UserID, sess.ID)
+		return d.beginOIDC(ctx, "", sso.FlowLink, redirectURI, "", p.UserID, sess.ID)
 	})
 
 	Register(h, huma.Operation{
@@ -360,6 +361,7 @@ func registerOIDC(h huma.API, d Deps) {
 			return fail("state_invalid", oidcStateInvalid())
 		}
 		if err != nil {
+			d.SSO.TOTPRelease(in.Cookie)
 			d.Log.Error("oidc totp: load link and user", "error", err)
 			return nil, internalError()
 		}
@@ -372,6 +374,7 @@ func registerOIDC(h huma.API, d Deps) {
 			d.SSO.TOTPResult(in.Cookie, true)
 			return nil, oidcStateInvalid()
 		case err != nil:
+			d.SSO.TOTPRelease(in.Cookie)
 			d.Log.Error("oidc totp: verify", "error", err)
 			return nil, internalError()
 		}
@@ -522,9 +525,15 @@ func discoveryClass(err error) string {
 	return "unknown error"
 }
 
-func (d Deps) beginOIDC(ctx context.Context, kind sso.FlowKind, redirectURI, next, userID, sessionID string) (*oidcRedirectOutput, error) {
-	authURL, cookie, err := d.SSO.Begin(ctx, kind, redirectURI, next, userID, sessionID)
+// beginOIDC starts a flow; addr is the client address key of an unauthenticated start ("" = not limited).
+func (d Deps) beginOIDC(ctx context.Context, addr string, kind sso.FlowKind, redirectURI, next, userID, sessionID string) (*oidcRedirectOutput, error) {
+	authURL, cookie, err := d.SSO.BeginFrom(ctx, addr, kind, redirectURI, next, userID, sessionID)
 	switch {
+	case errors.Is(err, sso.ErrTooManyFlows):
+		return nil, huma.ErrorWithHeaders(
+			Err(http.StatusTooManyRequests, "rate_limited", "This address already has 8 sign-ins in progress.",
+				"Finish a sign-in that is already open, or wait 10 minutes and try again."),
+			http.Header{"Retry-After": {"600"}})
 	case errors.Is(err, sso.ErrUnavailable):
 		return nil, oidcUnavailable("")
 	case errors.Is(err, sso.ErrProvider):
