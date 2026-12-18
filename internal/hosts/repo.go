@@ -110,6 +110,7 @@ type hostConfig struct {
 	Site           *SiteConfig
 	App            *AppConfig
 	DeployEndpoint bool `json:",omitempty"`
+	CrowdSecAppSec bool `json:",omitempty"`
 }
 
 const hostCols = "id, kind, name, enabled, config_json, snippet, access_list_id, network_json, proxy_profiles_json, certificate_id, tls_json, privacy, security_headers, created_at, updated_at"
@@ -143,7 +144,7 @@ func scanHost(sc scanner) (Host, error) {
 	}
 	h.Kind, h.Enabled = Kind(kind), enabled != 0
 	h.Domains, h.Proxy, h.Redirect, h.Stream = cfg.Domains, cfg.Proxy, cfg.Redirect, cfg.Stream
-	h.Site, h.App, h.DeployEndpoint = cfg.Site, cfg.App, cfg.DeployEndpoint
+	h.Site, h.App, h.DeployEndpoint, h.CrowdSecAppSec = cfg.Site, cfg.App, cfg.DeployEndpoint, cfg.CrowdSecAppSec
 	h.CreatedAt, h.UpdatedAt = fromMillis(created), fromMillis(updated)
 	return h, nil
 }
@@ -236,7 +237,7 @@ func (r *Repo) claimDomains(ctx context.Context, q DBTX, h *Host) error {
 
 func hostJSON(h *Host) (cfg, netw, profiles, tls string, err error) {
 	if cfg, err = toJSON(hostConfig{Domains: h.Domains, Proxy: h.Proxy, Redirect: h.Redirect, Stream: h.Stream,
-		Site: h.Site, App: h.App, DeployEndpoint: h.DeployEndpoint}); err != nil {
+		Site: h.Site, App: h.App, DeployEndpoint: h.DeployEndpoint, CrowdSecAppSec: h.CrowdSecAppSec}); err != nil {
 		return
 	}
 	if netw, err = toJSON(h.Network); err != nil {

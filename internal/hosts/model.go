@@ -59,7 +59,10 @@ type Host struct {
 	Privacy string
 	// SecurityHeaders is the security header preset nginx adds to every response: "" (none), basic or strict. Only
 	// proxy, site and app hosts.
-	SecurityHeaders      string
+	SecurityHeaders string
+	// CrowdSecAppSec checks every request with the CrowdSec AppSec component before it is served (proxy, site and app
+	// hosts; stored in config_json).
+	CrowdSecAppSec       bool
 	CreatedAt, UpdatedAt time.Time
 }
 

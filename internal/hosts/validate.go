@@ -305,6 +305,9 @@ func (h *Host) Validate() error {
 			return invalid("security_headers", "only proxy, site and app hosts send security headers")
 		}
 	}
+	if h.CrowdSecAppSec && !inList(string(h.Kind), "proxy", "site", "app") {
+		return invalid("crowdsec_appsec", "only proxy, site and app hosts can use CrowdSec AppSec")
+	}
 
 	// exactly the matching config
 	if (h.Kind == KindProxy) != (h.Proxy != nil) {

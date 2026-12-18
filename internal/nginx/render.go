@@ -55,6 +55,16 @@ type Options struct {
 	// CrowdSecBlockDir is the absolute directory of the CrowdSec marker files, checked right after BlockDir in the
 	// same server blocks (P16b Ruling 25). "" = no CrowdSec check.
 	CrowdSecBlockDir string
+	// BlockNetFile is the absolute path of the range file (geo $npme_block_net, written by npme before nginx starts),
+	// included in http{}; a request from a blocked range is closed with 444 like a marker file. "" = no range check.
+	BlockNetFile string
+	// CaptchaDir is the absolute directory of the CrowdSec captcha marker files: a request from an address with a file
+	// <CaptchaDir>/<$remote_addr> is answered by the captcha page from CaptchaSocket (proxy, site and app hosts).
+	// "" = no captcha check. CaptchaSocket is required with CaptchaDir.
+	CaptchaDir, CaptchaSocket string
+	// AppSecSocket is the absolute path of the AppSec unix socket: hosts with CrowdSecAppSec check every request
+	// through it (auth_request). Required for such a host.
+	AppSecSocket string
 	// HTTP3: nginx has the HTTP/3 module (nginx -V lists --with-http_v3_module). Every TLS server of a host with HTTP/2
 	// on (never the admin host) then also listens for QUIC on the HTTPS port and advertises it with Alt-Svc.
 	HTTP3 bool
@@ -87,7 +97,7 @@ var (
 
 // Validate checks the options as Render does. GenDir must be set (any absolute path of a generation).
 func (o Options) Validate() error {
-	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "SitesDir": o.SitesDir, "DeploySocket": o.DeploySocket, "AppsDir": o.AppsDir, "AppMarkerDir": o.AppMarkerDir, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir, "CrowdSecBlockDir": o.CrowdSecBlockDir} {
+	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "SitesDir": o.SitesDir, "DeploySocket": o.DeploySocket, "AppsDir": o.AppsDir, "AppMarkerDir": o.AppMarkerDir, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir, "CrowdSecBlockDir": o.CrowdSecBlockDir, "BlockNetFile": o.BlockNetFile, "CaptchaDir": o.CaptchaDir, "CaptchaSocket": o.CaptchaSocket, "AppSecSocket": o.AppSecSocket} {
 		if p != "" && !pathOptRe.MatchString(p) {
 			return fmt.Errorf("nginx options: %s contains characters that are not allowed in a config path", name)
 		}
@@ -125,6 +135,14 @@ func (o Options) Validate() error {
 	if o.CrowdSecBlockDir != "" && !filepath.IsAbs(o.CrowdSecBlockDir) {
 		return errors.New("nginx options: CrowdSecBlockDir must be an absolute path")
 	}
+	for name, p := range map[string]string{"BlockNetFile": o.BlockNetFile, "CaptchaDir": o.CaptchaDir, "CaptchaSocket": o.CaptchaSocket, "AppSecSocket": o.AppSecSocket} {
+		if p != "" && !filepath.IsAbs(p) {
+			return fmt.Errorf("nginx options: %s must be an absolute path", name)
+		}
+	}
+	if o.CaptchaDir != "" && o.CaptchaSocket == "" {
+		return errors.New("nginx options: CaptchaSocket is required with CaptchaDir")
+	}
 	if o.HTTPPort < 1 || o.HTTPPort > 65535 {
 		return errors.New("nginx options: HTTPPort must be between 1 and 65535")
 	}
@@ -153,6 +171,7 @@ type geoView struct {
 type mainView struct {
 	Options
 	ACMERoot       string
+	AppSec         string // always "": the default server has no AppSec check (shared acme template)
 	Geos           []geoView
 	TrustedProxies []string // union of the CIDRs of all enabled proxy profiles
 	// H3Guard are the domains of every rendered HTTP host without a QUIC listen (Options.HTTP3 only), joined for
@@ -215,7 +234,12 @@ type serverView struct {
 	TLS              *tlsView
 	BlockDir         string // "" = no block check (admin host)
 	CrowdSecBlockDir string // "" = no CrowdSec check (admin host)
-	DeploySocket     string // set for a host with a deploy endpoint: renders location = /api/deploy
+	BlockNet         bool   // check $npme_block_net (not on the admin host)
+	// CaptchaDir and CaptchaSocket: the CrowdSec captcha check and its location (proxy, site and app hosts).
+	CaptchaDir, CaptchaSocket string
+	// AppSec is the AppSec socket for a host with CrowdSecAppSec: auth_request to location = /.npme-appsec.
+	AppSec       string
+	DeploySocket string // set for a host with a deploy endpoint: renders location = /api/deploy
 	// SecurityHeaders are added at server level (never in a location: that would drop them, see the site template).
 	// HideDirective (proxy_hide_header or fastcgi_hide_header) removes the same headers from the upstream's answer,
 	// so a response never carries one twice; "" for hosts without an upstream (sites).
@@ -457,7 +481,16 @@ func (r *renderer) renderHost(h hosts.Host) error {
 		SecurityHeaders: securityHeaders[h.SecurityHeaders],
 	}
 	if h.Kind != hosts.KindAdmin { // a blocked owner must still reach the admin host to unblock
-		v.BlockDir, v.CrowdSecBlockDir = r.o.BlockDir, r.o.CrowdSecBlockDir
+		v.BlockDir, v.CrowdSecBlockDir, v.BlockNet = r.o.BlockDir, r.o.CrowdSecBlockDir, r.o.BlockNetFile != ""
+	}
+	if h.Kind == hosts.KindProxy || h.Kind == hosts.KindSite || h.Kind == hosts.KindApp {
+		v.CaptchaDir, v.CaptchaSocket = r.o.CaptchaDir, r.o.CaptchaSocket
+	}
+	if h.CrowdSecAppSec {
+		if r.o.AppSecSocket == "" {
+			return errors.New("nginx options: AppSecSocket is required for a host with CrowdSec AppSec")
+		}
+		v.AppSec = r.o.AppSecSocket
 	}
 	if r.o.IPv6 {
 		v.Listens = append(v.Listens, "[::]:"+strconv.Itoa(r.o.HTTPPort))
@@ -509,6 +542,10 @@ func (r *renderer) renderHost(h hosts.Host) error {
 	var clearAuth bool
 	if v.ACL, clearAuth, err = r.accessList(h); err != nil {
 		return err
+	}
+	if v.AppSec != "" && v.ACL != nil && v.ACL.Satisfy == "any" {
+		// with satisfy any an allowed AppSec check alone would grant access (skipping basic auth and the IP rules)
+		return &hosts.ValidationError{Field: "crowdsec_appsec", Reason: "cannot be combined with an access list that is satisfied by any rule (satisfy any)"}
 	}
 	if h.DeployEndpoint {
 		if r.o.DeploySocket == "" {

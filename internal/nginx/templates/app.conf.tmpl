@@ -8,6 +8,7 @@ server {
     set $npme_host "{{.ID}}";
 {{- template "guards" .}}
 {{template "acme" .}}
+{{- template "crowdsec" .}}
 {{- template "deploy" .}}
 {{- if not .Target}}
 
