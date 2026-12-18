@@ -1,0 +1,357 @@
+package crowdsec
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Alert push (P18 g3a #2): with machine credentials npme logs in at /v1/watchers/login and pushes every scanner auto
+// block as an alert with a ban decision (scenario npme/scanner), so the other bouncers of the LAPI block it too.
+// The scanner never waits: PushBlock only queues; a full queue drops the alert (counted).
+
+const (
+	alertScenario   = "npme/scanner"
+	alertQueueSize  = 1024
+	alertBatch      = 50
+	alertMaxTries   = 8
+	alertMaxBackoff = 5 * time.Minute
+	loginMargin     = time.Minute // log in again this long before the token expires
+	maxLoginBytes   = 64 << 10
+	maxAlertsBytes  = 1 << 20
+)
+
+// ErrMachineRejected is the class of a 401/403 answer of the watcher login.
+var ErrMachineRejected = classError("machine credentials rejected")
+
+type pendingAlert struct {
+	target   netip.Prefix
+	until    time.Time
+	patterns []string
+	at       time.Time
+	tries    int
+}
+
+// alertState is the queue and the login state of the alert push.
+type alertState struct {
+	queue chan pendingAlert
+
+	mu        sync.Mutex
+	token     string
+	expires   time.Time
+	state     string // ok | failing ("" before the first push)
+	lastError string
+	resetGen  uint64
+}
+
+func newAlertState() alertState { return alertState{queue: make(chan pendingAlert, alertQueueSize)} }
+
+// reset forgets the token: the machine credentials or the LAPI changed.
+func (a *alertState) reset() {
+	a.mu.Lock()
+	a.token, a.expires, a.state, a.lastError = "", time.Time{}, "", ""
+	a.resetGen++
+	a.mu.Unlock()
+}
+
+func (a *alertState) status() (string, string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.state == "" {
+		return "ok", ""
+	}
+	return a.state, a.lastError
+}
+
+// PushBlock queues an alert for a scanner auto block of target until until. It never blocks: without machine
+// credentials (or while CrowdSec is off) nothing is queued; a full queue drops the alert.
+func (s *Service) PushBlock(target netip.Prefix, until time.Time, patterns []string) {
+	s.mu.Lock()
+	on := s.set.Enabled && s.set.MachineID != "" && s.sec.machinePassword != ""
+	s.mu.Unlock()
+	if !on || !target.IsValid() {
+		return
+	}
+	select {
+	case s.alerts.queue <- pendingAlert{target: target, until: until, patterns: patterns, at: s.now()}:
+	default:
+		s.m.CrowdSecAlert("dropped", 1)
+	}
+}
+
+// RunAlerts sends queued alerts until ctx ends; failed sends are retried with backoff (at most 8 tries per alert,
+// expired blocks are dropped). Unsent alerts are dropped at shutdown.
+func (s *Service) RunAlerts(ctx context.Context) {
+	var (
+		pending []pendingAlert
+		next    time.Time // earliest next send after a failure
+	)
+	failures := 0
+	for {
+		var (
+			timer <-chan time.Time
+			t     *time.Timer
+		)
+		if len(pending) > 0 {
+			t = time.NewTimer(max(time.Until(next), 0))
+			timer = t.C
+		}
+		stop := func() {
+			if t != nil {
+				t.Stop()
+			}
+		}
+		select {
+		case <-ctx.Done():
+			stop()
+			s.m.CrowdSecAlert("dropped", len(pending))
+			return
+		case a := <-s.alerts.queue:
+			stop()
+			pending = append(pending, a)
+			continue
+		case <-timer:
+		}
+	drain:
+		for len(pending) < alertBatch*4 {
+			select {
+			case a := <-s.alerts.queue:
+				pending = append(pending, a)
+			default:
+				break drain
+			}
+		}
+		now := s.now()
+		pending = s.dropStale(pending, now)
+		if len(pending) == 0 {
+			failures = 0
+			continue
+		}
+		batch := pending[:min(alertBatch, len(pending))]
+		err := s.sendAlerts(ctx, batch, now)
+		if ctx.Err() != nil {
+			s.m.CrowdSecAlert("dropped", len(pending))
+			return
+		}
+		if err == nil {
+			s.m.CrowdSecAlert("sent", len(batch))
+			pending = pending[len(batch):]
+			failures = 0
+			s.alerts.mu.Lock()
+			s.alerts.state, s.alerts.lastError = "ok", ""
+			s.alerts.mu.Unlock()
+			continue
+		}
+		failures++
+		next = time.Now().Add(min(backoff(2*time.Second, failures), alertMaxBackoff))
+		s.m.CrowdSecAlert("failed", len(batch))
+		class := ErrorClass(err)
+		s.alerts.mu.Lock()
+		if s.alerts.state != "failing" || s.alerts.lastError != class {
+			s.log.Warn("crowdsec: pushing scanner blocks as alerts failed; retrying", "error", class)
+		}
+		s.alerts.state, s.alerts.lastError = "failing", class
+		s.alerts.mu.Unlock()
+		for i := range batch {
+			batch[i].tries++
+		}
+	}
+}
+
+// dropStale drops alerts whose block ended or that failed too often, and every alert while the push is off.
+func (s *Service) dropStale(l []pendingAlert, now time.Time) []pendingAlert {
+	s.mu.Lock()
+	on := s.set.Enabled && s.set.MachineID != "" && s.sec.machinePassword != ""
+	s.mu.Unlock()
+	out := l[:0]
+	dropped := 0
+	for _, a := range l {
+		if !on || a.tries >= alertMaxTries || (!a.until.IsZero() && !now.Before(a.until)) {
+			dropped++
+			continue
+		}
+		out = append(out, a)
+	}
+	s.m.CrowdSecAlert("dropped", dropped)
+	return out
+}
+
+// sendAlerts logs in when needed and posts the batch. A 401 forgets the token, so the next try logs in again.
+func (s *Service) sendAlerts(ctx context.Context, batch []pendingAlert, now time.Time) error {
+	s.mu.Lock()
+	set, password := s.set, s.sec.machinePassword
+	s.mu.Unlock()
+	c := &Client{BaseURL: set.LAPIURL, Version: s.o.Version, HTTP: s.o.HTTP}
+	s.alerts.mu.Lock()
+	token, expires, gen := s.alerts.token, s.alerts.expires, s.alerts.resetGen
+	s.alerts.mu.Unlock()
+	if token == "" || !now.Add(loginMargin).Before(expires) {
+		t, exp, err := c.Login(ctx, set.MachineID, password)
+		if err != nil {
+			if errors.Is(err, ErrKeyRejected) {
+				return ErrMachineRejected
+			}
+			return err
+		}
+		if exp.IsZero() {
+			exp = now.Add(time.Hour)
+		}
+		s.alerts.mu.Lock()
+		if s.alerts.resetGen == gen {
+			s.alerts.token, s.alerts.expires = t, exp
+		}
+		s.alerts.mu.Unlock()
+		token = t
+	}
+	err := c.PostAlerts(ctx, token, buildAlerts(batch, now))
+	if errors.Is(err, ErrKeyRejected) {
+		s.alerts.mu.Lock()
+		if s.alerts.resetGen == gen {
+			s.alerts.token = ""
+		}
+		s.alerts.mu.Unlock()
+		return ErrMachineRejected
+	}
+	return err
+}
+
+// alert is one alert of POST /v1/alerts (the required fields of the LAPI's Alert model).
+type alert struct {
+	Scenario        string          `json:"scenario"`
+	ScenarioHash    string          `json:"scenario_hash"`
+	ScenarioVersion string          `json:"scenario_version"`
+	Message         string          `json:"message"`
+	EventsCount     int             `json:"events_count"`
+	StartAt         string          `json:"start_at"`
+	StopAt          string          `json:"stop_at"`
+	Capacity        int             `json:"capacity"`
+	Leakspeed       string          `json:"leakspeed"`
+	Simulated       bool            `json:"simulated"`
+	Remediation     bool            `json:"remediation"`
+	Events          []any           `json:"events"`
+	Source          alertSource     `json:"source"`
+	Decisions       []alertDecision `json:"decisions"`
+}
+
+type alertSource struct {
+	Scope string `json:"scope"`
+	Value string `json:"value"`
+	IP    string `json:"ip,omitempty"`
+	Range string `json:"range,omitempty"`
+}
+
+type alertDecision struct {
+	Origin   string `json:"origin"`
+	Type     string `json:"type"`
+	Scope    string `json:"scope"`
+	Value    string `json:"value"`
+	Duration string `json:"duration"`
+	Scenario string `json:"scenario"`
+}
+
+// buildAlerts turns queued blocks into alerts: one ban decision each, for the rest of the block (at least a minute;
+// a block until unblocked is pushed for 30 days).
+func buildAlerts(batch []pendingAlert, now time.Time) []alert {
+	out := make([]alert, 0, len(batch))
+	for _, a := range batch {
+		dur := 30 * 24 * time.Hour
+		if !a.until.IsZero() {
+			dur = max(a.until.Sub(now), time.Minute)
+		}
+		dur = dur.Round(time.Second)
+		scope, value, src := "Ip", a.target.Addr().String(), alertSource{}
+		if a.target.Bits() != a.target.Addr().BitLen() {
+			scope, value = "Range", a.target.String()
+			src = alertSource{Scope: scope, Value: value, Range: value}
+		} else {
+			src = alertSource{Scope: scope, Value: value, IP: value}
+		}
+		msg := "npme scanner blocker blocked " + value
+		if len(a.patterns) > 0 {
+			msg += " (patterns: " + strings.Join(a.patterns[:min(3, len(a.patterns))], ", ") + ")"
+		}
+		at := a.at.UTC().Format(time.RFC3339)
+		out = append(out, alert{
+			Scenario: alertScenario, Message: msg, EventsCount: 1, StartAt: at, StopAt: at, Leakspeed: "0s",
+			Remediation: true, Events: []any{}, Source: src,
+			Decisions: []alertDecision{{Origin: "crowdsec", Type: TypeBan, Scope: scope, Value: value, Duration: dur.String(), Scenario: alertScenario}},
+		})
+	}
+	return out
+}
+
+// Login calls POST /v1/watchers/login and returns the JWT and its expiry. 401/403 → ErrKeyRejected.
+func (c *Client) Login(ctx context.Context, machineID, password string) (string, time.Time, error) {
+	body, _ := json.Marshal(map[string]any{"machine_id": machineID, "password": password, "scenarios": []string{alertScenario}})
+	var out struct {
+		Token  string `json:"token"`
+		Expire string `json:"expire"`
+	}
+	if err := c.post(ctx, "/v1/watchers/login", "", body, maxLoginBytes, &out); err != nil {
+		return "", time.Time{}, err
+	}
+	if out.Token == "" {
+		return "", time.Time{}, errInvalid
+	}
+	exp, _ := time.Parse(time.RFC3339, out.Expire)
+	return out.Token, exp, nil
+}
+
+// PostAlerts calls POST /v1/alerts with the JWT. 401/403 → ErrKeyRejected.
+func (c *Client) PostAlerts(ctx context.Context, token string, alerts []alert) error {
+	body, err := json.Marshal(alerts)
+	if err != nil {
+		return err
+	}
+	var ids []string
+	return c.post(ctx, "/v1/alerts", token, body, maxAlertsBytes, &ids)
+}
+
+// post sends a JSON body; token "" = no Authorization. A 2xx answer is decoded into out (an empty body is fine).
+func (c *Client) post(ctx context.Context, path, token string, body []byte, limit int64, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+path, bytes.NewReader(body))
+	if err != nil {
+		return errConnect
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "npme-bouncer/"+c.Version)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return classify(err)
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		return ErrKeyRejected
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		return errRedirect
+	case resp.StatusCode < 200 || resp.StatusCode > 299:
+		return classError("HTTP " + strconv.Itoa(resp.StatusCode))
+	}
+	b, err := io.ReadAll(&capReader{r: resp.Body, left: limit})
+	if err != nil {
+		if errors.Is(err, errTooLarge) {
+			return errTooLarge
+		}
+		return classify(err)
+	}
+	if len(bytes.TrimSpace(b)) == 0 {
+		return nil
+	}
+	if json.Unmarshal(b, out) != nil {
+		return errInvalid
+	}
+	return nil
+}

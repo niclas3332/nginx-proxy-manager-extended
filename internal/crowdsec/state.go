@@ -9,21 +9,36 @@ import (
 )
 
 // MaxAddresses is the most addresses CrowdSec blocks at once (Ruling 25); further decisions are skipped as "limit".
+// Captcha addresses count too.
 const MaxAddresses = 100000
+
+// MaxRanges is the most ranges CrowdSec blocks through the range file (ranges too large to expand, P18 g3a #6).
+const MaxRanges = 10000
+
+// Decision types npme applies.
+const (
+	TypeBan     = "ban"
+	TypeCaptcha = "captcha"
+)
 
 // Skip reasons of a decision that blocks no address.
 const (
-	SkipUnsupportedType  = "unsupported_type"  // not a ban
+	SkipUnsupportedType  = "unsupported_type"  // not a ban (a captcha while no captcha provider is set)
 	SkipUnsupportedScope = "unsupported_scope" // not ip or range (country, as, username, …)
 	SkipInvalidValue     = "invalid_value"     // value or duration does not parse
-	SkipRangeTooLarge    = "range_too_large"   // IPv4 shorter than /24, IPv6 shorter than /120
-	SkipProtected        = "protected"         // every address is never blocked (loopback, proxy profiles, allow list, private)
-	SkipLimit            = "limit"             // MaxAddresses reached
+	// SkipRangeTooLarge: a ban range shorter than IPv4 /16 or IPv6 /48; a captcha range shorter than IPv4 /24 or IPv6 /120
+	SkipRangeTooLarge = "range_too_large"
+	SkipProtected     = "protected" // every address is never blocked (loopback, proxy profiles, allow list, private)
+	SkipLimit         = "limit"     // MaxAddresses reached
 )
 
+// Ranges up to minV4Bits / minV6Bits are expanded into marker files; ban ranges down to netV4Bits / netV6Bits go to
+// the range file (an nginx reload), shorter ones are skipped.
 const (
 	minV4Bits = 24
 	minV6Bits = 120
+	netV4Bits = 16
+	netV6Bits = 48
 )
 
 // decision is one stored decision: the LAPI fields, the covered prefix (a single address has the full length), the
@@ -31,6 +46,8 @@ const (
 type decision struct {
 	d       Decision
 	prefix  netip.Prefix // invalid when static is set
+	net     bool         // prefix is too large to expand: a range of the range file (bans only)
+	captcha bool         // type captcha
 	until   time.Time
 	static  string // skip reason known from the decision itself
 	skip    string // skip reason of the last apply ("" = applied)
@@ -49,7 +66,8 @@ func newDecision(d Decision, now time.Time) (*decision, bool) {
 	} else {
 		x.until = now.Add(dur)
 	}
-	if !strings.EqualFold(d.Type, "ban") {
+	x.captcha = strings.EqualFold(d.Type, TypeCaptcha)
+	if !strings.EqualFold(d.Type, TypeBan) && !x.captcha {
 		x.static = SkipUnsupportedType
 		return x, true
 	}
@@ -66,7 +84,11 @@ func newDecision(d Decision, now time.Time) (*decision, bool) {
 	case !ok:
 		x.static = SkipInvalidValue
 	case (p.Addr().Is4() && p.Bits() < minV4Bits) || (p.Addr().Is6() && p.Bits() < minV6Bits):
-		x.static = SkipRangeTooLarge
+		if x.captcha || (p.Addr().Is4() && p.Bits() < netV4Bits) || (p.Addr().Is6() && p.Bits() < netV6Bits) {
+			x.static = SkipRangeTooLarge
+		} else {
+			x.prefix, x.net = p, true
+		}
 	default:
 		x.prefix = p
 	}
@@ -111,6 +133,21 @@ func each(p netip.Prefix, fn func(netip.Addr) bool) {
 // builtinProtected are addresses CrowdSec never blocks, whatever the Blocker says.
 func builtinProtected(a netip.Addr) bool {
 	return !a.IsValid() || a.IsLoopback() || a.IsUnspecified() || a.IsMulticast()
+}
+
+var builtinNets = []netip.Prefix{
+	netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("0.0.0.0/32"), netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("::1/128"), netip.MustParsePrefix("::/128"), netip.MustParsePrefix("ff00::/8"),
+}
+
+// builtinProtectedNet reports whether p holds an address of builtinProtected.
+func builtinProtectedNet(p netip.Prefix) bool {
+	for _, q := range builtinNets {
+		if q.Overlaps(p) {
+			return true
+		}
+	}
+	return false
 }
 
 // table is the decision state of one LAPI: every current decision by ID.
@@ -162,6 +199,8 @@ var keepFirst = []string{"cscli", "crowdsec", "console"}
 // plan is the outcome of an apply, computed from the table without changing it.
 type plan struct {
 	want         map[netip.Addr]struct{} // blocked addresses
+	captcha      map[netip.Addr]struct{} // addresses of captcha decisions (never one of want)
+	nets         []netip.Prefix          // ranges of the range file
 	dead         []int64                 // decisions whose local expiry has passed
 	changed      map[int64]string        // decisions whose skip reason changes, with the new one ("" = applied)
 	newlySkipped map[string]int          // decisions newly skipped, by reason (for the counter)
@@ -170,11 +209,21 @@ type plan struct {
 	decisions    int
 }
 
+// planOptions are the inputs of plan besides the table: which addresses and ranges may be blocked and whether
+// captcha decisions apply (a captcha provider is set).
+type planOptions struct {
+	blockable    func(netip.Addr) bool
+	blockableNet func(netip.Prefix) bool
+	captcha      bool
+}
+
 // plan decides which addresses are blocked: expired decisions are left out, the others go in order (origins of
-// keepFirst first, then lower ID = older first), every address the blockable function allows, at most MaxAddresses.
-// It only reads t: the Run goroutine is the only writer of the table, so it runs outside the service lock, and
-// commit stores the result under it.
-func (t *table) plan(now time.Time, blockable func(netip.Addr) bool) plan {
+// keepFirst first, then lower ID = older first), every address the blockable function allows, at most MaxAddresses
+// (bans and captchas together) and MaxRanges ranges. A ban wins over a captcha of the same address. It only reads t:
+// the Run goroutine is the only writer of the table, so it runs outside the service lock, and commit stores the
+// result under it.
+func (t *table) plan(now time.Time, o planOptions) plan {
+	blockable := o.blockable
 	type item struct {
 		id    int64
 		first bool
@@ -201,24 +250,46 @@ func (t *table) plan(now time.Time, blockable func(netip.Addr) bool) plan {
 		return cmp.Compare(a.id, b.id)
 	})
 	p.want = make(map[netip.Addr]struct{}, min(len(items), MaxAddresses))
+	p.captcha = map[netip.Addr]struct{}{}
+	seenNet := map[netip.Prefix]bool{}
 	for _, it := range items {
 		x := it.x
 		skip := x.static
-		if x.static == "" {
+		if skip == "" && x.captcha && !o.captcha {
+			skip = SkipUnsupportedType
+		}
+		switch {
+		case skip != "":
+		case x.net:
+			switch {
+			case builtinProtectedNet(x.prefix) || (o.blockableNet != nil && !o.blockableNet(x.prefix)):
+				skip = SkipProtected
+			case seenNet[x.prefix]:
+			case len(p.nets) >= MaxRanges:
+				skip = SkipLimit
+			default:
+				seenNet[x.prefix] = true
+				p.nets = append(p.nets, x.prefix)
+			}
+		default:
+			dst := p.want
+			if x.captcha {
+				dst = p.captcha
+			}
 			applied, allowed := false, false
 			each(x.prefix, func(a netip.Addr) bool {
 				if builtinProtected(a) || !blockable(a) {
 					return true
 				}
 				allowed = true
-				if _, ok := p.want[a]; ok {
+				if _, ok := dst[a]; ok {
 					applied = true
 					return true
 				}
-				if len(p.want) >= MaxAddresses {
+				if len(p.want)+len(p.captcha) >= MaxAddresses {
 					return false
 				}
-				p.want[a] = struct{}{}
+				dst[a] = struct{}{}
 				applied = true
 				return true
 			})
@@ -244,6 +315,11 @@ func (t *table) plan(now time.Time, blockable func(netip.Addr) bool) plan {
 			sc = "other"
 		}
 		p.scopes[sc]++
+	}
+	for a := range p.captcha {
+		if _, banned := p.want[a]; banned {
+			delete(p.captcha, a)
+		}
 	}
 	p.decisions = len(items)
 	return p
