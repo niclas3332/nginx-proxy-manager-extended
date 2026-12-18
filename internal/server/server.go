@@ -36,6 +36,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/gitsrc"
@@ -314,9 +315,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if err := scan.Load(ctx); err != nil {
 		log.Error("scanner: blocks are not applied (check NPME_RUN_DIR)", "dir", blockDir, "error", err)
 	}
-	// The CrowdSec block directory exists before nginx starts, with the mode of the scanner's (0700).
+	// The CrowdSec block directory exists before nginx starts, with the mode of the scanner's (0700). Load empties
+	// it while CrowdSec is off and keeps the files of the last run while it is on (fail closed until the first sync).
+	csSvc := crowdsec.New(crowdsec.Options{Store: st, Box: box, Dir: csBlockDir, Blocker: scan, Events: notifySvc, Metrics: m,
+		Version: version.Version, Now: now, Log: log})
 	if err := ensureSocketDir(csBlockDir); err != nil {
 		log.Error("crowdsec: the block directory cannot be created (check NPME_RUN_DIR)", "dir", csBlockDir, "error", err)
+	} else if err := csSvc.Load(ctx); err != nil {
+		log.Error("crowdsec: the block directory cannot be prepared", "dir", csBlockDir, "error", err)
 	}
 	// P16b Ruling 32: the identity services come after the scanner and the token store.
 	tokens := authz.NewTokens(st, now)
@@ -442,11 +448,13 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	m.RegisterSiteStorage(sitesSvc.StorageBytes)
 	m.RegisterBuilds(buildsSvc.QueueLength, buildsSvc.PreviewCounts)
 	m.RegisterSecurity(secSvc.FindingCounts, secSvc.LastSuccessSeconds)
+	m.RegisterCrowdSec(csSvc.MetricsState)
 	logUptimeReady(ctx, up, log)
 	errSet, _ := errs.Settings()
 	log.Info("error reporting ready", "storage", sink != nil, "spike_detection", errSet.SpikeDetection)
 	scanSet, _ := scan.Settings()
 	log.Info("scanner ready", "enabled", scanSet.Enabled, "active_blocks", scan.ActiveCount())
+	log.Info("crowdsec ready", "state", csSvc.Status().State)
 	logSitesReady(ctx, sitesSvc, log)
 	logAppsReady(ctx, appsSvc, log)
 	logBuildsReady(ctx, buildsSvc, appsSvc, log)
@@ -516,6 +524,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	bg.Go(func() { sweepSessions(bgCtx, sessions, loginIPs, now, log) })
 	bg.Go(func() { refreshAdminAccess(bgCtx, st, gate, log) })
 	bg.Go(func() { oauthSvc.Run(bgCtx) }) // hourly prune; stops before notify (it publishes events)
+	bg.Go(func() { csSvc.Run(bgCtx) })    // P16b Ruling 32: decision sync; stops before notify (it publishes events)
 	anWG.Go(func() { an.Run(anCtx) })
 	storeWG.Go(func() { errs.RunStore(storeCtx) })
 	prodWG.Go(func() { errs.Run(prodCtx) })

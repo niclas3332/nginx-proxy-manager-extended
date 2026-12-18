@@ -67,6 +67,9 @@ type Metrics struct {
 
 	oauthTokens *prometheus.CounterVec
 
+	crowdsecSyncs   *prometheus.CounterVec
+	crowdsecSkipped *prometheus.CounterVec
+
 	backupRuns        *prometheus.CounterVec
 	backupLastSuccess prometheus.Gauge
 	backupLastSize    prometheus.Gauge
@@ -211,6 +214,14 @@ func New() *Metrics {
 			Name: "npme_oauth_tokens_issued_total",
 			Help: "OAuth access and refresh token pairs issued for /mcp, by grant type (authorization_code, refresh_token).",
 		}, []string{"grant_type"}),
+		crowdsecSyncs: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_crowdsec_syncs_total",
+			Help: "Decision syncs with the CrowdSec Local API, by result (ok, failed).",
+		}, []string{"result"}),
+		crowdsecSkipped: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "npme_crowdsec_skipped_total",
+			Help: "CrowdSec decisions that block no address, counted when the reason is first seen, by reason.",
+		}, []string{"reason"}),
 		backupRuns: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "npme_backup_runs_total",
 			Help: "Finished backups by kind (manual, scheduled, pre_restore) and result (success, failed).",
@@ -248,6 +259,12 @@ func New() *Metrics {
 	}
 	for _, g := range []string{"authorization_code", "refresh_token"} {
 		m.oauthTokens.WithLabelValues(g)
+	}
+	for _, r := range []string{"ok", "failed"} {
+		m.crowdsecSyncs.WithLabelValues(r)
+	}
+	for _, r := range []string{"unsupported_type", "unsupported_scope", "invalid_value", "range_too_large", "protected", "limit"} {
+		m.crowdsecSkipped.WithLabelValues(r)
 	}
 	for _, r := range []string{"accepted", "ignored", "bad_signature", "unknown", "rate_limited"} {
 		m.gitWebhooks.WithLabelValues(r)
@@ -298,6 +315,7 @@ func New() *Metrics {
 		m.appRestarts, m.appBuilds, m.appGuardStops,
 		m.builds, m.buildDuration, m.gitPolls, m.gitWebhooks,
 		m.securityScans, m.oauthTokens,
+		m.crowdsecSyncs, m.crowdsecSkipped,
 	)
 	return m
 }
@@ -525,6 +543,46 @@ func (m *Metrics) RegisterBuilds(queueLen func() float64, previews func() map[st
 
 // OAuthTokenIssued counts one issued OAuth token pair: grant type authorization_code or refresh_token.
 func (m *Metrics) OAuthTokenIssued(grantType string) { m.oauthTokens.WithLabelValues(grantType).Inc() }
+
+// CrowdSecSync counts one decision sync with the CrowdSec LAPI: result ok or failed.
+func (m *Metrics) CrowdSecSync(result string) { m.crowdsecSyncs.WithLabelValues(result).Inc() }
+
+// CrowdSecSkipped counts n decisions that newly block no address for reason.
+func (m *Metrics) CrowdSecSkipped(reason string, n int) {
+	if n > 0 {
+		m.crowdsecSkipped.WithLabelValues(reason).Add(float64(n))
+	}
+}
+
+// CrowdSecState is what the CrowdSec gauges show: current decisions by scope (ip, range, other), blocked addresses
+// and the Unix time of the last successful sync (0 = never).
+type CrowdSecState struct {
+	Decisions   map[string]int
+	Addresses   int
+	LastSuccess float64
+}
+
+// RegisterCrowdSec adds npme_crowdsec_decisions{scope}, npme_crowdsec_blocked_addresses and
+// npme_crowdsec_last_success_timestamp_seconds; state runs at scrape time and must only read memory. A nil state
+// registers nothing. Call it at most once.
+func (m *Metrics) RegisterCrowdSec(state func() CrowdSecState) {
+	if state == nil {
+		return
+	}
+	dec := prometheus.NewDesc("npme_crowdsec_decisions", "Current CrowdSec decisions, by scope (ip, range, other).", []string{"scope"}, nil)
+	addrs := prometheus.NewDesc("npme_crowdsec_blocked_addresses", "Addresses blocked because of CrowdSec decisions.", nil, nil)
+	last := prometheus.NewDesc("npme_crowdsec_last_success_timestamp_seconds", "Unix time of the last successful CrowdSec sync (0 = never).", nil, nil)
+	m.reg.MustRegister(&funcCollector{desc: dec, collect: func(ch chan<- prometheus.Metric) {
+		st := state()
+		for _, scope := range []string{"ip", "range", "other"} {
+			ch <- prometheus.MustNewConstMetric(dec, prometheus.GaugeValue, float64(st.Decisions[scope]), scope)
+		}
+	}}, &funcCollector{desc: addrs, collect: func(ch chan<- prometheus.Metric) {
+		ch <- prometheus.MustNewConstMetric(addrs, prometheus.GaugeValue, float64(state().Addresses))
+	}}, &funcCollector{desc: last, collect: func(ch chan<- prometheus.Metric) {
+		ch <- prometheus.MustNewConstMetric(last, prometheus.GaugeValue, state().LastSuccess)
+	}})
+}
 
 // SecurityScan counts one vulnerability scan of a site or app: result ok or failed.
 func (m *Metrics) SecurityScan(result string) { m.securityScans.WithLabelValues(result).Inc() }
