@@ -26,6 +26,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/buildq"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/lockfile"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/runtimes"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
@@ -134,6 +135,9 @@ type DeployOptions struct {
 	SourceRef, Label string
 	Activate, DryRun bool
 	Prebuilt         bool
+	// Lockfiles are the lockfiles of a git build's commit tree (P15 Ruling 2b): non-nil (also empty) means the
+	// security scan uses them instead of the version's files. Only Prebuilt uploads carry them (ready at once).
+	Lockfiles []lockfile.File
 }
 
 // Deploy is the progress of the last upload, build, activation or restart of an app (Ruling 19). Stage is queued,
@@ -260,6 +264,7 @@ type Service struct {
 	previewRuns     map[string]*appRun     // previewKey → the supervisor of a preview
 
 	beforeDelete func(ctx context.Context, kind, id string) error // set once before serving (SetBeforeDelete)
+	lockHook     lockfile.Hook                                    // set once before serving (SetLockfileHook)
 
 	// heldUIDs are uid slots of deleted apps and previews whose processes or files are not gone yet: Create and new
 	// previews never pick them (Repo.held). Own mutex: freeUID asks with s.mu held.
@@ -272,6 +277,15 @@ type Service struct {
 // Call it before the service is used.
 func (s *Service) SetBeforeDelete(f func(ctx context.Context, kind, id string) error) {
 	s.beforeDelete = f
+}
+
+// SetLockfileHook sets the hook that hears of new production versions that are ready and of changes of the active
+// version (P15). nil means no hook. The hook never blocks. Call it before the service is used.
+func (s *Service) SetLockfileHook(h lockfile.Hook) {
+	if h == nil {
+		h = lockfile.NopHook{}
+	}
+	s.lockHook = h
 }
 
 func New(o Options) *Service {
@@ -304,7 +318,7 @@ func New(o Options) *Service {
 		runs: map[string]*appRun{}, busy: map[string]string{}, live: map[int]*liveInst{},
 		deploys: map[string]*Deploy{}, deployCh: map[string]chan struct{}{}, restartRequired: map[string]bool{},
 		modes: map[string]int{}, heavy: map[string]map[int]context.CancelCauseFunc{}, appLocks: map[string]*sync.Mutex{}, lingering: map[string]*Instance{},
-		previewRuns: map[string]*appRun{}, heldUIDs: map[int]bool{},
+		previewRuns: map[string]*appRun{}, heldUIDs: map[int]bool{}, lockHook: lockfile.NopHook{},
 	}
 	s.repo.held = s.uidHeld
 	s.opCtx, s.opCancel = context.WithCancel(context.Background())
@@ -1579,6 +1593,7 @@ func (s *Service) Delete(ctx context.Context, actor Actor, ref string, dryRun bo
 	for _, p := range previews {
 		_ = os.Remove(s.layout.PreviewMarkerPath(a.ID, p.Slug))
 	}
+	s.lockHook.TargetChanged(lockfile.KindApp, a.ID)
 	s.auditLog(ctx, actor, "app.deleted", a.ID, map[string]any{"before": appDetails(a)})
 	a.Env = publicEnv(a.Env)
 	return a, nil

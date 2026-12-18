@@ -20,6 +20,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/apps"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/gitsrc"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/lockfile"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/runtimes"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
@@ -72,11 +73,13 @@ type Target struct {
 
 // Handoff stores the packed output as a version of the target (Ruling 11). The tar must be read to its end, or the
 // call must return (the pipeline then fails the writer). An error for which the target service published its
-// *.deploy_failed already is marked with apps.MarkEventSent (the builds service then publishes none).
+// *.deploy_failed already is marked with apps.MarkEventSent (the builds service then publishes none). lockfiles are
+// the lockfiles of the commit tree for the security scan (P15): non-nil (also empty) for production builds, nil for
+// preview builds.
 type Handoff interface {
-	DeploySite(ctx context.Context, b Build, siteID string, tar io.Reader, activate bool) (versionID string, err error)
+	DeploySite(ctx context.Context, b Build, siteID string, tar io.Reader, activate bool, lockfiles []lockfile.File) (versionID string, err error)
 	// DeployApp uploads a prebuilt version and waits for the switch (WaitDeploy) when activate is set.
-	DeployApp(ctx context.Context, b Build, appID string, tar io.Reader, activate bool) (versionID string, err error)
+	DeployApp(ctx context.Context, b Build, appID string, tar io.Reader, activate bool, lockfiles []lockfile.File) (versionID string, err error)
 }
 
 // Pipeline runs one git build at a time (the caller holds the build slot).
@@ -162,6 +165,7 @@ type run struct {
 	ws              Workspace
 	wsReady         bool
 	nodeDir, phpDir string
+	lockfiles       []lockfile.File // of the commit tree; nil for preview builds
 
 	errTimeout, errDisk error
 }
@@ -259,6 +263,9 @@ func (r *run) execute(ctx context.Context, remote gitsrc.Remote) (Stage, error) 
 	if err != nil {
 		return StageFetch, err
 	}
+	if r.b.PreviewSlug == "" {
+		r.readLockfiles(snap.FS, plan)
+	}
 	if s, ok := readText(snap.FS, ".gitattributes"); ok && strings.Contains(s, "filter=lfs") {
 		r.log.Note(StageFetch, "note: Git LFS is not supported; LFS files are deployed as pointer files")
 	}
@@ -343,6 +350,22 @@ func (r *run) execute(ctx context.Context, remote gitsrc.Remote) (Stage, error) 
 	return r.packAndDeploy(ctx, target)
 }
 
+// readLockfiles reads the lockfiles of the commit tree in the plan's root and install folders for the security scan
+// (P15 Ruling 2b): the build source is deleted after the build and a static output has none. A problem is one npme
+// log line and never fails the build.
+func (r *run) readLockfiles(fsys fs.FS, plan Plan) {
+	files, infos, err := lockfile.FindFS(fsys, plan.RootDir, plan.InstallDir)
+	if err != nil {
+		r.log.Note(StageFetch, "lockfiles: %v", err)
+	}
+	for _, in := range infos {
+		if in.Error != "" {
+			r.log.Note(StageFetch, "lockfiles: %s: %s", in.Path, in.Error)
+		}
+	}
+	r.lockfiles = files
+}
+
 // checkRuntimeKind fails an app build whose plan needs the other runtime (Ruling 8).
 func (r *run) checkRuntimeKind() error {
 	if r.t.Kind != TargetApp {
@@ -386,7 +409,7 @@ func (r *run) deployTree(ctx context.Context, snap *gitsrc.Snapshot) (Stage, err
 		pw.CloseWithError(err)
 		done <- err
 	}()
-	vid, herr := r.p.Handoff.DeploySite(ctx, r.b, r.t.ID, pr, r.activate())
+	vid, herr := r.p.Handoff.DeploySite(ctx, r.b, r.t.ID, pr, r.activate(), r.lockfiles)
 	pr.CloseWithError(errHandoffEnded)
 	eerr := <-done
 	r.skippedNotes(stats)
@@ -794,9 +817,9 @@ func (r *run) packAndDeploy(ctx context.Context, target string) (Stage, error) {
 	var vid string
 	var herr error
 	if r.t.Kind == TargetApp {
-		vid, herr = r.p.Handoff.DeployApp(ctx, r.b, r.t.ID, pr, r.activate())
+		vid, herr = r.p.Handoff.DeployApp(ctx, r.b, r.t.ID, pr, r.activate(), r.lockfiles)
 	} else {
-		vid, herr = r.p.Handoff.DeploySite(ctx, r.b, r.t.ID, pr, r.activate())
+		vid, herr = r.p.Handoff.DeploySite(ctx, r.b, r.t.ID, pr, r.activate(), r.lockfiles)
 	}
 	var perr error
 	packFirst := false

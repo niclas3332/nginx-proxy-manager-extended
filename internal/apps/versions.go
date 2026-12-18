@@ -17,6 +17,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/lockfile"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 )
@@ -237,6 +238,9 @@ func (s *Service) upload(ctx context.Context, actor Actor, ref string, o DeployO
 	if err := s.repo.UpdateVersion(ctx, s.st.DB, v); err != nil {
 		s.removeVersionFiles(ctx, a, vid)
 		return Version{}, err
+	}
+	if !build {
+		s.versionReady(a, v, o.Lockfiles)
 	}
 	s.auditLog(ctx, actor, "app.version_deployed", a.ID, map[string]any{
 		"version_id": v.ID, "number": v.Number, "source": string(v.Source), "source_ref": v.SourceRef, "label": v.Label,
@@ -493,12 +497,26 @@ func (s *Service) runBuild(j buildJob) {
 		s.finishDeploy(a.ID, v.ID, exitErr)
 		return
 	}
+	s.versionReady(a, v, nil)
 	s.prune(ctx, a.ID)
 	if j.activate {
 		handed = s.goSwitch(a.ID, v.ID, switchActivate, j.actor, j.release)
 		return
 	}
 	s.finishDeploy(a.ID, v.ID, nil)
+}
+
+// versionReady tells the lockfile hook about a version that became ready (P15). Preview versions are never reported
+// (P15 Ruling 1). The version's app folder is read only when the deploy brought no lockfiles of its own.
+func (s *Service) versionReady(a App, v Version, lockfiles []lockfile.File) {
+	if v.PreviewSlug != "" {
+		return
+	}
+	info := lockfile.VersionInfo{TargetKind: lockfile.KindApp, TargetID: a.ID, VersionID: v.ID, Files: lockfiles}
+	if lockfiles == nil {
+		info.Dir = filepath.Join(s.layout.VersionDir(a.ID, v.ID), "app")
+	}
+	s.lockHook.VersionReady(info)
 }
 
 // build runs the build command of a in version v's app folder.

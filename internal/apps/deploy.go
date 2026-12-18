@@ -9,6 +9,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/lockfile"
 )
 
 type switchKind int
@@ -258,8 +259,13 @@ func (s *Service) doSwitch(appID, vid string, kind switchKind, actor Actor) (err
 }
 
 // store writes the switch to vid (not for a restart), the instance port (0: unchanged) and an empty stop reason in one
-// ChangeApps (nginx follows). It never writes the desired state, so a Start or Stop stored meanwhile stays.
+// ChangeApps (nginx follows). It never writes the desired state, so a Start or Stop stored meanwhile stays. A switch
+// tells the lockfile hook also when ChangeApps failed: the row may be committed although nginx did not reload (P15
+// preflight R12; the security worker compares the versions).
 func (s *Service) store(ctx context.Context, a App, vid string, kind switchKind, port int) error {
+	if kind != switchRestart {
+		defer s.lockHook.TargetChanged(lockfile.KindApp, a.ID)
+	}
 	return s.hosts.ChangeApps(ctx, "app "+a.Name+" deploy", func(ctx context.Context, tx *sql.Tx, _ hosts.State) error {
 		cur, err := s.repo.Get(ctx, tx, a.ID)
 		if err != nil {

@@ -19,6 +19,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/lockfile"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
@@ -164,7 +165,7 @@ type buildHandoff struct {
 	tmp   string
 }
 
-func (h buildHandoff) DeploySite(ctx context.Context, b builds.Build, siteID string, tar io.Reader, activate bool) (string, error) {
+func (h buildHandoff) DeploySite(ctx context.Context, b builds.Build, siteID string, tar io.Reader, activate bool, lockfiles []lockfile.File) (string, error) {
 	f, size, sum, err := h.spool(tar)
 	if err != nil {
 		return "", err
@@ -172,7 +173,7 @@ func (h buildHandoff) DeploySite(ctx context.Context, b builds.Build, siteID str
 	defer removeSpool(f)
 	res, _, err := h.sites.DeployFile(ctx, sites.Actor{Principal: buildPrincipal(b), IP: "local"}, siteID, f, size, sum,
 		sites.DeployOptions{Source: sites.SourceGit, SourceRef: b.Commit.SHA, Label: buildLabel(b),
-			Activate: activate && b.PreviewSlug == "", PreviewSlug: b.PreviewSlug})
+			Activate: activate && b.PreviewSlug == "", PreviewSlug: b.PreviewSlug, Lockfiles: lockfiles})
 	if err != nil {
 		return "", err
 	}
@@ -184,7 +185,7 @@ func (h buildHandoff) DeploySite(ctx context.Context, b builds.Build, siteID str
 	return res.Version.ID, nil
 }
 
-func (h buildHandoff) DeployApp(ctx context.Context, b builds.Build, appID string, tar io.Reader, activate bool) (string, error) {
+func (h buildHandoff) DeployApp(ctx context.Context, b builds.Build, appID string, tar io.Reader, activate bool, lockfiles []lockfile.File) (string, error) {
 	f, size, sum, err := h.spool(tar)
 	if err != nil {
 		return "", err
@@ -199,7 +200,7 @@ func (h buildHandoff) DeployApp(ctx context.Context, b builds.Build, appID strin
 		}
 		return v.ID, nil
 	}
-	o.Activate = activate
+	o.Activate, o.Lockfiles = activate, lockfiles // previews above never pass lockfiles (P15 Ruling 1)
 	v, err := h.apps.UploadFile(ctx, actor, appID, f, size, sum, o)
 	if err != nil || !activate {
 		return v.ID, err // apps.EventSent tells whether apps published app.deploy_failed

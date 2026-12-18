@@ -19,6 +19,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/apps"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/gitsrc"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/lockfile"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/runtimes"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
 )
@@ -113,15 +114,16 @@ func (f *fakeSandbox) buildSpecs() []sandbox.Spec {
 }
 
 type fakeHandoff struct {
-	calls    int
-	kind     TargetKind
-	activate bool
-	files    map[string]string
+	calls     int
+	kind      TargetKind
+	activate  bool
+	files     map[string]string
+	lockfiles []lockfile.File
 }
 
-func (h *fakeHandoff) take(kind TargetKind, r io.Reader, activate bool) (string, error) {
+func (h *fakeHandoff) take(kind TargetKind, r io.Reader, activate bool, lockfiles []lockfile.File) (string, error) {
 	h.calls++
-	h.kind, h.activate, h.files = kind, activate, map[string]string{}
+	h.kind, h.activate, h.files, h.lockfiles = kind, activate, map[string]string{}, lockfiles
 	tr := tar.NewReader(r)
 	for {
 		hdr, err := tr.Next()
@@ -141,12 +143,12 @@ func (h *fakeHandoff) take(kind TargetKind, r io.Reader, activate bool) (string,
 	}
 }
 
-func (h *fakeHandoff) DeploySite(_ context.Context, _ Build, _ string, r io.Reader, activate bool) (string, error) {
-	return h.take(TargetSite, r, activate)
+func (h *fakeHandoff) DeploySite(_ context.Context, _ Build, _ string, r io.Reader, activate bool, lockfiles []lockfile.File) (string, error) {
+	return h.take(TargetSite, r, activate, lockfiles)
 }
 
-func (h *fakeHandoff) DeployApp(_ context.Context, _ Build, _ string, r io.Reader, activate bool) (string, error) {
-	return h.take(TargetApp, r, activate)
+func (h *fakeHandoff) DeployApp(_ context.Context, _ Build, _ string, r io.Reader, activate bool, lockfiles []lockfile.File) (string, error) {
+	return h.take(TargetApp, r, activate, lockfiles)
 }
 
 type fakeRuntimes struct {
@@ -455,6 +457,31 @@ func TestPipeline(t *testing.T) {
 		}
 		if e.sb.swept != 0 {
 			t.Error("an app uid was swept")
+		}
+	})
+
+	t.Run("lockfiles", func(t *testing.T) {
+		// A monorepo: the lockfile is at the repository root, the site in apps/web.
+		e := newPipeEnv(t, files("pnpm-lock.yaml", "lockfileVersion: '9.0'\n",
+			"apps/web/package.json", `{"scripts":{"build":"vite build"},"devDependencies":{"vite":"7"}}`, "apps/web/index.html", "<h1>web</h1>"))
+		root := "apps/web"
+		e.src.Build.RootDir = &root
+		e.sb.build = buildDist
+		res := e.run(ctx, "b-lock")
+		if res.Status != StatusSucceeded || len(e.h.lockfiles) != 1 || e.h.lockfiles[0].Path != "pnpm-lock.yaml" {
+			t.Fatalf("result %+v, lockfiles %+v\n%s", res, e.h.lockfiles, e.log(t, "b-lock"))
+		}
+
+		e = newPipeEnv(t, files("index.html", "<h1>hi</h1>", "package-lock.json", "{}"))
+		res = e.p.Run(ctx, e.src, e.t, Build{ID: "b-lock-pv", Number: 1, Branch: "feat", PreviewSlug: "feat"}, gitsrc.Remote{})
+		if res.Status != StatusSucceeded || e.h.calls != 1 || e.h.lockfiles != nil {
+			t.Fatalf("preview: result %+v, lockfiles %+v", res, e.h.lockfiles)
+		}
+
+		e = newPipeEnv(t, files("index.html", "<h1>hi</h1>"))
+		res = e.run(ctx, "b-lock-none")
+		if res.Status != StatusSucceeded || e.h.lockfiles == nil || len(e.h.lockfiles) != 0 {
+			t.Fatalf("no lockfile: result %+v, lockfiles %#v", res, e.h.lockfiles)
 		}
 	})
 

@@ -23,6 +23,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/lockfile"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -82,6 +83,9 @@ type DeployOptions struct {
 	// PreviewSlug stores the version as a preview of that branch: it is never activated, raises no site.deployed
 	// event and resolves no site.deploy_failed. SetPreview links it afterwards.
 	PreviewSlug string
+	// Lockfiles are the lockfiles of a git build's commit tree (P15 Ruling 2b): non-nil (also empty) means the
+	// security scan uses them instead of the version's files.
+	Lockfiles []lockfile.File
 }
 
 // DeployResult is the stored version. With DryRun only the size fields and SHA256 are set and Activated says
@@ -145,6 +149,17 @@ type Service struct {
 	storage atomic.Int64
 
 	beforeDelete func(ctx context.Context, kind, id string) error // set once before serving (SetBeforeDelete)
+	lockHook     lockfile.Hook                                    // set once before serving (SetLockfileHook)
+}
+
+// SetLockfileHook sets the hook that hears of new production versions and of changes of the active version (P15).
+// nil means no hook. The hook never blocks, so it may be called while the site's short mutex is held. Call it
+// before the service is used.
+func (s *Service) SetLockfileHook(h lockfile.Hook) {
+	if h == nil {
+		h = lockfile.NopHook{}
+	}
+	s.lockHook = h
 }
 
 // SetBeforeDelete sets the function Delete calls (kind "site", the site ID) after resolving the site and before it
@@ -170,7 +185,7 @@ func New(o Options) *Service {
 		gh:      newGitHubClient(o.GitHubBaseURL, o.HTTPClient, o.Version, o.Now),
 		uploads: NewUploadURLs(o.Now),
 		slots:   make(chan struct{}, maxDeploys), busy: map[string]bool{}, locks: map[string]*sync.Mutex{},
-		checking: map[string]bool{},
+		checking: map[string]bool{}, lockHook: lockfile.NopHook{},
 	}
 }
 
@@ -584,6 +599,7 @@ func (s *Service) Delete(ctx context.Context, a Actor, ref string, dryRun bool) 
 	if err := os.RemoveAll(s.files.site(site.ID)); err != nil {
 		s.log.Error("removing the files of a deleted site failed (removed at the next start)", "site", site.ID, "error", err)
 	}
+	s.lockHook.TargetChanged(lockfile.KindSite, site.ID)
 	s.auditLog(ctx, a, "site.deleted", site.ID, map[string]any{"before": siteDetails(site)})
 	return site, nil
 }
@@ -806,6 +822,17 @@ func (s *Service) storeVersion(ctx context.Context, a Actor, site Site, f *os.Fi
 	}
 	s.prune(ctx, site.ID)
 	lk.Unlock()
+	if v.PreviewSlug == "" {
+		// P15 Ruling 1: only production versions; Dir only when the deploy brought no lockfiles of its own.
+		info := lockfile.VersionInfo{TargetKind: lockfile.KindSite, TargetID: site.ID, VersionID: v.ID, Files: o.Lockfiles}
+		if o.Lockfiles == nil {
+			info.Dir = final
+		}
+		s.lockHook.VersionReady(info)
+		if o.Activate {
+			s.lockHook.TargetChanged(lockfile.KindSite, site.ID)
+		}
+	}
 
 	s.auditLog(ctx, a, "site.version_deployed", site.ID, map[string]any{
 		"version_id": v.ID, "number": v.Number, "source": string(v.Source), "source_ref": v.SourceRef, "label": v.Label,
@@ -979,6 +1006,7 @@ func (s *Service) activate(ctx context.Context, a Actor, siteID, versionRef stri
 	v.ActivatedAt = at
 	swapErr := s.files.swapCurrent(site.ID, v.ID)
 	lk.Unlock()
+	s.lockHook.TargetChanged(lockfile.KindSite, site.ID)
 	s.auditLog(ctx, a, "site.version_activated", site.ID, map[string]any{
 		"version_id": v.ID, "from_version_id": site.ActiveVersionID, "rollback": rollback,
 	})

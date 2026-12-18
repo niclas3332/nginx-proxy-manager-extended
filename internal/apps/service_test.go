@@ -30,6 +30,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/lockfile"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/runtimes"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
@@ -217,6 +218,33 @@ func (h *fakeHosts) ChangeApps(ctx context.Context, _ string, fn func(ctx contex
 	return nil
 }
 
+// lockHook records VersionReady calls and writes "target <kind> <id>" for TargetChanged into the journal.
+type lockHook struct {
+	j     *journal
+	mu    sync.Mutex
+	ready []lockfile.VersionInfo
+}
+
+func (h *lockHook) VersionReady(v lockfile.VersionInfo) {
+	h.mu.Lock()
+	h.ready = append(h.ready, v)
+	h.mu.Unlock()
+}
+func (h *lockHook) TargetChanged(kind, id string) { h.j.add("target " + kind + " " + id) }
+
+// readyOf returns the VersionReady calls of version vid.
+func (h *lockHook) readyOf(vid string) []lockfile.VersionInfo {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var out []lockfile.VersionInfo
+	for _, v := range h.ready {
+		if v.VersionID == vid {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 type recPub struct {
 	mu  sync.Mutex
 	evs []events.Event
@@ -355,6 +383,8 @@ func TestAppsService(t *testing.T) {
 		return svc, stop
 	}
 	svc, stop1 := start(opts(true))
+	lh := &lockHook{j: j}
+	svc.SetLockfileHook(lh)
 	actor := apps.Actor{Principal: authz.Principal{Kind: authz.PrincipalToken, TokenID: "t1", Label: "ci"}, IP: "192.0.2.1"}
 	archive := func(label string) *bytes.Reader {
 		return bytes.NewReader(tarGz(t, map[string]string{"package.json": `{"name":"shop"}`, "server.js": "// " + label}))
@@ -439,6 +469,9 @@ func TestAppsService(t *testing.T) {
 	sA := j.index("stop "+strconv.Itoa(p1), cB)
 	if sB < 0 || hB < 0 || cB < 0 || sA < 0 {
 		t.Fatalf("deploy order: %v", j.all()[mark:])
+	}
+	if j.index("target app "+shop.ID, cB) < 0 {
+		t.Fatalf("no TargetChanged after the switch: %v", j.all()[mark:])
 	}
 	if j.index("clean tmp shop", mark) >= 0 {
 		t.Fatalf("tmp emptied while the old instance served: %v", j.all()[mark:])
@@ -864,6 +897,32 @@ func TestAppsService(t *testing.T) {
 		t.Fatalf("promoted version: %+v %v", v, ok)
 	}
 
+	// Lockfile hook: a version with a build command is reported once, when its build made it ready, with its app folder.
+	gate := filepath.Join(t.TempDir(), "gate")
+	lbCfg := apps.DefaultConfig(apps.RuntimeNode)
+	lbCfg.BuildCommand = "until [ -e " + gate + " ]; do sleep 0.05; done"
+	if _, err := svc.Create(ctx, actor, apps.AppInput{Name: "lockb", Runtime: apps.RuntimeNode, RuntimeVersion: "24.11.0", Config: lbCfg}, false); err != nil {
+		t.Fatal(err)
+	}
+	lb, err := upload("lockb", "lb1", false)
+	if err != nil || lb.Status != apps.VersionBuilding {
+		t.Fatalf("lockb upload: %+v %v", lb, err)
+	}
+	eventually(t, "lockb build running", func() bool { d := get("lockb").Deploy; return d != nil && d.Stage == apps.DeployBuilding })
+	if r := lh.readyOf(lb.ID); len(r) != 0 {
+		t.Fatalf("VersionReady before the build finished: %+v", r)
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if d := wait(lb.AppID, lb.ID); d.Stage != apps.DeployDone {
+		t.Fatalf("lockb build: %+v", d)
+	}
+	if r := lh.readyOf(lb.ID); len(r) != 1 || r[0].TargetKind != lockfile.KindApp || r[0].TargetID != lb.AppID || r[0].Files != nil ||
+		r[0].Dir != filepath.Join(layout.VersionDir(lb.AppID, lb.ID), "app") {
+		t.Fatalf("VersionReady after the build: %+v", r)
+	}
+
 	// 20 builds wait or run in the instance; the 21st is refused.
 	slow := apps.DefaultConfig(apps.RuntimeNode)
 	slow.BuildCommand = "exec sleep 30"
@@ -888,6 +947,7 @@ func TestAppsService(t *testing.T) {
 	}
 	mark = len(j.all())
 	svc, _ = start(opts(true))
+	svc.SetLockfileHook(lh)
 	eventually(t, "shop restarted", func() bool { return get("shop").State.State == apps.StateRunning })
 	if j.index("start "+strconv.Itoa(p3), mark) < 0 {
 		t.Fatalf("not started on the stored port %d: %v", p3, j.all()[mark:])
@@ -908,8 +968,12 @@ func TestAppsService(t *testing.T) {
 	}
 	eventually(t, "shop running again", func() bool { return get("shop").State.State == apps.StateRunning })
 	hs.set(nil, nil)
+	mark = len(j.all())
 	if _, err := svc.Delete(ctx, actor, "shop", false); err != nil {
 		t.Fatal(err)
+	}
+	if j.index("target app "+shop.ID, mark) < 0 {
+		t.Fatalf("no TargetChanged after the delete: %v", j.all()[mark:])
 	}
 	if _, err := svc.Resolve(ctx, "shop"); !errors.Is(err, apps.ErrNotFound) {
 		t.Fatalf("deleted app: %v", err)

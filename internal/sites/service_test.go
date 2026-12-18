@@ -21,6 +21,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/lockfile"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store/storetest"
 )
@@ -68,6 +69,34 @@ func (r *recPub) Resolve(typ, key string) {
 	r.mu.Lock()
 	r.resolved = append(r.resolved, [2]string{typ, key})
 	r.mu.Unlock()
+}
+
+// recHook records the lockfile hook calls in their order.
+type recHook struct {
+	mu    sync.Mutex
+	calls []string
+	ready []lockfile.VersionInfo
+}
+
+func (h *recHook) VersionReady(v lockfile.VersionInfo) {
+	h.mu.Lock()
+	h.calls, h.ready = append(h.calls, "ready "+v.VersionID), append(h.ready, v)
+	h.mu.Unlock()
+}
+
+func (h *recHook) TargetChanged(kind, id string) {
+	h.mu.Lock()
+	h.calls = append(h.calls, "changed "+kind+" "+id)
+	h.mu.Unlock()
+}
+
+// take returns the recorded calls and forgets them.
+func (h *recHook) take() ([]string, []lockfile.VersionInfo) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	calls, ready := h.calls, h.ready
+	h.calls, h.ready = nil, nil
+	return calls, ready
 }
 
 // gateReader blocks its first Read until release is closed; started is closed when the first Read begins.
@@ -430,6 +459,56 @@ func TestSitesService(t *testing.T) {
 		}
 		if exists(link) {
 			t.Fatal("link left")
+		}
+	})
+
+	t.Run("lockfile hook", func(t *testing.T) {
+		h := &recHook{}
+		svc.SetLockfileHook(h)
+		defer svc.SetLockfileHook(nil)
+		ls, err := svc.Create(ctx, actor, SiteInput{Name: "locks"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := "changed site " + ls.ID
+		l1 := deploy("locks", "l1", true)
+		calls, ready := h.take()
+		if !slices.Equal(calls, []string{"ready " + l1.ID, changed}) || ready[0].TargetKind != lockfile.KindSite || ready[0].TargetID != ls.ID ||
+			ready[0].Dir != filepath.Join(dir, ls.ID, "versions", l1.ID) || ready[0].Files != nil {
+			t.Fatalf("activated deploy: %v %+v", calls, ready)
+		}
+		l2 := deploy("locks", "l2", false)
+		if calls, _ := h.take(); !slices.Equal(calls, []string{"ready " + l2.ID}) {
+			t.Fatalf("stored deploy: %v", calls)
+		}
+		if _, err := svc.Activate(ctx, actor, "locks", l2.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.Rollback(ctx, actor, "locks", false); err != nil {
+			t.Fatal(err)
+		}
+		if calls, _ := h.take(); !slices.Equal(calls, []string{changed, changed}) {
+			t.Fatalf("activate and rollback: %v", calls)
+		}
+		lock := []lockfile.File{{Path: "package-lock.json", Data: []byte("{}")}}
+		res, err := svc.Deploy(ctx, actor, "locks", bytes.NewReader(site("l3")), DeployOptions{Source: SourceGit, Lockfiles: lock})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ready := h.take(); len(ready) != 1 || ready[0].VersionID != res.Version.ID || ready[0].Dir != "" ||
+			len(ready[0].Files) != 1 || ready[0].Files[0].Path != "package-lock.json" {
+			t.Fatalf("deploy with lockfiles: %+v", ready)
+		}
+		for name, o := range map[string]DeployOptions{
+			"preview": {Source: SourceGit, PreviewSlug: "feat", Activate: true, Lockfiles: lock},
+			"dry run": {Source: SourceUpload, Activate: true, DryRun: true},
+		} {
+			if _, err := svc.Deploy(ctx, actor, "locks", bytes.NewReader(site(name)), o); err != nil {
+				t.Fatal(err)
+			}
+			if calls, _ := h.take(); len(calls) != 0 {
+				t.Fatalf("%s: %v", name, calls)
+			}
 		}
 	})
 
