@@ -60,6 +60,7 @@ export const router = createBrowserRouter(
         { path: "sites/:id/settings", lazy: page(() => import("./features/sites/SiteDetailPage"), (m) => m.SiteDetailPage) },
         { path: "builds", lazy: page(() => import("./features/builds/BuildsPage"), (m) => m.BuildsPage) },
         { path: "builds/:id", lazy: page(() => import("./features/builds/BuildDetailPage"), (m) => m.BuildDetailPage) },
+        { path: "security", lazy: page(() => import("./features/security/SecurityPage"), (m) => m.SecurityPage) },
         { path: "apps", lazy: page(() => import("./features/apps/AppsPage"), (m) => m.AppsPage) },
         { path: "apps/runtimes", lazy: page(() => import("./features/apps/AppsPage"), (m) => m.AppsPage) },
         { path: "apps/protections", lazy: page(() => import("./features/apps/AppsPage"), (m) => m.AppsPage) },

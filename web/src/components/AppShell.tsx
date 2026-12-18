@@ -18,6 +18,7 @@ import {
   Network,
   ScrollText,
   Settings,
+  ShieldAlert,
   ShieldBan,
   ShieldCheck,
   SlidersHorizontal,
@@ -74,6 +75,7 @@ const nav: { group: string; items: NavItem[] }[] = [
       { to: "/sites", label: "Sites", icon: FolderUp },
       { to: "/apps", label: "Apps", icon: Boxes },
       { to: "/builds", label: "Builds", icon: Hammer },
+      { to: "/security", label: "Security", icon: ShieldAlert },
     ],
   },
   {

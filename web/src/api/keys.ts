@@ -88,4 +88,11 @@ export const qk = {
   builds: (filter: Record<string, string>) => ["builds", "list", filter] as const,
   build: (id: string) => ["builds", id] as const,
   buildsSettings: ["settings", "builds"] as const,
+  /** Prefix of every security query (overview, findings, finding, packages). */
+  security: ["security"] as const,
+  securityOverview: ["security", "overview"] as const,
+  securityFindings: (filter: Record<string, string>) => ["security", "findings", filter] as const,
+  securityFinding: (id: string) => ["security", "finding", id] as const,
+  securityPackages: (kind: string, id: string, q: string) => ["security", "packages", kind, id, q] as const,
+  securitySettings: ["settings", "security"] as const,
 };

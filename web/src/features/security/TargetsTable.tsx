@@ -1,0 +1,122 @@
+import { ExternalLink } from "lucide-react";
+import { useState } from "react";
+import { Link } from "react-router";
+import { Badge } from "../../components/ui/badge";
+import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
+import { cn } from "../../lib/cn";
+import { formatDateTime, formatNumber, formatRelative } from "../../lib/format";
+import type { SecurityTarget } from "./api";
+import { PackagesDialog } from "./PackagesDialog";
+import { severities } from "./model";
+import { SeverityBadge } from "./SeverityBadge";
+
+const statusLabels: Record<string, string> = {
+  ok: "Scanned",
+  no_lockfile: "No lockfile",
+  no_version: "Nothing deployed",
+  pending: "Waiting for the first scan",
+  disabled: "Scanning off",
+};
+
+/** Status text of a target: "Scanned", "No lockfile", … and "Scan failed: <class>". */
+export function statusText(t: Pick<SecurityTarget, "status" | "last_error">): string {
+  if (t.status === "failed") return t.last_error ? `Scan failed: ${t.last_error}` : "Scan failed";
+  return statusLabels[t.status] ?? t.status;
+}
+
+const statusTone = (status: string) => (status === "ok" ? "ok" : status === "failed" ? "danger" : status === "no_lockfile" ? "warn" : "neutral");
+
+export const targetPath = (t: { kind: string; id: string }) => `/${t.kind === "app" ? "apps" : "sites"}/${encodeURIComponent(t.id)}`;
+
+/** Every site and app with its scan state; the name button filters the findings below by that target. */
+export function TargetsTable({ targets, selected, onSelect }: { targets: SecurityTarget[]; selected: string | null; onSelect: (value: string) => void }) {
+  const [packages, setPackages] = useState<SecurityTarget | null>(null);
+  return (
+    <>
+      <Table>
+        <THead>
+          <tr>
+            <TH>Target</TH>
+            <TH className="hidden sm:table-cell">Live version</TH>
+            <TH>Lockfiles</TH>
+            <TH>Open findings</TH>
+            <TH>Status</TH>
+          </tr>
+        </THead>
+        <TBody>
+          {targets.map((t) => {
+            const value = `${t.kind}:${t.id}`;
+            const lockfiles = t.lockfiles ?? [];
+            return (
+              <TR key={value} className={cn(selected === value && "bg-accent-soft/40")}>
+                <TD className="max-w-48 align-top">
+                  <button
+                    type="button"
+                    onClick={() => onSelect(value)}
+                    aria-pressed={selected === value}
+                    className="block max-w-full truncate rounded text-left font-medium hover:underline"
+                    title="Show the findings of this target"
+                  >
+                    {t.name}
+                  </button>
+                  <span className="mt-0.5 flex items-center gap-2 text-xs text-muted">
+                    {t.kind === "app" ? "App" : "Site"}
+                    <Link to={targetPath(t)} className="inline-flex items-center gap-0.5 text-accent hover:underline">
+                      Open
+                      <ExternalLink className="size-3" aria-hidden />
+                      <span className="sr-only"> {t.name}</span>
+                    </Link>
+                  </span>
+                </TD>
+                <TD className="hidden align-top text-[13px] sm:table-cell">{t.version_label || <span className="text-muted">–</span>}</TD>
+                <TD className="max-w-80 align-top text-[13px]">
+                  {lockfiles.length === 0 ? (
+                    <span className="text-muted">None</span>
+                  ) : (
+                    <ul className="space-y-1.5">
+                      {lockfiles.map((l) => (
+                        <li key={l.path}>
+                          <span className="font-mono text-xs break-all">{l.path}</span>{" "}
+                          <span className="text-muted">
+                            ({l.kind}, {formatNumber(l.packages)} packages)
+                          </span>
+                          {l.error && <span className="block text-danger">{l.error}</span>}
+                          {l.note && <span className="block text-muted">{l.note}</span>}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {t.packages > 0 && (
+                    <button type="button" onClick={() => setPackages(t)} className="mt-1.5 rounded text-accent hover:underline">
+                      Packages ({formatNumber(t.packages)})
+                      <span className="sr-only"> of {t.name}</span>
+                    </button>
+                  )}
+                </TD>
+                <TD className="align-top">
+                  <span className="flex flex-wrap gap-1">
+                    {severities.map((s) => (t.counts[s] > 0 ? <SeverityBadge key={s} severity={s} count={t.counts[s]} /> : null))}
+                    {severities.every((s) => t.counts[s] === 0) && <span className="text-[13px] text-muted">None</span>}
+                  </span>
+                </TD>
+                <TD className="align-top">
+                  <Badge tone={statusTone(t.status)}>{statusText(t)}</Badge>
+                  {t.status === "no_lockfile" && (
+                    <span className="mt-1 block max-w-56 text-xs text-muted">Add your lockfile in a .npme folder to get security scans; see README → Security scanning.</span>
+                  )}
+                  {t.note && <span className="mt-1 block max-w-56 text-xs text-muted">{t.note}</span>}
+                  {t.last_success_at && (
+                    <span className="mt-1 block text-xs text-muted" title={formatDateTime(t.last_success_at)}>
+                      Last scan {formatRelative(t.last_success_at)}
+                    </span>
+                  )}
+                </TD>
+              </TR>
+            );
+          })}
+        </TBody>
+      </Table>
+      {packages && <PackagesDialog target={{ kind: packages.kind as "site" | "app", id: packages.id, name: packages.name }} onClose={() => setPackages(null)} />}
+    </>
+  );
+}
