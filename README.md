@@ -591,7 +591,7 @@ npme supervises every app:
 
 ### Logs
 
-The **Logs** tab shows stdout and stderr of the app's instances and npme's own notes about the app, live. npme keeps the last 2000 lines in memory and writes everything to `/data/apps/<app id>/logs/app.log` (rotated at 10 MiB, 3 files). A line is cut at 16 KiB; more than 2000 lines per second of one app are dropped and counted. REST: `GET /api/v1/apps/{app}/logs` (`lines` up to 2000, `stream`, `since`) and the live stream `GET /api/v1/apps/{app}/logs/stream` (server-sent events; at most 8 streams, 3 per user or token).
+The **Logs** tab shows stdout and stderr of the app's instances and npme's own notes about the app, live. npme keeps the last 2000 lines in memory and writes everything to `/data/apps/<app id>/logs/app.log` (rotated at 10 MiB, 3 files). A line is cut at 16 KiB; more than 2000 lines per second of one app are dropped and counted. REST: `GET /api/v1/apps/{app}/logs` (`lines` up to 2000, `stream`, `since`) and the live stream `GET /api/v1/apps/{app}/logs/stream` (server-sent events; at most 8 streams, 3 per user or root token: tokens created by a token share the 3 streams of the token at the top of their chain).
 
 ### Memory
 
@@ -1287,13 +1287,25 @@ npme checks whether your services answer and tells you when they do not. Open **
 
 | Type | What it checks | Options (default) |
 |---|---|---|
-| `http` | An HTTP or HTTPS URL (no user name or password in the URL) | method `GET` or `HEAD` (`GET`); expected status as codes and ranges, up to 10 parts, for example `200-399` (`200-399`); optional keyword, mode `present` or `absent`, searched case-sensitively in the first 1 MiB of the decoded body; maximum response time in ms (`0` = off); follow redirects, at most 5 (on); verify the TLS certificate (on); optional `Host` header. No custom headers, no credentials. |
+| `http` | An HTTP or HTTPS URL (no user name or password in the URL) | method `GET` or `HEAD` (`GET`); expected status as codes and ranges, up to 10 parts, for example `200-399` (`200-399`); optional keyword, mode `present` or `absent`, searched case-sensitively in the first 1 MiB of the decoded body; maximum response time in ms (`0` = off); follow redirects, at most 5 (on); verify the TLS certificate (on); optional `Host` header; up to 20 request headers (see [Headers and login](#headers-and-login)); optional basic auth user and password. |
 | `tcp` | A TCP connection to host and port | host, port |
 | `ping` | ICMP echo to a host: 3 requests 500 ms apart, up when one reply arrives | host |
 | `cert` | The TLS certificate of host and port | port (`443`), server name for SNI (the host), fail when fewer than `days` days are left (14, 1 to 365), verify chain and name (on) |
 | `passive` | The real traffic of a host (see below) | error rate in percent (50, 5 to 100), minimum requests (10, 1 to 100000), window in minutes (5, 1 to 60) |
+| `traffic` | The number of requests of a host against its usual level (see [Traffic drop checks](#traffic-drop-checks)) | minimum share in percent `min_percent` (20, 1 to 99), minimum usual requests per hour `min_baseline` (100, 1 to 10000000) |
 
-Common settings: interval 20 to 86400 seconds (default 60; `cert` 6 hours; `passive` always 60 seconds), timeout 1 to 60 seconds and shorter than the interval (default 10; `cert` 15), failure threshold 1 to 10 (default 3; `passive` 2), severity `warning` or `critical` (default `warning`). An `http` check on an HTTPS URL also remembers the expiry date of the certificate. At most 1000 monitors of your own (default checks do not count).
+Common settings: interval 20 to 86400 seconds (default 60; `cert` 6 hours; `passive` always 60 seconds; `traffic` always 5 minutes), timeout 1 to 60 seconds and shorter than the interval (default 10; `cert` 15), failure threshold 1 to 10 (default 3; `passive` 2; `traffic` 1), severity `warning` or `critical` (default `warning`). An `http` check on an HTTPS URL also remembers the expiry date of the certificate. At most 1000 monitors of your own (default checks do not count).
+
+### Headers and login
+
+An `http` monitor can send up to 20 request headers (`headers`: `name`, `value`, `secret`) and HTTP basic auth (`basic_auth_user`, `basic_auth_password`). For an API key, add a header such as `X-Api-Key` with `secret: true`.
+
+- Secret header values and the basic auth password are stored encrypted and are write-only: the API returns a secret header without `value` and `basic_auth_password_set: true` instead of the password. To keep a stored value, send the header again without `value` (or leave the password out). Not-secret header values are returned as they are.
+- A stored value is only kept while the URL points to the same server (scheme, host and port). When you change the URL to another server, enter the secret values again (else 422 `invalid_input`), so a changed URL never sends a stored key to a new server.
+- When a redirect leads to another server, npme drops the secret headers and the basic auth header for that request.
+- Headers that npme sets itself (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `TE`, `Trailer`, `Keep-Alive`, `Proxy-Connection`, `Proxy-Authorization`) are refused; use the `Host header` option for `Host`. `Authorization` cannot be used together with basic auth.
+- The config export never contains secret values (see [Secrets](#secrets)); after an import enter them again.
+- The default checks keep their headers and login when the host changes.
 
 ### Default checks
 
@@ -1309,6 +1321,14 @@ They follow the host: the name, URL, `Host` header and port change with the host
 
 A traffic check does not send requests. It counts what nginx saw: for every minute, the requests that reached the upstream and how many of them failed (the upstream answered 5xx, or nginx could not reach it). Every minute it looks at the window (default 5 minutes). It fails when there are at least `min_requests` requests and the share of failed requests is at least `error_rate_percent`; the error text is for example `error rate 62% (31 of 50 requests)`. Little or no traffic is a success, so a down traffic check recovers when requests stop; the active check decides then. The threshold is absolute (no comparison with earlier days). A host whose upstream normally answers half of its requests with a 5xx would be down all the time: raise the threshold or pause the check. It uses the access log, so it also works with `NPME_ANALYTICS=off`, at every privacy level.
 
+### Traffic drop checks
+
+A monitor of type `traffic` finds a host that suddenly gets far fewer requests than usual, for example when a DNS record, a tunnel or a firewall in front of npme breaks. Every 5 minutes it counts the requests of its host in the last 60 minutes (the window ends 2 minutes before now, because the analytics need that long to store them) and compares them with the **baseline**: the average number of requests in the same 60 minutes on each of the previous 7 days, from the hourly analytics data. The check fails when the requests are below `min_percent` (default 20 %) of the baseline; the error text is for example `traffic low: 12 requests in the last hour, usually 480`. When the baseline is below `min_baseline` (default 100 requests per hour), the hour is not judged and the check passes, so quiet hours at night do not alert. Days without data count as 0 requests, so a host with less than 7 days of history gets a lower baseline (later alerts, never earlier ones).
+
+- It needs a host and analytics storage. With `NPME_ANALYTICS=off` or a broken analytics database the state is `unknown` (`analytics storage is off`). Stream hosts and hosts with the privacy level `off` store no analytics data, so a check on them never fails (the baseline stays 0).
+- When it goes down, npme sends `uptime.traffic_low` (not `uptime.monitor_down`). When the traffic is back, the event is resolved; no up message is sent.
+- There is no default traffic drop check; add one per host.
+
 ### States, incidents and uptime
 
 States: `pending` (no result yet), `up`, `down`, `unknown` (the check cannot run, for example ping without permission), `paused`.
@@ -1322,12 +1342,13 @@ States: `pending` (no result yet), `up`, `down`, `unknown` (the check cannot run
 
 ### Notifications
 
-Two events for the [Notifications](#notifications) rules:
+Three events for the [Notifications](#notifications) rules:
 
 | ID | Name | Severity | Host filter | Key |
 |---|---|---|---|---|
 | `uptime.monitor_down` | Monitor down | the severity of the monitor (`warning` or `critical`) | yes (the host of the monitor) | monitor ID |
 | `uptime.monitor_up` | Monitor up again | info | yes | monitor ID |
+| `uptime.traffic_low` | Traffic low | the severity of the monitor | yes | monitor ID |
 
 A monitor with severity `critical` is also sent during quiet hours. While an outage lasts, npme sends a reminder (`uptime.monitor_down` with the field `reminder` = `true` and the title "Still down: <monitor>") according to the rule's repeat time (at most every 15 minutes; a rule with repeat `0` sends none). Reminders are not sent during quiet hours, and a reminder that no rule sends is not stored. **Flap guard:** a down message is sent only when the last one of this monitor is at least 15 minutes old. A monitor that goes down again sooner gets an incident without a message, and the message follows once the incident has lasted until the 15 minutes have passed (at most 15 minutes late); an up message is sent only for incidents that were announced. Messages never contain the target of the check, only the monitor name, type, cause and times.
 
@@ -1355,7 +1376,7 @@ What is public: the title, the description, the overall state (`operational`, `d
 
 ### Outbound connections
 
-Monitors are created by users with `uptime:write` and may point at your LAN or at this machine, so private and loopback targets are allowed. What is limited is what comes back: only `GET` and `HEAD`, no request body, no custom headers except `Host`, no proxy from the environment, and the answer is read only to find a keyword and never stored or returned. Errors are one of a fixed list of short texts (for example `timeout`, `connection refused`, `HTTP 503`), never addresses, URLs or response content.
+Monitors are created by users with `uptime:write` and may point at your LAN or at this machine, so private and loopback targets are allowed. What is limited is what comes back: only `GET` and `HEAD`, no request body, only the headers you set on the monitor (secret ones never to another server after a redirect), no proxy from the environment, and the answer is read only to find a keyword and never stored or returned. Errors are one of a fixed list of short texts (for example `timeout`, `connection refused`, `HTTP 503`), never addresses, URLs or response content.
 
 ## Error reporting
 
@@ -1414,9 +1435,9 @@ npme watches the share of 5xx answers per host (all kinds except stream hosts; t
 - an error rate of at least `min_rate_percent` (default 5 %, 1 to 100),
 - an error rate of at least `factor` times the baseline rate (default 3, 1.5 to 100).
 
-`window_minutes` is 5 by default (1 to 60). The spike closes after 10 evaluations in a row without that condition. Change the values in **Settings → Error reporting** or with `PUT /api/v1/settings/errors` (`settings:write`); `spike_detection: false` turns it off. No spike opens during the first 30 minutes after npme starts, because the baseline is empty; an outage in this time is found by the [uptime monitors](#uptime-monitoring). Incidents that are still open at a restart are loaded again and close by the same rule, without the wait.
+`window_minutes` is 5 by default (1 to 60). The spike closes after 10 evaluations in a row without that condition. Change the values in **Settings → Error reporting** or with `PUT /api/v1/settings/errors` (`settings:write`); `spike_detection: false` turns it off. At start npme fills the baseline of every host from the hourly analytics data of the last 24 hours (requests and 5xx answers of an hour spread evenly over its minutes), so spike detection works at once after a restart. Without analytics storage (or when that query fails) the baseline is empty and no spike opens during the first 30 minutes after npme starts; an outage in this time is found by the [uptime monitors](#uptime-monitoring). Incidents that are still open at a restart are loaded again and close by the same rule, without the wait.
 
-An **incident** (`Errors → Incidents`) has the host, start, end (or open), baseline rate, peak rate, error and request totals and the most common cause. Closed incidents are kept 400 days.
+An **incident** (`Errors → Incidents`) has the host, start, end (or open), baseline rate, peak rate and the minute of the peak (`peak_at`), error and request totals and the most common cause. Closed incidents are kept 400 days.
 
 Events for the [notification rules](#rules):
 
@@ -1425,7 +1446,7 @@ Events for the [notification rules](#rules):
 | `errors.spike` | Error spike | warning | yes | host ID |
 | `errors.spike_ended` | Error spike ended | info | yes | host ID |
 
-`errors.spike` reports the error rate at the moment the incident opens, which is the first evaluation after the spike began. The peak of the incident can rise afterwards; the Incidents tab and `errors.spike_ended` (field `peak_rate`) show the peak. The messages never contain addresses or paths.
+`errors.spike` reports the error rate at the moment the incident opens, which is the first evaluation after the spike began. The peak of the incident can rise afterwards; the Incidents tab and `errors.spike_ended` (fields `peak_rate` and `peak_at`, and the message text) show the peak. The messages never contain addresses or paths.
 
 Difference to the uptime traffic checks: an outage can raise both `uptime.monitor_down` and `errors.spike`. The traffic check of the uptime monitors watches upstream failures against an absolute rate; the spike compares all 5xx answers with the host's own usual level. Route only one of the two events to a channel if one message is enough.
 

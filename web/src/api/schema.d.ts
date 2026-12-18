@@ -59,7 +59,7 @@ export interface paths {
         };
         /**
          * Stream requests live
-         * @description Server-sent events with every request that is stored from now on and matches the filters (from and to are ignored). The privacy level applies as for stored rows; hosts at level off, and dropped bot requests, send nothing. Tokens see only the hosts they have analytics:read for. The stream starts with "retry: 5000". Each request is an event "request" whose data is a request object as in the request list (id is 0). Every 15 seconds the server sends the comment ": ping" and, when rows were dropped because the client read too slowly (256 rows buffered), an event "dropped" with data {"count":n}. The stream ends after 10 minutes; EventSource reconnects. At most 8 streams run at the same time, at most 3 per user or token (429 too_many_live_streams). Every 15 seconds the server checks the credentials again and ends the stream when the session or token is no longer valid.
+         * @description Server-sent events with every request that is stored from now on and matches the filters (from and to are ignored). The privacy level applies as for stored rows; hosts at level off, and dropped bot requests, send nothing. Tokens see only the hosts they have analytics:read for. The stream starts with "retry: 5000". Each request is an event "request" whose data is a request object as in the request list (id is 0). Every 15 seconds the server sends the comment ": ping" and, when rows were dropped because the client read too slowly (256 rows buffered), an event "dropped" with data {"count":n}. The stream ends after 10 minutes; EventSource reconnects. At most 8 streams run at the same time, at most 3 per user or root token: tokens created by a token share the 3 slots of the token at the top of the chain (429 too_many_live_streams). Every 15 seconds the server checks the credentials again and ends the stream when the session or token is no longer valid.
          */
         get: operations["stream-analytics-live"];
         put?: never;
@@ -288,7 +288,7 @@ export interface paths {
         };
         /**
          * Stream the log of an app
-         * @description Server-sent events with every new output line of the app. The stream starts with "retry: 5000". Each line is an event "line" whose data is a line object as in get-app-logs. Every 15 seconds the server sends the comment ": ping" and, when lines were dropped because the client read too slowly (256 lines buffered), an event "dropped" with data {"count":n}. The stream ends after 10 minutes (EventSource reconnects) and when the app is deleted. At most 8 streams run at the same time, at most 3 per user or token (429 too_many_live_streams). Every 15 seconds the server checks the credentials again.
+         * @description Server-sent events with every new output line of the app. The stream starts with "retry: 5000". Each line is an event "line" whose data is a line object as in get-app-logs. Every 15 seconds the server sends the comment ": ping" and, when lines were dropped because the client read too slowly (256 lines buffered), an event "dropped" with data {"count":n}. The stream ends after 10 minutes (EventSource reconnects) and when the app is deleted. At most 8 streams run at the same time, at most 3 per user or root token (429 too_many_live_streams). Every 15 seconds the server checks the credentials again.
          */
         get: operations["stream-app-logs"];
         put?: never;
@@ -1162,7 +1162,7 @@ export interface paths {
         };
         /**
          * Stream the log of a git build
-         * @description Server-sent events: the stream starts with "retry: 5000", then the newest 1000 lines, then every new line live. Each line is an event "line" with data {time, stage, stream, text}; a stage change is an event "stage" with data {"stage":…}; the end of the build is an event "done" with data {"status":…}, then the stream closes (also at once for a finished build). Every 15 seconds the server sends ": ping" and checks the credentials again; lines dropped because the client read too slowly (256 buffered) are counted in an event "dropped" with data {"count":n}. The stream ends after 10 minutes. At most 8 streams run at the same time, at most 3 per user or token (429 too_many_live_streams). 404 not_found while the build has no log yet. Needs sites:read or apps:read on its target.
+         * @description Server-sent events: the stream starts with "retry: 5000", then the newest 1000 lines, then every new line live. Each line is an event "line" with data {time, stage, stream, text}; a stage change is an event "stage" with data {"stage":…}; the end of the build is an event "done" with data {"status":…}, then the stream closes (also at once for a finished build). Every 15 seconds the server sends ": ping" and checks the credentials again; lines dropped because the client read too slowly (256 buffered) are counted in an event "dropped" with data {"count":n}. The stream ends after 10 minutes. At most 8 streams run at the same time, at most 3 per user or root token (429 too_many_live_streams). 404 not_found while the build has no log yet. Needs sites:read or apps:read on its target.
          */
         get: operations["stream-build-log"];
         put?: never;
@@ -5807,8 +5807,13 @@ export interface components {
             host_name: string;
             id: string;
             /**
+             * Format: date-time
+             * @description End of the window with the peak rate; absent for incidents from before npme 1.1
+             */
+            peak_at?: string;
+            /**
              * Format: double
-             * @description Highest error rate of a window during the incident
+             * @description Highest error rate of a window during the incident, updated while it is open
              */
             peak_rate_percent: number;
             /**
@@ -9862,9 +9867,15 @@ export interface components {
             since: string;
         };
         UptimeHTTPBody: {
+            /** @description A basic auth password is stored (it is never returned) */
+            basic_auth_password_set: boolean;
+            /** @description Empty: no basic auth */
+            basic_auth_user: string;
             /** @example 200-399 */
             expected_status: string;
             follow_redirects: boolean;
+            /** @description Request headers; the values of secret headers are never returned */
+            headers: components["schemas"]["UptimeHeaderBody"][] | null;
             host_header: string;
             keyword: string;
             /** @description present or absent; empty without keyword */
@@ -9880,6 +9891,12 @@ export interface components {
             verify_tls: boolean;
         };
         UptimeHTTPInputBody: {
+            /** @description Password for basic auth (write-only, never returned). Omitted on an update: the stored password stays while the URL keeps its scheme, host and port. */
+            basic_auth_password?: string;
+            /** @description Ignored; returned by the server */
+            readonly basic_auth_password_set?: boolean;
+            /** @description User name for HTTP basic auth; empty: no basic auth */
+            basic_auth_user?: string;
             /**
              * @description Status codes and ranges, comma separated, at most 10 parts. Default 200-399.
              * @example 200-399
@@ -9887,6 +9904,8 @@ export interface components {
             expected_status?: string;
             /** @description Follow up to 5 redirects. Default true. */
             follow_redirects?: boolean;
+            /** @description Request headers sent with every check, at most 20. An API key is a header with secret true. */
+            headers?: components["schemas"]["UptimeHeaderInputBody"][] | null;
             /** @description Host header to send instead of the URL's host */
             host_header?: string;
             /** @description Text (at most 200 bytes, case-sensitive) searched in the first 1 MiB of the body. Not with HEAD. */
@@ -9910,6 +9929,20 @@ export interface components {
             url: string;
             /** @description Verify the certificate of an https URL. Default true. */
             verify_tls?: boolean;
+        };
+        UptimeHeaderBody: {
+            name: string;
+            secret: boolean;
+            /** @description Absent for a secret header */
+            value?: string;
+        };
+        UptimeHeaderInputBody: {
+            /** @example X-Api-Key */
+            name: string;
+            /** @description Seal the value and never return it (API keys, tokens). Default false. */
+            secret?: boolean;
+            /** @description Header value. For a secret header it is write-only; omitted on an update, the stored value stays while the URL keeps its scheme, host and port (else 422 invalid_input). */
+            value?: string;
         };
         UptimeHistoryPointBody: {
             /**
@@ -10028,8 +10061,9 @@ export interface components {
             tcp?: components["schemas"]["UptimeTCPBody"];
             /** Format: int64 */
             timeout_seconds: number;
+            traffic?: components["schemas"]["UptimeTrafficBody"];
             /** @enum {string} */
-            type: "http" | "tcp" | "ping" | "cert" | "passive";
+            type: "http" | "tcp" | "ping" | "cert" | "passive" | "traffic";
             /** Format: date-time */
             updated_at: string;
             uptime: components["schemas"]["UptimePercentBody"];
@@ -10057,7 +10091,7 @@ export interface components {
             enabled?: boolean;
             /**
              * Format: int64
-             * @description Failed checks in a row before the monitor is down, 1..10. 0 or omitted: 3 (passive: 2).
+             * @description Failed checks in a row before the monitor is down, 1..10. 0 or omitted: 3 (passive: 2, traffic: 1).
              */
             failure_threshold?: number;
             /** @description Host the monitor belongs to: it follows the grants of the host and pauses while the host is disabled. Empty: no host (needs the scope on all resources). */
@@ -10066,7 +10100,7 @@ export interface components {
             http?: components["schemas"]["UptimeHTTPInputBody"];
             /**
              * Format: int64
-             * @description 20..86400. 0 or omitted: 60 (cert: 21600). passive: always 60.
+             * @description 20..86400. 0 or omitted: 60 (cert: 21600). passive: always 60, traffic: always 300.
              */
             interval_seconds?: number;
             /** @example Shop health */
@@ -10087,11 +10121,13 @@ export interface components {
              * @description 1..60 and shorter than the interval. 0 or omitted: 10 (cert: 15).
              */
             timeout_seconds?: number;
+            /** @description Type traffic only; omitted: the defaults */
+            traffic?: components["schemas"]["UptimeTrafficBody"];
             /**
-             * @description Set exactly the block of this type. passive (traffic check of a proxy host) needs host_id.
+             * @description Set exactly the block of this type. passive (error rate of a proxy host's upstream) and traffic (requests of a host against the same hour on the previous 7 days; needs analytics storage) need host_id.
              * @enum {string}
              */
-            type: "http" | "tcp" | "ping" | "cert" | "passive";
+            type: "http" | "tcp" | "ping" | "cert" | "passive" | "traffic";
         };
         UptimePassiveBody: {
             /** Format: int64 */
@@ -10199,6 +10235,18 @@ export interface components {
              * @example 5432
              */
             port: number;
+        };
+        UptimeTrafficBody: {
+            /**
+             * Format: int64
+             * @description Only judge when the baseline has at least this many requests per hour. Default 100.
+             */
+            min_baseline?: number;
+            /**
+             * Format: int64
+             * @description Fail when the last 60 minutes have less than this share of the baseline, 1..99. Default 20.
+             */
+            min_percent?: number;
         };
         VersionBody: {
             /**
@@ -18502,7 +18550,7 @@ export interface operations {
                 /** @description Only monitors of this host */
                 host_id?: string;
                 /** @description Only monitors of this type */
-                type?: "http" | "tcp" | "ping" | "cert" | "passive";
+                type?: "http" | "tcp" | "ping" | "cert" | "passive" | "traffic";
                 /** @description Only monitors in this state */
                 state?: "pending" | "up" | "down" | "unknown" | "paused";
             };

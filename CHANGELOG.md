@@ -32,6 +32,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - MCP browser mode: the OAuth setting `mcp_cors_origins` lists browser origins that may call `/mcp` cross-origin with a Bearer token (CORS preflight, `Access-Control-Allow-Origin` for these origins only, never credentials). Empty (the default) keeps the old behaviour.
 - Database migration `00016` (client secret hash, grant redirect URI).
 
+### Monitoring
+
+- HTTP monitors can send custom request headers (up to 20; a header marked secret, such as an API key, is stored encrypted) and HTTP basic auth (password stored encrypted). Secret values are never shown again or exported, and npme drops them when a redirect leads to another server.
+- New monitor type `traffic` ("Traffic drop"): every 5 minutes it compares the requests of a host in the last 60 minutes with the same 60 minutes on the previous 7 days and goes down below 20 % of that baseline (when the baseline is at least 100 requests per hour; both values can be changed). New event `uptime.traffic_low`, resolved when the traffic is back. Needs analytics storage.
+- Error spike detection starts at once after a restart: it seeds the last 24 hours of every host from the hourly analytics data instead of waiting 30 minutes.
+- Error spike incidents store the time of their peak error rate; the end notification names the peak.
+- Live streams (analytics live view, app logs, build logs): tokens created by a token now share the 3 slots of the token at the top of their chain.
+
 ## [1.0.0] - 2026-12-18
 
 npme 1.0 adds notifications, uptime monitoring, error reporting, static sites, apps, git deploys, security scanning, backups, single sign-on, OAuth for MCP clients, CrowdSec and HTTP/3 to 0.1.0. Read the upgrade notes at the end of this section first.

@@ -1,5 +1,6 @@
+import { Plus, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { Controller, useForm, useWatch, type FieldPath } from "react-hook-form";
+import { Controller, useFieldArray, useForm, useWatch, type FieldPath } from "react-hook-form";
 import { Link } from "react-router";
 import type { Problem } from "../../api/client";
 import { FormField } from "../../components/FormField";
@@ -18,6 +19,7 @@ import { saveMonitor } from "./api";
 import {
   defaultValues,
   expectedStatusError,
+  headersError,
   icmpNote,
   monitorInput,
   toForm,
@@ -47,6 +49,11 @@ const apiFields: Record<string, FieldPath<V>> = {
   "http.keyword_mode": "http.keywordMode",
   "http.host_header": "http.hostHeader",
   "http.max_response_ms": "http.maxResponseMs",
+  "http.headers": "http.headers",
+  "http.basic_auth_user": "http.basicUser",
+  "http.basic_auth_password": "http.basicPassword",
+  "traffic.min_percent": "traffic.minPercent",
+  "traffic.min_baseline": "traffic.minBaseline",
   "tcp.host": "tcp.host",
   "tcp.port": "tcp.port",
   "ping.host": "ping.host",
@@ -64,7 +71,8 @@ function mapProblem(p: Problem): { fields: { name: FieldPath<V>; message: string
   const fields: { name: FieldPath<V>; message: string }[] = [];
   let other = false;
   for (const [k, message] of Object.entries(fieldErrors(p))) {
-    const name = apiFields[k];
+    // http.headers[2].value → the header list
+    const name = apiFields[k.startsWith("http.headers[") ? "http.headers" : k];
     if (name) fields.push({ name, message });
     else other = true;
   }
@@ -124,7 +132,11 @@ const typeDescriptions: Record<MonitorType, string> = {
   ping: "Sends ICMP echo requests to a host.",
   cert: "Connects with TLS and fails when the certificate is invalid or expires soon.",
   passive: "Watches the upstream errors in the real traffic of a proxy host. Needs a host.",
+  traffic: "Alerts when a host gets far fewer requests than in the same hour on the previous 7 days. Needs a host and analytics.",
 };
+
+/** Monitor types that check the traffic of a host and need one. */
+const needsHost = (t: MonitorType) => t === "passive" || t === "traffic";
 
 const methodOptions = [
   { value: "GET", label: "GET" },
@@ -171,7 +183,12 @@ export function MonitorForm({
   const err = (name: FieldPath<V>) => form.getFieldState(name, form.formState).error?.message;
   const managed = Boolean(monitor?.managed);
   const follows = `Follows the host ${hostName ?? ""}`.trim() + ".";
-  const [type, method, keyword] = useWatch({ control: form.control, name: ["type", "http.method", "http.keyword"] });
+  const [type, method, keyword, basicUser, basicStored] = useWatch({
+    control: form.control,
+    name: ["type", "http.method", "http.keyword", "http.basicUser", "http.basicStored"],
+  });
+  const headers = useFieldArray({ control: form.control, name: "http.headers" });
+  const headerRows = useWatch({ control: form.control, name: "http.headers" });
 
   useEffect(() => {
     if (!mapped) return;
@@ -185,9 +202,9 @@ export function MonitorForm({
   }, [mapped, form, focusFirstError]);
 
   const hostOptions = useMemo(() => {
-    const list = (hosts ?? []).filter((h) => type !== "passive" || h.kind === "proxy");
+    const list = (hosts ?? []).filter((h) => (type !== "passive" || h.kind === "proxy") && (type !== "traffic" || h.kind !== "stream"));
     const opts = [
-      ...(type === "passive" ? [] : [{ value: noHost, label: "Not bound to a host" }]),
+      ...(needsHost(type) ? [] : [{ value: noHost, label: "Not bound to a host" }]),
       ...list.map((h) => ({ value: h.id, label: h.name })),
     ];
     const stored = monitor?.host_id;
@@ -208,10 +225,18 @@ export function MonitorForm({
     if (next === "passive" && hostId && hosts && !hosts.some((h) => h.id === hostId && h.kind === "proxy")) {
       form.setValue("hostId", "", { shouldDirty: true });
     }
+    if (next === "traffic" && hostId && hosts && hosts.some((h) => h.id === hostId && h.kind === "stream")) {
+      form.setValue("hostId", "", { shouldDirty: true });
+    }
   };
 
   const save = async (v: V) => {
     setProblem(null);
+    const headerErr = v.type === "http" ? headersError(v.http.headers, v.http.basicUser) : null;
+    if (headerErr) {
+      form.setError("http.headers", { type: "validate", message: headerErr });
+      return;
+    }
     setPending(true);
     try {
       const saved = await saveMonitor(monitorInput(v), monitor?.id);
@@ -276,23 +301,26 @@ export function MonitorForm({
         <Controller
           control={form.control}
           name="hostId"
-          rules={{ validate: (v, all) => all.type !== "passive" || v !== "" || "A traffic check needs a proxy host." }}
+          rules={{
+            validate: (v, all) =>
+              !needsHost(all.type) || v !== "" || (all.type === "passive" ? "A traffic check needs a proxy host." : "A traffic drop check needs a host."),
+          }}
           render={({ field }) => (
             <FormField
               label="Host"
-              required={type === "passive"}
+              required={needsHost(type)}
               error={err("hostId")}
               help={
                 managed
                   ? follows
-                  : type === "passive"
-                    ? "The proxy host whose traffic is checked."
+                  : needsHost(type)
+                    ? "The host whose traffic is checked."
                     : "Optional. A monitor of a host pauses while the host is disabled, and API tokens see it through the grants of the host."
               }
             >
               <Select
                 // "" (not undefined) keeps the select controlled while it shows the placeholder.
-                value={field.value || (type === "passive" ? "" : noHost)}
+                value={field.value || (needsHost(type) ? "" : noHost)}
                 onValueChange={(v) => field.onChange(v === noHost ? "" : v)}
                 options={hostOptions}
                 placeholder="Choose a host"
@@ -424,6 +452,116 @@ export function MonitorForm({
         </Section>
       )}
 
+      {type === "http" && (
+        <Section
+          title="Headers and login"
+          description="Sent with every check. Secret values are stored encrypted and never shown again; they only go to the server of the URL, never to another server after a redirect."
+        >
+          <FormField
+            label="Request headers"
+            help="At most 20. For an API key add a header such as X-Api-Key and turn on Secret."
+            error={err("http.headers")}
+          >
+            <div className="space-y-2">
+              {headers.fields.map((f, i) => {
+                const row = headerRows?.[i];
+                const stored = Boolean(row?.secret && row.stored);
+                return (
+                  <div key={f.id} className="grid gap-2 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)_auto_auto] sm:items-center">
+                    <Input mono aria-label={`Header ${i + 1} name`} placeholder="X-Api-Key" {...form.register(`http.headers.${i}.name`)} />
+                    <Input
+                      mono
+                      aria-label={`Header ${i + 1} value`}
+                      type={row?.secret ? "password" : "text"}
+                      autoComplete="off"
+                      placeholder={stored ? "Stored: leave empty to keep" : "Value"}
+                      {...form.register(`http.headers.${i}.value`)}
+                    />
+                    <Controller
+                      control={form.control}
+                      name={`http.headers.${i}.secret`}
+                      render={({ field }) => (
+                        <label className="flex items-center gap-2 text-[13px]">
+                          <Switch
+                            checked={field.value}
+                            onCheckedChange={(v) => {
+                              field.onChange(v);
+                              // a value that is no longer secret must be entered again
+                              if (!v) form.setValue(`http.headers.${i}.stored`, false, { shouldDirty: true });
+                            }}
+                            aria-label={`Header ${i + 1} is secret`}
+                          />
+                          Secret
+                        </label>
+                      )}
+                    />
+                    <Button variant="ghost" size="icon" aria-label={`Remove header ${i + 1}`} onClick={() => headers.remove(i)}>
+                      <Trash2 aria-hidden />
+                    </Button>
+                  </div>
+                );
+              })}
+              {headers.fields.length < 20 && (
+                <Button variant="secondary" size="sm" onClick={() => headers.append({ name: "", value: "", secret: false, stored: false })}>
+                  <Plus aria-hidden />
+                  Add header
+                </Button>
+              )}
+            </div>
+          </FormField>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormField label="Basic auth user" help="Optional user name for HTTP basic auth." error={err("http.basicUser")}>
+              <Input autoComplete="off" {...form.register("http.basicUser")} />
+            </FormField>
+            <FormField
+              label="Basic auth password"
+              help={basicStored && basicUser ? "Stored. Leave empty to keep it." : "Stored encrypted, never shown again."}
+              error={err("http.basicPassword")}
+            >
+              <Input
+                type="password"
+                autoComplete="new-password"
+                disabled={!basicUser}
+                placeholder={basicStored && basicUser ? "••••••••" : ""}
+                {...form.register("http.basicPassword")}
+              />
+            </FormField>
+          </div>
+        </Section>
+      )}
+
+      {type === "traffic" && (
+        <Section
+          title="Traffic drop"
+          description="Every 5 minutes compares the requests of the host in the last 60 minutes with the same 60 minutes on each of the previous 7 days (their average). Needs analytics storage; without it the check stays unknown."
+        >
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormField label="Minimum share (%)" help="Fails below this share of the usual traffic, 1 to 99." error={err("traffic.minPercent")}>
+              <Input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={99}
+                {...form.register("traffic.minPercent", { valueAsNumber: true, validate: whole(1, 99) })}
+              />
+            </FormField>
+            <FormField
+              label="Minimum usual traffic (requests per hour)"
+              help="Hours with less usual traffic are not judged."
+              error={err("traffic.minBaseline")}
+            >
+              <Input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={10000000}
+                {...form.register("traffic.minBaseline", { valueAsNumber: true, validate: whole(1, 10000000) })}
+              />
+            </FormField>
+          </div>
+        </Section>
+      )}
+
       {type === "tcp" && (
         <Section title="TCP port">
           <div className="grid gap-4 sm:grid-cols-[1fr_10rem]">
@@ -552,6 +690,8 @@ export function MonitorForm({
       <Section title="Checks and notification">
         {type === "passive" ? (
           <p className="text-[13px] text-muted">Traffic checks run every 60 seconds.</p>
+        ) : type === "traffic" ? (
+          <p className="text-[13px] text-muted">Traffic drop checks run every 5 minutes.</p>
         ) : (
           <div className="grid gap-4 sm:grid-cols-2">
             <FormField label="Interval (seconds)" required help="Time between checks, 20 to 86400." error={err("interval")}>

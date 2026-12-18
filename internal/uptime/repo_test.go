@@ -3,6 +3,7 @@ package uptime
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -43,7 +44,7 @@ func TestRepo(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if *got.HTTP != *m.HTTP || got.Interval != 45*time.Second || got.Timeout != 5*time.Second || got.FailureThreshold != 4 ||
+		if !reflect.DeepEqual(*got.HTTP, *m.HTTP) || got.Interval != 45*time.Second || got.Timeout != 5*time.Second || got.FailureThreshold != 4 ||
 			got.Severity != "critical" || got.State != StatePending || got.LastMS != -1 || got.Managed != "http" || !got.CreatedAt.Equal(testNow) {
 			t.Fatalf("round trip: %+v %+v", got, got.HTTP)
 		}

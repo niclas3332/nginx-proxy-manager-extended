@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"strconv"
@@ -32,13 +33,44 @@ type Prober struct {
 	Version  string        // User-Agent npme-uptime/<version>
 	Resolver *net.Resolver // nil = net.DefaultResolver
 	Now      func() time.Time
-	Passive  *Tracker // nil = passive checks are unknown
+	Passive  *Tracker      // nil = passive checks are unknown
+	Traffic  TrafficSource // nil = traffic checks are unknown (analytics storage off)
 
 	once       sync.Once
 	transports [2]*http.Transport // [0] verifies TLS, [1] does not
 }
 
 var errTooManyRedirects = errors.New("too many redirects")
+
+// TrafficSource returns the requests of a host in the last 60 minutes and its baseline (the average of the same
+// 60 minutes on the previous 7 days) from the analytics data. ErrNoAnalytics when analytics storage is off.
+type TrafficSource func(ctx context.Context, hostID string, at time.Time) (current int64, baseline float64, err error)
+
+// ErrNoAnalytics is returned by a TrafficSource while analytics storage is off.
+var ErrNoAnalytics = errors.New("analytics storage is off")
+
+func (p *Prober) checkTraffic(ctx context.Context, m Monitor) Outcome {
+	if p.Traffic == nil {
+		return Outcome{Unknown: true, MS: -1, Error: "analytics storage is off"}
+	}
+	cur, base, err := p.Traffic(ctx, m.HostID, p.now())
+	switch {
+	case errors.Is(err, ErrNoAnalytics):
+		return Outcome{Unknown: true, MS: -1, Error: "analytics storage is off"}
+	case err != nil:
+		return Outcome{Unknown: true, MS: -1, Error: "analytics query failed"}
+	}
+	return trafficOutcome(*m.Traffic, cur, base)
+}
+
+// trafficOutcome fails when the baseline has at least min_baseline requests per hour and the last hour has less
+// than min_percent of it; a smaller baseline is not judged (a success).
+func trafficOutcome(c TrafficConfig, current int64, baseline float64) Outcome {
+	if baseline < float64(c.MinBaseline) || float64(current)*100 >= float64(c.MinPercent)*baseline {
+		return Outcome{OK: true, MS: -1}
+	}
+	return Outcome{MS: -1, Error: fmt.Sprintf("traffic low: %d requests in the last hour, usually %d", current, int64(math.Round(baseline)))}
+}
 
 func failed(class string) Outcome { return Outcome{MS: -1, Error: class} }
 
@@ -74,6 +106,8 @@ func (p *Prober) Check(ctx context.Context, m Monitor) Outcome {
 		return p.checkCert(ctx, m.Cert)
 	case m.Type == TypePassive && m.Passive != nil && p.Passive != nil:
 		return passiveOutcome(*m.Passive, p.Passive.Window(m.HostID, m.Passive.WindowMinutes))
+	case m.Type == TypeTraffic && m.Traffic != nil:
+		return p.checkTraffic(ctx, m)
 	}
 	return Outcome{Unknown: true, MS: -1}
 }
@@ -101,12 +135,23 @@ func (p *Prober) transport(verify bool) *http.Transport {
 func (p *Prober) checkHTTP(ctx context.Context, c *HTTPConfig) Outcome {
 	client := &http.Client{
 		Transport: p.transport(c.VerifyTLS),
-		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if !c.FollowRedirects {
 				return http.ErrUseLastResponse
 			}
 			if len(via) > maxRedirects {
 				return errTooManyRedirects
+			}
+			if origin(req.URL.String()) != origin(via[0].URL.String()) {
+				// the secrets of the monitor only go to the server of its URL
+				for _, h := range c.Headers {
+					if h.Secret {
+						req.Header.Del(h.Name)
+					}
+				}
+				if c.BasicAuthUser != "" {
+					req.Header.Del("Authorization")
+				}
 			}
 			return nil
 		},
@@ -119,6 +164,12 @@ func (p *Prober) checkHTTP(ctx context.Context, c *HTTPConfig) Outcome {
 		req.Host = c.HostHeader
 	}
 	req.Header.Set("User-Agent", "npme-uptime/"+p.Version)
+	for _, h := range c.Headers {
+		req.Header.Set(h.Name, h.Value)
+	}
+	if c.BasicAuthUser != "" {
+		req.SetBasicAuth(c.BasicAuthUser, c.BasicAuthPassword)
+	}
 
 	start := time.Now()
 	resp, err := client.Do(req)

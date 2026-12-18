@@ -16,6 +16,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
@@ -35,10 +36,12 @@ var (
 
 type Options struct {
 	Store   *store.Store
+	Box     *secretbox.Box // seals header values and basic auth passwords; nil: monitors with secrets are refused
 	Audit   *audit.Logger
 	Events  events.Publisher                               // nil = events.Nop{}
 	Metrics *metrics.Metrics                               // nil in tests
 	Hosts   func(ctx context.Context) (hosts.State, error) // repo.LoadState on s.DB, for the start-up reconcile
+	Traffic TrafficSource                                  // traffic checks; nil = analytics storage off
 	Version string
 	Now     func() time.Time
 	Log     *slog.Logger
@@ -108,9 +111,10 @@ func New(o Options) *Service {
 		o.Events = events.Nop{}
 	}
 	repo := NewRepo(o.Store, o.Now)
+	repo.box = o.Box
 	tracker := NewTracker(o.Now)
 	w := newWriter(o.Store, repo, o.Events, o.Metrics, o.Log)
-	p := &Prober{Version: o.Version, Now: o.Now, Passive: tracker}
+	p := &Prober{Version: o.Version, Now: o.Now, Passive: tracker, Traffic: o.Traffic}
 	return &Service{
 		st: o.Store, repo: repo, audit: o.Audit, hosts: o.Hosts, now: o.Now, log: o.Log,
 		tracker: tracker, w: w, sched: newScheduler(p, w, o.Metrics, o.Now, o.Log),
@@ -347,6 +351,7 @@ func (m Monitor) clone() Monitor {
 	switch {
 	case m.HTTP != nil:
 		v := *m.HTTP
+		v.Headers = slices.Clone(v.Headers)
 		c.HTTP = &v
 	case m.TCP != nil:
 		v := *m.TCP
@@ -360,6 +365,9 @@ func (m Monitor) clone() Monitor {
 	case m.Passive != nil:
 		v := *m.Passive
 		c.Passive = &v
+	case m.Traffic != nil:
+		v := *m.Traffic
+		c.Traffic = &v
 	}
 	return c
 }
@@ -373,7 +381,7 @@ func monitorDetails(m Monitor) map[string]any {
 	}
 	switch {
 	case m.HTTP != nil:
-		d["http"] = *m.HTTP
+		d["http"] = m.HTTP.redacted() // header names only for secret headers, never a password
 	case m.TCP != nil:
 		d["tcp"] = *m.TCP
 	case m.Ping != nil:
@@ -382,6 +390,8 @@ func monitorDetails(m Monitor) map[string]any {
 		d["cert"] = *m.Cert
 	case m.Passive != nil:
 		d["passive"] = *m.Passive
+	case m.Traffic != nil:
+		d["traffic"] = *m.Traffic
 	}
 	return d
 }
@@ -613,6 +623,11 @@ func (s *Service) CreateMonitor(ctx context.Context, a proxy.Actor, in Monitor, 
 	if err := m.Normalize(); err != nil {
 		return MonitorView{}, err
 	}
+	if m.HTTP != nil {
+		if err := m.HTTP.resolveSecrets(nil); err != nil {
+			return MonitorView{}, err
+		}
+	}
 	if err := s.checkHost(ctx, m.HostID); err != nil {
 		return MonitorView{}, err
 	}
@@ -661,6 +676,11 @@ func (s *Service) UpdateMonitor(ctx context.Context, a proxy.Actor, id string, i
 		m.ID, m.Managed = id, old.Managed
 		if err := m.Normalize(); err != nil {
 			return err
+		}
+		if m.HTTP != nil {
+			if err := m.HTTP.resolveSecrets(old.HTTP); err != nil {
+				return err
+			}
 		}
 		if old.Managed != "" {
 			if f := derivedDiff(old, m); f != "" {

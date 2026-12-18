@@ -88,6 +88,23 @@ type uptimeHTTPInputBody struct {
 	FollowRedirects *bool  `json:"follow_redirects,omitempty" doc:"Follow up to 5 redirects. Default true."`
 	VerifyTLS       *bool  `json:"verify_tls,omitempty" doc:"Verify the certificate of an https URL. Default true."`
 	HostHeader      string `json:"host_header,omitempty" maxLength:"260" doc:"Host header to send instead of the URL's host"`
+
+	Headers           []uptimeHeaderInputBody `json:"headers,omitempty" maxItems:"20" doc:"Request headers sent with every check, at most 20. An API key is a header with secret true."`
+	BasicAuthUser     string                  `json:"basic_auth_user,omitempty" maxLength:"200" doc:"User name for HTTP basic auth; empty: no basic auth"`
+	BasicAuthPassword *string                 `json:"basic_auth_password,omitempty" maxLength:"200" doc:"Password for basic auth (write-only, never returned). Omitted on an update: the stored password stays while the URL keeps its scheme, host and port."`
+	BasicAuthPassSet  bool                    `json:"basic_auth_password_set,omitempty" readOnly:"true" doc:"Ignored; returned by the server"`
+}
+
+type uptimeHeaderInputBody struct {
+	Name   string  `json:"name" minLength:"1" maxLength:"100" example:"X-Api-Key"`
+	Value  *string `json:"value,omitempty" maxLength:"4096" doc:"Header value. For a secret header it is write-only; omitted on an update, the stored value stays while the URL keeps its scheme, host and port (else 422 invalid_input)."`
+	Secret bool    `json:"secret,omitempty" doc:"Seal the value and never return it (API keys, tokens). Default false."`
+}
+
+type uptimeHeaderBody struct {
+	Name   string  `json:"name"`
+	Value  *string `json:"value,omitempty" doc:"Absent for a secret header"`
+	Secret bool    `json:"secret"`
 }
 
 type uptimeHTTPBody struct {
@@ -100,6 +117,10 @@ type uptimeHTTPBody struct {
 	FollowRedirects bool   `json:"follow_redirects"`
 	VerifyTLS       bool   `json:"verify_tls"`
 	HostHeader      string `json:"host_header"`
+
+	Headers          []uptimeHeaderBody `json:"headers" doc:"Request headers; the values of secret headers are never returned"`
+	BasicAuthUser    string             `json:"basic_auth_user" doc:"Empty: no basic auth"`
+	BasicAuthPassSet bool               `json:"basic_auth_password_set" doc:"A basic auth password is stored (it is never returned)"`
 }
 
 type uptimeTCPBody struct {
@@ -139,20 +160,26 @@ type uptimePassiveBody struct {
 	WindowMinutes    int `json:"window_minutes"`
 }
 
+type uptimeTrafficBody struct {
+	MinPercent  int `json:"min_percent,omitempty" minimum:"0" maximum:"99" doc:"Fail when the last 60 minutes have less than this share of the baseline, 1..99. Default 20."`
+	MinBaseline int `json:"min_baseline,omitempty" minimum:"0" maximum:"10000000" doc:"Only judge when the baseline has at least this many requests per hour. Default 100."`
+}
+
 type uptimeMonitorInputBody struct {
 	Name             string                  `json:"name" minLength:"1" maxLength:"100" example:"Shop health"`
-	Type             string                  `json:"type" enum:"http,tcp,ping,cert,passive" doc:"Set exactly the block of this type. passive (traffic check of a proxy host) needs host_id."`
+	Type             string                  `json:"type" enum:"http,tcp,ping,cert,passive,traffic" doc:"Set exactly the block of this type. passive (error rate of a proxy host's upstream) and traffic (requests of a host against the same hour on the previous 7 days; needs analytics storage) need host_id."`
 	Enabled          *bool                   `json:"enabled,omitempty" doc:"Default true; false keeps the monitor paused"`
 	HostID           string                  `json:"host_id,omitempty" maxLength:"64" doc:"Host the monitor belongs to: it follows the grants of the host and pauses while the host is disabled. Empty: no host (needs the scope on all resources)."`
-	IntervalSeconds  int                     `json:"interval_seconds,omitempty" minimum:"0" maximum:"86400" doc:"20..86400. 0 or omitted: 60 (cert: 21600). passive: always 60."`
+	IntervalSeconds  int                     `json:"interval_seconds,omitempty" minimum:"0" maximum:"86400" doc:"20..86400. 0 or omitted: 60 (cert: 21600). passive: always 60, traffic: always 300."`
 	TimeoutSeconds   int                     `json:"timeout_seconds,omitempty" minimum:"0" maximum:"60" doc:"1..60 and shorter than the interval. 0 or omitted: 10 (cert: 15)."`
-	FailureThreshold int                     `json:"failure_threshold,omitempty" minimum:"0" maximum:"10" doc:"Failed checks in a row before the monitor is down, 1..10. 0 or omitted: 3 (passive: 2)."`
+	FailureThreshold int                     `json:"failure_threshold,omitempty" minimum:"0" maximum:"10" doc:"Failed checks in a row before the monitor is down, 1..10. 0 or omitted: 3 (passive: 2, traffic: 1)."`
 	Severity         string                  `json:"severity,omitempty" enum:"warning,critical" doc:"Severity of the down notification. Default warning; critical is sent during quiet hours too."`
 	HTTP             *uptimeHTTPInputBody    `json:"http,omitempty" doc:"Type http only"`
 	TCP              *uptimeTCPBody          `json:"tcp,omitempty" doc:"Type tcp only"`
 	Ping             *uptimePingBody         `json:"ping,omitempty" doc:"Type ping only"`
 	Cert             *uptimeCertInputBody    `json:"cert,omitempty" doc:"Type cert only"`
 	Passive          *uptimePassiveInputBody `json:"passive,omitempty" doc:"Type passive only; omitted: the defaults"`
+	Traffic          *uptimeTrafficBody      `json:"traffic,omitempty" doc:"Type traffic only; omitted: the defaults"`
 }
 
 type uptimePercentBody struct {
@@ -175,7 +202,7 @@ type uptimePassiveWindowBody struct {
 type uptimeMonitorBody struct {
 	ID               string             `json:"id"`
 	Name             string             `json:"name"`
-	Type             string             `json:"type" enum:"http,tcp,ping,cert,passive"`
+	Type             string             `json:"type" enum:"http,tcp,ping,cert,passive,traffic"`
 	Enabled          bool               `json:"enabled"`
 	HostID           string             `json:"host_id"`
 	Managed          string             `json:"managed" doc:"Empty for your own monitors; http, tcp or passive for the default checks of a host, which cannot be deleted (pause them to opt out). Their name, type, host_id, http.url, http.host_header, http.verify_tls, http.follow_redirects and tcp follow the host and cannot be changed."`
@@ -188,6 +215,7 @@ type uptimeMonitorBody struct {
 	Ping             *uptimePingBody    `json:"ping,omitempty"`
 	Cert             *uptimeCertBody    `json:"cert,omitempty"`
 	Passive          *uptimePassiveBody `json:"passive,omitempty"`
+	Traffic          *uptimeTrafficBody `json:"traffic,omitempty"`
 
 	State          string                   `json:"state" enum:"pending,up,down,unknown,paused"`
 	PausedReason   string                   `json:"paused_reason" doc:"Empty, paused (paused by a user) or host_disabled"`
@@ -264,7 +292,7 @@ type uptimeMutateInput struct {
 
 type listUptimeMonitorsInput struct {
 	HostID string `query:"host_id" maxLength:"64" doc:"Only monitors of this host"`
-	Type   string `query:"type" enum:"http,tcp,ping,cert,passive" doc:"Only monitors of this type"`
+	Type   string `query:"type" enum:"http,tcp,ping,cert,passive,traffic" doc:"Only monitors of this type"`
 	State  string `query:"state" enum:"pending,up,down,unknown,paused" doc:"Only monitors in this state"`
 }
 
@@ -415,7 +443,21 @@ func monitorModel(b uptimeMonitorInputBody) uptime.Monitor {
 	if h := b.HTTP; h != nil {
 		m.HTTP = &uptime.HTTPConfig{URL: h.URL, Method: h.Method, ExpectedStatus: h.ExpectedStatus, Keyword: h.Keyword,
 			KeywordMode: h.KeywordMode, HostHeader: h.HostHeader, MaxResponseMS: h.MaxResponseMS,
-			FollowRedirects: boolOr(h.FollowRedirects, true), VerifyTLS: boolOr(h.VerifyTLS, true)}
+			FollowRedirects: boolOr(h.FollowRedirects, true), VerifyTLS: boolOr(h.VerifyTLS, true), BasicAuthUser: h.BasicAuthUser}
+		for _, hd := range h.Headers {
+			x := uptime.HTTPHeader{Name: hd.Name, Secret: hd.Secret}
+			if hd.Value != nil {
+				x.Value = *hd.Value
+			} else {
+				x.Keep = hd.Secret
+			}
+			m.HTTP.Headers = append(m.HTTP.Headers, x)
+		}
+		if h.BasicAuthPassword != nil {
+			m.HTTP.BasicAuthPassword = *h.BasicAuthPassword
+		} else {
+			m.HTTP.BasicAuthKeep = h.BasicAuthUser != ""
+		}
 	}
 	if c := b.TCP; c != nil {
 		m.TCP = &uptime.TCPConfig{Host: c.Host, Port: c.Port}
@@ -428,6 +470,9 @@ func monitorModel(b uptimeMonitorInputBody) uptime.Monitor {
 	}
 	if c := b.Passive; c != nil {
 		m.Passive = &uptime.PassiveConfig{ErrorRatePercent: c.ErrorRatePercent, MinRequests: c.MinRequests, WindowMinutes: c.WindowMinutes}
+	}
+	if c := b.Traffic; c != nil {
+		m.Traffic = &uptime.TrafficConfig{MinPercent: c.MinPercent, MinBaseline: c.MinBaseline}
 	}
 	return m
 }
@@ -449,7 +494,15 @@ func monitorResponse(v uptime.MonitorView) uptimeMonitorBody {
 		h := v.HTTP
 		b.HTTP = &uptimeHTTPBody{URL: h.URL, Method: h.Method, ExpectedStatus: h.ExpectedStatus, Keyword: h.Keyword,
 			KeywordMode: h.KeywordMode, MaxResponseMS: h.MaxResponseMS, FollowRedirects: h.FollowRedirects,
-			VerifyTLS: h.VerifyTLS, HostHeader: h.HostHeader}
+			VerifyTLS: h.VerifyTLS, HostHeader: h.HostHeader, Headers: make([]uptimeHeaderBody, 0, len(h.Headers)),
+			BasicAuthUser: h.BasicAuthUser, BasicAuthPassSet: h.BasicAuthUser != ""}
+		for _, hd := range h.Headers {
+			x := uptimeHeaderBody{Name: hd.Name, Secret: hd.Secret}
+			if !hd.Secret {
+				x.Value = &hd.Value
+			}
+			b.HTTP.Headers = append(b.HTTP.Headers, x)
+		}
 	case v.TCP != nil:
 		b.TCP = &uptimeTCPBody{Host: v.TCP.Host, Port: v.TCP.Port}
 	case v.Ping != nil:
@@ -460,6 +513,8 @@ func monitorResponse(v uptime.MonitorView) uptimeMonitorBody {
 	case v.Passive != nil:
 		c := v.Passive
 		b.Passive = &uptimePassiveBody{ErrorRatePercent: c.ErrorRatePercent, MinRequests: c.MinRequests, WindowMinutes: c.WindowMinutes}
+	case v.Traffic != nil:
+		b.Traffic = &uptimeTrafficBody{MinPercent: v.Traffic.MinPercent, MinBaseline: v.Traffic.MinBaseline}
 	}
 	for _, h := range v.Last24 {
 		b.Last24h = append(b.Last24h, uptimeHourBody{Start: h.Start, Checks: h.Checks, Down: h.Down})

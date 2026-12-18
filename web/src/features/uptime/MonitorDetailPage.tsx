@@ -115,7 +115,7 @@ function DetailsCard({ m, hostName }: { m: Monitor; hostName: string | null }) {
         <dl className="divide-y divide-line">
           <Row label="Type">{typeLabels[m.type]}</Row>
           <Row label="Target">
-            <span className={m.type === "passive" ? undefined : "font-mono text-[13px]"}>{targetOf(m)}</span>
+            <span className={m.type === "passive" || m.type === "traffic" ? undefined : "font-mono text-[13px]"}>{targetOf(m)}</span>
           </Row>
           {m.host_id && (
             <Row label="Host">
@@ -134,8 +134,21 @@ function DetailsCard({ m, hostName }: { m: Monitor; hostName: string | null }) {
                 ? `Last ${m.passive.window_minutes} min: ${formatNumber(m.passive_window.requests)} ${m.passive_window.requests === 1 ? "request" : "requests"}, ${formatNumber(m.passive_window.errors)} ${m.passive_window.errors === 1 ? "error" : "errors"}`
                 : "No traffic data yet"}
             </Row>
+          ) : m.type === "traffic" && m.traffic ? (
+            <Row label="Rule">
+              Down below {m.traffic.min_percent} % of the usual traffic, judged from {formatNumber(m.traffic.min_baseline ?? 100)} usual
+              requests per hour
+            </Row>
           ) : (
             <Row label="Last response">{m.last_ms >= 0 ? formatMs(m.last_ms) : <span className="text-muted">–</span>}</Row>
+          )}
+          {m.http && ((m.http.headers ?? []).length > 0 || m.http.basic_auth_user) && (
+            <Row label="Sends">
+              {[
+                ...(m.http.headers ?? []).map((h) => (h.secret ? `${h.name} (secret)` : h.name)),
+                ...(m.http.basic_auth_user ? [`basic auth as ${m.http.basic_auth_user}`] : []),
+              ].join(", ")}
+            </Row>
           )}
           <Row label="Last check">
             {m.last_check_at ? (
@@ -148,7 +161,7 @@ function DetailsCard({ m, hostName }: { m: Monitor; hostName: string | null }) {
           {m.cert_not_after && <Row label="Certificate expires">{formatDateTime(m.cert_not_after)}</Row>}
           <Row label="Schedule">
             Every {intervalText(m.interval_seconds)}
-            {m.type !== "passive" && `, timeout ${m.timeout_seconds} s`}; down after {m.failure_threshold} failed{" "}
+            {m.type !== "passive" && m.type !== "traffic" && `, timeout ${m.timeout_seconds} s`}; down after {m.failure_threshold} failed{" "}
             {m.failure_threshold === 1 ? "check" : "checks"} in a row
           </Row>
           <Row label="Notification">{m.severity === "critical" ? "Critical: sent at once, also during quiet hours" : "Warning"}</Row>

@@ -4,15 +4,18 @@ package uptime
 import (
 	"fmt"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"golang.org/x/net/http/httpguts"
 	"golang.org/x/net/idna"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
@@ -27,7 +30,11 @@ const (
 	TypePing    Type = "ping"
 	TypeCert    Type = "cert"
 	TypePassive Type = "passive"
+	TypeTraffic Type = "traffic" // traffic of a host against its baseline from the analytics data
 )
+
+// allTypes lists the monitor types in API order.
+var allTypes = []Type{TypeHTTP, TypeTCP, TypePing, TypeCert, TypePassive, TypeTraffic}
 
 type State string
 
@@ -44,7 +51,9 @@ const (
 	maxBodyRead  = 1 << 20
 	maxRedirects = 5
 	flapGuard    = 15 * time.Minute
-	maxWorkers   = 16
+
+	trafficInterval = 5 * time.Minute // fixed interval of traffic checks
+	maxWorkers      = 16
 
 	maxNameRunes   = 100
 	maxURLBytes    = 2048
@@ -52,7 +61,18 @@ const (
 	maxDescription = 1000
 	maxStatusParts = 10
 	maxPageMonitor = 50
+	maxHeaders     = 20
+	maxHeaderName  = 100
+	maxHeaderValue = 4096
+	maxBasicAuth   = 200
 )
+
+// reservedHeaders are request headers a monitor cannot set: npme or Go's HTTP client owns them (Host has
+// http.host_header).
+var reservedHeaders = map[string]bool{
+	"Host": true, "Content-Length": true, "Transfer-Encoding": true, "Connection": true, "Upgrade": true, "Te": true,
+	"Trailer": true, "Keep-Alive": true, "Proxy-Connection": true, "Proxy-Authorization": true,
+}
 
 // ErrManaged is returned for changes the default check of a host does not allow.
 var ErrManaged = fmt.Errorf("monitor is the default check of a host: %w", hosts.ErrConflict)
@@ -73,6 +93,7 @@ type Monitor struct {
 	Ping    *PingConfig
 	Cert    *CertConfig
 	Passive *PassiveConfig
+	Traffic *TrafficConfig
 
 	// State is written by the scheduler only.
 	State                                 State
@@ -94,6 +115,24 @@ type HTTPConfig struct {
 	MaxResponseMS   int    `json:"max_response_ms"` // 0 = off
 	FollowRedirects bool   `json:"follow_redirects"`
 	VerifyTLS       bool   `json:"verify_tls"`
+
+	// Headers are sent with every check (at most 20). The values of secret headers and the basic auth password
+	// are sealed in uptime_monitors.secrets_sealed (AAD uptime_monitor:<id>), never in config_json, never returned.
+	Headers           []HTTPHeader `json:"headers,omitempty"`
+	BasicAuthUser     string       `json:"basic_auth_user,omitempty"` // "" = no basic auth
+	BasicAuthPassword string       `json:"-"`                         // sealed
+	// BasicAuthKeep (input only): no password was sent, keep the stored one (Service.UpdateMonitor resolves it).
+	BasicAuthKeep bool `json:"-"`
+}
+
+// HTTPHeader is a custom request header of an HTTP monitor. An API key is a secret header.
+type HTTPHeader struct {
+	Name   string `json:"name"`
+	Value  string `json:"value,omitempty"` // always "" in config_json for a secret header
+	Secret bool   `json:"secret,omitempty"`
+	// Keep (input only): a secret header sent without value keeps the stored value (Service.UpdateMonitor
+	// resolves it).
+	Keep bool `json:"-"`
 }
 
 type TCPConfig struct {
@@ -117,6 +156,13 @@ type PassiveConfig struct {
 	ErrorRatePercent int `json:"error_rate_percent"`
 	MinRequests      int `json:"min_requests"`
 	WindowMinutes    int `json:"window_minutes"`
+}
+
+// TrafficConfig is a traffic check (Ruling P18-2): the requests of the host in the last 60 minutes against the
+// average of the same 60 minutes on each of the previous 7 days.
+type TrafficConfig struct {
+	MinPercent  int `json:"min_percent"`  // fail below this share of the baseline, 1..99 (default 20)
+	MinBaseline int `json:"min_baseline"` // judge only with a baseline of at least this many requests per hour (default 100)
 }
 
 // Result is one stored check. State is down when the monitor is down after the check, else up.
@@ -170,6 +216,8 @@ func DefaultMonitor(t Type) Monitor {
 		m.Cert = &CertConfig{Verify: true}
 	case TypePassive:
 		m.Passive = &PassiveConfig{}
+	case TypeTraffic:
+		m.Traffic = &TrafficConfig{}
 	}
 	m.applyDefaults()
 	return m
@@ -337,21 +385,16 @@ func (m *Monitor) Normalize() error {
 	default:
 		return invalid("managed", "must be empty, http, tcp or passive")
 	}
-	if m.Type == TypePassive && m.HostID == "" {
+	if (m.Type == TypePassive || m.Type == TypeTraffic) && m.HostID == "" {
 		return invalid("host_id", "a traffic check needs a host")
 	}
 
-	blocks := map[Type]bool{TypeHTTP: m.HTTP != nil, TypeTCP: m.TCP != nil, TypePing: m.Ping != nil, TypeCert: m.Cert != nil, TypePassive: m.Passive != nil}
-	known := false
-	for _, t := range []Type{TypeHTTP, TypeTCP, TypePing, TypeCert, TypePassive} {
-		if t == m.Type {
-			known = true
-		}
+	blocks := map[Type]bool{TypeHTTP: m.HTTP != nil, TypeTCP: m.TCP != nil, TypePing: m.Ping != nil, TypeCert: m.Cert != nil,
+		TypePassive: m.Passive != nil, TypeTraffic: m.Traffic != nil}
+	if !slices.Contains(allTypes, m.Type) {
+		return invalid("type", "must be http, tcp, ping, cert, passive or traffic")
 	}
-	if !known {
-		return invalid("type", "must be http, tcp, ping, cert or passive")
-	}
-	for _, t := range []Type{TypeHTTP, TypeTCP, TypePing, TypeCert, TypePassive} {
+	for _, t := range allTypes {
 		if t != m.Type && blocks[t] {
 			return invalid(string(t), "does not belong to a monitor of type %s", m.Type)
 		}
@@ -397,6 +440,8 @@ func (m *Monitor) Normalize() error {
 		return m.Cert.normalize()
 	case TypePassive:
 		return m.Passive.normalize()
+	case TypeTraffic:
+		return m.Traffic.normalize()
 	}
 	return nil
 }
@@ -412,6 +457,9 @@ func (m *Monitor) applyDefaults() {
 	if m.Type == TypePassive {
 		m.Interval = 60 * time.Second
 	}
+	if m.Type == TypeTraffic {
+		m.Interval = trafficInterval
+	}
 	if m.Timeout == 0 {
 		m.Timeout = 10 * time.Second
 		if m.Type == TypeCert {
@@ -422,6 +470,9 @@ func (m *Monitor) applyDefaults() {
 		m.FailureThreshold = 3
 		if m.Type == TypePassive {
 			m.FailureThreshold = 2
+		}
+		if m.Type == TypeTraffic {
+			m.FailureThreshold = 1
 		}
 	}
 	if m.Severity == "" {
@@ -442,6 +493,8 @@ func (m *Monitor) applyDefaults() {
 		if m.Cert.Days == 0 {
 			m.Cert.Days = 14
 		}
+	case m.Traffic != nil:
+		m.Traffic.defaults()
 	case m.Passive != nil:
 		if m.Passive.ErrorRatePercent == 0 {
 			m.Passive.ErrorRatePercent = 50
@@ -535,7 +588,140 @@ func (c *HTTPConfig) normalize() error {
 		}
 		c.HostHeader = h
 	}
+	return c.normalizeAuth()
+}
+
+// normalizeAuth validates the custom headers and the basic auth fields.
+func (c *HTTPConfig) normalizeAuth() error {
+	if len(c.Headers) > maxHeaders {
+		return invalid("http.headers", "at most 20 headers are allowed")
+	}
+	seen := map[string]bool{}
+	for i := range c.Headers {
+		h := &c.Headers[i]
+		f := "http.headers[" + strconv.Itoa(i) + "]"
+		h.Name = strings.TrimSpace(h.Name)
+		if err := plainText(f+".name", h.Name); err != nil {
+			return err
+		}
+		if h.Name == "" || len(h.Name) > maxHeaderName || !httpguts.ValidHeaderFieldName(h.Name) {
+			return invalid(f+".name", "must be a header name of 1 to 100 letters, digits and !#$%%&'*+-.^_`|~")
+		}
+		h.Name = http.CanonicalHeaderKey(h.Name)
+		switch {
+		case reservedHeaders[h.Name]:
+			return invalid(f+".name", "%s is set by npme and cannot be changed here", h.Name)
+		case h.Name == "Authorization" && c.BasicAuthUser != "":
+			return invalid(f+".name", "Authorization cannot be set together with basic auth")
+		case seen[h.Name]:
+			return invalid(f+".name", "%s is listed twice", h.Name)
+		}
+		seen[h.Name] = true
+		if h.Keep && (!h.Secret || h.Value != "") {
+			h.Keep = false
+		}
+		if err := plainText(f+".value", h.Value); err != nil {
+			return err
+		}
+		if len(h.Value) > maxHeaderValue || !httpguts.ValidHeaderFieldValue(h.Value) {
+			return invalid(f+".value", "must be at most 4096 bytes without control characters")
+		}
+	}
+	if err := plainText("http.basic_auth_user", c.BasicAuthUser); err != nil {
+		return err
+	}
+	if c.BasicAuthUser == "" {
+		c.BasicAuthPassword, c.BasicAuthKeep = "", false
+		return nil
+	}
+	if len(c.BasicAuthUser) > maxBasicAuth || strings.Contains(c.BasicAuthUser, ":") || hasControl(c.BasicAuthUser) {
+		return invalid("http.basic_auth_user", "must be at most 200 bytes without colon or control characters")
+	}
+	if c.BasicAuthKeep && c.BasicAuthPassword != "" {
+		c.BasicAuthKeep = false
+	}
+	if err := plainText("http.basic_auth_password", c.BasicAuthPassword); err != nil {
+		return err
+	}
+	if len(c.BasicAuthPassword) > maxBasicAuth || hasControl(c.BasicAuthPassword) {
+		return invalid("http.basic_auth_password", "must be at most 200 bytes without control characters")
+	}
 	return nil
+}
+
+func hasControl(s string) bool { return strings.IndexFunc(s, unicode.IsControl) >= 0 }
+
+// origin is scheme://host:port of an http(s) URL ("" when it does not parse); stored secrets are kept only while it
+// stays the same.
+func origin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	return strings.ToLower(u.Scheme + "://" + net.JoinHostPort(u.Hostname(), port))
+}
+
+// resolveSecrets fills the secret header values and the basic auth password that were not sent (Keep) from old,
+// the stored config (nil for a new monitor). They are kept only while the URL's origin stays the same, so a secret
+// never goes to another server without being sent again.
+func (c *HTTPConfig) resolveSecrets(old *HTTPConfig) error {
+	same := old != nil && origin(old.URL) == origin(c.URL)
+	again := func(field string, stored bool) error {
+		if !stored {
+			return invalid(field, "is required: no value is stored yet")
+		}
+		return invalid(field, "is required again because the URL now points to another server")
+	}
+	for i := range c.Headers {
+		h := &c.Headers[i]
+		if !h.Keep {
+			continue
+		}
+		var prev *HTTPHeader
+		if old != nil {
+			for j := range old.Headers {
+				if old.Headers[j].Secret && old.Headers[j].Name == h.Name {
+					prev = &old.Headers[j]
+				}
+			}
+		}
+		if prev == nil || !same {
+			return again("http.headers["+strconv.Itoa(i)+"].value", prev != nil)
+		}
+		h.Value, h.Keep = prev.Value, false
+	}
+	if c.BasicAuthKeep {
+		stored := old != nil && old.BasicAuthUser != ""
+		if !stored || !same {
+			return again("http.basic_auth_password", stored)
+		}
+		c.BasicAuthPassword, c.BasicAuthKeep = old.BasicAuthPassword, false
+	}
+	return nil
+}
+
+// redacted is c without the values of secret headers (config_json and audit form).
+func (c HTTPConfig) redacted() HTTPConfig {
+	c.Headers = slices.Clone(c.Headers)
+	for i := range c.Headers {
+		if c.Headers[i].Secret {
+			c.Headers[i].Value = ""
+		}
+	}
+	c.BasicAuthPassword = ""
+	return c
+}
+
+// hasSecrets reports whether c holds a value that is sealed.
+func (c *HTTPConfig) hasSecrets() bool {
+	if c == nil {
+		return false
+	}
+	return c.BasicAuthUser != "" || slices.ContainsFunc(c.Headers, func(h HTTPHeader) bool { return h.Secret })
 }
 
 // normalizeHostHeader accepts host, host:port and [ipv6]:port.
@@ -642,6 +828,26 @@ func (c *PassiveConfig) normalize() error {
 	}
 	if c.WindowMinutes < 1 || c.WindowMinutes > 60 {
 		return invalid("passive.window_minutes", "must be between 1 and 60")
+	}
+	return nil
+}
+
+func (c *TrafficConfig) defaults() {
+	if c.MinPercent == 0 {
+		c.MinPercent = 20
+	}
+	if c.MinBaseline == 0 {
+		c.MinBaseline = 100
+	}
+}
+
+func (c *TrafficConfig) normalize() error {
+	c.defaults()
+	if c.MinPercent < 1 || c.MinPercent > 99 {
+		return invalid("traffic.min_percent", "must be between 1 and 99")
+	}
+	if c.MinBaseline < 1 || c.MinBaseline > 10000000 {
+		return invalid("traffic.min_baseline", "must be between 1 and 10000000")
 	}
 	return nil
 }

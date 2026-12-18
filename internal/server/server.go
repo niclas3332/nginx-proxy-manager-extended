@@ -302,8 +302,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// Uptime: the hook gets every applied host state (under the proxy mutex), so the service reads hosts through
 	// the repo on st.DB, never through the proxy service. SetOnApplied keeps one function: analytics, uptime,
 	// error reporting and scanner blocker.
+	var traffic uptime.TrafficSource // traffic checks read the analytics rollups; nil while storage is off
+	if adb != nil {
+		if q := an.Query(); q != nil {
+			traffic = q.TrafficBaseline
+		}
+	}
 	up := uptime.New(uptime.Options{
-		Store: st, Audit: auditLog, Events: notifySvc, Metrics: m,
+		Store: st, Box: box, Audit: auditLog, Events: notifySvc, Metrics: m, Traffic: traffic,
 		Hosts:   func(ctx context.Context) (hosts.State, error) { return repo.LoadState(ctx, st.DB) },
 		Version: version.Version, Now: now, Log: log,
 	})

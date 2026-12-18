@@ -177,7 +177,7 @@ func (s *scheduler) load(ctx context.Context) error {
 			if err := s.w.repo.CloseIncident(ctx, db, inc.ID, at); err != nil && !errors.Is(err, hosts.ErrNotFound) {
 				return err
 			}
-			s.w.pub.Resolve(events.MonitorDown, m.ID)
+			s.w.pub.Resolve(downType(m), m.ID)
 		}
 	}
 
@@ -232,6 +232,7 @@ func (s *scheduler) remove(id string) {
 	delete(s.states, id)
 	s.mu.Unlock()
 	s.w.pub.Resolve(events.MonitorDown, id)
+	s.w.pub.Resolve(events.TrafficLow, id)
 }
 
 // setHostDisabled pauses the managed monitors of the hosts in ids and resumes the others.
@@ -255,7 +256,7 @@ func (s *scheduler) applyPause(e *entry, now time.Time) {
 		r := record{}
 		if e.st.IncidentID != "" {
 			r.CloseID = e.st.IncidentID
-			r.Resolve = [][2]string{{events.MonitorDown, e.m.ID}}
+			r.Resolve = [][2]string{{downType(e.m), e.m.ID}}
 		}
 		e.st, e.cause = monitorState{State: StatePaused, Since: now}, ""
 		e.syncState()
@@ -462,8 +463,8 @@ func (s *scheduler) apply(e *entry, o Outcome, at time.Time) Result {
 		r.Open, e.cause = inc, o.Error
 	case wentUp:
 		r.CloseID = old.IncidentID
-		r.Resolve = [][2]string{{events.MonitorDown, id}}
-		if old.Notified {
+		r.Resolve = [][2]string{{downType(e.m), id}}
+		if old.Notified && e.m.Type != TypeTraffic { // Ruling P18-2: a traffic check only resolves traffic_low
 			r.Publish = []events.Event{upEvent(e.m, old.Since, at)}
 		}
 		e.cause = ""
@@ -553,14 +554,26 @@ func (s *scheduler) snapshot() []Monitor {
 	return out
 }
 
+// downType is the event type of an outage of m: uptime.traffic_low for traffic checks, else uptime.monitor_down.
+func downType(m Monitor) string {
+	if m.Type == TypeTraffic {
+		return events.TrafficLow
+	}
+	return events.MonitorDown
+}
+
 func utcText(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05") + " UTC" }
 
 // downEvent builds uptime.monitor_down (Ruling 14). Targets and addresses are never part of it.
 func downEvent(m Monitor, since time.Time, cause string, at time.Time) events.Event {
+	title, what := "Down: ", " is down since "
+	if m.Type == TypeTraffic {
+		title, what = "Traffic low: ", " has low traffic since "
+	}
 	e := events.Event{
-		Type: events.MonitorDown, Key: m.ID, Severity: m.Severity,
-		Title:   "Down: " + m.Name,
-		Message: m.Name + " is down since " + utcText(since) + ": " + cause + ".",
+		Type: downType(m), Key: m.ID, Severity: m.Severity,
+		Title:   title + m.Name,
+		Message: m.Name + what + utcText(since) + ": " + cause + ".",
 		Fields: map[string]string{
 			"monitor_id": m.ID, "monitor_name": m.Name, "monitor_type": string(m.Type), "cause": cause,
 			"started_at": since.UTC().Format(time.RFC3339), "reminder": "false",
@@ -579,7 +592,11 @@ func reminderEvent(m Monitor, since time.Time, cause string, at time.Time) event
 	e := downEvent(m, since, cause, at)
 	e.Repeat = true
 	e.Title = "Still down: " + m.Name
-	e.Message = m.Name + " is down since " + utcText(since) + " (" + at.Sub(since).Round(time.Second).String() + "): " + cause + "."
+	what := " is down since "
+	if m.Type == TypeTraffic {
+		e.Title, what = "Traffic still low: "+m.Name, " has low traffic since "
+	}
+	e.Message = m.Name + what + utcText(since) + " (" + at.Sub(since).Round(time.Second).String() + "): " + cause + "."
 	e.Fields["reminder"] = "true"
 	return e
 }

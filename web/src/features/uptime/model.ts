@@ -5,7 +5,13 @@ export type MonitorInput = components["schemas"]["UptimeMonitorInputBody"];
 export type MonitorType = Monitor["type"];
 export type UptimeState = "pending" | "up" | "down" | "unknown" | "paused";
 
-export const monitorTypes: MonitorType[] = ["http", "tcp", "ping", "cert", "passive"];
+export const monitorTypes: MonitorType[] = ["http", "tcp", "ping", "cert", "passive", "traffic"];
+
+/**
+ * One request header row of an HTTP monitor. For a stored secret header `value` is empty and `stored` is true: an
+ * empty value keeps the stored one.
+ */
+export type HeaderRow = { name: string; value: string; secret: boolean; stored: boolean };
 
 export type MonitorFormValues = {
   name: string;
@@ -27,19 +33,57 @@ export type MonitorFormValues = {
     maxResponseMs: number;
     followRedirects: boolean;
     verifyTls: boolean;
+    headers: HeaderRow[];
+    basicUser: string;
+    /** "" keeps a stored password (basicStored). */
+    basicPassword: string;
+    basicStored: boolean;
   };
   /** port null = not entered yet. */
   tcp: { host: string; port: number | null };
   ping: { host: string };
   cert: { host: string; port: number; serverName: string; days: number; verify: boolean };
   passive: { errorRatePercent: number; minRequests: number; windowMinutes: number };
+  traffic: { minPercent: number; minBaseline: number };
 };
 
 /** Interval, timeout and failure threshold the server uses for a type when they are left out (Ruling 3). */
 export function typeDefaults(t: MonitorType): { interval: number; timeout: number; threshold: number } {
   if (t === "cert") return { interval: 21600, timeout: 15, threshold: 3 };
   if (t === "passive") return { interval: 60, timeout: 10, threshold: 2 };
+  if (t === "traffic") return { interval: 300, timeout: 10, threshold: 1 };
   return { interval: 60, timeout: 10, threshold: 3 };
+}
+
+/** Header names the server refuses (npme sets them). */
+const reservedHeaders = new Set([
+  "host",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "upgrade",
+  "te",
+  "trailer",
+  "keep-alive",
+  "proxy-connection",
+  "proxy-authorization",
+]);
+
+/** Error text for the header rows, or null when valid (same rules as the server). */
+export function headersError(rows: HeaderRow[], basicUser: string): string | null {
+  if (rows.length > 20) return "Use at most 20 headers.";
+  const seen = new Set<string>();
+  for (const r of rows) {
+    const name = r.name.trim();
+    if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]{1,100}$/.test(name)) return `"${name}" is not a header name.`;
+    const key = name.toLowerCase();
+    if (reservedHeaders.has(key)) return `${name} is set by npme.`;
+    if (key === "authorization" && basicUser.trim() !== "") return "Authorization cannot be set together with basic auth.";
+    if (seen.has(key)) return `${name} is listed twice.`;
+    seen.add(key);
+    if (r.secret && !r.stored && r.value === "") return `Enter the value of ${name}.`;
+  }
+  return null;
 }
 
 /** Values of a new monitor: the server defaults, with the booleans that default to true shown as on. */
@@ -64,11 +108,16 @@ export function defaultValues(t: MonitorType = "http"): MonitorFormValues {
       maxResponseMs: 0,
       followRedirects: true,
       verifyTls: true,
+      headers: [],
+      basicUser: "",
+      basicPassword: "",
+      basicStored: false,
     },
     tcp: { host: "", port: null },
     ping: { host: "" },
     cert: { host: "", port: 443, serverName: "", days: 14, verify: true },
     passive: { errorRatePercent: 50, minRequests: 10, windowMinutes: 5 },
+    traffic: { minPercent: 20, minBaseline: 100 },
   };
 }
 
@@ -93,6 +142,10 @@ export function toForm(m: Monitor): MonitorFormValues {
       maxResponseMs: m.http.max_response_ms,
       followRedirects: m.http.follow_redirects,
       verifyTls: m.http.verify_tls,
+      headers: (m.http.headers ?? []).map((h) => ({ name: h.name, value: h.value ?? "", secret: h.secret, stored: h.secret })),
+      basicUser: m.http.basic_auth_user,
+      basicPassword: "",
+      basicStored: m.http.basic_auth_password_set,
     };
   }
   if (m.tcp) v.tcp = { host: m.tcp.host, port: m.tcp.port };
@@ -101,6 +154,7 @@ export function toForm(m: Monitor): MonitorFormValues {
   if (m.passive) {
     v.passive = { errorRatePercent: m.passive.error_rate_percent, minRequests: m.passive.min_requests, windowMinutes: m.passive.window_minutes };
   }
+  if (m.traffic) v.traffic = { minPercent: m.traffic.min_percent ?? 20, minBaseline: m.traffic.min_baseline ?? 100 };
   return v;
 }
 
@@ -113,7 +167,7 @@ export function monitorInput(v: MonitorFormValues): MonitorInput {
     name: v.name.trim(),
     type: v.type,
     host_id: v.hostId,
-    interval_seconds: v.type === "passive" ? 60 : v.interval,
+    interval_seconds: v.type === "passive" ? 60 : v.type === "traffic" ? 300 : v.interval,
     timeout_seconds: v.timeout,
     failure_threshold: v.threshold,
     severity: v.severity,
@@ -135,6 +189,15 @@ export function monitorInput(v: MonitorFormValues): MonitorInput {
           max_response_ms: h.maxResponseMs,
           follow_redirects: h.followRedirects,
           verify_tls: h.verifyTls,
+          headers: h.headers.map((r) => {
+            const row: { name: string; secret: boolean; value?: string } = { name: r.name.trim(), secret: r.secret };
+            // an empty value of a stored secret header keeps the stored value
+            if (!(r.secret && r.stored && r.value === "")) row.value = r.value;
+            return row;
+          }),
+          basic_auth_user: h.basicUser.trim(),
+          // an empty password field keeps the stored password
+          ...(h.basicUser.trim() !== "" && !(h.basicStored && h.basicPassword === "") ? { basic_auth_password: h.basicPassword } : {}),
         },
       };
     }
@@ -150,6 +213,8 @@ export function monitorInput(v: MonitorFormValues): MonitorInput {
       const p = v.passive;
       return { ...base, passive: { error_rate_percent: p.errorRatePercent, min_requests: p.minRequests, window_minutes: p.windowMinutes } };
     }
+    case "traffic":
+      return { ...base, traffic: { min_percent: v.traffic.minPercent, min_baseline: v.traffic.minBaseline } };
   }
 }
 
@@ -210,6 +275,7 @@ export const typeLabels: Record<MonitorType, string> = {
   ping: "Ping",
   cert: "Certificate",
   passive: "Traffic",
+  traffic: "Traffic drop",
 };
 
 /** Short target text of a monitor for lists ("https://…", "192.0.2.10:5432", "errors of the host's traffic"). */
@@ -218,6 +284,7 @@ export function targetOf(m: Monitor): string {
   if (m.tcp) return `${m.tcp.host.includes(":") ? `[${m.tcp.host}]` : m.tcp.host}:${m.tcp.port}`;
   if (m.ping) return m.ping.host;
   if (m.cert) return `${m.cert.host.includes(":") ? `[${m.cert.host}]` : m.cert.host}:${m.cert.port}`;
+  if (m.traffic) return "Requests of the host against the previous 7 days";
   return "Upstream errors of the host's traffic";
 }
 

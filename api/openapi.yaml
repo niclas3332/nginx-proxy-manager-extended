@@ -3629,8 +3629,12 @@ components:
           type: string
         id:
           type: string
+        peak_at:
+          description: End of the window with the peak rate; absent for incidents from before npme 1.1
+          format: date-time
+          type: string
         peak_rate_percent:
-          description: Highest error rate of a window during the incident
+          description: Highest error rate of a window during the incident, updated while it is open
           format: double
           type: number
         requests:
@@ -11179,12 +11183,25 @@ components:
     UptimeHTTPBody:
       additionalProperties: false
       properties:
+        basic_auth_password_set:
+          description: A basic auth password is stored (it is never returned)
+          type: boolean
+        basic_auth_user:
+          description: "Empty: no basic auth"
+          type: string
         expected_status:
           examples:
             - 200-399
           type: string
         follow_redirects:
           type: boolean
+        headers:
+          description: Request headers; the values of secret headers are never returned
+          items:
+            $ref: "#/components/schemas/UptimeHeaderBody"
+          type:
+            - array
+            - "null"
         host_header:
           type: string
         keyword:
@@ -11213,10 +11230,25 @@ components:
         - follow_redirects
         - verify_tls
         - host_header
+        - headers
+        - basic_auth_user
+        - basic_auth_password_set
       type: object
     UptimeHTTPInputBody:
       additionalProperties: false
       properties:
+        basic_auth_password:
+          description: "Password for basic auth (write-only, never returned). Omitted on an update: the stored password stays while the URL keeps its scheme, host and port."
+          maxLength: 200
+          type: string
+        basic_auth_password_set:
+          description: Ignored; returned by the server
+          readOnly: true
+          type: boolean
+        basic_auth_user:
+          description: "User name for HTTP basic auth; empty: no basic auth"
+          maxLength: 200
+          type: string
         expected_status:
           description: Status codes and ranges, comma separated, at most 10 parts. Default 200-399.
           examples:
@@ -11226,6 +11258,14 @@ components:
         follow_redirects:
           description: Follow up to 5 redirects. Default true.
           type: boolean
+        headers:
+          description: Request headers sent with every check, at most 20. An API key is a header with secret true.
+          items:
+            $ref: "#/components/schemas/UptimeHeaderInputBody"
+          maxItems: 20
+          type:
+            - array
+            - "null"
         host_header:
           description: Host header to send instead of the URL's host
           maxLength: 260
@@ -11259,6 +11299,39 @@ components:
           type: boolean
       required:
         - url
+      type: object
+    UptimeHeaderBody:
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        secret:
+          type: boolean
+        value:
+          description: Absent for a secret header
+          type: string
+      required:
+        - name
+        - secret
+      type: object
+    UptimeHeaderInputBody:
+      additionalProperties: false
+      properties:
+        name:
+          examples:
+            - X-Api-Key
+          maxLength: 100
+          minLength: 1
+          type: string
+        secret:
+          description: Seal the value and never return it (API keys, tokens). Default false.
+          type: boolean
+        value:
+          description: Header value. For a secret header it is write-only; omitted on an update, the stored value stays while the URL keeps its scheme, host and port (else 422 invalid_input).
+          maxLength: 4096
+          type: string
+      required:
+        - name
       type: object
     UptimeHistoryPointBody:
       additionalProperties: false
@@ -11440,6 +11513,8 @@ components:
         timeout_seconds:
           format: int64
           type: integer
+        traffic:
+          $ref: "#/components/schemas/UptimeTrafficBody"
         type:
           enum:
             - http
@@ -11447,6 +11522,7 @@ components:
             - ping
             - cert
             - passive
+            - traffic
           type: string
         updated_at:
           format: date-time
@@ -11511,7 +11587,7 @@ components:
           description: Default true; false keeps the monitor paused
           type: boolean
         failure_threshold:
-          description: "Failed checks in a row before the monitor is down, 1..10. 0 or omitted: 3 (passive: 2)."
+          description: "Failed checks in a row before the monitor is down, 1..10. 0 or omitted: 3 (passive: 2, traffic: 1)."
           format: int64
           maximum: 10
           minimum: 0
@@ -11524,7 +11600,7 @@ components:
           $ref: "#/components/schemas/UptimeHTTPInputBody"
           description: Type http only
         interval_seconds:
-          description: "20..86400. 0 or omitted: 60 (cert: 21600). passive: always 60."
+          description: "20..86400. 0 or omitted: 60 (cert: 21600). passive: always 60, traffic: always 300."
           format: int64
           maximum: 86400
           minimum: 0
@@ -11556,14 +11632,18 @@ components:
           maximum: 60
           minimum: 0
           type: integer
+        traffic:
+          $ref: "#/components/schemas/UptimeTrafficBody"
+          description: "Type traffic only; omitted: the defaults"
         type:
-          description: Set exactly the block of this type. passive (traffic check of a proxy host) needs host_id.
+          description: Set exactly the block of this type. passive (error rate of a proxy host's upstream) and traffic (requests of a host against the same hour on the previous 7 days; needs analytics storage) need host_id.
           enum:
             - http
             - tcp
             - ping
             - cert
             - passive
+            - traffic
           type: string
       required:
         - name
@@ -11741,6 +11821,22 @@ components:
       required:
         - host
         - port
+      type: object
+    UptimeTrafficBody:
+      additionalProperties: false
+      properties:
+        min_baseline:
+          description: Only judge when the baseline has at least this many requests per hour. Default 100.
+          format: int64
+          maximum: 10000000
+          minimum: 0
+          type: integer
+        min_percent:
+          description: Fail when the last 60 minutes have less than this share of the baseline, 1..99. Default 20.
+          format: int64
+          maximum: 99
+          minimum: 0
+          type: integer
       type: object
     VersionBody:
       additionalProperties: false
@@ -12202,7 +12298,7 @@ paths:
         - access-lists
   /api/v1/analytics/live:
     get:
-      description: "Server-sent events with every request that is stored from now on and matches the filters (from and to are ignored). The privacy level applies as for stored rows; hosts at level off, and dropped bot requests, send nothing. Tokens see only the hosts they have analytics:read for. The stream starts with \"retry: 5000\". Each request is an event \"request\" whose data is a request object as in the request list (id is 0). Every 15 seconds the server sends the comment \": ping\" and, when rows were dropped because the client read too slowly (256 rows buffered), an event \"dropped\" with data {\"count\":n}. The stream ends after 10 minutes; EventSource reconnects. At most 8 streams run at the same time, at most 3 per user or token (429 too_many_live_streams). Every 15 seconds the server checks the credentials again and ends the stream when the session or token is no longer valid."
+      description: "Server-sent events with every request that is stored from now on and matches the filters (from and to are ignored). The privacy level applies as for stored rows; hosts at level off, and dropped bot requests, send nothing. Tokens see only the hosts they have analytics:read for. The stream starts with \"retry: 5000\". Each request is an event \"request\" whose data is a request object as in the request list (id is 0). Every 15 seconds the server sends the comment \": ping\" and, when rows were dropped because the client read too slowly (256 rows buffered), an event \"dropped\" with data {\"count\":n}. The stream ends after 10 minutes; EventSource reconnects. At most 8 streams run at the same time, at most 3 per user or root token: tokens created by a token share the 3 slots of the token at the top of the chain (429 too_many_live_streams). Every 15 seconds the server checks the credentials again and ends the stream when the session or token is no longer valid."
       operationId: stream-analytics-live
       parameters:
         - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
@@ -13567,7 +13663,7 @@ paths:
         - apps
   /api/v1/apps/{id}/logs/stream:
     get:
-      description: "Server-sent events with every new output line of the app. The stream starts with \"retry: 5000\". Each line is an event \"line\" whose data is a line object as in get-app-logs. Every 15 seconds the server sends the comment \": ping\" and, when lines were dropped because the client read too slowly (256 lines buffered), an event \"dropped\" with data {\"count\":n}. The stream ends after 10 minutes (EventSource reconnects) and when the app is deleted. At most 8 streams run at the same time, at most 3 per user or token (429 too_many_live_streams). Every 15 seconds the server checks the credentials again."
+      description: "Server-sent events with every new output line of the app. The stream starts with \"retry: 5000\". Each line is an event \"line\" whose data is a line object as in get-app-logs. Every 15 seconds the server sends the comment \": ping\" and, when lines were dropped because the client read too slowly (256 lines buffered), an event \"dropped\" with data {\"count\":n}. The stream ends after 10 minutes (EventSource reconnects) and when the app is deleted. At most 8 streams run at the same time, at most 3 per user or root token (429 too_many_live_streams). Every 15 seconds the server checks the credentials again."
       operationId: stream-app-logs
       parameters:
         - description: App ID or name
@@ -15342,7 +15438,7 @@ paths:
         - builds
   /api/v1/builds/{id}/log/stream:
     get:
-      description: "Server-sent events: the stream starts with \"retry: 5000\", then the newest 1000 lines, then every new line live. Each line is an event \"line\" with data {time, stage, stream, text}; a stage change is an event \"stage\" with data {\"stage\":…}; the end of the build is an event \"done\" with data {\"status\":…}, then the stream closes (also at once for a finished build). Every 15 seconds the server sends \": ping\" and checks the credentials again; lines dropped because the client read too slowly (256 buffered) are counted in an event \"dropped\" with data {\"count\":n}. The stream ends after 10 minutes. At most 8 streams run at the same time, at most 3 per user or token (429 too_many_live_streams). 404 not_found while the build has no log yet. Needs sites:read or apps:read on its target."
+      description: "Server-sent events: the stream starts with \"retry: 5000\", then the newest 1000 lines, then every new line live. Each line is an event \"line\" with data {time, stage, stream, text}; a stage change is an event \"stage\" with data {\"stage\":…}; the end of the build is an event \"done\" with data {\"status\":…}, then the stream closes (also at once for a finished build). Every 15 seconds the server sends \": ping\" and checks the credentials again; lines dropped because the client read too slowly (256 buffered) are counted in an event \"dropped\" with data {\"count\":n}. The stream ends after 10 minutes. At most 8 streams run at the same time, at most 3 per user or root token (429 too_many_live_streams). 404 not_found while the build has no log yet. Needs sites:read or apps:read on its target."
       operationId: stream-build-log
       parameters:
         - description: Build ID
@@ -21170,6 +21266,7 @@ paths:
               - ping
               - cert
               - passive
+              - traffic
             type: string
         - description: Only monitors in this state
           explode: false

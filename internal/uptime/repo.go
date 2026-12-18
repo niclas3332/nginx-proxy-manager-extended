@@ -14,6 +14,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
@@ -30,6 +31,7 @@ const (
 type Repo struct {
 	s   *store.Store
 	now func() time.Time
+	box *secretbox.Box // seals the monitor secrets; nil: monitors with secrets cannot be stored or read
 }
 
 func NewRepo(s *store.Store, now func() time.Time) *Repo { return &Repo{s: s, now: now} }
@@ -90,13 +92,76 @@ func strArgs(ids []string) []any {
 // ---- monitors ----
 
 const monitorCols = "id, name, type, enabled, host_id, managed, interval_s, timeout_s, failure_threshold, severity, config_json, " +
-	"state, state_since, failures, last_check_at, last_ms, last_error, cert_not_after, created_at, updated_at"
+	"state, state_since, failures, last_check_at, last_ms, last_error, cert_not_after, created_at, updated_at, secrets_sealed"
+
+// monitorSecrets is the sealed part of a monitor (AAD uptime_monitor:<id>).
+type monitorSecrets struct {
+	Headers           map[string]string `json:"headers,omitempty"` // secret header name → value
+	BasicAuthPassword string            `json:"basic_auth_password,omitempty"`
+}
+
+func secretsAAD(id string) string { return "uptime_monitor:" + id }
+
+// sealSecrets returns the sealed secrets of m, "" when it has none.
+func (r *Repo) sealSecrets(m *Monitor) (string, error) {
+	if !m.HTTP.hasSecrets() {
+		return "", nil
+	}
+	if r.box == nil {
+		return "", errors.New("uptime: no secret box to seal the monitor secrets")
+	}
+	sec := monitorSecrets{BasicAuthPassword: m.HTTP.BasicAuthPassword}
+	for _, h := range m.HTTP.Headers {
+		if h.Secret {
+			if sec.Headers == nil {
+				sec.Headers = map[string]string{}
+			}
+			sec.Headers[h.Name] = h.Value
+		}
+	}
+	b, err := json.Marshal(sec)
+	if err != nil {
+		return "", err
+	}
+	return r.box.Seal(b, secretsAAD(m.ID))
+}
+
+// openSecrets puts the sealed secrets into m.
+func (r *Repo) openSecrets(m *Monitor, sealed string) error {
+	if sealed == "" || m.HTTP == nil {
+		return nil
+	}
+	if r.box == nil {
+		return fmt.Errorf("monitor %s: no secret box to open its secrets", m.ID)
+	}
+	b, err := r.box.Open(sealed, secretsAAD(m.ID))
+	if err != nil {
+		return fmt.Errorf("monitor %s: open secrets: %w", m.ID, err)
+	}
+	var sec monitorSecrets
+	if err := json.Unmarshal(b, &sec); err != nil {
+		return fmt.Errorf("monitor %s: secrets: %w", m.ID, err)
+	}
+	for i := range m.HTTP.Headers {
+		if h := &m.HTTP.Headers[i]; h.Secret {
+			h.Value = sec.Headers[h.Name]
+		}
+	}
+	if m.HTTP.BasicAuthUser != "" {
+		m.HTTP.BasicAuthPassword = sec.BasicAuthPassword
+	}
+	return nil
+}
 
 func configJSON(m *Monitor) (string, error) {
 	var v any
 	switch m.Type {
 	case TypeHTTP:
-		v = m.HTTP
+		if m.HTTP == nil {
+			return "", fmt.Errorf("monitor %s: no http config", m.ID)
+		}
+		red := m.HTTP.redacted()
+		v = &red
 	case TypeTCP:
 		v = m.TCP
 	case TypePing:
@@ -105,6 +170,8 @@ func configJSON(m *Monitor) (string, error) {
 		v = m.Cert
 	case TypePassive:
 		v = m.Passive
+	case TypeTraffic:
+		v = m.Traffic
 	default:
 		return "", fmt.Errorf("unknown monitor type %q", m.Type)
 	}
@@ -114,15 +181,15 @@ func configJSON(m *Monitor) (string, error) {
 
 type scanner interface{ Scan(dest ...any) error }
 
-func scanMonitor(sc scanner) (Monitor, error) {
+func (r *Repo) scanMonitor(sc scanner) (Monitor, error) {
 	var (
 		m                                        Monitor
-		typ, sev, state, cfg                     string
+		typ, sev, state, cfg, sealed             string
 		enabled, interval, timeout               int
 		since, lastCheck, certNotAfter, cre, upd int64
 	)
 	err := sc.Scan(&m.ID, &m.Name, &typ, &enabled, &m.HostID, &m.Managed, &interval, &timeout, &m.FailureThreshold, &sev, &cfg,
-		&state, &since, &m.Failures, &lastCheck, &m.LastMS, &m.LastError, &certNotAfter, &cre, &upd)
+		&state, &since, &m.Failures, &lastCheck, &m.LastMS, &m.LastError, &certNotAfter, &cre, &upd, &sealed)
 	if err != nil {
 		return Monitor{}, err
 	}
@@ -147,13 +214,16 @@ func scanMonitor(sc scanner) (Monitor, error) {
 	case TypePassive:
 		m.Passive = &PassiveConfig{}
 		target = m.Passive
+	case TypeTraffic:
+		m.Traffic = &TrafficConfig{}
+		target = m.Traffic
 	default:
 		return Monitor{}, fmt.Errorf("monitor %s: unknown type %q", m.ID, typ)
 	}
 	if err := json.Unmarshal([]byte(cfg), target); err != nil {
 		return Monitor{}, fmt.Errorf("monitor %s: config: %w", m.ID, err)
 	}
-	return m, nil
+	return m, r.openSecrets(&m, sealed)
 }
 
 func (r *Repo) ListMonitors(ctx context.Context, q hosts.DBTX) ([]Monitor, error) {
@@ -164,7 +234,7 @@ func (r *Repo) ListMonitors(ctx context.Context, q hosts.DBTX) ([]Monitor, error
 	defer rows.Close()
 	var out []Monitor
 	for rows.Next() {
-		m, err := scanMonitor(rows)
+		m, err := r.scanMonitor(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -174,7 +244,7 @@ func (r *Repo) ListMonitors(ctx context.Context, q hosts.DBTX) ([]Monitor, error
 }
 
 func (r *Repo) GetMonitor(ctx context.Context, q hosts.DBTX, id string) (Monitor, error) {
-	m, err := scanMonitor(q.QueryRowContext(ctx, r.s.Rebind("SELECT "+monitorCols+" FROM uptime_monitors WHERE id = ?"), id))
+	m, err := r.scanMonitor(q.QueryRowContext(ctx, r.s.Rebind("SELECT "+monitorCols+" FROM uptime_monitors WHERE id = ?"), id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Monitor{}, hosts.ErrNotFound
 	}
@@ -195,6 +265,10 @@ func (r *Repo) CreateMonitor(ctx context.Context, q hosts.DBTX, m *Monitor) erro
 	if err != nil {
 		return err
 	}
+	sealed, err := r.sealSecrets(m)
+	if err != nil {
+		return err
+	}
 	now := r.stamp()
 	if m.State == "" {
 		m.State, m.StateSince, m.LastMS = StatePending, now, -1
@@ -202,10 +276,10 @@ func (r *Repo) CreateMonitor(ctx context.Context, q hosts.DBTX, m *Monitor) erro
 			m.State = StatePaused
 		}
 	}
-	_, err = r.exec(ctx, q, "INSERT INTO uptime_monitors ("+monitorCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	_, err = r.exec(ctx, q, "INSERT INTO uptime_monitors ("+monitorCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		m.ID, m.Name, string(m.Type), boolInt(m.Enabled), m.HostID, m.Managed, int(m.Interval/time.Second), int(m.Timeout/time.Second),
 		m.FailureThreshold, string(m.Severity), cfg, string(m.State), toMillis(m.StateSince), m.Failures, toMillis(m.LastCheckAt),
-		m.LastMS, m.LastError, toMillis(m.CertNotAfter), now.UnixMilli(), now.UnixMilli())
+		m.LastMS, m.LastError, toMillis(m.CertNotAfter), now.UnixMilli(), now.UnixMilli(), sealed)
 	if store.IsUniqueViolation(err) {
 		return conflictErr("the host already has this default check", err)
 	}
@@ -222,11 +296,15 @@ func (r *Repo) UpdateMonitor(ctx context.Context, q hosts.DBTX, m *Monitor) erro
 	if err != nil {
 		return err
 	}
+	sealed, err := r.sealSecrets(m)
+	if err != nil {
+		return err
+	}
 	now := r.stamp()
 	n, err := r.exec(ctx, q, "UPDATE uptime_monitors SET name = ?, type = ?, enabled = ?, host_id = ?, managed = ?, interval_s = ?, timeout_s = ?, "+
-		"failure_threshold = ?, severity = ?, config_json = ?, updated_at = ? WHERE id = ?",
+		"failure_threshold = ?, severity = ?, config_json = ?, secrets_sealed = ?, updated_at = ? WHERE id = ?",
 		m.Name, string(m.Type), boolInt(m.Enabled), m.HostID, m.Managed, int(m.Interval/time.Second), int(m.Timeout/time.Second),
-		m.FailureThreshold, string(m.Severity), cfg, now.UnixMilli(), m.ID)
+		m.FailureThreshold, string(m.Severity), cfg, sealed, now.UnixMilli(), m.ID)
 	if store.IsUniqueViolation(err) {
 		return conflictErr("the host already has this default check", err)
 	}
