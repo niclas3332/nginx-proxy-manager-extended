@@ -23,7 +23,7 @@ const (
 	pruneChunk      = 5000
 	resolvedKeepFor = 90 * 24 * time.Hour
 	vulnKeepFor     = 30 * 24 * time.Hour
-	defaultLimit    = 200
+	defaultLimit    = 500
 )
 
 // Repo stores inventories, target states, findings and the OSV record cache. Every method except Prune and the
@@ -497,6 +497,9 @@ func (r *Repo) Prune(ctx context.Context, now time.Time) error {
 
 // ---- settings ----
 
+// errSettingsInvalid: the stored settings cannot be decoded or do not validate (not a database error).
+var errSettingsInvalid = errors.New("stored security settings are invalid")
+
 func (r *Repo) LoadSettings(ctx context.Context) (Settings, error) {
 	v, ok, err := r.s.KVGet(ctx, settingsKey)
 	if err != nil {
@@ -507,10 +510,13 @@ func (r *Repo) LoadSettings(ctx context.Context) (Settings, error) {
 		return st, nil
 	}
 	if err := json.Unmarshal([]byte(v), &st); err != nil {
-		return Settings{}, fmt.Errorf("security settings: %w", err)
+		return Settings{}, fmt.Errorf("%w: %v", errSettingsInvalid, err)
 	}
 	if st.ExcludePackages == nil {
 		st.ExcludePackages = []string{}
+	}
+	if err := st.Validate(); err != nil {
+		return Settings{}, fmt.Errorf("%w: %v", errSettingsInvalid, err)
 	}
 	return st, nil
 }

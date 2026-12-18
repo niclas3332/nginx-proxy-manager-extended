@@ -306,6 +306,7 @@ type TargetView struct {
 
 type Overview struct {
 	Enabled, ForcedOff bool
+	StoredInvalid      bool // the stored settings are unreadable: scanning is off until valid settings are saved
 	Counts             map[string]int
 	LastSuccessAt      time.Time
 	Stale              bool // a target's last success is older than 3 days
@@ -314,7 +315,7 @@ type Overview struct {
 
 // Overview lists the targets allow accepts (nil = all) with their state, lockfiles of the live version and counts.
 func (s *Service) Overview(ctx context.Context, allow func(kind, id string) bool) (Overview, error) {
-	set, err := s.repo.LoadSettings(ctx)
+	set, invalid, err := s.loadSettings(ctx)
 	if err != nil {
 		return Overview{}, err
 	}
@@ -334,7 +335,7 @@ func (s *Service) Overview(ctx context.Context, allow func(kind, id string) bool
 	for _, st := range states {
 		byKey[st.Kind+":"+st.ID] = st
 	}
-	ov := Overview{Enabled: set.Enabled && !s.forcedOff, ForcedOff: s.forcedOff, Counts: map[string]int{}, Targets: []TargetView{}}
+	ov := Overview{Enabled: set.Enabled && !s.forcedOff, ForcedOff: s.forcedOff, StoredInvalid: invalid, Counts: map[string]int{}, Targets: []TargetView{}}
 	now := s.now()
 	for _, t := range list {
 		if allow != nil && !allow(t.Kind, t.ID) {
@@ -444,11 +445,24 @@ func (s *Service) enabled(ctx context.Context) (bool, error) {
 	if s.forcedOff {
 		return false, nil
 	}
-	set, err := s.repo.LoadSettings(ctx)
+	set, _, err := s.loadSettings(ctx)
 	if err != nil {
 		return false, err
 	}
 	return set.Enabled, nil
+}
+
+// loadSettings returns the stored settings. Unreadable or invalid stored settings give the defaults with scanning
+// off and invalid = true (P11 convention, like scanner.settings: off is the safe side, because the stored
+// exclude_packages are unknown and excluded names must never be sent).
+func (s *Service) loadSettings(ctx context.Context) (Settings, bool, error) {
+	set, err := s.repo.LoadSettings(ctx)
+	if errors.Is(err, errSettingsInvalid) {
+		set = DefaultSettings()
+		set.Enabled = false
+		return set, true, nil
+	}
+	return set, false, err
 }
 
 // ScanNow marks the targets due (all when refs is empty) and wakes the worker (Ruling 10). ErrDisabled when scanning
@@ -495,7 +509,11 @@ func (s *Service) ScanNow(ctx context.Context, a Actor, refs []TargetRef, dryRun
 	return nil
 }
 
-func (s *Service) Settings(ctx context.Context) (Settings, error) { return s.repo.LoadSettings(ctx) }
+// Settings returns the stored settings; invalid is true when they are unreadable (defaults with scanning off are
+// returned, stored_invalid).
+func (s *Service) Settings(ctx context.Context) (set Settings, invalid bool, err error) {
+	return s.loadSettings(ctx)
+}
 
 // UpdateSettings validates and stores the settings (audit settings.security_updated). A change of exclude_packages
 // or turning scanning on makes all targets due.
@@ -509,9 +527,9 @@ func (s *Service) UpdateSettings(ctx context.Context, a Actor, in Settings, dryR
 	if dryRun {
 		return in, nil
 	}
-	before, err := s.repo.LoadSettings(ctx)
+	before, _, err := s.loadSettings(ctx)
 	if err != nil {
-		before = DefaultSettings() // unreadable stored settings are replaced
+		return Settings{}, err
 	}
 	if err := s.repo.SaveSettings(ctx, in); err != nil {
 		return Settings{}, err

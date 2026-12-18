@@ -128,6 +128,7 @@ type env struct {
 	st      *store.Store
 	now     *time.Time
 	root    string
+	onRand  func() // called by the service's Rand (once per target state written by a successful pass)
 }
 
 func newEnv(t *testing.T, forcedOff bool) *env {
@@ -141,10 +142,20 @@ func newEnv(t *testing.T, forcedOff bool) *env {
 	now := testNow
 	e := &env{ctx: ctx, osv: &fakeOSV{refs: map[string][]osv.Ref{}, vulns: map[string]osv.Vuln{}}, targets: &fakeTargets{},
 		pub: &recPub{}, st: st, now: &now, root: t.TempDir()}
-	clock := func() time.Time { return *e.now }
-	e.s = New(Options{Store: st, Audit: audit.NewLogger(st, clock), Events: e.pub, OSV: e.osv, Targets: e.targets,
-		ForcedOff: forcedOff, Now: clock, Rand: func() float64 { return 0 }})
+	e.s = e.service(forcedOff)
 	return e
+}
+
+// service returns a service on the env's store, fakes and clock (a restart with another NPME_SECURITY_SCAN).
+func (e *env) service(forcedOff bool) *Service {
+	clock := func() time.Time { return *e.now }
+	return New(Options{Store: e.st, Audit: audit.NewLogger(e.st, clock), Events: e.pub, OSV: e.osv, Targets: e.targets,
+		ForcedOff: forcedOff, Now: clock, Rand: func() float64 {
+			if e.onRand != nil {
+				e.onRand()
+			}
+			return 0
+		}})
 }
 
 // version writes a site version folder with .npme/package-lock.json (lodash version given; "" = no lockfile).
@@ -441,8 +452,64 @@ func TestScan(t *testing.T) {
 		if _, err := e.s.UpdateSettings(e.ctx, a, set, true); err != nil {
 			t.Fatal(err)
 		}
-		if got, err := e.s.Settings(e.ctx); err != nil || got.EventMinSeverity != "high" {
-			t.Fatalf("dry run saved: %+v %v", got, err)
+		if got, invalid, err := e.s.Settings(e.ctx); err != nil || invalid || got.EventMinSeverity != "high" {
+			t.Fatalf("dry run saved: %+v %v %v", got, invalid, err)
+		}
+	})
+
+	t.Run("cancel after commit", func(t *testing.T) { // review I-1
+		e := newEnv(t, false)
+		e.defaultOSV()
+		s1 := e.site("v1", e.version(t, "v1", "4.17.15"))
+		s2 := Target{Kind: "site", ID: "s2", Name: "blog", VersionID: "v2", Dir: e.version(t, "v2", "4.17.15"), HostIDs: []string{"h2"}}
+		e.targets.set(s1, s2)
+		ctx, cancel := context.WithCancel(e.ctx)
+		calls := 0
+		e.onRand = func() { // second target: s1 is committed, the pass is cancelled before s2 commits
+			if calls++; calls == 2 {
+				cancel()
+			}
+		}
+		if err := e.s.tick(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled pass: %v", err)
+		}
+		evs := e.pub.take()
+		if len(evs) != 1 || evs[0].Fields["target_id"] != "s1" {
+			t.Fatalf("events after cancel %+v", evs)
+		}
+		e.onRand = nil
+		e.tick(t, time.Minute)
+		if evs := e.pub.take(); len(evs) != 1 || evs[0].Fields["target_id"] != "s2" {
+			t.Fatalf("events of the next pass %+v", evs)
+		}
+	})
+
+	t.Run("env off then on", func(t *testing.T) { // review I-2
+		e := newEnv(t, true)
+		e.defaultOSV()
+		e.targets.set(e.site("v1", e.version(t, "v1", "4.17.15")))
+		e.tick(t, 0)
+		if st := e.state(t); st.Status != StatusDisabled {
+			t.Fatalf("off: %+v", st)
+		}
+		e.s = e.service(false) // restart with NPME_SECURITY_SCAN on
+		e.tick(t, 5*time.Minute)
+		if st := e.state(t); st.Status != StatusOK || e.osv.calls() == 0 || len(e.findings(t, "open")) != 3 {
+			t.Fatalf("on again: %+v, osv calls %d", st, e.osv.calls())
+		}
+	})
+
+	t.Run("invalid stored settings", func(t *testing.T) { // review M-4
+		e := newEnv(t, false)
+		e.defaultOSV()
+		e.targets.set(e.site("v1", e.version(t, "v1", "4.17.15")))
+		if err := e.st.KVSet(e.ctx, settingsKey, "{not json"); err != nil {
+			t.Fatal(err)
+		}
+		e.tick(t, 0)
+		set, invalid, err := e.s.Settings(e.ctx)
+		if err != nil || !invalid || set.Enabled || e.osv.calls() != 0 || e.state(t).Status != StatusDisabled {
+			t.Fatalf("settings %+v %v %v, osv calls %d, state %+v", set, invalid, err, e.osv.calls(), e.state(t))
 		}
 	})
 }

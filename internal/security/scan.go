@@ -162,6 +162,11 @@ func (s *Service) tick(ctx context.Context) error {
 		}
 		byKey[k] = st
 	}
+	set, _, err := s.loadSettings(ctx)
+	if err != nil {
+		return err
+	}
+	on := !s.forcedOff && set.Enabled
 	s.mu.Lock()
 	forced, all := s.forced, s.forceAll
 	s.forced, s.forceAll = map[string]bool{}, false
@@ -171,7 +176,8 @@ func (s *Service) tick(ctx context.Context) error {
 	for _, t := range list {
 		k := targetKey(t.Kind, t.ID)
 		st, ok := byKey[k]
-		if all || forced[k] || !ok || st.VersionID != t.VersionID || !st.NextScanAt.After(now) {
+		// A disabled target is due at once when scanning is on again (env switched back on with a restart).
+		if all || forced[k] || !ok || st.VersionID != t.VersionID || !st.NextScanAt.After(now) || (on && st.Status == StatusDisabled) {
 			due = append(due, t)
 		}
 	}
@@ -198,9 +204,12 @@ type pkgKey struct{ eco, name, version string }
 // records (cache + up to 2000 fetched), findings per target in one tx each, then events and metrics. Any OSV error
 // fails every target that needed OSV and applies nothing for them. A cancelled pass stores nothing.
 func (s *Service) pass(ctx context.Context, due []Target) error {
-	set, err := s.repo.LoadSettings(ctx)
+	set, invalid, err := s.loadSettings(ctx)
 	if err != nil {
 		return err
+	}
+	if invalid {
+		s.log.Warn("stored security settings are unreadable, scanning is off until valid settings are saved")
 	}
 	states, err := s.repo.TargetStates(ctx, s.st.DB)
 	if err != nil {
@@ -238,7 +247,7 @@ func (s *Service) pass(ctx context.Context, due []Target) error {
 		for _, w := range works {
 			st := w.prev
 			st.Kind, st.ID, st.VersionID = w.t.Kind, w.t.ID, w.t.VersionID
-			st.Status, st.Packages, st.Note, st.LastError = StatusDisabled, len(w.inv.Packages), "", ""
+			st.Status, st.Packages, st.Note, st.LastError, st.Failures = StatusDisabled, len(w.inv.Packages), "", "", 0
 			st.NextScanAt = start.Add(successPeriod)
 			if err := s.repo.PutTargetState(ctx, s.st.DB, st); err != nil {
 				return err
@@ -286,11 +295,6 @@ func (s *Service) pass(ctx context.Context, due []Target) error {
 		}
 	}
 
-	type outcome struct {
-		w     *work
-		added []Finding
-	}
-	var done []outcome
 	for _, w := range works {
 		st := TargetState{Kind: w.t.Kind, ID: w.t.ID, VersionID: w.t.VersionID, Packages: len(w.inv.Packages), LastScanAt: start}
 		failed := w.status == StatusFailed || (w.needsOSV && osvErr != "")
@@ -326,10 +330,9 @@ func (s *Service) pass(ctx context.Context, due []Target) error {
 			return err
 		}
 		s.countScan("ok")
-		done = append(done, outcome{w, added})
-	}
-	for _, o := range done {
-		s.publish(o.w.t, o.added, set, start)
+		// Published right after the commit (Publish only enqueues): a later error or a cancel of this pass must not
+		// lose the event, because the next pass no longer sees these findings as new.
+		s.publish(w.t, added, set, start)
 	}
 	return nil
 }
