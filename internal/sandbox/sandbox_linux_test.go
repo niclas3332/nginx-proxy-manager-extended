@@ -389,6 +389,44 @@ func TestSandbox(t *testing.T) {
 		}
 	})
 
+	t.Run("backup pack and restore merge", func(t *testing.T) {
+		// P18: a backup packs the data folder as the app uid; a restore extracts it next to the data and merges it up.
+		r := run(t, Spec{Mode: ModePack, UID: uidA, GID: uidA, RODirs: []string{selfDir}, Dir: a + "/data", Target: a + "/data",
+			PackSkipGone: true, Limits: limits, OOMScoreAdj: 1000}, nil)
+		if r.code != 0 {
+			t.Fatalf("pack: exit %d, stderr %q", r.code, r.stderr)
+		}
+		names := map[string]bool{}
+		tr := tar.NewReader(strings.NewReader(r.stdout))
+		for {
+			h, err := tr.Next()
+			if err != nil {
+				break
+			}
+			names[h.Name] = true
+		}
+		if !names["x"] {
+			t.Errorf("pack names %v, want x", names)
+		}
+		archive := tarGz(t, map[string]string{"restored.txt": "r", "db/app.sqlite": "db"})
+		defer archive.Close()
+		r = run(t, Spec{Mode: ModeExtract, UID: uidA, GID: uidA, RODirs: []string{selfDir}, ExtractDst: a + "/data/.npme-restore",
+			ExtractLimits: sites.Limits{MaxFiles: 100, MaxBytes: 1 << 20, Symlinks: true, KeepExec: true, NoStrip: true},
+			ExtractMerge:  true, Limits: limits, OOMScoreAdj: 1000}, archive)
+		if r.code != 0 {
+			t.Fatalf("merge: exit %d, stdout %q, stderr %q", r.code, r.stdout, r.stderr)
+		}
+		// npme cannot look into the app's 0700 data folder: the app reads it
+		for p, want := range map[string]string{"/data/restored.txt": "content=r\n", "/data/db/app.sqlite": "content=db\n", "/data/x": "content=own\n"} {
+			if r := run(t, appSpec("cat", a+p), nil); !strings.Contains(r.stdout, want) {
+				t.Errorf("%s: exit %d, stdout %q, stderr %q", p, r.code, r.stdout, r.stderr)
+			}
+		}
+		if r := run(t, appSpec("cat", a+"/data/.npme-restore/restored.txt"), nil); strings.Contains(r.stdout, "content=") {
+			t.Errorf(".npme-restore is still there: %q", r.stdout)
+		}
+	})
+
 	t.Run("clean", func(t *testing.T) {
 		goMode := func(mode Mode) runResult {
 			return run(t, Spec{Mode: mode, UID: uidA, GID: uidA, RODirs: []string{selfDir}, Target: a + "/tmp",

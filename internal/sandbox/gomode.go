@@ -42,7 +42,7 @@ func RunGoMode(ctx context.Context, s Spec, stdin *os.File, stdout, stderr io.Wr
 	var u Usage
 	switch s.Mode {
 	case ModePack:
-		return pack(ctx, s.Dir, s.Target, stdout, stderr)
+		return pack(ctx, s.Dir, s.Target, s.PackSkipGone, stdout, stderr)
 	case ModeExtract:
 		if stdin == nil {
 			return errors.New("mode extract needs the archive on stdin")
@@ -56,6 +56,11 @@ func RunGoMode(ctx context.Context, s Spec, stdin *os.File, stdout, stderr io.Wr
 			return err
 		}
 		u = Usage{Bytes: st.Bytes, Files: int64(st.Files)}
+		if s.ExtractMerge {
+			if err := mergeUp(s.ExtractDst); err != nil {
+				return err
+			}
+		}
 		if s.KeepStorage != "" {
 			if err := keepStorage(s.ExtractDst, s.KeepStorage); err != nil {
 				return err
@@ -103,6 +108,26 @@ func keepStorage(dst, target string) error {
 		return fmt.Errorf("keep the storage folder: %w", err)
 	}
 	return nil
+}
+
+// mergeUp moves every entry of dir into its parent folder and removes dir (Spec.ExtractMerge). An entry whose name
+// the parent already has stops the merge: the caller empties the parent first.
+func mergeUp(dir string) error {
+	parent := filepath.Dir(dir)
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range ents {
+		to := filepath.Join(parent, e.Name())
+		if _, err := os.Lstat(to); err == nil {
+			return fmt.Errorf("merge: %q already exists", e.Name())
+		}
+		if err := os.Rename(filepath.Join(dir, e.Name()), to); err != nil {
+			return fmt.Errorf("merge: %w", err)
+		}
+	}
+	return os.Remove(dir)
 }
 
 // clean removes everything inside dir; dir itself stays. Folders the app made read-only (a Go module cache has
@@ -166,8 +191,9 @@ func du(dir string) (Usage, error) {
 
 // pack writes a tar of the folder dir to w (mode pack, Ruling 10); notes gets one line per skipped entry. dir is
 // opened through an os.Root on base (the trusted folder above it, Spec.Dir), so a symlink anywhere between base and
-// dir cannot lead outside base, and every read of the walk goes through an os.Root on dir.
-func pack(ctx context.Context, base, dir string, w, notes io.Writer) error {
+// dir cannot lead outside base, and every read of the walk goes through an os.Root on dir. With skipGone an entry
+// removed during the walk is skipped (a running app deletes files, e.g. PHP sessions).
+func pack(ctx context.Context, base, dir string, skipGone bool, w, notes io.Writer) error {
 	rel, err := filepath.Rel(base, dir)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
 		return fmt.Errorf("%s is not inside %s", dir, base)
@@ -184,8 +210,18 @@ func pack(ctx context.Context, base, dir string, w, notes io.Writer) error {
 	defer root.Close()
 	skip := func(p, why string) { fmt.Fprintf(notes, "pack: skipped %q (%s)\n", p, why) }
 	tw := tar.NewWriter(w)
+	gone := func(p string, err error) bool {
+		if skipGone && p != "." && errors.Is(err, fs.ErrNotExist) {
+			skip(p, "removed during the pack")
+			return true
+		}
+		return false
+	}
 	err = fs.WalkDir(root.FS(), ".", func(p string, _ fs.DirEntry, err error) error {
 		if err != nil {
+			if gone(p, err) {
+				return nil
+			}
 			return err
 		}
 		if err := ctx.Err(); err != nil {
@@ -196,6 +232,9 @@ func pack(ctx context.Context, base, dir string, w, notes io.Writer) error {
 		}
 		info, err := root.Lstat(p)
 		if err != nil {
+			if gone(p, err) {
+				return nil
+			}
 			return err
 		}
 		h := &tar.Header{Name: p, ModTime: info.ModTime()}
@@ -206,6 +245,9 @@ func pack(ctx context.Context, base, dir string, w, notes io.Writer) error {
 		case info.Mode()&fs.ModeSymlink != 0:
 			target, err := root.Readlink(p)
 			if err != nil {
+				if gone(p, err) {
+					return nil
+				}
 				return err
 			}
 			link, why := packLink(dir, p, target)
@@ -216,7 +258,10 @@ func pack(ctx context.Context, base, dir string, w, notes io.Writer) error {
 			h.Typeflag, h.Linkname, h.Mode = tar.TypeSymlink, link, 0o777
 			return tw.WriteHeader(h)
 		case info.Mode().IsRegular():
-			return packFile(tw, root, p, h)
+			if err := packFile(tw, root, p, h); err != nil && !gone(p, err) {
+				return err
+			}
+			return nil
 		default:
 			skip(p, "not a file, folder or symlink")
 			return nil

@@ -63,6 +63,13 @@ type Spec struct {
 	// IOPrio sets the I/O priority best effort level 7 (lowest) before the exec; a failure is only named in the
 	// status line (ioprio=off).
 	IOPrio bool
+	// ExtractMerge (extract, backup restore of an app's data folder): after the extraction every top-level entry of
+	// ExtractDst moves into its parent folder, which must not hold an entry of the same name, and ExtractDst is removed.
+	// The parent is the existing data folder; sites.Extract itself only extracts into a new folder.
+	ExtractMerge bool
+	// PackSkipGone (pack, backups of a running app): an entry removed while the walk runs is skipped and named on
+	// stderr instead of failing the pack.
+	PackSkipGone bool
 }
 
 // Protections are the sandbox parts this kernel and container offer (Probe).
