@@ -25,6 +25,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
@@ -95,6 +96,8 @@ type Deps struct {
 	Builds *builds.Service
 	// BuildLogs holds the git build logs (the LogStore of Builds); nil: logs are empty.
 	BuildLogs *builds.LogStore
+	// Metrics counts the git webhook deliveries of the deploy socket (npme_git_webhooks_total); nil counts nothing.
+	Metrics *metrics.Metrics
 	// LoginIPs remembers the networks of successful logins; nil disables "login from a new address".
 	LoginIPs *auth.LoginIPs
 	Now      func() time.Time

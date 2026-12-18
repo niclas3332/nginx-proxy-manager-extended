@@ -4,8 +4,13 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
@@ -125,4 +130,83 @@ func TestDeployEndpoint(t *testing.T) {
 	if v["source"] != "push" || v["label"] != "abc" || dp["stage"] != "done" || dp["version_id"] != v["id"] {
 		t.Fatalf("app deploy: %s", rec.Body)
 	}
+}
+
+func TestWebhookEndpoint(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	cookie := f.sessionCookie(t)
+	csrf := map[string]string{"X-NPME-Request": "1"}
+	if rec := f.do("POST", "/api/v1/sites", `{"name":"shop"}`, csrf, cookie); rec.Code != 201 {
+		t.Fatalf("create site: %d %s", rec.Code, rec.Body)
+	}
+	rec := f.do("POST", "/api/v1/git-sources", `{"target_kind":"site","target_id":"shop",`+
+		`"repo_url":"https://git.example.test/octo-org/octo-site.git","auth":{"kind":"none"},"webhook":true}`, csrf, cookie)
+	if rec.Code != 201 {
+		t.Fatalf("create source: %d %s", rec.Code, rec.Body)
+	}
+	m := decode(t, rec)
+	secret, _ := m["webhook"].(map[string]any)["secret"].(string)
+	srcID := m["source"].(map[string]any)["id"].(string)
+	src, err := f.deps.Builds.Get(ctx, srcID)
+	if err != nil || len(src.WebhookID) != 22 || src.PollNow {
+		t.Fatalf("source: %+v %v", src.Source, err)
+	}
+	path := "/api/hooks/git/" + src.WebhookID
+
+	h := DeployHandler(f.deps, auth.NewLoginLimiter(f.deps.Now))
+	body := []byte(`{"ref":"refs/heads/main","after":"0123456789abcdef0123456789abcdef01234567"}`)
+	sign := func(b []byte) string {
+		mac := hmac.New(sha256.New, []byte(secret))
+		mac.Write(b)
+		return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	}
+	send := func(remoteAddr, path string, b []byte, sig string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", path, bytes.NewReader(b))
+		req.RemoteAddr = remoteAddr // as socketClientIP sets it
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-GitHub-Event", "push")
+		req.Header.Set("X-Hub-Signature-256", sig)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	accepted := 0
+	push := func(name, remoteAddr string) {
+		t.Helper()
+		rec := send(remoteAddr, path, body, sign(body))
+		if rec.Code != 202 || strings.TrimSpace(rec.Body.String()) != `{"accepted":true}` {
+			t.Fatalf("%s: %d %s", name, rec.Code, rec.Body)
+		}
+		accepted++
+	}
+
+	// A signed push only asks for a poll.
+	push("signed push", "192.0.2.5:0")
+	if src, err = f.deps.Builds.Get(ctx, srcID); err != nil || !src.PollNow {
+		t.Fatalf("after the push: poll_now %v, %v", src.PollNow, err)
+	}
+	wrong := sign([]byte("another body"))
+	wantProblem(t, "wrong signature", send("192.0.2.5:0", path, body, wrong), 401, "webhook_signature_invalid")
+
+	// Wrong signatures count on the deploy limiter (5 per address); other addresses are not affected.
+	for range 4 {
+		wantProblem(t, "wrong signature", send("192.0.2.7:1000", path, body, wrong), 401, "webhook_signature_invalid")
+	}
+	wantProblem(t, "unknown id", send("192.0.2.7:1000", "/api/hooks/git/AAAAAAAAAAAAAAAAAAAAAA", body, sign(body)), 404, "not_found")
+	rec = send("192.0.2.7:1000", path, body, sign(body))
+	wantProblem(t, "after the limit", rec, 429, "too_many_attempts")
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatal("429 without Retry-After")
+	}
+	push("another address", "192.0.2.8:1000")
+
+	big := bytes.Repeat([]byte(" "), 6<<20)
+	wantProblem(t, "6 MiB body", send("192.0.2.9:0", path, big, sign(big)), 413, "body_too_large")
+
+	// At most 30 accepted deliveries per source and minute.
+	for accepted < 30 {
+		push("push within the limit", "192.0.2.10:0")
+	}
+	wantProblem(t, "31st push", send("192.0.2.10:0", path, body, sign(body)), 429, "rate_limited")
 }

@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -15,6 +18,8 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/apps"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/gitsrc"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 )
 
@@ -22,18 +27,32 @@ import (
 // deploy endpoint to it.
 const DeployPath = "/api/deploy"
 
+// WebhookPathPrefix is the path of git webhook deliveries on the deploy socket: POST /api/hooks/git/<webhook ID>
+// (P14 Ruling 16); nginx proxies it like DeployPath.
+const WebhookPathPrefix = "/api/hooks/git/"
+
+// maxWebhookBody is the largest webhook delivery (nginx: client_max_body_size 5m).
+const maxWebhookBody = 5 << 20
+
+var webhookIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
+
 // DeployHandler serves the public deploy endpoint (Ruling 12): POST /api/deploy?site=<id|name>&label=&activate=&dry_run=
 // or POST /api/deploy?app=<id|name>&label=&activate=&dry_run=&wait= with the archive as body. Only a Bearer token counts; cookies and forwarded headers are never read. Failed
 // authentications go through limiter (key auth.IPKey of the client address), whose slot is freed right after the
 // token check, so long uploads hold none. The answer is the one of upload-site-version or upload-app-version with
 // source push; for an app it adds deploy (with wait=true after the deploy finished: 201 when done, 422
-// app_deploy_failed when it failed, 202 after 540 s while it runs).
+// app_deploy_failed when it failed, 202 after 540 s while it runs). Paths below WebhookPathPrefix are git webhook
+// deliveries (gitWebhook).
 func DeployHandler(d Deps, limiter *auth.LoginLimiter) http.Handler {
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if id, ok := strings.CutPrefix(r.URL.Path, WebhookPathPrefix); ok {
+			gitWebhook(d, limiter, w, r, id)
+			return
+		}
 		if r.URL.Path != DeployPath {
 			writeDeployError(w, Err(http.StatusNotFound, "not_found", "There is no endpoint at this path.",
 				"Deploy with POST "+DeployPath+"?site=<site ID or name> or ?app=<app ID or name>."))
@@ -118,6 +137,100 @@ func DeployHandler(d Deps, limiter *auth.LoginLimiter) http.Handler {
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(res)
 	})
+}
+
+// gitWebhook serves POST /api/hooks/git/<id> (P14 Ruling 16): the delivery is verified with the source's webhook
+// secret (constant-time compares in gitsrc) and only asks for a poll; no Bearer token is read. The deploy limiter slot
+// is reserved before the lookup: an unknown ID or a wrong signature is a failed attempt of the client address. The
+// body is never logged. Every answered delivery is counted in npme_git_webhooks_total.
+func gitWebhook(d Deps, limiter *auth.LoginLimiter, w http.ResponseWriter, r *http.Request, id string) {
+	count := func(result string) {
+		if d.Metrics != nil {
+			d.Metrics.GitWebhook(result)
+		}
+	}
+	notFound := Err(http.StatusNotFound, "not_found", "There is no webhook at this path.",
+		"Copy the webhook URL from the git source in npme (it changes when the source is deleted and created again).")
+	if !webhookIDPattern.MatchString(id) {
+		count("unknown")
+		writeDeployError(w, notFound)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeDeployError(w, Err(http.StatusMethodNotAllowed, "method_not_allowed", "This path only supports POST.",
+			"Let the git server send its webhook deliveries with POST."))
+		return
+	}
+	done, wait, ok := limiter.Reserve(auth.IPKey(hostOf(r.RemoteAddr)))
+	if !ok {
+		writeDeployError(w, tooManyAttempts(wait))
+		return
+	}
+	failed := false
+	defer func() { done(failed) }()
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxWebhookBody))
+	var mbe *http.MaxBytesError
+	switch {
+	case errors.As(err, &mbe):
+		writeDeployError(w, Err(http.StatusRequestEntityTooLarge, "body_too_large", "The webhook delivery is larger than 5 MiB.",
+			"Send only push events to this webhook."))
+		return
+	case err != nil:
+		writeDeployError(w, Err(http.StatusBadRequest, "invalid_input", "The webhook delivery could not be read to its end.",
+			"Let the git server send it again."))
+		return
+	}
+	if d.Builds == nil {
+		failed = true
+		count("unknown")
+		writeDeployError(w, notFound)
+		return
+	}
+	push, err := d.Builds.Webhook(r.Context(), id, r.Header, body)
+	var (
+		syntaxErr *json.SyntaxError
+		typeErr   *json.UnmarshalTypeError
+	)
+	switch {
+	case errors.Is(err, gitsrc.ErrSignature):
+		failed = true
+		count("bad_signature")
+		writeDeployError(w, Err(http.StatusUnauthorized, "webhook_signature_invalid", "The webhook signature is missing or wrong.",
+			"Set the webhook secret of the git source as the secret of the webhook (GitLab: \"Secret token\"), or rotate it in npme and set the new one."))
+	case errors.Is(err, builds.ErrNotFound):
+		failed = true
+		count("unknown")
+		writeDeployError(w, notFound)
+	case errors.Is(err, builds.ErrWebhookRateLimited):
+		count("rate_limited")
+		writeDeployError(w, huma.ErrorWithHeaders(
+			Err(http.StatusTooManyRequests, "rate_limited", "More than 30 webhook deliveries for this source within a minute.",
+				"Wait a minute; the next poll builds the newest commit anyway."),
+			http.Header{"Retry-After": {"60"}}))
+	case errors.As(err, &syntaxErr), errors.As(err, &typeErr):
+		count("ignored")
+		writeDeployError(w, Err(http.StatusBadRequest, "invalid_input", "The push event is not valid JSON.",
+			"Set the content type of the webhook to application/json."))
+	case err != nil:
+		d.Log.Error("git webhook: handle the delivery", "error", err)
+		writeDeployError(w, internalError())
+	case push.Ping:
+		count("ignored")
+		writeDeployJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case push.Ignored:
+		count("ignored")
+		writeDeployJSON(w, http.StatusAccepted, map[string]any{"ignored": push.Event})
+	default:
+		count("accepted")
+		writeDeployJSON(w, http.StatusAccepted, map[string]any{"accepted": true})
+	}
+}
+
+func writeDeployJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
 }
 
 // deployWait is how long wait=true waits for the deploy of an app; the write deadline is set to deployWriteDeadline

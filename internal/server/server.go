@@ -31,10 +31,13 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/buildq"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/gitsrc"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/mcpserver"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
@@ -184,6 +187,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// apps 0711 with .tmp 0700 and <RunDir>/apps 0700 are created by appsSvc.Load, runtimes by appsMode: apps mode only
 	appsDir, appMarkerDir := filepath.Join(dataDir, "apps"), filepath.Join(runDir, "apps")
 	runtimesDir := filepath.Join(dataDir, "runtimes")
+	// builds 0700 (0711 in apps mode: fixDataPerms, and every sandboxed build) with .tmp and logs 0700, created by
+	// buildsSvc.Load
+	buildsDir := filepath.Join(dataDir, "builds")
 	// certs holds private keys (only npme and nginx, same user); nginx serves the challenge files from acme.
 	for dir, mode := range map[string]os.FileMode{certsDir: 0o700, acmeDir: 0o755} {
 		if err := os.MkdirAll(dir, mode); err != nil {
@@ -312,15 +318,46 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if cfg.Apps {
 		rt = runtimes.New(runtimes.Options{Dir: runtimesDir, Store: st, Arch: runtime.GOARCH, Version: version.Version, Now: now, Log: log})
 	}
+	// One build slot for app upload builds and git builds (P14 Ruling 12).
+	slot := buildq.New()
 	appsSvc := apps.New(apps.Options{
 		Store: st, Box: box, Audit: auditLog, Events: notifySvc, Metrics: m, Hosts: svc, Runtimes: rt,
-		Layout:    apps.Layout{AppsDir: appsDir, RunDir: runDir, RuntimesDir: runtimesDir, GID: os.Getgid()},
+		Layout:    apps.Layout{AppsDir: appsDir, RunDir: runDir, RuntimesDir: runtimesDir, BuildsDir: buildsDir, GID: os.Getgid()},
 		Self:      self,
 		AdminPort: adminPort, ReservedPorts: []int{cfg.HTTPPort, cfg.HTTPSPort, adminPort},
-		Available: appsOK, Reason: appsReason, Protections: appsProt, Now: now, Log: log,
+		Available: appsOK, Reason: appsReason, Protections: appsProt, BuildSlot: slot, Now: now, Log: log,
 	})
 	if err := appsSvc.Load(ctx); err != nil {
 		log.Error("apps: files could not be prepared", "dir", appsDir, "error", err)
+	}
+	// Git builds (P14): sandbox runs go through apps (RunBuild), the output into sites or apps (the handoff). Load
+	// runs after sites and apps are loaded and before nginx starts (Ruling 29); Run starts after the apps. Build
+	// events go to notify directly, like site and app events.
+	gitsrc.InstallTransports(gitsrc.NewHTTPClient())
+	buildsTmp := filepath.Join(buildsDir, ".tmp")
+	gitClient := &gitsrc.Client{TmpDir: buildsTmp, Now: now}
+	buildLogs := builds.NewLogStore(filepath.Join(buildsDir, "logs"), now)
+	var buildRuntimes builds.Runtimes // a nil interface outside apps mode, never a nil *runtimes.Manager
+	if rt != nil {
+		buildRuntimes = rt
+	}
+	pipeline := &builds.Pipeline{
+		Git: gitClient, Sandbox: buildSandbox{appsSvc}, Runtimes: buildRuntimes,
+		Handoff: buildHandoff{sites: sitesSvc, apps: appsSvc, tmp: buildsTmp}, Logs: buildLogs,
+		BuildsDir: buildsDir, GID: os.Getgid(), Now: now,
+	}
+	buildsSvc := builds.New(builds.Options{
+		Store: st, Box: box, Audit: auditLog, Events: notifySvc, Metrics: m, Git: gitClient, Pipeline: pipeline, Slot: slot,
+		Targets:   buildTargets{sites: sitesSvc, apps: appsSvc, appRepo: apps.NewRepo(st, box, now), db: st.DB, proxy: svc},
+		Logs:      buildLogs,
+		BuildsDir: buildsDir, Now: now, Log: log,
+	})
+	pipeline.Settings = buildsSvc.CurrentSettings
+	sitesSvc.SetBeforeDelete(buildsSvc.BeforeTargetDelete)
+	appsSvc.SetBeforeDelete(buildsSvc.BeforeTargetDelete)
+	appsSvc.SetBuildGuard(buildsSvc.CancelForMemory)
+	if err := buildsSvc.Load(ctx); err != nil {
+		log.Error("git builds: files could not be prepared", "dir", buildsDir, "error", err)
 	}
 	// The error service turns reload and certificate events into system error rows; notify sends them.
 	pub := events.Tee(notifySvc, errs)
@@ -338,6 +375,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	m.RegisterScannerBlocked(scan.ActiveCount)
 	m.RegisterUptime(up.MetricsStates)
 	m.RegisterSiteStorage(sitesSvc.StorageBytes)
+	m.RegisterBuilds(buildsSvc.QueueLength, buildsSvc.PreviewCounts)
 	logUptimeReady(ctx, up, log)
 	errSet, _ := errs.Settings()
 	log.Info("error reporting ready", "storage", sink != nil, "spike_detection", errSet.SpikeDetection)
@@ -345,6 +383,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	log.Info("scanner ready", "enabled", scanSet.Enabled, "active_blocks", scan.ActiveCount())
 	logSitesReady(ctx, sitesSvc, log)
 	logAppsReady(ctx, appsSvc, log)
+	logBuildsReady(ctx, buildsSvc, appsSvc, log)
 	log.Info("notifications ready", "time_zone", time.Now().Format("MST -07:00"), "tz", os.Getenv("TZ"))
 	if !cfg.UpdateCheck {
 		log.Info("update check is off (NPME_UPDATE_CHECK=off)")
@@ -354,9 +393,11 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		return fmt.Errorf("write certificate files to %s: %w", certsDir, err)
 	}
 
-	// After the admin server and the admin, status and deploy sockets have shut down, the apps stop first (deferred,
-	// before st.Close): builds, extractions and deploys are cancelled, every app stops with its stop timeout, the app
-	// uids are swept, then a running runtime install is cancelled. Then nginx, the Cloudflare refresh, the certificate
+	// After the admin server and the admin, status and deploy sockets have shut down, the git builds stop first
+	// (deferred, before st.Close): no new build starts, a running one is cancelled (waited for up to 15 s), then the
+	// scheduler and the housekeeping end, all before the apps and sites they deploy into stop. Then the apps stop:
+	// builds, extractions and deploys are cancelled, every app stops with its stop timeout, the app uids are swept,
+	// then a running runtime install is cancelled. Then nginx, the Cloudflare refresh, the certificate
 	// worker and the session sweeper stop. Then the uptime service stops its checks and its writer stores the queued
 	// records and publishes their events, then the other event producers stop (spike evaluation, scanner block worker,
 	// which publishes an open aggregate, the sites release poller and upload URL sweeper, which cancel a running
@@ -371,9 +412,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	serveCtx, serveCancel := context.WithCancel(context.WithoutCancel(ctx))
 	storeCtx, storeCancel := context.WithCancel(context.WithoutCancel(ctx))
 	anCtx, anCancel := context.WithCancel(context.WithoutCancel(ctx))
-	var bg, upWG, prodWG, notifyWG, serveWG, storeWG, anWG sync.WaitGroup
+	buildsCtx, buildsCancel := context.WithCancel(context.WithoutCancel(ctx))
+	var bg, buildsWG, upWG, prodWG, notifyWG, serveWG, storeWG, anWG sync.WaitGroup
 	defer func() {
-		stopApps(context.WithoutCancel(ctx), appsSvc, rt) // first (Ruling 30): the four servers are shut down already
+		// first (P14 Ruling 29): the four servers are shut down already; builds run through apps and sites
+		buildsSvc.Shutdown(context.WithoutCancel(ctx))
+		buildsCancel()
+		buildsWG.Wait()
+		stopApps(context.WithoutCancel(ctx), appsSvc, rt) // P13 Ruling 30
 		bgCancel()
 		bg.Wait()
 		upCancel()
@@ -441,6 +487,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		upWG.Go(func() { up.Run(upCtx) })
 		// after startNginx (Ruling 14): nginx first, then the apps; also with NPME_NGINX=off
 		prodWG.Go(func() { appsSvc.Run(prodCtx) })
+		buildsWG.Go(func() { buildsSvc.Run(buildsCtx) }) // after the apps (Ruling 29)
 	}
 
 	registerMetrics(m, cfg, st, adb, certsSvc, ctl)
@@ -471,9 +518,13 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Sites:    sitesSvc,
 		Apps:     appsSvc,
 		Runtimes: rt,
+		Builds:   buildsSvc,
 		LoginIPs: loginIPs,
 		Now:      now,
 		Log:      log,
+
+		BuildLogs: buildLogs, // the LogStore of buildsSvc
+		Metrics:   m,
 
 		AdminGate:  gate,
 		AdminAllow: allow.CIDRs(),
@@ -848,8 +899,8 @@ func appsAvailability(cfg config.Config, drop *privdrop.Result, eff uint64, secr
 }
 
 // fixDataPerms limits the data folder in apps mode (Ruling 3): <data> becomes 0711 (traverse only), sites and
-// runtimes 0755 (public content and runtime binaries), apps 0711, and every other direct child loses its "other"
-// bits (not recursive). Symlinks are left alone.
+// runtimes 0755 (public content and runtime binaries), apps and builds 0711 (P14: build uids pass through to their
+// workspaces), and every other direct child loses its "other" bits (not recursive). Symlinks are left alone.
 func fixDataPerms(dataDir string) error {
 	if err := os.Chmod(dataDir, 0o711); err != nil {
 		return err
@@ -858,7 +909,7 @@ func fixDataPerms(dataDir string) error {
 	if err != nil {
 		return err
 	}
-	fixed := map[string]fs.FileMode{"sites": 0o755, "runtimes": 0o755, "apps": 0o711}
+	fixed := map[string]fs.FileMode{"sites": 0o755, "runtimes": 0o755, "apps": 0o711, "builds": 0o711}
 	var errs []error
 	for _, e := range ents {
 		p := filepath.Join(dataDir, e.Name())

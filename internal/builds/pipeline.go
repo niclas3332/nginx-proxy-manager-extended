@@ -233,6 +233,7 @@ func (r *run) execute(ctx context.Context, remote gitsrc.Remote) (Stage, error) 
 	}
 	defer snap.Close()
 	r.res.Commit = snap.Commit
+	r.b.Commit = snap.Commit // the handoff labels the version with the commit really built (Ruling 11)
 	r.log.Note(StageFetch, "commit %s: %s", snap.Commit.SHA, snap.Commit.Subject)
 
 	plan, err := Detect(snap.FS, r.t.Kind, r.src.Build)
