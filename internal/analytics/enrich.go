@@ -75,11 +75,8 @@ func Normalize(l Line, s *Snapshot) (Request, error) {
 		r.RequestMS = 0
 	}
 
-	r.UpstreamMS = -1
-	if v := lastValue(l.UpstreamTime); v != "" {
-		if r.UpstreamMS, err = parseSeconds(v); err != nil {
-			return Request{}, fmt.Errorf("upstream_time: %w", err)
-		}
+	if r.UpstreamMS, err = parseUpstreamTime(l.UpstreamTime); err != nil {
+		return Request{}, fmt.Errorf("upstream_time: %w", err)
 	}
 	if v := lastValue(l.UpstreamStatus); v != "" {
 		if r.UpstreamStatus, err = strconv.Atoi(v); err != nil {
@@ -350,6 +347,23 @@ func positive(s string, limit int64) int64 {
 		return 0
 	}
 	return n
+}
+
+// maxUpstreamMS caps an upstream time (1 h): a bogus value must not skew the averages.
+const maxUpstreamMS = 3_600_000
+
+// parseUpstreamTime parses $upstream_response_time into ms: of a list (servers tried ", ", internal redirects
+// " : ") the last value, like upstream status and address; clamped to [0, 1 h]; -1 when there was no upstream.
+func parseUpstreamTime(s string) (int64, error) {
+	v := lastValue(s)
+	if v == "" {
+		return -1, nil
+	}
+	ms, err := parseSeconds(v)
+	if err != nil {
+		return 0, err
+	}
+	return min(max(ms, 0), maxUpstreamMS), nil
 }
 
 // parseSeconds parses nginx seconds with ms resolution ("0.010") into ms; "" and "-" are 0.

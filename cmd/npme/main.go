@@ -289,6 +289,7 @@ func serve() error {
 		return err
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	slog.SetDefault(log) // packages that log through slog.Default() write JSON at the configured level too
 	// One npme per data folder: npme restore takes the same lock. The lock stays for every Run of the loop.
 	lock, err := backup.Lock(cfg.DataDir)
 	switch {

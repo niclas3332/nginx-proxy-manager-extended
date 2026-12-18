@@ -30,7 +30,7 @@ type Jobs struct {
 	settings func() Settings
 	log      *slog.Logger
 
-	mu sync.Mutex // Lock: Retention, Prune and the day close of a history import
+	sem chan struct{} // Lock (capacity 1): Retention, Prune, CloseDays and the day close and wipe of a history import
 
 	holdMu   sync.Mutex
 	holds    map[int]holdRange // retention holds (memory only, gone at restart)
@@ -40,11 +40,21 @@ type Jobs struct {
 // holdRange is a raw-row range [from, to) in unix ms that Retention keeps.
 type holdRange struct{ from, to int64 }
 
-// Lock serializes Retention, Prune and the day close of a history import.
-func (j *Jobs) Lock() { j.mu.Lock() }
+// Lock serializes Retention, Prune, CloseDays and the day close and wipe of a history import.
+func (j *Jobs) Lock() { j.sem <- struct{}{} }
 
-// Unlock releases Lock.
-func (j *Jobs) Unlock() { j.mu.Unlock() }
+// LockContext is Lock that gives up when ctx ends (then it returns ctx's error and holds nothing).
+func (j *Jobs) LockContext(ctx context.Context) error {
+	select {
+	case j.sem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Unlock releases Lock or LockContext.
+func (j *Jobs) Unlock() { <-j.sem }
 
 // HoldRetention keeps Retention from deleting raw rows with ts in [from, to)
 // until release is called, so a history import can close its days from them.
@@ -90,7 +100,7 @@ func NewJobs(db *DB, w *Writer, now func() time.Time, settings func() Settings, 
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Jobs{db: db, w: w, now: now, settings: settings, log: log}
+	return &Jobs{db: db, w: w, now: now, settings: settings, log: log, sem: make(chan struct{}, 1)}
 }
 
 var rollupTables = []struct {
@@ -185,8 +195,13 @@ type topRow struct {
 // CloseDays computes visitors and top lists for every UTC day after the last
 // closed day (an_kv rollup:closed_day; first run: the day of the oldest raw
 // row) once it is D + 24h + 10 min. The aggregation reads on the reader pool;
-// the rows of one day are replaced in one writer transaction.
+// the rows of one day are replaced in one writer transaction. It holds Lock, so it never runs at the same time as
+// the day close of a history import.
 func (j *Jobs) CloseDays(ctx context.Context) error {
+	if err := j.LockContext(ctx); err != nil {
+		return err
+	}
+	defer j.Unlock()
 	day, err := j.firstOpenDay(ctx)
 	if err != nil || day.IsZero() {
 		return err
@@ -232,6 +247,10 @@ func (j *Jobs) firstOpenDay(ctx context.Context) (time.Time, error) {
 // its raw rows for a history import. It replaces only that day's rows and
 // moves rollup:closed_day only forward: closing an old day never makes the
 // periodic CloseDays re-close later days whose raw rows retention deleted.
+// The forward-only rule is safe because a history import only closes days
+// before import:accesslog:native_start (the first day with live data): on a
+// fresh install the watermark moves to the newest imported day, and every
+// later day holds live rows that the periodic CloseDays closes as usual.
 // The caller holds Lock, has flushed the writer (Exec) and has run Rollup.
 func (j *Jobs) CloseDay(ctx context.Context, day time.Time) error {
 	return j.closeDay(ctx, time.UnixMilli(alignDown(day.UnixMilli(), dayMS)).UTC(), true)

@@ -46,6 +46,9 @@ const (
 	releasedByAllowList = "allow_list"
 )
 
+// ErrBlockDir is wrapped by Load when the block directory cannot be created, read or written.
+var ErrBlockDir = errors.New("block directory")
+
 // ErrNotBlockable is returned by Block for an address that is never blocked (Ruling 15).
 var ErrNotBlockable = errors.New("this address is never blocked")
 
@@ -114,6 +117,7 @@ type Service struct {
 	lastQueueWarn atomic.Int64
 	lastCapWarn   atomic.Int64
 	lastErrLog    atomic.Int64
+	lastDirWarn   atomic.Int64
 }
 
 // New creates the service. The blocker is off until Load reads the settings.
@@ -197,7 +201,7 @@ func (s *Service) Load(ctx context.Context) error {
 	addrs := s.activeAddrs()
 	s.mu.Unlock()
 	if err := syncFiles(s.o.BlockDir, addrs); err != nil {
-		return fmt.Errorf("sync block files: %w", err)
+		return fmt.Errorf("sync block files: %w: %w", ErrBlockDir, err)
 	}
 	return nil
 }
@@ -237,21 +241,17 @@ func (s *Service) signalRecheck() {
 // Observe scores one request (Rulings 13–15). It runs on the analytics pipeline worker: it takes the short
 // mutex, never touches the database or the file system and never blocks; block decisions go to the worker queue.
 func (s *Service) Observe(r *analytics.Request) {
+	if r.Status == 444 {
+		// only the block checks (scanner or CrowdSec) answer 444; counted also while the blocker is off
+		s.m.ScannerBlockedRequest()
+		return
+	}
 	c := s.cfg.Load()
 	if !c.set.Enabled {
 		return
 	}
 	ip := r.IP.WithZone("").Unmap()
 	if !ip.IsValid() {
-		return
-	}
-	if r.Status == 444 {
-		s.mu.Lock()
-		_, blocked := s.active[ip]
-		s.mu.Unlock()
-		if blocked {
-			s.m.ScannerBlockedRequest()
-		}
 		return
 	}
 	if (r.Status != 401 && r.Status != 403 && r.Status != 404) || c.allow.contains(ip) {
@@ -543,14 +543,14 @@ func (s *Service) releaseAllowed(ctx context.Context) bool {
 		ip netip.Addr
 		id string
 	}
-	var due []rel
+	// copy under the Observe mutex, check outside it: the set can hold 50 000 addresses
 	s.mu.Lock()
+	all := make([]rel, 0, len(s.active))
 	for ip, a := range s.active {
-		if allow.contains(ip) {
-			due = append(due, rel{ip, a.id})
-		}
+		all = append(all, rel{ip, a.id})
 	}
 	s.mu.Unlock()
+	due := slices.DeleteFunc(all, func(r rel) bool { return !allow.contains(r.ip) })
 	now, ok, n := s.now(), true, 0
 	for _, d := range due {
 		if err := s.repo.Release(ctx, s.o.Store.DB, d.id, now, releasedByAllowList); err != nil && !errors.Is(err, hosts.ErrNotFound) {
@@ -579,8 +579,9 @@ func (s *Service) syncNow() {
 	s.mu.Lock()
 	addrs := s.activeAddrs()
 	s.mu.Unlock()
-	if err := syncFiles(s.o.BlockDir, addrs); err != nil {
-		s.logError("scanner: syncing block files failed", err)
+	if err := syncFiles(s.o.BlockDir, addrs); err != nil && s.once(&s.lastDirWarn, 10*time.Minute) {
+		s.log.Warn("scanner: the block directory cannot be read or written; blocks may not be enforced (check NPME_RUN_DIR)",
+			"dir", s.o.BlockDir, "error", err)
 	}
 }
 
@@ -594,6 +595,7 @@ func (s *Service) sweepTracker() {
 	s.refused = s.tr.refused
 	s.mu.Unlock()
 	if refused > 0 {
+		s.m.ScannerTrackerFull(refused)
 		s.log.Warn("scanner: addresses were not scored because 50000 addresses are tracked", "refused", refused)
 	}
 }
@@ -711,14 +713,16 @@ func (s *Service) Block(ctx context.Context, actor authz.Principal, ip string, i
 	if err != nil {
 		return Block{}, false, err
 	}
-	if s.cfg.Load().allow.contains(addr) {
-		return Block{}, false, ErrNotBlockable
-	}
 	if s.repo == nil {
 		return Block{}, false, errors.New("scanner: no config store")
 	}
 	by := cmp.Or(actor.Label, string(actor.Kind))
 	s.opMu.Lock()
+	// under opMu: a releaseAllowed for a wider never-block set cannot run between this check and the insert
+	if s.cfg.Load().allow.contains(addr) {
+		s.opMu.Unlock()
+		return Block{}, false, ErrNotBlockable
+	}
 	now := s.now()
 	var expires time.Time
 	if in.DurationMinutes > 0 {

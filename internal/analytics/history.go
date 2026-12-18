@@ -88,11 +88,8 @@ func HistoryRow(d CollectorDoc, in HistoryInput) (Row, time.Time, bool, error) {
 		return Row{}, t, false, fmt.Errorf("request_time: %w", err)
 	}
 	r.RequestMS = max(r.RequestMS, 0)
-	r.UpstreamMS = -1
-	if v := lastValue(d.Text("upstream_response_time")); v != "" {
-		if r.UpstreamMS, err = parseSeconds(v); err != nil {
-			return Row{}, t, false, fmt.Errorf("upstream_response_time: %w", err)
-		}
+	if r.UpstreamMS, err = parseUpstreamTime(d.Text("upstream_response_time")); err != nil {
+		return Row{}, t, false, fmt.Errorf("upstream_response_time: %w", err)
 	}
 	r.UpstreamAddr = clean(lastValue(d.Text("upstream")), maxUpstreamAddr)
 	r.UpstreamError = r.Status == 502 || r.Status == 504

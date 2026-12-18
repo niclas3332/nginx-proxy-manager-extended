@@ -312,8 +312,10 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		errs.SetHosts(startState)
 		scan.SetHosts(startState) // the never-block set must be there before the first access log line
 	}
-	if err := scan.Load(ctx); err != nil {
+	if err := scan.Load(ctx); errors.Is(err, scanner.ErrBlockDir) {
 		log.Error("scanner: blocks are not applied (check NPME_RUN_DIR)", "dir", blockDir, "error", err)
+	} else if err != nil {
+		log.Error("scanner: blocks are not applied: loading the settings or blocks failed", "error", err)
 	}
 	// The CrowdSec block directory exists before nginx starts, with the mode of the scanner's (0700). Load empties
 	// it while CrowdSec is off and keeps the files of the last run while it is on (fail closed until the first sync).

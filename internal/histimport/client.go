@@ -163,6 +163,7 @@ func decodeAnswer(dec *json.Decoder) (status string, data []analytics.CollectorD
 	if err := expectDelim(dec, '{'); err != nil {
 		return "", nil, err
 	}
+	seenData := false
 	for dec.More() {
 		tok, err := dec.Token()
 		if err != nil {
@@ -174,6 +175,10 @@ func decodeAnswer(dec *json.Decoder) (status string, data []analytics.CollectorD
 				return "", nil, err
 			}
 		case "data":
+			if seenData { // a second list would be appended to the first: refuse the answer
+				return "", nil, errors.New("collector answer has two data keys")
+			}
+			seenData = true
 			tok, err := dec.Token()
 			if err != nil {
 				return "", nil, err

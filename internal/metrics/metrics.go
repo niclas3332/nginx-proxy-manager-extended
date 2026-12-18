@@ -16,6 +16,9 @@ import (
 // DefaultHost is the host label of requests to the default server.
 const DefaultHost = "_"
 
+// UnknownHost is the host label of requests whose host ID is not (yet or no longer) a known host.
+const UnknownHost = "unknown"
+
 // scrapeTimeout limits the callbacks that run at scrape time (DB size, certificates).
 const scrapeTimeout = 2 * time.Second
 
@@ -50,6 +53,7 @@ type Metrics struct {
 	scannerHits    prometheus.Counter
 	scannerBlocks  *prometheus.CounterVec
 	scannerBlocked prometheus.Counter
+	scannerFull    prometheus.Counter
 
 	siteDeploys       *prometheus.CounterVec
 	siteReleaseChecks *prometheus.CounterVec
@@ -165,9 +169,13 @@ func New() *Metrics {
 			Name: "npme_scanner_blocks_total",
 			Help: "Addresses blocked by the scanner blocker, by reason (auto, manual).",
 		}, []string{"reason"}),
+		scannerFull: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "npme_scanner_tracker_full_total",
+			Help: "Scanner hits of new addresses that were not scored because 50000 addresses are tracked.",
+		}),
 		scannerBlocked: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "npme_scanner_blocked_requests_total",
-			Help: "Requests from blocked addresses that nginx closed with status 444.",
+			Help: "Requests from blocked addresses (scanner or CrowdSec) that nginx closed with status 444.",
 		}),
 		siteDeploys: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "npme_site_deploys_total",
@@ -310,7 +318,7 @@ func New() *Metrics {
 		m.notifyEvents, m.notifyDropped, m.notifyDeliveries, m.uptimeChecks, m.uptimeDropped,
 		m.errorLogLines, m.errorCauses, m.errorsDropped,
 		m.backupRuns, m.backupLastSuccess, m.backupLastSize, m.backupsBytes,
-		m.scannerHits, m.scannerBlocks, m.scannerBlocked,
+		m.scannerHits, m.scannerBlocks, m.scannerBlocked, m.scannerFull,
 		m.siteDeploys, m.siteReleaseChecks,
 		m.appRestarts, m.appBuilds, m.appGuardStops,
 		m.builds, m.buildDuration, m.gitPolls, m.gitWebhooks,
@@ -460,6 +468,9 @@ func (m *Metrics) ScannerBlock(reason string) { m.scannerBlocks.WithLabelValues(
 
 // ScannerBlockedRequest counts one request from a blocked address (status 444).
 func (m *Metrics) ScannerBlockedRequest() { m.scannerBlocked.Inc() }
+
+// ScannerTrackerFull counts n hits of new addresses the full tracker did not score.
+func (m *Metrics) ScannerTrackerFull(n uint64) { m.scannerFull.Add(float64(n)) }
 
 // RegisterScannerBlocked adds npme_scanner_blocked_ips (the number of actively blocked addresses). A nil count
 // registers nothing. Call it at most once.
@@ -725,7 +736,7 @@ func (m *Metrics) SetHosts(names map[string]string) {
 		}
 	}
 	for id := range m.seen {
-		if _, ok := names[id]; ok || id == DefaultHost {
+		if _, ok := names[id]; ok || id == DefaultHost || id == UnknownHost {
 			continue
 		}
 		l := prometheus.Labels{"host": id}

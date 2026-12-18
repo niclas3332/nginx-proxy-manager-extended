@@ -305,6 +305,8 @@ func (p *Pipeline) Handle(b []byte) {
 	label := r.HostID
 	if label == "" {
 		label = metrics.DefaultHost
+	} else if _, ok := hosts.Hosts[label]; hosts == nil || !ok {
+		label = metrics.UnknownHost // one label for all of them, not one per ID until the next SetHosts
 	}
 	p.m.ObserveRequest(label, r.Status, float64(r.RequestMS)/1000, r.BytesOut, r.BytesIn, r.UpstreamError)
 	if r.HostID != "" && (r.UpstreamStatus != 0 || r.UpstreamError) {

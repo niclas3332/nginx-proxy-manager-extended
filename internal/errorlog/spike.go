@@ -41,6 +41,7 @@ type hostSeries struct {
 	incident *Incident // the open incident, nil = none
 	quiet    int       // evaluations in a row without the spike condition while the incident is open
 	counted  int64     // the last minute added to the incident totals
+	name     string    // the last known host name: the events of a deleted host's open incident use it
 }
 
 type evaluation struct {
@@ -86,7 +87,8 @@ func evaluate(h *hostSeries, set Settings, now int64) evaluation {
 // counts in the current one; requests older than 24 h are ignored. s.mu is held (SetHosts swaps the host index
 // under it, so a dropped series is not created again).
 func (s *Service) count(r *analytics.Request, nowMS int64) {
-	if r.HostID == "" || !s.hosts.Load().spike[r.HostID] {
+	// 444 = a blocked address (scanner or CrowdSec): no traffic of the host, it would dilute the error rate
+	if r.HostID == "" || r.Status == 444 || !s.hosts.Load().spike[r.HostID] {
 		return
 	}
 	cur := nowMS / minuteMS
@@ -103,6 +105,19 @@ func (s *Service) count(r *analytics.Request, nowMS int64) {
 	if r.Status >= 500 {
 		b.errors++
 	}
+}
+
+// hostName returns the current name of a host and remembers it in its series; for a deleted host the last known
+// name, else its ID.
+func (s *Service) hostName(id string) string {
+	n := s.hosts.Load().names[id]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.seriesFor(id)
+	if n != "" {
+		h.name = n
+	}
+	return cmp.Or(h.name, id)
 }
 
 // countCause adds the cause of a finalized request row to its host's cause counts. s.mu is held.
@@ -256,7 +271,7 @@ func (s *Service) evaluateAll(ctx context.Context) {
 // apply stores the decision of one host, updates its series and publishes the events after the row is stored.
 func (s *Service) apply(ctx context.Context, st spikeStep, set Settings, minute int64, now time.Time) {
 	db := s.o.Store.DB
-	name := cmp.Or(s.hosts.Load().names[st.host], st.host)
+	name := s.hostName(st.host)
 	switch {
 	case st.open:
 		if err := s.repo.Insert(ctx, db, &st.inc); err != nil {

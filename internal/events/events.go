@@ -4,7 +4,9 @@ package events
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -102,8 +104,12 @@ func All() []Type {
 type tee []Publisher
 
 func (t tee) Publish(e Event) {
-	for _, p := range t {
-		p.Publish(e)
+	for i, p := range t {
+		c := e // the last consumer gets the original, every other one its own copy (taken before anyone has it)
+		if i < len(t)-1 {
+			c.Fields, c.HostIDs = maps.Clone(e.Fields), slices.Clone(e.HostIDs)
+		}
+		p.Publish(c)
 	}
 }
 

@@ -280,6 +280,7 @@ func (u *GeoUpdater) updateDBIP(ctx context.Context, kind string, st geoState) (
 	if st[kind].Month == months[0] {
 		return false, nil
 	}
+	missing := 0
 	for _, m := range months {
 		if st[kind].Month == m {
 			return false, nil
@@ -289,6 +290,7 @@ func (u *GeoUpdater) updateDBIP(ctx context.Context, kind string, st geoState) (
 			return gzip.NewReader(r)
 		})
 		if errors.Is(err, errNotFound) {
+			missing++
 			continue
 		}
 		if err != nil {
@@ -301,6 +303,9 @@ func (u *GeoUpdater) updateDBIP(ctx context.Context, kind string, st geoState) (
 		u.logger().Info("geoip database updated", "db", kind, "source", "dbip", "month", m)
 		return true, nil
 	}
+	if missing == len(months) {
+		u.logger().Warn("geoip: DB-IP has no database for this or the last month; keeping the current one", "db", kind)
+	}
 	return false, nil
 }
 
@@ -309,6 +314,9 @@ func (u *GeoUpdater) updateMaxMind(ctx context.Context, kind string, st geoState
 	if base == "" {
 		base = "https://download.maxmind.com"
 	}
+	if !strings.HasPrefix(base, "https://") { // the request carries the license key
+		return false, errors.New("the MaxMind address must use https")
+	}
 	edition := map[string]string{"city": "GeoLite2-City", "asn": "GeoLite2-ASN"}[kind]
 	url := fmt.Sprintf("%s/geoip/databases/%s/download?suffix=tar.gz", base, edition)
 	tmp, lastMod, err := u.fetch(ctx, url, st[kind].LastModified, true, func(r io.Reader) (io.Reader, error) {
@@ -316,11 +324,15 @@ func (u *GeoUpdater) updateMaxMind(ctx context.Context, kind string, st geoState
 		if err != nil {
 			return nil, err
 		}
-		tr := tar.NewReader(gz)
+		// the entries before the .mmdb are read through as well: bound the whole unpacked stream
+		tr := tar.NewReader(io.LimitReader(gz, maxDecompressed+1))
 		for {
 			h, err := tr.Next()
-			if err != nil {
+			if errors.Is(err, io.EOF) {
 				return nil, errors.New("no .mmdb file in archive")
+			}
+			if err != nil {
+				return nil, err
 			}
 			if h.Typeflag == tar.TypeReg && strings.HasSuffix(path.Base(h.Name), ".mmdb") {
 				return tr, nil

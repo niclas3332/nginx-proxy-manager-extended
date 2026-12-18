@@ -25,8 +25,8 @@ import (
 const (
 	sessionTTL  = time.Hour
 	day         = 24 * time.Hour
-	wallLayout  = "2006-01-02T15:04:05.000" // the collector's timestamp text without the offset
-	wipeTimeout = 10 * time.Second          // wiping the unfinished day when a job stops
+	wallLayout  = "2006-01-02T15:04:05" // the collector's timestamp text up to the second, without fraction and offset
+	wipeTimeout = 10 * time.Second      // wiping the unfinished day when a job stops
 	// A UTC day's documents have a wall-clock time between 12 h before and 14 h after the day (UTC offsets −12:00 to
 	// +14:00), so a day is read as the wall-clock hours [day − 12 h, day + 38 h): 50 one-hour windows.
 	wallBefore    = 12 * time.Hour
@@ -566,10 +566,19 @@ func (s *Service) importDay(ctx context.Context, r jobReq, dd time.Time) (int64,
 	return total, nil
 }
 
-// fetch reads the wall-clock window [a, b) (Ruling 23: startDate = a, endDate = b − 1 ms followed by "~", which sorts
-// after every offset). A full answer is split in halves down to one second.
+// windowKeys returns startDate and endDate of the wall-clock window [a, b) of whole seconds (Ruling 23 in seconds):
+// startDate = a without fraction, which sorts before every text of second a ("…:05.123+01:00", "…:05+01:00",
+// "…:05Z"); endDate = the last second of the window followed by "~", which sorts after every text of that second.
+// So a timestamp with or without milliseconds falls into exactly one window.
+func windowKeys(a, b time.Time) (start, end string) {
+	return a.Format(wallLayout), b.Add(-time.Second).Format(wallLayout) + "~"
+}
+
+// fetch reads the wall-clock window [a, b) (whole seconds, see windowKeys). A full answer is split in halves at whole
+// seconds down to one second.
 func (s *Service) fetch(ctx context.Context, c *Client, a, b time.Time, fn func([]analytics.CollectorDoc) error) error {
-	docs, err := c.Logs(ctx, a.Format(wallLayout), b.Add(-time.Millisecond).Format(wallLayout)+"~", s.limit)
+	start, end := windowKeys(a, b)
+	docs, err := c.Logs(ctx, start, end, s.limit)
 	if err != nil {
 		return err
 	}
@@ -577,7 +586,7 @@ func (s *Service) fetch(ctx context.Context, c *Client, a, b time.Time, fn func(
 		if b.Sub(a) <= time.Second {
 			return fmt.Errorf("more than %d requests in one second (%s)", s.limit, a.Format(wallLayout))
 		}
-		mid := a.Add(b.Sub(a) / 2).Truncate(time.Millisecond)
+		mid := a.Add(b.Sub(a) / 2).Truncate(time.Second) // a and b are whole seconds at least 2 s apart
 		if err := s.fetch(ctx, c, a, mid, fn); err != nil {
 			return err
 		}
@@ -589,7 +598,9 @@ func (s *Service) fetch(ctx context.Context, c *Client, a, b time.Time, fn func(
 // closeDay stores the queued rows, rolls them up and computes the day's visitors and top lists.
 func (s *Service) closeDay(ctx context.Context, dd time.Time) error {
 	j := s.o.Deps.Jobs
-	j.Lock()
+	if err := j.LockContext(ctx); err != nil {
+		return err
+	}
 	defer j.Unlock()
 	if err := s.o.Deps.Writer.Exec(ctx, func(context.Context, *sql.Tx) error { return nil }); err != nil {
 		return err
@@ -603,7 +614,9 @@ func (s *Service) closeDay(ctx context.Context, dd time.Time) error {
 // wipe deletes everything of the UTC day dd (queued rows are stored first, then rolled up and deleted).
 func (s *Service) wipe(ctx context.Context, dd time.Time) error {
 	j := s.o.Deps.Jobs
-	j.Lock()
+	if err := j.LockContext(ctx); err != nil { // the exit wipe passes a 10 s ctx: it never waits longer
+		return fmt.Errorf("wipe day %s: %w", dd.Format(time.DateOnly), err)
+	}
 	defer j.Unlock()
 	if err := j.WipeDay(ctx, dd); err != nil {
 		return fmt.Errorf("wipe day %s: %w", dd.Format(time.DateOnly), err)

@@ -179,6 +179,10 @@ func (s *Service) SetHosts(st hosts.State) {
 	for id, h := range s.series {
 		if !idx.spike[id] && h.incident == nil {
 			delete(s.series, id)
+			continue
+		}
+		if n := idx.names[id]; n != "" {
+			h.name = n
 		}
 	}
 }
