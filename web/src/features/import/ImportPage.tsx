@@ -326,7 +326,7 @@ function SourceStep({ data }: { data: NPMImport }) {
             />
           </Card>
         )}
-        <div className={cn("grid gap-6", data.path_source.available && "lg:grid-cols-2")}>
+        <div className={cn("grid grid-cols-1 gap-6", data.path_source.available && "lg:grid-cols-2")}>
           <UploadCard busy={busy} onOpen={open("upload")} problem={problemOf("upload")} />
           {data.path_source.available && <FolderCard root={data.path_source.path} busy={busy} onOpen={open("path")} problem={problemOf("path")} />}
         </div>
