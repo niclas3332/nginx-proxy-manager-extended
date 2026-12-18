@@ -1,0 +1,11 @@
+// bun lockfile
+{
+  "lockfileVersion": 1,
+  "workspaces": {"": {"name": "demo", "dependencies": {"lodash": "^4.17.21",},},},
+  "packages": {
+    /* registry packages */
+    "lodash": ["lodash@4.17.21", "", {}, "sha512-fake"],
+    "uWebSocket.js": ["uWebSockets.js@github:uNetworking/uWebSockets.js#6609a88", {}, "x"],
+    "@scope/pkg": ["@scope/pkg@1.0.0", "", {}, "sha512-fake"],
+  },
+}

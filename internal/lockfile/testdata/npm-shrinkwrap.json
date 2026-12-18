@@ -1,0 +1,14 @@
+{
+  "name": "demo",
+  "lockfileVersion": 3,
+  "packages": {
+    "": {"name": "demo", "version": "1.0.0"},
+    "node_modules/react": {"version": "18.2.0"},
+    "node_modules/vite": {"version": "5.0.0", "dev": true},
+    "node_modules/a/node_modules/react": {"version": "17.0.2"},
+    "node_modules/alias": {"name": "lodash", "version": "4.17.15"},
+    "node_modules/local": {"resolved": "packages/ui", "link": true},
+    "packages/ui": {"version": "1.0.0"},
+    "node_modules/gitdep": {"version": "git+ssh://git@example.test/octo-org/gitdep.git#abc123"}
+  }
+}

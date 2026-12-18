@@ -1,0 +1,14 @@
+{
+  "name": "demo",
+  "lockfileVersion": 1,
+  "dependencies": {
+    "react": {"version": "18.2.0", "requires": {"loose-envify": "^1.1.0"}},
+    "vite": {"version": "5.0.0", "dev": true},
+    "alias": {"version": "npm:lodash@4.17.15"},
+    "a": {
+      "version": "1.0.0",
+      "dependencies": {"react": {"version": "17.0.2"}}
+    },
+    "local": {"version": "file:packages/ui"}
+  }
+}
