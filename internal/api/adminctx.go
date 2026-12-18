@@ -20,3 +20,9 @@ func adminRequestFrom(ctx context.Context) (auth.RP, bool) {
 	rp, ok := ctx.Value(adminRequestKey{}).(auth.RP)
 	return rp, ok && rp.ID != ""
 }
+
+// AdminOrigin returns the browser origin ("https://<host[:port]>") of a request through the admin host.
+func AdminOrigin(ctx context.Context) (string, bool) {
+	rp, ok := adminRequestFrom(ctx)
+	return rp.Origin, ok && rp.Origin != ""
+}

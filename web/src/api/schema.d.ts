@@ -588,6 +588,140 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/oidc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get whether sign-in with OIDC is offered */
+        get: operations["get-oidc-login-info"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/oidc/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Finish a sign-in or link with the OIDC provider
+         * @description The identity provider sends the browser here. Always answers 303: after a sign-in to the path given to begin-oidc-login (or /login?step=oidc_totp&next=… when the account has TOTP), after linking to /account?oidc=linked; on failure to /login?oidc_error=<code> (links: /account?oidc_error=<code>) with code oidc_state_invalid, oidc_provider_error, oidc_not_linked, oidc_unavailable or too_many_attempts.
+         */
+        get: operations["oidc-callback"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/oidc/link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start linking an OIDC identity to the account
+         * @description Works only through the admin host while OIDC is on (else 409 oidc_unavailable). Returns the URL of the identity provider; after the sign-in there the identity is linked and the browser returns to /account?oidc=linked.
+         */
+        post: operations["begin-oidc-link"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/oidc/links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the linked OIDC identities */
+        get: operations["list-oidc-links"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/oidc/links/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Unlink an OIDC identity
+         * @description The identity can no longer sign in. Errors: 404 not_found. Recorded in the audit log as auth.oidc_unlinked.
+         */
+        delete: operations["delete-oidc-link"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/oidc/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start a sign-in with the OIDC provider
+         * @description Works only through the admin host while OIDC is on (else 409 oidc_unavailable). Returns the URL of the identity provider and sets the flow cookie; the provider sends the browser back to GET /api/v1/auth/oidc/callback. At most 10 starts per minute per address (429 too_many_attempts); 502 oidc_provider_error when the provider cannot be reached. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing).
+         */
+        post: operations["begin-oidc-login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/oidc/totp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish an OIDC sign-in with the TOTP code
+         * @description Second step of an OIDC sign-in when the account has TOTP. The pending sign-in is valid once, for 5 minutes: after a wrong code (401 totp_invalid) sign in with the provider again. Errors: 409 oidc_unavailable (not through the admin host), 401 oidc_state_invalid (expired or used), 429 too_many_attempts. Needs the header X-NPME-Request: 1.
+         */
+        post: operations["finish-oidc-totp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/passkey-login": {
         parameters: {
             query?: never;
@@ -2490,6 +2624,30 @@ export interface paths {
          * @description Replaces all settings and returns the saved settings; with dry_run=true it only validates them and saves nothing. Recorded in the audit log as settings.notifications_updated.
          */
         put: operations["update-notification-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/oidc": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the OIDC sign-in settings
+         * @description The provider config without the client secret (only client_secret_set), the redirect URI to register at the provider and the linked identities.
+         */
+        get: operations["get-oidc-settings"];
+        /**
+         * Change the OIDC sign-in settings
+         * @description Replaces the provider config. With enabled=true npme loads the discovery document of the issuer first (422 oidc_discovery_failed with the reason). A new issuer deletes the identities linked at other issuers (deleted_links). With dry_run=true it only checks. Recorded in the audit log as settings.oidc_updated (never the secret).
+         */
+        put: operations["update-oidc-settings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -4410,6 +4568,19 @@ export interface components {
             /** Format: date-time */
             last_success_at: string;
         };
+        BeginOIDCLoginInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/BeginOIDCLoginInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description In-app path to open after the sign-in; anything else means /
+             * @example /hosts
+             */
+            next?: string;
+        };
         BlockIPInputBody: {
             /**
              * Format: uri
@@ -4995,6 +5166,16 @@ export interface components {
             backup: components["schemas"]["BackupBody"];
             dry_run: boolean;
         };
+        DeleteOIDCLinkOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/DeleteOIDCLinkOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            link: components["schemas"]["OidcLinkBody"];
+        };
         DetectGitSourceOutputBody: {
             /**
              * Format: uri
@@ -5321,6 +5502,19 @@ export interface components {
             skipped: string[] | null;
             /** @description The YAML document (apiVersion npme/v1, kind Config) */
             yaml: string;
+        };
+        FinishOIDCTOTPInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/FinishOIDCTOTPInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description Current TOTP code
+             * @example 123456
+             */
+            totp_code: string;
         };
         FinishPasskeyLoginInputBody: {
             /**
@@ -6863,11 +7057,105 @@ export interface components {
             /** Format: date-time */
             last_success_at?: string;
         };
+        OIDCSettingsBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/OIDCSettingsBody.json
+             */
+            readonly $schema?: string;
+            client_id: string;
+            /** @description True when a client secret is stored; the secret is never returned */
+            client_secret_set: boolean;
+            /**
+             * @description Label of the sign-in button
+             * @example Single sign-on
+             */
+            display_name: string;
+            enabled: boolean;
+            /**
+             * @description Issuer URL of the provider (https); kept exactly as typed, also a trailing /
+             * @example https://auth.example.com
+             */
+            issuer: string;
+            /** @description Identities linked to the account */
+            links: components["schemas"]["OidcLinkBody"][] | null;
+            /** @description Redirect URI to register at the provider; empty without an admin host */
+            redirect_uri: string;
+            /** @description Hint for the redirect URI; empty when it came from this request */
+            redirect_uri_note: string;
+        };
         OauthClientBody: {
             id: string;
             name: string;
             /** @description Host of the client's first redirect URI */
             redirect_host: string;
+        };
+        OidcLinkBody: {
+            /** Format: date-time */
+            created_at: string;
+            id: string;
+            /** @example https://auth.example.com */
+            issuer: string;
+            /**
+             * @description Name of the identity at the provider, for display only (never used to find the account)
+             * @example admin
+             */
+            label: string;
+            /**
+             * Format: date-time
+             * @description Last sign-in with this identity; null when never used
+             */
+            last_login_at: string | null;
+            /** @description Subject (sub) of the identity at the provider */
+            subject: string;
+        };
+        OidcLinksOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/OidcLinksOutputBody.json
+             */
+            readonly $schema?: string;
+            links: components["schemas"]["OidcLinkBody"][] | null;
+        };
+        OidcLoginInfoOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/OidcLoginInfoOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description True when OIDC is on and this request came through the admin host, where OIDC sign-in works */
+            available: boolean;
+            /**
+             * @description Label of the sign-in button
+             * @example Single sign-on
+             */
+            display_name: string;
+        };
+        OidcRedirectOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/OidcRedirectOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description URL of the identity provider; open it in the browser (window.location.assign) */
+            redirect_to: string;
+        };
+        OidcSessionOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/OidcSessionOutputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description Name of the logged-in user
+             * @example admin
+             */
+            username: string;
         };
         OpenAccesslogImportInputBody: {
             /**
@@ -8424,6 +8712,64 @@ export interface components {
             readonly $schema?: string;
             /** @description true when the settings were only validated and not saved */
             dry_run: boolean;
+        };
+        UpdateOIDCSettingsInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateOIDCSettingsInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Client ID at the provider; required when enabled */
+            client_id: string;
+            /** @description Client secret: omitted or null keeps the stored one, "" removes it (public client with PKCE only), a value replaces it. Never returned. */
+            client_secret?: string | null;
+            /**
+             * @description Label of the sign-in button; empty means "Single sign-on"
+             * @example Authelia
+             */
+            display_name?: string;
+            /** @description Show the sign-in button; saving with true loads the discovery document of the issuer */
+            enabled: boolean;
+            /**
+             * @description Issuer URL (https, no query); required when enabled
+             * @example https://auth.example.com
+             */
+            issuer: string;
+        };
+        UpdateOIDCSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateOIDCSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            client_id: string;
+            /** @description True when a client secret is stored; the secret is never returned */
+            client_secret_set: boolean;
+            /**
+             * Format: int64
+             * @description Links of other issuers that were (dry run: would be) deleted
+             */
+            deleted_links: number;
+            /**
+             * @description Label of the sign-in button
+             * @example Single sign-on
+             */
+            display_name: string;
+            dry_run: boolean;
+            enabled: boolean;
+            /**
+             * @description Issuer URL of the provider (https); kept exactly as typed, also a trailing /
+             * @example https://auth.example.com
+             */
+            issuer: string;
+            /** @description Identities linked to the account */
+            links: components["schemas"]["OidcLinkBody"][] | null;
+            /** @description Redirect URI to register at the provider; empty without an admin host */
+            redirect_uri: string;
+            /** @description Hint for the redirect URI; empty when it came from this request */
+            redirect_uri_note: string;
         };
         UpdateScannerSettingsOutputBody: {
             /**
@@ -10617,6 +10963,241 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MeOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-oidc-login-info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcLoginInfoOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "oidc-callback": {
+        parameters: {
+            query?: {
+                /** @description Authorization code from the identity provider */
+                code?: string;
+                /** @description State of the sign-in */
+                state?: string;
+                /** @description Issuer of the answer (RFC 9207); must equal the configured issuer when sent */
+                iss?: string;
+                /** @description Error code from the identity provider */
+                error?: string;
+                /** @description Error text from the identity provider; never shown or stored */
+                error_description?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: {
+                "__Host-npme_oidc"?: string;
+            };
+        };
+        requestBody?: never;
+        responses: {
+            /** @description See Other */
+            303: {
+                headers: {
+                    Location?: string;
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "begin-oidc-link": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcRedirectOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-oidc-links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcLinksOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-oidc-link": {
+        parameters: {
+            query?: {
+                /** @description Check the deletion without deleting */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Link ID */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteOIDCLinkOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "begin-oidc-login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BeginOIDCLoginInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcRedirectOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "finish-oidc-totp": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: {
+                "__Host-npme_oidc"?: string;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FinishOIDCTOTPInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Set-Cookie"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OidcSessionOutputBody"];
                 };
             };
             /** @description Error */
@@ -15051,6 +15632,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateNotificationSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-oidc-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OIDCSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-oidc-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate the settings (and run discovery when enabled) without saving them */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateOIDCSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateOIDCSettingsOutputBody"];
                 };
             };
             /** @description Error */

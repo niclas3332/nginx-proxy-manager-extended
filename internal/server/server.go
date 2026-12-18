@@ -55,6 +55,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/security"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sso"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/tlsself"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
@@ -310,6 +311,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if err := scan.Load(ctx); err != nil {
 		log.Error("scanner: blocks are not applied (check NPME_RUN_DIR)", "dir", blockDir, "error", err)
 	}
+	// P16b Ruling 32: the identity services come after the scanner and the token store.
+	tokens := authz.NewTokens(st, now)
+	ssoSvc := sso.New(sso.Options{Store: st, Box: box, Now: now, Log: log})
 	// Static sites: Load points every site's current link at its live version before nginx starts. Site events go
 	// to notify directly (the Tee below is for proxy and certificate events). The sites service reads hosts through
 	// svc.ListHosts, never under the proxy mutex, so SetOnApplied does not call it (Ruling 27). HTTPClient stays
@@ -572,7 +576,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Limiter:  auth.NewLoginLimiter(now),
 		TOTP:     auth.NewTOTP(st, box, now),
 		Passkeys: auth.NewPasskeys(st, users, now),
-		Tokens:   authz.NewTokens(st, now),
+		Tokens:   tokens,
+		SSO:      ssoSvc,
 		Audit:    auditLog,
 		Proxy:    svc,
 		Certs:    certsSvc,

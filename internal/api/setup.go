@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -198,4 +199,22 @@ func (d Deps) record(ctx context.Context, actor authz.Principal, ip, action, tar
 	if err := d.Audit.Record(ctx, actor, ip, action, targetKind, targetID, details); err != nil {
 		d.Log.Error("record audit entry", "action", action, "error", err)
 	}
+}
+
+// safeNext returns v when it is an in-app path, else "/" (same rules as web/src/lib/redirect.ts): it must start
+// with one "/", not "//" or "/\", and have no control characters or backslashes.
+func safeNext(v string) string {
+	if v == "" || !strings.HasPrefix(v, "/") || strings.HasPrefix(v, "//") || strings.HasPrefix(v, "/\\") {
+		return "/"
+	}
+	for _, r := range v {
+		if r < 0x20 || r == 0x7f || r == '\\' {
+			return "/"
+		}
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil {
+		return "/"
+	}
+	return v
 }

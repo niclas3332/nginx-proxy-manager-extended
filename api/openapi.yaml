@@ -1970,6 +1970,23 @@ components:
         - last_error
         - last_size_bytes
       type: object
+    BeginOIDCLoginInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/BeginOIDCLoginInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        next:
+          description: In-app path to open after the sign-in; anything else means /
+          examples:
+            - /hosts
+          maxLength: 2048
+          type: string
+      type: object
     BlockIPInputBody:
       additionalProperties: false
       properties:
@@ -2946,6 +2963,24 @@ components:
         - backup
         - dry_run
       type: object
+    DeleteOIDCLinkOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/DeleteOIDCLinkOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        link:
+          $ref: "#/components/schemas/OidcLinkBody"
+      required:
+        - link
+        - dry_run
+      type: object
     DetectGitSourceOutputBody:
       additionalProperties: false
       properties:
@@ -3526,6 +3561,25 @@ components:
         - yaml
         - counts
         - skipped
+      type: object
+    FinishOIDCTOTPInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/FinishOIDCTOTPInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        totp_code:
+          description: Current TOTP code
+          examples:
+            - "123456"
+          maxLength: 16
+          type: string
+      required:
+        - totp_code
       type: object
     FinishPasskeyLoginInputBody:
       additionalProperties: false
@@ -6594,6 +6648,56 @@ components:
         - endpoint_hash
         - created_at
       type: object
+    OIDCSettingsBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/OIDCSettingsBody.json
+          format: uri
+          readOnly: true
+          type: string
+        client_id:
+          type: string
+        client_secret_set:
+          description: True when a client secret is stored; the secret is never returned
+          type: boolean
+        display_name:
+          description: Label of the sign-in button
+          examples:
+            - Single sign-on
+          type: string
+        enabled:
+          type: boolean
+        issuer:
+          description: Issuer URL of the provider (https); kept exactly as typed, also a trailing /
+          examples:
+            - https://auth.example.com
+          type: string
+        links:
+          description: Identities linked to the account
+          items:
+            $ref: "#/components/schemas/OidcLinkBody"
+          type:
+            - array
+            - "null"
+        redirect_uri:
+          description: Redirect URI to register at the provider; empty without an admin host
+          type: string
+        redirect_uri_note:
+          description: Hint for the redirect URI; empty when it came from this request
+          type: string
+      required:
+        - enabled
+        - issuer
+        - client_id
+        - display_name
+        - client_secret_set
+        - redirect_uri
+        - redirect_uri_note
+        - links
+      type: object
     OauthClientBody:
       additionalProperties: false
       properties:
@@ -6608,6 +6712,115 @@ components:
         - id
         - name
         - redirect_host
+      type: object
+    OidcLinkBody:
+      additionalProperties: false
+      properties:
+        created_at:
+          format: date-time
+          type: string
+        id:
+          type: string
+        issuer:
+          examples:
+            - https://auth.example.com
+          type: string
+        label:
+          description: Name of the identity at the provider, for display only (never used to find the account)
+          examples:
+            - admin
+          type: string
+        last_login_at:
+          description: Last sign-in with this identity; null when never used
+          format: date-time
+          type:
+            - string
+            - "null"
+        subject:
+          description: Subject (sub) of the identity at the provider
+          type: string
+      required:
+        - id
+        - issuer
+        - subject
+        - label
+        - created_at
+        - last_login_at
+      type: object
+    OidcLinksOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/OidcLinksOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        links:
+          items:
+            $ref: "#/components/schemas/OidcLinkBody"
+          type:
+            - array
+            - "null"
+      required:
+        - links
+      type: object
+    OidcLoginInfoOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/OidcLoginInfoOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        available:
+          description: True when OIDC is on and this request came through the admin host, where OIDC sign-in works
+          type: boolean
+        display_name:
+          description: Label of the sign-in button
+          examples:
+            - Single sign-on
+          type: string
+      required:
+        - available
+        - display_name
+      type: object
+    OidcRedirectOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/OidcRedirectOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        redirect_to:
+          description: URL of the identity provider; open it in the browser (window.location.assign)
+          type: string
+      required:
+        - redirect_to
+      type: object
+    OidcSessionOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/OidcSessionOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        username:
+          description: Name of the logged-in user
+          examples:
+            - admin
+          type: string
+      required:
+        - username
       type: object
     OpenAccesslogImportInputBody:
       additionalProperties: false
@@ -9465,6 +9678,104 @@ components:
           type: boolean
       required:
         - dry_run
+      type: object
+    UpdateOIDCSettingsInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateOIDCSettingsInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        client_id:
+          description: Client ID at the provider; required when enabled
+          maxLength: 255
+          type: string
+        client_secret:
+          description: "Client secret: omitted or null keeps the stored one, \"\" removes it (public client with PKCE only), a value replaces it. Never returned."
+          maxLength: 1024
+          type:
+            - string
+            - "null"
+        display_name:
+          description: Label of the sign-in button; empty means "Single sign-on"
+          examples:
+            - Authelia
+          maxLength: 40
+          type: string
+        enabled:
+          description: Show the sign-in button; saving with true loads the discovery document of the issuer
+          type: boolean
+        issuer:
+          description: Issuer URL (https, no query); required when enabled
+          examples:
+            - https://auth.example.com
+          maxLength: 512
+          type: string
+      required:
+        - enabled
+        - issuer
+        - client_id
+      type: object
+    UpdateOIDCSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateOIDCSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        client_id:
+          type: string
+        client_secret_set:
+          description: True when a client secret is stored; the secret is never returned
+          type: boolean
+        deleted_links:
+          description: "Links of other issuers that were (dry run: would be) deleted"
+          format: int64
+          type: integer
+        display_name:
+          description: Label of the sign-in button
+          examples:
+            - Single sign-on
+          type: string
+        dry_run:
+          type: boolean
+        enabled:
+          type: boolean
+        issuer:
+          description: Issuer URL of the provider (https); kept exactly as typed, also a trailing /
+          examples:
+            - https://auth.example.com
+          type: string
+        links:
+          description: Identities linked to the account
+          items:
+            $ref: "#/components/schemas/OidcLinkBody"
+          type:
+            - array
+            - "null"
+        redirect_uri:
+          description: Redirect URI to register at the provider; empty without an admin host
+          type: string
+        redirect_uri_note:
+          description: Hint for the redirect URI; empty when it came from this request
+          type: string
+      required:
+        - deleted_links
+        - dry_run
+        - enabled
+        - issuer
+        - client_id
+        - display_name
+        - client_secret_set
+        - redirect_uri
+        - redirect_uri_note
+        - links
       type: object
     UpdateScannerSettingsOutputBody:
       additionalProperties: false
@@ -12987,6 +13298,243 @@ paths:
         - bearer: []
         - session: []
       summary: Get the identity and grants of the caller
+      tags:
+        - auth
+  /api/v1/auth/oidc:
+    get:
+      operationId: get-oidc-login-info
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OidcLoginInfoOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security: []
+      summary: Get whether sign-in with OIDC is offered
+      tags:
+        - auth
+  /api/v1/auth/oidc/callback:
+    get:
+      description: "The identity provider sends the browser here. Always answers 303: after a sign-in to the path given to begin-oidc-login (or /login?step=oidc_totp&next=… when the account has TOTP), after linking to /account?oidc=linked; on failure to /login?oidc_error=<code> (links: /account?oidc_error=<code>) with code oidc_state_invalid, oidc_provider_error, oidc_not_linked, oidc_unavailable or too_many_attempts."
+      operationId: oidc-callback
+      parameters:
+        - description: Authorization code from the identity provider
+          explode: false
+          in: query
+          name: code
+          schema:
+            description: Authorization code from the identity provider
+            type: string
+        - description: State of the sign-in
+          explode: false
+          in: query
+          name: state
+          schema:
+            description: State of the sign-in
+            type: string
+        - description: Issuer of the answer (RFC 9207); must equal the configured issuer when sent
+          explode: false
+          in: query
+          name: iss
+          schema:
+            description: Issuer of the answer (RFC 9207); must equal the configured issuer when sent
+            type: string
+        - description: Error code from the identity provider
+          explode: false
+          in: query
+          name: error
+          schema:
+            description: Error code from the identity provider
+            type: string
+        - description: Error text from the identity provider; never shown or stored
+          explode: false
+          in: query
+          name: error_description
+          schema:
+            description: Error text from the identity provider; never shown or stored
+            type: string
+        - in: cookie
+          name: __Host-npme_oidc
+          schema:
+            type: string
+      responses:
+        "303":
+          description: See Other
+          headers:
+            Location:
+              schema:
+                type: string
+            Set-Cookie:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security: []
+      summary: Finish a sign-in or link with the OIDC provider
+      tags:
+        - auth
+  /api/v1/auth/oidc/link:
+    post:
+      description: Works only through the admin host while OIDC is on (else 409 oidc_unavailable). Returns the URL of the identity provider; after the sign-in there the identity is linked and the browser returns to /account?oidc=linked.
+      operationId: begin-oidc-link
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OidcRedirectOutputBody"
+          description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Start linking an OIDC identity to the account
+      tags:
+        - auth
+  /api/v1/auth/oidc/links:
+    get:
+      operationId: list-oidc-links
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OidcLinksOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List the linked OIDC identities
+      tags:
+        - auth
+  /api/v1/auth/oidc/links/{id}:
+    delete:
+      description: "The identity can no longer sign in. Errors: 404 not_found. Recorded in the audit log as auth.oidc_unlinked."
+      operationId: delete-oidc-link
+      parameters:
+        - description: Link ID
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Link ID
+            type: string
+        - description: Check the deletion without deleting
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the deletion without deleting
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteOIDCLinkOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Unlink an OIDC identity
+      tags:
+        - auth
+  /api/v1/auth/oidc/login:
+    post:
+      description: "Works only through the admin host while OIDC is on (else 409 oidc_unavailable). Returns the URL of the identity provider and sets the flow cookie; the provider sends the browser back to GET /api/v1/auth/oidc/callback. At most 10 starts per minute per address (429 too_many_attempts); 502 oidc_provider_error when the provider cannot be reached. Needs the header X-NPME-Request: 1 (else 403 csrf_header_missing)."
+      operationId: begin-oidc-login
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BeginOIDCLoginInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OidcRedirectOutputBody"
+          description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security: []
+      summary: Start a sign-in with the OIDC provider
+      tags:
+        - auth
+  /api/v1/auth/oidc/totp:
+    post:
+      description: "Second step of an OIDC sign-in when the account has TOTP. The pending sign-in is valid once, for 5 minutes: after a wrong code (401 totp_invalid) sign in with the provider again. Errors: 409 oidc_unavailable (not through the admin host), 401 oidc_state_invalid (expired or used), 429 too_many_attempts. Needs the header X-NPME-Request: 1."
+      operationId: finish-oidc-totp
+      parameters:
+        - in: cookie
+          name: __Host-npme_oidc
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FinishOIDCTOTPInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OidcSessionOutputBody"
+          description: OK
+          headers:
+            Set-Cookie:
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security: []
+      summary: Finish an OIDC sign-in with the TOTP code
       tags:
         - auth
   /api/v1/auth/passkey-login:
@@ -17581,6 +18129,65 @@ paths:
       summary: Change the notification settings
       tags:
         - notifications
+  /api/v1/settings/oidc:
+    get:
+      description: The provider config without the client secret (only client_secret_set), the redirect URI to register at the provider and the linked identities.
+      operationId: get-oidc-settings
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OIDCSettingsBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the OIDC sign-in settings
+      tags:
+        - settings
+    put:
+      description: Replaces the provider config. With enabled=true npme loads the discovery document of the issuer first (422 oidc_discovery_failed with the reason). A new issuer deletes the identities linked at other issuers (deleted_links). With dry_run=true it only checks. Recorded in the audit log as settings.oidc_updated (never the secret).
+      operationId: update-oidc-settings
+      parameters:
+        - description: Validate the settings (and run discovery when enabled) without saving them
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the settings (and run discovery when enabled) without saving them
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateOIDCSettingsInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateOIDCSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Change the OIDC sign-in settings
+      tags:
+        - settings
   /api/v1/settings/scanner:
     get:
       description: The settings and the built-in patterns. Needs logs:read on all resources.

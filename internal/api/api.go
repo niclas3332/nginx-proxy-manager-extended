@@ -36,6 +36,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/security"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sso"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
@@ -71,6 +72,7 @@ type Deps struct {
 	Limiter  *auth.LoginLimiter
 	TOTP     *auth.TOTP
 	Passkeys *auth.Passkeys // nil: passkeys are unavailable
+	SSO      *sso.Service   // OIDC relying party; nil: 409 oidc_unavailable
 	Tokens   *authz.Tokens
 	Audit    *audit.Logger
 	Proxy    *proxy.Service
@@ -147,6 +149,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerSetup(h, d)
 	registerAuth(h, d)
 	registerPasskeys(h, d)
+	registerOIDC(h, d)
 	registerTokens(h, d)
 	registerAudit(h, d)
 	registerHosts(h, d)
