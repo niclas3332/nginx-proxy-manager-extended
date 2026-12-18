@@ -109,10 +109,12 @@ type SourceView struct {
 	NewWebhookSecret                   string
 }
 
-// Created is the result of Create; WebhookSecret is shown once.
+// Created is the result of Create; WebhookSecret is shown once. Warning is set when the source was created but a
+// later step (the start command of apply_start_command) failed.
 type Created struct {
 	Source        SourceView
 	WebhookSecret string
+	Warning       string
 }
 
 // TestResult is the outcome of Test: the remote branches, or the error with its API code and, for SSH, the host key
@@ -919,17 +921,21 @@ func (s *Service) Create(ctx context.Context, a Actor, in SourceInput, dryRun bo
 	s.auditLog(ctx, a, "git_source.created", src, auditView(src))
 	// The start command comes after the insert (like Update), so a failed insert never leaves a changed app. The
 	// app update has its own tx and reload, so both cannot share one tx; the builds mutex is not held over it
-	// because the memory guard takes it.
+	// because the memory guard takes it. When it fails the source exists: the answer still carries the one-time
+	// webhook secret, with a warning (Ruling P18-5).
+	warning := ""
 	if start != "" {
 		if err := s.targets.SetStartCommand(ctx, a, src.TargetID, start); err != nil {
-			return Created{}, fmt.Errorf("the source was created, but setting the start command failed: %w", err)
+			warning = "The source was created, but setting the start command of the app failed: " + cut(scrubErr(src, err).Error(), 300) +
+				". Set it on the app, or save the source again with apply_start_command."
+			s.log.Warn("git source created, setting the start command failed", "source", src.ID, "error", scrubErr(src, err))
 		}
 	}
 	v, err := s.view(ctx, src)
 	if err != nil {
 		return Created{}, err
 	}
-	return Created{Source: v, WebhookSecret: secret}, nil
+	return Created{Source: v, WebhookSecret: secret, Warning: warning}, nil
 }
 
 // Update changes a source. The target cannot change. Turning the webhook on creates a secret (NewWebhookSecret,

@@ -475,6 +475,7 @@ type createGitSourceOutput struct {
 		Source    gitSourceBody         `json:"source"`
 		PublicKey string                `json:"public_key,omitempty" doc:"ssh_key: the deploy key to add to the repository (read-only)"`
 		Webhook   *gitWebhookSecretBody `json:"webhook,omitempty" doc:"With webhook on: URL and secret (shown only now)"`
+		Warning   string                `json:"warning,omitempty" doc:"Set when the source was created but a later step failed (the start command of apply_start_command)"`
 		DryRun    bool                  `json:"dry_run"`
 	}
 }
@@ -656,7 +657,7 @@ func registerGitSources(h huma.API, d Deps) {
 			return nil, buildsError(ctx, d, err, in.Body.Auth.Kind)
 		}
 		out := &createGitSourceOutput{Status: http.StatusCreated}
-		out.Body.Source, out.Body.PublicKey, out.Body.DryRun = sourceOut(ctx, d, c.Source), c.Source.SSHPublic, in.DryRun
+		out.Body.Source, out.Body.PublicKey, out.Body.DryRun, out.Body.Warning = sourceOut(ctx, d, c.Source), c.Source.SSHPublic, in.DryRun, c.Warning
 		if c.WebhookSecret != "" {
 			out.Body.Webhook = webhookSecretResponse(c.Source, c.WebhookSecret)
 		}

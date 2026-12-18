@@ -2921,6 +2921,9 @@ components:
           type: string
         source:
           $ref: "#/components/schemas/GitSourceBody"
+        warning:
+          description: Set when the source was created but a later step failed (the start command of apply_start_command)
+          type: string
         webhook:
           $ref: "#/components/schemas/GitWebhookSecretBody"
           description: "With webhook on: URL and secret (shown only now)"

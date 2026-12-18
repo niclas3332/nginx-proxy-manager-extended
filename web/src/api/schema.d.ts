@@ -5391,6 +5391,8 @@ export interface components {
             /** @description ssh_key: the deploy key to add to the repository (read-only) */
             public_key?: string;
             source: components["schemas"]["GitSourceBody"];
+            /** @description Set when the source was created but a later step failed (the start command of apply_start_command) */
+            warning?: string;
             /** @description With webhook on: URL and secret (shown only now) */
             webhook?: components["schemas"]["GitWebhookSecretBody"];
         };
