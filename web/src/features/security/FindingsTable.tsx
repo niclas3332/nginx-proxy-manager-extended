@@ -4,7 +4,7 @@ import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import type { SecurityFinding } from "./api";
 import { FindingDialog } from "./FindingDialog";
-import { targetLabel } from "./model";
+import { targetLabel, usageHint } from "./model";
 import { SeverityBadge } from "./SeverityBadge";
 
 /** The CVE alias shown next to a GHSA/MAL ID (the first one that starts with CVE-). */
@@ -41,6 +41,7 @@ export function FindingsTable({ findings }: { findings: SecurityFinding[] }) {
                     {f.dev && <Badge>Dev</Badge>}
                     {f.malicious && <Badge tone="danger">Malicious package</Badge>}
                   </span>
+                  {usageHint(f.usage) && <span className="mt-1 block text-xs text-muted">{usageHint(f.usage)}</span>}
                 </TD>
                 <TD className="max-w-80 align-top">
                   <button type="button" onClick={() => setOpen(f.id)} className="rounded text-left font-mono text-[13px] font-medium text-accent hover:underline">

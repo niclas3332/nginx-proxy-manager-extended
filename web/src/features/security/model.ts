@@ -67,6 +67,20 @@ export function safeLink(url: string): string | null {
   }
 }
 
+export type Usage = "imported" | "not_imported" | "unknown";
+
+/** The import check hint of a finding; null when the usage is unknown. */
+export function usageHint(u: Usage): string | null {
+  switch (u) {
+    case "imported":
+      return "Your code imports this package";
+    case "not_imported":
+      return "Only used by other packages";
+    case "unknown":
+      return null;
+  }
+}
+
 /** "shop" or, for a preview, "shop · preview feat-x". */
 export function targetLabel(name: string, preview: string): string {
   return preview ? `${name} · preview ${preview}` : name;

@@ -34,6 +34,7 @@ export type FindingFilter = {
   include_dev: boolean;
   previews: boolean;
   package?: string;
+  usage?: "imported" | "not_imported" | "unknown";
 };
 
 /** Findings, worst first (the API default limit of 500). */
@@ -45,6 +46,7 @@ export function useSecurityFindings(filter: FindingFilter, fastUntil = 0) {
     ...(filter.target && { target: filter.target }),
     ...(filter.min_severity && { min_severity: filter.min_severity }),
     ...(filter.package && { package: filter.package }),
+    ...(filter.usage && { usage: filter.usage }),
   };
   return useQuery({
     queryKey: qk.securityFindings(key),

@@ -29,6 +29,12 @@ const minOptions = [
   { value: "high", label: "High and above" },
   { value: "critical", label: "Critical only" },
 ];
+const usageOptions = [
+  { value: "any", label: "Any usage" },
+  { value: "imported", label: "Imported by your code" },
+  { value: "not_imported", label: "Only used by other packages" },
+  { value: "unknown", label: "Usage unknown" },
+];
 const statusOptions = [
   { value: "open", label: "Open" },
   { value: "resolved", label: "Resolved" },
@@ -97,6 +103,7 @@ export function SecurityPage() {
   const targetValue = target ? `${target.kind}:${target.id}` : null;
   const min = (minOptions.some((o) => o.value === params.get("min")) ? params.get("min") : "any") as Min | "any";
   const status = (statusOptions.some((o) => o.value === params.get("status")) ? params.get("status") : "open") as FindingFilter["status"];
+  const usage = (usageOptions.some((o) => o.value === params.get("usage")) ? params.get("usage") : "any") as NonNullable<FindingFilter["usage"]> | "any";
   const includeDev = params.get("dev") !== "0";
   const includePreviews = params.get("previews") === "1";
   const pkg = params.get("q") ?? "";
@@ -109,6 +116,7 @@ export function SecurityPage() {
       ...(targetValue && { target: targetValue }),
       ...(min !== "any" && { min_severity: min }),
       ...(deferredPkg && { package: deferredPkg }),
+      ...(usage !== "any" && { usage }),
     },
     fastUntil,
   );
@@ -200,6 +208,7 @@ export function SecurityPage() {
                 )}
                 <Select value={min} onValueChange={(v) => set("min", v === "any" ? null : v)} options={minOptions} aria-label="Minimum severity" className="w-48" />
                 <Select value={status} onValueChange={(v) => set("status", v === "open" ? null : v)} options={statusOptions} aria-label="Status" className="w-44" />
+                <Select value={usage} onValueChange={(v) => set("usage", v === "any" ? null : v)} options={usageOptions} aria-label="Usage" className="w-56" />
                 <Input
                   type="search"
                   value={pkg}
@@ -221,7 +230,7 @@ export function SecurityPage() {
                   <EmptyState
                     icon={<ShieldCheck />}
                     title={status === "resolved" ? "No resolved findings" : "No known vulnerabilities in your sites and apps."}
-                    description={status === "open" && !targetValue && min === "any" && !deferredPkg ? undefined : "No finding matches these filters."}
+                    description={status === "open" && !targetValue && min === "any" && usage === "any" && !deferredPkg ? undefined : "No finding matches these filters."}
                   />
                 }
               >

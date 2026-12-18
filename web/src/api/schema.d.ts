@@ -8590,6 +8590,11 @@ export interface components {
             severity: string;
             summary: string;
             target: components["schemas"]["SecurityTargetRefBody"];
+            /**
+             * @description Import check, a hint and not proof: imported = the project's own source files import or require the package; not_imported = no own source file does (only pulled in by other packages, or unused); unknown = no sources were checked (uploaded built sites, versions scanned before v1.1) or a limit was hit
+             * @enum {string}
+             */
+            usage: "imported" | "not_imported" | "unknown";
             /** @description Installed versions that are affected */
             versions: string[] | null;
             /** @example GHSA-35jh-r3h4-6jhm */
@@ -16024,6 +16029,8 @@ export interface operations {
                 previews?: boolean;
                 /** @description Only packages whose name contains this text (case-insensitive) */
                 package?: string;
+                /** @description Only findings with this import check result (a hint, not proof) */
+                usage?: "imported" | "not_imported" | "unknown";
                 /** @description Maximum number of findings */
                 limit?: number;
             };

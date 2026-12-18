@@ -178,6 +178,7 @@ type securityFindingBody struct {
 	FixedVersion    string                `json:"fixed_version" doc:"Smallest version that fixes it for the highest installed version; empty when no fix is known"`
 	Malicious       bool                  `json:"malicious" doc:"A malicious package (MAL- record)"`
 	Dev             bool                  `json:"dev" doc:"Only a development dependency"`
+	Usage           string                `json:"usage" enum:"imported,not_imported,unknown" doc:"Import check, a hint and not proof: imported = the project's own source files import or require the package; not_imported = no own source file does (only pulled in by other packages, or unused); unknown = no sources were checked (uploaded built sites, versions scanned before v1.1) or a limit was hit"`
 	Lockfiles       []string              `json:"lockfiles" doc:"Lockfiles that list the package"`
 	PublishedAt     time.Time             `json:"published_at,omitzero"`
 	FirstSeenAt     time.Time             `json:"first_seen_at"`
@@ -191,9 +192,17 @@ func findingResponse(r *buildResolver, f security.Finding) securityFindingBody {
 		Preview:   f.Preview,
 		Ecosystem: f.Ecosystem, Package: f.Package, Versions: orEmpty(f.Versions), VulnerabilityID: f.VulnID,
 		Aliases: orEmpty(f.Aliases), Summary: f.Summary, Severity: f.Severity, Score: f.Score, FixedVersion: f.FixedVersion,
-		Malicious: f.Malicious, Dev: f.Dev, Lockfiles: orEmpty(f.Lockfiles), PublishedAt: f.PublishedAt,
+		Malicious: f.Malicious, Dev: f.Dev, Usage: usageResponse(f.Usage), Lockfiles: orEmpty(f.Lockfiles), PublishedAt: f.PublishedAt,
 		FirstSeenAt: f.FirstSeenAt, LastSeenAt: f.LastSeenAt, ResolvedAt: f.ResolvedAt,
 	}
+}
+
+// usageResponse maps an unset usage to unknown.
+func usageResponse(u string) string {
+	if u == "" {
+		return lockfile.UsageUnknown
+	}
+	return u
 }
 
 type osvEventBody struct {
@@ -298,6 +307,7 @@ type listSecurityFindingsInput struct {
 	IncludeDev  bool   `query:"include_dev" default:"true" doc:"Include findings in development-only packages (default true)"`
 	Previews    bool   `query:"previews" doc:"Include findings of previews (default false: only the sites and apps themselves)"`
 	Package     string `query:"package" maxLength:"214" doc:"Only packages whose name contains this text (case-insensitive)"`
+	Usage       string `query:"usage" enum:"imported,not_imported,unknown" doc:"Only findings with this import check result (a hint, not proof)"`
 	Limit       int    `query:"limit" minimum:"1" maximum:"1000" default:"500" doc:"Maximum number of findings"`
 }
 
@@ -420,7 +430,7 @@ func registerSecurity(h huma.API, d Deps) {
 		}
 		p, _ := authz.FromContext(ctx)
 		f := security.FindingFilter{MinSeverity: in.MinSeverity, Status: in.Status, Package: in.Package, IncludeDev: in.IncludeDev,
-			Previews: in.Previews, Limit: in.Limit, Allow: securityAllow(p, accessRead)}
+			Previews: in.Previews, Usage: in.Usage, Limit: in.Limit, Allow: securityAllow(p, accessRead)}
 		if in.Target != "" {
 			kind, ref, err := parseSecurityTarget("target", in.Target)
 			if err != nil {

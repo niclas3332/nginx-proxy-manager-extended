@@ -9011,6 +9011,13 @@ components:
           type: string
         target:
           $ref: "#/components/schemas/SecurityTargetRefBody"
+        usage:
+          description: "Import check, a hint and not proof: imported = the project's own source files import or require the package; not_imported = no own source file does (only pulled in by other packages, or unused); unknown = no sources were checked (uploaded built sites, versions scanned before v1.1) or a limit was hit"
+          enum:
+            - imported
+            - not_imported
+            - unknown
+          type: string
         versions:
           description: Installed versions that are affected
           items:
@@ -9037,6 +9044,7 @@ components:
         - fixed_version
         - malicious
         - dev
+        - usage
         - lockfiles
         - first_seen_at
         - last_seen_at
@@ -18615,6 +18623,17 @@ paths:
           schema:
             description: Only packages whose name contains this text (case-insensitive)
             maxLength: 214
+            type: string
+        - description: Only findings with this import check result (a hint, not proof)
+          explode: false
+          in: query
+          name: usage
+          schema:
+            description: Only findings with this import check result (a hint, not proof)
+            enum:
+              - imported
+              - not_imported
+              - unknown
             type: string
         - description: Maximum number of findings
           explode: false

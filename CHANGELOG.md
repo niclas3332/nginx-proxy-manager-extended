@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security scanning
+
+- Import check: each finding of an app or of a site built from Git shows whether the project's own JavaScript, TypeScript or PHP files import the package ("Your code imports this package" / "Only used by other packages"; `usage` field and `?usage=` filter of `GET /api/v1/security/findings`, Usage filter on the Security page). It is a hint and never hides a finding.
+- pnpm lockfiles of version `5.4-inlineSpecifiers` (pnpm 7 with inline specifiers) are read.
+- **Scan now** allows at most 5 requests per minute per token or user (10 per minute in total stay); above that 429 `rate_limited` with `Retry-After`.
+
 ## [1.0.0] - 2026-12-18
 
 npme 1.0 adds notifications, uptime monitoring, error reporting, static sites, apps, git deploys, security scanning, backups, single sign-on, OAuth for MCP clients, CrowdSec and HTTP/3 to 0.1.0. Read the upgrade notes at the end of this section first.

@@ -6,7 +6,7 @@ import { Dialog, DialogContent } from "../../components/ui/dialog";
 import { Skeleton } from "../../components/ui/skeleton";
 import { formatDateTime } from "../../lib/format";
 import { useSecurityFinding } from "./api";
-import { fixHint, safeLink, targetLabel } from "./model";
+import { fixHint, safeLink, targetLabel, usageHint } from "./model";
 import { SeverityBadge } from "./SeverityBadge";
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
@@ -57,6 +57,9 @@ export function FindingDialog({ id, onClose }: { id: string; onClose: () => void
                 </Row>
                 <Row label="Target">
                   {f.target.name ? targetLabel(f.target.name, f.preview) : "deleted"} <span className="text-muted">({f.target.kind})</span>
+                </Row>
+                <Row label="Usage">
+                  {usageHint(f.usage) ?? "Unknown"} <span className="text-muted">(a hint from the import check, not proof)</span>
                 </Row>
                 <Row label="Lockfiles">
                   <span className="font-mono text-xs break-all">{(f.lockfiles ?? []).join(", ") || "–"}</span>
