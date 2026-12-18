@@ -39,6 +39,7 @@ const (
 	noteUpload    = "Upload the archive with the returned curl command (zip or tar.gz of the build folder, index.html at the top). Never send file contents through MCP."
 	noteAppUpload = "Upload the archive with the returned curl command (zip or tar.gz of the app folder, package.json at the top for Node.js). Never send file contents through MCP."
 	noteResults   = "Returns up to limit rows (default 500): use a small limit such as 20, and page back by setting to to the time of the oldest row."
+	noteDecisions = "Returns up to limit decisions (default 200, at most 1000), newest first; filter with ip. truncated = more decisions exist."
 	noteImport    = "The import merges: it never deletes, and every matched object with status update is replaced as a whole like an update tool would do it, so send complete objects (export_config gives them). Call it with dry_run=true first and read the items and the diff."
 
 	dryRunLine = "\nSet dry_run=true to validate the change and preview it without saving it (hosts, access lists, networks and proxy profiles return the nginx config diff)."
@@ -241,7 +242,7 @@ var catalog = []catalogEntry{
 	{op: "get-crowdsec-settings"},
 	{op: "update-crowdsec-settings", notes: []string{noteReplace}},
 	{op: "sync-crowdsec"},
-	{op: "list-crowdsec-decisions", notes: []string{noteRows}},
+	{op: "list-crowdsec-decisions", notes: []string{noteDecisions}},
 
 	{op: "list-audit"},
 	{op: "nginx-status"},

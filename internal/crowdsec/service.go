@@ -197,26 +197,39 @@ func (s *Service) Load(ctx context.Context) error {
 		s.files, s.cleared = nil, true
 		return nil
 	}
-	n := countAddresses(s.o.Dir)
-	s.mu.Lock()
-	s.st.Addresses = n
-	s.mu.Unlock()
+	s.pruneKept()
 	return nil
 }
 
-// countAddresses counts the distinct addresses with marker files in dir.
-func countAddresses(dir string) int {
-	ents, err := os.ReadDir(dir)
+// pruneKept runs while the files of the last run are kept (before the first successful full sync): it removes the
+// marker files of addresses that may no longer be blocked (the never-block set can have grown since) and counts
+// the rest for the status. Runs in Load and in the Run goroutine only.
+func (s *Service) pruneKept() {
+	ents, err := os.ReadDir(s.o.Dir)
 	if err != nil {
-		return 0
+		s.logError("crowdsec: reading the block directory failed", err)
+		return
 	}
-	seen := map[netip.Addr]struct{}{}
+	kept := map[netip.Addr]struct{}{}
+	var errs []error
 	for _, e := range ents {
-		if a, err := netip.ParseAddr(e.Name()); err == nil {
-			seen[a.Unmap()] = struct{}{}
+		a, err := netip.ParseAddr(e.Name())
+		if err != nil {
+			continue
 		}
+		a = a.WithZone("").Unmap()
+		if builtinProtected(a) || !s.blockable(a) {
+			errs = append(errs, remove(filepath.Join(s.o.Dir, e.Name())))
+			continue
+		}
+		kept[a] = struct{}{}
 	}
-	return len(seen)
+	if err := errors.Join(errs...); err != nil {
+		s.logError("crowdsec: removing block files of never-blocked addresses failed", err)
+	}
+	s.mu.Lock()
+	s.st.Addresses = len(kept)
+	s.mu.Unlock()
 }
 
 // read returns the stored settings and the plain key ("" when none or unreadable).
@@ -667,6 +680,8 @@ func (s *Service) step(ctx context.Context) time.Duration {
 		s.mu.Lock()
 		s.st.Addresses = len(s.files)
 		s.mu.Unlock()
+	} else {
+		s.pruneKept()
 	}
 	return wait
 }

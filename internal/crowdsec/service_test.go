@@ -265,20 +265,21 @@ func TestSync(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "blocks-cs")
 		f := newFixture(t, st, dir)
 		f.enable(t, testKey)
-		// a restart: the files of the last run exist, the LAPI is down
-		for _, n := range []string{"203.0.113.50", "::ffff:203.0.113.50"} {
+		// a restart: the files of the last run exist, the LAPI is down; 203.0.113.60 became never-blocked meanwhile
+		for _, n := range []string{"203.0.113.50", "::ffff:203.0.113.50", "203.0.113.60", "::ffff:203.0.113.60", "127.0.0.1"} {
 			if err := os.WriteFile(filepath.Join(dir, n), nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}
 		f2 := &fixture{lapi: f.lapi, pub: &recPub{}, clk: f.clk}
-		f2.svc = New(Options{Store: st, Box: f.box, Dir: dir, Events: f2.pub, Version: "test", Now: f.clk.now})
+		f2.svc = New(Options{Store: st, Box: f.box, Dir: dir, Blocker: protector{"203.0.113.60": true}, Events: f2.pub, Version: "test", Now: f.clk.now})
 		if err := f2.svc.Load(ctx); err != nil {
 			t.Fatal(err)
 		}
 		f.lapi.set(500, "", "")
 		f2.svc.step(ctx)
-		if s := f2.svc.Status(); s.State != "failing" || s.LastError != "HTTP 500" || s.Addresses != 1 || len(names(t, dir)) != 2 {
+		if s := f2.svc.Status(); s.State != "failing" || s.LastError != "HTTP 500" || s.Addresses != 1 ||
+			!slices.Equal(names(t, dir), []string{"203.0.113.50", "::ffff:203.0.113.50"}) {
 			t.Fatalf("status %+v files %v", s, names(t, dir))
 		}
 		f.clk.t = f.clk.t.Add(4 * time.Minute)

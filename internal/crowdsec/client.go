@@ -175,11 +175,13 @@ func (c *Client) get(ctx context.Context, pathQuery string, limit int64, decode 
 	return nil
 }
 
-// decodeStream reads {"new": [...]|null, "deleted": [...]|null} one decision at a time.
+// decodeStream reads {"new": [...]|null, "deleted": [...]|null} one decision at a time. The LAPI always writes both
+// keys (null or [] when empty); an answer with neither is invalid, never an empty state.
 func decodeStream(dec *json.Decoder, out *Stream) error {
 	if err := expectDelim(dec, '{'); err != nil {
 		return err
 	}
+	seen := false
 	for dec.More() {
 		tok, err := dec.Token()
 		if err != nil {
@@ -202,9 +204,13 @@ func decodeStream(dec *json.Decoder, out *Stream) error {
 		if err := decodeList(dec, dst); err != nil {
 			return err
 		}
+		seen = true
 	}
 	if err := expectDelim(dec, '}'); err != nil {
 		return err
+	}
+	if !seen {
+		return errInvalid
 	}
 	return expectEOF(dec)
 }

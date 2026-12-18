@@ -89,6 +89,9 @@ func TestClient(t *testing.T) {
 		handler = func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"new":[]} trailing`) }
 		_, err = c.Stream(ctx, true)
 		checkErr("trailing", err, "invalid response")
+		handler = func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{}`) }
+		_, err = c.Stream(ctx, true)
+		checkErr("no keys", err, "invalid response")
 	})
 
 	t.Run("too large", func(t *testing.T) {
