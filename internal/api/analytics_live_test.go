@@ -192,7 +192,7 @@ func TestLiveStream(t *testing.T) {
 	}
 
 	// The stream outlives the server's WriteTimeout (1 s): a ping arrives after it. It never sends host B's row.
-	// Every heartbeat checks the credentials again (3 reads and 1 write on the single SQLite connection) while 6 more
+	// Every heartbeat checks the credentials again (2 reads and 1 write on the single SQLite connection) while 6 more
 	// streams do the same every 100 ms, so how many beats fit into 2 s depends on the machine (CI under -race: about
 	// one per 750 ms). Lines read before (buffered since the stream opened) are only checked for host B's row.
 	pings, late, requests := 0, 0, 0

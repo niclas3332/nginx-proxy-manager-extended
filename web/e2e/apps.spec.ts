@@ -500,6 +500,12 @@ test.describe.serial("apps", () => {
         String(previewUID),
       ]);
       expect(processUIDs()).toEqual(expect.arrayContaining([appUID, previewUID]));
+      // P14-U: the preview was built as the preview uid in its own build folder, never in the production workspace
+      // (whose folders stay the app uid's).
+      expect(stat(["src", "home", "tmp"].map((d) => `${previewDir}/build/${d}`))).toEqual(
+        Array(3).fill(`${previewUID} ${previewUID} 700`),
+      );
+      expect(stat(["src", "home", "tmp"].map((d) => `/data/builds/${sourceId}/${d}`))).toEqual(Array(3).fill(`${appUID} ${appUID} 700`));
     } finally {
       await cleanup(api, hostIds, sourceId, `apps/${appId}`);
     }
