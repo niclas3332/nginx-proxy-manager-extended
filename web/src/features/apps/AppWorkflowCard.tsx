@@ -128,7 +128,7 @@ export function AppWorkflowCard({ app }: { app: App }) {
           <FormField label="Branch" error={errs.branch}>
             <Input mono placeholder="main" value={inputs.branch} onChange={(e) => set("branch", e.target.value)} spellCheck={false} />
           </FormField>
-          <FormField label="App folder" error={errs.app_dir} help="The folder with package.json or composer.json. Default: the whole repository." className="sm:col-span-1 lg:col-span-2">
+          <FormField label="Folder in the repository" error={errs.app_dir} help="The folder with package.json or composer.json. Default: the whole repository." className="sm:col-span-1 lg:col-span-2">
             <Input mono placeholder="." value={inputs.appDir} onChange={(e) => set("appDir", e.target.value)} spellCheck={false} />
           </FormField>
         </div>
