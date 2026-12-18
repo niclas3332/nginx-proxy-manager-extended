@@ -82,7 +82,7 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Notifications**: channels, rules and the history of sent notifications (see [Notifications](#notifications)).
 - **Uptime**: monitors, incidents and status pages (see [Uptime monitoring](#uptime-monitoring)). The hosts list shows a status dot per host and the dashboard an uptime card.
 - **Errors**: groups, raw errors and spike incidents (see [Error reporting](#error-reporting)).
-- **Blocked IPs**: blocked addresses, manual block and unblock (see [Scanner blocker](#scanner-blocker)).
+- **Blocked IPs**: blocked addresses and ranges, manual block and unblock, a check field for one address, and the CrowdSec decisions on the **CrowdSec** tab (see [Scanner blocker](#scanner-blocker) and [CrowdSec](#crowdsec)).
 - **Tokens**: API tokens with scopes and resource grants, and the grants of MCP clients that connected with OAuth (marked "OAuth"; revoke them here, see [Connect with OAuth](#connect-with-oauth)).
 - **Audit log**: who changed what and when.
 - **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), uptime settings (default checks, result retention, ping state), error reporting (spike detection) and scanner blocker settings, security scanning, single sign-on (OIDC), MCP clients (OAuth), CrowdSec, apps (memory guard, build timeout), git builds (timeout, disk and cache limits), the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
@@ -1074,9 +1074,9 @@ Field names are the names of the REST API. Objects refer to each other by **name
 
 The default export holds no secret: DNS credentials have `values_omitted: true`, certificates `pem_omitted: true` (only `not_after` stays), access-list users have no password hash and snippets are left out (`snippet_omitted: true`). With `secrets=true` the file contains DNS values, certificate PEM and private keys, bcrypt password hashes and snippets **in plain text**; this needs `config:export-secrets`, and you must treat the file like the master key. The export of any kind is written to the audit log (`config.exported`), never the content.
 
-Secrets of sites (release token), apps (secret environment values), git sources (deploy keys, tokens, webhook secrets), notification channels and settings (CrowdSec key, OIDC client secret) are never exported, also not with `secrets=true`. On import:
+Secrets of sites (release token), apps (secret environment values), git sources (deploy keys, tokens, webhook secrets), notification channels and settings (CrowdSec key, machine password and captcha secret, OIDC client secret) are never exported, also not with `secrets=true`. On import:
 
-- Secrets that you type into the document are used. Without them a stored secret stays as long as the object keeps its type and server (a notification channel); otherwise the item is blocked (`invalid_input`). A new channel needs its required secrets. CrowdSec turned on without a stored or given key is blocked (`secret_missing`).
+- Secrets that you type into the document are used. Without them a stored secret stays as long as the object keeps its type and server (a notification channel); otherwise the item is blocked (`invalid_input`). A new channel needs its required secrets. CrowdSec turned on without a stored or given key is blocked (`secret_missing`), and so are a CrowdSec `machine_id` without a machine password and a captcha provider without a captcha secret.
 - Browser push subscriptions and the push key are not in the document: a new browser push channel needs its browsers to subscribe again (`push_resubscribe`).
 - A new git source with a deploy key gets a new key (`deploy_key_new`: the import result and the Git tab show the public key; add it to the repository). A new webhook gets no secret (`webhook_secret_new`: rotate the secret on the Git tab and set it in the repository).
 
@@ -1095,7 +1095,7 @@ The import only merges: it never deletes anything. Each object of the file is ma
 | Uptime monitors | name and type |
 | Settings | key |
 
-Every item gets a status: `new`, `update` (the object is replaced as a whole, like a `PUT`), `unchanged` or `blocked`. Snippets that the file leaves out (`snippet_omitted`), access-list users without a password and a host without `security_headers` keep what npme has stored. Certificates are only created, never changed: a difference is a warning (`certificate_differs`). A DNS credential changes only when the document has its values (else `dns_credential_differs` when it differs). A new ACME certificate without PEM is ordered after the import (`cert_reissue`). A new enabled proxy profile while the admin host uses all enabled profiles is a warning (`admin_host_profile_added`), and a new OIDC issuer deletes the identities linked at the old one (`oidc_issuer_change`).
+Every item gets a status: `new`, `update` (the object is replaced as a whole, like a `PUT`), `unchanged` or `blocked`. Snippets that the file leaves out (`snippet_omitted`), access-list users without a password and a host without `security_headers` or `crowdsec_appsec` keep what npme has stored (the export writes `crowdsec_appsec: true` only for hosts that have it on). Certificates are only created, never changed: a difference is a warning (`certificate_differs`). A DNS credential changes only when the document has its values (else `dns_credential_differs` when it differs). A new ACME certificate without PEM is ordered after the import (`cert_reissue`). A new enabled proxy profile while the admin host uses all enabled profiles is a warning (`admin_host_profile_added`), and a new OIDC issuer deletes the identities linked at the old one (`oidc_issuer_change`).
 
 Blocking items (the whole import then answers 422 `config_import_blocked` and nothing is saved): `domain_conflict` (the domains overlap another host), `reference_missing` (a name that is neither in the file nor in npme), `access_list_password_missing` (a new user without password), `dns_credential_values_missing` (a new credential without values), `certificate_unavailable` (a new uploaded certificate without PEM), `admin_host_dependency` (the change touches the network, access list or certificate that the admin host uses), `kind_not_supported` (the admin host), `duplicate_name`, `port_conflict`, `reference_blocked`, `unknown_setting`, `secret_missing`, `apps_disabled` and `invalid_input` (a section's REST operation refused the item; the message says why).
 
@@ -1206,7 +1206,7 @@ Rules:
 
 ## Metrics
 
-`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes (`npme_db_size_bytes{db}`; with PostgreSQL `config` is the size of the whole database, analytics tables included), `npme_nginx_up`, the MCP tool calls (`npme_mcp_tool_calls_total{tool,outcome}`), the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the site metrics (`npme_site_deploys_total{source,result}` with source `upload`, `upload_url`, `push`, `release` or `git` and result `ok` or `failed`, `npme_site_release_checks_total{result}` with result `not_modified`, `unchanged`, `deployed`, `failed`, `rate_limited` or `skipped`, `npme_site_storage_bytes` for the stored versions of all sites), the app metrics (`npme_app_up{app}` is 1 while the app runs and is healthy, `npme_app_memory_bytes{app}`, `npme_app_cpu_ratio{app}` in cores, `npme_app_processes{app}`, `npme_app_restarts_total{app,reason}` with reason `crash`, `start_timeout`, `unhealthy` or `memory`, `npme_app_builds_total{result}` with result `ok` or `failed`, `npme_app_guard_stops_total`; `app` is the app name), the git build metrics (`npme_builds_total{target,result}` with target `site` or `app` and result `succeeded`, `failed`, `cancelled` or `superseded`, `npme_build_duration_seconds{target}` (histogram), `npme_build_queue_length`, `npme_git_polls_total{result}` with result `unchanged`, `changed` or `failed`, `npme_git_webhooks_total{result}` with result `accepted`, `ignored`, `bad_signature`, `unknown` or `rate_limited`, `npme_previews{target}`), the container memory (`npme_container_memory_working_set_bytes`, and `npme_container_memory_limit_bytes` when the container has a memory limit; cgroup v2 only), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`, `npme_scanner_tracker_full_total` for hits of new addresses that were not scored because 50000 addresses are tracked), the backup metrics (`npme_backup_last_success_timestamp_seconds`, `npme_backup_last_size_bytes`, `npme_backup_runs_total{kind,result}`, `npme_backups_bytes`, see [Backups and restore](#backups-and-restore)), the security metrics (`npme_security_findings{severity}`, `npme_security_scans_total{result}` with result `ok` or `failed`, `npme_security_last_success_timestamp_seconds`, see [Security scanning](#security-scanning)) the identity metrics (`npme_oauth_tokens_issued_total{grant_type}` with grant type `authorization_code` or `refresh_token`, `npme_crowdsec_syncs_total{result}` with result `ok` or `failed`, `npme_crowdsec_skipped_total{reason}` with reason `unsupported_type`, `unsupported_scope`, `invalid_value`, `range_too_large`, `protected` or `limit`, `npme_crowdsec_decisions{scope}` with scope `ip`, `range` or `other`, `npme_crowdsec_blocked_addresses`, `npme_crowdsec_last_success_timestamp_seconds`, see [CrowdSec](#crowdsec)) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
+`GET /metrics` on the admin port serves Prometheus metrics: requests, request time, bytes and upstream errors per host (`npme_http_*`, `npme_upstream_errors_total`; `host` is the host ID, `_` the default server), `npme_host_info{host,name}`, certificate expiry, ingest counters, database sizes (`npme_db_size_bytes{db}`; with PostgreSQL `config` is the size of the whole database, analytics tables included), `npme_nginx_up`, the MCP tool calls (`npme_mcp_tool_calls_total{tool,outcome}`), the notification counters (`npme_notification_events_total{type}`, `npme_notification_events_dropped_total`, `npme_notification_deliveries_total{channel_type,outcome}`; outcome is `sent`, `failed` or `suppressed`), the uptime metrics (`npme_uptime_monitor_up{monitor,name,type}` is 1 for up and 0 for down, `npme_uptime_response_seconds{monitor}`, `npme_uptime_checks_total{type,result}` with result `ok`, `failed` or `unknown`, `npme_uptime_records_dropped_total` for check results that could not be stored), the error metrics (`npme_error_log_lines_total{result}` with result `classified`, `ignored` or `invalid`, `npme_errors_total{cause}`, `npme_errors_dropped_total{reason}` with reason `queue_full`, `shutdown`, `held_full`, `buffer_full` or `store_failed`, `npme_error_spikes_open`), the site metrics (`npme_site_deploys_total{source,result}` with source `upload`, `upload_url`, `push`, `release` or `git` and result `ok` or `failed`, `npme_site_release_checks_total{result}` with result `not_modified`, `unchanged`, `deployed`, `failed`, `rate_limited` or `skipped`, `npme_site_storage_bytes` for the stored versions of all sites), the app metrics (`npme_app_up{app}` is 1 while the app runs and is healthy, `npme_app_memory_bytes{app}`, `npme_app_cpu_ratio{app}` in cores, `npme_app_processes{app}`, `npme_app_restarts_total{app,reason}` with reason `crash`, `start_timeout`, `unhealthy` or `memory`, `npme_app_builds_total{result}` with result `ok` or `failed`, `npme_app_guard_stops_total`; `app` is the app name), the git build metrics (`npme_builds_total{target,result}` with target `site` or `app` and result `succeeded`, `failed`, `cancelled` or `superseded`, `npme_build_duration_seconds{target}` (histogram), `npme_build_queue_length`, `npme_git_polls_total{result}` with result `unchanged`, `changed` or `failed`, `npme_git_webhooks_total{result}` with result `accepted`, `ignored`, `bad_signature`, `unknown` or `rate_limited`, `npme_previews{target}`), the container memory (`npme_container_memory_working_set_bytes`, and `npme_container_memory_limit_bytes` when the container has a memory limit; cgroup v2 only), the scanner metrics (`npme_scanner_hits_total`, `npme_scanner_blocks_total{reason}` with reason `auto` or `manual`, `npme_scanner_blocked_ips`, `npme_scanner_blocked_requests_total`, `npme_scanner_tracker_full_total` for hits of new addresses that were not scored because 50000 addresses are tracked), the backup metrics (`npme_backup_last_success_timestamp_seconds`, `npme_backup_last_size_bytes`, `npme_backup_runs_total{kind,result}`, `npme_backups_bytes`, see [Backups and restore](#backups-and-restore)), the security metrics (`npme_security_findings{severity}`, `npme_security_scans_total{result}` with result `ok` or `failed`, `npme_security_last_success_timestamp_seconds`, see [Security scanning](#security-scanning)) the identity metrics (`npme_oauth_tokens_issued_total{grant_type}` with grant type `authorization_code` or `refresh_token`, `npme_crowdsec_syncs_total{result}` with result `ok` or `failed`, `npme_crowdsec_skipped_total{reason}` with reason `unsupported_type`, `unsupported_scope`, `invalid_value`, `range_too_large`, `protected` or `limit`, `npme_crowdsec_decisions{scope}` with scope `ip`, `range` or `other`, `npme_crowdsec_blocked_addresses`, `npme_crowdsec_last_success_timestamp_seconds`, `npme_crowdsec_alerts_total{result}` with result `sent`, `failed` or `dropped`, `npme_crowdsec_appsec_requests_total{result}` with result `allow`, `block` or `error`, `npme_crowdsec_captcha_total{result}` with result `solved`, `failed` or `error`, `npme_access_log_file_lines_total{result}` with result `written` or `dropped`, see [CrowdSec](#crowdsec)) and the Go process metrics. The metrics count at every privacy level and with `NPME_ANALYTICS=off`.
 
 `/metrics` needs a session or a token with the `metrics:read` scope on all resources (included in the `analytics-readonly` preset). `NPME_METRICS_PUBLIC=1` serves it without authentication on the admin port only (`NPME_ADMIN_ALLOW` still applies); through an admin host, `/metrics` always needs `metrics:read`. When the admin port is limited to this machine (see [Security](#security)), scrape `https://<admin domain>/metrics` with a token instead.
 
@@ -1527,6 +1527,7 @@ A request is a **hit** when its status is 401, 403 or 404 and its path (lowercas
 | `not_found_threshold` | 0 (off) | 0 or 20 to 10000 |
 | `never_block_private` | on | |
 | `allow_cidrs` | none | up to 100 addresses or CIDRs |
+| `ipv6_prefix_block` | `off` | `off` or `64` (an automatic block of an IPv6 address blocks its /64) |
 
 Change them in **Settings → Scanner blocker** or with `PUT /api/v1/settings/scanner` (`settings:write`). If the stored settings cannot be read, the blocker stays off (`stored_invalid`) and the form shows the defaults with the blocker switched off, until you switch it on and save, so a broken allow list never starts blocking.
 
@@ -1549,7 +1550,9 @@ Turn **Never block private addresses** off only when you know what it does. Then
 
 For every blocked address npme creates an empty marker file in `<NPME_RUN_DIR>/blocks/` (named like the address as nginx prints it; an IPv4 address also gets its IPv4-mapped IPv6 name). Every HTTP server block except the admin host, and the default server, checks `if (-f <blocks>/$remote_addr) { return 444; }` first. 444 closes the connection without an answer. A block or unblock works with the next request. **nginx is not reloaded**, so a scan wave does not interrupt websockets or run `nginx -t`. The check costs one `stat()` of a missing file per request. Stream hosts are not covered.
 
-Only exact addresses are blocked. There are no CIDR blocks, and an IPv6 scanner that rotates addresses in its /64 is blocked address by address. The blocked requests show in the analytics with status 444 and in `npme_scanner_blocked_requests_total`.
+Automatic blocks are single addresses, unless **Block the whole IPv6 /64** (`ipv6_prefix_block: "64"`, default `off`) is on: then an automatic block of an IPv6 address blocks its /64, because a client usually owns a whole /64 and can rotate its address in it. If the /64 contains a never-blocked address, only the address is blocked. The blocked requests show in the analytics with status 444 and in `npme_scanner_blocked_requests_total`.
+
+**Range blocks:** a manual block also takes a CIDR range (`203.0.113.0/24`, `2001:db8:1::/48`): IPv4 /16 or smaller, IPv6 /48 or smaller, without host bits. A range that contains a never-blocked address is refused (422 `ip_not_blockable`). Ranges cannot be marker files: npme writes every blocked range into one nginx file, `<NPME_RUN_DIR>/blocks-net.conf` (`geo $npme_block_net { … }`, included in `http {}`), and every server block that has the address check also has `if ($npme_block_net) { return 444; }`. A range change **reloads nginx**, at most once every 10 seconds (changes in between are batched), so a range block takes effect within about 10 seconds. The list of blocks shows a range block with its range in `ip`; **Check an address** on the Blocked IPs page (`GET /api/v1/scanner/check?ip=`, MCP `check_ip_block`) lists every block that covers an address, also range blocks and CrowdSec decisions.
 
 The blocker takes the real client IP that nginx sees (with [proxy profiles](#proxy-hosts) the forwarded one) and scores it per minute in memory, at most 50000 addresses at once. It works at every privacy level, also `off` and with `NPME_ANALYTICS=off`.
 
@@ -1573,7 +1576,7 @@ Privacy: a block stores the blocked IP address (nginx needs it) at **every** pri
 
 ## CrowdSec
 
-npme can act as a CrowdSec bouncer: it takes the ban decisions of a CrowdSec instance (the community blocklist, decisions from your other machines, decisions you add with `cscli`) and closes the connection of those addresses, like the [Scanner blocker](#scanner-blocker). npme only reads decisions. It does not send anything to CrowdSec and does not give its logs to CrowdSec (reporting npme's blocks is on the [Roadmap](#roadmap)).
+npme can act as a CrowdSec bouncer: it takes the ban decisions of a CrowdSec instance (the community blocklist, decisions from your other machines, decisions you add with `cscli`) and closes the connection of those addresses, like the [Scanner blocker](#scanner-blocker). Optionally it also shows a captcha page for `captcha` decisions, checks requests with the CrowdSec AppSec component, reports its scanner blocks to CrowdSec and writes an access log file that CrowdSec reads (see the sections below).
 
 Setup:
 
@@ -1600,9 +1603,9 @@ Settings: **Seconds between syncs** (10 to 300, default 10) and **Decision origi
 
 What is blocked:
 
-- Decisions of type `ban` with the scope `Ip` or `Range`. A range must be at least a /24 (IPv4) or /120 (IPv6), because every address of a range becomes one block; larger ranges are skipped (`range_too_large`). Other types (for example captcha) and other scopes are skipped too.
+- Decisions of type `ban` with the scope `Ip` or `Range`. A range up to a /24 (IPv4) or /120 (IPv6) becomes one block per address; a larger range down to a /16 (IPv4) or /48 (IPv6) goes into nginx's range file like a scanner [range block](#how-blocks-work) (an nginx reload within 10 seconds, at most 10 000 ranges); even larger ranges are skipped (`range_too_large`). Decisions of type `captcha` get the captcha page when a captcha provider is set (see [Captcha](#captcha)), else they are skipped (`unsupported_type`). Other types and scopes are skipped too. When an address has both a ban and a captcha decision, the ban wins.
 - At most 100 000 addresses; more are skipped (`limit`). When the limit is reached, decisions of the origins `cscli`, `crowdsec` and `console` (your own bans and local detections) go first, then the older decisions before newer ones, so community lists are cut first. Every blocked address is an empty marker file in `<RunDir>/blocks-cs`, so up to 100 000 addresses can mean up to 200 000 files (IPv4 and the `::ffff:` form), about 200 MB of inodes in a RAM disk (the default `NPME_RUN_DIR` is in `/tmp`, which is RAM with `--tmpfs /tmp`). Set `NPME_RUN_DIR=/data/run` on a small machine.
-- Addresses that the scanner blocker never blocks are never blocked here either (loopback, trusted proxies, your own allow list, private addresses while "never block private" is on). They are counted as skipped (`protected`).
+- Addresses that the scanner blocker never blocks are never blocked here either (loopback, trusted proxies, your own allow list, private addresses while "never block private" is on), nor are ranges that contain one of them. They are counted as skipped (`protected`).
 
 How: nginx answers requests of a blocked address with 444 (no answer) in every HTTP server block except the admin host, and in the default server. nginx is not reloaded for a block. TCP and UDP stream hosts are not covered, and neither is the admin host. The scanner blocker and CrowdSec are independent: an address that both block stays blocked until both release it.
 
@@ -1612,16 +1615,79 @@ Troubleshooting:
 
 - **Saving says the key was rejected (401 or 403)**: create the key again with `cscli bouncers add npme` (or `cscli bouncers delete npme` first) and enter it with **Replace**.
 - **The Local API is not reachable**: check the URL and that both containers are in the same Docker network. Use the container name, not `localhost`.
-- **An address is not blocked**: look at the skipped list in the card (`protected`, `range_too_large`, `limit`) and at Settings → CrowdSec → decisions.
-- **An address is blocked that should not be**: CrowdSec blocks are not listed on the Blocked IPs page (it shows only their number). Open Settings → CrowdSec → **Decisions** and filter by the address to see the scenario and origin. Remove the decision at CrowdSec with `docker exec crowdsec cscli decisions delete --ip <address>` (npme lifts the block at its next sync), or add the address to the scanner allow list (Settings → Scanner blocker, `allow_cidrs`): saving the scanner settings lifts the CrowdSec block at once, and the decision is then counted as skipped (`protected`). **Unblock** on the Blocked IPs page only ends a scanner block.
+- **An address is not blocked**: look at the skipped list in the card (`protected`, `range_too_large`, `limit`) and at the **CrowdSec** tab of the Blocked IPs page.
+- **An address is blocked that should not be**: enter it in **Check an address** on the Blocked IPs page: it says whether the scanner blocker or CrowdSec blocks it. The **CrowdSec** tab lists the current decisions (filter by address, scope and type) with scenario and origin. Remove the decision at CrowdSec with `docker exec crowdsec cscli decisions delete --ip <address>` (npme lifts the block at its next sync), or add the address to the scanner allow list (Settings → Scanner blocker, `allow_cidrs`): saving the scanner settings lifts the CrowdSec block at once, and the decision is then counted as skipped (`protected`). **Unblock** on the Blocked IPs page only ends a scanner block.
 
-Metrics: `npme_crowdsec_*` (see [Metrics](#metrics)). The audit log records `settings.crowdsec_updated` and `crowdsec.sync_requested`. The MCP tools are `get_crowdsec_status`, `get_crowdsec_settings`, `update_crowdsec_settings`, `sync_crowdsec` and `list_crowdsec_decisions`; they need `logs:read` (read), `settings:write` (settings) and `scanner:write` (sync).
+Metrics: `npme_crowdsec_*` (see [Metrics](#metrics)). The audit log records `settings.crowdsec_updated` and `crowdsec.sync_requested`. The MCP tools are `get_crowdsec_status`, `get_crowdsec_settings`, `update_crowdsec_settings`, `sync_crowdsec`, `list_crowdsec_decisions` (filters `ip`, `scope`, `type`; pages with `cursor`) and `check_ip_block`; they need `logs:read` (read), `settings:write` (settings) and `scanner:write` (sync).
+
+### Report scanner blocks to CrowdSec
+
+With a machine login npme sends every **automatic** scanner block to the Local API as an alert with a ban decision (scenario `npme/scanner`, scope `Ip` or `Range`, duration = the rest of the block), so your other bouncers (a firewall bouncer, another proxy) block the address too. Manual blocks are not sent; unblocking in npme does not remove the decision at CrowdSec (delete it with `cscli decisions delete --ip <address>`).
+
+1. Create a machine: `docker exec crowdsec cscli machines add npme --password '<a long random password>'`.
+2. Settings → **CrowdSec** → **Report scanner blocks**: enter the machine name (`npme`) and the password, and save. With CrowdSec on, saving logs in at `/v1/watchers/login` to check them. The password is stored encrypted (never shown again).
+
+npme logs in again before the token expires. A failed push is retried with a growing delay (up to 5 minutes, at most 8 tries, and never after the block ended); the scanner never waits for it, and at most 1024 alerts wait in memory (more are dropped). The card shows a failing push with its reason. Metric `npme_crowdsec_alerts_total{result}` (`sent`, `failed`, `dropped`).
+
+### Access log file for CrowdSec
+
+With **Write an access log file for CrowdSec** (`access_log_file`, off by default; it works also while blocking is off) npme writes every request to `/data/logs/access.log` in nginx's `combined` format with the host name in front, like Nginx Proxy Manager, so the `crowdsecurity/nginx` collection parses it:
+
+```
+shop.example.com 203.0.113.9 - - [18/Dec/2026:10:00:05 +0000] "GET /wp-login.php HTTP/2.0" 404 153 "-" "Mozilla/5.0"
+```
+
+The address is the real client address (with [proxy profiles](#proxy-hosts) the forwarded one) at **every** privacy level: the file exists for CrowdSec, which needs the address. The file is rotated at 50 MiB; `access.log.1` and `access.log.2` are kept (at most 150 MiB). Lines are dropped (not waited for) when the disk is too slow; metric `npme_access_log_file_lines_total{result}` (`written`, `dropped`).
+
+Give the CrowdSec container the npme data volume (read-only) and an acquisition file:
+
+```yaml
+services:
+  crowdsec:
+    image: crowdsecurity/crowdsec:latest
+    environment:
+      COLLECTIONS: crowdsecurity/nginx
+    volumes:
+      - npme-data:/var/log/npme:ro       # the volume that npme mounts as /data
+      - ./acquis.d:/etc/crowdsec/acquis.d
+      - crowdsec-data:/var/lib/crowdsec/data
+      - crowdsec-config:/etc/crowdsec
+```
+
+`acquis.d/npme.yaml`:
+
+```yaml
+filenames:
+  - /var/log/npme/logs/access.log
+labels:
+  type: nginx
+```
+
+On Unraid mount the appdata folder of npme (`/mnt/user/appdata/nginx-proxy-manager-extended`) read-only into the CrowdSec container instead. The log folder is `0750` and the file `0640`, owned by the npme user and group (10001, or 99:100 on Unraid): the CrowdSec container must run as root or with that group to read them.
+
+### AppSec
+
+The CrowdSec [AppSec component](https://docs.crowdsec.net/docs/appsec/intro) checks HTTP requests against WAF rules (virtual patching). Turn on **CrowdSec AppSec** on a proxy, site or app host (field `crowdsec_appsec`, in the host form under Access list). nginx then asks npme for every request of the host (`auth_request` to the socket `<NPME_RUN_DIR>/appsec/appsec.sock`), and npme asks the AppSec component with the method, URI, client address and headers of the request. **The request body is never sent**, so rules that look at bodies (form fields, JSON) do not match.
+
+- AppSec answers 200 → the request goes on; 403 (ban or captcha remediation) → the client gets 403.
+- AppSec is not reachable, answers anything else or takes longer than 500 ms → the request goes on (fail open), so an AppSec outage never takes your sites down. Metric `npme_crowdsec_appsec_requests_total{result}` (`allow`, `block`, `error`).
+- The AppSec URL is **AppSec URL** in Settings → CrowdSec (`appsec_url`); empty means port 7422 on the Local API host (`http://crowdsec:7422/`). It uses the bouncer key. Set up the AppSec acquisition in CrowdSec as its documentation says (`listen_addr: 0.0.0.0:7422`, `appsec_config: crowdsecurity/appsec-default`).
+- The admin host never has it. A host with an access list that lets a visitor in when **any** rule passes (`satisfy any`) cannot use it (nginx would let an AppSec answer replace the login): saving answers 422.
+
+### Captcha
+
+With a captcha provider, addresses that have a CrowdSec `captcha` decision get a check page instead of the site on proxy, site and app hosts (the admin host and streams never). After they solve it, npme lets the address through for **Grace time** (`captcha_grace_minutes`, default 240, 5 to 10080) and then asks again while the decision lasts. The grace time is kept in memory: after a restart the page shows again.
+
+1. Create a site at [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) or [hCaptcha](https://www.hcaptcha.com/) for your domains.
+2. Settings → **CrowdSec** → **Captcha**: choose the provider, enter the site key (field `captcha_site_id`) and the secret key, and save. The secret is stored encrypted.
+
+The page loads the provider's script (the page's Content Security Policy allows only the provider), posts the answer back to npme, which checks it at the provider and then redirects to the page the visitor asked for. Captcha decisions use marker files in `<NPME_RUN_DIR>/blocks-captcha` (no nginx reload); ranges larger than a /24 (IPv4) or /120 (IPv6) are skipped. Without a provider captcha decisions are skipped (`unsupported_type`). Metric `npme_crowdsec_captcha_total{result}` (`solved`, `failed`, `error`).
 
 ## MCP server (AI agents)
 
 npme serves the Model Context Protocol at `/mcp` (Streamable HTTP, stateless, JSON responses, POST only), on the admin port and through the admin host. Every tool runs one REST operation in process, so permissions, validation, errors and the audit log are the same as for the REST API.
 
-npme has 185 tools. Tools by group (an agent only sees the tools its token allows):
+npme has 186 tools. Tools by group (an agent only sees the tools its token allows):
 
 | Group | Tools |
 |---|---|
@@ -1641,7 +1707,7 @@ npme has 185 tools. Tools by group (an agent only sees the tools its token allow
 | Security | `get_security_overview`, `list_security_findings`, `get_security_finding`, `list_security_packages`, `scan_security`, `get_security_settings`, `update_security_settings` |
 | Backups | `list_backups`, `get_backup`, `create_backup`, `delete_backup`, `get_backup_settings`, `update_backup_settings` |
 | Config (YAML) | `export_config`, `import_config` |
-| Scanner | `get_scanner_status`, `list_scanner_blocks`, `block_ip`, `unblock_ip`, `get_scanner_settings`, `update_scanner_settings` |
+| Scanner | `get_scanner_status`, `list_scanner_blocks`, `block_ip`, `unblock_ip`, `check_ip_block`, `get_scanner_settings`, `update_scanner_settings` |
 | Single sign-on (OIDC) | `get_oidc_settings`, `update_oidc_settings`, `list_oidc_links`, `delete_oidc_link` |
 | MCP clients (OAuth) | `get_oauth_settings`, `update_oauth_settings`, `list_oauth_clients`, `delete_oauth_client` |
 | CrowdSec | `get_crowdsec_status`, `get_crowdsec_settings`, `update_crowdsec_settings`, `sync_crowdsec`, `list_crowdsec_decisions` |
@@ -1752,7 +1818,7 @@ Risk: every page served from a listed origin can call `/mcp` with a token it get
 ### Safety
 
 - The server instructions tell agents to call changing tools with `dry_run=true` first. For hosts, access lists, networks and proxy profiles the result is the nginx config diff.
-- `update_*` replaces the whole object: the agent must read it first and send every field. `update_host` requires `privacy` (`""` keeps the global level) and sets `security_headers` to `none` when it is left out.
+- `update_*` replaces the whole object: the agent must read it first and send every field. `update_host` requires `privacy` (`""` keeps the global level) and sets `security_headers` to `none` and `crowdsec_appsec` to off when they are left out.
 - Errors carry a `code` and a `hint`, as in the REST API.
 - Limits: request body 1 MiB, 5 requests per second per token with bursts of 30, 55 seconds per request. Requests with a wrong or expired token are limited per address (429 with `Retry-After`); a valid token is never slowed by this. JSON-RPC batches and `subscriptions/listen` are rejected (400 `invalid_input`). Cookies are not accepted (Bearer tokens only), and browser requests from another origin are rejected (403 `origin_not_allowed`) unless the origin is listed as a [browser origin](#browser-clients-mcp-inspector).
 - Every change is in the audit log with the token as actor.
@@ -1933,8 +1999,7 @@ Every GitHub release also has the SBOM of that image attached (`npme-X.Y.Z-sbom.
 
 Not in 1.0, possible later:
 
-- CrowdSec: report npme's blocks to CrowdSec, read npme's logs with CrowdSec (acquisition), AppSec and captcha decisions, and CrowdSec decisions listed on the Blocked IPs page.
-- Scanner blocker: blocks of CIDR ranges and whole IPv6 /64 networks.
+- CrowdSec: request bodies for AppSec; captcha grace that survives a restart.
 - Sign-in: an OIDC-only mode with group mapping; OAuth clients that you register yourself with a secret.
 - Security scanning: reachability analysis (does your code call the vulnerable function).
 - A separate user for the nginx workers (see [Known limits](#known-limits-1)).
