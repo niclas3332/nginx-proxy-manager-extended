@@ -109,6 +109,14 @@ func TestFindDir(t *testing.T) {
 	if got := paths(files); len(got) != 1 || got[0] != "package-lock.json" {
 		t.Fatalf("with root lock: %v", got)
 	}
+	link := filepath.Join(t.TempDir(), "app")
+	if err := os.Symlink(appRoot, link); err != nil {
+		t.Fatal(err)
+	}
+	files, infos, err = FindDir(link, true)
+	if err != nil || len(files) != 0 || len(infos) != 1 || infos[0].Error == "" {
+		t.Fatalf("symlinked root: %v %v %v", files, infos, err)
+	}
 	if _, _, err := FindDir(filepath.Join(appRoot, "missing"), false); err == nil {
 		t.Fatal("missing root: want error")
 	}

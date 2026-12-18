@@ -2,7 +2,6 @@ package lockfile
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -22,6 +21,18 @@ const (
 type budget struct {
 	files int
 	total int64
+	read  int64 // bytes actually read
+}
+
+// readAll reads at most min(MaxFileBytes, MaxTotalBytes-read) bytes; ok is false when the data is larger.
+func (b *budget) readAll(r io.Reader) (data []byte, ok bool, err error) {
+	limit := int64(MaxFileBytes)
+	if rest := int64(MaxTotalBytes) - b.read; rest < limit {
+		limit = rest
+	}
+	data, err = io.ReadAll(io.LimitReader(r, limit+1))
+	b.read += int64(len(data))
+	return data, int64(len(data)) <= limit, err
 }
 
 // admit checks the count and total limits for a file of the given size.
@@ -41,11 +52,22 @@ func (b *budget) admit(size int64) string {
 // and for app versions (app=true) "node_modules/.package-lock.json" when "." has no npm lockfile.
 // Refused candidates come back as Info with Error (no File). Missing root is an error.
 func FindDir(root string, app bool) ([]File, []Info, error) {
+	// os.OpenRoot follows a symlink at the last component: refuse it, and check that the opened folder is the one Lstat saw.
+	lst, err := os.Lstat(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !lst.IsDir() {
+		return []File{}, []Info{{Path: ".", Error: "version folder is not a regular directory"}}, nil
+	}
 	r, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer r.Close()
+	if st, err := r.Stat("."); err != nil || !os.SameFile(lst, st) {
+		return []File{}, []Info{{Path: ".", Error: "version folder is not a regular directory"}}, nil
+	}
 
 	files := []File{}
 	var infos []Info
@@ -125,11 +147,11 @@ func readRootFile(r *os.Root, p string, b *budget) (file *File, info *Info, exis
 	if linkCount(fi2) > 1 {
 		return refuse(errHardLinks)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+	data, ok, err := b.readAll(f)
 	if err != nil {
 		return refuse("cannot read lockfile")
 	}
-	if len(data) > MaxFileBytes {
+	if !ok {
 		return refuse(errTooLarge)
 	}
 	return &File{Path: p, Data: data}, nil, true
@@ -148,7 +170,8 @@ func FindFS(fsys fs.FS, dirs ...string) ([]File, []Info, error) {
 		}
 		d = path.Clean(d)
 		if !fs.ValidPath(d) {
-			return nil, nil, fmt.Errorf("invalid folder %q", d)
+			infos = append(infos, Info{Path: ".", Error: "invalid folder"})
+			continue
 		}
 		if seen[d] {
 			continue
@@ -182,13 +205,13 @@ func FindFS(fsys fs.FS, dirs ...string) ([]File, []Info, error) {
 				refuse("cannot read lockfile")
 				continue
 			}
-			data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+			data, ok, err := b.readAll(f)
 			f.Close()
 			if err != nil {
 				refuse("cannot read lockfile")
 				continue
 			}
-			if len(data) > MaxFileBytes {
+			if !ok {
 				refuse(errTooLarge)
 				continue
 			}
