@@ -25,7 +25,7 @@ type Result struct {
 }
 
 var (
-	ErrDataOwnedByRoot = errors.New("the data directory is owned by root; chown it to the npme user (10001:10001, on Unraid 99:100)")
+	ErrDataOwnedByRoot = errors.New("the data directory is owned by root; set NPME_PUID and NPME_PGID (npme then gives it to that user), or chown it to the npme user (10001:10001, on Unraid 99:100)")
 	ErrNotRoot         = errors.New("not started as root")
 	ErrNoSetUID        = errors.New("started as root without the capabilities SETUID and SETGID: add --cap-add SETUID --cap-add SETGID --cap-add KILL --cap-add CHOWN, or remove --user 0:0 (for a command in the running container: docker exec -u <owner of /data>)")
 )
@@ -37,7 +37,22 @@ var (
 // An error after the first credential change leaves the process partly switched: the caller must exit.
 // Linux only; elsewhere it returns errors.ErrUnsupported. euid != 0 → ErrNotRoot.
 func ToDataOwner(dataDir string, keep []Cap) (Result, error) {
-	return toDataOwner(dataDir, keep)
+	return toDataOwner(dataDir, keep, nil)
+}
+
+// ToDataOwnerGroups is ToDataOwner, but the process keeps the supplementary groups groups (P18: npme keeps the nginx
+// group in apps mode, so it reads the PHP version folders that belong to that group).
+func ToDataOwnerGroups(dataDir string, keep []Cap, groups []int) (Result, error) {
+	return toDataOwner(dataDir, keep, groups)
+}
+
+// ClaimDataDir runs as root before the drop (P18, NPME_PUID/NPME_PGID): Docker creates a missing bind-mount folder
+// as root:root. When dataDir (created when missing) belongs to uid 0 or gid 0, it gives dataDir and every direct entry
+// of it that belongs to uid 0 or gid 0 to uid:gid (never recursive, links not followed; the folder itself last, so a
+// failure is retried at the next start) and reports true. A folder of another owner is left alone (false).
+// Linux only; elsewhere it returns errors.ErrUnsupported. euid != 0 → ErrNotRoot.
+func ClaimDataDir(dataDir string, uid, gid int) (bool, error) {
+	return claimDataDir(dataDir, uid, gid)
 }
 
 // EffectiveCaps returns the effective capability set (CapEff of /proc/self/status).

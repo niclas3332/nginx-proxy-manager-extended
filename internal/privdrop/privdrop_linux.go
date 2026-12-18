@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,7 +23,47 @@ var (
 	capData [2]unix.CapUserData
 )
 
-func toDataOwner(dataDir string, keep []Cap) (Result, error) {
+func claimDataDir(dataDir string, uid, gid int) (bool, error) {
+	if os.Geteuid() != 0 {
+		return false, ErrNotRoot
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return false, fmt.Errorf("data directory: %w", err)
+	}
+	rootOwned := func(fi os.FileInfo) bool {
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		return ok && (st.Uid == 0 || st.Gid == 0)
+	}
+	fi, err := os.Stat(dataDir)
+	if err != nil {
+		return false, fmt.Errorf("data directory: %w", err)
+	}
+	if !rootOwned(fi) {
+		return false, nil
+	}
+	ents, err := os.ReadDir(dataDir)
+	if err != nil {
+		return false, fmt.Errorf("data directory: %w", err)
+	}
+	for _, e := range ents {
+		p := filepath.Join(dataDir, e.Name())
+		li, err := os.Lstat(p)
+		if err != nil {
+			return false, fmt.Errorf("data directory: %w", err)
+		}
+		if rootOwned(li) {
+			if err := os.Lchown(p, uid, gid); err != nil {
+				return false, fmt.Errorf("give %s to %d:%d (needs --cap-add CHOWN): %w", p, uid, gid, err)
+			}
+		}
+	}
+	if err := os.Chown(dataDir, uid, gid); err != nil {
+		return false, fmt.Errorf("give the data directory %s to %d:%d (needs --cap-add CHOWN): %w", dataDir, uid, gid, err)
+	}
+	return true, nil
+}
+
+func toDataOwner(dataDir string, keep []Cap, groups []int) (Result, error) {
 	dropMu.Lock()
 	defer dropMu.Unlock()
 	if os.Geteuid() != 0 {
@@ -65,8 +106,8 @@ func toDataOwner(dataDir string, keep []Cap) (Result, error) {
 		return Result{}, fmt.Errorf("set keepcaps: %w", e)
 	}
 	// Go applies these three to all threads.
-	if err := syscall.Setgroups(nil); err != nil {
-		return Result{}, fmt.Errorf("clear supplementary groups: %w", err)
+	if err := syscall.Setgroups(groups); err != nil {
+		return Result{}, fmt.Errorf("set supplementary groups: %w", err)
 	}
 	if err := syscall.Setresgid(gid, gid, gid); err != nil {
 		return Result{}, fmt.Errorf("switch to gid %d: %w", gid, err)

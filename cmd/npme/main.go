@@ -26,6 +26,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/backup"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginxuser"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/privdrop"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sandbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
@@ -74,14 +75,12 @@ func main() {
 			os.Exit(1)
 		}
 	case "reset-admin":
-		// In apps mode `docker exec` runs as root: drop to the data owner before any file is read (config.Load
-		// reads _FILE secrets), so the database files never get a root owner. Outside apps mode (like serve) npme
-		// may run as root on a root-owned /data, and nothing is dropped.
-		if os.Getenv("NPME_APPS") == "on" && os.Geteuid() == 0 {
-			if _, err := privdrop.ToDataOwner(dataDirEnv(), nil); err != nil {
-				fmt.Fprintln(os.Stderr, "reset-admin:", err)
-				os.Exit(1)
-			}
+		// In apps mode or with NPME_PUID/NPME_PGID `docker exec` runs as root: drop to the data owner before any file
+		// is read (config.Load reads _FILE secrets), so the database files never get a root owner. Otherwise (like
+		// serve) npme may run as root on a root-owned /data, and nothing is dropped.
+		if _, err := dropPrivileges(os.Getenv, dataDirEnv(), nil, nil); err != nil {
+			fmt.Fprintln(os.Stderr, "reset-admin:", err)
+			os.Exit(1)
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		err := resetAdmin(ctx, os.Getenv, os.Args[2:], os.Stdout)
@@ -91,18 +90,16 @@ func main() {
 			os.Exit(1)
 		}
 	case "backup", "restore":
-		// like reset-admin: in apps mode `docker exec` runs as root, and backups, database and site files must keep the
-		// data owner. npme backup --apps keeps the capabilities apps need: it reads the app folders as the app uids
-		// through npme sandbox-exec (P18).
-		if os.Getenv("NPME_APPS") == "on" && os.Geteuid() == 0 {
-			var caps []privdrop.Cap
-			if os.Args[1] == "backup" && slices.Contains(os.Args[2:], "--apps") {
-				caps = privdrop.AppCaps
-			}
-			if _, err := privdrop.ToDataOwner(dataDirEnv(), caps); err != nil {
-				fmt.Fprintln(os.Stderr, os.Args[1]+":", err)
-				os.Exit(1)
-			}
+		// like reset-admin: in apps mode or with NPME_PUID/NPME_PGID `docker exec` runs as root, and backups, database
+		// and site files must keep the data owner. npme backup --apps keeps the capabilities apps need: it reads the app
+		// folders as the app uids through npme sandbox-exec (P18).
+		var caps []privdrop.Cap
+		if os.Args[1] == "backup" && slices.Contains(os.Args[2:], "--apps") {
+			caps = privdrop.AppCaps
+		}
+		if _, err := dropPrivileges(os.Getenv, dataDirEnv(), caps, nil); err != nil {
+			fmt.Fprintln(os.Stderr, os.Args[1]+":", err)
+			os.Exit(1)
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		var err error
@@ -325,12 +322,13 @@ func dataDirEnv() string {
 
 func serve() error {
 	// Apps mode starts as root only to drop at once (Ruling 1): switch to the data owner before any file is read
-	// (config.Load reads the _FILE secrets, Run the master key), keeping the capabilities apps need. Every drop error
-	// ends npme: it never keeps running as root, and a partly switched process must not go on.
-	if os.Getenv("NPME_APPS") == "on" && os.Geteuid() == 0 {
-		if _, err := privdrop.ToDataOwner(dataDirEnv(), privdrop.AppCaps); err != nil {
-			return err
-		}
+	// (config.Load reads the _FILE secrets, Run the master key), keeping the capabilities apps need and the nginx
+	// group (P18: npme reads the PHP version folders of that group). With NPME_PUID/NPME_PGID (P18) a root start
+	// gives a root-owned data folder to that user first and drops too (outside apps mode with no capability). Every
+	// drop error ends npme: a partly switched process must not go on.
+	note, err := dropPrivileges(os.Getenv, dataDirEnv(), privdrop.AppCaps, []int{nginxuser.GID})
+	if err != nil {
+		return err
 	}
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
@@ -338,6 +336,12 @@ func serve() error {
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	slog.SetDefault(log) // packages that log through slog.Default() write JSON at the configured level too
+	switch {
+	case note.Warn:
+		log.Warn(note.Text)
+	case note.Text != "":
+		log.Info(note.Text)
+	}
 	// One npme per data folder: npme restore takes the same lock. The lock stays for every Run of the loop.
 	lock, err := backup.Lock(cfg.DataDir)
 	switch {
