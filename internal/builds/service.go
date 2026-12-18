@@ -173,6 +173,7 @@ type Service struct {
 	git       Git
 	sandbox   Sandbox
 	slot      *buildq.Slot
+	fetch     *buildq.Fetch // polls, Test, TrustHostKey and detect: at most 2 git network reads at once
 	targets   Targets
 	logs      *LogStore
 	buildsDir string
@@ -219,11 +220,12 @@ func New(o Options) *Service {
 	}
 	s := &Service{
 		st: o.Store, repo: NewRepo(o.Store, o.Box, now), hostsRepo: hosts.NewRepo(o.Store, now), audit: o.Audit, events: ev,
-		metrics: o.Metrics, git: o.Git, slot: o.Slot, targets: o.Targets, logs: o.Logs, buildsDir: o.BuildsDir,
+		metrics: o.Metrics, git: o.Git, slot: o.Slot, fetch: buildq.NewFetch(), targets: o.Targets, logs: o.Logs, buildsDir: o.BuildsDir,
 		allowFile: o.AllowFileURLs, now: now, log: log, settings: DefaultSettings(),
 		pollGen: map[string]int{}, pollReason: map[string]string{}, polling: map[string]bool{}, deleting: map[string]time.Time{}, hooks: map[string][]time.Time{},
 		wake: make(chan struct{}, 1), previews: map[string]float64{},
 	}
+	s.repo.held = s.heldBuildUIDs
 	if o.Pipeline != nil {
 		s.run = o.Pipeline.Run
 		s.sandbox = o.Pipeline.Sandbox
@@ -503,6 +505,11 @@ func (s *Service) listHeads(ctx context.Context, src Source) (map[string]string,
 	if err != nil {
 		return nil, err
 	}
+	release, err := s.fetch.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, pollTimeout)
 	defer cancel()
 	heads, err := s.git.ListHeads(ctx, r)
@@ -531,6 +538,10 @@ func (s *Service) target(ctx context.Context, src Source, preview bool) (Target,
 	t.Kind = src.TargetKind
 	if src.TargetKind == TargetSite {
 		t.UID, t.Env = src.BuildUID, src.BuildEnv
+		if src.BuildUID <= BuildUIDBase || src.BuildUID > BuildUIDBase+MaxBuildSlots {
+			// above 214999 the uid would be the preview build uid of another source
+			return Target{}, fmt.Errorf("builds: build slot out of range (build uid %d)", src.BuildUID)
+		}
 		if preview {
 			t.UID = src.BuildUID + PreviewBuildUIDOffset
 			if src.BuildUID <= BuildUIDBase || t.UID > apps.BuildUIDLast {
@@ -867,6 +878,13 @@ func (s *Service) Create(ctx context.Context, a Actor, in SourceInput, dryRun bo
 		v, err := s.view(ctx, src)
 		return Created{Source: v}, err
 	}
+	// The start command goes first: when it fails, no source exists (the app update has its own tx and reload, so
+	// both cannot share one tx; the builds mutex is not held over it because the memory guard takes it).
+	if start != "" {
+		if err := s.targets.SetStartCommand(ctx, a, src.TargetID, start); err != nil {
+			return Created{}, fmt.Errorf("setting the start command failed, the source was not created: %w", err)
+		}
+	}
 	s.mu.Lock()
 	if _, err = s.repo.SourceByTarget(ctx, s.db(), src.TargetKind, src.TargetID); err == nil {
 		err = ErrSourceExists // created meanwhile
@@ -878,11 +896,6 @@ func (s *Service) Create(ctx context.Context, a Actor, in SourceInput, dryRun bo
 		return Created{}, err
 	}
 	s.auditLog(ctx, a, "git_source.created", src, auditView(src))
-	if start != "" {
-		if err := s.targets.SetStartCommand(ctx, a, src.TargetID, start); err != nil {
-			return Created{}, fmt.Errorf("the source was created, but setting the start command failed: %w", err)
-		}
-	}
 	v, err := s.view(ctx, src)
 	if err != nil {
 		return Created{}, err
@@ -1194,6 +1207,11 @@ func (s *Service) detect(ctx context.Context, src Source, branch string) (Plan, 
 	if err != nil {
 		return Plan{}, gitsrc.CommitInfo{}, err
 	}
+	release, err := s.fetch.Acquire(ctx)
+	if err != nil {
+		return Plan{}, gitsrc.CommitInfo{}, err
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, detectTimeout)
 	defer cancel()
 	snap, err := s.git.Snapshot(ctx, r, branch, int64(s.CurrentSettings().RepoMaxMB)<<20)
@@ -1644,6 +1662,31 @@ func (s *Service) removeWorkspace(ctx context.Context, src Source, live bool) {
 	if err := os.RemoveAll(root); err != nil {
 		s.log.Warn("removing a build workspace failed (tried again hourly)", "path", root, "error", err)
 	}
+}
+
+// heldBuildUIDs returns the site build uids that own a workspace folder in buildsDir (a preview build uid counts as
+// its source's uid): a uid is free for a new source only after the workspace of its old source is removed.
+func (s *Service) heldBuildUIDs() map[int]bool {
+	held := map[int]bool{}
+	if s.buildsDir == "" {
+		return held
+	}
+	ents, _ := os.ReadDir(s.buildsDir)
+	for _, e := range ents {
+		if !e.IsDir() || e.Name() == ".tmp" || e.Name() == "logs" {
+			continue
+		}
+		for _, sub := range []string{"src", "home", "tmp", previewWorkspace + "/src", previewWorkspace + "/home", previewWorkspace + "/tmp"} {
+			uid := ownerOf(filepath.Join(s.buildsDir, e.Name(), sub))
+			if uid > BuildUIDBase+MaxBuildSlots {
+				uid -= PreviewBuildUIDOffset
+			}
+			if uid > BuildUIDBase && uid <= BuildUIDBase+MaxBuildSlots {
+				held[uid] = true
+			}
+		}
+	}
+	return held
 }
 
 // cleanOrphans removes workspaces of sources that no longer exist and logs of builds that no longer exist.

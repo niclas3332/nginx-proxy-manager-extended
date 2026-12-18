@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/gitsrc"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store/storetest"
@@ -142,4 +143,40 @@ func TestPreviewSlug(t *testing.T) {
 	if first != second || len(first) != len("feature-a-")+6 || !strings.HasPrefix(first, "feature-a-") {
 		t.Errorf("taken slug %q %q", first, second)
 	}
+}
+
+// TestCountInterrupted: the LIKE and <> of CountInterrupted on both dialects.
+func TestCountInterrupted(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		box, err := secretbox.New([]byte("0123456789abcdef0123456789abcdef"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := NewRepo(s, box, func() time.Time { return testNow })
+		const shop = "0193f000-0000-7000-8000-000000000001"
+		if _, err := s.DB.ExecContext(ctx, s.Rebind("INSERT INTO sites (id, name, keep_versions, active_version_id, previous_version_id, next_number, created_at, updated_at) VALUES (?, 'shop', 10, '', '', 1, 0, 0)"), shop); err != nil {
+			t.Fatal(err)
+		}
+		src := &Source{TargetKind: TargetSite, TargetID: shop, Enabled: true, RepoURL: "https://example.test/octo-org/octo-site.git",
+			AuthKind: AuthNone, Branch: "main", PollIntervalSeconds: 120}
+		if err := r.InsertSource(ctx, s.DB, src); err != nil {
+			t.Fatal(err)
+		}
+		add := func(errText string) Build {
+			t.Helper()
+			b := &Build{SourceID: src.ID, Branch: "main", Commit: gitsrc.CommitInfo{SHA: "abc123"}, Trigger: TriggerPoll, Status: StatusFailed, Stage: StageBuild, Error: errText}
+			if err := r.InsertBuild(ctx, s.DB, b); err != nil {
+				t.Fatal(err)
+			}
+			return *b
+		}
+		add(interruptedText + " during the build")
+		add(interruptedText + " during the deploy")
+		add("npm run build: exit code 1")
+		cur := add(interruptedText + " now")
+		if n, err := r.CountInterrupted(ctx, s.DB, cur); err != nil || n != 2 {
+			t.Fatalf("CountInterrupted: %d %v, want 2", n, err)
+		}
+	})
 }

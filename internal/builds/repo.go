@@ -29,6 +29,8 @@ type Repo struct {
 	s   *store.Store
 	box *secretbox.Box
 	now func() time.Time
+	// held (may be nil) returns the site build uids that still own files on disk; freeBuildUID skips them.
+	held func() map[int]bool
 }
 
 func NewRepo(s *store.Store, box *secretbox.Box, now func() time.Time) *Repo {
@@ -186,28 +188,33 @@ func (r *Repo) scanSource(sc scanner) (Source, error) {
 	return s, nil
 }
 
-// freeBuildUID returns BuildUIDBase + the smallest slot no source uses.
+// freeBuildUID returns BuildUIDBase + the smallest slot no source uses and r.held does not hold (a workspace of a
+// removed source that still exists on disk keeps its uid until it is removed).
 func (r *Repo) freeBuildUID(ctx context.Context, q hosts.DBTX) (int, error) {
-	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT build_uid FROM git_sources WHERE build_uid > 0 ORDER BY build_uid"))
+	rows, err := q.QueryContext(ctx, r.s.Rebind("SELECT build_uid FROM git_sources WHERE build_uid > 0"))
 	if err != nil {
 		return 0, err
 	}
 	defer rows.Close()
-	uid := BuildUIDBase + 1
-	for rows.Next() { // sorted: the first gap is the smallest free slot
+	used := map[int]bool{}
+	for rows.Next() {
 		var u int
 		if err := rows.Scan(&u); err != nil {
 			return 0, err
 		}
-		if u > uid {
-			break
-		}
-		if u == uid {
-			uid++
-		}
+		used[u] = true
 	}
 	if err := rows.Err(); err != nil {
 		return 0, err
+	}
+	if r.held != nil {
+		for u := range r.held() {
+			used[u] = true
+		}
+	}
+	uid := BuildUIDBase + 1
+	for used[uid] {
+		uid++
 	}
 	if uid > BuildUIDBase+MaxBuildSlots {
 		return 0, invalid("target_id", "no free build uid slot")

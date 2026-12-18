@@ -381,8 +381,11 @@ func (l *LogStore) Subscribe(buildID, key string) (backlog []LogLine, ch <-chan 
 
 	sub := &logSub{ch: make(chan LogEvent, logSubBuffer), key: key}
 	b.mu.Lock()
-	if b.closed {
-		// Closed between the lookup and now: the file has everything.
+	l.streamsMu.Lock()
+	storeClosed := l.closed // Close sets it before it takes b.mu: a later Close sees this subscriber
+	l.streamsMu.Unlock()
+	if b.closed || storeClosed {
+		// Closed between the lookup and now: the file has everything; or the store closed: the backlog only.
 		b.mu.Unlock()
 		l.release(key)
 		return l.Subscribe(buildID, key)

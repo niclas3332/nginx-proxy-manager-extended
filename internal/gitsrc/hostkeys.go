@@ -3,7 +3,9 @@ package gitsrc
 import (
 	"bytes"
 	_ "embed"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"slices"
 	"strconv"
@@ -51,8 +53,11 @@ func parsePinned(data []byte) map[string][]ssh.PublicKey {
 	m := map[string][]ssh.PublicKey{}
 	for len(data) > 0 {
 		_, hs, key, _, rest, err := ssh.ParseKnownHosts(data)
+		if errors.Is(err, io.EOF) {
+			break // after the last line
+		}
 		if err != nil {
-			break // io.EOF after the last line; the file is embedded and checked by TestHostKeys
+			panic("gitsrc: the embedded known_hosts does not parse: " + err.Error()) // embedded: a build error, never user input
 		}
 		for _, h := range hs {
 			m[h] = append(m[h], key)
@@ -62,7 +67,7 @@ func parsePinned(data []byte) map[string][]ssh.PublicKey {
 	return m
 }
 
-// Pinned reports whether host has embedded keys; any other key for it is always a mismatch.
+// Pinned reports whether host has embedded keys; on port 22 any other key for it is always a mismatch.
 func Pinned(host string) bool {
 	_, ok := pinned[strings.ToLower(host)]
 	return ok
@@ -70,8 +75,9 @@ func Pinned(host string) bool {
 
 func sameKey(a, b ssh.PublicKey) bool { return bytes.Equal(a.Marshal(), b.Marshal()) }
 
-// HostKeyCallback checks pinned keys first (Ruling 4), then the trusted known_hosts line of the source.
-// seen (may be nil) receives the presented key line, for trust-git-host-key. port 0 means 22.
+// HostKeyCallback checks pinned keys first (Ruling 4; they hold for port 22 only), then the trusted known_hosts line
+// of the source. A trusted line for another host or port is unknown, not a mismatch. seen (may be nil) receives the
+// presented key line, for trust-git-host-key. port 0 means 22.
 func HostKeyCallback(host string, port int, trusted string, seen *string) ssh.HostKeyCallback {
 	host = strings.ToLower(host)
 	if port == 0 {
@@ -86,7 +92,7 @@ func HostKeyCallback(host string, port int, trusted string, seen *string) ssh.Ho
 		fail := func(st HostKeyStatus) error {
 			return &HostKeyError{Host: host, Port: port, Status: st, Fingerprint: ssh.FingerprintSHA256(key), Line: line}
 		}
-		if keys, ok := pinned[host]; ok {
+		if keys, ok := pinned[host]; ok && port == 22 {
 			if slices.ContainsFunc(keys, func(k ssh.PublicKey) bool { return sameKey(k, key) }) {
 				return nil
 			}
@@ -96,7 +102,10 @@ func HostKeyCallback(host string, port int, trusted string, seen *string) ssh.Ho
 			return fail(HostKeyUnknown)
 		}
 		_, hs, tk, _, _, err := ssh.ParseKnownHosts([]byte(trusted))
-		if err != nil || !slices.Contains(hs, addr) || !sameKey(tk, key) {
+		if err == nil && !slices.Contains(hs, addr) {
+			return fail(HostKeyUnknown) // trusted for another host or port
+		}
+		if err != nil || !sameKey(tk, key) {
 			return fail(HostKeyMismatch)
 		}
 		return nil

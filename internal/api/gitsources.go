@@ -663,6 +663,9 @@ func registerGitSources(h huma.API, d Deps) {
 		if err != nil {
 			return nil, err
 		}
+		if !otherTargetVisible(ctx, d, v, in.Body.TargetKind, in.Body.TargetID) {
+			return nil, gitSourceNotFound() // a missing and a foreign target answer the same (no name oracle)
+		}
 		nv, err := d.Builds.Update(ctx, buildsActor(ctx, in.ip), v.ID, in.Body.input(in.Body.TargetKind, in.Body.TargetID), in.DryRun)
 		if err != nil {
 			return nil, buildsError(ctx, d, err, in.Body.Auth.Kind)
@@ -928,6 +931,40 @@ func writableTarget(ctx context.Context, d Deps, kind, ref string) error {
 	}
 	return Err(http.StatusUnprocessableEntity, "invalid_input", "target_kind: must be site or app",
 		"Fix the field named in the detail and send the request again.")
+}
+
+// otherTargetVisible reports false when the body of update-git-source names a target ref of the source's kind that
+// is not the source's target and that does not exist or that the caller cannot see. Such a ref answers 404
+// git_source_not_found; a visible other target keeps the 422 "cannot change" of the service.
+func otherTargetVisible(ctx context.Context, d Deps, v builds.SourceView, kind, ref string) bool {
+	if ref == "" || ref == v.TargetID || (kind != "" && builds.TargetKind(kind) != v.TargetKind) {
+		return true
+	}
+	var (
+		id  string
+		err error
+	)
+	switch v.TargetKind {
+	case builds.TargetSite:
+		if d.Sites == nil {
+			return false
+		}
+		var site sites.Site
+		site, err = d.Sites.Resolve(ctx, ref)
+		id = site.ID
+	case builds.TargetApp:
+		if d.Apps == nil {
+			return false
+		}
+		var app apps.App
+		app, err = d.Apps.Resolve(ctx, ref)
+		id = app.ID
+	}
+	if err != nil || id == "" {
+		return false
+	}
+	p, _ := authz.FromContext(ctx)
+	return id == v.TargetID || targetVisible(p, v.TargetKind, id)
 }
 
 // dryRunTrigger checks a trigger without queueing it: the branch must be the production branch or one with an

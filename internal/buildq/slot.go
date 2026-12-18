@@ -50,3 +50,27 @@ func (s *Slot) Running() string {
 	defer s.mu.Unlock()
 	return s.holder
 }
+
+// Fetch is the semaphore of the git network reads outside builds: polls, test-git-source and detect (each may clone
+// up to repo_max_mb). At most FetchLimit run at once.
+type Fetch struct{ ch chan struct{} }
+
+// FetchLimit is the number of git network reads outside builds that run at once.
+const FetchLimit = 2
+
+func NewFetch() *Fetch { return &Fetch{ch: make(chan struct{}, FetchLimit)} }
+
+// Acquire blocks until a place is free or ctx ends; release frees it (further calls do nothing).
+func (f *Fetch) Acquire(ctx context.Context) (release func(), err error) {
+	select {
+	case f.ch <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		<-f.ch
+		return nil, err
+	}
+	var once sync.Once
+	return func() { once.Do(func() { <-f.ch }) }, nil
+}

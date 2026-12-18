@@ -67,8 +67,10 @@ import (
 )
 
 const (
-	maxBodyBytes    = 1 << 20
-	shutdownTimeout = 10 * time.Second
+	maxBodyBytes = 1 << 20
+	// shutdownTimeout bounds the shutdown of the four HTTP servers: servers 5 s + builds 15 s + apps 65 s = 85 s of
+	// the 90 s stop grace, 5 s are left for nginx, uptime, notify, RunStore and the analytics flush.
+	shutdownTimeout = 5 * time.Second
 
 	maxCloudflareBody = 64 << 10
 
@@ -496,7 +498,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	var bg, buildsWG, upWG, prodWG, notifyWG, serveWG, storeWG, anWG sync.WaitGroup
 	defer func() {
 		// first (P14 Ruling 29): the four servers are shut down already; builds run through apps and sites. At most
-		// buildsStopBudget (servers 10 s + builds 15 s + apps 65 s = the 90 s stop grace); a build still running
+		// buildsStopBudget (servers 5 s + builds 15 s + apps 65 s = 85 s of the 90 s stop grace); a build still running
 		// then is cut off by stopApps (it cancels the app builds and extractions).
 		bctx, bcancel := context.WithTimeout(context.WithoutCancel(ctx), buildsStopBudget)
 		buildsSvc.Shutdown(bctx)
