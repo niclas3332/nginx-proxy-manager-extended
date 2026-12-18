@@ -378,7 +378,7 @@ func (s *Service) Upload(ctx context.Context, a Actor, r io.Reader, size int64) 
 		return Info{}, ErrStorageFull
 	}
 	tmp := filepath.Join(e.tmpDir(), "upload-"+uuid.NewString()+".part")
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(tmp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return Info{}, err
 	}
