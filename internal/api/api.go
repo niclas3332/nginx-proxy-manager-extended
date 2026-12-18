@@ -289,11 +289,23 @@ func resolvePrincipal(ctx huma.Context, d Deps) (p authz.Principal, fromCookie b
 	return authenticate(ctx.Context(), d, ctx.Header("Authorization"), cookie, ctx.RemoteAddr())
 }
 
+type inProcessPrincipalKey struct{}
+
+// WithInProcessPrincipal marks an in-process request (an MCP tool call) as authenticated as p: the /mcp handler
+// checked p's OAuth access token, which /api/v1 itself never accepts. Only code inside npme can set it.
+func WithInProcessPrincipal(ctx context.Context, p authz.Principal) context.Context {
+	return context.WithValue(ctx, inProcessPrincipalKey{}, p)
+}
+
 // authenticate checks the credentials of a request: the Authorization header
 // value, the session cookie value and the remote address. A Bearer header
 // wins over the cookie. It returns the zero Principal when no valid credential
-// is present; a non-nil error means the backend failed.
+// is present; a non-nil error means the backend failed. A principal set with
+// WithInProcessPrincipal comes first (no header lookup, no last_used update).
 func authenticate(reqCtx context.Context, d Deps, authorization, cookie, remoteAddr string) (p authz.Principal, fromCookie bool, err error) {
+	if p, ok := reqCtx.Value(inProcessPrincipalKey{}).(authz.Principal); ok && p.Kind != "" {
+		return p, false, nil
+	}
 	if authorization != "" {
 		token, ok := BearerToken(authorization)
 		if !ok || d.Tokens == nil {

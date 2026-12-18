@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/api"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 )
 
 const argHint = "Fix the argument named in the detail; the tool's input schema lists every argument."
@@ -24,7 +25,10 @@ const argHint = "Fix the argument named in the detail; the tool's input schema l
 // Authorization, User-Agent, RemoteAddr) and its base URL (api.BaseURL) and returns the MCP result. It never returns a protocol error: every
 // failure is a tool error (IsError, one text content = problem JSON). code is the problem code, "" on success.
 // A panic in apiHandler is recovered and logged to log (nil: slog.Default()) and becomes internal_error.
-func Call(ctx context.Context, apiHandler http.Handler, outer *http.Request, t Tool, args json.RawMessage, log *slog.Logger) (res *mcp.CallToolResult, code string) {
+// oauthPrincipal is the principal of an OAuth access token the /mcp handler checked: it is passed to the REST
+// request with api.WithInProcessPrincipal and the Authorization header is not copied (/api/v1 never accepts OAuth
+// access tokens). nil copies the header.
+func Call(ctx context.Context, apiHandler http.Handler, outer *http.Request, t Tool, args json.RawMessage, log *slog.Logger, oauthPrincipal *authz.Principal) (res *mcp.CallToolResult, code string) {
 	target, body, perr := buildRequest(t, args)
 	if perr != "" {
 		return toolError(api.Err(http.StatusUnprocessableEntity, "invalid_input", perr, argHint))
@@ -32,6 +36,9 @@ func Call(ctx context.Context, apiHandler http.Handler, outer *http.Request, t T
 
 	// The tool's request sees the address the client used for /mcp (one-time upload URLs are built from it).
 	ctx = api.WithBaseURL(ctx, api.BaseURL(outer.Context()))
+	if oauthPrincipal != nil {
+		ctx = api.WithInProcessPrincipal(ctx, *oauthPrincipal)
+	}
 	var in *http.Request
 	var err error
 	if body != nil {
@@ -42,7 +49,7 @@ func Call(ctx context.Context, apiHandler http.Handler, outer *http.Request, t T
 	if err != nil {
 		return toolError(api.Err(http.StatusInternalServerError, "internal_error", "cannot build the API request", "Report this error."))
 	}
-	if v := outer.Header.Get("Authorization"); v != "" {
+	if v := outer.Header.Get("Authorization"); v != "" && oauthPrincipal == nil {
 		in.Header.Set("Authorization", v)
 	}
 	if v := outer.Header.Get("User-Agent"); v != "" {

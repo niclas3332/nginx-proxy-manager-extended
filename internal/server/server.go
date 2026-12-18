@@ -638,7 +638,10 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		return fmt.Errorf("mcp tools: %w", err)
 	}
 	// One handler for both listeners: they share its rate limiter.
-	mcpHandler := mcpserver.NewHandler(mcpserver.Options{API: apiHandler, Tools: tools, Tokens: deps.Tokens, Metrics: m, Log: log})
+	// OAuth access tokens count only on admin requests, for the resource <admin origin>/mcp (P16b Ruling 21).
+	adminOrigin := func(r *http.Request) (string, bool) { return api.AdminOrigin(r.Context()) }
+	mcpHandler := mcpserver.NewHandler(mcpserver.Options{API: apiHandler, Tools: tools, Tokens: deps.Tokens, Metrics: m, Log: log,
+		OAuth: oauthSvc, Origin: adminOrigin})
 	log.Info("MCP server ready", "path", "/mcp", "tools", len(tools))
 
 	healthz := func(w http.ResponseWriter, r *http.Request) {
@@ -658,7 +661,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		_, _ = w.Write([]byte("ok"))
 	}
 	ui := webui.Handler()
-	oauthHandler := oauthSvc.Handler(func(r *http.Request) (string, bool) { return api.AdminOrigin(r.Context()) })
+	oauthHandler := oauthSvc.Handler(adminOrigin)
 	// newMux builds the routes of one listener. NPME_METRICS_PUBLIC opens /metrics only on the admin port, where
 	// the IP allowlist applies; through the admin socket (admin host) /metrics always needs metrics:read.
 	newMux := func(metricsPublic bool) *http.ServeMux {

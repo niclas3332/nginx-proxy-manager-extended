@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,8 +20,10 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/api"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/oauth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
 )
 
@@ -41,7 +45,22 @@ const (
 	// requestTimeout bounds one /mcp request in the SDK (backstop against long-lived streams). It stays below
 	// the admin server's WriteTimeout of 60 s.
 	requestTimeout = 55 * time.Second
+
+	// Failed Bearer attempts per client network (auth.IPKey): 30 in a fixed 15-minute window answer 429 until the
+	// window ends; at most 4096 networks are tracked (P16b Ruling 21).
+	maxBearerFailures  = 30
+	bearerFailWindow   = 15 * time.Minute
+	maxBearerFailHosts = 4096
 )
+
+// OAuthAuthenticator checks OAuth access tokens (oauth.Service).
+type OAuthAuthenticator interface {
+	// Authenticate returns the grant's principal for an access token issued for resource; authz.ErrTokenInvalid
+	// when the token is unknown, expired, revoked, for another resource or OAuth is off.
+	Authenticate(ctx context.Context, bearer, resource, ip string) (authz.Principal, error)
+	// Enabled reports whether OAuth is on.
+	Enabled(ctx context.Context) bool
+}
 
 // Options configure NewHandler.
 type Options struct {
@@ -52,6 +71,11 @@ type Options struct {
 	Log     *slog.Logger     // nil: slog.Default()
 	Rate    rate.Limit       // per token; 0 means 5
 	Burst   int              // 0 means 30
+	// OAuth checks OAuth access tokens (npmoa_) on admin requests; nil refuses them.
+	OAuth OAuthAuthenticator
+	// Origin returns the admin origin of a request through the admin host (api.AdminOrigin); nil or false: the
+	// request is no admin request, so OAuth access tokens are refused and 401 answers carry no resource_metadata.
+	Origin func(*http.Request) (string, bool)
 }
 
 type limiterEntry struct {
@@ -65,7 +89,12 @@ type handler struct {
 
 	mu       sync.Mutex
 	limiters map[string]*limiterEntry // by token ID
+
+	fails *failCounter
 }
+
+// viaOAuthKey marks the context of a request authenticated by an OAuth access token.
+type viaOAuthKey struct{}
 
 // NewHandler returns the /mcp handler: origin check, body limit, Bearer token, rate limit per token, then the
 // SDK's stateless Streamable HTTP handler with a server per request that only has the tools the token may use.
@@ -80,7 +109,7 @@ func NewHandler(o Options) http.Handler {
 		o.Burst = defaultBurst
 	}
 	checkTools(o.Tools)
-	h := &handler{o: o, limiters: map[string]*limiterEntry{}}
+	h := &handler{o: o, limiters: map[string]*limiterEntry{}, fails: &failCounter{windows: map[string]*failWindow{}}}
 	h.mcp = mcp.NewStreamableHTTPHandler(h.server, &mcp.StreamableHTTPOptions{
 		Stateless:           true,
 		JSONResponse:        true,
@@ -110,13 +139,21 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	token, ok := api.BearerToken(r.Header.Get("Authorization"))
-	if !ok || h.o.Tokens == nil {
-		writeUnauthenticated(w)
+	if !ok {
+		h.writeUnauthenticated(w, r)
 		return
 	}
-	p, err := h.o.Tokens.Authenticate(r.Context(), token, hostOf(r.RemoteAddr))
+	ip := hostOf(r.RemoteAddr)
+	if wait, blocked := h.fails.blocked(ip, time.Now()); blocked {
+		w.Header().Set("Retry-After", strconv.Itoa(max(int(math.Ceil(wait.Seconds())), 1)))
+		api.WriteProblem(w, api.Err(http.StatusTooManyRequests, "too_many_attempts",
+			"Too many failed token attempts from this address.", "Wait before trying again, and check the token the client sends."))
+		return
+	}
+	p, viaOAuth, err := h.authenticate(r, token, ip)
 	if errors.Is(err, authz.ErrTokenInvalid) {
-		writeUnauthenticated(w)
+		h.fails.add(ip, time.Now())
+		h.writeUnauthenticated(w, r)
 		return
 	}
 	if err != nil {
@@ -169,7 +206,11 @@ func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(authz.WithPrincipal(r.Context(), p), requestTimeout)
+	ctx := authz.WithPrincipal(r.Context(), p)
+	if viaOAuth {
+		ctx = context.WithValue(ctx, viaOAuthKey{}, true)
+	}
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	h.mcp.ServeHTTP(&noStoreWriter{ResponseWriter: w}, r.WithContext(ctx))
 }
@@ -314,10 +355,100 @@ func (w *noStoreWriter) FlushError() error {
 // Unwrap lets http.NewResponseController reach the underlying writer.
 func (w *noStoreWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-func writeUnauthenticated(w http.ResponseWriter) {
-	api.WriteProblem(w, api.Err(http.StatusUnauthorized, "unauthenticated",
+// authenticate checks a Bearer value: an OAuth access token only on an admin request, for the resource
+// <admin origin>/mcp of this request (audience binding); any other value as an npme API token. viaOAuth reports an
+// OAuth access token. authz.ErrTokenInvalid when the value is not accepted.
+func (h *handler) authenticate(r *http.Request, token, ip string) (p authz.Principal, viaOAuth bool, err error) {
+	if oauth.IsAccessToken(token) {
+		origin, ok := h.origin(r)
+		if !ok || h.o.OAuth == nil {
+			return authz.Principal{}, false, authz.ErrTokenInvalid
+		}
+		p, err := h.o.OAuth.Authenticate(r.Context(), token, origin+oauth.ResourcePath, ip)
+		return p, err == nil, err
+	}
+	if h.o.Tokens == nil {
+		return authz.Principal{}, false, authz.ErrTokenInvalid
+	}
+	p, err = h.o.Tokens.Authenticate(r.Context(), token, ip)
+	return p, false, err
+}
+
+// origin returns the admin origin of r; false when r did not come through the admin host.
+func (h *handler) origin(r *http.Request) (string, bool) {
+	if h.o.Origin == nil {
+		return "", false
+	}
+	return h.o.Origin(r)
+}
+
+// writeUnauthenticated answers 401. On an admin request with OAuth on, WWW-Authenticate names the protected
+// resource metadata (RFC 9728 §5.1), so MCP clients can start the OAuth flow.
+func (h *handler) writeUnauthenticated(w http.ResponseWriter, r *http.Request) {
+	challenge := api.WWWAuthenticate
+	if origin, ok := h.origin(r); ok && !strings.ContainsAny(origin, "\"\\") && h.o.OAuth != nil && h.o.OAuth.Enabled(r.Context()) {
+		challenge += `, resource_metadata="` + origin + oauth.PathProtectedResource + `"`
+	}
+	p := api.Err(http.StatusUnauthorized, "unauthenticated",
 		"An API token is required.",
-		"Send \"Authorization: Bearer <token>\". Create a token on the Tokens page, for example with the preset \"AI agent\". Session cookies are not accepted on /mcp."))
+		"Send \"Authorization: Bearer <token>\". Create a token on the Tokens page, for example with the preset \"AI agent\", or connect an MCP client with OAuth through the admin domain. Session cookies are not accepted on /mcp.")
+	w.Header().Set("WWW-Authenticate", challenge)
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(http.StatusUnauthorized)
+	_ = json.NewEncoder(w).Encode(p)
+}
+
+type failWindow struct {
+	start time.Time
+	n     int
+}
+
+// failCounter counts failed Bearer attempts per client network in fixed windows.
+type failCounter struct {
+	mu      sync.Mutex
+	windows map[string]*failWindow
+}
+
+// blocked reports whether ip reached the failure limit in its current window, and the time until the window ends.
+func (c *failCounter) blocked(ip string, now time.Time) (time.Duration, bool) {
+	key := auth.IPKey(ip)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	fw := c.windows[key]
+	if fw == nil {
+		return 0, false
+	}
+	if end := fw.start.Add(bearerFailWindow); now.Before(end) {
+		return end.Sub(now), fw.n >= maxBearerFailures
+	}
+	delete(c.windows, key)
+	return 0, false
+}
+
+// add counts one failed attempt of ip. A new network in a full table drops the ended windows, then the oldest.
+func (c *failCounter) add(ip string, now time.Time) {
+	key := auth.IPKey(ip)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if fw := c.windows[key]; fw != nil && now.Before(fw.start.Add(bearerFailWindow)) {
+		fw.n++
+		return
+	}
+	delete(c.windows, key)
+	if len(c.windows) >= maxBearerFailHosts {
+		oldest := ""
+		for k, fw := range c.windows {
+			if !now.Before(fw.start.Add(bearerFailWindow)) {
+				delete(c.windows, k)
+			} else if oldest == "" || fw.start.Before(c.windows[oldest].start) {
+				oldest = k
+			}
+		}
+		if len(c.windows) >= maxBearerFailHosts {
+			delete(c.windows, oldest)
+		}
+	}
+	c.windows[key] = &failWindow{start: now, n: 1}
 }
 
 // allow reports whether the token may make one more request now. When the map holds more than maxLimiters
@@ -368,7 +499,11 @@ func (h *handler) toolHandler(r *http.Request, p authz.Principal, t Tool) mcp.To
 		if req.Params != nil {
 			args = req.Params.Arguments
 		}
-		res, code := Call(ctx, h.o.API, r, t, args, h.o.Log)
+		var oauthPrincipal *authz.Principal
+		if via, _ := r.Context().Value(viaOAuthKey{}).(bool); via {
+			oauthPrincipal = &p
+		}
+		res, code := Call(ctx, h.o.API, r, t, args, h.o.Log, oauthPrincipal)
 		outcome := "ok"
 		if res.IsError {
 			outcome = "error"
