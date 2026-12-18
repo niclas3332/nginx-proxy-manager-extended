@@ -214,7 +214,7 @@ function JobStep({ job, onNew }: { job: AccesslogJob; onNew: () => void }) {
     }
   };
   const stats: [string, number][] = [
-    ["Stored", job.queued],
+    ["Queued", job.queued],
     ["Skipped", job.skipped],
     ["Unmapped", job.unmapped],
     ["Windows imported before", job.already_imported],
