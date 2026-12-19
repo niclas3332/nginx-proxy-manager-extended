@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fleet (preview)
+
+Only in the image `:fleet-test` (branch `fleet-test`); see [Fleet](README.md#fleet-multiple-instances).
+
+- New page **Fleet** (Administration): one instance is the **Controller**, others are **Managed instances**. Pairing with a one-time connection text (valid 1 hour) created on the instance; it needs an admin host with a valid certificate. The connection is a WebSocket with SSH on the admin host's HTTPS port (`/api/fleet/connect`), no new port.
+- The controller shows each instance's state, version, last contact, round trip and health, and can rename, reorder (alert priority), reconnect and remove instances. A managed instance shows its controller, the rights of the controller (presets Full admin, AI agent, Analytics read-only) and the other instances, and can remove the controller. A banner "Managed by <controller>" on every page.
+- Rights of the controller on an instance = the caller's global scopes on the controller ∩ the instance's preset; resource-limited grants give no remote rights; the controller cannot call fleet operations on an instance.
+- Events `fleet.instance_offline`, `fleet.instance_unhealthy`, `fleet.controller_offline` and `fleet.peer_offline`. The instances keep heartbeat connections to each other, so only one instance reports a controller outage, an instance that only lost its own connection stays quiet, and the controller treats the loss of all instances at once as its own outage.
+- Notification channels (with secrets), rules and browser push subscriptions of the controller are copied to every instance (read-only there, 409 `fleet_managed`, badge "Shared by controller"); rules keep only the hosts that exist on the instance. After "Remove controller" the copies stay as normal local objects.
+- Fleet data lives in its own tables (own migration set) and `fleet.*` settings, never in backups; an instance can go back to `:latest`.
+
 ## [1.2.0] - 2026-12-19
 
 ### Analytics

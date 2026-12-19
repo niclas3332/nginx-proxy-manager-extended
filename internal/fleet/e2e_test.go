@@ -1,0 +1,181 @@
+package fleet_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
+	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
+)
+
+// TestFleetEndToEnd runs one controller and two managed instances in process, each instance on its own TLS
+// fleet socket. It pairs both, waits until they are online and hear each other, then stops the controller:
+// exactly one fleet.controller_offline is published, by the instance with priority 1. A restarted controller
+// (new process, same data) resolves it.
+func TestFleetEndToEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	// every httptest TLS server uses the same certificate, so one client trusts all of them
+	tmp := httptest.NewTLSServer(http.NotFoundHandler())
+	client := tmp.Client()
+	tmp.Close()
+
+	type member struct {
+		name string
+		key  ssh.Signer
+		repo *fleetstore.Repo
+		m    *fleet.Member
+		srv  *httptest.Server
+		rec  *recorder
+	}
+	var members [2]*member
+	var mwg sync.WaitGroup
+	mctx, mstop := context.WithCancel(ctx)
+	defer func() { mstop(); mwg.Wait() }()
+	for i, name := range []string{"alpha", "beta"} {
+		s := open(t)
+		if err := fleetstore.Migrate(ctx, s.DB, s.Dialect); err != nil {
+			t.Fatal(err)
+		}
+		mb := &member{name: name, key: testKey(t), repo: fleetstore.NewRepo(s, nil), rec: &recorder{}}
+		mb.m = fleet.NewMember(fleet.MemberOptions{
+			Repo: mb.repo, Identity: mb.key, Tokens: authz.NewTokens(s, time.Now), Version: "dev",
+			Events: mb.rec, HTTPClient: client,
+			Name:   func(context.Context) string { return name },
+			Health: func(context.Context) fleet.Health { return fleet.Health{NginxRunning: true, DataFreeBytes: 5 << 30} },
+			// The delay stays at its default (3 min) while pairing, so a slow first connect cannot raise an
+			// alert; it drops to 300 ms once everything is online (SetOfflineDelay below).
+			HeartbeatEvery: 50 * time.Millisecond, DecideEvery: 50 * time.Millisecond,
+			BackoffMin: 50 * time.Millisecond, BackoffMax: 200 * time.Millisecond,
+		})
+		sock := fleet.NewSocket(fleet.SocketOptions{
+			Repo: mb.repo, Identity: mb.key, Limiter: auth.NewLoginLimiter(time.Now), Pair: mb.m.Pair, Member: mb.m,
+		})
+		mb.srv = httptest.NewTLSServer(sock.Handler())
+		t.Cleanup(mb.srv.Close)
+		mwg.Add(1)
+		go func() { defer mwg.Done(); mb.m.Run(mctx) }()
+		members[i] = mb
+	}
+
+	cs := open(t)
+	if err := fleetstore.Migrate(ctx, cs.DB, cs.Dialect); err != nil {
+		t.Fatal(err)
+	}
+	ctrlRepo, ctrlKey := fleetstore.NewRepo(cs, nil), testKey(t)
+	startController := func() (*fleet.Controller, func()) {
+		c := fleet.NewController(fleet.ControllerOptions{
+			Repo: ctrlRepo, Identity: ctrlKey, Version: "dev", HTTPClient: client, Events: events.Nop{},
+			Name:       func(context.Context) string { return "home" },
+			BackoffMin: 50 * time.Millisecond, BackoffMax: 200 * time.Millisecond,
+		})
+		cctx, cstop := context.WithCancel(ctx)
+		ran := make(chan struct{})
+		go func() { c.Run(cctx); close(ran) }()
+		var once sync.Once
+		return c, func() { once.Do(func() { cstop(); <-ran }) }
+	}
+	ctrl, stopCtrl := startController()
+	defer func() { stopCtrl() }()
+
+	// Pair alpha first (priority 1), then beta (priority 2).
+	admin := authz.Principal{Kind: authz.PrincipalSession, UserID: "u", Label: "admin"}
+	for i, mb := range members {
+		secret, _, err := fleet.NewPairing(ctx, mb.repo, time.Now(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := fleet.ConnText{URL: mb.srv.URL + "/api/fleet/connect", HostKeyFP: fleet.Fingerprint(mb.key.PublicKey()), Secret: secret}.Encode()
+		inst, err := ctrl.Add(ctx, admin, text, "")
+		if err != nil {
+			t.Fatalf("add %s: %v", mb.name, err)
+		}
+		if inst.Name != mb.name || inst.Priority != i+1 {
+			t.Fatalf("instance %+v", inst)
+		}
+	}
+
+	allUp := func(c *fleet.Controller) func() bool {
+		return func() bool {
+			st := c.Status()
+			if len(st) != 2 {
+				return false
+			}
+			for _, s := range st {
+				if s.State != fleet.StateOnline {
+					return false
+				}
+			}
+			for _, mb := range members {
+				ms := mb.m.Status()
+				if !ms.Connected || len(ms.Peers) != 1 || !ms.Peers[0].Alive {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	waitFor(t, ctx, "both instances online and hearing each other", allUp(ctrl))
+	for _, mb := range members {
+		mb.m.SetOfflineDelay(300 * time.Millisecond)
+	}
+	// A few decide ticks with the short delay while the controller is up: nothing may be raised.
+	time.Sleep(300 * time.Millisecond)
+	if n := members[0].rec.count(events.FleetControllerOffline) + members[1].rec.count(events.FleetControllerOffline); n != 0 {
+		t.Fatalf("controller_offline published %d times while the controller is up", n)
+	}
+
+	// Stop the controller: its connections close, the instances only keep their peer connections.
+	stopCtrl()
+	stopped := time.Now()
+	total := func() int {
+		return members[0].rec.count(events.FleetControllerOffline) + members[1].rec.count(events.FleetControllerOffline)
+	}
+	waitFor(t, ctx, "fleet.controller_offline", func() bool { return total() > 0 })
+	took := time.Since(stopped)
+	// Target: within 2 s (delay 300 ms + one decide tick). 5 s leaves room for a slow runner under -race.
+	if took > 5*time.Second {
+		t.Fatalf("controller_offline after %v", took)
+	}
+	t.Logf("controller_offline published %v after the controller stopped", took.Round(time.Millisecond))
+	// Many more decide ticks and heartbeats: the second instance stays quiet, nobody reports a peer.
+	time.Sleep(500 * time.Millisecond)
+	if n := members[0].rec.count(events.FleetControllerOffline); n != 1 {
+		t.Fatalf("priority 1 published %d controller_offline events, want 1", n)
+	}
+	if n := members[1].rec.count(events.FleetControllerOffline); n != 0 {
+		t.Fatalf("priority 2 published %d controller_offline events, want 0 (it sees priority 1)", n)
+	}
+	for _, mb := range members {
+		if n := mb.rec.count(events.FleetPeerOffline); n != 0 {
+			t.Fatalf("%s reported %d peers offline, but both are alive", mb.name, n)
+		}
+		if !mb.m.Status().ControllerOffline {
+			t.Fatalf("%s does not see the controller offline", mb.name)
+		}
+	}
+
+	// Restart the controller with the same data: it reconnects and the alert is resolved.
+	ctrl, stopCtrl = startController()
+	waitFor(t, ctx, "instances online again", allUp(ctrl))
+	resolved := func() bool {
+		members[0].rec.mu.Lock()
+		defer members[0].rec.mu.Unlock()
+		return slices.Contains(members[0].rec.resolved, events.FleetControllerOffline+"|controller")
+	}
+	waitFor(t, ctx, "fleet.controller_offline resolved", resolved)
+	if n := total(); n != 1 {
+		t.Fatalf("controller_offline published %d times in total, want 1", n)
+	}
+}

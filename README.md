@@ -95,6 +95,7 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Uptime**: monitors, incidents and status pages (see [Uptime monitoring](#uptime-monitoring)). The hosts list shows a status dot per host and the dashboard an uptime card. The monitor list shows the active monitors (all but the paused ones) by default and can group them by the domain or parent domain of their host or target.
 - **Errors**: groups, raw errors and spike incidents (see [Error reporting](#error-reporting)).
 - **Blocked IPs**: blocked addresses and ranges, manual block and unblock, a check field for one address, and the CrowdSec decisions on the **CrowdSec** tab (see [Scanner blocker](#scanner-blocker) and [CrowdSec](#crowdsec)).
+- **Fleet**: npme instances that watch each other and share notification channels and rules (preview, see [Fleet](#fleet-multiple-instances)).
 - **Tokens**: API tokens with scopes and resource grants, and the grants of MCP clients that connected with OAuth (marked "OAuth"; revoke them here, see [Connect with OAuth](#connect-with-oauth)).
 - **Audit log**: who changed what and when.
 - **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), uptime settings (default checks, result retention, ping state), error reporting (spike detection) and scanner blocker settings, security scanning, single sign-on (OIDC), MCP clients (OAuth), CrowdSec, apps (memory guard, build timeout), git builds (timeout, disk and cache limits), the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
@@ -913,6 +914,7 @@ Not in a backup:
 - Runtimes (Node.js, PHP). After a restore npme installs every runtime an app uses again (download and checks as from the Runtimes page) and starts the app once its runtime is ready; until then the app waits. A failed install is logged and written to the app's log; install it on the Runtimes page then.
 - Without the app files option: the app files and app data. A backup keeps the app records, but not what lies in `/data/apps`. After a restore on a new instance, apps whose files are missing are stopped and their versions are marked failed: deploy them again (git sources build again with one click).
 - Older app versions, preview deployments and the app logs.
+- The [fleet](#fleet-multiple-instances) state (roles, pairings, instances, shared copies links); a restore keeps the instance's current fleet state.
 - Sessions (everybody logs in again), the raw uptime check results (the hourly values and incidents are kept), the notification history and send queue (a restored queue would send old messages again), certificate files on disk (npme writes them again from the database), downloaded GeoIP files, build caches and the backup folder itself.
 
 ### Encryption
@@ -1137,6 +1139,74 @@ jq -Rs '{yaml: .}' npme-config.yaml | curl -sS -X POST -H "Authorization: Bearer
 
 The MCP tools `export_config` and `import_config` do the same (see [MCP server](#mcp-server-ai-agents); an MCP request body is at most 1 MiB, so a larger document needs REST); agents should always call `import_config` with `dry_run=true` first.
 
+## Fleet (multiple instances)
+
+**Preview:** Fleet exists only in the image `ghcr.io/niclas3332/nginx-proxy-manager-extended:fleet-test` (built from the branch `fleet-test`), not in a release. Make a backup before you try it. You can go back to `:latest` at any time: the older image ignores the fleet tables and settings, and shared copies stay as normal objects.
+
+Several npme instances (for example one at home and one on a rented server) can watch each other and share their notification setup. One instance is the **Controller**, the others are **Managed instances**. Open **Fleet** (Administration) in the web UI.
+
+- **Controller:** lists its instances with state (Online, Offline, Connecting, Version mismatch), npme version, last contact, round trip and health (nginx running, last reload, free disk space, certificates expiring within 14 days). Per instance: **Rename**, **Move up** / **Move down** (the order is the alert priority, see below), **Reconnect now** and **Remove** (asks the instance to leave when it is online). **Stop being the controller** works only without instances.
+- **Managed instance:** shows the controller (name, key fingerprint, paired since, last contact), the rights of the controller, the other instances it sees, and **Remove controller**. Every page shows a thin banner "Managed by <controller>".
+- **Settings** (both roles): the name of this instance in the fleet and the offline alert delay (1 to 60 minutes, default 3).
+
+An instance has one controller; a controller is never managed itself. This preview covers watching and shared notifications. A merged view of all instances' hosts and lists, shared certificates and deploys through the controller are planned for later.
+
+### Pair an instance
+
+1. On the controller: **Fleet → Make this the controller**.
+2. On the instance: **Fleet → Create connection text**, choose the **Rights of the controller** (default Full admin) and copy the text. The text is valid for 1 hour, works once, and a new text replaces the open one. It can be created only while the instance has no fleet role ("off").
+3. On the controller: **Fleet → Add instance**, paste the text, optionally give a name.
+
+The instance needs an [admin host](#admin-host) with a valid certificate (else 409 `admin_host_required`); the setup wizard creates one. All fleet traffic uses the admin host on the normal HTTPS port (443): the controller connects to `https://<admin domain>/api/fleet/connect` (a WebSocket that carries SSH), and so do the instances among each other. No extra port, no extra capability. These two paths (`/api/fleet/pair` and `/api/fleet/connect`) bypass the admin host's access list, because they log in with SSH keys: the instance accepts only the controller's key and the keys of the other instances of its fleet, and it answers them only while it is managed or a connection text is open (else 404 `fleet_not_open`). The controller checks the instance's key against the fingerprint in the connection text.
+
+An instance that is already managed cannot be paired again (409 `fleet_already_managed`). To move it to another controller, press **Remove controller** on the instance first, then create a new connection text.
+
+Both sides must run the same npme major and minor version. Otherwise the instance shows **Version mismatch** and the controller pushes nothing to it until one of them is updated.
+
+### Rights of the controller
+
+Pairing creates a token of the kind `fleet` on the instance with the chosen preset (Full admin, AI agent or Analytics read-only; presets for one site or app are not possible). It is not shown on the Tokens page and cannot log in anywhere else. Change it on the instance with **Save rights**; **Remove controller** revokes it.
+
+A user or token on the controller acts on an instance with the **intersection** of its own global scopes on the controller and the preset on the instance. Grants limited to single resources (for example a `deploy-site` token for one site) give no rights on other instances. The audit log of the instance records these actions with the actor kind `fleet` and the controller's name and user. The controller can never use a fleet operation on the instance through this connection (403): it cannot change its own rights, the instance's role or its pairing.
+
+### Alerts
+
+The instances and the controller watch each other, so you hear about an outage even when the affected server can no longer send anything.
+
+| ID | Name | Sent by | Severity | Key |
+|---|---|---|---|---|
+| `fleet.instance_offline` | Fleet instance offline | controller | critical | instance ID |
+| `fleet.instance_unhealthy` | Fleet instance problem | controller | warning | instance ID and check (`nginx_down`, `reload_failed`, `disk_low`) |
+| `fleet.controller_offline` | Fleet controller offline | one instance | critical | `controller` |
+| `fleet.peer_offline` | Fleet peer offline | one instance, only while the controller is offline | critical | instance ID |
+
+- **Instance offline:** an instance was not connected for longer than the offline alert delay. If all instances drop within one minute of each other, the controller assumes it lost its own connection: it sends no alerts and records `fleet.controller_connection_lost` in the audit log.
+- **Instance problem:** from the health report every 30 seconds: nginx is not running, the last reload failed or less than 1 GiB is free on the data disk.
+- **Controller offline:** the instances keep a connection to each other (heartbeats every 15 seconds, nothing else: no data and no API access between instances). The controller counts as offline when no instance that this instance can reach has seen it within the delay. Only one instance sends the alert: the one highest in the controller's list among those that see each other; if it drops out, the next one takes over. An instance that lost only its own connection to the controller while another still sees it sends nothing. A network split can give one alert per side.
+- **Peer offline:** while the controller is offline, the instance that sent **Controller offline** also reports instances that stopped answering. An instance it never reached (for example one in another network) is not reported offline.
+- Every alert ends when the problem is over (the connection is back, the check passes). An alert whose message was not sent before that is dropped.
+
+The instances send their alerts through the shared channels and rules (below), so they need no notification setup of their own.
+
+### Shared notifications
+
+The controller copies every notification channel (with its secrets), every rule and every browser push subscription to every instance, together with its Web Push key. So an instance routes its own events (certificate expiring, monitor down, …) like the controller does, and a browser subscribed on the controller also gets the pushes of the instances. Subscribe browsers on the controller. Changes reach the instances within a few seconds and at every reconnect.
+
+- Copies are read-only on the instance (409 `fleet_managed`, badge **Shared by controller**). Change them on the controller.
+- A rule with a host filter keeps only the hosts that exist on the instance (same kind and domains). A rule whose hosts do not exist there is skipped; `GET /api/v1/fleet` on the controller lists it in the field `skipped` of that instance.
+- After **Remove controller** the copies stay as normal local objects, so nothing on the instance stops working.
+
+Backups never contain the fleet tables or the `fleet.*` settings, and a restore keeps the instance's current fleet state. So a restored copy of an instance never connects as the original.
+
+### Limits
+
+- The controller must reach the instance's admin domain. Two instances that cannot reach each other count as unreachable for each other (each decides about the controller alone), and an instance the controller cannot reach cannot be paired.
+- Whoever takes over the controller can act on every instance with the rights of its fleet token and reads the shared notification secrets. Protect the controller like the most important instance, and give instances a smaller preset when the controller does not need full admin.
+
+### REST, scopes, errors
+
+Paths: `GET /api/v1/fleet`, `PUT /api/v1/fleet/settings`, `PUT /api/v1/fleet/role`, `POST /api/v1/fleet/connection-text`, `POST /api/v1/fleet/instances`, `PATCH`/`DELETE /api/v1/fleet/instances/{id}`, `POST /api/v1/fleet/instances/{id}/reconnect`, `PUT`/`DELETE /api/v1/fleet/controller`. All need `settings:write` on all resources; setting the role, creating a connection text and changing or removing the controller also need a login session (not a token). There are no MCP tools for the fleet. Error codes: `fleet_role_in_use` (409, the role cannot change while instances or a controller exist), `fleet_wrong_role` (409), `fleet_conn_text_invalid` (422), `fleet_pairing_invalid` (422, the text is used, expired or replaced), `fleet_host_key_mismatch` (422), `fleet_already_managed` (409), `fleet_unreachable` (502), `fleet_not_open` (404, on the fleet paths of the admin host), `fleet_managed` (409, a shared copy), `fleet_unavailable` (503), `admin_host_required` (409), `name_taken` (409). Audit actions: `fleet.role_changed`, `fleet.pairing_created`, `fleet.paired`, `fleet.instance_added`, `fleet.instance_updated`, `fleet.instance_removed`, `fleet.controller_rights_updated`, `fleet.controller_removed`, `fleet.controller_connection_lost`, `settings.fleet_updated`.
+
 ## Tracking and analytics
 
 nginx sends every HTTP request of every host (and of the default server) as one JSON line to `npme` over a unix socket in `NPME_RUN_DIR`. `npme` stores it in its own analytics tables (prefix `an_`): with SQLite in `<data>/analytics.db`, with PostgreSQL in the same database as the configuration. Stream hosts are not tracked. Turn storage off with `NPME_ANALYTICS=off`; the metrics (below) still count. If the analytics database cannot be opened, `npme` logs an error and keeps running without analytics; the analytics endpoints then answer 503 `analytics_unavailable`.
@@ -1287,6 +1357,10 @@ A rule connects event types, an optional host filter and one or more channels. A
 | `backup.failed` | Backup failed | warning | no | `backup`; `backup:upload` for a failed copy to the remote target (field `stage` = `upload`) |
 | `oauth.client_authorized` | MCP client authorized | warning | no | grant ID |
 | `crowdsec.lapi_unreachable` | CrowdSec not reachable | warning | no | `lapi` |
+| `fleet.instance_offline` | Fleet instance offline | critical | no | instance ID |
+| `fleet.instance_unhealthy` | Fleet instance problem | warning | no | instance ID and check |
+| `fleet.controller_offline` | Fleet controller offline | critical | no | `controller` |
+| `fleet.peer_offline` | Fleet peer offline | critical | no | instance ID |
 
 - **Certificate order failed** covers issuing and renewal. **Certificate expiring** is checked every 6 hours; the **Notifications** card on the **Settings** page sets how many days before expiry it starts (1 to 60, default 14). Let's Encrypt certificates renew about 30 days before expiry, so this event means renewal has failed for weeks. Uploaded certificates are never renewed, so for them it is the main warning. **DNS credential invalid** is sent when a test or a DNS-01 order shows that the DNS provider rejects a credential (fields: credential name, provider, error, tested domain and the certificates that will fail to renew); it ends when the credential works again (see [Certificates and HTTPS](#certificates-and-https)).
 - **Login from a new IP address** is sent when a user signs in from an address that this user has not used before (IPv6: another /64). The first login of a user and the first login after the upgrade are recorded without a message. Addresses unused for 365 days are forgotten.
@@ -1297,6 +1371,7 @@ A rule connects event types, an optional host filter and one or more channels. A
 - **Error spike**, **Error spike ended** and **IP addresses blocked** are described under [Error reporting](#spike-detection-and-incidents) and [Scanner blocker](#event-and-privacy).
 - **MCP client authorized** is sent when an MCP client gets a new grant through OAuth (fields: client name, client ID, kind, redirect host, scopes, expiry). The name is chosen by the client and is not verified; the message marks it as such. Revoke the grant on the Tokens page if you did not approve it. See [Connect with OAuth](#connect-with-oauth).
 - **CrowdSec not reachable** is sent when the syncs with the CrowdSec Local API failed for 5 minutes in a row, or when it rejected the bouncer key. The current blocks stay. The next successful sync ends it. See [CrowdSec](#crowdsec).
+- **Fleet instance offline**, **Fleet instance problem**, **Fleet controller offline** and **Fleet peer offline** are described under [Fleet](#alerts) (preview image only).
 - A host filter only applies to event types that belong to hosts. Other events never match a rule that has a host filter. A rule whose hosts were all deleted matches nothing.
 
 **Repeat:** the first event of a key is sent at once. The same key is sent again only after the rule's repeat time (15 minutes to 30 days, `0` = never; the UI suggests 1 day). In between, the event is stored as suppressed. The repeat time also covers problems that last: while an uptime monitor stays down, the rule sends a reminder ("Still down: …") every repeat time (see [Uptime monitoring](#notifications-1)). When the problem is solved (the next certificate order works, nginx loads a configuration), the key is reset and the next occurrence is sent at once.
