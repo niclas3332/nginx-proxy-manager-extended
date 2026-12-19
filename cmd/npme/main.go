@@ -89,6 +89,19 @@ func main() {
 			fmt.Fprintln(os.Stderr, "reset-admin:", err)
 			os.Exit(1)
 		}
+	case "fleet-reset":
+		// like reset-admin: drop to the data owner first, so the database files never get a root owner
+		if _, err := dropPrivileges(os.Getenv, dataDirEnv(), nil, nil); err != nil {
+			fmt.Fprintln(os.Stderr, "fleet-reset:", err)
+			os.Exit(1)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		err := fleetReset(ctx, os.Getenv, os.Args[2:], os.Stdout)
+		stop()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "fleet-reset:", err)
+			os.Exit(1)
+		}
 	case "backup", "restore":
 		// like reset-admin: in apps mode or with NPME_PUID/NPME_PGID `docker exec` runs as root, and backups, database
 		// and site files must keep the data owner. npme backup --apps keeps the capabilities apps need: it reads the app
@@ -133,7 +146,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: npme <serve|genkey|openapi|healthcheck|reset-admin [--admin-port-only] [--revoke-tokens]|backup [--analytics] [--apps]|"+
+	fmt.Fprintln(os.Stderr, "usage: npme <serve|genkey|openapi|healthcheck|reset-admin [--admin-port-only] [--revoke-tokens]|fleet-reset|backup [--analytics] [--apps]|"+
 		"restore <file> [--analytics] [--yes]|deploy --site <site>|--app <app> <folder|archive>|version>")
 }
 

@@ -114,9 +114,12 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	if err := secretbox.VerifyOrInit(ctx, st, box); err != nil {
 		return fmt.Errorf("verify master key: %w", err)
 	}
-	// Fleet tables run at every start (empty while the role is off); the SSH identity is created once.
-	if err := fleetstore.Migrate(ctx, st.DB, cfg.DBDriver); err != nil {
-		return fmt.Errorf("fleet migrations: %w", err)
+	// The fleet tables exist only while the fleet role is not off (older npme versions cannot restore a backup
+	// with them); role off drops tables left by an older fleet build. The SSH identity is created once.
+	if dropped, err := fleetstore.NewRepo(st, nil).PrepareTables(ctx); err != nil {
+		return fmt.Errorf("fleet tables: %w", err)
+	} else if dropped {
+		log.Info("fleet: dropped the fleet tables (fleet is off)")
 	}
 	fleetIdentity, err := fleet.LoadIdentity(ctx, st, box)
 	if err != nil {

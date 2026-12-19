@@ -393,7 +393,12 @@ func (m *Member) Pair(ctx context.Context, req PairRequest) (PairResponse, error
 		ControllerName: name, ControllerKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))),
 		TokenID: tok.ID, Preset: preset, CreatedAt: now.UTC(),
 	}
-	err = m.o.Repo.PutJSON(ctx, membershipKey, mem)
+	// The fleet tables exist only while the role is not off. Tables left by a pairing that failed below are
+	// dropped at the next start while the role is still off.
+	err = m.o.Repo.EnsureTables(ctx)
+	if err == nil {
+		err = m.o.Repo.PutJSON(ctx, membershipKey, mem)
+	}
 	if err == nil {
 		err = m.o.Repo.DeleteKey(ctx, peersKey)
 	}
@@ -427,8 +432,9 @@ func (m *Member) Pair(ctx context.Context, req PairRequest) (PairResponse, error
 	return resp, nil
 }
 
-// RemoveController ends the membership: it revokes the fleet token, deletes membership and peers, turns
-// shared copies into normal local objects, sets role off and closes every fleet connection.
+// RemoveController ends the membership: it revokes the fleet token (and the tokens it created), turns shared copies
+// into normal local objects, drops the fleet tables, deletes the fleet.* kv keys (membership, peers, role, settings;
+// the identity stays) and closes every fleet connection.
 func (m *Member) RemoveController(ctx context.Context, actor authz.Principal) error {
 	conns, err := m.removeController(ctx, actor)
 	for _, c := range conns {
@@ -438,8 +444,8 @@ func (m *Member) RemoveController(ctx context.Context, actor authz.Principal) er
 }
 
 // removeController does the work of RemoveController and returns the connections to close. It first drops
-// the controller from memory (AuthKey refuses its key at once), then revokes the fleet token, then deletes
-// copies, peers, membership and sets role off. It runs on a context detached from the caller (the leave
+// the controller from memory (AuthKey refuses its key at once), then revokes the fleet token, then drops the fleet
+// tables and the fleet.* kv keys (Reset). It runs on a context detached from the caller (the leave
 // request dies with the controller connection). A retry after a failed step finishes the job: the
 // membership is read from kv when memory has none, and Load revokes fleet tokens left without a membership.
 func (m *Member) removeController(ctx context.Context, actor authz.Principal) ([]*transport.Conn, error) {
@@ -496,16 +502,16 @@ func (m *Member) removeController(ctx context.Context, actor authz.Principal) ([
 	}
 	for _, step := range []func() error{
 		func() error { _, err := m.o.Tokens.RevokeAllFleet(ctx); return err },
-		func() error { return m.o.Repo.DeleteAllCopies(ctx) },
-		func() error { return m.o.Repo.DeleteKey(ctx, peersKey) },
-		func() error { return m.o.Repo.DeleteKey(ctx, membershipKey) },
-		func() error { return m.o.Repo.SetRole(ctx, "off") },
+		// drops the tables first (copies become normal objects), then deletes membership, peers, role (= off) and
+		// settings in one statement, so a failed step leaves the membership for a retry
+		func() error { return m.o.Repo.Reset(ctx, true) },
 	} {
 		if err := step(); err != nil {
 			m.o.Log.Error("fleet: controller removal did not finish; remove the controller again", "error", err)
 			return conns, err
 		}
 	}
+	m.SetOfflineDelay(DefaultOfflineDelay) // the settings are gone
 	m.audit(ctx, actor, "fleet.controller_removed", map[string]any{"controller": mem.ControllerName})
 	m.o.Log.Info("fleet: controller removed; this instance is no longer managed", "controller", mem.ControllerName)
 	return conns, nil

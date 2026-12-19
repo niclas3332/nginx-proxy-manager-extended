@@ -1,5 +1,7 @@
 // Package fleetstore stores the fleet state (instances, synchronized copies, role) in tables prefixed fleet_,
-// migrated by its own goose set.
+// migrated by its own goose set. The tables exist only while the role is not off (EnsureTables when the role leaves
+// off, Reset when it returns to off), so a database of an instance that never used the fleet, or left it, has no
+// fleet table and older npme versions can back it up and restore it. Reads treat missing tables as empty.
 package fleetstore
 
 import (
@@ -29,7 +31,10 @@ const gooseTable = "fleet_goose_db_version"
 // ErrNotFound is returned when an instance does not exist.
 var ErrNotFound = errors.New("not found")
 
-// Migrate applies the fleet migrations. It is safe to call at every start.
+// Tables are the fleet tables, children first (DropTables drops them in this order).
+var Tables = []string{"fleet_copies", "fleet_instances", gooseTable}
+
+// Migrate applies the fleet migrations (creates the tables). It is safe to call again.
 func Migrate(ctx context.Context, db *sql.DB, d config.DBDriver) error {
 	var gd database.Dialect
 	switch d {
@@ -63,7 +68,7 @@ type Instance struct {
 	ID         string
 	Name       string
 	URL        string
-	HostKey    string // ssh authorized_keys line
+	HostKey    string // SHA256 fingerprint of the instance's SSH host key
 	Priority   int
 	CreatedAt  time.Time
 	LastSeenAt time.Time
@@ -107,9 +112,135 @@ func scanInstance(sc interface{ Scan(...any) error }) (Instance, error) {
 	return i, nil
 }
 
+// EnsureTables creates the fleet tables (or applies newer fleet migrations).
+func (r *Repo) EnsureTables(ctx context.Context) error {
+	return Migrate(ctx, r.s.DB, r.s.Dialect)
+}
+
+// DropTables drops every fleet table, the goose table fleet_goose_db_version included. Missing tables are fine.
+func (r *Repo) DropTables(ctx context.Context) error {
+	for _, t := range Tables {
+		if _, err := r.s.DB.ExecContext(ctx, "DROP TABLE IF EXISTS "+t); err != nil {
+			return fmt.Errorf("drop %s: %w", t, err)
+		}
+	}
+	return nil
+}
+
+// TablesExist reports whether the fleet table fleet_instances exists.
+func (r *Repo) TablesExist(ctx context.Context) (bool, error) {
+	return tableExists(ctx, r.s, "fleet_instances")
+}
+
+// FleetTables returns the names of every table with the prefix fleet_ (for checks and tests).
+func FleetTables(ctx context.Context, s *store.Store) ([]string, error) {
+	q := `SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'fleet\_%' ESCAPE '\' ORDER BY name`
+	if s.Dialect == config.DriverPostgres {
+		q = `SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_name LIKE 'fleet\_%' ESCAPE '\' ORDER BY table_name`
+	}
+	rows, err := s.DB.QueryContext(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func tableExists(ctx context.Context, s *store.Store, name string) (bool, error) {
+	q := "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?"
+	if s.Dialect == config.DriverPostgres {
+		q = "SELECT count(*) FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?"
+	}
+	var n int
+	if err := s.DB.QueryRowContext(ctx, s.Rebind(q), name).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// missing reports whether err comes from a query on fleet tables that do not exist (role off): the caller treats
+// that as empty. Only for queries on r.s.DB, never inside a transaction (SQLite has one connection).
+func (r *Repo) missing(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	ok, cerr := r.TablesExist(ctx)
+	return cerr == nil && !ok
+}
+
+// PrepareTables runs at start, before anything reads the fleet tables. A role other than off creates the tables or
+// applies newer fleet migrations. Role off without a membership drops fleet tables left by an older fleet build
+// (which created them at every start) or by a pairing that failed; dropped reports that.
+func (r *Repo) PrepareTables(ctx context.Context) (dropped bool, err error) {
+	role, err := r.Role(ctx)
+	if err != nil {
+		return false, err
+	}
+	if role != "off" {
+		return false, r.EnsureTables(ctx)
+	}
+	if _, member, err := r.s.KVGet(ctx, membershipKey); err != nil || member {
+		return false, err
+	}
+	left, err := FleetTables(ctx, r.s)
+	if err != nil || len(left) == 0 {
+		return false, err
+	}
+	return true, r.DropTables(ctx)
+}
+
+const membershipKey = "fleet.membership"
+
+// IdentityKey is the kv key of the instance's SSH identity (see fleet.LoadIdentity).
+const IdentityKey = "fleet.identity"
+
+// Reset returns the instance to "no fleet": it drops every fleet table and deletes every fleet.* kv key (the role
+// too; a missing role is off). keepIdentity keeps fleet.identity, which a running npme holds in memory. The tables
+// are dropped first, so a failed Reset leaves the kv state (role, membership) for a retry.
+func (r *Repo) Reset(ctx context.Context, keepIdentity bool) error {
+	if err := r.DropTables(ctx); err != nil {
+		return err
+	}
+	q := `DELETE FROM kv WHERE key LIKE 'fleet.%'`
+	args := []any{}
+	if keepIdentity {
+		q += " AND key <> ?"
+		args = append(args, IdentityKey)
+	}
+	if _, err := r.s.DB.ExecContext(ctx, r.s.Rebind(q), args...); err != nil {
+		return fmt.Errorf("delete the fleet settings: %w", err)
+	}
+	return nil
+}
+
+// ResetIf runs Reset(keepIdentity = true) only while the role is still from (a compare-and-set like SetRoleIf).
+func (r *Repo) ResetIf(ctx context.Context, from string) error {
+	roleMu.Lock()
+	defer roleMu.Unlock()
+	cur, err := r.Role(ctx)
+	if err != nil {
+		return err
+	}
+	if cur != from {
+		return ErrRoleChanged
+	}
+	return r.Reset(ctx, true)
+}
+
 // ListInstances returns all instances ordered by priority, then name.
 func (r *Repo) ListInstances(ctx context.Context) ([]Instance, error) {
 	rows, err := r.s.DB.QueryContext(ctx, "SELECT "+instanceCols+" FROM fleet_instances ORDER BY priority, name")
+	if r.missing(ctx, err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +259,7 @@ func (r *Repo) ListInstances(ctx context.Context) ([]Instance, error) {
 // GetInstance returns the instance or ErrNotFound.
 func (r *Repo) GetInstance(ctx context.Context, id string) (Instance, error) {
 	i, err := scanInstance(r.s.DB.QueryRowContext(ctx, r.s.Rebind("SELECT "+instanceCols+" FROM fleet_instances WHERE id = ?"), id))
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) || r.missing(ctx, err) {
 		return Instance{}, ErrNotFound
 	}
 	return i, err
@@ -166,6 +297,9 @@ func (r *Repo) DeleteInstance(ctx context.Context, id string) error {
 func (r *Repo) TouchInstance(ctx context.Context, id string, seenAt time.Time, version string) error {
 	res, err := r.s.DB.ExecContext(ctx, r.s.Rebind("UPDATE fleet_instances SET last_seen_at = ?, version = ? WHERE id = ?"),
 		seenAt.UnixMilli(), version, id)
+	if r.missing(ctx, err) {
+		return ErrNotFound
+	}
 	return affected(res, err)
 }
 
@@ -189,6 +323,9 @@ func (r *Repo) DB() hosts.DBTX { return r.s.DB }
 // ListCopies returns the copies of kind.
 func (r *Repo) ListCopies(ctx context.Context, kind string) ([]Copy, error) {
 	rows, err := r.s.DB.QueryContext(ctx, r.s.Rebind("SELECT kind, local_id, origin_id, hash FROM fleet_copies WHERE kind = ? ORDER BY origin_id"), kind)
+	if r.missing(ctx, err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +360,7 @@ func (r *Repo) CopyByLocal(ctx context.Context, kind, localID string) (Copy, boo
 	var c Copy
 	err := r.s.DB.QueryRowContext(ctx, r.s.Rebind("SELECT kind, local_id, origin_id, hash FROM fleet_copies WHERE kind = ? AND local_id = ?"),
 		kind, localID).Scan(&c.Kind, &c.LocalID, &c.OriginID, &c.Hash)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) || r.missing(ctx, err) {
 		return Copy{}, false, nil
 	}
 	if err != nil {
@@ -232,9 +369,12 @@ func (r *Repo) CopyByLocal(ctx context.Context, kind, localID string) (Copy, boo
 	return c, true, nil
 }
 
-// DeleteAllCopies removes every copy row.
+// DeleteAllCopies removes every copy row (none when the tables do not exist).
 func (r *Repo) DeleteAllCopies(ctx context.Context) error {
 	_, err := r.s.DB.ExecContext(ctx, "DELETE FROM fleet_copies")
+	if r.missing(ctx, err) {
+		return nil
+	}
 	return err
 }
 

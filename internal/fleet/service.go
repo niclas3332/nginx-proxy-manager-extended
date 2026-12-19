@@ -164,7 +164,26 @@ func (s *Service) SetRole(ctx context.Context, actor authz.Principal, role strin
 	if dry {
 		return nil
 	}
-	if err := s.o.Repo.SetRoleIf(ctx, cur, role); err != nil {
+	if role == RoleOff {
+		// Back to off: drop the fleet tables and the fleet.* kv keys (the identity stays), so an older npme can
+		// back up and restore this database again.
+		err = s.o.Repo.ResetIf(ctx, cur)
+		if err == nil {
+			s.resetDelay()
+		}
+	} else {
+		// The fleet tables exist only while the role is not off.
+		if err = s.o.Repo.EnsureTables(ctx); err == nil {
+			err = s.o.Repo.SetRoleIf(ctx, cur, role)
+		}
+		if err == nil && s.o.Controller != nil {
+			// a Reset since the last settings update may have left another delay in memory
+			if st, serr := s.Settings(ctx); serr == nil {
+				s.o.Controller.SetOfflineDelay(time.Duration(st.OfflineDelayMinutes) * time.Minute)
+			}
+		}
+	}
+	if err != nil {
 		if errors.Is(err, fleetstore.ErrRoleChanged) {
 			return fmt.Errorf("%w: the role changed meanwhile, try again", ErrRoleInUse)
 		}
@@ -172,6 +191,16 @@ func (s *Service) SetRole(ctx context.Context, actor authz.Principal, role strin
 	}
 	s.audit(ctx, actor, "fleet.role_changed", map[string]any{"from": cur, "to": role})
 	return nil
+}
+
+// resetDelay applies the default offline delay after a Reset deleted the settings.
+func (s *Service) resetDelay() {
+	if s.o.Controller != nil {
+		s.o.Controller.SetOfflineDelay(DefaultOfflineDelay)
+	}
+	if s.o.Member != nil {
+		s.o.Member.SetOfflineDelay(DefaultOfflineDelay)
+	}
 }
 
 // Settings returns the stored settings with defaults.
