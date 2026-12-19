@@ -5,15 +5,6 @@ import (
 	"strings"
 )
 
-// cachedOpIDs are the operations whose answers the controller caches (spec §7.1). Task 2 replaces this list with
-// CachedOps.
-var cachedOpIDs = []string{
-	"get-security-overview", "list-access-lists", "list-apps", "list-builds", "list-certificates",
-	"list-dns-credentials", "list-error-incidents", "list-git-sources", "list-hosts", "list-networks",
-	"list-notification-channels", "list-notification-rules", "list-proxy-profiles", "list-scanner-blocks",
-	"list-sites", "list-status-pages", "list-uptime-monitors",
-}
-
 // opsPrefixes maps path prefixes to the cached lists a successful write below them changes. A prefix ending in "/"
 // matches every path that starts with it; any other prefix matches itself and the paths below it ("<prefix>/…").
 var opsPrefixes = []struct {
@@ -63,7 +54,7 @@ func ListsForPath(path string) []string {
 	}
 	ops := opsPrefixes[best].ops
 	if ops == nil {
-		ops = cachedOpIDs
+		ops = cachedOpIDs()
 	}
 	out := slices.Clone(ops)
 	slices.Sort(out)

@@ -48,6 +48,9 @@ func TestResetLeavesNoFleetSchema(t *testing.T) {
 		if err := s.KVSet(ctx, "other.key", "1"); err != nil {
 			t.Fatal(err)
 		}
+		if err := r.PutCache(ctx, fleetstore.CacheRow{InstanceID: "i1", Operation: "list-hosts", Body: "[]", ETag: `"e"`, FetchedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
 
 		if err := r.Reset(ctx, true); err != nil {
 			t.Fatal(err)
@@ -76,6 +79,16 @@ func TestResetLeavesNoFleetSchema(t *testing.T) {
 		}
 		if err := r.DeleteAllCopies(ctx); err != nil {
 			t.Fatal(err)
+		}
+		// a cache fetch that ends after the tables were dropped writes nothing and logs no error
+		if l, err := r.ListCache(ctx); err != nil || len(l) != 0 {
+			t.Fatalf("ListCache = %v, %v", l, err)
+		}
+		if err := r.PutCache(ctx, fleetstore.CacheRow{InstanceID: "i1", Operation: "list-hosts", Body: "[]", ETag: `"e"`, FetchedAt: time.Now()}); err != nil {
+			t.Fatalf("PutCache without tables: %v", err)
+		}
+		if err := r.DeleteCache(ctx, "i1"); err != nil {
+			t.Fatalf("DeleteCache without tables: %v", err)
 		}
 
 		if err := r.Reset(ctx, false); err != nil { // twice is fine; now without the identity
@@ -114,7 +127,7 @@ func TestPrepareTables(t *testing.T) {
 		if _, err := r.PrepareTables(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if tables, _ := fleetstore.FleetTables(ctx, s); len(tables) != 3 {
+		if tables, _ := fleetstore.FleetTables(ctx, s); len(tables) != len(fleetstore.Tables) {
 			t.Fatalf("controller tables: %v", tables)
 		}
 	})

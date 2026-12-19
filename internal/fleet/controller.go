@@ -98,6 +98,9 @@ type ControllerOptions struct {
 	// Name returns this controller's display name (sent at pairing).
 	Name   func(ctx context.Context) string
 	Shares ShareSource // may be nil: nothing is shared
+	// Cache keeps the lists of every instance (nil = no cache). Run loads it first; the lists are refreshed after
+	// every connect, on changed notices and every TouchEvery.
+	Cache *Cache
 	// HTTPClient is used for pairing and the WebSocket dial; nil = TLS verified, env proxies.
 	HTTPClient *http.Client
 
@@ -233,6 +236,11 @@ func (c *Controller) audit(ctx context.Context, actor authz.Principal, action, i
 // Run starts a connection loop for every stored instance and evaluates outages until ctx ends. It returns
 // after every goroutine it started has stopped.
 func (c *Controller) Run(ctx context.Context) {
+	if c.o.Cache != nil {
+		if err := c.o.Cache.Load(ctx); err != nil {
+			c.o.Log.Error("fleet: load the cached lists", "error", err)
+		}
+	}
 	c.mu.Lock()
 	c.running, c.runCtx = true, ctx
 	c.mu.Unlock()
@@ -262,6 +270,20 @@ func (c *Controller) Run(ctx context.Context) {
 	c.running = false
 	c.mu.Unlock()
 	c.wg.Wait()
+	if c.o.Cache != nil {
+		c.o.Cache.stop()
+	}
+}
+
+// refreshLists starts a refresh of the instance's cached lists (nil ops = all) without waiting for it.
+func (c *Controller) refreshLists(id string, ops []string) {
+	if c.o.Cache == nil {
+		return
+	}
+	if ops == nil {
+		ops = cachedOpIDs()
+	}
+	c.o.Cache.refreshAsync(id, ops)
 }
 
 func (c *Controller) startLocked(inst fleetstore.Instance) {
@@ -363,10 +385,11 @@ func (c *Controller) serve(ctx context.Context, w *worker, conn *transport.Conn)
 	cctx, ccancel := context.WithCancel(ctx)
 	var cwg sync.WaitGroup
 	healthCh := make(chan Health)
+	id := c.instance(w).ID
 	cwg.Add(1)
 	go func() {
 		defer cwg.Done()
-		c.acceptNotices(cctx, conn, healthCh, &cwg)
+		c.acceptNotices(cctx, conn, id, healthCh, &cwg)
 	}()
 	rt := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
@@ -377,7 +400,7 @@ func (c *Controller) serve(ctx context.Context, w *worker, conn *transport.Conn)
 	push := &peerPush{ctx: cctx}
 	c.mu.Lock()
 	w.conn, w.rt, w.push, w.state = conn, rt, push, StateConnecting
-	id, name := w.inst.ID, w.inst.Name
+	name := w.inst.Name
 	c.mu.Unlock()
 	c.o.Log.Info("fleet: instance connected", "instance", name)
 
@@ -430,6 +453,8 @@ func (c *Controller) serve(ctx context.Context, w *worker, conn *transport.Conn)
 	if first != nil {
 		c.applyHealth(w, *first)
 	}
+	// every list right after a connect; a version mismatch only blocks writes, its lists are read too
+	c.refreshLists(id, nil)
 
 	touch := time.NewTicker(c.o.TouchEvery)
 	defer touch.Stop()
@@ -446,6 +471,7 @@ func (c *Controller) serve(ctx context.Context, w *worker, conn *transport.Conn)
 			if c.resyncDue(w) {
 				startSync()
 			}
+			c.refreshLists(id, nil)
 		case h := <-healthCh:
 			c.applyHealth(w, h)
 			if h.Version != "" && h.Version != version {
@@ -530,9 +556,10 @@ func (c *Controller) touch(ctx context.Context, w *worker, version string) {
 	c.mu.Unlock()
 }
 
-// acceptNotices accepts the notice channels the instance opens and forwards their health reports. Every other
-// channel type is refused. It returns when the connection ends.
-func (c *Controller) acceptNotices(ctx context.Context, conn *transport.Conn, healthCh chan<- Health, wg *sync.WaitGroup) {
+// acceptNotices accepts the notice channels the instance opens, forwards their health reports and starts a refresh
+// of the lists a changed notice names (unknown operations are dropped). Every other channel type is refused. It
+// returns when the connection ends.
+func (c *Controller) acceptNotices(ctx context.Context, conn *transport.Conn, id string, healthCh chan<- Health, wg *sync.WaitGroup) {
 	for nc := range conn.Channels() {
 		if nc.ChannelType() != transport.ChanNotice {
 			_ = nc.Reject(ssh.Prohibited, "channel type not allowed")
@@ -551,7 +578,14 @@ func (c *Controller) acceptNotices(ctx context.Context, conn *transport.Conn, he
 			sc.Buffer(make([]byte, 0, 4096), maxNoticeLine)
 			for sc.Scan() {
 				var n Notice
-				if json.Unmarshal(sc.Bytes(), &n) != nil || n.Type != NoticeHealth || n.Health == nil {
+				if json.Unmarshal(sc.Bytes(), &n) != nil {
+					continue
+				}
+				if n.Type == NoticeChanged && len(n.Operations) > 0 {
+					c.refreshLists(id, n.Operations)
+					continue
+				}
+				if n.Type != NoticeHealth || n.Health == nil {
 					continue
 				}
 				select {
@@ -659,21 +693,26 @@ func (c *Controller) tick(ctx context.Context, o *outageTracker) {
 	}
 }
 
+// statusLocked returns the live state of w; c.mu is held.
+func statusLocked(w *worker) InstanceStatus {
+	st := InstanceStatus{Instance: w.inst, State: w.state, Since: w.since}
+	if w.conn != nil {
+		st.RTT = w.conn.RTT()
+	}
+	if w.health != nil {
+		h := *w.health
+		st.Health = &h
+	}
+	st.Skipped = slices.Clone(w.skipped)
+	return st
+}
+
 // Status returns the live state of every instance, ordered by priority, then name.
 func (c *Controller) Status() []InstanceStatus {
 	c.mu.Lock()
 	out := make([]InstanceStatus, 0, len(c.workers))
 	for _, w := range c.workers {
-		st := InstanceStatus{Instance: w.inst, State: w.state, Since: w.since}
-		if w.conn != nil {
-			st.RTT = w.conn.RTT()
-		}
-		if w.health != nil {
-			h := *w.health
-			st.Health = &h
-		}
-		st.Skipped = slices.Clone(w.skipped)
-		out = append(out, st)
+		out = append(out, statusLocked(w))
 	}
 	c.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
@@ -683,6 +722,20 @@ func (c *Controller) Status() []InstanceStatus {
 		return out[i].Name < out[j].Name
 	})
 	return out
+}
+
+// Lookup returns the live state of the instance. connected is false until the instance sent its first health
+// report on a connection (state connecting); compatible (same major.minor) is known only while connected. ok is
+// false when the instance has no connection loop (unknown ID, removed, or Run has not started).
+func (c *Controller) Lookup(id string) (st InstanceStatus, compatible, connected bool, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w := c.workers[id]
+	if w == nil {
+		return InstanceStatus{}, false, false, false
+	}
+	connected = w.conn != nil && (w.state == StateOnline || w.state == StateVersionMismatch)
+	return statusLocked(w), connected && w.compatible, connected, true
 }
 
 // Reconnect drops the current connection of the instance (if any) and dials again at once.
@@ -1052,6 +1105,9 @@ func (c *Controller) Remove(ctx context.Context, actor authz.Principal, id strin
 	}
 	if err := c.o.Repo.DeleteInstance(ctx, id); err != nil {
 		return err
+	}
+	if c.o.Cache != nil {
+		c.o.Cache.Forget(ctx, id)
 	}
 	c.o.Events.Resolve(events.FleetInstanceOffline, id)
 	for _, check := range checkOrder {

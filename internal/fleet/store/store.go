@@ -32,7 +32,7 @@ const gooseTable = "fleet_goose_db_version"
 var ErrNotFound = errors.New("not found")
 
 // Tables are the fleet tables, children first (DropTables drops them in this order).
-var Tables = []string{"fleet_copies", "fleet_instances", gooseTable}
+var Tables = []string{"fleet_cache", "fleet_copies", "fleet_instances", gooseTable}
 
 // Migrate applies the fleet migrations (creates the tables). It is safe to call again.
 func Migrate(ctx context.Context, db *sql.DB, d config.DBDriver) error {
@@ -372,6 +372,59 @@ func (r *Repo) CopyByLocal(ctx context.Context, kind, localID string) (Copy, boo
 // DeleteAllCopies removes every copy row (none when the tables do not exist).
 func (r *Repo) DeleteAllCopies(ctx context.Context) error {
 	_, err := r.s.DB.ExecContext(ctx, "DELETE FROM fleet_copies")
+	if r.missing(ctx, err) {
+		return nil
+	}
+	return err
+}
+
+// CacheRow is the stored answer of one cached list of an instance (the controller's cache, see fleet.Cache).
+// ParamsKey is the fixed query of the operation.
+type CacheRow struct {
+	InstanceID, Operation, ParamsKey, Body, ETag string
+	FetchedAt                                    time.Time
+}
+
+// PutCache inserts or replaces the row of (instance, operation, params key). Without the fleet tables (role off) it
+// writes nothing and returns nil: a fetch may end after the tables were dropped.
+func (r *Repo) PutCache(ctx context.Context, c CacheRow) error {
+	_, err := r.s.DB.ExecContext(ctx, r.s.Rebind(`INSERT INTO fleet_cache (instance_id, operation, params_key, body, etag, fetched_at)
+VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT (instance_id, operation, params_key) DO UPDATE SET body = excluded.body, etag = excluded.etag, fetched_at = excluded.fetched_at`),
+		c.InstanceID, c.Operation, c.ParamsKey, c.Body, c.ETag, c.FetchedAt.UnixMilli())
+	if r.missing(ctx, err) {
+		return nil
+	}
+	return err
+}
+
+// ListCache returns every cache row ordered by instance, operation and params key (none without the tables).
+func (r *Repo) ListCache(ctx context.Context) ([]CacheRow, error) {
+	rows, err := r.s.DB.QueryContext(ctx, `SELECT instance_id, operation, params_key, body, etag, fetched_at FROM fleet_cache
+ORDER BY instance_id, operation, params_key`)
+	if r.missing(ctx, err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []CacheRow
+	for rows.Next() {
+		var c CacheRow
+		var at int64
+		if err := rows.Scan(&c.InstanceID, &c.Operation, &c.ParamsKey, &c.Body, &c.ETag, &at); err != nil {
+			return nil, err
+		}
+		c.FetchedAt = time.UnixMilli(at).UTC()
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// DeleteCache removes every cache row of the instance (nothing to do without the tables).
+func (r *Repo) DeleteCache(ctx context.Context, instanceID string) error {
+	_, err := r.s.DB.ExecContext(ctx, r.s.Rebind("DELETE FROM fleet_cache WHERE instance_id = ?"), instanceID)
 	if r.missing(ctx, err) {
 		return nil
 	}

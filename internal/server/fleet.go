@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -57,9 +58,16 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		delay = time.Duration(st.OfflineDelayMinutes) * time.Minute
 	}
 
-	ctrl := fleet.NewController(fleet.ControllerOptions{
+	var ctrl *fleet.Controller // set below, before the controller runs (only it calls Do)
+	cache := fleet.NewCache(fleet.CacheOptions{
+		Repo: repo, Now: d.now, Log: d.log,
+		Do: func(ctx context.Context, id string, req *http.Request) (*http.Response, error) {
+			return ctrl.Do(ctx, id, req)
+		},
+	})
+	ctrl = fleet.NewController(fleet.ControllerOptions{
 		Repo: repo, Identity: d.identity, Events: d.notify, Audit: d.audit, Now: d.now, Log: d.log,
-		Version: version.Version, Name: name, OfflineDelay: delay,
+		Version: version.Version, Name: name, OfflineDelay: delay, Cache: cache,
 		Shares: fleet.NewNotifyShareSource(d.notify, fleet.HostKeysFunc(d.proxy), d.identity),
 	})
 	applier := fleet.NewShareApplier(fleet.ShareApplierOptions{

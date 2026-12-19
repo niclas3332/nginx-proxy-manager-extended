@@ -14,8 +14,8 @@ func TestListsForPath(t *testing.T) {
 			t.Fatalf("%s: %v, want nil", p, got)
 		}
 	}
-	if got := ListsForPath("/api/v1/config/import"); len(got) != len(cachedOpIDs) {
-		t.Fatalf("config import: %d ops, want %d", len(got), len(cachedOpIDs))
+	if got := ListsForPath("/api/v1/config/import"); len(got) != len(CachedOps) {
+		t.Fatalf("config import: %d ops, want %d", len(got), len(CachedOps))
 	}
 	if got := ListsForPath("/api/hooks/git/abc"); !slices.Equal(got, []string{"list-builds"}) {
 		t.Fatalf("webhook: %v", got)

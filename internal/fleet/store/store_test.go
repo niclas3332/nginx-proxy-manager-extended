@@ -30,7 +30,7 @@ func TestMigrateTwice(t *testing.T) {
 			t.Fatalf("migrate %d: %v", i, err)
 		}
 	}
-	for _, n := range []string{"fleet_instances", "fleet_copies", "fleet_goose_db_version"} {
+	for _, n := range []string{"fleet_instances", "fleet_copies", "fleet_cache", "fleet_goose_db_version"} {
 		var c int
 		if err := s.DB.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, n).Scan(&c); err != nil || c != 1 {
 			t.Fatalf("table %s missing (n=%d err=%v)", n, c, err)
@@ -119,5 +119,36 @@ func TestCopiesAndKV(t *testing.T) {
 	}
 	if ok, _ := r.GetJSON(ctx, "fleet.settings", &out); ok {
 		t.Fatal("key still there")
+	}
+}
+
+func TestCacheRows(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	if err := fleetstore.Migrate(ctx, s.DB, s.Dialect); err != nil {
+		t.Fatal(err)
+	}
+	r := fleetstore.NewRepo(s, time.Now)
+	at := time.UnixMilli(1_700_000_000_000).UTC()
+	row := fleetstore.CacheRow{InstanceID: "i1", Operation: "list-builds", ParamsKey: "limit=200", Body: `{"a":1}`, ETag: `"e1"`, FetchedAt: at}
+	if err := r.PutCache(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	row.Body, row.ETag = `{"a":2}`, `"e2"`
+	if err := r.PutCache(ctx, row); err != nil { // upsert
+		t.Fatal(err)
+	}
+	if err := r.PutCache(ctx, fleetstore.CacheRow{InstanceID: "i2", Operation: "list-hosts", Body: "[]", ETag: `"x"`, FetchedAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.ListCache(ctx)
+	if err != nil || len(got) != 2 || got[0] != row {
+		t.Fatalf("list = %+v, %v", got, err)
+	}
+	if err := r.DeleteCache(ctx, "i1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.ListCache(ctx); len(got) != 1 || got[0].InstanceID != "i2" {
+		t.Fatalf("after delete: %+v", got)
 	}
 }

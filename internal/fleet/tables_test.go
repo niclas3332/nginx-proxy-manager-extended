@@ -40,7 +40,7 @@ func TestControllerRoleTables(t *testing.T) {
 	if err := svc.SetRole(ctx, actor, fleet.RoleController, false); err != nil {
 		t.Fatal(err)
 	}
-	if got := fleetTables(t, s); len(got) != 3 {
+	if got := fleetTables(t, s); len(got) != len(fleetstore.Tables) {
 		t.Fatalf("tables as controller: %v", got)
 	}
 	name := "home"
@@ -89,7 +89,7 @@ func TestManagedRoleTables(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("pair: HTTP %d", res.StatusCode)
 	}
-	if got := fleetTables(t, s); len(got) != 3 {
+	if got := fleetTables(t, s); len(got) != len(fleetstore.Tables) {
 		t.Fatalf("tables when managed: %v", got)
 	}
 	if err := m.RemoveController(ctx, authz.Principal{Kind: authz.PrincipalSystem, Label: "test"}); err != nil {
