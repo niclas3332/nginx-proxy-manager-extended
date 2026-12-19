@@ -1,0 +1,885 @@
+package fleet
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/transport"
+)
+
+const (
+	membershipKey = "fleet.membership"
+	peersKey      = "fleet.peers"
+	defaultPreset = "full-admin"
+
+	defaultHeartbeatEvery = 15 * time.Second
+	defaultDecideEvery    = 5 * time.Second
+	defaultHealthEvery    = 30 * time.Second
+	defaultHealthPoll     = 5 * time.Second
+	noticeOpenTimeout     = 15 * time.Second
+	noticeWriteTimeout    = 15 * time.Second
+	leaveCloseDelay       = time.Second
+	loadTimeout           = 5 * time.Second
+	maxPeersBody          = 1 << 20
+	maxPeers              = 1000
+	maxPeerField          = 200
+)
+
+// ErrNotManaged: the instance has no controller.
+var ErrNotManaged = errors.New("fleet: this instance is not managed")
+
+// MemberOptions configures a Member. Zero timings use the defaults.
+type MemberOptions struct {
+	Repo     *fleetstore.Repo
+	Identity ssh.Signer
+	Tokens   *authz.Tokens
+	// API is the REST handler for requests from the controller; it can also be set later with SetAPI.
+	API http.Handler
+	// WithPrincipal marks a request context as authenticated (api.WithInProcessPrincipal).
+	WithPrincipal func(context.Context, authz.Principal) context.Context
+	Events        events.Publisher
+	Audit         *audit.Logger
+	Now           func() time.Time
+	Log           *slog.Logger
+	Version       string
+	// Name returns this instance's display name (sent at pairing; the controller may rename it).
+	Name func(ctx context.Context) string
+	// AdminUserID returns the user the fleet token is created for.
+	AdminUserID func(ctx context.Context) (string, error)
+	// Health returns the current health report; Version is filled in when empty.
+	Health func(ctx context.Context) Health
+	// HTTPClient is used for the WebSocket dial to peers; nil = TLS verified, env proxies.
+	HTTPClient *http.Client
+
+	OfflineDelay   time.Duration // before fleet.controller_offline; default 3 min
+	HeartbeatEvery time.Duration // peer heartbeats; default 15 s
+	AliveWindow    time.Duration // a peer heard within this window is alive; default 45 s
+	DecideEvery    time.Duration // alert decision; default 5 s
+	HealthEvery    time.Duration // health report even without a change; default 30 s
+	HealthPoll     time.Duration // how often the health is read to send changes; default 5 s
+	BackoffMin     time.Duration // first peer redial delay; default 1 s
+	BackoffMax     time.Duration // default 60 s
+	StableAfter    time.Duration // a peer connection up this long resets the backoff; default 30 s
+}
+
+// Heartbeat is one JSON line on a peer channel (§8.5). Times are unix ms of the sender's clock;
+// ControllerSeenAt 0 = never.
+type Heartbeat struct {
+	From             string   `json:"from"`
+	ControllerSeenAt int64    `json:"controller_seen_at"`
+	Sees             []string `json:"sees"`
+	At               int64    `json:"at"`
+}
+
+// Member is the managed-instance side of the fleet: it accepts the controller connection, sends health
+// reports, keeps heartbeat connections to the other instances and raises the controller/peer offline alerts.
+type Member struct {
+	o        MemberOptions
+	mux      *http.ServeMux
+	selfFP   string
+	changed  chan struct{} // membership or peers changed; Run re-syncs its peer dialers
+	baseCtx  context.Context
+	baseStop context.CancelFunc
+
+	opMu sync.Mutex // serializes Pair, peers updates, removal and the alert decision
+
+	mu         sync.Mutex
+	api        http.Handler
+	loaded     bool
+	start      time.Time
+	delay      time.Duration
+	mem        *Membership
+	ctrlKey    []byte // wire form of the controller key
+	peers      []Peer
+	peerByFP   map[string]string // fingerprint → peer id (self excluded)
+	selfID     string
+	selfPrio   int
+	ctrlConns  map[*transport.Conn]struct{}
+	ctrlSeen   time.Time // last contact with the controller (zero = never)
+	peerConns  map[*transport.Conn]peerConnInfo
+	heard      map[string]PeerState
+	last       Decision
+	pubOffline bool
+	pubPeers   map[string]bool
+}
+
+type peerConnInfo struct{ id, fp string }
+
+// NewMember returns a Member; Run starts its background work.
+func NewMember(o MemberOptions) *Member {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	if o.Events == nil {
+		o.Events = events.Nop{}
+	}
+	if o.WithPrincipal == nil {
+		o.WithPrincipal = func(ctx context.Context, _ authz.Principal) context.Context { return ctx }
+	}
+	def := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&o.OfflineDelay, DefaultOfflineDelay)
+	def(&o.HeartbeatEvery, defaultHeartbeatEvery)
+	def(&o.AliveWindow, DefaultAliveWindow)
+	def(&o.DecideEvery, defaultDecideEvery)
+	def(&o.HealthEvery, defaultHealthEvery)
+	def(&o.HealthPoll, defaultHealthPoll)
+	def(&o.BackoffMin, defaultBackoffMin)
+	def(&o.BackoffMax, defaultBackoffMax)
+	def(&o.StableAfter, defaultStableAfter)
+
+	base, stop := context.WithCancel(context.Background())
+	m := &Member{
+		o: o, changed: make(chan struct{}, 1), baseCtx: base, baseStop: stop,
+		api: o.API, start: o.Now(), delay: o.OfflineDelay,
+		peerByFP: map[string]string{}, ctrlConns: map[*transport.Conn]struct{}{},
+		peerConns: map[*transport.Conn]peerConnInfo{}, heard: map[string]PeerState{}, pubPeers: map[string]bool{},
+	}
+	if o.Identity != nil {
+		m.selfFP = Fingerprint(o.Identity.PublicKey())
+	}
+	m.mux = http.NewServeMux()
+	m.mux.HandleFunc("PUT /fleet/peers", m.putPeers)
+	m.mux.HandleFunc("POST /fleet/leave", m.leave)
+	return m
+}
+
+// SetAPI sets the REST handler for requests from the controller.
+func (m *Member) SetAPI(h http.Handler) {
+	m.mu.Lock()
+	m.api = h
+	m.mu.Unlock()
+}
+
+// SetOfflineDelay changes the delay before fleet.controller_offline.
+func (m *Member) SetOfflineDelay(d time.Duration) {
+	if d <= 0 {
+		d = DefaultOfflineDelay
+	}
+	m.mu.Lock()
+	m.delay = d
+	m.mu.Unlock()
+}
+
+func (m *Member) signal() {
+	select {
+	case m.changed <- struct{}{}:
+	default:
+	}
+}
+
+// Load reads the membership and the peer list from kv into memory. Run calls it; call it before the fleet
+// socket serves when Run starts later.
+func (m *Member) Load(ctx context.Context) error {
+	var mem Membership
+	ok, err := m.o.Repo.GetJSON(ctx, membershipKey, &mem)
+	if err != nil {
+		return err
+	}
+	var peers []Peer
+	if _, err := m.o.Repo.GetJSON(ctx, peersKey, &peers); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if ok {
+		m.setMembershipLocked(&mem)
+	} else {
+		m.setMembershipLocked(nil)
+	}
+	m.setPeersLocked(peers)
+	m.loaded = true
+	m.mu.Unlock()
+	m.signal()
+	return nil
+}
+
+func (m *Member) ensureLoaded() {
+	m.mu.Lock()
+	loaded := m.loaded
+	m.mu.Unlock()
+	if loaded {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
+	defer cancel()
+	if err := m.Load(ctx); err != nil {
+		m.o.Log.Error("fleet: load membership", "error", err)
+	}
+}
+
+func (m *Member) setMembershipLocked(mem *Membership) {
+	m.mem, m.ctrlKey = nil, nil
+	if mem == nil {
+		return
+	}
+	cp := *mem
+	m.mem = &cp
+	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(mem.ControllerKey))
+	if err != nil {
+		m.o.Log.Error("fleet: stored controller key is invalid; remove the controller and pair again", "error", err)
+		return
+	}
+	m.ctrlKey = key.Marshal()
+}
+
+func (m *Member) setPeersLocked(peers []Peer) {
+	m.peers = append([]Peer(nil), peers...)
+	m.peerByFP = map[string]string{}
+	m.selfID, m.selfPrio = "", 0
+	listed := map[string]bool{}
+	for _, p := range peers {
+		if p.HostKey == m.selfFP {
+			m.selfID, m.selfPrio = p.ID, p.Priority
+			continue
+		}
+		m.peerByFP[p.HostKey] = p.ID
+		listed[p.ID] = true
+	}
+	for id := range m.heard {
+		if !listed[id] {
+			delete(m.heard, id)
+		}
+	}
+}
+
+// AuthKey decides about a key on the fleet socket: the controller key → "controller", the fleet key of a
+// listed peer → "peer". It only reads memory (after the first load), so it has no side effects.
+func (m *Member) AuthKey(key ssh.PublicKey) (string, bool) {
+	m.ensureLoaded()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.mem == nil {
+		return "", false
+	}
+	if m.ctrlKey != nil && bytes.Equal(key.Marshal(), m.ctrlKey) {
+		return "controller", true
+	}
+	if _, ok := m.peerByFP[Fingerprint(key)]; ok {
+		return "peer", true
+	}
+	return "", false
+}
+
+func presetGrants(id string) ([]authz.Grant, error) {
+	for _, p := range authz.Presets {
+		if p.ID != id {
+			continue
+		}
+		for _, g := range p.Grants {
+			if g.ID == "" {
+				return nil, fmt.Errorf("fleet: preset %q needs a resource and cannot be used for a fleet token", id)
+			}
+		}
+		return append([]authz.Grant(nil), p.Grants...), nil
+	}
+	return nil, fmt.Errorf("fleet: unknown preset %q", id)
+}
+
+func (m *Member) audit(ctx context.Context, actor authz.Principal, action string, details map[string]any) {
+	if m.o.Audit == nil {
+		return
+	}
+	if err := m.o.Audit.Record(ctx, actor, auditIP(ctx), action, "fleet", "", details); err != nil {
+		m.o.Log.Error("fleet: audit", "action", action, "error", err)
+	}
+}
+
+var systemActor = authz.Principal{Kind: authz.PrincipalSystem, Label: "fleet"}
+
+// Pair is SocketOptions.Pair: it creates the fleet token with the grants of the pairing's preset, stores the
+// membership and makes this instance a managed instance.
+func (m *Member) Pair(ctx context.Context, req PairRequest) (PairResponse, error) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	p, _ := PairingFrom(ctx)
+	preset := cmp.Or(p.Preset, defaultPreset)
+	grants, err := presetGrants(preset)
+	if err != nil {
+		return PairResponse{}, err
+	}
+	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(req.ControllerKey))
+	if err != nil {
+		return PairResponse{}, fmt.Errorf("fleet: invalid controller key: %w", err)
+	}
+	name := strings.TrimSpace(req.ControllerName)
+	if !validName(name) {
+		name = "controller"
+	}
+	createdBy := ""
+	if m.o.AdminUserID != nil {
+		if createdBy, err = m.o.AdminUserID(ctx); err != nil {
+			return PairResponse{}, err
+		}
+	}
+	tok, err := m.o.Tokens.CreateFleet(ctx, "Fleet controller "+name, createdBy, grants)
+	if err != nil {
+		return PairResponse{}, err
+	}
+	now := m.o.Now()
+	mem := Membership{
+		ControllerName: name, ControllerKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))),
+		TokenID: tok.ID, Preset: preset, CreatedAt: now.UTC(),
+	}
+	err = m.o.Repo.PutJSON(ctx, membershipKey, mem)
+	if err == nil {
+		err = m.o.Repo.DeleteKey(ctx, peersKey)
+	}
+	if err == nil {
+		err = m.o.Repo.SetRole(ctx, "managed")
+	}
+	if err != nil {
+		_ = m.o.Repo.DeleteKey(context.WithoutCancel(ctx), membershipKey)
+		_ = m.o.Tokens.RevokeFleet(context.WithoutCancel(ctx), tok.ID)
+		return PairResponse{}, err
+	}
+	m.mu.Lock()
+	m.setMembershipLocked(&mem)
+	m.setPeersLocked(nil)
+	m.loaded = true
+	m.ctrlSeen = now
+	m.mu.Unlock()
+	m.signal()
+	m.audit(ctx, systemActor, "fleet.paired", map[string]any{"controller": name, "preset": preset})
+	m.o.Log.Info("fleet: this instance is now managed", "controller", name)
+
+	resp := PairResponse{Version: m.o.Version, HostKeyFP: m.selfFP}
+	if m.o.Name != nil {
+		resp.InstanceName = m.o.Name(ctx)
+	}
+	return resp, nil
+}
+
+// RemoveController ends the membership: it revokes the fleet token, deletes membership and peers, turns
+// shared copies into normal local objects, sets role off and closes every fleet connection.
+func (m *Member) RemoveController(ctx context.Context, actor authz.Principal) error {
+	conns, err := m.removeController(ctx, actor)
+	if err != nil {
+		return err
+	}
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	return nil
+}
+
+// removeController does the work of RemoveController and returns the connections to close.
+func (m *Member) removeController(ctx context.Context, actor authz.Principal) ([]*transport.Conn, error) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.mu.Lock()
+	mem := m.mem
+	m.mu.Unlock()
+	if mem == nil {
+		return nil, ErrNotManaged
+	}
+	// Copies first, token last: a step that fails leaves a membership that still works and can be removed again.
+	for _, step := range []func() error{
+		func() error { return m.o.Repo.DeleteAllCopies(ctx) },
+		func() error { return m.o.Repo.DeleteKey(ctx, peersKey) },
+		func() error { return m.o.Repo.DeleteKey(ctx, membershipKey) },
+		func() error { return m.o.Repo.SetRole(ctx, "off") },
+		func() error {
+			if err := m.o.Tokens.RevokeFleet(ctx, mem.TokenID); err != nil && !errors.Is(err, authz.ErrTokenNotFound) {
+				return err
+			}
+			return nil
+		},
+	} {
+		if err := step(); err != nil {
+			return nil, err
+		}
+	}
+
+	m.mu.Lock()
+	conns := make([]*transport.Conn, 0, len(m.ctrlConns)+len(m.peerConns))
+	for c := range m.ctrlConns {
+		conns = append(conns, c)
+	}
+	for c := range m.peerConns {
+		conns = append(conns, c)
+	}
+	m.setMembershipLocked(nil)
+	m.setPeersLocked(nil)
+	m.heard = map[string]PeerState{}
+	m.ctrlSeen = time.Time{}
+	m.last = Decision{}
+	pubOffline, pubPeers := m.pubOffline, m.pubPeers
+	m.pubOffline, m.pubPeers = false, map[string]bool{}
+	m.mu.Unlock()
+	if pubOffline {
+		m.o.Events.Resolve(events.FleetControllerOffline, "controller")
+	}
+	for id := range pubPeers {
+		m.o.Events.Resolve(events.FleetPeerOffline, id)
+	}
+	m.signal()
+	m.audit(ctx, actor, "fleet.controller_removed", map[string]any{"controller": mem.ControllerName})
+	m.o.Log.Info("fleet: controller removed; this instance is no longer managed", "controller", mem.ControllerName)
+	return conns, nil
+}
+
+// ServeController serves one controller connection until it ends: HTTP channels go to the REST handler and
+// the internal fleet paths, a notice channel carries the health reports.
+func (m *Member) ServeController(conn *transport.Conn) {
+	m.mu.Lock()
+	if m.mem == nil || m.baseCtx.Err() != nil {
+		m.mu.Unlock()
+		return
+	}
+	m.ctrlConns[conn] = struct{}{}
+	m.ctrlSeen = m.o.Now()
+	name := m.mem.ControllerName
+	m.mu.Unlock()
+	m.o.Log.Info("fleet: controller connected", "controller", name)
+	defer func() {
+		m.mu.Lock()
+		delete(m.ctrlConns, conn)
+		m.ctrlSeen = m.o.Now()
+		m.mu.Unlock()
+		m.o.Log.Info("fleet: controller disconnected", "controller", name)
+	}()
+
+	ctx, cancel := context.WithCancel(m.baseCtx)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
+	l := transport.NewChannelListener()
+	hs := &http.Server{
+		Handler:           ControllerHandler(http.HandlerFunc(m.serveAPI), m.mux, m.resolve, m.o.WithPrincipal),
+		ReadHeaderTimeout: 30 * time.Second,
+		ErrorLog:          slog.NewLogLogger(m.o.Log.Handler(), slog.LevelDebug),
+	}
+	served := make(chan struct{})
+	go func() { _ = hs.Serve(l); close(served) }()
+	var hwg sync.WaitGroup
+	hwg.Add(1)
+	go func() {
+		defer hwg.Done()
+		m.sendHealth(ctx, conn)
+	}()
+
+	for nc := range conn.Channels() {
+		if nc.ChannelType() != transport.ChanHTTP {
+			_ = nc.Reject(ssh.Prohibited, "channel type not allowed")
+			continue
+		}
+		ch, reqs, err := nc.Accept()
+		if err != nil {
+			continue
+		}
+		go ssh.DiscardRequests(reqs)
+		if !l.Push(transport.ChannelConn(ch)) {
+			_ = ch.Close()
+		}
+	}
+	cancel()
+	_ = hs.Close()
+	<-served
+	hwg.Wait()
+}
+
+func (m *Member) serveAPI(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	h := m.api
+	m.mu.Unlock()
+	if h == nil {
+		writeProblem(w, http.StatusServiceUnavailable, "fleet_not_ready", "The instance is still starting.", "Try again in a moment.")
+		return
+	}
+	h.ServeHTTP(w, r)
+}
+
+func (m *Member) resolve(r *http.Request, actor string, scopes []authz.Scope) (authz.Principal, error) {
+	m.mu.Lock()
+	mem := m.mem
+	m.mu.Unlock()
+	if mem == nil {
+		return authz.Principal{}, ErrNotManaged
+	}
+	return EffectivePrincipal(r.Context(), m.o.Tokens, *mem, actor, scopes)
+}
+
+func (m *Member) health(ctx context.Context) Health {
+	var h Health
+	if m.o.Health != nil {
+		h = m.o.Health(ctx)
+	}
+	if h.Version == "" {
+		h.Version = m.o.Version
+	}
+	return h
+}
+
+// sendHealth opens the notice channel, sends one health report at once (the controller waits for it to
+// learn the version) and then one every HealthEvery and on every change. A failed write closes the
+// connection, so the controller reconnects.
+func (m *Member) sendHealth(ctx context.Context, conn *transport.Conn) {
+	octx, cancel := context.WithTimeout(ctx, noticeOpenTimeout)
+	nc, err := conn.Open(octx, transport.ChanNotice)
+	cancel()
+	if err != nil {
+		if ctx.Err() == nil {
+			m.o.Log.Warn("fleet: cannot open the notice channel to the controller", "error", err)
+			_ = conn.Close()
+		}
+		return
+	}
+	defer nc.Close()
+	send := func(h Health) error {
+		b, err := json.Marshal(Notice{Type: NoticeHealth, Health: &h})
+		if err != nil {
+			return err
+		}
+		_ = nc.SetWriteDeadline(time.Now().Add(noticeWriteTimeout))
+		_, err = nc.Write(append(b, '\n'))
+		_ = nc.SetWriteDeadline(time.Time{})
+		return err
+	}
+	last := m.health(ctx)
+	if err := send(last); err != nil {
+		_ = conn.Close()
+		return
+	}
+	lastSent := time.Now()
+	t := time.NewTicker(m.o.HealthPoll)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-conn.Done():
+			return
+		case <-t.C:
+		}
+		h := m.health(ctx)
+		if h == last && time.Since(lastSent) < m.o.HealthEvery {
+			continue
+		}
+		if err := send(h); err != nil {
+			if ctx.Err() == nil {
+				m.o.Log.Warn("fleet: health report to the controller failed", "error", err)
+				_ = conn.Close()
+			}
+			return
+		}
+		last, lastSent = h, time.Now()
+	}
+}
+
+func validPeers(peers []Peer) error {
+	if len(peers) > maxPeers {
+		return fmt.Errorf("at most %d peers", maxPeers)
+	}
+	ids := map[string]bool{}
+	for _, p := range peers {
+		if p.ID == "" || len(p.ID) > maxPeerField || ids[p.ID] {
+			return errors.New("every peer needs a unique id")
+		}
+		ids[p.ID] = true
+		if len(p.Name) > maxPeerField*2 || len(p.URL) > 2048 {
+			return errors.New("peer name or url too long")
+		}
+		u, err := url.Parse(p.URL)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return errors.New("peer url must be https")
+		}
+		if !strings.HasPrefix(p.HostKey, "SHA256:") || len(p.HostKey) > maxPeerField {
+			return errors.New("peer host_key must be a SHA256 fingerprint")
+		}
+	}
+	return nil
+}
+
+// putPeers stores the peer list the controller pushes (PUT /fleet/peers).
+func (m *Member) putPeers(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPeersBody))
+	var peers []Peer
+	if err == nil {
+		err = json.Unmarshal(body, &peers)
+	}
+	if err == nil {
+		err = validPeers(peers)
+	}
+	if err != nil {
+		writeProblem(w, http.StatusUnprocessableEntity, "invalid_input", "Invalid peer list: "+cut(err.Error(), 200), "")
+		return
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.mu.Lock()
+	managed := m.mem != nil
+	m.mu.Unlock()
+	if !managed {
+		writeProblem(w, http.StatusConflict, "fleet_not_managed", "This instance is not managed.", "")
+		return
+	}
+	if err := m.o.Repo.PutJSON(r.Context(), peersKey, peers); err != nil {
+		m.o.Log.Error("fleet: store peers", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal_error", "Internal error.", "Check the npme log.")
+		return
+	}
+	m.mu.Lock()
+	m.setPeersLocked(peers)
+	var stale []*transport.Conn
+	for c, info := range m.peerConns {
+		if m.peerByFP[info.fp] != info.id {
+			stale = append(stale, c)
+		}
+	}
+	m.mu.Unlock()
+	for _, c := range stale {
+		_ = c.Close()
+	}
+	m.signal()
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// leave is POST /fleet/leave: the controller removes this instance. The answer is sent before the
+// connections close.
+func (m *Member) leave(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	var actor authz.Principal
+	if m.mem != nil {
+		actor = authz.Principal{Kind: authz.PrincipalFleet, TokenID: m.mem.TokenID, Label: m.mem.ControllerName}
+	}
+	m.mu.Unlock()
+	conns, err := m.removeController(WithAuditIP(r.Context(), "fleet"), actor)
+	switch {
+	case errors.Is(err, ErrNotManaged):
+		writeProblem(w, http.StatusConflict, "fleet_not_managed", "This instance is not managed.", "")
+		return
+	case err != nil:
+		m.o.Log.Error("fleet: leave", "error", err)
+		writeProblem(w, http.StatusInternalServerError, "internal_error", "Internal error.", "Check the npme log.")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+	_ = http.NewResponseController(w).Flush()
+	time.AfterFunc(leaveCloseDelay, func() {
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+}
+
+// Run keeps the peer connections, runs the alert decision every DecideEvery and closes every fleet
+// connection when ctx ends. It returns after its goroutines stopped.
+func (m *Member) Run(ctx context.Context) {
+	if err := m.Load(ctx); err != nil && ctx.Err() == nil {
+		m.o.Log.Error("fleet: load membership", "error", err)
+	}
+	m.mu.Lock()
+	m.start = m.o.Now()
+	m.mu.Unlock()
+
+	dialers := map[string]*peerDialer{}
+	t := time.NewTicker(m.o.DecideEvery)
+	for done := false; !done; {
+		select {
+		case <-ctx.Done():
+			done = true
+		case <-m.changed:
+			m.syncDialers(ctx, dialers)
+		case <-t.C:
+			m.decideTick(ctx)
+		}
+	}
+	t.Stop()
+	for _, d := range dialers {
+		d.cancel()
+	}
+	for _, d := range dialers {
+		<-d.done
+	}
+	m.baseStop()
+	m.mu.Lock()
+	conns := make([]*transport.Conn, 0, len(m.ctrlConns)+len(m.peerConns))
+	for c := range m.ctrlConns {
+		conns = append(conns, c)
+	}
+	for c := range m.peerConns {
+		conns = append(conns, c)
+	}
+	m.mu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+// selfSeenLocked is the last contact with the controller: now while connected, zero for never.
+func (m *Member) selfSeenLocked(now time.Time) time.Time {
+	if len(m.ctrlConns) > 0 {
+		return now
+	}
+	return m.ctrlSeen
+}
+
+// decideTick runs Decide once and publishes or resolves the fleet alerts. It never publishes after ctx ended
+// (own shutdown).
+func (m *Member) decideTick(ctx context.Context) {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if ctx.Err() != nil {
+		return
+	}
+	now := m.o.Now()
+	m.mu.Lock()
+	if m.mem == nil {
+		m.mu.Unlock()
+		return
+	}
+	selfSeen := m.selfSeenLocked(now)
+	if selfSeen.Before(m.start) {
+		selfSeen = m.start
+	}
+	v := View{
+		Now: now, Delay: m.delay, SelfID: m.selfID, SelfPriority: m.selfPrio, SelfSeen: selfSeen,
+		Peers: make(map[string]PeerState, len(m.heard)), PeerPriority: map[string]int{}, AliveWindow: m.o.AliveWindow,
+	}
+	names := map[string]string{}
+	for _, p := range m.peers {
+		if p.HostKey == m.selfFP {
+			continue
+		}
+		v.PeerPriority[p.ID] = p.Priority
+		names[p.ID] = p.Name
+	}
+	for id, st := range m.heard {
+		v.Peers[id] = st
+	}
+	d := Decide(v)
+	prevCut := m.last.OnlySelfCut
+	m.last = d
+	ctrlName := m.mem.ControllerName
+
+	wantOffline := d.ControllerOffline && d.Duty
+	publishCtrl := wantOffline && !m.pubOffline
+	resolveCtrl := !wantOffline && m.pubOffline
+	m.pubOffline = wantOffline
+	want := map[string]bool{}
+	for _, id := range d.OfflinePeers {
+		want[id] = true
+	}
+	var publishPeers, resolvePeers []string
+	for id := range want {
+		if !m.pubPeers[id] {
+			publishPeers = append(publishPeers, id)
+		}
+	}
+	for id := range m.pubPeers {
+		if !want[id] {
+			resolvePeers = append(resolvePeers, id)
+		}
+	}
+	m.pubPeers = want
+	start := m.start
+	m.mu.Unlock()
+	sort.Strings(publishPeers)
+
+	if d.OnlySelfCut != prevCut {
+		if d.OnlySelfCut {
+			m.o.Log.Warn("fleet: controller unreachable from here only; a peer still sees it", "controller", ctrlName)
+		} else {
+			m.o.Log.Info("fleet: controller reachable again or offline for every peer", "controller", ctrlName)
+		}
+	}
+	if publishCtrl {
+		m.o.Events.Publish(events.Event{
+			Type: events.FleetControllerOffline, Key: "controller",
+			Title: "Controller offline: " + ctrlName,
+			Message: fmt.Sprintf("%s has not connected since %s. The server or its internet connection is down.",
+				ctrlName, d.LastSeen.In(time.Local).Format("15:04")),
+			Fields: map[string]string{"controller": ctrlName, "since": d.LastSeen.UTC().Format(time.RFC3339)},
+			Path:   "/fleet",
+		})
+	}
+	if resolveCtrl {
+		m.o.Events.Resolve(events.FleetControllerOffline, "controller")
+	}
+	for _, id := range publishPeers {
+		since := v.Peers[id].LastHeard
+		if since.IsZero() {
+			since = start
+		}
+		m.o.Events.Publish(events.Event{
+			Type: events.FleetPeerOffline, Key: id,
+			Title: "Instance offline: " + names[id],
+			Message: fmt.Sprintf("%s has not been reachable since %s. The controller is offline too, so this instance reports it.",
+				names[id], since.In(time.Local).Format("15:04")),
+			Fields: map[string]string{"instance": names[id], "since": since.UTC().Format(time.RFC3339)},
+			Path:   "/fleet",
+		})
+	}
+	for _, id := range resolvePeers {
+		m.o.Events.Resolve(events.FleetPeerOffline, id)
+	}
+}
+
+// MemberStatus is the live state of the managed-instance side, for the Fleet page.
+type MemberStatus struct {
+	Managed           bool
+	ControllerName    string
+	Connected         bool
+	ControllerSeen    time.Time // zero = not since start
+	ControllerOffline bool
+	Duty              bool
+	OnlySelfCut       bool
+	Peers             []PeerStatus
+}
+
+// PeerStatus is one peer as this instance sees it.
+type PeerStatus struct {
+	Peer
+	Alive     bool
+	LastHeard time.Time
+}
+
+// Status returns the live state.
+func (m *Member) Status() MemberStatus {
+	now := m.o.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := MemberStatus{
+		Managed: m.mem != nil, Connected: len(m.ctrlConns) > 0, ControllerSeen: m.selfSeenLocked(now),
+		ControllerOffline: m.last.ControllerOffline, Duty: m.last.Duty, OnlySelfCut: m.last.OnlySelfCut,
+	}
+	if m.mem != nil {
+		st.ControllerName = m.mem.ControllerName
+	}
+	for _, p := range m.peers {
+		if p.HostKey == m.selfFP {
+			continue
+		}
+		h := m.heard[p.ID]
+		st.Peers = append(st.Peers, PeerStatus{
+			Peer: p, LastHeard: h.LastHeard,
+			Alive: !h.LastHeard.IsZero() && now.Sub(h.LastHeard) < m.o.AliveWindow,
+		})
+	}
+	return st
+}

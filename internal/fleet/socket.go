@@ -50,7 +50,8 @@ type SocketOptions struct {
 	Limiter  *auth.LoginLimiter
 	Now      func() time.Time
 	Log      *slog.Logger
-	// Pair runs after the pairing secret was consumed.
+	// Pair runs after the pairing secret was consumed. Its ctx carries the consumed Pairing (PairingFrom) and
+	// the client address (WithAuditIP).
 	Pair   func(ctx context.Context, req PairRequest) (PairResponse, error)
 	Member MemberHooks
 }
@@ -181,7 +182,8 @@ func (s *Socket) pair(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusUnprocessableEntity, "invalid_input", "The body must be JSON with secret, controller_name and controller_key.", "")
 		return
 	}
-	if _, err := ConsumePairing(ctx, s.o.Repo, s.o.Now(), req.Secret); err != nil {
+	pairing, err := ConsumePairing(ctx, s.o.Repo, s.o.Now(), req.Secret)
+	if err != nil {
 		if errors.Is(err, ErrPairingInvalid) {
 			failed = true
 			writeProblem(w, http.StatusUnauthorized, "fleet_pairing_invalid", "The pairing text is invalid or expired.", "Create a new pairing text on the managed instance.")
@@ -190,7 +192,7 @@ func (s *Socket) pair(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, "consume pairing", err)
 		return
 	}
-	resp, err := s.o.Pair(ctx, req)
+	resp, err := s.o.Pair(WithAuditIP(withPairing(ctx, pairing), clientIP(r)), req)
 	if err != nil {
 		s.internal(w, "pair", err)
 		return

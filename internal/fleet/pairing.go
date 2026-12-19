@@ -112,3 +112,15 @@ func ConsumePairing(ctx context.Context, repo *fleetstore.Repo, now time.Time, s
 	}
 	return p, nil
 }
+
+type pairingCtxKey struct{}
+
+func withPairing(ctx context.Context, p Pairing) context.Context {
+	return context.WithValue(ctx, pairingCtxKey{}, p)
+}
+
+// PairingFrom returns the pairing the fleet socket consumed before it called SocketOptions.Pair.
+func PairingFrom(ctx context.Context) (Pairing, bool) {
+	p, ok := ctx.Value(pairingCtxKey{}).(Pairing)
+	return p, ok
+}
