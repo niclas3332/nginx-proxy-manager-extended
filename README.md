@@ -1141,7 +1141,7 @@ The MCP tools `export_config` and `import_config` do the same (see [MCP server](
 
 ## Fleet (multiple instances)
 
-**Preview:** Fleet exists only in the image `ghcr.io/niclas3332/nginx-proxy-manager-extended:fleet-test` (built from the branch `fleet-test`), not in a release. Make a backup before you try it. You can go back to `:latest` at any time: the older image ignores the fleet tables and settings, and shared copies stay as normal objects.
+**Preview:** Fleet exists only in the image `ghcr.io/niclas3332/nginx-proxy-manager-extended:fleet-test` (built from the branch `fleet-test`), not in a release. Make a backup before you try it. To go back to `:latest`, first turn the fleet off on every instance (see [Turn the fleet off](#turn-the-fleet-off)) or run `npme fleet-reset`. The fleet tables exist only while an instance is a controller or managed; `:latest` cannot restore a backup that contains them. Shared copies stay as normal objects, with two exceptions on `:latest`: a copied Web Push channel cannot be edited or tested and its pushes fail (it holds the controller's Web Push key; delete it and subscribe the browsers again), and a rule that names `fleet.*` event types cannot be saved until you remove them. The revoked fleet token stays on the Tokens page of `:latest` as a normal revoked token.
 
 Several npme instances (for example one at home and one on a rented server) can watch each other and share their notification setup. One instance is the **Controller**, the others are **Managed instances**. Open **Fleet** (Administration) in the web UI.
 
@@ -1157,7 +1157,9 @@ An instance has one controller; a controller is never managed itself. This previ
 2. On the instance: **Fleet → Create connection text**, choose the **Rights of the controller** (default Full admin) and copy the text. The text is valid for 1 hour, works once, and a new text replaces the open one. It can be created only while the instance has no fleet role ("off").
 3. On the controller: **Fleet → Add instance**, paste the text, optionally give a name.
 
-The instance needs an [admin host](#admin-host) with a valid certificate (else 409 `admin_host_required`); the setup wizard creates one. All fleet traffic uses the admin host on the normal HTTPS port (443): the controller connects to `https://<admin domain>/api/fleet/connect` (a WebSocket that carries SSH), and so do the instances among each other. No extra port, no extra capability. These two paths (`/api/fleet/pair` and `/api/fleet/connect`) bypass the admin host's access list, because they log in with SSH keys: the instance accepts only the controller's key and the keys of the other instances of its fleet, and it answers them only while it is managed or a connection text is open (else 404 `fleet_not_open`). The controller checks the instance's key against the fingerprint in the connection text.
+The instance needs an [admin host](#admin-host) with a valid certificate (else 409 `admin_host_required`); the setup wizard creates one. All fleet traffic uses the admin host on the normal HTTPS port: the controller connects to `https://<admin domain>/api/fleet/connect` (a WebSocket that carries SSH), and so do the instances among each other. The connection text always names port 443, so the admin domain must answer on 443 (on Unraid, where the container publishes 18443, forward 443 to it). No extra port, no extra capability.
+
+These two paths (`/api/fleet/pair` and `/api/fleet/connect`) bypass the admin host's network restriction (for example **Local network** from the setup wizard) and its access list, because they log in on their own: pairing with the one-time secret of the connection text, the connection with SSH keys. The instance accepts only the controller's key and the keys of the other instances of its fleet, and it answers them only while it is managed or a connection text is open (else 404 `fleet_not_open`). The controller checks the instance's key against the fingerprint in the connection text. Every other path of the admin host keeps its network restriction. Blocked addresses (scanner, CrowdSec) stay blocked on these paths too. Limits: pairing allows 5 failed attempts per address in 15 minutes (like the login); connections allow 10 refused attempts per address and key and 120 per address in 15 minutes (then 429), so a removed instance that keeps dialing from the same address as the controller never locks the controller out. An instance whose key a peer refuses waits 5 minutes before it dials that peer again.
 
 An instance that is already managed cannot be paired again (409 `fleet_already_managed`). To move it to another controller, press **Remove controller** on the instance first, then create a new connection text.
 
@@ -1167,7 +1169,7 @@ Both sides must run the same npme major and minor version. Otherwise the instanc
 
 Pairing creates a token of the kind `fleet` on the instance with the chosen preset (Full admin, AI agent or Analytics read-only; presets for one site or app are not possible). It is not shown on the Tokens page and cannot log in anywhere else. Change it on the instance with **Save rights**; **Remove controller** revokes it.
 
-A user or token on the controller acts on an instance with the **intersection** of its own global scopes on the controller and the preset on the instance. Grants limited to single resources (for example a `deploy-site` token for one site) give no rights on other instances. The audit log of the instance records these actions with the actor kind `fleet` and the controller's name and user. The controller can never use a fleet operation on the instance through this connection (403): it cannot change its own rights, the instance's role or its pairing.
+This preview uses the connection only for the fleet itself (health reports, the peer list, the shared notifications); the controller does not call the instance's API yet. Once views across instances arrive (planned), a user or token on the controller acts on an instance with the **intersection** of its own global scopes on the controller and the preset on the instance. Grants limited to single resources (for example a `deploy-site` token for one site) give no rights on other instances. The audit log of the instance records these actions with the actor kind `fleet` and the controller's name and user. The controller can never use a fleet operation on the instance through this connection (403): it cannot change its own rights, the instance's role or its pairing. Removing the controller (or `npme fleet-reset`) revokes the fleet token and every token created through it.
 
 ### Alerts
 
@@ -1198,6 +1200,24 @@ The controller copies every notification channel (with its secrets), every rule 
 
 Backups never contain the fleet tables or the `fleet.*` settings, and a restore keeps the instance's current fleet state. So a restored copy of an instance never connects as the original.
 
+The Fleet page of the controller lists, per instance, the shared objects the instance could not take at the last sync (**Shared notifications not taken**), for example a channel whose name the instance already uses for its own channel, or a rule whose hosts do not exist there. Such an instance may send some of its own alerts nowhere until you fix the cause.
+
+### Turn the fleet off
+
+- **Controller:** remove every instance, then **Stop being the controller**.
+- **Managed instance:** **Remove controller**. An instance the controller removed while it was offline keeps its membership (and may report the controller as offline): press **Remove controller** on it too.
+
+Back to off, npme revokes the fleet token (and every token created through it), drops every fleet table (`fleet_instances`, `fleet_copies`, `fleet_goose_db_version`) and deletes the `fleet.*` settings (the fleet name and the offline delay too). Only the instance's SSH key (`fleet.identity`) stays, so its fingerprint does not change.
+
+Without the web UI, run `npme fleet-reset` (it does the same and deletes the SSH key too when npme is stopped):
+
+```bash
+docker exec npme npme fleet-reset
+docker restart npme
+```
+
+While npme runs, the command keeps the SSH key and asks for a restart, so the running npme closes its fleet connections. With npme stopped: `docker run --rm --volumes-from <container> --user <owner of /data> -e NPME_MASTER_KEY_FILE=… <image> fleet-reset`. It prints what it did and records `fleet.reset` in the audit log. The other side still lists the instance: remove it there too.
+
 ### Limits
 
 - The controller must reach the instance's admin domain. Two instances that cannot reach each other count as unreachable for each other (each decides about the controller alone), and an instance the controller cannot reach cannot be paired.
@@ -1205,7 +1225,7 @@ Backups never contain the fleet tables or the `fleet.*` settings, and a restore 
 
 ### REST, scopes, errors
 
-Paths: `GET /api/v1/fleet`, `PUT /api/v1/fleet/settings`, `PUT /api/v1/fleet/role`, `POST /api/v1/fleet/connection-text`, `POST /api/v1/fleet/instances`, `PATCH`/`DELETE /api/v1/fleet/instances/{id}`, `POST /api/v1/fleet/instances/{id}/reconnect`, `PUT`/`DELETE /api/v1/fleet/controller`. All need `settings:write` on all resources; setting the role, creating a connection text and changing or removing the controller also need a login session (not a token). There are no MCP tools for the fleet. Error codes: `fleet_role_in_use` (409, the role cannot change while instances or a controller exist), `fleet_wrong_role` (409), `fleet_conn_text_invalid` (422), `fleet_pairing_invalid` (422, the text is used, expired or replaced), `fleet_host_key_mismatch` (422), `fleet_already_managed` (409), `fleet_unreachable` (502), `fleet_not_open` (404, on the fleet paths of the admin host), `fleet_managed` (409, a shared copy), `fleet_unavailable` (503), `admin_host_required` (409), `name_taken` (409). Audit actions: `fleet.role_changed`, `fleet.pairing_created`, `fleet.paired`, `fleet.instance_added`, `fleet.instance_updated`, `fleet.instance_removed`, `fleet.controller_rights_updated`, `fleet.controller_removed`, `fleet.controller_connection_lost`, `settings.fleet_updated`.
+Paths: `GET /api/v1/fleet`, `PUT /api/v1/fleet/settings`, `PUT /api/v1/fleet/role`, `POST /api/v1/fleet/connection-text`, `POST /api/v1/fleet/instances`, `PATCH`/`DELETE /api/v1/fleet/instances/{id}`, `POST /api/v1/fleet/instances/{id}/reconnect`, `PUT`/`DELETE /api/v1/fleet/controller`. All need `settings:write` on all resources; setting the role, creating a connection text and changing or removing the controller also need a login session (not a token). There are no MCP tools for the fleet. Error codes: `fleet_role_in_use` (409, the role cannot change while instances or a controller exist), `fleet_wrong_role` (409), `fleet_conn_text_invalid` (422), `fleet_pairing_invalid` (422, the text is used, expired or replaced), `fleet_host_key_mismatch` (422), `fleet_already_managed` (409), `fleet_unreachable` (502), `fleet_not_open` (404, on the fleet paths of the admin host), `fleet_managed` (409, a shared copy), `fleet_unavailable` (503), `admin_host_required` (409), `name_taken` (409). Audit actions: `fleet.role_changed`, `fleet.pairing_created`, `fleet.paired`, `fleet.instance_added`, `fleet.instance_updated`, `fleet.instance_removed`, `fleet.controller_rights_updated`, `fleet.controller_removed`, `fleet.controller_connection_lost`, `fleet.reset` (`npme fleet-reset`), `settings.fleet_updated`.
 
 ## Tracking and analytics
 

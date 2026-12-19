@@ -16,7 +16,10 @@ Only in the image `:fleet-test` (branch `fleet-test`); see [Fleet](README.md#fle
 - Rights of the controller on an instance = the caller's global scopes on the controller ∩ the instance's preset; resource-limited grants give no remote rights; the controller cannot call fleet operations on an instance.
 - Events `fleet.instance_offline`, `fleet.instance_unhealthy`, `fleet.controller_offline` and `fleet.peer_offline`. The instances keep heartbeat connections to each other, so only one instance reports a controller outage, an instance that only lost its own connection stays quiet, and the controller treats the loss of all instances at once as its own outage.
 - Notification channels (with secrets), rules and browser push subscriptions of the controller are copied to every instance (read-only there, 409 `fleet_managed`, badge "Shared by controller"); rules keep only the hosts that exist on the instance. After "Remove controller" the copies stay as normal local objects.
-- Fleet data lives in its own tables (own migration set) and `fleet.*` settings, never in backups; an instance can go back to `:latest`.
+- Fleet data lives in its own tables (own migration set, created only when the instance becomes a controller or managed instance) and `fleet.*` settings, never in backups. Going back to off (Stop being the controller, Remove controller) drops the tables and the settings; new command `npme fleet-reset` does the same without the web UI. Go back to `:latest` only after that, else `:latest` cannot restore its own backups.
+- The fleet paths `/api/fleet/pair` and `/api/fleet/connect` are reachable even when the admin host is limited to the local network (they authenticate on their own); connections have their own, looser limiter per address and key. The controller retries a failed peer list push; an instance waits 5 minutes before it dials a peer that refused it.
+- The controller's Fleet page lists the shared notification objects each instance could not take.
+- Removing the controller also revokes the tokens created through the fleet token.
 
 ## [1.2.0] - 2026-12-19
 
