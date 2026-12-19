@@ -164,6 +164,50 @@ func TestMemberSetPreset(t *testing.T) {
 	})
 }
 
+func TestMemberPairTwiceRefused(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		repo := fleetstore.NewRepo(s, nil)
+		tokens := authz.NewTokens(s, time.Now)
+		host, ctrl1, ctrl2 := testKey(t), testKey(t), testKey(t)
+		m := fleet.NewMember(fleet.MemberOptions{Repo: repo, Identity: host, Tokens: tokens,
+			AdminUserID: func(context.Context) (string, error) { return "u1", nil }})
+		pair := func(c ssh.Signer, name string) error {
+			secret, _, err := fleet.NewPairing(ctx, repo, time.Now(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pctx, err := fleet.PairingContext(ctx, repo, time.Now(), secret)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = m.Pair(pctx, fleet.PairRequest{Secret: secret, ControllerName: name, ControllerKey: authorizedKey(c.PublicKey())})
+			return err
+		}
+		if err := pair(ctrl1, "first"); err != nil {
+			t.Fatal(err)
+		}
+		first, _ := m.Membership()
+		if err := pair(ctrl2, "second"); !errors.Is(err, fleet.ErrAlreadyManaged) {
+			t.Fatalf("second pairing: %v", err)
+		}
+		cur, ok := m.Membership()
+		if !ok || cur != first {
+			t.Fatalf("membership changed: %+v", cur)
+		}
+		var stored fleet.Membership
+		if ok, _ := repo.GetJSON(ctx, "fleet.membership", &stored); !ok || stored.TokenID != first.TokenID {
+			t.Fatalf("stored %+v", stored)
+		}
+		if _, err := tokens.PrincipalFor(ctx, first.TokenID, "fleet"); err != nil {
+			t.Fatalf("first token revoked: %v", err)
+		}
+		if role, _ := repo.Role(ctx); role != "managed" {
+			t.Fatalf("role %q", role)
+		}
+	})
+}
+
 // recorder records published fleet events.
 type recorder struct {
 	mu        sync.Mutex

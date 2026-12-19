@@ -247,8 +247,11 @@ func (s *Service) CreateConnText(ctx context.Context, actor authz.Principal, pre
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if role == RoleController {
+	switch role {
+	case RoleController:
 		return "", time.Time{}, fmt.Errorf("%w: this instance is a controller", ErrRoleInUse)
+	case RoleManaged:
+		return "", time.Time{}, ErrWrongRole
 	}
 	if s.o.AdminHost == nil {
 		return "", time.Time{}, ErrAdminHostRequired

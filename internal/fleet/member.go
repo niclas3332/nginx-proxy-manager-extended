@@ -355,6 +355,16 @@ func (m *Member) Pair(ctx context.Context, req PairRequest) (PairResponse, error
 	if !ok {
 		return PairResponse{}, ErrPairingInvalid
 	}
+	role, err := m.o.Repo.Role(ctx)
+	if err != nil {
+		return PairResponse{}, err
+	}
+	switch role {
+	case RoleManaged:
+		return PairResponse{}, ErrAlreadyManaged
+	case RoleController:
+		return PairResponse{}, fmt.Errorf("%w: this instance is a controller", ErrRoleInUse)
+	}
 	preset := cmp.Or(p.Preset, defaultPreset)
 	grants, err := presetGrants(preset)
 	if err != nil {
@@ -394,6 +404,8 @@ func (m *Member) Pair(ctx context.Context, req PairRequest) (PairResponse, error
 		}
 	}
 	if err != nil {
+		// Role was off when this pairing began (checked above under opMu), so there was no membership or
+		// peer list before: removing what this call wrote restores the prior state.
 		_ = m.o.Repo.DeleteKey(context.WithoutCancel(ctx), membershipKey)
 		_ = m.o.Tokens.RevokeFleet(context.WithoutCancel(ctx), tok.ID)
 		return PairResponse{}, err
