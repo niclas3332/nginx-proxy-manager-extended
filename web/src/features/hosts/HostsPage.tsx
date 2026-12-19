@@ -12,6 +12,8 @@ import { useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
+import { FormField } from "../../components/FormField";
+import { GroupRow } from "../../components/GroupRow";
 import { PageHeader } from "../../components/PageHeader";
 import { QueryState } from "../../components/QueryState";
 import { Badge, type BadgeTone } from "../../components/ui/badge";
@@ -24,12 +26,22 @@ import {
   DropdownMenuTrigger,
 } from "../../components/ui/dropdown-menu";
 import { Input } from "../../components/ui/input";
+import { Select } from "../../components/ui/select";
 import { Switch } from "../../components/ui/switch";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { toast } from "../../components/ui/toast";
 import { certState, type Certificate } from "../../lib/certs";
 import { cn } from "../../lib/cn";
+import {
+  domainGroup,
+  groupByOptions,
+  groupItems,
+  isGroupBy,
+  otherGroup,
+  streamsGroup,
+  type GroupBy,
+} from "../../lib/domainGroup";
 import { toProblem } from "../../lib/problem";
 import { useApps } from "../apps/api";
 import { useCan, useMe } from "../auth/useMe";
@@ -48,6 +60,23 @@ import { kindMeta } from "./kinds";
 import { isKind, kinds, sourceOf, targetOf, toForm, type Kind } from "./model";
 
 type Filter = "all" | Kind;
+type StateFilter = "enabled" | "all" | "disabled";
+const stateFilters: { value: StateFilter; label: string }[] = [
+  { value: "enabled", label: "Enabled" },
+  { value: "all", label: "All" },
+  { value: "disabled", label: "Disabled" },
+];
+
+function stateMatches(h: Host, state: StateFilter): boolean {
+  return state === "all" || h.enabled === (state === "enabled");
+}
+
+/** Group of a host by its first domain; streams and hosts without a domain name get their own groups. */
+function hostGroup(h: Host, by: "domain" | "parent"): string {
+  if (h.kind === "stream") return streamsGroup;
+  const first = h.domains?.[0];
+  return (first && domainGroup(first, by)) || otherGroup;
+}
 
 function kindOf(h: Host): Kind {
   return isKind(h.kind) ? h.kind : "proxy";
@@ -212,12 +241,14 @@ function UptimeDot({ monitors }: { monitors: Monitor[] | undefined }) {
 
 function HostsTable({
   hosts,
+  group,
   certs,
   monitors,
   siteNames,
   appNames,
 }: {
   hosts: Host[];
+  group: GroupBy;
   certs: Map<string, Certificate> | null;
   /** Default checks by host ID; null without uptime:read (no status column). */
   monitors: Map<string, Monitor[]> | null;
@@ -232,6 +263,96 @@ function HostsTable({
   const [disablingAdmin, setDisablingAdmin] = useState<Host | null>(null);
   // Time for the certificate states; fixed for the life of the table.
   const [now] = useState(() => Date.now());
+  // Folded groups by name.
+  const [folded, setFolded] = useState<Set<string>>(() => new Set());
+  const toggleGroup = (name: string) =>
+    setFolded((f) => {
+      const next = new Set(f);
+      if (!next.delete(name)) next.add(name);
+      return next;
+    });
+  const columns = monitors ? 7 : 6;
+  const row = (h: Host) => {
+    const kind = kindOf(h);
+    const meta = kindMeta[kind];
+    const v = toForm(h);
+    const from = sourceOf(v);
+    const https = httpsState(h, certs, now);
+    return (
+      <TR key={h.id} className={cn("relative", !h.enabled && "text-muted")}>
+        {monitors && (
+          <TD className="w-8 pr-0">
+            <UptimeDot monitors={monitors.get(h.id)} />
+          </TD>
+        )}
+        <TD className="max-w-28 sm:max-w-56">
+          {/* The link covers the whole row (after:inset-0), so a click anywhere opens the host. */}
+          <Link
+            to={`/hosts/${h.id}`}
+            className="block truncate font-medium text-ink after:absolute after:inset-0 hover:underline"
+          >
+            {h.name}
+          </Link>
+          <span className="mt-1 flex items-center gap-1.5 text-xs text-muted">
+            <meta.icon className="size-3.5" aria-hidden />
+            {meta.label}
+            {!h.enabled && <span>· disabled</span>}
+          </span>
+        </TD>
+        <TD className="max-w-28 min-[400px]:max-w-36 sm:max-w-64">
+          <span className="block truncate font-mono text-[12.5px]">
+            {from[0] ?? "–"}
+          </span>
+          {from.length > 1 && (
+            <span className="text-xs text-muted">
+              +{from.length - 1} more
+            </span>
+          )}
+        </TD>
+        <TD className="hidden max-w-64 md:table-cell">
+          <span
+            className={cn(
+              "block truncate text-[12.5px]",
+              kind === "proxy" ||
+                kind === "redirect" ||
+                kind === "stream"
+                ? "font-mono"
+                : "text-muted",
+            )}
+          >
+            {targetOf(v, siteNames, appNames) || "–"}
+          </span>
+          {kind === "redirect" && h.redirect && (
+            <span className="text-xs text-muted">
+              {h.redirect.code}
+            </span>
+          )}
+        </TD>
+        <TD className="hidden sm:table-cell">
+          {https ? (
+            <Badge tone={https.tone} dot>
+              {https.text}
+            </Badge>
+          ) : (
+            <span className="text-xs text-muted">–</span>
+          )}
+        </TD>
+        <TD>
+          <EnabledSwitch
+            host={h}
+            onDisableAdmin={() => setDisablingAdmin(h)}
+          />
+        </TD>
+        <TD className="w-10 pr-2 text-right">
+          <RowMenu
+            host={h}
+            onDelete={() => setDeleting(h)}
+            onDisableAdmin={() => setDisablingAdmin(h)}
+          />
+        </TD>
+      </TR>
+    );
+  };
   return (
     <>
       <Table>
@@ -253,90 +374,19 @@ function HostsTable({
           </tr>
         </THead>
         <TBody>
-          {hosts.map((h) => {
-            const kind = kindOf(h);
-            const meta = kindMeta[kind];
-            const v = toForm(h);
-            const from = sourceOf(v);
-            const https = httpsState(h, certs, now);
-            return (
-              <TR
-                key={h.id}
-                className={cn("relative", !h.enabled && "text-muted")}
-              >
-                {monitors && (
-                  <TD className="w-8 pr-0">
-                    <UptimeDot monitors={monitors.get(h.id)} />
-                  </TD>
-                )}
-                <TD className="max-w-28 sm:max-w-56">
-                  {/* The link covers the whole row (after:inset-0), so a click anywhere opens the host. */}
-                  <Link
-                    to={`/hosts/${h.id}`}
-                    className="block truncate font-medium text-ink after:absolute after:inset-0 hover:underline"
-                  >
-                    {h.name}
-                  </Link>
-                  <span className="mt-1 flex items-center gap-1.5 text-xs text-muted">
-                    <meta.icon className="size-3.5" aria-hidden />
-                    {meta.label}
-                    {!h.enabled && <span>· disabled</span>}
-                  </span>
-                </TD>
-                <TD className="max-w-28 min-[400px]:max-w-36 sm:max-w-64">
-                  <span className="block truncate font-mono text-[12.5px]">
-                    {from[0] ?? "–"}
-                  </span>
-                  {from.length > 1 && (
-                    <span className="text-xs text-muted">
-                      +{from.length - 1} more
-                    </span>
-                  )}
-                </TD>
-                <TD className="hidden max-w-64 md:table-cell">
-                  <span
-                    className={cn(
-                      "block truncate text-[12.5px]",
-                      kind === "proxy" ||
-                        kind === "redirect" ||
-                        kind === "stream"
-                        ? "font-mono"
-                        : "text-muted",
-                    )}
-                  >
-                    {targetOf(v, siteNames, appNames) || "–"}
-                  </span>
-                  {kind === "redirect" && h.redirect && (
-                    <span className="text-xs text-muted">
-                      {h.redirect.code}
-                    </span>
-                  )}
-                </TD>
-                <TD className="hidden sm:table-cell">
-                  {https ? (
-                    <Badge tone={https.tone} dot>
-                      {https.text}
-                    </Badge>
-                  ) : (
-                    <span className="text-xs text-muted">–</span>
-                  )}
-                </TD>
-                <TD>
-                  <EnabledSwitch
-                    host={h}
-                    onDisableAdmin={() => setDisablingAdmin(h)}
-                  />
-                </TD>
-                <TD className="w-10 pr-2 text-right">
-                  <RowMenu
-                    host={h}
-                    onDelete={() => setDeleting(h)}
-                    onDisableAdmin={() => setDisablingAdmin(h)}
-                  />
-                </TD>
-              </TR>
-            );
-          })}
+          {group === "none"
+            ? hosts.map(row)
+            : groupItems(hosts, (h) => hostGroup(h, group)).flatMap((g) => [
+                <GroupRow
+                  key={`group:${g.name}`}
+                  name={g.name}
+                  count={g.items.length}
+                  colSpan={columns}
+                  open={!folded.has(g.name)}
+                  onToggle={() => toggleGroup(g.name)}
+                />,
+                ...(folded.has(g.name) ? [] : g.items.map(row)),
+              ])}
         </TBody>
       </Table>
       <ConfirmDialog
@@ -395,6 +445,10 @@ export function HostsPage() {
   const q = params.get("q") ?? "";
   const k = params.get("kind");
   const filter: Filter = isKind(k) ? k : "all";
+  const st = params.get("state");
+  const state: StateFilter = st === "all" || st === "disabled" ? st : "enabled";
+  const g = params.get("group");
+  const group: GroupBy = isGroupBy(g) ? g : "none";
   const certMap = useMemo(
     () => (certs.data ? new Map(certs.data.map((c) => [c.id, c])) : null),
     [certs.data],
@@ -466,61 +520,103 @@ export function HostsPage() {
         }
       >
         {(list) => {
-          const counts = new Map<Filter, number>([["all", list.length]]);
-          for (const h of list)
+          // Kind counts follow the state filter, state counts the kind filter.
+          const inState = list.filter((h) => stateMatches(h, state));
+          const counts = new Map<Filter, number>([["all", inState.length]]);
+          for (const h of inState)
             counts.set(kindOf(h), (counts.get(kindOf(h)) ?? 0) + 1);
+          const ofKind = list.filter(
+            (h) => filter === "all" || kindOf(h) === filter,
+          );
+          const stateCounts: Record<StateFilter, number> = {
+            enabled: ofKind.filter((h) => h.enabled).length,
+            all: ofKind.length,
+            disabled: ofKind.filter((h) => !h.enabled).length,
+          };
           const needle = q.trim().toLowerCase();
-          const shown = list
+          const shown = ofKind
             .filter(
               (h) =>
-                (filter === "all" || kindOf(h) === filter) &&
+                stateMatches(h, state) &&
                 matches(h, needle, siteNames, appNames),
             )
             .sort((a, b) => a.name.localeCompare(b.name));
           return (
             <div className="space-y-4">
-              <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+              <Tabs
+                value={filter}
+                onValueChange={(v) => setParam("kind", v === "all" ? "" : v)}
+              >
+                <TabsList aria-label="Filter by kind">
+                  {(["all", ...kinds] as Filter[]).map((f) => (
+                    <TabsTrigger key={f} value={f}>
+                      {f === "all"
+                        ? "All"
+                        : f === "admin"
+                          ? "Admin"
+                          : f === "status"
+                            ? "Status"
+                            : f === "site"
+                              ? "Site"
+                              : kindMeta[f].label}
+                      <span className="text-xs text-muted tabular-nums">
+                        {counts.get(f) ?? 0}
+                      </span>
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </Tabs>
+              <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
                 <Tabs
-                  value={filter}
-                  onValueChange={(v) => setParam("kind", v === "all" ? "" : v)}
+                  value={state}
+                  onValueChange={(v) =>
+                    setParam("state", v === "enabled" ? "" : v)
+                  }
                 >
-                  <TabsList aria-label="Filter by kind">
-                    {(["all", ...kinds] as Filter[]).map((f) => (
-                      <TabsTrigger key={f} value={f}>
-                        {f === "all"
-                          ? "All"
-                          : f === "admin"
-                            ? "Admin"
-                            : f === "status"
-                              ? "Status"
-                              : f === "site"
-                                ? "Site"
-                                : kindMeta[f].label}
+                  <TabsList aria-label="Filter by state">
+                    {stateFilters.map((f) => (
+                      <TabsTrigger key={f.value} value={f.value}>
+                        {f.label}
                         <span className="text-xs text-muted tabular-nums">
-                          {counts.get(f) ?? 0}
+                          {stateCounts[f.value]}
                         </span>
                       </TabsTrigger>
                     ))}
                   </TabsList>
                 </Tabs>
-                <div className="relative md:w-72">
-                  <Search
-                    className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted"
-                    aria-hidden
-                  />
-                  <Input
-                    type="search"
-                    value={q}
-                    onChange={(e) => setParam("q", e.target.value)}
-                    placeholder="Search name, domain or target"
-                    aria-label="Search hosts"
-                    className="pl-8"
-                  />
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                  <FormField
+                    label={<span className="sr-only">Grouping</span>}
+                    className="sm:w-52"
+                  >
+                    <Select
+                      value={group}
+                      onValueChange={(v) =>
+                        setParam("group", v === "none" ? "" : v)
+                      }
+                      options={groupByOptions}
+                    />
+                  </FormField>
+                  <div className="relative sm:w-64">
+                    <Search
+                      className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted"
+                      aria-hidden
+                    />
+                    <Input
+                      type="search"
+                      value={q}
+                      onChange={(e) => setParam("q", e.target.value)}
+                      placeholder="Search name, domain or target"
+                      aria-label="Search hosts"
+                      className="pl-8"
+                    />
+                  </div>
                 </div>
               </div>
               {shown.length > 0 ? (
                 <HostsTable
                   hosts={shown}
+                  group={group}
                   certs={certMap}
                   monitors={monitorMap}
                   siteNames={siteNames}
@@ -534,7 +630,12 @@ export function HostsPage() {
                   action={
                     <Button
                       variant="secondary"
-                      onClick={() => setParams({}, { replace: true })}
+                      onClick={() =>
+                        setParams(
+                          { state: "all", ...(group !== "none" && { group }) },
+                          { replace: true },
+                        )
+                      }
                     >
                       Show all hosts
                     </Button>

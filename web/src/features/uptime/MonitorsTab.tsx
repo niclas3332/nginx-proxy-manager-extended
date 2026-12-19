@@ -1,7 +1,9 @@
 import { HeartPulse, Search, TriangleAlert } from "lucide-react";
+import { useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { EmptyState } from "../../components/EmptyState";
 import { FormField } from "../../components/FormField";
+import { GroupRow } from "../../components/GroupRow";
 import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -10,15 +12,18 @@ import { Select } from "../../components/ui/select";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { cn } from "../../lib/cn";
+import { domainGroup, groupByOptions, groupItems, isGroupBy, otherGroup, type GroupBy } from "../../lib/domainGroup";
 import { formatDateTime, formatMs, formatRelative } from "../../lib/format";
 import { useCan } from "../auth/useMe";
-import { useHostNames, useMonitors, useUptimeSettings } from "./api";
-import { formatUptime, icmpNote, monitorTypes, targetOf, typeLabels, type Monitor, type MonitorType } from "./model";
+import { useHostDomains, useHostNames, useMonitors, useUptimeSettings } from "./api";
+import { formatUptime, icmpNote, isPaused, monitorTypes, targetOf, typeLabels, type Monitor, type MonitorType } from "./model";
 import { StateBadge } from "./StateBadge";
 import { UptimeBars } from "./UptimeBars";
 
-type Filter = "all" | "down" | "paused";
+/** active (the default, no URL param) = every monitor that is not paused. */
+type Filter = "active" | "all" | "down" | "paused";
 const filters: { value: Filter; label: string }[] = [
+  { value: "active", label: "Active" },
   { value: "all", label: "All" },
   { value: "down", label: "Down" },
   { value: "paused", label: "Paused" },
@@ -44,7 +49,93 @@ function matches(m: Monitor, needle: string, hostName: string | undefined): bool
   return [m.name, targetOf(m), hostName ?? ""].some((s) => s.toLowerCase().includes(needle));
 }
 
-function MonitorsTable({ monitors, hostNames }: { monitors: Monitor[]; hostNames: Map<string, string> | null }) {
+function stateMatches(m: Monitor, filter: Filter): boolean {
+  switch (filter) {
+    case "active":
+      return !isPaused(m);
+    case "paused":
+      return isPaused(m);
+    case "down":
+      return m.state === "down";
+    default:
+      return true;
+  }
+}
+
+/**
+ * Group of a monitor: the first domain of its host; without a host the host name of its target (URL of an http
+ * monitor, host of a tcp, ping or certificate monitor); Other for IP addresses, streams and the rest.
+ */
+function monitorGroup(m: Monitor, hostDomains: Map<string, string[]> | null, by: "domain" | "parent"): string {
+  const name = m.host_id ? hostDomains?.get(m.host_id)?.[0] : (m.http?.url ?? m.tcp?.host ?? m.ping?.host ?? m.cert?.host);
+  return (name && domainGroup(name, by)) || otherGroup;
+}
+
+function MonitorsTable({
+  monitors,
+  hostNames,
+  hostDomains,
+  group,
+}: {
+  monitors: Monitor[];
+  hostNames: Map<string, string> | null;
+  hostDomains: Map<string, string[]> | null;
+  group: GroupBy;
+}) {
+  // Folded groups by name.
+  const [folded, setFolded] = useState<Set<string>>(() => new Set());
+  const toggleGroup = (name: string) =>
+    setFolded((f) => {
+      const next = new Set(f);
+      if (!next.delete(name)) next.add(name);
+      return next;
+    });
+  const row = (m: Monitor) => {
+    const hostName = m.host_id ? (hostNames?.get(m.host_id) ?? null) : null;
+    return (
+      <TR key={m.id} className={cn("relative", isPaused(m) && "text-muted")}>
+        <TD className="w-24">
+          <StateBadge state={m.state} lastError={m.last_error} />
+        </TD>
+        <TD className="max-w-40 sm:max-w-72">
+          {/* The link covers the whole row (after:inset-0), so a click anywhere opens the monitor. */}
+          <Link
+            to={`/uptime/monitors/${m.id}`}
+            className="block truncate font-medium text-ink after:absolute after:inset-0 hover:underline"
+          >
+            {m.name}
+          </Link>
+          <span className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+            {m.managed && <Badge tone="accent">Default check</Badge>}
+            {m.host_id && hostName !== null ? (
+              <Link to={`/hosts/${m.host_id}`} className="relative z-10 truncate hover:text-ink hover:underline">
+                {hostName}
+              </Link>
+            ) : (
+              <span className="truncate font-mono text-[11.5px]">{targetOf(m)}</span>
+            )}
+          </span>
+        </TD>
+        <TD className="hidden text-[13px] whitespace-nowrap md:table-cell">{typeLabels[m.type]}</TD>
+        <TD className="hidden sm:table-cell">
+          <UptimeBars hours={m.last_24h} />
+        </TD>
+        <TD className="hidden text-[13px] whitespace-nowrap tabular-nums lg:table-cell">
+          {formatUptime(m.uptime.h24)} <span className="text-muted">/</span> {formatUptime(m.uptime.d30)}
+        </TD>
+        <TD className="hidden text-[13px] whitespace-nowrap tabular-nums xl:table-cell">
+          {m.last_ms >= 0 ? formatMs(m.last_ms) : <span className="text-muted">–</span>}
+        </TD>
+        <TD className="hidden text-[13px] whitespace-nowrap sm:table-cell">
+          {m.last_check_at ? (
+            <span title={formatDateTime(m.last_check_at)}>{formatRelative(m.last_check_at)}</span>
+          ) : (
+            <span className="text-muted">Not yet</span>
+          )}
+        </TD>
+      </TR>
+    );
+  };
   return (
     <Table>
       <THead>
@@ -59,52 +150,24 @@ function MonitorsTable({ monitors, hostNames }: { monitors: Monitor[]; hostNames
         </tr>
       </THead>
       <TBody>
-        {monitors.map((m) => {
-          const hostName = m.host_id ? (hostNames?.get(m.host_id) ?? null) : null;
-          return (
-            <TR key={m.id} className={cn("relative", m.state === "paused" && "text-muted")}>
-              <TD className="w-24">
-                <StateBadge state={m.state} lastError={m.last_error} />
-              </TD>
-              <TD className="max-w-40 sm:max-w-72">
-                {/* The link covers the whole row (after:inset-0), so a click anywhere opens the monitor. */}
-                <Link
-                  to={`/uptime/monitors/${m.id}`}
-                  className="block truncate font-medium text-ink after:absolute after:inset-0 hover:underline"
+        {group === "none"
+          ? monitors.map(row)
+          : groupItems(monitors, (m) => monitorGroup(m, hostDomains, group)).flatMap((g) => {
+              const down = g.items.filter((m) => m.state === "down").length;
+              return [
+                <GroupRow
+                  key={`group:${g.name}`}
+                  name={g.name}
+                  count={g.items.length}
+                  colSpan={7}
+                  open={!folded.has(g.name)}
+                  onToggle={() => toggleGroup(g.name)}
                 >
-                  {m.name}
-                </Link>
-                <span className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
-                  {m.managed && <Badge tone="accent">Default check</Badge>}
-                  {m.host_id && hostName !== null ? (
-                    <Link to={`/hosts/${m.host_id}`} className="relative z-10 truncate hover:text-ink hover:underline">
-                      {hostName}
-                    </Link>
-                  ) : (
-                    <span className="truncate font-mono text-[11.5px]">{targetOf(m)}</span>
-                  )}
-                </span>
-              </TD>
-              <TD className="hidden text-[13px] whitespace-nowrap md:table-cell">{typeLabels[m.type]}</TD>
-              <TD className="hidden sm:table-cell">
-                <UptimeBars hours={m.last_24h} />
-              </TD>
-              <TD className="hidden text-[13px] whitespace-nowrap tabular-nums lg:table-cell">
-                {formatUptime(m.uptime.h24)} <span className="text-muted">/</span> {formatUptime(m.uptime.d30)}
-              </TD>
-              <TD className="hidden text-[13px] whitespace-nowrap tabular-nums xl:table-cell">
-                {m.last_ms >= 0 ? formatMs(m.last_ms) : <span className="text-muted">–</span>}
-              </TD>
-              <TD className="hidden text-[13px] whitespace-nowrap sm:table-cell">
-                {m.last_check_at ? (
-                  <span title={formatDateTime(m.last_check_at)}>{formatRelative(m.last_check_at)}</span>
-                ) : (
-                  <span className="text-muted">Not yet</span>
-                )}
-              </TD>
-            </TR>
-          );
-        })}
+                  {down > 0 && <span className="text-xs font-normal text-danger">{down} down</span>}
+                </GroupRow>,
+                ...(folded.has(g.name) ? [] : g.items.map(row)),
+              ];
+            })}
       </TBody>
     </Table>
   );
@@ -116,10 +179,13 @@ export function MonitorsTab() {
   const monitors = useMonitors();
   const settings = useUptimeSettings(can("uptime:read", "*"));
   const hostNames = useHostNames();
+  const hostDomains = useHostDomains();
   const [params, setParams] = useSearchParams();
   const q = params.get("q") ?? "";
   const s = params.get("state");
-  const filter: Filter = s === "down" || s === "paused" ? s : "all";
+  const filter: Filter = s === "all" || s === "down" || s === "paused" ? s : "active";
+  const g = params.get("group");
+  const group: GroupBy = isGroupBy(g) ? g : "none";
   const t = params.get("type");
   const type = isMonitorType(t) ? t : null;
 
@@ -153,15 +219,16 @@ export function MonitorsTab() {
     >
       {(list) => {
         const counts: Record<Filter, number> = {
+          active: list.filter((m) => !isPaused(m)).length,
           all: list.length,
           down: list.filter((m) => m.state === "down").length,
-          paused: list.filter((m) => m.state === "paused").length,
+          paused: list.filter(isPaused).length,
         };
         const needle = q.trim().toLowerCase();
         const shown = list
           .filter(
             (m) =>
-              (filter === "all" || m.state === filter) &&
+              stateMatches(m, filter) &&
               (type === null || m.type === type) &&
               matches(m, needle, m.host_id ? hostNames?.get(m.host_id) : undefined),
           )
@@ -170,8 +237,8 @@ export function MonitorsTab() {
         return (
           <div className="space-y-4">
             {icmpMissing && <IcmpBanner />}
-            <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-              <Tabs value={filter} onValueChange={(v) => setParam("state", v === "all" ? "" : v)}>
+            <div className="flex flex-col gap-3 md:flex-row md:flex-wrap md:items-end md:justify-between">
+              <Tabs value={filter} onValueChange={(v) => setParam("state", v === "active" ? "" : v)}>
                 <TabsList aria-label="Filter by state">
                   {filters.map((f) => (
                     <TabsTrigger key={f.value} value={f.value}>
@@ -182,6 +249,9 @@ export function MonitorsTab() {
                 </TabsList>
               </Tabs>
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+                <FormField label={<span className="sr-only">Grouping</span>} className="sm:w-52">
+                  <Select value={group} onValueChange={(v) => setParam("group", v === "none" ? "" : v)} options={groupByOptions} />
+                </FormField>
                 <FormField label={<span className="sr-only">Type</span>} className="sm:w-44">
                   <Select
                     value={type ?? anyType}
@@ -203,14 +273,17 @@ export function MonitorsTab() {
               </div>
             </div>
             {shown.length > 0 ? (
-              <MonitorsTable monitors={shown} hostNames={hostNames} />
+              <MonitorsTable monitors={shown} hostNames={hostNames} hostDomains={hostDomains} group={group} />
             ) : (
               <EmptyState
                 icon={<Search />}
                 title="No matching monitors"
                 description="No monitor matches the search and filters."
                 action={
-                  <Button variant="secondary" onClick={() => setParams({}, { replace: true })}>
+                  <Button
+                    variant="secondary"
+                    onClick={() => setParams({ state: "all", ...(group !== "none" && { group }) }, { replace: true })}
+                  >
                     Show all monitors
                   </Button>
                 }

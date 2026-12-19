@@ -241,3 +241,10 @@ export function useHostNames(): Map<string, string> | null {
   const hosts = useHosts(can("hosts:read"));
   return hosts.data ? new Map(hosts.data.map((h) => [h.id, h.name])) : null;
 }
+
+/** Domains of each host by ID, from the hosts list; null when the list is not available (no hosts:read). */
+export function useHostDomains(): Map<string, string[]> | null {
+  const can = useCan();
+  const hosts = useHosts(can("hosts:read"));
+  return hosts.data ? new Map(hosts.data.map((h) => [h.id, h.domains ?? []])) : null;
+}

@@ -574,7 +574,7 @@ function HostsCard({ canWrite }: { canWrite: boolean }) {
                     const { label, icon: Icon } = kindMeta[k];
                     return (
                       <li key={k}>
-                        <Link to={`/hosts?kind=${k}`} className="-mx-2 flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm hover:bg-raised">
+                        <Link to={`/hosts?kind=${k}&state=all`} className="-mx-2 flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm hover:bg-raised">
                           <Icon className="size-4 text-muted" aria-hidden />
                           <span className="flex-1">{label}</span>
                           <span className="tabular-nums">{n}</span>
