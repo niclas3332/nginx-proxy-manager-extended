@@ -369,8 +369,15 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	// CrowdSec access log file (P18 g3a #3): written by its own goroutine, fed by the analytics pipeline.
 	accessLogFile := crowdsec.NewAccessLog(filepath.Join(dataDir, "logs", "access.log"), m, log)
+	// The captcha directory on its own: when it cannot be created only captcha decisions are skipped; the ban markers
+	// and ranges of the last run are still checked by csSvc.Load below.
+	csCaptchaDir := captchaDir
+	if err := ensureSocketDir(captchaDir); err != nil {
+		log.Error("crowdsec: the captcha directory cannot be created (check NPME_RUN_DIR); captcha decisions are skipped", "dir", captchaDir, "error", err)
+		csCaptchaDir = ""
+	}
 	// The CrowdSec service exists before the scanner: the scanner pushes its auto blocks to it (alert push).
-	csSvc := crowdsec.New(crowdsec.Options{Store: st, Box: box, Dir: csBlockDir, CaptchaDir: captchaDir, Nets: csNetSink,
+	csSvc := crowdsec.New(crowdsec.Options{Store: st, Box: box, Dir: csBlockDir, CaptchaDir: csCaptchaDir, Nets: csNetSink,
 		AccessLog: accessLogFile, Events: notifySvc, Metrics: m, Version: version.Version, Now: now, Log: log})
 	// Scanner blocker: Load creates the block directory and its marker files before nginx starts.
 	scan := scanner.New(scanner.Options{Store: st, Audit: auditLog, Events: notifySvc, Metrics: m, BlockDir: blockDir,
@@ -389,8 +396,6 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	csSvc.SetBlocker(scan)
 	if err := ensureSocketDir(csBlockDir); err != nil {
 		log.Error("crowdsec: the block directory cannot be created (check NPME_RUN_DIR)", "dir", csBlockDir, "error", err)
-	} else if err := ensureSocketDir(captchaDir); err != nil {
-		log.Error("crowdsec: the captcha directory cannot be created (check NPME_RUN_DIR)", "dir", captchaDir, "error", err)
 	} else if err := csSvc.Load(ctx); err != nil {
 		log.Error("crowdsec: the block directory cannot be prepared", "dir", csBlockDir, "error", err)
 	}
