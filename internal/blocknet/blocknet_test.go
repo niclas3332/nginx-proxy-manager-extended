@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFileRoundTrip(t *testing.T) {
@@ -50,5 +51,34 @@ func TestFileRoundTrip(t *testing.T) {
 	}
 	if k := g.Kept(SourceScanner); !slices.Equal(k, []netip.Prefix{netip.MustParsePrefix("2001:db8:1:2::/64")}) {
 		t.Fatalf("kept scanner = %v", k)
+	}
+}
+
+// A new range is applied after MinGap since the last reload, a change that only removes ranges after ShrinkGap, a
+// manual change at once.
+func TestDueGaps(t *testing.T) {
+	f := New(filepath.Join(t.TempDir(), "blocks-net.conf"), nil, nil)
+	if err := f.Load(); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(1_000_000, 0)
+	a, b := netip.MustParsePrefix("2001:db8:1::/64"), netip.MustParsePrefix("2001:db8:2::/64")
+	if f.due(t0, time.Time{}) {
+		t.Fatal("due without a change")
+	}
+	f.Set(SourceScanner, []netip.Prefix{a, b})
+	if !f.due(t0, time.Time{}) || f.due(t0, t0.Add(-MinGap+time.Second)) || !f.due(t0, t0.Add(-MinGap)) {
+		t.Fatal("a new range must wait MinGap since the last reload, and not more")
+	}
+	if err := f.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	f.Set(SourceScanner, []netip.Prefix{a})
+	if f.due(t0, t0.Add(-MinGap)) || !f.due(t0, t0.Add(-ShrinkGap)) {
+		t.Fatal("a removal only must wait ShrinkGap")
+	}
+	f.SetNow(SourceScanner, nil)
+	if !f.due(t0, t0) {
+		t.Fatal("a manual change must not wait")
 	}
 }

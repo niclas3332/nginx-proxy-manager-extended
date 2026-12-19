@@ -1,6 +1,9 @@
 // Package blocknet keeps the file of blocked address ranges that nginx reads as geo $npme_block_net (P18 g3a #6).
 // Single addresses use marker files (no reload); a range cannot, so every range block lives in this file and a change
-// needs an nginx reload. Changes are batched: the file is written and nginx reloaded at most every 10 s.
+// needs an nginx reload. Changes are batched and checked every 10 s: a manual change (SetNow) is applied at the next
+// check, a new range once a minute passed since the last reload, a change that only removes ranges once 5 minutes
+// passed. Every reload ends the long-lived connections (WebSocket, SSE) of the old workers after
+// worker_shutdown_timeout, so automatic blocks and CrowdSec syncs must not reload often.
 package blocknet
 
 import (
@@ -31,12 +34,20 @@ const (
 // Var is the nginx variable the file defines: 1 for a blocked client address, else 0.
 const Var = "npme_block_net"
 
-// Every is the batch interval of writes and reloads.
-const Every = 10 * time.Second
+// Batch timing of writes and reloads: the file is checked every Every; a manual change is applied at the next check,
+// a change that adds a range once MinGap passed since the last reload, a change that only removes ranges once
+// ShrinkGap passed.
+const (
+	Every     = 10 * time.Second
+	MinGap    = time.Minute
+	ShrinkGap = 5 * time.Minute
+)
 
-// Sink takes the current ranges of one source. Set must not block.
+// Sink takes the current ranges of one source. Set and SetNow must not block.
 type Sink interface {
 	Set(source string, prefixes []netip.Prefix)
+	// SetNow is Set for a manual change of an admin: it is applied at the next check, without the reload gap.
+	SetNow(source string, prefixes []netip.Prefix)
 }
 
 // File is the range file. The zero value is not usable; use New.
@@ -50,6 +61,8 @@ type File struct {
 	sets    map[string][]netip.Prefix
 	kept    map[string][]netip.Prefix // read by Load from the file of the last run
 	dirty   bool
+	grew    bool // a range was added since the last write
+	urgent  bool // a manual change (SetNow) since the last write
 	written bool
 }
 
@@ -95,8 +108,13 @@ func (f *File) Kept(source string) []netip.Prefix {
 	return slices.Clone(f.kept[source])
 }
 
-// Set replaces the ranges of source; the file follows within Every. It never blocks.
-func (f *File) Set(source string, prefixes []netip.Prefix) {
+// Set replaces the ranges of source; the file follows after the reload gap (see Run). It never blocks.
+func (f *File) Set(source string, prefixes []netip.Prefix) { f.set(source, prefixes, false) }
+
+// SetNow replaces the ranges of source; the file follows within Every. It never blocks.
+func (f *File) SetNow(source string, prefixes []netip.Prefix) { f.set(source, prefixes, true) }
+
+func (f *File) set(source string, prefixes []netip.Prefix, urgent bool) {
 	l := make([]netip.Prefix, 0, len(prefixes))
 	for _, p := range prefixes {
 		if p.IsValid() {
@@ -106,9 +124,16 @@ func (f *File) Set(source string, prefixes []netip.Prefix) {
 	slices.SortFunc(l, comparePrefix)
 	l = slices.Compact(l)
 	f.mu.Lock()
-	if !slices.Equal(f.sets[source], l) {
+	if old := f.sets[source]; !slices.Equal(old, l) {
+		for _, p := range l {
+			if _, ok := slices.BinarySearchFunc(old, p, comparePrefix); !ok {
+				f.grew = true
+				break
+			}
+		}
 		f.sets[source] = l
 		f.dirty = true
+		f.urgent = f.urgent || urgent
 	}
 	f.mu.Unlock()
 }
@@ -144,26 +169,53 @@ func (f *File) flush() (bool, error) {
 		return false, nil
 	}
 	b := render(f.sets)
-	f.dirty = false
+	grew, urgent := f.grew, f.urgent
+	f.dirty, f.grew, f.urgent = false, false, false
 	f.mu.Unlock()
 	if err := writeAtomic(f.path, b); err != nil {
 		f.mu.Lock()
 		f.dirty = true
+		f.grew = f.grew || grew
+		f.urgent = f.urgent || urgent
 		f.mu.Unlock()
 		return false, err
 	}
 	return true, nil
 }
 
-// Run writes the file and reloads nginx at most every Every until ctx ends.
+// due reports whether a pending change may be written now, last being the time of the last reload (zero: none yet).
+func (f *File) due(now, last time.Time) bool {
+	f.mu.Lock()
+	dirty, grew, urgent := f.dirty, f.grew, f.urgent
+	f.mu.Unlock()
+	if !dirty {
+		return false
+	}
+	if urgent {
+		return true
+	}
+	gap := ShrinkGap
+	if grew {
+		gap = MinGap
+	}
+	return last.IsZero() || now.Sub(last) >= gap
+}
+
+// Run writes the file and reloads nginx until ctx ends: checked every Every; a manual change at the next check, else
+// at most once per MinGap for a new range and once per ShrinkGap for a change that only removes ranges.
 func (f *File) Run(ctx context.Context) {
 	t := time.NewTicker(Every)
 	defer t.Stop()
+	var last time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case now := <-t.C:
+			if !f.due(now, last) {
+				continue
+			}
+			last = now
 		}
 		wrote, err := f.flush()
 		if err != nil {

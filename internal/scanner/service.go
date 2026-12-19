@@ -222,7 +222,7 @@ func (s *Service) Load(ctx context.Context) error {
 	s.active, s.nets = active, nets
 	addrs := s.activeAddrs()
 	s.mu.Unlock()
-	s.pushNets()
+	s.pushNets(false)
 	if err := syncFiles(s.o.BlockDir, addrs); err != nil {
 		return fmt.Errorf("sync block files: %w: %w", ErrBlockDir, err)
 	}
@@ -238,8 +238,9 @@ func (s *Service) activeAddrs() []netip.Addr {
 	return out
 }
 
-// pushNets hands the current range blocks to the range file. The caller holds opMu (or runs in Load).
-func (s *Service) pushNets() {
+// pushNets hands the current range blocks to the range file; manual (a change of an admin) skips the reload gap. The
+// caller holds opMu (or runs in Load).
+func (s *Service) pushNets(manual bool) {
 	if s.o.Nets == nil {
 		return
 	}
@@ -249,6 +250,10 @@ func (s *Service) pushNets() {
 		l = append(l, p)
 	}
 	s.mu.Unlock()
+	if manual {
+		s.o.Nets.SetNow(blocknet.SourceScanner, l)
+		return
+	}
 	s.o.Nets.Set(blocknet.SourceScanner, l)
 }
 
@@ -480,7 +485,7 @@ func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 	s.addAggregate(b, now)
 	s.mu.Unlock()
 	if net.IsValid() {
-		s.pushNets()
+		s.pushNets(false)
 	} else if err := addFiles(s.o.BlockDir, ip); err != nil {
 		s.logError("scanner: creating block files failed", err)
 	}
@@ -628,7 +633,8 @@ func (s *Service) release(ctx context.Context, due []rel, now time.Time, by, err
 		}
 	}
 	if nets {
-		s.pushNets()
+		// an allow-list change is an admin's change: apply it without the reload gap; expiries can wait
+		s.pushNets(by == releasedByAllowList)
 	}
 	return n, ok
 }
@@ -888,7 +894,7 @@ func (s *Service) Block(ctx context.Context, actor authz.Principal, ip string, i
 	}
 	s.mu.Unlock()
 	if net.IsValid() {
-		s.pushNets()
+		s.pushNets(true)
 	} else if err := addFiles(s.o.BlockDir, addr); err != nil {
 		s.logError("scanner: creating block files failed", err)
 	}
@@ -938,7 +944,7 @@ func (s *Service) Unblock(ctx context.Context, actor authz.Principal, ip, id str
 	}
 	s.mu.Unlock()
 	if b.Net.IsValid() {
-		s.pushNets()
+		s.pushNets(true)
 	} else if err := removeFiles(s.o.BlockDir, b.IP); err != nil {
 		s.logError("scanner: removing block files failed", err)
 	}

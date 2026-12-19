@@ -181,6 +181,7 @@ type netBlocker interface{ BlockableNet(netip.Prefix) bool }
 // NetSink takes the ranges of the range file (blocknet.File). Kept returns the ranges of the last run.
 type NetSink interface {
 	Set(source string, prefixes []netip.Prefix)
+	SetNow(source string, prefixes []netip.Prefix) // an admin's change (CrowdSec turned off): no reload gap
 	Kept(source string) []netip.Prefix
 }
 
@@ -986,7 +987,7 @@ func (s *Service) step(ctx context.Context) time.Duration {
 				return idleWait
 			}
 			if s.o.Nets != nil {
-				s.o.Nets.Set(blocknet.SourceCrowdSec, nil)
+				s.o.Nets.SetNow(blocknet.SourceCrowdSec, nil)
 			}
 			s.files, s.cleared, s.dirDirty = nil, true, false
 		}

@@ -345,7 +345,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		log.Error("error reporting: load settings and open incidents", "error", err)
 	}
 	// Range blocks (P18 g3a #6): the scanner and CrowdSec hand their ranges to the range file; it is written before nginx
-	// starts and then at most every 10 s with an nginx reload. Without nginx nothing is written.
+	// starts and then with an nginx reload (manual changes within 10 s, automatic ones at most every minute, removals
+	// only every 5 minutes; see blocknet). Without nginx nothing is written.
 	var blockNets *blocknet.File
 	if cfg.Nginx {
 		blockNets = blocknet.New(blockNetFile, func() error {

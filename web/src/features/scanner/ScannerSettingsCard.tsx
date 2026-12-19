@@ -219,7 +219,7 @@ function SettingsForm({ saved, readOnly }: { saved: ScannerSettings; readOnly: b
           control={form.control}
           name="ipv6_64"
           label="Block the whole IPv6 /64"
-          help="An automatic block of an IPv6 address blocks its /64 network, because one client usually owns a whole /64 and can change its address in it at will. If the /64 contains a never-blocked address, only the address is blocked. Range blocks take effect within about 10 seconds (nginx reload)."
+          help="An automatic block of an IPv6 address blocks its /64 network, because one client usually owns a whole /64 and can change its address in it at will. If the /64 contains a never-blocked address, only the address is blocked. Each such block reloads nginx, at most once a minute, so it can take up to about a minute to take effect; a reload ends open WebSockets after 30 seconds."
         />
         <SwitchRow
           control={form.control}
