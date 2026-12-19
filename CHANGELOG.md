@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Hosts
 
 - The host form lists the certificates that cover all of the host's domains first ("Covers all domains", wildcards count for one label only) and offers the best one with "Use it" while no certificate is chosen. "New Let's Encrypt certificate for these domains" orders a certificate for exactly the host's domains (HTTP or DNS challenge, test mode) when the host is saved, without going to the Certificates page.
+- The hosts list shows only the enabled hosts by default; the filters Enabled, All and Disabled (URL `?state=all|disabled`) combine with the kind tabs and the search, and the kind counts follow them.
+- The hosts list and the uptime monitor list can group their rows by domain (the registrable domain of the first domain, `example.co.uk` included) or by parent domain (the first domain without its first label; a wildcard `*.dev.example.com` counts as `dev.example.com`); URL `?group=domain|parent`.
+
+### Uptime
+
+- The monitor list shows the active monitors (every monitor that is not paused) by default; **All** (`?state=all`), **Down** and **Paused** stay.
+- Status pages: the option **Hide paused monitors** (`hide_paused`, default off) leaves out monitors that are paused when the page is built, also in `/status.json`, with their incidents. Migration `00020`. The monitor choice of a status page hides paused monitors unless **Show paused monitors** is on; chosen paused monitors are marked.
 
 ## [1.1.0] - 2026-12-19
 

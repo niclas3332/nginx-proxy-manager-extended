@@ -84,7 +84,7 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Setup wizard**: after the first login, six steps to your own admin domain with HTTPS: two-factor login, domain (with a DNS and port 80 check), Let's Encrypt certificate, admin host, switch to HTTPS, admin port. Each step says why it matters. Skip it at any time; Settings starts it again.
 - **Dashboard**: requests of the last 24 hours, things that need attention (certificates, nginx), hosts and top domains, and the state of the apps when apps are on.
 - **Analytics**: totals, time series, world map and top lists for any range, with filters in the URL. **Requests** lists single stored requests with all details and a CSV export, **Live** shows new requests as nginx answers them.
-- **Hosts**: proxy, redirect, stream, 404, static site, app, admin and status page hosts. Every change shows the nginx config diff before it is saved.
+- **Hosts**: proxy, redirect, stream, 404, static site, app, admin and status page hosts. Every change shows the nginx config diff before it is saved. The hosts list shows the enabled hosts by default (filters Enabled, All, Disabled) and can group the hosts by domain or parent domain.
 - **Sites**: static websites with versions, drag and drop upload, rollback, deploy setup for `npme deploy` and GitHub Actions (see [Static sites](#static-sites)).
 - **Apps**: Node.js and PHP apps with their state, logs, versions, environment and memory, the runtimes and the sandbox protections (see [Apps](#apps-nodejs-and-php); off by default).
 - **Builds**: git builds of sites and apps with their status and live logs; the **Git** tab of a site or app connects a repository (see [Deploying from Git](#deploying-from-git)).
@@ -92,7 +92,7 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Access lists**, **Networks**, **Proxy profiles**: logins and IP rules, named CIDR lists, and trusted proxies that send the real client IP.
 - **Certificates**, **DNS credentials**: Let's Encrypt (HTTP-01 or DNS-01) and uploaded certificates, and the DNS provider keys for DNS-01.
 - **Notifications**: channels, rules and the history of sent notifications (see [Notifications](#notifications)).
-- **Uptime**: monitors, incidents and status pages (see [Uptime monitoring](#uptime-monitoring)). The hosts list shows a status dot per host and the dashboard an uptime card.
+- **Uptime**: monitors, incidents and status pages (see [Uptime monitoring](#uptime-monitoring)). The hosts list shows a status dot per host and the dashboard an uptime card. The monitor list shows the active monitors (all but the paused ones) by default and can group them by the domain or parent domain of their host or target.
 - **Errors**: groups, raw errors and spike incidents (see [Error reporting](#error-reporting)).
 - **Blocked IPs**: blocked addresses and ranges, manual block and unblock, a check field for one address, and the CrowdSec decisions on the **CrowdSec** tab (see [Scanner blocker](#scanner-blocker) and [CrowdSec](#crowdsec)).
 - **Tokens**: API tokens with scopes and resource grants, and the grants of MCP clients that connected with OAuth (marked "OAuth"; revoke them here, see [Connect with OAuth](#connect-with-oauth)).
@@ -1434,7 +1434,7 @@ With `docker run`: `--sysctl net.ipv4.ping_group_range="0 2147483647"`. With `--
 A status page is a public page with the state of the monitors you choose, under your own domain, without a login.
 
 1. Create a host of kind **Status page** (Hosts → New host). It is a normal host: domains, certificate, HTTPS options, network restriction and access list work as for other hosts. Its only content is the status page, nginx forwards only `GET` and `HEAD`.
-2. Open **Uptime → Status pages**, create a page, choose the status host, a title, a description, how many days of history to show (30, 60 or 90) and the monitors (with a label each; the default is the monitor name when you save). A page without host is a draft.
+2. Open **Uptime → Status pages**, create a page, choose the status host, a title, a description, how many days of history to show (30, 60 or 90) and the monitors (with a label each; the default is the monitor name when you save). A page without host is a draft. **Hide paused monitors** (`hide_paused`) leaves out every listed monitor that is paused (by you or because its host is disabled) when the page is built, together with its incidents; it shows again once the monitor is resumed. The monitor choice offers paused monitors only after **Show paused monitors**.
 
 The page link in the list is `http://` as long as the status host has no certificate. Edits show up on the public page within 60 seconds (the page is built at most once per minute per page, so many visitors cause one database read per minute).
 
