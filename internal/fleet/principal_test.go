@@ -52,7 +52,7 @@ func TestFleetTokenHiddenFromTokenAPI(t *testing.T) {
 	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
 		ctx := context.Background()
 		tk := authz.NewTokens(s, time.Now)
-		tok, err := tk.CreateFleet(ctx, "fleet", "u1", nil)
+		tok, err := tk.CreateFleet(ctx, "fleet", "u1", allGrants())
 		if err != nil {
 			t.Fatal(err)
 		}
