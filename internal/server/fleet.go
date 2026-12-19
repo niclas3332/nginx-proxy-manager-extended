@@ -1,0 +1,100 @@
+package server
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"log/slog"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/api"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
+	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
+)
+
+// errNoAdminUser: a pairing needs the admin user, who owns the fleet token.
+var errNoAdminUser = errors.New("fleet: the instance has no admin user yet")
+
+type fleetDeps struct {
+	store     *store.Store
+	identity  ssh.Signer
+	tokens    *authz.Tokens
+	audit     *audit.Logger
+	notify    *notify.Service
+	proxy     *proxy.Service
+	adminHost func(ctx context.Context) (string, bool, error)
+	health    func(ctx context.Context) fleet.Health
+	now       func() time.Time
+	log       *slog.Logger
+}
+
+// newFleet builds the fleet service (controller, member, socket, shared notification copies) and connects it to
+// the notification service. Call it before the notification service runs: the hooks are plain field writes.
+func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
+	repo := fleetstore.NewRepo(d.store, d.now)
+	var svc *fleet.Service // set below, before anything calls name
+	name := func(ctx context.Context) string { return svc.Name(ctx) }
+
+	// The offline delay of the stored settings; UpdateSettings changes it on both sides later.
+	delay := fleet.DefaultOfflineDelay
+	if st, err := fleet.NewService(fleet.ServiceOptions{Repo: repo}).Settings(ctx); err != nil {
+		d.log.Error("fleet: read the settings; using the default offline delay", "error", err)
+	} else {
+		delay = time.Duration(st.OfflineDelayMinutes) * time.Minute
+	}
+
+	ctrl := fleet.NewController(fleet.ControllerOptions{
+		Repo: repo, Identity: d.identity, Events: d.notify, Audit: d.audit, Now: d.now, Log: d.log,
+		Version: version.Version, Name: name, OfflineDelay: delay,
+		Shares: fleet.NewNotifyShareSource(d.notify, fleet.HostKeysFunc(d.proxy)),
+	})
+	applier := fleet.NewShareApplier(fleet.ShareApplierOptions{
+		Repo: repo, Notify: d.notify, HostIDs: fleet.HostIDsFunc(d.proxy), Log: d.log,
+	})
+	member := fleet.NewMember(fleet.MemberOptions{
+		Repo: repo, Identity: d.identity, Tokens: d.tokens, WithPrincipal: api.WithInProcessPrincipal,
+		Events: d.notify, Audit: d.audit, Now: d.now, Log: d.log, Version: version.Version, Name: name,
+		AdminUserID: func(ctx context.Context) (string, error) { return adminUserID(ctx, d.store) },
+		Health:      d.health, Shares: applier, OfflineDelay: delay,
+	})
+	// The fleet socket may get a connection before Run has loaded the membership.
+	if err := member.Load(ctx); err != nil {
+		d.log.Error("fleet: load the membership", "error", err)
+	}
+	sock := fleet.NewSocket(fleet.SocketOptions{
+		Repo: repo, Identity: d.identity, Limiter: auth.NewLoginLimiter(d.now), Now: d.now, Log: d.log,
+		Pair: member.Pair, Member: member,
+	})
+	svc = fleet.NewService(fleet.ServiceOptions{
+		Repo: repo, Identity: d.identity, Controller: ctrl, Member: member, Socket: sock, Shares: applier,
+		Audit: d.audit, Now: d.now, AdminHost: d.adminHost,
+	})
+	d.notify.SetOnChange(svc.SharesChanged)
+	d.notify.SetManagedCheck(svc.IsManaged)
+
+	role, err := repo.Role(ctx)
+	if err != nil {
+		d.log.Error("fleet: read the role", "error", err)
+	}
+	d.log.Info("fleet ready", "role", role, "host_key", fleet.Fingerprint(d.identity.PublicKey()))
+	return svc
+}
+
+// adminUserID returns the ID of the admin user (the first user, like npme reset-admin).
+func adminUserID(ctx context.Context, st *store.Store) (string, error) {
+	var id string
+	err := st.DB.QueryRowContext(ctx, "SELECT id FROM users ORDER BY created_at, id LIMIT 1").Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", errNoAdminUser
+	}
+	return id, err
+}

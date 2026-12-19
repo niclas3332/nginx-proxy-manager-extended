@@ -40,6 +40,8 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
+	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/gitsrc"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/histimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
@@ -111,6 +113,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	if err := secretbox.VerifyOrInit(ctx, st, box); err != nil {
 		return fmt.Errorf("verify master key: %w", err)
+	}
+	// Fleet tables run at every start (empty while the role is off); the SSH identity is created once.
+	if err := fleetstore.Migrate(ctx, st.DB, cfg.DBDriver); err != nil {
+		return fmt.Errorf("fleet migrations: %w", err)
+	}
+	fleetIdentity, err := fleet.LoadIdentity(ctx, st, box)
+	if err != nil {
+		return fmt.Errorf("fleet identity: %w", err)
 	}
 
 	now := time.Now
@@ -184,6 +194,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	accessLogSocket := filepath.Join(runDir, "log", "access.sock")
 	errorLogSocket := filepath.Join(runDir, "log", "error.sock")
 	deploySocket := filepath.Join(runDir, "deploy", "deploy.sock")
+	fleetSocket := filepath.Join(runDir, "fleet", "fleet.sock")
 	blockDir := filepath.Join(runDir, "blocks")
 	csBlockDir := filepath.Join(runDir, "blocks-cs") // CrowdSec marker files; the scanner removes files it does not own
 	// P18 g3a: range blocks (geo file, an nginx reload), CrowdSec captcha markers and the captcha and AppSec sockets
@@ -225,6 +236,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		RunDir: runDir, HTTPPort: cfg.HTTPPort, HTTPSPort: cfg.HTTPSPort, IPv6: ipv6, Resolver: cfg.Resolver, StreamModule: cfg.StreamModule,
 		CertsDir: certsDir, ACMEWebroot: acmeDir, AdminSocket: adminSocket, StatusSocket: statusSocket,
 		SitesDir: sitesDir, DeploySocket: deploySocket, // also with NPME_NGINX=off: renders of site hosts need them
+		FleetSocket: fleetSocket, // the admin host proxies /api/fleet/{pair,connect} to it
 		// also outside apps mode: an app host left from apps mode must still render
 		AppsDir: appsDir, AppMarkerDir: appMarkerDir,
 		// also with NPME_NGINX=off: a host with CrowdSec AppSec must render
@@ -417,6 +429,12 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 			}
 		},
 	})
+	fleetSvc := newFleet(ctx, fleetDeps{
+		store: st, identity: fleetIdentity, tokens: tokens, audit: auditLog, notify: notifySvc, proxy: svc,
+		adminHost: api.Deps{Proxy: svc, Certs: certsSvc, Now: now}.AdminHostDomain,
+		health:    newFleetHealth(dataDir, cfg.Apps, ctl, certsSvc, up, now, log).Report,
+		now:       now, log: log,
+	})
 	// Static sites: Load points every site's current link at its live version before nginx starts. Site events go
 	// to notify directly (the Tee below is for proxy and certificate events). The sites service reads hosts through
 	// svc.ListHosts, never under the proxy mutex, so SetOnApplied does not call it (Ruling 27). HTTPClient stays
@@ -571,7 +589,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// scheduler and the housekeeping end, all before the apps and sites they deploy into stop. Then the apps stop:
 	// builds, extractions and deploys are cancelled, every app stops with its stop timeout, the app uids are swept,
 	// then a running runtime install is cancelled. Then nginx, the Cloudflare refresh, the certificate
-	// worker and the session sweeper stop. Then the uptime service stops its checks and its writer stores the queued
+	// worker, the session sweeper and the fleet controller and member (they close the fleet connections) stop. Then the uptime service stops its checks and its writer stores the queued
 	// records and publishes their events, then the other event producers stop (spike evaluation, scanner block worker,
 	// which publishes an open aggregate, the sites release poller and upload URL sweeper, which cancel a running
 	// release download, the apps supervisors, build queue and memory monitor, and the backup scheduler, which cancels a
@@ -624,6 +642,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	bg.Go(func() { oauthSvc.Run(bgCtx) })    // hourly prune; stops before notify (it publishes events)
 	bg.Go(func() { csSvc.Run(bgCtx) })       // P16b Ruling 32: decision sync; stops before notify (it publishes events)
 	bg.Go(func() { csSvc.RunAlerts(bgCtx) }) // P18: alert push of scanner blocks (unsent alerts are dropped at stop)
+	// controller and member: they publish events, so they stop before notify; the end of bgCtx closes the fleet
+	// WebSocket connections (the fleet socket server's Shutdown does not close hijacked connections)
+	bg.Go(func() { fleetSvc.Run(bgCtx) })
 	if blockNets != nil {
 		bg.Go(func() { blockNets.Run(bgCtx) }) // range file writes and reloads, every 10 s at most
 	}
@@ -727,6 +748,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Security: secSvc,
 		Backups:  backupSvc,
 		History:  histSvc,
+		Fleet:    fleetSvc,
 		LoginIPs: loginIPs,
 		Now:      now,
 		Log:      log,
@@ -758,6 +780,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		}
 	}
 	apiHandler, humaAPI := api.New(deps)
+	// requests of the fleet controller reach the REST API with the admin socket's body limit
+	fleetSvc.SetAPI(bodyLimit(apiHandler))
 	tools, err := mcpserver.BuildCatalog(humaAPI)
 	if err != nil {
 		return fmt.Errorf("mcp tools: %w", err)
@@ -830,6 +854,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// CrowdSec captcha page and AppSec checks (P18 g3a): only nginx connects (sockets 0600 in RunDir).
 	captchaSrv := newHTTPServer(csSvc.CaptchaHandler(nil))
 	appsecSrv := newHTTPServer(csSvc.AppSecHandler(nil))
+	// The admin host proxies /api/fleet/{pair,connect} to this socket (pairing and the WebSocket of the controller
+	// and the peers); the SSH keys authenticate, failed attempts have their own limiter.
+	fleetSrv := newHTTPServer(securityHeaders(socketClientIP("fleet socket", fleetSvc.Socket().Handler())))
 	// Shutdown does not cancel running requests: end the live streams, so the shutdown is not stuck on them.
 	if l := an.Live(); l != nil {
 		srv.RegisterOnShutdown(l.Close)
@@ -850,7 +877,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	}
 	log.Info("admin server listening", "addr", ln.Addr().String(), "socket", adminSocket)
 
-	errCh := make(chan error, 6) // one slot per server goroutine
+	errCh := make(chan error, 7) // one slot per server goroutine
 	go func() { errCh <- srv.ServeTLS(ln, "", "") }()
 	go func() { errCh <- sockSrv.Serve(sockLn) }()
 	// Without the status socket npme runs on; status hosts then answer 502.
@@ -876,6 +903,12 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	} else {
 		go func() { errCh <- appsecSrv.Serve(appsecLn) }()
 	}
+	// Without the fleet socket npme runs on; pairing and fleet connections then answer 502.
+	if fleetLn, err := listenUnixSocket(fleetSocket); err != nil {
+		log.Error("fleet socket: this instance cannot be paired or managed (check NPME_RUN_DIR)", "socket", fleetSocket, "error", err)
+	} else {
+		go func() { errCh <- fleetSrv.Serve(fleetLn) }()
+	}
 	if ready != nil {
 		select {
 		case ready <- ln.Addr().String():
@@ -895,7 +928,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	var shutdownErrs []error
-	for _, s := range []*http.Server{srv, sockSrv, statusSrv, deploySrv, captchaSrv, appsecSrv} {
+	for _, s := range []*http.Server{srv, sockSrv, statusSrv, deploySrv, captchaSrv, appsecSrv, fleetSrv} {
 		if err := s.Shutdown(sctx); err != nil {
 			_ = s.Close()
 			shutdownErrs = append(shutdownErrs, fmt.Errorf("shutdown: %w", err))
