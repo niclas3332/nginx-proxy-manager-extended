@@ -708,16 +708,17 @@ func (r *Repo) ListIncidents(ctx context.Context, q hosts.DBTX, f IncidentFilter
 
 // ---- status pages ----
 
-const pageCols = "id, name, host_id, title, description, history_days, created_at, updated_at"
+const pageCols = "id, name, host_id, title, description, history_days, hide_paused, created_at, updated_at"
 
 func scanPage(sc scanner) (StatusPage, error) {
 	var (
-		p        StatusPage
-		cre, upd int64
+		p              StatusPage
+		hide, cre, upd int64
 	)
-	if err := sc.Scan(&p.ID, &p.Name, &p.HostID, &p.Title, &p.Description, &p.HistoryDays, &cre, &upd); err != nil {
+	if err := sc.Scan(&p.ID, &p.Name, &p.HostID, &p.Title, &p.Description, &p.HistoryDays, &hide, &cre, &upd); err != nil {
 		return StatusPage{}, err
 	}
+	p.HidePaused = hide != 0
 	p.CreatedAt, p.UpdatedAt = fromMillis(cre), fromMillis(upd)
 	return p, nil
 }
@@ -824,8 +825,8 @@ func (r *Repo) CreateStatusPage(ctx context.Context, q hosts.DBTX, p *StatusPage
 		return err
 	}
 	now := r.stamp()
-	if _, err := r.exec(ctx, q, "INSERT INTO status_pages ("+pageCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-		p.ID, p.Name, p.HostID, p.Title, p.Description, p.HistoryDays, now.UnixMilli(), now.UnixMilli()); err != nil {
+	if _, err := r.exec(ctx, q, "INSERT INTO status_pages ("+pageCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		p.ID, p.Name, p.HostID, p.Title, p.Description, p.HistoryDays, boolInt(p.HidePaused), now.UnixMilli(), now.UnixMilli()); err != nil {
 		return pageConflict(err)
 	}
 	if err := r.writePageMonitors(ctx, q, p); err != nil {
@@ -846,8 +847,8 @@ func (r *Repo) UpdateStatusPage(ctx context.Context, q hosts.DBTX, p *StatusPage
 		return err
 	}
 	now := r.stamp()
-	if _, err := r.exec(ctx, q, "UPDATE status_pages SET name = ?, host_id = ?, title = ?, description = ?, history_days = ?, updated_at = ? WHERE id = ?",
-		p.Name, p.HostID, p.Title, p.Description, p.HistoryDays, now.UnixMilli(), p.ID); err != nil {
+	if _, err := r.exec(ctx, q, "UPDATE status_pages SET name = ?, host_id = ?, title = ?, description = ?, history_days = ?, hide_paused = ?, updated_at = ? WHERE id = ?",
+		p.Name, p.HostID, p.Title, p.Description, p.HistoryDays, boolInt(p.HidePaused), now.UnixMilli(), p.ID); err != nil {
 		return pageConflict(err)
 	}
 	if _, err := r.exec(ctx, q, "DELETE FROM status_page_monitors WHERE page_id = ?", p.ID); err != nil {

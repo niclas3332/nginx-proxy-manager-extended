@@ -145,6 +145,16 @@ func (s *Service) publicView(ctx context.Context, p StatusPage) (PublicPage, err
 	if err != nil {
 		return PublicPage{}, err
 	}
+	if p.HidePaused {
+		// Paused now (also by a disabled host): left out with their incidents.
+		kept := views[:0]
+		for _, v := range views {
+			if publicState(v) != "paused" {
+				kept = append(kept, v)
+			}
+		}
+		views = kept
+	}
 
 	l := now.In(time.Local)
 	first := time.Date(l.Year(), l.Month(), l.Day()-(p.HistoryDays-1), 0, 0, 0, 0, time.Local)

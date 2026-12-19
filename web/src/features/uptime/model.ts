@@ -248,6 +248,11 @@ export function expectedStatusError(s: string): string | null {
   return null;
 }
 
+/** Paused by a user or by its disabled host. */
+export function isPaused(m: Monitor): boolean {
+  return m.state === "paused" || m.paused_reason !== "";
+}
+
 const severity: Record<UptimeState, number> = { down: 4, unknown: 3, pending: 2, up: 1, paused: 0 };
 
 /** Worst state of a host's monitors: down > unknown > pending > up; paused only when all are paused; null for none. */

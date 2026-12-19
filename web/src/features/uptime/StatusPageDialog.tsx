@@ -8,10 +8,12 @@ import { FormField } from "../../components/FormField";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { QueryState } from "../../components/QueryState";
 import { Button } from "../../components/ui/button";
+import { Checkbox } from "../../components/ui/checkbox";
 import { Dialog, DialogClose, DialogContent, DialogFooter } from "../../components/ui/dialog";
 import { Input } from "../../components/ui/input";
 import { Select } from "../../components/ui/select";
 import { Skeleton } from "../../components/ui/skeleton";
+import { Switch } from "../../components/ui/switch";
 import { Textarea } from "../../components/ui/textarea";
 import { toast } from "../../components/ui/toast";
 import { cn } from "../../lib/cn";
@@ -20,7 +22,7 @@ import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import type { Host } from "../hosts/api";
 import { saveStatusPage, useDeleteStatusPage, useMonitors, useStatusPage, type PublicPage, type StatusPage, type StatusPageInput } from "./api";
-import { formatDuration, formatUptime, type Monitor } from "./model";
+import { formatDuration, formatUptime, isPaused, type Monitor } from "./model";
 
 type Values = {
   name: string;
@@ -29,6 +31,7 @@ type Values = {
   title: string;
   description: string;
   historyDays: "30" | "60" | "90";
+  hidePaused: boolean;
   monitors: { monitorId: string; label: string }[];
 };
 
@@ -47,6 +50,7 @@ const toValues = (p?: StatusPage): Values => ({
   title: p?.title ?? "",
   description: p?.description ?? "",
   historyDays: String(p?.history_days ?? 90) as Values["historyDays"],
+  hidePaused: p?.hide_paused ?? false,
   monitors: (p?.monitors ?? []).map((m) => ({ monitorId: m.monitor_id, label: m.label })),
 });
 
@@ -56,6 +60,7 @@ const toBody = (v: Values): StatusPageInput => ({
   title: v.title.trim(),
   description: v.description,
   history_days: Number(v.historyDays) as StatusPageInput["history_days"],
+  hide_paused: v.hidePaused,
   monitors: v.monitors.map((m) => ({ monitor_id: m.monitorId, label: m.label.trim() })),
 });
 
@@ -103,6 +108,7 @@ function MonitorPicker({
   error: string | undefined;
 }) {
   const addId = useId();
+  const [showPaused, setShowPaused] = useState(false);
   const { fields, append, remove, move } = useFieldArray({
     control: form.control,
     name: "monitors",
@@ -110,10 +116,11 @@ function MonitorPicker({
   });
   const byId = useMemo(() => new Map((monitors ?? []).map((m) => [m.id, m])), [monitors]);
   const chosen = new Set(fields.map((f) => f.monitorId));
+  // Paused monitors are offered only on request; chosen ones stay in the list above, marked paused.
   const options = (monitors ?? [])
-    .filter((m) => !chosen.has(m.id))
+    .filter((m) => !chosen.has(m.id) && (showPaused || !isPaused(m)))
     .sort((a, b) => a.name.localeCompare(b.name))
-    .map((m) => ({ value: m.id, label: m.name }));
+    .map((m) => ({ value: m.id, label: isPaused(m) ? `${m.name} (paused)` : m.name }));
   return (
     <fieldset className="min-w-0" aria-describedby={`${addId}-help`}>
       <legend className="mb-1.5 text-sm font-medium">
@@ -138,7 +145,9 @@ function MonitorPicker({
                     className="h-8"
                     {...form.register(`monitors.${i}.label`, { validate: max(100) })}
                   />
-                  <p className="mt-0.5 truncate text-xs text-muted">{m ? `Monitor: ${m.name}` : "Monitor not found"}</p>
+                  <p className="mt-0.5 truncate text-xs text-muted">
+                    {m ? `Monitor: ${m.name}${isPaused(m) ? " · paused" : ""}` : "Monitor not found"}
+                  </p>
                 </div>
                 <Button variant="ghost" size="icon" className="size-8" aria-label={`Move ${name} up`} disabled={i === 0} onClick={() => move(i, i - 1)}>
                   <ArrowUp aria-hidden />
@@ -172,11 +181,17 @@ function MonitorPicker({
             value={undefined}
             onValueChange={(id) => append({ monitorId: id, label: byId.get(id)?.name ?? "" })}
             options={options}
-            placeholder={options.length === 0 ? "No more monitors" : "Add a monitor…"}
+            placeholder={options.length === 0 ? (showPaused ? "No more monitors" : "No more active monitors") : "Add a monitor…"}
             disabled={options.length === 0}
             aria-labelledby={addId}
             aria-invalid={error ? true : undefined}
           />
+          <div className="mt-2 flex items-center gap-2">
+            <Checkbox id={`${addId}-paused`} checked={showPaused} onCheckedChange={(c) => setShowPaused(c === true)} />
+            <label htmlFor={`${addId}-paused`} className="text-[13px]">
+              Show paused monitors
+            </label>
+          </div>
         </>
       )}
       {error && <p className="mt-1.5 text-[13px] text-danger">{error}</p>}
@@ -184,6 +199,23 @@ function MonitorPicker({
         Visitors see only the label, the state and the uptime, never targets or errors. 1 to 50 monitors.
       </p>
     </fieldset>
+  );
+}
+
+function HidePausedRow({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
+  const id = useId();
+  return (
+    <div className="flex items-start gap-3">
+      <Switch id={id} checked={checked} onCheckedChange={onChange} aria-describedby={`${id}-help`} className="mt-0.5" />
+      <div className="min-w-0">
+        <label htmlFor={id} className="text-sm font-medium">
+          Hide paused monitors
+        </label>
+        <p id={`${id}-help`} className="mt-0.5 text-[13px] text-muted">
+          Visitors do not see monitors while they are paused (also by a disabled host), nor their incidents.
+        </p>
+      </div>
+    </div>
   );
 }
 
@@ -372,6 +404,11 @@ function StatusPageForm({
               <Select value={field.value} onValueChange={field.onChange} options={historyOptions} />
             </FormField>
           )}
+        />
+        <Controller
+          control={form.control}
+          name="hidePaused"
+          render={({ field }) => <HidePausedRow checked={field.value} onChange={field.onChange} />}
         />
         <MonitorPicker form={form} monitors={monitors.data} error={form.formState.errors.monitors?.root?.message ?? form.formState.errors.monitors?.message ?? err("monitors")} />
       </fieldset>

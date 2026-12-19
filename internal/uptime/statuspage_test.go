@@ -130,4 +130,25 @@ func TestStatusPage(t *testing.T) {
 	if rec := get(http.MethodGet, "/", "st-unknown"); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "No status page here.") {
 		t.Errorf("unknown host: %d %s", rec.Code, rec.Body.String())
 	}
+
+	// hide_paused leaves out a monitor paused at build time, with its incidents.
+	hidden, err := svc.CreateStatusPage(ctx, actor, StatusPage{Name: "hidden", Title: "Status", HidePaused: true,
+		Monitors: []StatusPageMonitor{{MonitorID: a.ID, Label: "Shop"}, {MonitorID: b.ID, Label: "API"}}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := svc.repo.GetStatusPage(ctx, st.DB, hidden.ID); err != nil || !got.HidePaused {
+		t.Fatalf("stored hide_paused: %+v %v", got, err)
+	}
+	a.Enabled = false
+	if err := svc.repo.UpdateMonitor(ctx, st.DB, &a); err != nil {
+		t.Fatal(err)
+	}
+	view, err := svc.PublicView(ctx, hidden.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Monitors) != 1 || view.Monitors[0].Label != "API" || len(view.Incidents) != 0 || view.Overall != "operational" {
+		t.Fatalf("hide_paused view: %+v", view)
+	}
 }

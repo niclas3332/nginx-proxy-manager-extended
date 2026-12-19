@@ -9654,6 +9654,8 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             description: string;
+            /** @description The public page leaves out monitors that are paused when it is built */
+            hide_paused: boolean;
             /**
              * Format: int64
              * @enum {integer}
@@ -9688,6 +9690,8 @@ export interface components {
             readonly $schema?: string;
             /** @description Plain text under the title */
             description?: string;
+            /** @description Leave out monitors that are paused (also by a disabled host) when the public page is built, with their incidents. Default false. */
+            hide_paused?: boolean;
             /**
              * Format: int64
              * @description Days of history on the page. Default 90.

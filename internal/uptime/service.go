@@ -403,7 +403,7 @@ func pageDetails(p StatusPage) map[string]any {
 	}
 	return map[string]any{
 		"id": p.ID, "name": p.Name, "host_id": p.HostID, "title": p.Title, "description": p.Description,
-		"history_days": p.HistoryDays, "monitors": ms,
+		"history_days": p.HistoryDays, "hide_paused": p.HidePaused, "monitors": ms,
 	}
 }
 

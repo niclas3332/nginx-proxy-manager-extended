@@ -30,6 +30,7 @@ type statusPageBody struct {
 	Title       string                  `json:"title"`
 	Description string                  `json:"description"`
 	HistoryDays int                     `json:"history_days" enum:"30,60,90"`
+	HidePaused  bool                    `json:"hide_paused" doc:"The public page leaves out monitors that are paused when it is built"`
 	Monitors    []statusPageMonitorBody `json:"monitors" doc:"In display order"`
 	CreatedAt   time.Time               `json:"created_at"`
 	UpdatedAt   time.Time               `json:"updated_at"`
@@ -41,6 +42,7 @@ type statusPageInputBody struct {
 	Title       string                       `json:"title" minLength:"1" maxLength:"100" example:"Example status" doc:"Heading of the public page"`
 	Description string                       `json:"description,omitempty" maxLength:"1000" doc:"Plain text under the title"`
 	HistoryDays int                          `json:"history_days,omitempty" enum:"30,60,90" doc:"Days of history on the page. Default 90."`
+	HidePaused  bool                         `json:"hide_paused,omitempty" doc:"Leave out monitors that are paused (also by a disabled host) when the public page is built, with their incidents. Default false."`
 	Monitors    []statusPageMonitorInputBody `json:"monitors" minItems:"1" maxItems:"50" doc:"Monitors shown, in display order. Visitors only see the label, the state and the uptime, never targets or errors."`
 }
 
@@ -112,7 +114,7 @@ type statusPageChangeOutput struct {
 
 func statusPageResponse(p uptime.StatusPage) statusPageBody {
 	b := statusPageBody{ID: p.ID, Name: p.Name, HostID: p.HostID, Title: p.Title, Description: p.Description,
-		HistoryDays: p.HistoryDays, Monitors: make([]statusPageMonitorBody, 0, len(p.Monitors)),
+		HistoryDays: p.HistoryDays, HidePaused: p.HidePaused, Monitors: make([]statusPageMonitorBody, 0, len(p.Monitors)),
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt}
 	for _, m := range p.Monitors {
 		b.Monitors = append(b.Monitors, statusPageMonitorBody{MonitorID: m.MonitorID, Label: m.Label})
@@ -122,7 +124,7 @@ func statusPageResponse(p uptime.StatusPage) statusPageBody {
 
 func statusPageModel(b statusPageInputBody) uptime.StatusPage {
 	p := uptime.StatusPage{Name: b.Name, HostID: b.HostID, Title: b.Title, Description: b.Description, HistoryDays: b.HistoryDays,
-		Monitors: make([]uptime.StatusPageMonitor, 0, len(b.Monitors))}
+		HidePaused: b.HidePaused, Monitors: make([]uptime.StatusPageMonitor, 0, len(b.Monitors))}
 	for _, m := range b.Monitors {
 		p.Monitors = append(p.Monitors, uptime.StatusPageMonitor{MonitorID: m.MonitorID, Label: m.Label})
 	}
