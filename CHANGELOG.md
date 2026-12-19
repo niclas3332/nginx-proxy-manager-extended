@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-19
+
 ### Analytics
 
 - Requests that came through a proxy no proxy profile trusted yet (for example cloudflared before **Trust this proxy**) are corrected when a profile starts trusting that proxy: npme now also stores the client address the proxy named (`CF-Connecting-IP`, else the right-most `X-Forwarded-For` entry, with the privacy treatment of the client IP; analytics migration 5) and about one minute after the profile change replaces the proxy address by it, with country, region, city, ASN, rollups and the top lists of closed days. Only whole days within the raw retention are corrected. Requests stored before this version keep the proxy address: older versions did not record the forwarded address.
@@ -276,7 +278,8 @@ First release.
 - One-time SQLite analytics rebuild: at the first start of 0.1.0 with SQLite, npme rebuilds the analytics tables in `analytics.db` once. It takes about 10 s per 1.5 million stored requests and needs free disk space of about 2x the size of `analytics.db`. `analytics.db` does not shrink afterwards (freed pages are reused; `VACUUM` is optional and manual). On a read-only root filesystem SQLite sorts in `/tmp`, which is a tmpfs (RAM) in the hardened setup, so a very large analytics database needs a few hundred MB of RAM during the rebuild. nginx starts after the rebuild, so proxied sites are offline during the rebuild. During the rebuild of a very large analytics database Docker may show the container as "unhealthy" until it finishes; do not restart the container. PostgreSQL is not affected.
 - The image runs with a read-only root filesystem: `--read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges` works without extra capabilities. npme writes only to `/data` and `/tmp`. The nginx proxy cache lives in `/tmp` (RAM with a tmpfs); set `NPME_RUN_DIR=/data/run` for a cache on disk.
 
-[Unreleased]: https://github.com/niclas3332/nginx-proxy-manager-extended/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/niclas3332/nginx-proxy-manager-extended/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/niclas3332/nginx-proxy-manager-extended/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/niclas3332/nginx-proxy-manager-extended/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/niclas3332/nginx-proxy-manager-extended/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/niclas3332/nginx-proxy-manager-extended/releases/tag/v0.1.0
