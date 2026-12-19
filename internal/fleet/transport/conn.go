@@ -39,6 +39,10 @@ var keepaliveEvery = 15 * time.Second
 // ErrHostKeyMismatch means the peer's host key does not have the expected fingerprint.
 var ErrHostKeyMismatch = errors.New("fleet: host key mismatch")
 
+// ErrRefused: the other side refused this instance (SSH key not accepted, HTTP 404 "not open" or 429 rate limited).
+// Dialers wait longer before they try again.
+var ErrRefused = errors.New("fleet: connection refused by the other side")
+
 // Conn is one fleet connection: an SSH connection over a WebSocket.
 type Conn struct {
 	ssh    ssh.Conn

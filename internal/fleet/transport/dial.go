@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -27,8 +28,11 @@ func Dial(ctx context.Context, url string, client ssh.Signer, hostKeyFP string, 
 	if httpClient == nil {
 		httpClient = defaultClient
 	}
-	ws, _, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPClient: httpClient})
+	ws, resp, err := websocket.Dial(ctx, url, &websocket.DialOptions{HTTPClient: httpClient})
 	if err != nil {
+		if resp != nil && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusTooManyRequests) {
+			return nil, fmt.Errorf("%w: HTTP %d", ErrRefused, resp.StatusCode)
+		}
 		return nil, err
 	}
 	nc := newWSConn(ws)
@@ -61,6 +65,10 @@ func Dial(ctx context.Context, url string, client ssh.Signer, hostKeyFP string, 
 	if err != nil {
 		if mismatch.Load() && !errors.Is(err, ErrHostKeyMismatch) {
 			return nil, fmt.Errorf("%w: %v", ErrHostKeyMismatch, err)
+		}
+		// x/crypto/ssh has no error type for a refused key, only this text
+		if strings.Contains(err.Error(), "unable to authenticate") {
+			return nil, fmt.Errorf("%w: %v", ErrRefused, err)
 		}
 		return nil, err
 	}

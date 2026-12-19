@@ -60,6 +60,8 @@ const (
 	dialTimeout         = 30 * time.Second
 	pairTimeout         = 15 * time.Second
 	pushTimeout         = 15 * time.Second
+	pushRetryMin        = 5 * time.Second // a failed peers push is retried, doubling up to pushRetryMax
+	pushRetryMax        = 2 * time.Minute
 	leaveTimeout        = 10 * time.Second
 	diskLowBytes        = 1 << 30
 	maxNoticeLine       = 64 << 10
@@ -138,7 +140,6 @@ type worker struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	kick    chan struct{}
-	pushMu  sync.Mutex // one peers push at a time
 	shareMu sync.Mutex // one reconcile at a time
 
 	// guarded by Controller.mu
@@ -146,6 +147,7 @@ type worker struct {
 	state      string
 	since      time.Time
 	conn       *transport.Conn
+	push       *peerPush // of the current connection
 	rt         *http.Transport
 	compatible bool
 	health     *Health
@@ -367,8 +369,9 @@ func (c *Controller) serve(ctx context.Context, w *worker, conn *transport.Conn)
 		},
 		DisableKeepAlives: true,
 	}
+	push := &peerPush{ctx: cctx}
 	c.mu.Lock()
-	w.conn, w.rt, w.state = conn, rt, StateConnecting
+	w.conn, w.rt, w.push, w.state = conn, rt, push, StateConnecting
 	id, name := w.inst.ID, w.inst.Name
 	c.mu.Unlock()
 	c.o.Log.Info("fleet: instance connected", "instance", name)
@@ -380,7 +383,7 @@ func (c *Controller) serve(ctx context.Context, w *worker, conn *transport.Conn)
 		cwg.Wait()
 		rt.CloseIdleConnections()
 		c.mu.Lock()
-		w.conn, w.rt, w.compatible = nil, nil, false
+		w.conn, w.rt, w.push, w.compatible = nil, nil, nil, false
 		w.state, w.since = StateOffline, downAt
 		name := w.inst.Name
 		c.mu.Unlock()
@@ -409,7 +412,7 @@ func (c *Controller) serve(ctx context.Context, w *worker, conn *transport.Conn)
 		cwg.Add(1)
 		go func() {
 			defer cwg.Done()
-			c.afterConnect(cctx, w, id)
+			c.afterConnect(cctx, w, id, push, &cwg)
 		}()
 	}
 	version := c.instance(w).Version
@@ -475,8 +478,8 @@ func (c *Controller) setVersion(ctx context.Context, w *worker, version string) 
 	return due
 }
 
-func (c *Controller) afterConnect(ctx context.Context, w *worker, id string) {
-	c.pushPeers(ctx, w, id)
+func (c *Controller) afterConnect(ctx context.Context, w *worker, id string, push *peerPush, wg *sync.WaitGroup) {
+	c.pushPeers(push, w, id, wg)
 	if err := c.Reconcile(ctx, id); err != nil && ctx.Err() == nil {
 		c.o.Log.Warn("fleet: reconcile", "instance", c.instance(w).Name, "error", err)
 	}
@@ -697,16 +700,83 @@ func (c *Controller) Do(ctx context.Context, instanceID string, req *http.Reques
 	return rt.RoundTrip(r)
 }
 
-// pushPeers sends the peer list (every instance, the receiver included) to the instance. Failures are logged.
-func (c *Controller) pushPeers(ctx context.Context, w *worker, id string) {
-	w.pushMu.Lock()
-	defer w.pushMu.Unlock()
+// peerPush is the peers push state of one connection.
+type peerPush struct {
+	ctx     context.Context // ends with the connection
+	mu      sync.Mutex
+	running bool // a push runs or waits for its retry
+	again   bool // a push was asked for while one ran: push the current list once more
+}
+
+// pushPeers sends the peer list (every instance, the receiver included) to the instance. A failed push is retried
+// in the background on wg (5 s, doubling up to 2 min) until one succeeds or the connection ends: an instance with
+// an old peer list refuses its new peers and dials removed ones. Pushes of one connection never overlap; a push
+// asked for while one runs or waits is folded into it (every attempt reads the current list).
+func (c *Controller) pushPeers(p *peerPush, w *worker, id string, wg *sync.WaitGroup) {
+	p.mu.Lock()
+	if p.running {
+		p.again = true
+		p.mu.Unlock()
+		return
+	}
+	p.running, p.again = true, false
+	p.mu.Unlock()
+	failures := 0
+	// attempt pushes until a push succeeds and no newer one was asked for (true), or a push fails (false)
+	attempt := func() bool {
+		for {
+			err := c.pushOnce(p.ctx, w, id)
+			p.mu.Lock()
+			if p.ctx.Err() != nil || (err == nil && !p.again) {
+				p.running, p.again = false, false
+				p.mu.Unlock()
+				if err == nil && failures > 0 {
+					c.o.Log.Info("fleet: peers push succeeded after a retry", "instance", c.instance(w).Name)
+				}
+				return true
+			}
+			p.again = false
+			p.mu.Unlock()
+			if err != nil {
+				failures++
+				if failures == 1 {
+					c.o.Log.Warn("fleet: peers push failed; retrying", "instance", c.instance(w).Name, "error", err)
+				} else {
+					c.o.Log.Debug("fleet: peers push failed", "instance", c.instance(w).Name, "error", err)
+				}
+				return false
+			}
+		}
+	}
+	if attempt() {
+		return
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for backoff := pushRetryMin; ; backoff = min(backoff*2, pushRetryMax) {
+			t := time.NewTimer(backoff)
+			select {
+			case <-p.ctx.Done():
+				t.Stop()
+				p.mu.Lock()
+				p.running, p.again = false, false
+				p.mu.Unlock()
+				return
+			case <-t.C:
+			}
+			if attempt() {
+				return
+			}
+		}
+	}()
+}
+
+// pushOnce sends the current peer list once.
+func (c *Controller) pushOnce(ctx context.Context, w *worker, id string) error {
 	list, err := c.o.Repo.ListInstances(ctx)
 	if err != nil {
-		if ctx.Err() == nil {
-			c.o.Log.Warn("fleet: peers push", "error", err)
-		}
-		return
+		return err
 	}
 	peers := make([]Peer, 0, len(list))
 	for _, i := range list {
@@ -714,28 +784,25 @@ func (c *Controller) pushPeers(ctx context.Context, w *worker, id string) {
 	}
 	body, err := json.Marshal(peers)
 	if err != nil {
-		return
+		return err
 	}
 	pctx, cancel := context.WithTimeout(ctx, pushTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(pctx, http.MethodPut, "http://fleet/fleet/peers", bytes.NewReader(body))
 	if err != nil {
-		return
+		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := c.Do(pctx, id, req)
-	name := c.instance(w).Name
 	if err != nil {
-		if ctx.Err() == nil {
-			c.o.Log.Warn("fleet: peers push failed", "instance", name, "error", err)
-		}
-		return
+		return err
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		c.o.Log.Warn("fleet: peers push refused", "instance", name, "status", resp.StatusCode)
+		return fmt.Errorf("refused with HTTP %d", resp.StatusCode)
 	}
+	return nil
 }
 
 // pushPeersAll pushes the peer list to every connected instance with a compatible version, in the background.
@@ -746,13 +813,14 @@ func (c *Controller) pushPeersAll() {
 		return
 	}
 	for id, w := range c.workers {
-		if w.conn == nil || !w.compatible {
+		if w.conn == nil || w.push == nil || !w.compatible {
 			continue
 		}
+		p := w.push
 		c.wg.Add(1)
 		go func() {
 			defer c.wg.Done()
-			c.pushPeers(c.runCtx, w, id)
+			c.pushPeers(p, w, id, &c.wg)
 		}()
 	}
 }

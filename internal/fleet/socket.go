@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -47,7 +48,7 @@ type MemberHooks interface {
 type SocketOptions struct {
 	Repo     *fleetstore.Repo
 	Identity ssh.Signer
-	Limiter  *auth.LoginLimiter
+	Limiter  *auth.LoginLimiter // pairing attempts (the strict login limit); connects have their own looser limit
 	Now      func() time.Time
 	Log      *slog.Logger
 	// Pair runs after the pairing secret was consumed. Its ctx carries the consumed Pairing (PairingFrom) and
@@ -57,7 +58,10 @@ type SocketOptions struct {
 }
 
 // Socket serves /api/fleet/pair and /api/fleet/connect.
-type Socket struct{ o SocketOptions }
+type Socket struct {
+	o    SocketOptions
+	conn *connectLimiter // failed connects; Limiter is for pairing only
+}
 
 // NewSocket returns a Socket; Now and Log default to time.Now and slog.Default.
 func NewSocket(o SocketOptions) *Socket {
@@ -67,7 +71,7 @@ func NewSocket(o SocketOptions) *Socket {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	return &Socket{o: o}
+	return &Socket{o: o, conn: newConnectLimiter(o.Now)}
 }
 
 // Handler returns the HTTP handler of the socket.
@@ -209,30 +213,51 @@ func (s *Socket) pair(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
+// connect serves the fleet connection. Failed attempts count per address and per address + presented key
+// (connectLimiter): a refused key from one member never blocks another key from the same address.
 func (s *Socket) connect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	done, wait, ok := s.o.Limiter.Reserve(auth.IPKey(clientIP(r)))
-	if !ok {
+	ip := clientIP(r)
+	if wait := s.conn.wait(addrKey(ip)); wait > 0 {
 		s.tooMany(w, wait)
 		return
 	}
 	_, open, err := s.open(ctx)
 	if err != nil {
-		done(false)
 		s.internal(w, "check state", err)
 		return
 	}
 	if !open {
-		done(false)
 		notOpen(w)
 		return
 	}
-	conn, role, err := transport.Accept(w, r, s.o.Identity, s.o.Member.AuthKey)
-	// AuthKey runs twice per attempt, so a failure is counted here, once.
-	done(err != nil)
+	var (
+		mu     sync.Mutex
+		lastFP string // the key the client presented last
+	)
+	// ssh calls this twice per attempt: it only reads the limiter and remembers the key.
+	authKey := func(key ssh.PublicKey) (string, bool) {
+		fp := Fingerprint(key)
+		mu.Lock()
+		lastFP = fp
+		mu.Unlock()
+		if s.conn.wait(keyKey(ip, fp)) > 0 {
+			return "", false
+		}
+		return s.o.Member.AuthKey(key)
+	}
+	conn, role, err := transport.Accept(w, r, s.o.Identity, authKey)
 	if err != nil {
+		keys := []string{addrKey(ip)}
+		mu.Lock()
+		if lastFP != "" {
+			keys = append(keys, keyKey(ip, lastFP))
+		}
+		mu.Unlock()
+		s.conn.fail(keys...)
 		return
 	}
+	s.conn.reset(keyKey(ip, Fingerprint(conn.RemoteKey())))
 	defer conn.Close()
 	if role == "controller" {
 		s.o.Member.ServeController(conn)

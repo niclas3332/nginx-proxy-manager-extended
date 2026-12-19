@@ -35,6 +35,7 @@ const (
 	defaultDecideEvery    = 5 * time.Second
 	defaultHealthEvery    = 30 * time.Second
 	defaultHealthPoll     = 5 * time.Second
+	defaultRefusedBackoff = 5 * time.Minute
 	noticeOpenTimeout     = 15 * time.Second
 	noticeWriteTimeout    = 15 * time.Second
 	leaveCloseDelay       = time.Second
@@ -82,6 +83,9 @@ type MemberOptions struct {
 	BackoffMin     time.Duration // first peer redial delay; default 1 s
 	BackoffMax     time.Duration // default 60 s
 	StableAfter    time.Duration // a peer connection up this long resets the backoff; default 30 s
+	// RefusedBackoff is the wait after a peer refused this instance (key not accepted, not open, rate limited);
+	// default 5 min
+	RefusedBackoff time.Duration
 }
 
 // Heartbeat is one JSON line on a peer channel (§8.5). Times are unix ms of the sender's clock;
@@ -155,6 +159,7 @@ func NewMember(o MemberOptions) *Member {
 	def(&o.BackoffMin, defaultBackoffMin)
 	def(&o.BackoffMax, defaultBackoffMax)
 	def(&o.StableAfter, defaultStableAfter)
+	def(&o.RefusedBackoff, defaultRefusedBackoff)
 
 	base, stop := context.WithCancel(context.Background())
 	m := &Member{

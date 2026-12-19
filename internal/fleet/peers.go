@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"math/rand/v2"
 	"net"
 	"sort"
@@ -82,6 +83,14 @@ func (m *Member) dialPeer(ctx context.Context, p Peer) {
 			} else {
 				m.o.Log.Debug("fleet: cannot reach peer", "peer", p.Name, "error", err)
 			}
+			if errors.Is(err, transport.ErrRefused) {
+				// the peer does not know this instance (yet) or rate limits it: retrying soon only adds failures
+				backoff = 0
+				if !m.wait(ctx, m.o.RefusedBackoff) {
+					return
+				}
+				continue
+			}
 			if !m.peerBackoff(ctx, &backoff) {
 				return
 			}
@@ -106,7 +115,12 @@ func (m *Member) peerBackoff(ctx context.Context, backoff *time.Duration) bool {
 	} else {
 		*backoff = min(*backoff*2, m.o.BackoffMax)
 	}
-	t := time.NewTimer(*backoff + time.Duration(rand.Int64N(int64(*backoff)/5+1)))
+	return m.wait(ctx, *backoff)
+}
+
+// wait waits d plus up to 20 % jitter; false when ctx ended.
+func (m *Member) wait(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d + time.Duration(rand.Int64N(int64(d)/5+1)))
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
