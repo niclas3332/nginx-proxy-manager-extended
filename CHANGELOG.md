@@ -92,6 +92,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The memory guard stops the previews of the chosen app before the app itself, also when it falls back to the biggest app, and cancels preview builds too.
 - Removing a failed preview while the app is busy is retried every 15 seconds instead of being given up.
 
+### Upgrade notes
+
+- `update_host` (REST `PUT /api/v1/hosts/{id}` and MCP) turns `crowdsec_appsec` off when the body leaves it out, like `security_headers`. Scripts and agents written for v1.0 that update a host switch AppSec off on it; send the field to keep it.
+- At the first start of v1.1 the daily DNS credential check tests every credential of an auto-renewing certificate once (none has been checked yet): it creates and removes one TXT record at your DNS provider for each.
+- `NPME_PUID`/`NPME_PGID` on an install that ran as root: npme gives only `/data` and its direct root-owned entries to the user, never recursively, so deeper root-owned folders (`certs/<id>`, `tls`, ...) stay unreadable. Run `chown -R <PUID>:<PGID>` on the data folder once with npme stopped.
+
 ## [1.0.0] - 2026-12-18
 
 npme 1.0 adds notifications, uptime monitoring, error reporting, static sites, apps, git deploys, security scanning, backups, single sign-on, OAuth for MCP clients, CrowdSec and HTTP/3 to 0.1.0. Read the upgrade notes at the end of this section first.
