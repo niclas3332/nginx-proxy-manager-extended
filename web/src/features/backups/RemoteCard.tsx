@@ -164,7 +164,7 @@ function RemoteForm({ saved }: { saved: BackupSettingsOutput }) {
           <FormField label="Bucket" help="Must exist." error={err("bucket")}>
             <Input mono {...form.register("bucket")} />
           </FormField>
-          <FormField label="Prefix" help="Folder in the bucket, for example npme/." error={err("prefix")}>
+          <FormField label="Prefix" help="Folder in the bucket, for example npme/. Use one prefix per npme instance: the keep count deletes old scheduled backups of every instance in it." error={err("prefix")}>
             <Input mono {...form.register("prefix")} />
           </FormField>
           <FormField label="Access key ID" error={err("access_key_id")}>
@@ -210,7 +210,7 @@ function RemoteForm({ saved }: { saved: BackupSettingsOutput }) {
           <FormField label="User" error={err("user")}>
             <Input mono autoComplete="off" {...form.register("user")} />
           </FormField>
-          <FormField label="Folder" help="Created when missing." error={err("path")}>
+          <FormField label="Folder" help="Created when missing. Use one folder per npme instance: the keep count deletes old scheduled backups of every instance in it." error={err("path")}>
             <Input mono placeholder="backups/npme" {...form.register("path")} />
           </FormField>
           <FormField label="Password" help={storedHint(saved.remote_secrets.password_set) ?? "Or use a private key."} error={err("password")}>
