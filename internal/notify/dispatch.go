@@ -43,6 +43,7 @@ type queued struct {
 	event    events.Event
 	resolve  bool
 	typ, key string
+	at       time.Time // time of the resolve
 }
 
 // Publish enqueues e and returns at once. A full queue drops it (metric + a warning at most once a minute).
@@ -66,7 +67,7 @@ func (s *Service) Resolve(eventType, key string) {
 	if key == "" {
 		key = eventType
 	}
-	s.enqueue(queued{resolve: true, typ: eventType, key: key})
+	s.enqueue(queued{resolve: true, typ: eventType, key: key, at: s.now()})
 }
 
 func (s *Service) enqueue(op queued) {
@@ -289,6 +290,7 @@ var errRepeatNotSent = errors.New("repeat event not sent")
 // of the sending rules.
 func (s *Service) handle(ctx context.Context, op queued) error {
 	if op.resolve {
+		s.noteFleetResolve(op.typ, op.key, op.at)
 		return s.repo.ClearDedup(ctx, s.st.DB, op.typ, op.key)
 	}
 	t, ok := events.Lookup(op.event.Type)
@@ -563,6 +565,10 @@ func (s *Service) deliver(ctx context.Context, b *batch, d Delivery) error {
 			return err
 		}
 		b.events[d.EventID] = ev
+	}
+	// A fleet outage that ended after the event: a retry would report something that is over.
+	if s.fleetResolvedAfter(ev.Type, ev.Key, ev.Time) {
+		return s.finish(ctx, d, "suppressed", "resolved")
 	}
 
 	sctx, cancel := context.WithTimeout(ctx, sendTimeout)

@@ -7130,6 +7130,9 @@ components:
           type: string
         enabled:
           type: boolean
+        fleet_managed:
+          description: "true for a copy shared by the fleet controller: change it there (else 409 fleet_managed)"
+          type: boolean
         id:
           type: string
         last_error:
@@ -7319,7 +7322,7 @@ components:
         last_error:
           type: string
         reason:
-          description: duplicate, quiet_hours, channel_disabled, channel_deleted, expired, permanent_error or empty
+          description: duplicate, quiet_hours, channel_disabled, channel_deleted, expired, permanent_error, resolved (a fleet outage ended before the retry) or empty
           type: string
         rule_id:
           description: Empty for a test message
@@ -7448,6 +7451,9 @@ components:
           type:
             - array
             - "null"
+        fleet_managed:
+          description: "true for a copy shared by the fleet controller: change it there (else 409 fleet_managed)"
+          type: boolean
         host_ids:
           description: "Empty: no host filter. Else only host-scoped events of these hosts match."
           items:

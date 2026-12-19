@@ -70,6 +70,8 @@ type MemberOptions struct {
 	Health func(ctx context.Context) Health
 	// HTTPClient is used for the WebSocket dial to peers; nil = TLS verified, env proxies.
 	HTTPClient *http.Client
+	// Shares keeps the copies of the controller's shared objects; nil = /fleet/shares answers 404.
+	Shares *ShareApplier
 
 	OfflineDelay   time.Duration // before fleet.controller_offline; default 3 min
 	HeartbeatEvery time.Duration // peer heartbeats; default 15 s
@@ -167,7 +169,29 @@ func NewMember(o MemberOptions) *Member {
 	m.mux = http.NewServeMux()
 	m.mux.HandleFunc("PUT /fleet/peers", m.putPeers)
 	m.mux.HandleFunc("POST /fleet/leave", m.leave)
+	if o.Shares != nil {
+		o.Shares.setSelfName(m.selfName)
+		m.mux.HandleFunc("GET /fleet/shares", m.getShares)
+		m.mux.HandleFunc("PUT /fleet/shares", m.putShares)
+	}
 	return m
+}
+
+// selfName is this instance's name in the fleet: its entry in the peer list (the controller may have renamed
+// it), else MemberOptions.Name.
+func (m *Member) selfName(ctx context.Context) string {
+	m.mu.Lock()
+	for _, p := range m.peers {
+		if p.HostKey == m.selfFP && m.selfFP != "" {
+			m.mu.Unlock()
+			return p.Name
+		}
+	}
+	m.mu.Unlock()
+	if m.o.Name != nil {
+		return m.o.Name(ctx)
+	}
+	return ""
 }
 
 // SetAPI sets the REST handler for requests from the controller.

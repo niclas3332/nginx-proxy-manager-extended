@@ -58,7 +58,7 @@ type EventRecord struct {
 type Delivery struct {
 	ID, EventID, RuleID, RuleName, ChannelID, ChannelName, ChannelType string
 	Status                                                             string // pending | sent | failed | suppressed
-	Reason                                                             string // "" | duplicate | quiet_hours | channel_disabled | channel_deleted | expired | permanent_error
+	Reason                                                             string // "" | duplicate | quiet_hours | channel_disabled | channel_deleted | expired | permanent_error | resolved
 	Attempts                                                           int
 	LastError                                                          string
 	NextAttemptAt, CreatedAt, UpdatedAt                                time.Time

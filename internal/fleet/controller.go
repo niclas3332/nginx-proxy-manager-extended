@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,9 +83,6 @@ var (
 	ErrNotFound = fleetstore.ErrNotFound
 )
 
-// ShareSource provides the objects the controller shares with its instances. Task 8 adds its methods.
-type ShareSource interface{}
-
 // ControllerOptions configures a Controller. Zero timings use the defaults.
 type ControllerOptions struct {
 	Repo     *fleetstore.Repo
@@ -96,7 +94,7 @@ type ControllerOptions struct {
 	Version  string
 	// Name returns this controller's display name (sent at pairing).
 	Name   func(ctx context.Context) string
-	Shares ShareSource // may be nil
+	Shares ShareSource // may be nil: nothing is shared
 	// HTTPClient is used for pairing and the WebSocket dial; nil = TLS verified, env proxies.
 	HTTPClient *http.Client
 
@@ -116,6 +114,8 @@ type InstanceStatus struct {
 	Since  time.Time
 	RTT    time.Duration
 	Health *Health
+	// Skipped lists the shared objects the instance could not take at the last reconcile (text).
+	Skipped []string
 }
 
 // Controller keeps one connection per paired instance, tracks online/offline, reads health reports and
@@ -129,14 +129,17 @@ type Controller struct {
 	runCtx  context.Context
 	workers map[string]*worker
 	delay   time.Duration
-	wg      sync.WaitGroup // workers and background pushes; Add only under mu while running
+	// shareTimer is the pending debounced reconcile of SharesChanged
+	shareTimer *time.Timer
+	wg         sync.WaitGroup // workers and background pushes; Add only under mu while running
 }
 
 type worker struct {
-	cancel context.CancelFunc
-	done   chan struct{}
-	kick   chan struct{}
-	pushMu sync.Mutex // one peers push at a time
+	cancel  context.CancelFunc
+	done    chan struct{}
+	kick    chan struct{}
+	pushMu  sync.Mutex // one peers push at a time
+	shareMu sync.Mutex // one reconcile at a time
 
 	// guarded by Controller.mu
 	inst       fleetstore.Instance
@@ -147,6 +150,7 @@ type worker struct {
 	compatible bool
 	health     *Health
 	problems   map[string]string // check → detail
+	skipped    []string          // of the last reconcile
 }
 
 // NewController returns a Controller; Run starts it.
@@ -478,9 +482,6 @@ func (c *Controller) afterConnect(ctx context.Context, w *worker, id string) {
 	}
 }
 
-// Reconcile brings the shared objects of the instance up to date (Task 8).
-func (c *Controller) Reconcile(ctx context.Context, instanceID string) error { return nil }
-
 // touch stores the last contact time and version of the instance.
 func (c *Controller) touch(ctx context.Context, w *worker, version string) {
 	now := c.o.Now()
@@ -638,6 +639,7 @@ func (c *Controller) Status() []InstanceStatus {
 			h := *w.health
 			st.Health = &h
 		}
+		st.Skipped = slices.Clone(w.skipped)
 		out = append(out, st)
 	}
 	c.mu.Unlock()

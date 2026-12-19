@@ -182,6 +182,9 @@ func affected(res sql.Result, err error) error {
 	return nil
 }
 
+// DB is the database handle for PutCopy and DeleteCopy outside a transaction.
+func (r *Repo) DB() hosts.DBTX { return r.s.DB }
+
 // ListCopies returns the copies of kind.
 func (r *Repo) ListCopies(ctx context.Context, kind string) ([]Copy, error) {
 	rows, err := r.s.DB.QueryContext(ctx, r.s.Rebind("SELECT kind, local_id, origin_id, hash FROM fleet_copies WHERE kind = ? ORDER BY origin_id"), kind)

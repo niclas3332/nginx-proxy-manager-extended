@@ -113,6 +113,14 @@ type Service struct {
 
 	warnMu sync.Mutex
 	warned map[string]time.Time // channel ID → time of the last "secrets cannot be read" warning
+
+	fleetMu  sync.RWMutex // fleet hooks (fleet.go)
+	onChange func()
+	managed  func(ctx context.Context, kind, id string) bool
+	pushPath func(ctx context.Context) string
+
+	resolvedMu sync.Mutex
+	resolved   map[string]time.Time // "<fleet.* type>\x00<key>" → time of the last resolve (memory only, 24 h)
 }
 
 func New(o Options) *Service {
@@ -131,7 +139,7 @@ func New(o Options) *Service {
 		queue: make(chan queued, events.QueueSize), wake: make(chan struct{}, 1),
 	}
 	s.repo = NewRepo(o.Store, o.Box, o.Now)
-	s.env = &sendEnv{HTTP: newHTTPClient(), Now: o.Now, push: &pushEnv{keys: s.vapid, subject: s.pushSubject, repo: s.repo, db: o.Store.DB, log: o.Log}}
+	s.env = &sendEnv{HTTP: newHTTPClient(), Now: o.Now, push: &pushEnv{keys: s.vapid, subject: s.pushSubject, fleetPath: s.fleetPushPath, repo: s.repo, db: o.Store.DB, log: o.Log}}
 	s.send = func(ctx context.Context, ch Channel, m Message) error {
 		f, ok := senders[ch.Type]
 		if !ok {
@@ -334,28 +342,39 @@ func (s *Service) CreateChannel(ctx context.Context, a proxy.Actor, in Channel, 
 		return Channel{}, err
 	}
 	c := Channel{Name: name, Type: in.Type, Enabled: in.Enabled, Config: maps.Clone(in.Config), Secrets: nonEmpty(in.Secrets)}
-	if err := validateChannel(&c); err != nil {
+	if err := validateChannelFleet(&c, isFleetApply(ctx)); err != nil {
 		return Channel{}, err
 	}
 	err = s.locked(func() error {
-		return s.write(ctx, dryRun, func(tx *sql.Tx) error { return s.repo.CreateChannel(ctx, tx, &c) })
+		return s.write(ctx, dryRun, func(tx *sql.Tx) error {
+			if err := s.repo.CreateChannel(ctx, tx, &c); err != nil {
+				return err
+			}
+			return fleetCommit(ctx, tx, c.ID)
+		})
 	})
 	if err != nil {
 		return Channel{}, err
 	}
 	if !dryRun {
 		s.auditLog(ctx, a, "notification_channel.created", "notification_channel", c.ID, map[string]any{"after": channelDetails(c)})
+		s.changed()
 	}
 	return redact(c), nil
 }
 
 // UpdateChannel replaces the channel (Ruling 7): sent secrets replace all secrets; without secrets the stored
-// ones are kept only while the type and the endpoint stay the same, else a validation error on "secrets".
+// ones are kept only while the type and the endpoint stay the same, else a validation error on "secrets". A copy
+// of the fleet controller answers ErrFleetManaged; the fleet apply always replaces the secrets.
 func (s *Service) UpdateChannel(ctx context.Context, a proxy.Actor, id string, in Channel, dryRun bool) (Channel, error) {
 	name, err := validName("name", in.Name)
 	if err != nil {
 		return Channel{}, err
 	}
+	if err := s.guardFleet(ctx, FleetKindChannel, id); err != nil {
+		return Channel{}, err
+	}
+	fleetApply := isFleetApply(ctx)
 	var before, c Channel
 	err = s.locked(func() error {
 		old, err := s.repo.GetChannel(ctx, s.st.DB, id, true)
@@ -373,7 +392,7 @@ func (s *Service) UpdateChannel(ctx context.Context, a proxy.Actor, id string, i
 		}
 		c = Channel{ID: id, Name: name, Type: in.Type, Enabled: in.Enabled, Config: maps.Clone(in.Config),
 			LastSuccessAt: old.LastSuccessAt, LastErrorAt: old.LastErrorAt, LastError: old.LastError}
-		keep := len(nonEmpty(in.Secrets)) == 0
+		keep := len(nonEmpty(in.Secrets)) == 0 && !fleetApply
 		if keep {
 			if c.Type != old.Type {
 				return invalid("secrets", "must be entered again when the channel type changes")
@@ -385,14 +404,20 @@ func (s *Service) UpdateChannel(ctx context.Context, a proxy.Actor, id string, i
 		} else {
 			c.Secrets = nonEmpty(in.Secrets)
 		}
-		if err := validateChannel(&c); err != nil {
+		_, keptVAPID := c.Secrets[FleetVAPIDSecret]
+		if err := validateChannelFleet(&c, fleetApply || (keep && keptVAPID)); err != nil {
 			return err
 		}
 		if keep && endpointOf(c) != endpointOf(old) {
 			return invalid("secrets", "must be entered again when the server changes")
 		}
 		before = old
-		return s.write(ctx, dryRun, func(tx *sql.Tx) error { return s.repo.UpdateChannel(ctx, tx, &c) })
+		return s.write(ctx, dryRun, func(tx *sql.Tx) error {
+			if err := s.repo.UpdateChannel(ctx, tx, &c); err != nil {
+				return err
+			}
+			return fleetCommit(ctx, tx, c.ID)
+		})
 	})
 	if err != nil {
 		return Channel{}, err
@@ -400,6 +425,7 @@ func (s *Service) UpdateChannel(ctx context.Context, a proxy.Actor, id string, i
 	if !dryRun {
 		s.auditLog(ctx, a, "notification_channel.updated", "notification_channel", id,
 			map[string]any{"before": channelDetails(before), "after": channelDetails(c)})
+		s.changed()
 	}
 	return redact(c), nil
 }
@@ -407,6 +433,9 @@ func (s *Service) UpdateChannel(ctx context.Context, a proxy.Actor, id string, i
 // DeleteChannel deletes the channel and its subscriptions. ErrInUse while a rule uses it. Unreadable secrets do
 // not block it (the audit entry then lists no secret fields).
 func (s *Service) DeleteChannel(ctx context.Context, a proxy.Actor, id string, dryRun bool) (Channel, error) {
+	if err := s.guardFleet(ctx, FleetKindChannel, id); err != nil {
+		return Channel{}, err
+	}
 	var old Channel
 	err := s.locked(func() error {
 		return s.write(ctx, dryRun, func(tx *sql.Tx) error {
@@ -414,7 +443,10 @@ func (s *Service) DeleteChannel(ctx context.Context, a proxy.Actor, id string, d
 			if old, err = s.repo.GetChannel(ctx, tx, id, true); err != nil {
 				return err
 			}
-			return s.repo.DeleteChannel(ctx, tx, id)
+			if err := s.repo.DeleteChannel(ctx, tx, id); err != nil {
+				return err
+			}
+			return fleetCommit(ctx, tx, id)
 		})
 	})
 	if err != nil {
@@ -422,6 +454,7 @@ func (s *Service) DeleteChannel(ctx context.Context, a proxy.Actor, id string, d
 	}
 	if !dryRun {
 		s.auditLog(ctx, a, "notification_channel.deleted", "notification_channel", id, map[string]any{"before": channelDetails(old)})
+		s.changed()
 	}
 	return redact(old), nil
 }
@@ -450,7 +483,7 @@ func (s *Service) TestChannel(ctx context.Context, a proxy.Actor, id string, dry
 		s.warnUnreadable(ch)
 		return TestResult{}, invalid("secrets", "cannot be read; enter them again")
 	}
-	if err := validateChannel(&ch); err != nil {
+	if err := validateChannelFleet(&ch, true); err != nil {
 		return TestResult{}, err
 	}
 	if dryRun {
@@ -571,6 +604,9 @@ func (s *Service) AddSubscription(ctx context.Context, a proxy.Actor, channelID 
 	if err != nil {
 		return Subscription{}, err
 	}
+	if err := s.guardFleet(ctx, FleetKindChannel, channelID); err != nil {
+		return Subscription{}, err
+	}
 	var (
 		chName, movedFrom string
 		moved             Subscription
@@ -607,12 +643,16 @@ func (s *Service) AddSubscription(ctx context.Context, a proxy.Actor, channelID 
 				}
 			}
 			chName = ch.Name
-			return s.repo.AddSubscription(ctx, tx, &sub)
+			if err := s.repo.AddSubscription(ctx, tx, &sub); err != nil {
+				return err
+			}
+			return fleetCommit(ctx, tx, sub.ID)
 		})
 	})
 	if err != nil {
 		return Subscription{}, err
 	}
+	s.changed()
 	if moved.ID != "" {
 		s.auditLog(ctx, a, "notification_subscription.deleted", "notification_subscription", moved.ID,
 			map[string]any{"channel": movedFrom, "label": moved.Label, "endpoint_host": moved.EndpointHost})
@@ -623,6 +663,12 @@ func (s *Service) AddSubscription(ctx context.Context, a proxy.Actor, channelID 
 }
 
 func (s *Service) DeleteSubscription(ctx context.Context, a proxy.Actor, channelID, id string) (Subscription, error) {
+	if err := s.guardFleet(ctx, FleetKindChannel, channelID); err != nil {
+		return Subscription{}, err
+	}
+	if err := s.guardFleet(ctx, FleetKindSubscription, id); err != nil {
+		return Subscription{}, err
+	}
 	var (
 		sub    Subscription
 		chName string
@@ -642,12 +688,16 @@ func (s *Service) DeleteSubscription(ctx context.Context, a proxy.Actor, channel
 				return hosts.ErrNotFound
 			}
 			sub, chName = list[i], ch.Name
-			return s.repo.DeleteSubscription(ctx, tx, channelID, id)
+			if err := s.repo.DeleteSubscription(ctx, tx, channelID, id); err != nil {
+				return err
+			}
+			return fleetCommit(ctx, tx, id)
 		})
 	})
 	if err != nil {
 		return Subscription{}, err
 	}
+	s.changed()
 	s.auditLog(ctx, a, "notification_subscription.deleted", "notification_subscription", id,
 		map[string]any{"channel": chName, "label": sub.Label, "endpoint_host": sub.EndpointHost})
 	return blankSubscription(sub), nil
@@ -770,7 +820,10 @@ func (s *Service) CreateRule(ctx context.Context, a proxy.Actor, in Rule, dryRun
 			if err := s.checkRuleChannels(ctx, tx, r.ChannelIDs); err != nil {
 				return err
 			}
-			return s.repo.CreateRule(ctx, tx, &r)
+			if err := s.repo.CreateRule(ctx, tx, &r); err != nil {
+				return err
+			}
+			return fleetCommit(ctx, tx, r.ID)
 		})
 	})
 	if err != nil {
@@ -778,12 +831,16 @@ func (s *Service) CreateRule(ctx context.Context, a proxy.Actor, in Rule, dryRun
 	}
 	if !dryRun {
 		s.auditLog(ctx, a, "notification_rule.created", "notification_rule", r.ID, map[string]any{"after": ruleDetails(r)})
+		s.changed()
 	}
 	return r, nil
 }
 
 // UpdateRule replaces the rule. Host IDs the rule already has may belong to deleted hosts; new ones must exist.
 func (s *Service) UpdateRule(ctx context.Context, a proxy.Actor, id string, in Rule, dryRun bool) (Rule, error) {
+	if err := s.guardFleet(ctx, FleetKindRule, id); err != nil {
+		return Rule{}, err
+	}
 	var old, r Rule
 	err := s.locked(func() error {
 		var err error
@@ -798,7 +855,10 @@ func (s *Service) UpdateRule(ctx context.Context, a proxy.Actor, id string, in R
 			if err := s.checkRuleChannels(ctx, tx, r.ChannelIDs); err != nil {
 				return err
 			}
-			return s.repo.UpdateRule(ctx, tx, &r)
+			if err := s.repo.UpdateRule(ctx, tx, &r); err != nil {
+				return err
+			}
+			return fleetCommit(ctx, tx, id)
 		})
 	})
 	if err != nil {
@@ -807,11 +867,15 @@ func (s *Service) UpdateRule(ctx context.Context, a proxy.Actor, id string, in R
 	if !dryRun {
 		s.auditLog(ctx, a, "notification_rule.updated", "notification_rule", id,
 			map[string]any{"before": ruleDetails(old), "after": ruleDetails(r)})
+		s.changed()
 	}
 	return r, nil
 }
 
 func (s *Service) DeleteRule(ctx context.Context, a proxy.Actor, id string, dryRun bool) (Rule, error) {
+	if err := s.guardFleet(ctx, FleetKindRule, id); err != nil {
+		return Rule{}, err
+	}
 	var old Rule
 	err := s.locked(func() error {
 		return s.write(ctx, dryRun, func(tx *sql.Tx) error {
@@ -819,7 +883,10 @@ func (s *Service) DeleteRule(ctx context.Context, a proxy.Actor, id string, dryR
 			if old, err = s.repo.GetRule(ctx, tx, id); err != nil {
 				return err
 			}
-			return s.repo.DeleteRule(ctx, tx, id)
+			if err := s.repo.DeleteRule(ctx, tx, id); err != nil {
+				return err
+			}
+			return fleetCommit(ctx, tx, id)
 		})
 	})
 	if err != nil {
@@ -827,6 +894,7 @@ func (s *Service) DeleteRule(ctx context.Context, a proxy.Actor, id string, dryR
 	}
 	if !dryRun {
 		s.auditLog(ctx, a, "notification_rule.deleted", "notification_rule", id, map[string]any{"before": ruleDetails(old)})
+		s.changed()
 	}
 	return old, nil
 }

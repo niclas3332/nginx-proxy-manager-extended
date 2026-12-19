@@ -22,6 +22,8 @@ import (
 func notifyError(ctx context.Context, log *slog.Logger, err error) error {
 	var verr *hosts.ValidationError
 	switch {
+	case errors.Is(err, notify.ErrFleetManaged):
+		return Err(http.StatusConflict, "fleet_managed", "Shared by the fleet controller.", "Change it on the controller.")
 	case errors.Is(err, notify.ErrInvalidTemplate):
 		return Err(http.StatusUnprocessableEntity, "invalid_template", err.Error(),
 			"Check the template against the data fields listed in the README.")
@@ -101,6 +103,7 @@ type notificationChannelBody struct {
 	LastErrorAt   time.Time                      `json:"last_error_at,omitzero"`
 	CreatedAt     time.Time                      `json:"created_at"`
 	UpdatedAt     time.Time                      `json:"updated_at"`
+	FleetManaged  bool                           `json:"fleet_managed,omitempty" doc:"true for a copy shared by the fleet controller: change it there (else 409 fleet_managed)"`
 }
 
 type notificationChannelInputBody struct {
@@ -123,6 +126,7 @@ type notificationRuleBody struct {
 	QuietEnd      string    `json:"quiet_end" example:"07:00"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+	FleetManaged  bool      `json:"fleet_managed,omitempty" doc:"true for a copy shared by the fleet controller: change it there (else 409 fleet_managed)"`
 }
 
 type notificationRuleInputBody struct {
@@ -144,7 +148,7 @@ type notificationDeliveryBody struct {
 	ChannelName string    `json:"channel_name"`
 	ChannelType string    `json:"channel_type"`
 	Status      string    `json:"status" doc:"pending, sent, failed or suppressed"`
-	Reason      string    `json:"reason" doc:"duplicate, quiet_hours, channel_disabled, channel_deleted, expired, permanent_error or empty"`
+	Reason      string    `json:"reason" doc:"duplicate, quiet_hours, channel_disabled, channel_deleted, expired, permanent_error, resolved (a fleet outage ended before the retry) or empty"`
 	Attempts    int       `json:"attempts"`
 	LastError   string    `json:"last_error"`
 	UpdatedAt   time.Time `json:"updated_at"`
@@ -350,7 +354,7 @@ func subscriptionResponse(s notify.Subscription) notificationSubscriptionBody {
 }
 
 // channelResponse builds the body; subs are listed only for webpush channels.
-func channelResponse(c notify.Channel, subs []notify.Subscription) notificationChannelBody {
+func channelResponse(c notify.Channel, subs []notify.Subscription, fleetManaged bool) notificationChannelBody {
 	cfg := c.Config
 	if cfg == nil {
 		cfg = map[string]string{}
@@ -359,7 +363,7 @@ func channelResponse(c notify.Channel, subs []notify.Subscription) notificationC
 		ID: c.ID, Name: c.Name, Type: c.Type, Enabled: c.Enabled, Config: cfg,
 		SecretFields:  orEmpty(slices.Sorted(maps.Keys(c.Secrets))),
 		LastSuccessAt: c.LastSuccessAt, LastError: c.LastError, LastErrorAt: c.LastErrorAt,
-		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt,
+		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt, FleetManaged: fleetManaged,
 	}
 	if c.Type == "webpush" {
 		b.Subscriptions = make([]notificationSubscriptionBody, 0, len(subs))
@@ -375,11 +379,11 @@ func channelModel(b notificationChannelInputBody) notify.Channel {
 		Config: maps.Clone(b.Config), Secrets: maps.Clone(b.Secrets)}
 }
 
-func ruleResponse(r notify.Rule) notificationRuleBody {
+func ruleResponse(r notify.Rule, fleetManaged bool) notificationRuleBody {
 	return notificationRuleBody{
 		ID: r.ID, Name: r.Name, Enabled: r.Enabled, EventTypes: orEmpty(r.EventTypes), HostIDs: orEmpty(r.HostIDs),
 		ChannelIDs: orEmpty(r.ChannelIDs), RepeatMinutes: r.RepeatMinutes, QuietStart: r.QuietStart, QuietEnd: r.QuietEnd,
-		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
+		CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, FleetManaged: fleetManaged,
 	}
 }
 
@@ -437,12 +441,14 @@ func registerNotifications(h huma.API, d Deps) {
 			}
 		}
 		out := &notificationChannelChangeOutput{Status: status}
-		out.Body.Channel, out.Body.DryRun = channelResponse(c, subs), dryRun
+		managed := c.ID != "" && d.Notify.FleetManaged(ctx, notify.FleetKindChannel, c.ID)
+		out.Body.Channel, out.Body.DryRun = channelResponse(c, subs, managed), dryRun
 		return out, nil
 	}
-	ruleOut := func(status int, r notify.Rule, dryRun bool) *notificationRuleChangeOutput {
+	ruleOut := func(ctx context.Context, status int, r notify.Rule, dryRun bool) *notificationRuleChangeOutput {
 		out := &notificationRuleChangeOutput{Status: status}
-		out.Body.Rule, out.Body.DryRun = ruleResponse(r), dryRun
+		managed := r.ID != "" && d.Notify.FleetManaged(ctx, notify.FleetKindRule, r.ID)
+		out.Body.Rule, out.Body.DryRun = ruleResponse(r, managed), dryRun
 		return out
 	}
 	createdStatus := func(dryRun bool) int {
@@ -520,7 +526,7 @@ func registerNotifications(h huma.API, d Deps) {
 					return nil, notifyError(ctx, d.Log, err)
 				}
 			}
-			out.Body.Channels = append(out.Body.Channels, channelResponse(c, subs))
+			out.Body.Channels = append(out.Body.Channels, channelResponse(c, subs, d.Notify.FleetManaged(ctx, notify.FleetKindChannel, c.ID)))
 		}
 		return out, nil
 	})
@@ -537,7 +543,7 @@ func registerNotifications(h huma.API, d Deps) {
 			return nil, notifyError(ctx, d.Log, err)
 		}
 		out := &getNotificationChannelOutput{}
-		out.Body.Channel = channelResponse(c, subs)
+		out.Body.Channel = channelResponse(c, subs, d.Notify.FleetManaged(ctx, notify.FleetKindChannel, c.ID))
 		return out, nil
 	})
 
@@ -679,7 +685,7 @@ func registerNotifications(h huma.API, d Deps) {
 		out := &listNotificationRulesOutput{}
 		out.Body.Rules = make([]notificationRuleBody, 0, len(list))
 		for _, r := range list {
-			out.Body.Rules = append(out.Body.Rules, ruleResponse(r))
+			out.Body.Rules = append(out.Body.Rules, ruleResponse(r, d.Notify.FleetManaged(ctx, notify.FleetKindRule, r.ID)))
 		}
 		return out, nil
 	})
@@ -696,7 +702,7 @@ func registerNotifications(h huma.API, d Deps) {
 			return nil, notifyError(ctx, d.Log, err)
 		}
 		out := &getNotificationRuleOutput{}
-		out.Body.Rule = ruleResponse(r)
+		out.Body.Rule = ruleResponse(r, d.Notify.FleetManaged(ctx, notify.FleetKindRule, r.ID))
 		return out, nil
 	})
 
@@ -714,7 +720,7 @@ func registerNotifications(h huma.API, d Deps) {
 		if err != nil {
 			return nil, notifyError(ctx, d.Log, err)
 		}
-		return ruleOut(createdStatus(in.DryRun), r, in.DryRun), nil
+		return ruleOut(ctx, createdStatus(in.DryRun), r, in.DryRun), nil
 	})
 
 	Register(h, huma.Operation{
@@ -728,7 +734,7 @@ func registerNotifications(h huma.API, d Deps) {
 		if err != nil {
 			return nil, notifyError(ctx, d.Log, err)
 		}
-		return ruleOut(http.StatusOK, r, in.DryRun), nil
+		return ruleOut(ctx, http.StatusOK, r, in.DryRun), nil
 	})
 
 	Register(h, huma.Operation{
@@ -742,7 +748,7 @@ func registerNotifications(h huma.API, d Deps) {
 		if err != nil {
 			return nil, notifyError(ctx, d.Log, err)
 		}
-		return ruleOut(http.StatusOK, r, in.DryRun), nil
+		return ruleOut(ctx, http.StatusOK, r, in.DryRun), nil
 	})
 
 	Register(h, huma.Operation{

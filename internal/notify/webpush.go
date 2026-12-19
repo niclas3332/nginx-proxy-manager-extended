@@ -185,9 +185,11 @@ func vapidAuthorization(endpoint string, k vapidKeys, subject string, now time.T
 type pushEnv struct {
 	keys    func(ctx context.Context) (vapidKeys, error) // cached after the first load
 	subject func(ctx context.Context) string
-	repo    *Repo
-	db      *sql.DB
-	log     *slog.Logger
+	// fleetPath returns the link path of pushes through a channel copied from the fleet controller ("" = keep)
+	fleetPath func(ctx context.Context) string
+	repo      *Repo
+	db        *sql.DB
+	log       *slog.Logger
 }
 
 type pushPayload struct {
@@ -248,8 +250,19 @@ func sendWebPush(ctx context.Context, env *sendEnv, ch Channel, m Message) error
 	if len(subs) == 0 {
 		return &SendError{Text: "no browser is subscribed", Permanent: true}
 	}
-	keys, err := pe.keys(ctx)
-	if err != nil {
+	var keys vapidKeys
+	if v := ch.Secrets[FleetVAPIDSecret]; v != "" {
+		// A copy of a controller channel: its browsers subscribed with the controller's key, and the push opens
+		// the controller's UI.
+		if keys, err = vapidFromSecret(v); err != nil {
+			return &SendError{Text: "cannot load VAPID key", Permanent: true}
+		}
+		if pe.fleetPath != nil {
+			if p := pe.fleetPath(ctx); p != "" {
+				m.Path = p
+			}
+		}
+	} else if keys, err = pe.keys(ctx); err != nil {
 		return &SendError{Text: "cannot load VAPID key"}
 	}
 	payload, err := buildPushPayload(m)

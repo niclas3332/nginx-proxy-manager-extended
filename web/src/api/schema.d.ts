@@ -7897,6 +7897,8 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             enabled: boolean;
+            /** @description true for a copy shared by the fleet controller: change it there (else 409 fleet_managed) */
+            fleet_managed?: boolean;
             id: string;
             /** @description Error of the last failed send, without secrets */
             last_error: string;
@@ -7980,7 +7982,7 @@ export interface components {
             channel_type: string;
             id: string;
             last_error: string;
-            /** @description duplicate, quiet_hours, channel_disabled, channel_deleted, expired, permanent_error or empty */
+            /** @description duplicate, quiet_hours, channel_disabled, channel_deleted, expired, permanent_error, resolved (a fleet outage ended before the retry) or empty */
             reason: string;
             /** @description Empty for a test message */
             rule_id: string;
@@ -8026,6 +8028,8 @@ export interface components {
             enabled: boolean;
             /** @description Event type IDs, or ["*"] for every type */
             event_types: string[] | null;
+            /** @description true for a copy shared by the fleet controller: change it there (else 409 fleet_managed) */
+            fleet_managed?: boolean;
             /** @description Empty: no host filter. Else only host-scoped events of these hosts match. */
             host_ids: string[] | null;
             id: string;
