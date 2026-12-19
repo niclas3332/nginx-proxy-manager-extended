@@ -40,8 +40,9 @@ func TestSupervisorRestartsAndReloads(t *testing.T) {
 	ready := filepath.Join(tmp, "ready")
 	failed := filepath.Join(tmp, "failed-once")
 	bin := filepath.Join(tmp, "fake-nginx")
-	// The first HUP fails like nginx does (an [emerg] line on stderr), the next one succeeds.
-	script := fmt.Sprintf("#!/bin/sh\ntrap 'if [ -e %q ]; then touch %q; else touch %q; echo \"nginx: [emerg] bind() to 0.0.0.0:53 failed\" >&2; fi' HUP\ntrap 'exit 0' QUIT\ntouch %q.$$\nsleep 1000 &\necho $! > %q.$$\nwhile true; do sleep 0.1; done\n", failed, marker, failed, ready, child)
+	// The first HUP fails like nginx does (an [emerg] line on stderr), the next one succeeds: like nginx it starts a new
+	// "worker" and ends the old one (a reload counts only when the old generation leaves).
+	script := fmt.Sprintf("#!/bin/sh\ntrap 'if [ -e %q ]; then touch %q; sleep 1000 & n=$!; kill $c; c=$n; else touch %q; echo \"nginx: [emerg] bind() to 0.0.0.0:53 failed\" >&2; fi' HUP\ntrap 'exit 0' QUIT\ntouch %q.$$\nsleep 1000 &\nc=$!\necho $c > %q.$$\nwhile true; do sleep 0.1; done\n", failed, marker, failed, ready, child)
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}

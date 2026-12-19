@@ -1,9 +1,12 @@
 package nginx
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // childPIDs returns the pids of the children of pid. It reads /proc/<pid>/task/*/children and, on a kernel without
@@ -53,4 +56,20 @@ func childPIDs(pid int) (map[int]bool, bool) {
 		}
 	}
 	return out, true
+}
+
+// shuttingDown reports whether the child pid of nginx's master left the old worker generation: it is gone, or it set
+// the title "worker process is shutting down" (nginx sets it on the graceful shutdown signal of a reload; an old cache
+// manager or loader just exits). known is false when /proc/<pid>/cmdline cannot be read for another reason.
+func shuttingDown(pid int) (done, known bool) {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	switch {
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH):
+		return true, true
+	case err != nil:
+		return false, false
+	case len(b) == 0: // a zombie: exited, not reaped yet
+		return true, true
+	}
+	return strings.Contains(string(b), "shutting down"), true
 }

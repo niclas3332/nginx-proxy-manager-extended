@@ -80,7 +80,9 @@ var ErrNotRunning = errors.New("nginx is not running")
 // pending (ErrNotRunning) and sent by reloadWhenReady; a Reload after that waits here until nginx is ready.
 //
 // On Linux the master's children are read before and after the signal: a child that was not there before is the new
-// worker generation, so the reload succeeded (after reloadSettle for an [emerg] line still in the pipe). An [emerg]
+// worker generation, and every child of before is gone or shutting down (a worker that crashed and was respawned
+// leaves the other old workers running, so it does not count), so the reload succeeded (after reloadSettle for an
+// [emerg] line still in the pipe). An [emerg]
 // line means nginx kept the old config (for example a port it cannot bind); no new generation within reloadTimeout
 // means the same. Where the children cannot be read, Reload watches stderr for the fixed reloadWatch.
 func (s *Supervisor) Reload() error {
@@ -185,19 +187,41 @@ func (s *Supervisor) watchReload(pid int, before map[int]bool, generations bool,
 		case <-tick.C:
 		}
 		after, ok := childPIDs(pid)
-		if !ok {
+		if !ok || !newGeneration(before, after) {
 			continue
 		}
-		for c := range after {
-			if !before[c] { // a new generation: give an [emerg] line still in the pipe a moment
-				select {
-				case line = <-ch:
-				case <-time.After(s.reloadSettle):
-				}
-				return line, false
-			}
+		// a new generation: give an [emerg] line still in the pipe a moment
+		select {
+		case line = <-ch:
+		case <-time.After(s.reloadSettle):
+		}
+		return line, false
+	}
+}
+
+// newGeneration reports whether after holds a child that before did not and every child of before is gone or
+// shutting down: nginx started new workers and told the old ones to leave. A child whose state cannot be read counts
+// as shutting down (the old check: a new child alone).
+func newGeneration(before, after map[int]bool) bool {
+	added := false
+	for c := range after {
+		if !before[c] {
+			added = true
+			break
 		}
 	}
+	if !added {
+		return false
+	}
+	for c := range before {
+		if !after[c] {
+			continue
+		}
+		if done, known := shuttingDown(c); known && !done {
+			return false
+		}
+	}
+	return true
 }
 
 // watchLine passes an [emerg] line of nginx to a running Reload.
