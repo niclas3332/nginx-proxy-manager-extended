@@ -1,0 +1,1016 @@
+package fleet
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"golang.org/x/crypto/ssh"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/transport"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+)
+
+// Instance states in InstanceStatus.State.
+const (
+	StateOnline          = "online"
+	StateOffline         = "offline"
+	StateConnecting      = "connecting"
+	StateVersionMismatch = "version_mismatch"
+)
+
+// Health checks that raise fleet.instance_unhealthy (key "<instance id>:<check>").
+const (
+	CheckNginxDown    = "nginx_down"
+	CheckReloadFailed = "reload_failed"
+	CheckDiskLow      = "disk_low"
+)
+
+const (
+	DefaultOfflineDelay = 3 * time.Minute
+	ownOutageWindow     = time.Minute
+	defaultBackoffMin   = time.Second
+	defaultBackoffMax   = time.Minute
+	defaultTouchEvery   = time.Minute
+	defaultTickEvery    = 5 * time.Second
+	defaultHelloTimeout = 15 * time.Second
+	dialTimeout         = 30 * time.Second
+	pairTimeout         = 15 * time.Second
+	pushTimeout         = 15 * time.Second
+	leaveTimeout        = 10 * time.Second
+	diskLowBytes        = 1 << 30
+	maxNoticeLine       = 64 << 10
+	maxPairAnswer       = 16 << 10
+	maxInstanceName     = 100
+)
+
+var (
+	// ErrHostKeyMismatch: the instance's host key does not match the fingerprint of the connection text.
+	ErrHostKeyMismatch = transport.ErrHostKeyMismatch
+	// ErrUnreachable: the pairing request did not reach a working npme fleet socket.
+	ErrUnreachable = errors.New("fleet: instance unreachable")
+	// ErrAlreadyManaged: the instance is already in this fleet, managed by another controller or a controller itself.
+	ErrAlreadyManaged  = errors.New("fleet: instance already managed")
+	ErrNameInvalid     = errors.New("fleet: instance name must be 1-100 characters without control characters")
+	ErrNameTaken       = errors.New("fleet: instance name in use")
+	ErrPriorityInvalid = errors.New("fleet: priority must be at least 1")
+	// ErrInstanceOffline: Do was called for an instance that is not connected.
+	ErrInstanceOffline = errors.New("fleet: instance offline")
+	// ErrNotFound: no instance with this id.
+	ErrNotFound = fleetstore.ErrNotFound
+)
+
+// ShareSource provides the objects the controller shares with its instances. Task 8 adds its methods.
+type ShareSource interface{}
+
+// ControllerOptions configures a Controller. Zero timings use the defaults.
+type ControllerOptions struct {
+	Repo     *fleetstore.Repo
+	Identity ssh.Signer
+	Events   events.Publisher
+	Audit    *audit.Logger
+	Now      func() time.Time
+	Log      *slog.Logger
+	Version  string
+	// Name returns this controller's display name (sent at pairing).
+	Name   func(ctx context.Context) string
+	Shares ShareSource // may be nil
+	// HTTPClient is used for pairing and the WebSocket dial; nil = TLS verified, env proxies.
+	HTTPClient *http.Client
+
+	OfflineDelay time.Duration // before fleet.instance_offline; default 3 min
+	BackoffMin   time.Duration // first reconnect delay; default 1 s
+	BackoffMax   time.Duration // default 60 s
+	TouchEvery   time.Duration // last_seen_at update while online; default 60 s
+	TickEvery    time.Duration // outage evaluation; default 5 s
+	HelloTimeout time.Duration // wait for the first health report after connect; default 15 s
+}
+
+// InstanceStatus is the live state of one instance.
+type InstanceStatus struct {
+	fleetstore.Instance
+	State  string // online|offline|connecting|version_mismatch
+	Since  time.Time
+	RTT    time.Duration
+	Health *Health
+}
+
+// Controller keeps one connection per paired instance, tracks online/offline, reads health reports and
+// raises the fleet outage events.
+type Controller struct {
+	o          ControllerOptions
+	pairClient *http.Client
+
+	mu      sync.Mutex
+	running bool
+	runCtx  context.Context
+	workers map[string]*worker
+	delay   time.Duration
+	wg      sync.WaitGroup // workers and background pushes; Add only under mu while running
+}
+
+type worker struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	kick   chan struct{}
+	pushMu sync.Mutex // one peers push at a time
+
+	// guarded by Controller.mu
+	inst       fleetstore.Instance
+	state      string
+	since      time.Time
+	conn       *transport.Conn
+	rt         *http.Transport
+	compatible bool
+	health     *Health
+	problems   map[string]string // check → detail
+}
+
+// NewController returns a Controller; Run starts it.
+func NewController(o ControllerOptions) *Controller {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	if o.Events == nil {
+		o.Events = events.Nop{}
+	}
+	if o.Name == nil {
+		o.Name = func(context.Context) string { return "npme" }
+	}
+	def := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&o.OfflineDelay, DefaultOfflineDelay)
+	def(&o.BackoffMin, defaultBackoffMin)
+	def(&o.BackoffMax, defaultBackoffMax)
+	def(&o.TouchEvery, defaultTouchEvery)
+	def(&o.TickEvery, defaultTickEvery)
+	def(&o.HelloTimeout, defaultHelloTimeout)
+
+	pc := &http.Client{}
+	if o.HTTPClient != nil {
+		cp := *o.HTTPClient
+		pc = &cp
+	}
+	pc.Timeout = pairTimeout
+	pc.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Controller{o: o, pairClient: pc, workers: map[string]*worker{}, delay: o.OfflineDelay}
+}
+
+// SetOfflineDelay changes the delay before fleet.instance_offline.
+func (c *Controller) SetOfflineDelay(d time.Duration) {
+	if d <= 0 {
+		d = DefaultOfflineDelay
+	}
+	c.mu.Lock()
+	c.delay = d
+	c.mu.Unlock()
+}
+
+type auditIPKey struct{}
+
+// WithAuditIP sets the client address that Add, Remove and Update write into the audit log (default "local").
+func WithAuditIP(ctx context.Context, ip string) context.Context {
+	return context.WithValue(ctx, auditIPKey{}, ip)
+}
+
+func auditIP(ctx context.Context) string {
+	if ip, ok := ctx.Value(auditIPKey{}).(string); ok && ip != "" {
+		return ip
+	}
+	return "local"
+}
+
+func (c *Controller) audit(ctx context.Context, actor authz.Principal, action, id string, details map[string]any) {
+	if c.o.Audit == nil {
+		return
+	}
+	if err := c.o.Audit.Record(ctx, actor, auditIP(ctx), action, "fleet_instance", id, details); err != nil {
+		c.o.Log.Error("fleet: audit", "action", action, "error", err)
+	}
+}
+
+// Run starts a connection loop for every stored instance and evaluates outages until ctx ends. It returns
+// after every goroutine it started has stopped.
+func (c *Controller) Run(ctx context.Context) {
+	c.mu.Lock()
+	c.running, c.runCtx = true, ctx
+	c.mu.Unlock()
+
+	list, err := c.o.Repo.ListInstances(ctx)
+	if err != nil {
+		c.o.Log.Error("fleet: list instances", "error", err)
+	}
+	c.mu.Lock()
+	for _, inst := range list {
+		c.startLocked(inst)
+	}
+	c.mu.Unlock()
+
+	tracker := &outageTracker{window: ownOutageWindow}
+	t := time.NewTicker(c.o.TickEvery)
+	for done := false; !done; {
+		select {
+		case <-ctx.Done():
+			done = true
+		case <-t.C:
+			c.tick(ctx, tracker)
+		}
+	}
+	t.Stop()
+	c.mu.Lock()
+	c.running = false
+	c.mu.Unlock()
+	c.wg.Wait()
+}
+
+func (c *Controller) startLocked(inst fleetstore.Instance) {
+	if !c.running {
+		return
+	}
+	if _, ok := c.workers[inst.ID]; ok {
+		return
+	}
+	wctx, cancel := context.WithCancel(c.runCtx)
+	w := &worker{
+		cancel: cancel, done: make(chan struct{}), kick: make(chan struct{}, 1),
+		inst: inst, state: StateConnecting, since: c.o.Now(),
+	}
+	c.workers[inst.ID] = w
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		defer close(w.done)
+		c.loop(wctx, w)
+	}()
+}
+
+func (c *Controller) instance(w *worker) fleetstore.Instance {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return w.inst
+}
+
+// loop dials the instance with backoff until ctx ends.
+func (c *Controller) loop(ctx context.Context, w *worker) {
+	var backoff time.Duration
+	for ctx.Err() == nil {
+		inst := c.instance(w)
+		dctx, cancel := context.WithTimeout(ctx, dialTimeout)
+		conn, err := transport.Dial(dctx, dialURL(inst.URL), c.o.Identity, inst.HostKey, c.o.HTTPClient)
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			c.dialFailed(w, inst, err)
+			if backoff == 0 {
+				backoff = c.o.BackoffMin
+			} else {
+				backoff = min(backoff*2, c.o.BackoffMax)
+			}
+			t := time.NewTimer(backoff + time.Duration(rand.Int64N(int64(backoff)/5+1)))
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-w.kick:
+				t.Stop()
+				backoff = 0
+			case <-t.C:
+			}
+			continue
+		}
+		backoff = 0
+		select { // a reconnect asked for during the dial is done
+		case <-w.kick:
+		default:
+		}
+		c.serve(ctx, w, conn)
+	}
+}
+
+func (c *Controller) dialFailed(w *worker, inst fleetstore.Instance, err error) {
+	c.mu.Lock()
+	first := w.state != StateOffline
+	w.state = StateOffline
+	c.mu.Unlock()
+	if first {
+		c.o.Log.Warn("fleet: cannot connect to instance", "instance", inst.Name, "error", err)
+	} else {
+		c.o.Log.Debug("fleet: cannot connect to instance", "instance", inst.Name, "error", err)
+	}
+}
+
+// serve runs one connection until it ends, ctx ends or a reconnect is requested.
+func (c *Controller) serve(ctx context.Context, w *worker, conn *transport.Conn) {
+	cctx, ccancel := context.WithCancel(ctx)
+	var cwg sync.WaitGroup
+	healthCh := make(chan Health)
+	cwg.Add(1)
+	go func() {
+		defer cwg.Done()
+		c.acceptNotices(cctx, conn, healthCh, &cwg)
+	}()
+	rt := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return conn.Open(ctx, transport.ChanHTTP)
+		},
+		DisableKeepAlives: true,
+	}
+	c.mu.Lock()
+	w.conn, w.rt, w.state = conn, rt, StateConnecting
+	id, name := w.inst.ID, w.inst.Name
+	c.mu.Unlock()
+	c.o.Log.Info("fleet: instance connected", "instance", name)
+
+	defer func() {
+		downAt := c.o.Now()
+		ccancel()
+		_ = conn.Close()
+		cwg.Wait()
+		rt.CloseIdleConnections()
+		c.mu.Lock()
+		w.conn, w.rt, w.compatible = nil, nil, false
+		w.state, w.since = StateOffline, downAt
+		name := w.inst.Name
+		c.mu.Unlock()
+		c.o.Log.Info("fleet: instance disconnected", "instance", name)
+	}()
+
+	// The instance sends a health report (with its version) right after it connects.
+	var first *Health
+	hello := time.NewTimer(c.o.HelloTimeout)
+	select {
+	case h := <-healthCh:
+		first = &h
+	case <-hello.C:
+	case <-conn.Done():
+		return
+	case <-ctx.Done():
+		hello.Stop()
+		return
+	case <-w.kick:
+		hello.Stop()
+		return
+	}
+	hello.Stop()
+
+	startSync := func() {
+		cwg.Add(1)
+		go func() {
+			defer cwg.Done()
+			c.afterConnect(cctx, w, id)
+		}()
+	}
+	version := c.instance(w).Version
+	if first != nil && first.Version != "" {
+		version = first.Version
+	}
+	if c.setVersion(ctx, w, version) {
+		startSync()
+	}
+	if first != nil {
+		c.applyHealth(w, *first)
+	}
+
+	touch := time.NewTicker(c.o.TouchEvery)
+	defer touch.Stop()
+	for {
+		select {
+		case <-conn.Done():
+			return
+		case <-ctx.Done():
+			return
+		case <-w.kick:
+			return
+		case <-touch.C:
+			c.touch(ctx, w, version)
+		case h := <-healthCh:
+			c.applyHealth(w, h)
+			if h.Version != "" && h.Version != version {
+				version = h.Version
+				if c.setVersion(ctx, w, version) {
+					startSync()
+				}
+			}
+		}
+	}
+}
+
+// setVersion records the instance version and the state that follows from it. It reports whether the
+// after-connect sync (peers push, reconcile) is due: the version is compatible and was not before (first
+// report of this connection or an update that ended a version mismatch).
+func (c *Controller) setVersion(ctx context.Context, w *worker, version string) bool {
+	ok := versionCompatible(c.o.Version, version)
+	now := c.o.Now()
+	c.mu.Lock()
+	due := ok && !w.compatible
+	if w.state == StateConnecting {
+		w.since = now
+	}
+	w.inst.Version = version
+	w.compatible = ok
+	if ok {
+		w.state = StateOnline
+	} else {
+		w.state = StateVersionMismatch
+	}
+	name := w.inst.Name
+	c.mu.Unlock()
+	if !ok {
+		c.o.Log.Warn("fleet: instance runs another npme version; no pushes until it is updated",
+			"instance", name, "instance_version", version, "version", c.o.Version)
+	}
+	c.touch(ctx, w, version)
+	return due
+}
+
+func (c *Controller) afterConnect(ctx context.Context, w *worker, id string) {
+	c.pushPeers(ctx, w, id)
+	if err := c.Reconcile(ctx, id); err != nil && ctx.Err() == nil {
+		c.o.Log.Warn("fleet: reconcile", "instance", c.instance(w).Name, "error", err)
+	}
+}
+
+// Reconcile brings the shared objects of the instance up to date (Task 8).
+func (c *Controller) Reconcile(ctx context.Context, instanceID string) error { return nil }
+
+// touch stores the last contact time and version of the instance.
+func (c *Controller) touch(ctx context.Context, w *worker, version string) {
+	now := c.o.Now()
+	id := c.instance(w).ID
+	if err := c.o.Repo.TouchInstance(ctx, id, now, version); err != nil {
+		if !errors.Is(err, fleetstore.ErrNotFound) && ctx.Err() == nil {
+			c.o.Log.Warn("fleet: store last contact", "error", err)
+		}
+		return
+	}
+	c.mu.Lock()
+	w.inst.LastSeenAt, w.inst.Version = now.UTC().Truncate(time.Millisecond), version
+	c.mu.Unlock()
+}
+
+// acceptNotices accepts the notice channels the instance opens and forwards their health reports. Every other
+// channel type is refused. It returns when the connection ends.
+func (c *Controller) acceptNotices(ctx context.Context, conn *transport.Conn, healthCh chan<- Health, wg *sync.WaitGroup) {
+	for nc := range conn.Channels() {
+		if nc.ChannelType() != transport.ChanNotice {
+			_ = nc.Reject(ssh.Prohibited, "channel type not allowed")
+			continue
+		}
+		ch, reqs, err := nc.Accept()
+		if err != nil {
+			continue
+		}
+		go ssh.DiscardRequests(reqs)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer ch.Close()
+			sc := bufio.NewScanner(ch)
+			sc.Buffer(make([]byte, 0, 4096), maxNoticeLine)
+			for sc.Scan() {
+				var n Notice
+				if json.Unmarshal(sc.Bytes(), &n) != nil || n.Type != NoticeHealth || n.Health == nil {
+					continue
+				}
+				select {
+				case healthCh <- *n.Health:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+}
+
+// healthProblems returns the failing checks of h with their detail text.
+func healthProblems(h Health) map[string]string {
+	p := map[string]string{}
+	if !h.NginxRunning {
+		p[CheckNginxDown] = "nginx is not running."
+	}
+	if h.LastReloadError != "" {
+		p[CheckReloadFailed] = "The last nginx reload failed: " + cut(h.LastReloadError, 300)
+	}
+	if h.DataFreeBytes < diskLowBytes {
+		p[CheckDiskLow] = fmt.Sprintf("Only %d MiB free on the data disk.", h.DataFreeBytes>>20)
+	}
+	return p
+}
+
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "") + "…"
+}
+
+var checkOrder = []string{CheckNginxDown, CheckReloadFailed, CheckDiskLow}
+
+// applyHealth stores h and publishes or resolves fleet.instance_unhealthy per check.
+func (c *Controller) applyHealth(w *worker, h Health) {
+	next := healthProblems(h)
+	c.mu.Lock()
+	hh := h
+	w.health = &hh
+	prev := w.problems
+	w.problems = next
+	id, name := w.inst.ID, w.inst.Name
+	c.mu.Unlock()
+
+	for _, check := range checkOrder {
+		detail, bad := next[check]
+		_, had := prev[check]
+		switch {
+		case bad && !had:
+			c.o.Events.Publish(events.Event{
+				Type: events.FleetInstanceUnhealthy, Key: id + ":" + check,
+				Title:   "Instance problem: " + name,
+				Message: name + ": " + detail,
+				Fields:  map[string]string{"instance": name, "check": check, "detail": detail},
+				Path:    "/fleet",
+			})
+		case !bad && had:
+			c.o.Events.Resolve(events.FleetInstanceUnhealthy, id+":"+check)
+		}
+	}
+}
+
+// tick runs the outage tracker once.
+func (c *Controller) tick(ctx context.Context, o *outageTracker) {
+	now := c.o.Now()
+	states := map[string]time.Time{}
+	names := map[string]string{}
+	c.mu.Lock()
+	o.delay = c.delay
+	for id, w := range c.workers {
+		names[id] = w.inst.Name
+		if w.conn == nil {
+			states[id] = w.since
+		}
+	}
+	total := len(c.workers)
+	c.mu.Unlock()
+
+	publish, resolve, own := o.Tick(now, states, total)
+	for _, id := range publish {
+		since := states[id]
+		c.o.Events.Publish(events.Event{
+			Type: events.FleetInstanceOffline, Key: id,
+			Title: "Instance offline: " + names[id],
+			Message: fmt.Sprintf("%s has not been connected since %s. The server, its internet connection or npme on it is down.",
+				names[id], since.In(time.Local).Format("15:04")),
+			Fields: map[string]string{"instance": names[id], "since": since.UTC().Format(time.RFC3339)},
+			Path:   "/fleet",
+		})
+	}
+	for _, id := range resolve {
+		c.o.Events.Resolve(events.FleetInstanceOffline, id)
+	}
+	if own != nil && c.o.Audit != nil {
+		system := authz.Principal{Kind: authz.PrincipalSystem, Label: "fleet"}
+		if err := c.o.Audit.Record(ctx, system, "local", "fleet.controller_connection_lost", "fleet", "", map[string]any{
+			"from": own[0].UTC().Format(time.RFC3339), "to": own[1].UTC().Format(time.RFC3339),
+		}); err != nil {
+			c.o.Log.Error("fleet: audit", "action", "fleet.controller_connection_lost", "error", err)
+		}
+		c.o.Log.Warn("fleet: the controller lost its own connection", "from", own[0], "to", own[1])
+	}
+}
+
+// Status returns the live state of every instance, ordered by priority, then name.
+func (c *Controller) Status() []InstanceStatus {
+	c.mu.Lock()
+	out := make([]InstanceStatus, 0, len(c.workers))
+	for _, w := range c.workers {
+		st := InstanceStatus{Instance: w.inst, State: w.state, Since: w.since}
+		if w.conn != nil {
+			st.RTT = w.conn.RTT()
+		}
+		if w.health != nil {
+			h := *w.health
+			st.Health = &h
+		}
+		out = append(out, st)
+	}
+	c.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Priority != out[j].Priority {
+			return out[i].Priority < out[j].Priority
+		}
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// Reconnect drops the current connection of the instance (if any) and dials again at once.
+func (c *Controller) Reconnect(id string) {
+	c.mu.Lock()
+	w := c.workers[id]
+	if w != nil && w.conn == nil {
+		w.state = StateConnecting
+	}
+	c.mu.Unlock()
+	if w == nil {
+		return
+	}
+	select {
+	case w.kick <- struct{}{}:
+	default:
+	}
+}
+
+// Do sends req to the instance over a new ChanHTTP channel. A relative URL is completed with http://fleet.
+// The caller closes the response body.
+func (c *Controller) Do(ctx context.Context, instanceID string, req *http.Request) (*http.Response, error) {
+	c.mu.Lock()
+	w := c.workers[instanceID]
+	var rt *http.Transport
+	if w != nil {
+		rt = w.rt
+	}
+	c.mu.Unlock()
+	if w == nil {
+		return nil, ErrNotFound
+	}
+	if rt == nil {
+		return nil, ErrInstanceOffline
+	}
+	r := req.Clone(ctx)
+	r.RequestURI = ""
+	if r.URL.Scheme == "" {
+		r.URL.Scheme = "http"
+	}
+	if r.URL.Host == "" {
+		r.URL.Host = "fleet"
+	}
+	r.Host = ""
+	return rt.RoundTrip(r)
+}
+
+// pushPeers sends the peer list (every instance, the receiver included) to the instance. Failures are logged.
+func (c *Controller) pushPeers(ctx context.Context, w *worker, id string) {
+	w.pushMu.Lock()
+	defer w.pushMu.Unlock()
+	list, err := c.o.Repo.ListInstances(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			c.o.Log.Warn("fleet: peers push", "error", err)
+		}
+		return
+	}
+	peers := make([]Peer, 0, len(list))
+	for _, i := range list {
+		peers = append(peers, Peer{ID: i.ID, Name: i.Name, URL: i.URL, HostKey: i.HostKey, Priority: i.Priority})
+	}
+	body, err := json.Marshal(peers)
+	if err != nil {
+		return
+	}
+	pctx, cancel := context.WithTimeout(ctx, pushTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(pctx, http.MethodPut, "http://fleet/fleet/peers", bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.Do(pctx, id, req)
+	name := c.instance(w).Name
+	if err != nil {
+		if ctx.Err() == nil {
+			c.o.Log.Warn("fleet: peers push failed", "instance", name, "error", err)
+		}
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	_ = resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		c.o.Log.Warn("fleet: peers push refused", "instance", name, "status", resp.StatusCode)
+	}
+}
+
+// pushPeersAll pushes the peer list to every connected instance with a compatible version, in the background.
+func (c *Controller) pushPeersAll() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.running {
+		return
+	}
+	for id, w := range c.workers {
+		if w.conn == nil || !w.compatible {
+			continue
+		}
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.pushPeers(c.runCtx, w, id)
+		}()
+	}
+}
+
+func validName(s string) bool {
+	if s == "" || utf8.RuneCountInString(s) > maxInstanceName || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func dialURL(u string) string { return "wss" + strings.TrimPrefix(u, "https") }
+
+func pairURL(u string) (string, error) {
+	p, err := url.Parse(u)
+	if err != nil || p.Scheme != "https" || p.Host == "" {
+		return "", ErrConnTextInvalid
+	}
+	p.Path, p.RawPath, p.RawQuery, p.Fragment, p.User = "/api/fleet/pair", "", "", "", nil
+	return p.String(), nil
+}
+
+// Add pairs the instance of the connection text, stores it and starts its connection loop.
+func (c *Controller) Add(ctx context.Context, actor authz.Principal, text, name string) (fleetstore.Instance, error) {
+	ct, err := ParseConnText(text)
+	if err != nil {
+		return fleetstore.Instance{}, err
+	}
+	target, err := pairURL(ct.URL)
+	if err != nil {
+		return fleetstore.Instance{}, err
+	}
+	name = strings.TrimSpace(name)
+	if name != "" && !validName(name) {
+		return fleetstore.Instance{}, ErrNameInvalid
+	}
+	list, err := c.o.Repo.ListInstances(ctx)
+	if err != nil {
+		return fleetstore.Instance{}, err
+	}
+	taken := map[string]bool{}
+	maxPrio := 0
+	for _, i := range list {
+		if i.HostKey == ct.HostKeyFP {
+			return fleetstore.Instance{}, fmt.Errorf("%w: it is already in this fleet as %q", ErrAlreadyManaged, i.Name)
+		}
+		taken[i.Name] = true
+		maxPrio = max(maxPrio, i.Priority)
+	}
+	if name != "" && taken[name] {
+		return fleetstore.Instance{}, ErrNameTaken
+	}
+
+	resp, err := c.pair(ctx, target, PairRequest{
+		Secret:         ct.Secret,
+		ControllerName: c.o.Name(ctx),
+		ControllerKey:  strings.TrimSpace(string(ssh.MarshalAuthorizedKey(c.o.Identity.PublicKey()))),
+	})
+	if err != nil {
+		return fleetstore.Instance{}, err
+	}
+	if resp.HostKeyFP != ct.HostKeyFP {
+		return fleetstore.Instance{}, ErrHostKeyMismatch
+	}
+	if name == "" {
+		name = uniqueName(defaultName(resp.InstanceName, ct.URL), taken)
+	}
+
+	id, err := uuid.NewV7()
+	if err != nil {
+		return fleetstore.Instance{}, err
+	}
+	inst := fleetstore.Instance{ID: id.String(), Name: name, URL: ct.URL, HostKey: ct.HostKeyFP, Priority: maxPrio + 1, Version: resp.Version}
+	if err := c.o.Repo.CreateInstance(ctx, &inst); err != nil {
+		c.o.Log.Warn("fleet: instance paired but not stored; remove the controller on the instance and pair again",
+			"instance", name, "error", err)
+		if store.IsUniqueViolation(err) {
+			return fleetstore.Instance{}, ErrNameTaken
+		}
+		return fleetstore.Instance{}, err
+	}
+	c.audit(ctx, actor, "fleet.instance_added", inst.ID, map[string]any{"name": inst.Name})
+	c.mu.Lock()
+	c.startLocked(inst)
+	c.mu.Unlock()
+	c.pushPeersAll()
+	return inst, nil
+}
+
+func defaultName(instanceName, connURL string) string {
+	if n := strings.TrimSpace(instanceName); validName(n) {
+		return n
+	}
+	if u, err := url.Parse(connURL); err == nil && validName(u.Hostname()) {
+		return u.Hostname()
+	}
+	return "instance"
+}
+
+func uniqueName(base string, taken map[string]bool) string {
+	if !taken[base] {
+		return base
+	}
+	for n := 2; ; n++ {
+		suffix := " (" + strconv.Itoa(n) + ")"
+		cand := base
+		if utf8.RuneCountInString(cand)+len(suffix) > maxInstanceName {
+			cand = string([]rune(cand)[:maxInstanceName-len(suffix)])
+		}
+		if cand += suffix; !taken[cand] {
+			return cand
+		}
+	}
+}
+
+// pair posts the pairing request and maps the socket's answers to errors.
+func (c *Controller) pair(ctx context.Context, target string, body PairRequest) (PairResponse, error) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return PairResponse{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(b))
+	if err != nil {
+		return PairResponse{}, ErrConnTextInvalid
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.pairClient.Do(req)
+	if err != nil {
+		return PairResponse{}, fmt.Errorf("%w: %v", ErrUnreachable, err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxPairAnswer))
+	if err != nil {
+		return PairResponse{}, fmt.Errorf("%w: %v", ErrUnreachable, err)
+	}
+	if resp.StatusCode == http.StatusOK {
+		var pr PairResponse
+		if err := json.Unmarshal(raw, &pr); err != nil || pr.HostKeyFP == "" {
+			return PairResponse{}, fmt.Errorf("%w: the answer is not a fleet pairing answer", ErrUnreachable)
+		}
+		return pr, nil
+	}
+	var p struct {
+		Code   string `json:"code"`
+		Detail string `json:"detail"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	switch p.Code {
+	case "fleet_pairing_invalid", "fleet_not_open":
+		return PairResponse{}, ErrPairingInvalid
+	case "fleet_already_managed", "fleet_role_in_use":
+		return PairResponse{}, fmt.Errorf("%w: %s", ErrAlreadyManaged, cut(p.Detail, 200))
+	case "rate_limited":
+		return PairResponse{}, fmt.Errorf("%w: too many attempts, try again later", ErrUnreachable)
+	}
+	return PairResponse{}, fmt.Errorf("%w: HTTP %d", ErrUnreachable, resp.StatusCode)
+}
+
+// Remove asks a connected instance to leave the fleet, stops its loop and deletes it.
+func (c *Controller) Remove(ctx context.Context, actor authz.Principal, id string) error {
+	inst, err := c.o.Repo.GetInstance(ctx, id)
+	if err != nil {
+		return err
+	}
+	left := false
+	lctx, cancel := context.WithTimeout(ctx, leaveTimeout)
+	req, err := http.NewRequestWithContext(lctx, http.MethodPost, "http://fleet/fleet/leave", nil)
+	if err == nil {
+		resp, err := c.Do(lctx, id, req)
+		switch {
+		case err == nil:
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			_ = resp.Body.Close()
+			left = resp.StatusCode/100 == 2
+			if !left {
+				c.o.Log.Warn("fleet: instance refused to leave", "instance", inst.Name, "status", resp.StatusCode)
+			}
+		case errors.Is(err, ErrInstanceOffline), errors.Is(err, ErrNotFound):
+		default:
+			c.o.Log.Warn("fleet: leave request failed", "instance", inst.Name, "error", err)
+		}
+	}
+	cancel()
+
+	c.mu.Lock()
+	w := c.workers[id]
+	delete(c.workers, id)
+	c.mu.Unlock()
+	if w != nil {
+		w.cancel()
+		<-w.done
+	}
+	if err := c.o.Repo.DeleteInstance(ctx, id); err != nil {
+		return err
+	}
+	c.o.Events.Resolve(events.FleetInstanceOffline, id)
+	for _, check := range checkOrder {
+		c.o.Events.Resolve(events.FleetInstanceUnhealthy, id+":"+check)
+	}
+	c.audit(ctx, actor, "fleet.instance_removed", id, map[string]any{"name": inst.Name, "left": left})
+	c.pushPeersAll()
+	return nil
+}
+
+// Update renames the instance and/or changes its priority; the peer list is pushed to all instances again.
+func (c *Controller) Update(ctx context.Context, actor authz.Principal, id string, name *string, priority *int) error {
+	inst, err := c.o.Repo.GetInstance(ctx, id)
+	if err != nil {
+		return err
+	}
+	changes := map[string]any{}
+	if name != nil {
+		n := strings.TrimSpace(*name)
+		if !validName(n) {
+			return ErrNameInvalid
+		}
+		if n != inst.Name {
+			changes["name"] = n
+			inst.Name = n
+		}
+	}
+	if priority != nil {
+		if *priority < 1 {
+			return ErrPriorityInvalid
+		}
+		if *priority != inst.Priority {
+			changes["priority"] = *priority
+			inst.Priority = *priority
+		}
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	if err := c.o.Repo.UpdateInstance(ctx, inst); err != nil {
+		if store.IsUniqueViolation(err) {
+			return ErrNameTaken
+		}
+		return err
+	}
+	c.mu.Lock()
+	if w := c.workers[id]; w != nil {
+		w.inst.Name, w.inst.Priority = inst.Name, inst.Priority
+	}
+	c.mu.Unlock()
+	c.audit(ctx, actor, "fleet.instance_updated", id, changes)
+	c.pushPeersAll()
+	return nil
+}
+
+// versionCompatible: same major.minor; "dev" or an unknown version matches anything; versions that are not
+// semver must be equal.
+func versionCompatible(a, b string) bool {
+	if a == "" || b == "" || a == "dev" || b == "dev" {
+		return true
+	}
+	ma, okA := majorMinor(a)
+	mb, okB := majorMinor(b)
+	if !okA || !okB {
+		return a == b
+	}
+	return ma == mb
+}
+
+func majorMinor(v string) (string, bool) {
+	parts := strings.SplitN(strings.TrimPrefix(v, "v"), ".", 3)
+	if len(parts) < 2 {
+		return "", false
+	}
+	minor, _, _ := strings.Cut(parts[1], "-")
+	if _, err := strconv.Atoi(parts[0]); err != nil {
+		return "", false
+	}
+	if _, err := strconv.Atoi(minor); err != nil {
+		return "", false
+	}
+	return parts[0] + "." + minor, true
+}
