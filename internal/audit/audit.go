@@ -64,7 +64,7 @@ func (l *Logger) Record(ctx context.Context, actor authz.Principal, ip, action, 
 		return fmt.Errorf("marshal audit details: %w", err)
 	}
 	actorID := actor.UserID
-	if actor.Kind == authz.PrincipalToken {
+	if actor.Kind == authz.PrincipalToken || actor.Kind == authz.PrincipalFleet {
 		actorID = actor.TokenID
 	}
 	_, err = l.s.DB.ExecContext(ctx, l.s.Rebind(

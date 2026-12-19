@@ -350,7 +350,7 @@ func authMiddleware(d Deps) func(huma.Context, func(huma.Context)) {
 				return
 			}
 		} else {
-			if meta.SessionOnly && p.Kind == authz.PrincipalToken {
+			if meta.SessionOnly && (p.Kind == authz.PrincipalToken || p.Kind == authz.PrincipalFleet) {
 				writeProblem(ctx, Err(http.StatusForbidden, "session_required",
 					"This operation is only available to a logged-in user.",
 					"Log in with your username and password; API tokens cannot use this operation."))

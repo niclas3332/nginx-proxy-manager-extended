@@ -13,6 +13,9 @@ const (
 	PrincipalAnonymous PrincipalKind = "anonymous"
 	// PrincipalSystem is npme itself, for example the npme reset-admin command in the audit log. It has no grants.
 	PrincipalSystem PrincipalKind = "system"
+	// PrincipalFleet is a controller instance acting on a managed instance: the fleet token's grants cut down to
+	// the scopes the acting user has on the controller.
+	PrincipalFleet PrincipalKind = "fleet"
 )
 
 type Principal struct {

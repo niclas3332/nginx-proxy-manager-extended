@@ -33,6 +33,9 @@ var (
 const (
 	TokenKindAPI   = "api"
 	TokenKindOAuth = "oauth"
+	// TokenKindFleet is the token a managed instance holds for its controller. It has no usable secret, never
+	// appears in the tokens list and is managed only by the fleet page.
+	TokenKindFleet = "fleet"
 )
 
 const (
@@ -104,7 +107,7 @@ func (t *Tokens) checkExpiry(creator Principal, expiresAt *time.Time) error {
 	if expiresAt != nil && expiresAt.Before(t.now()) {
 		return ErrExpiryInPast
 	}
-	if creator.Kind != PrincipalToken {
+	if creator.Kind != PrincipalToken && creator.Kind != PrincipalFleet {
 		return nil
 	}
 	if expiresAt == nil {
@@ -120,7 +123,7 @@ func (t *Tokens) checkExpiry(creator Principal, expiresAt *time.Time) error {
 // rootOf is the root token of a token with this id created by creator: the creator's root when a token creates it,
 // else the token itself.
 func rootOf(creator Principal, id string) string {
-	if creator.Kind == PrincipalToken {
+	if creator.Kind == PrincipalToken || creator.Kind == PrincipalFleet {
 		return cmp.Or(creator.RootTokenID, creator.TokenID, id)
 	}
 	return id
@@ -242,6 +245,61 @@ func (t *Tokens) CreateGrant(ctx context.Context, tx *sql.Tx, creator Principal,
 	e := expiresAt.UTC()
 	return Token{ID: id, Name: name, CreatedBy: creator.UserID, CreatedAt: created, ExpiresAt: &e, Grants: grants,
 		Kind: TokenKindOAuth, OAuthClientID: clientID}, nil
+}
+
+// CreateFleet stores a fleet token: a row of kind "fleet" without a usable secret, no expiry, root = own id.
+// Authenticate never accepts it; fleet code builds its principal with PrincipalFor.
+func (t *Tokens) CreateFleet(ctx context.Context, name string, createdBy string, grants []Grant) (Token, error) {
+	grants, err := normalize(grants)
+	if err != nil {
+		return Token{}, err
+	}
+	uid, err := uuid.NewV7()
+	if err != nil {
+		return Token{}, err
+	}
+	id := hex.EncodeToString(uid[:])
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return Token{}, err
+	}
+	created := t.now().UTC()
+	tx, err := t.s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return Token{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, t.s.Rebind(
+		"INSERT INTO api_tokens (id, name, secret_hash, created_by, created_at, expires_at, kind, root_id) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)"),
+		id, name, hashSecret(base64.RawURLEncoding.EncodeToString(raw)), createdBy, created.UnixMilli(), TokenKindFleet, id); err != nil {
+		return Token{}, err
+	}
+	for _, g := range grants {
+		if _, err := tx.ExecContext(ctx, t.s.Rebind(
+			"INSERT INTO token_grants (token_id, scope, resource_kind, resource_id) VALUES (?, ?, ?, ?)"),
+			id, string(g.Scope), string(g.Kind), g.ID); err != nil {
+			return Token{}, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Token{}, err
+	}
+	return Token{ID: id, Name: name, CreatedBy: createdBy, CreatedAt: created, Grants: grants, Kind: TokenKindFleet}, nil
+}
+
+// RevokeFleet revokes a fleet token. Revoke (the tokens API) refuses fleet tokens.
+func (t *Tokens) RevokeFleet(ctx context.Context, id string) error {
+	res, err := t.s.DB.ExecContext(ctx, t.s.Rebind(
+		"UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND kind = ?"), t.now().UTC().UnixMilli(), id, TokenKindFleet)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return ErrTokenNotFound
+	}
+	return nil
 }
 
 // PrincipalFor loads an active (not revoked, not expired) token row of any kind with its grants and records the
@@ -378,7 +436,7 @@ func (t *Tokens) Active(ctx context.Context, id string) error {
 // List returns all tokens that are not revoked, oldest first.
 func (t *Tokens) List(ctx context.Context) ([]Token, error) {
 	rows, err := t.s.DB.QueryContext(ctx, t.s.Rebind(
-		"SELECT id, name, created_by, created_at, expires_at, last_used_at, last_used_ip, kind, oauth_client_id, oauth_redirect_uri FROM api_tokens WHERE revoked_at IS NULL ORDER BY created_at, id"))
+		"SELECT id, name, created_by, created_at, expires_at, last_used_at, last_used_ip, kind, oauth_client_id, oauth_redirect_uri FROM api_tokens WHERE revoked_at IS NULL AND kind <> 'fleet' ORDER BY created_at, id"))
 	if err != nil {
 		return nil, err
 	}
@@ -419,10 +477,10 @@ func (t *Tokens) List(ctx context.Context) ([]Token, error) {
 	return out, nil
 }
 
-// Revoke marks a token as revoked. Revoking twice keeps the first time.
+// Revoke marks a token as revoked (not fleet tokens, see RevokeFleet). Revoking twice keeps the first time.
 func (t *Tokens) Revoke(ctx context.Context, id string) error {
 	res, err := t.s.DB.ExecContext(ctx, t.s.Rebind(
-		"UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ?"), t.now().UTC().UnixMilli(), id)
+		"UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND kind <> 'fleet'"), t.now().UTC().UnixMilli(), id)
 	if err != nil {
 		return err
 	}
