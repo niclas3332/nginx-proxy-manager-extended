@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store/storetest"
 )
@@ -125,7 +126,10 @@ func TestMigrationTablesComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	rows, err := s.DB.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'goose_db_version'`)
+	if err := fleetstore.Migrate(ctx, s.DB, s.Dialect); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'goose_db_version' AND name NOT LIKE 'fleet_%'`)
 	if err != nil {
 		t.Fatal(err)
 	}

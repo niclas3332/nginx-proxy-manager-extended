@@ -93,7 +93,7 @@ func inSet(name string, set Set) bool {
 	if set == AnalyticsSet {
 		return strings.HasPrefix(name, "an_") && name != "an_goose_db_version"
 	}
-	return !strings.HasPrefix(name, "an_") && name != "goose_db_version" && !strings.HasPrefix(name, "sqlite_")
+	return !strings.HasPrefix(name, "an_") && !strings.HasPrefix(name, "fleet_") && name != "goose_db_version" && !strings.HasPrefix(name, "sqlite_")
 }
 
 // Tables returns the tables of set that a backup dumps (SkipTables removed), parents first.
@@ -305,10 +305,15 @@ WHERE k.contype = 'f' AND c.relnamespace = current_schema()::regnamespace`,
 	return cols, pks, parents, nil
 }
 
-// DumpFilter returns the row filter a dump of t needs (nil = all rows): an_kv drops the daily salts.
+// DumpFilter returns the row filter a dump of t needs (nil = all rows): an_kv drops the daily salts, kv drops the
+// fleet.* keys (fleet state belongs to the instance, never to a backup).
 func DumpFilter(t Table) func(row []any) bool {
-	if t.Name != "an_kv" {
+	if t.Name != "an_kv" && t.Name != "kv" {
 		return nil
+	}
+	prefix := "salt:"
+	if t.Name == "kv" {
+		prefix = "fleet."
 	}
 	idx := -1
 	for i, c := range t.Columns {
@@ -321,6 +326,6 @@ func DumpFilter(t Table) func(row []any) bool {
 	}
 	return func(row []any) bool {
 		k, _ := row[idx].(string)
-		return !strings.HasPrefix(k, "salt:")
+		return !strings.HasPrefix(k, prefix)
 	}
 }

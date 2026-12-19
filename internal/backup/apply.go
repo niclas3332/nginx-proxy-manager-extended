@@ -407,6 +407,25 @@ func (e *Engine) replaceConfig(ctx context.Context, st *store.Store, dir, stageI
 			kept[k] = nil
 		}
 	}
+	// the fleet.* keys belong to this instance, a restore keeps them
+	frows, err := st.DB.QueryContext(ctx, `SELECT key, value FROM kv WHERE key LIKE 'fleet.%'`)
+	if err != nil {
+		return err
+	}
+	for frows.Next() {
+		var k, v string
+		if err := frows.Scan(&k, &v); err != nil {
+			_ = frows.Close()
+			return err
+		}
+		kept[k] = &v
+	}
+	if err := frows.Close(); err != nil {
+		return err
+	}
+	if err := frows.Err(); err != nil {
+		return err
+	}
 	tables, err := AllTables(ctx, st.DB, st.Dialect, ConfigSet)
 	if err != nil {
 		return err

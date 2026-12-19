@@ -11,6 +11,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store/storetest"
 )
@@ -318,6 +319,31 @@ func TestCopyTablesChunked(t *testing.T) {
 		}
 		if err := dst.R.QueryRowContext(ctx, "SELECT count(*) FROM an_kv").Scan(&n); err != nil || n != 2 {
 			t.Fatalf("an_kv has %d rows, want a and the salt (%v)", n, err)
+		}
+	})
+}
+
+// Fleet state (tables fleet_*, kv keys fleet.*) belongs to the instance and is never dumped.
+func TestDumpSkipsFleet(t *testing.T) {
+	storetest.ForEachDSN(t, func(t *testing.T, d config.DBDriver, dsn string) {
+		ctx := context.Background()
+		s, err := store.Open(ctx, d, dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		if err := fleetstore.Migrate(ctx, s.DB, d); err != nil {
+			t.Fatal(err)
+		}
+		mustExec(t, s, `INSERT INTO kv (key, value) VALUES ('fleet.identity', 'secret'), ('keep', '1')`)
+		out, tables := dumpAll(t, d, dsn)
+		for _, tb := range tables {
+			if tb.Name == "fleet_instances" || tb.Name == "fleet_copies" || tb.Name == "fleet_goose_db_version" {
+				t.Errorf("table %s is in the config set", tb.Name)
+			}
+		}
+		if bytes.Contains(out["kv"], []byte("fleet.identity")) || !bytes.Contains(out["kv"], []byte("keep")) {
+			t.Fatalf("kv dump = %s", out["kv"])
 		}
 	})
 }
