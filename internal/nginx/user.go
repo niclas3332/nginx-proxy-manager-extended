@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginxuser"
 )
@@ -74,7 +75,8 @@ func PrepareTempDir(runDir string) (bool, error) {
 	stale := dir + ".stale"
 	_ = os.RemoveAll(stale) // best effort: parts owned by the other user may stay
 	if _, err := os.Lstat(stale); err == nil {
-		stale = fmt.Sprintf("%s.stale-%d", dir, os.Getpid())
+		// a time stamp, not the pid: under tini npme has the same pid at every start
+		stale = fmt.Sprintf("%s.stale-%d", dir, time.Now().UnixNano())
 	}
 	if err := os.Rename(dir, stale); err != nil {
 		return false, err
