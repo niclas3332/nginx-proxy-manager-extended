@@ -114,7 +114,7 @@ func bitbucketPush(p Push, body []byte) (Push, error) {
 }
 
 // verifySignature applies the first present signature header; all compares are constant time. Order:
-// X-Hub-Signature-256 (GitHub), X-Hub-Signature with sha256= (Bitbucket Cloud), X-Forgejo-Signature and
+// X-Hub-Signature-256 (GitHub), X-Hub-Signature only with sha256= (Bitbucket Cloud), X-Forgejo-Signature and
 // X-Gitea-Signature, webhook-signature (Standard Webhooks, GitLab signing tokens), X-Gitlab-Token.
 func verifySignature(h http.Header, body []byte, secret string) bool {
 	if secret == "" {
@@ -124,9 +124,10 @@ func verifySignature(h http.Header, body []byte, secret string) bool {
 		hexSig, ok := strings.CutPrefix(v, "sha256=")
 		return ok && hmacOK(hexSig, body, secret)
 	}
-	if v := h.Get("X-Hub-Signature"); v != "" {
-		hexSig, ok := strings.CutPrefix(v, "sha256=") // GitHub's sha1= is not accepted
-		return ok && hmacOK(hexSig, body, secret)
+	// only with sha256= (Bitbucket Cloud); a sha1= value is never accepted and falls through, so older Gitea and Gogs
+	// senders that add X-Hub-Signature: sha1=… next to X-Gitea-Signature still verify
+	if hexSig, ok := strings.CutPrefix(h.Get("X-Hub-Signature"), "sha256="); ok {
+		return hmacOK(hexSig, body, secret)
 	}
 	for _, name := range []string{"X-Forgejo-Signature", "X-Gitea-Signature"} {
 		if v := h.Get(name); v != "" {

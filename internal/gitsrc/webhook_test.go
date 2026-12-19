@@ -49,6 +49,8 @@ func TestWebhook(t *testing.T) {
 		{"no signature", hdr("X-GitHub-Event", "push"), push, Push{}, ErrSignature},
 		{"gitea hex", hdr("X-Gitea-Event", "push", "X-GitHub-Event", "push", "X-Gitea-Signature", sign(push)), push,
 			Push{Provider: "gitea", Event: "push", Branch: "main", After: after}, nil},
+		{"gitea hex next to X-Hub-Signature sha1", hdr("X-Gitea-Event", "push", "X-Hub-Signature", "sha1="+sign(push), "X-Gitea-Signature", sign(push)), push,
+			Push{Provider: "gitea", Event: "push", Branch: "main", After: after}, nil},
 		{"forgejo hex", hdr("X-Forgejo-Event", "push", "X-Gitea-Event", "push", "X-Forgejo-Signature", sign(push)), push,
 			Push{Provider: "forgejo", Event: "push", Branch: "main", After: after}, nil},
 		{"gitlab token", hdr("X-Gitlab-Event", "Push Hook", "X-Gitlab-Token", secret), push,

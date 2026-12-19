@@ -46,7 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Git submodules: the submodules listed in `.gitmodules` are fetched at their commit (relative URLs like git, up to 3 levels, at most 50); the source's credentials are used only on the same host and owner. Setting `submodules` per source, on by default.
 - Git LFS: pointer files are replaced by their files from the LFS batch API (https; SSH sources use `git-lfs-authenticate`), checked by SHA-256 and size and counted against `repo_max_mb`. Setting `lfs` per source, on by default.
 - Build commands can use `git` and `ssh` (now part of the image) for `git+https`/`git+ssh` dependencies and Composer `vcs` repositories; builds may connect to port 22. The README shows how to give private dependency repositories a token.
-- Webhooks: GitLab signing tokens (Standard Webhooks `webhook-signature`, ±5 minutes) and Bitbucket Cloud (`X-Hub-Signature` with `sha256=`, `repo:push`). `webhook_secret` sets your own secret, for example GitLab's `whsec_…` token; the Git tab lists the steps for Bitbucket.
+- Webhooks: GitLab signing tokens (Standard Webhooks `webhook-signature`, ±5 minutes) and Bitbucket Cloud (`X-Hub-Signature` with `sha256=`, `repo:push`). `webhook_secret` sets your own secret, for example GitLab's `whsec_…` token; the Git tab lists the steps for Bitbucket. An `X-Hub-Signature` with `sha1=` is ignored, so older Gitea and Gogs senders that also send it are still checked by `X-Gitea-Signature`.
 - `create-git-source` with `apply_start_command`: when setting the start command fails after the source was saved, the answer is now 201 with the one-time webhook secret and a `warning` (before it was an error and the secret was lost).
 
 ### Sites, nginx and config import
