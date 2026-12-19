@@ -154,6 +154,20 @@ func TestFleetProxyForwards(t *testing.T) {
 		t.Fatalf("write: %d %v %s", rec.Code, rec.Header(), rec.Body)
 	}
 
+	// the fleet list operations show the instance next to the local entry
+	if body := decode(t, f.do("GET", "/api/v1/fleet/instances", "", bearer, "")); body["role"] != "controller" ||
+		len(body["instances"].([]any)) != 1 || body["instances"].([]any)[0].(map[string]any)["ui_url"] != "https://"+srv.Listener.Addr().String()+"/" {
+		t.Fatalf("instances: %v", body)
+	}
+	insts := decode(t, f.do("GET", "/api/v1/fleet/lists/list-hosts", "", bearer, ""))["instances"].([]any)
+	if len(insts) != 2 || insts[1].(map[string]any)["error"] != "missing_scope" || insts[1].(map[string]any)["body"] != nil {
+		t.Fatalf("list without hosts:read: %v", insts)
+	}
+	insts = decode(t, f.do("GET", "/api/v1/fleet/live/list-audit?instance="+inst.ID+"&limit=3&cursors=%7B%22"+inst.ID+"%22%3A%22c%22%7D", "", bearer, ""))["instances"].([]any)
+	if len(insts) != 1 || insts[0].(map[string]any)["body"].(map[string]any)["path"] != "/api/v1/audit" {
+		t.Fatalf("live: %v", insts)
+	}
+
 	// a compromised instance cannot serve a page, set cookies or steer nginx on the controller's origin
 	rec = f.do("GET", base+"evil", "", bearer, "")
 	got := rec.Header()

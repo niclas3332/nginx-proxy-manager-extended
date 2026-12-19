@@ -1673,7 +1673,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * List the instances for the instance selector
+         * @description The fleet role, this instance and, on a controller, every instance with its state, version and the address of its own UI. A caller without scopes on all resources gets no instances.
+         */
+        get: operations["list-fleet-instances"];
         put?: never;
         /**
          * Add an instance to the fleet
@@ -1718,6 +1722,46 @@ export interface paths {
         put?: never;
         /** Reconnect an instance now */
         post: operations["reconnect-fleet-instance"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/lists/{operation}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get a list of every instance
+         * @description The answer of a cached list operation (list-hosts, list-certificates, list-dns-credentials, list-access-lists, list-networks, list-proxy-profiles, list-sites, list-apps, list-git-sources, list-builds, list-uptime-monitors, list-status-pages, list-notification-channels, list-notification-rules, list-scanner-blocks, list-error-incidents, get-security-overview) of this instance (local, called now with the caller's rights) and, on a controller, of the other instances from the cache (never waits on an instance; state and fetched_at tell its age). Remote entries need the operation's read scope on all resources.
+         */
+        get: operations["get-fleet-list"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/live/{operation}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Ask every instance now
+         * @description Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources.
+         */
+        get: operations["get-fleet-live"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -6779,6 +6823,34 @@ export interface components {
         FleetController: {
             instances: components["schemas"]["FleetInstanceBody"][] | null;
         };
+        FleetEntriesOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/FleetEntriesOutputBody.json
+             */
+            readonly $schema?: string;
+            instances: components["schemas"]["FleetEntryBody"][] | null;
+        };
+        FleetEntryBody: {
+            /** @description The operation's answer on this instance */
+            body?: unknown;
+            /** @description Why the body is missing or old: missing_scope (the caller lacks the read scope on all resources), not_fetched, instance_missing_scope (the instance does not give this controller the right), list_too_large, instance_unreachable, instance_offline, instance_timeout, response_too_large, invalid_answer or the instance's problem code */
+            error?: string;
+            /**
+             * Format: date-time
+             * @description When the answer was fetched (lists only)
+             */
+            fetched_at?: string;
+            /** @description local for this instance, else the instance ID */
+            id: string;
+            name: string;
+            /**
+             * @description stale: connected, but the cached list is older than 150 s or its last fetch failed
+             * @enum {string}
+             */
+            state: "online" | "offline" | "stale" | "version_mismatch";
+        };
         FleetInstanceBody: {
             health?: components["schemas"]["Health"];
             host_key_fp: string;
@@ -6818,6 +6890,24 @@ export interface components {
             readonly $schema?: string;
             dry_run: boolean;
             instance?: components["schemas"]["FleetInstanceBody"];
+        };
+        FleetInstancesOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/FleetInstancesOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Empty unless this instance is a controller and the caller has scopes on all resources */
+            instances: components["schemas"]["FleetSelectorInstance"][] | null;
+            local: components["schemas"]["FleetLocalBody"];
+            /** @enum {string} */
+            role: "off" | "controller" | "managed";
+        };
+        FleetLocalBody: {
+            /** @enum {string} */
+            id: "local";
+            name: string;
         };
         FleetManagedBody: {
             connected: boolean;
@@ -6878,6 +6968,25 @@ export interface components {
             readonly $schema?: string;
             dry_run: boolean;
             role: string;
+        };
+        FleetSelectorInstance: {
+            /** @description Same major.minor version as this controller (writes allowed) */
+            compatible: boolean;
+            health?: components["schemas"]["Health"];
+            id: string;
+            /** Format: date-time */
+            last_seen_at?: string;
+            name: string;
+            /**
+             * Format: date-time
+             * @description When the current state began
+             */
+            since?: string;
+            /** @enum {string} */
+            state: "online" | "offline" | "connecting" | "version_mismatch";
+            /** @description The instance's own UI */
+            ui_url: string;
+            version: string;
         };
         FleetSettingsBody: {
             /** @description Display name of this instance in the fleet (sent to controllers). Empty = npme */
@@ -15300,6 +15409,35 @@ export interface operations {
             };
         };
     };
+    "list-fleet-instances": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetInstancesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "add-fleet-instance": {
         parameters: {
             query?: {
@@ -15429,6 +15567,80 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FleetOKOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-fleet-list": {
+        parameters: {
+            query?: {
+                /** @description all (default), local or an instance ID */
+                instance?: string;
+            };
+            header?: never;
+            path: {
+                /** @description A cached list operation, for example list-hosts */
+                operation: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetEntriesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-fleet-live": {
+        parameters: {
+            query?: {
+                /** @description all (default), local or an instance ID */
+                instance?: string;
+                /** @description The {dimension} path parameter of get-analytics-top */
+                dimension?: string;
+                /** @description Paging: a JSON object of instance ID (or local) to cursor; only the instances it names are asked */
+                cursors?: string;
+            };
+            header?: never;
+            path: {
+                /** @description A live operation, for example get-analytics-summary */
+                operation: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetEntriesOutputBody"];
                 };
             };
             /** @description Error */

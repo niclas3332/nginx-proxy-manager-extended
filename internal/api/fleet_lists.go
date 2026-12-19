@@ -1,0 +1,335 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
+)
+
+// localInstance is the ID of this instance in the fleet lists and the instance selector.
+const localInstance = "local"
+
+// fleetJSON is an answer of an instance embedded as JSON data (validated JSON, never raw text). Its schema is
+// empty (any JSON), so the web types it unknown.
+type fleetJSON json.RawMessage
+
+// MarshalJSON writes the embedded JSON as it is.
+func (j fleetJSON) MarshalJSON() ([]byte, error) {
+	if len(j) == 0 {
+		return []byte("null"), nil
+	}
+	return j, nil
+}
+
+// Schema implements huma.SchemaProvider: any JSON.
+func (fleetJSON) Schema(huma.Registry) *huma.Schema { return &huma.Schema{} }
+
+type fleetEntryBody struct {
+	ID        string     `json:"id" doc:"local for this instance, else the instance ID"`
+	Name      string     `json:"name"`
+	State     string     `json:"state" enum:"online,offline,stale,version_mismatch" doc:"stale: connected, but the cached list is older than 150 s or its last fetch failed"`
+	FetchedAt *time.Time `json:"fetched_at,omitempty" doc:"When the answer was fetched (lists only)"`
+	Error     string     `json:"error,omitempty" doc:"Why the body is missing or old: missing_scope (the caller lacks the read scope on all resources), not_fetched, instance_missing_scope (the instance does not give this controller the right), list_too_large, instance_unreachable, instance_offline, instance_timeout, response_too_large, invalid_answer or the instance's problem code"`
+	Body      fleetJSON  `json:"body,omitempty" doc:"The operation's answer on this instance"`
+}
+
+type fleetEntriesOutput struct {
+	Body struct {
+		Instances []fleetEntryBody `json:"instances"`
+	}
+}
+
+type fleetLocalBody struct {
+	ID   string `json:"id" enum:"local"`
+	Name string `json:"name"`
+}
+
+type fleetSelectorInstance struct {
+	ID         string        `json:"id"`
+	Name       string        `json:"name"`
+	State      string        `json:"state" enum:"online,offline,connecting,version_mismatch"`
+	Version    string        `json:"version"`
+	Compatible bool          `json:"compatible" doc:"Same major.minor version as this controller (writes allowed)"`
+	Since      *time.Time    `json:"since,omitempty" doc:"When the current state began"`
+	LastSeenAt *time.Time    `json:"last_seen_at,omitempty"`
+	UIURL      string        `json:"ui_url" doc:"The instance's own UI"`
+	Health     *fleet.Health `json:"health,omitempty"`
+}
+
+type fleetInstancesOutput struct {
+	Body struct {
+		Role      string                  `json:"role" enum:"off,controller,managed"`
+		Local     fleetLocalBody          `json:"local"`
+		Instances []fleetSelectorInstance `json:"instances" doc:"Empty unless this instance is a controller and the caller has scopes on all resources"`
+	}
+}
+
+type fleetListInput struct {
+	r         *http.Request
+	Operation string `path:"operation" maxLength:"64" doc:"A cached list operation, for example list-hosts"`
+	Instance  string `query:"instance" maxLength:"100" doc:"all (default), local or an instance ID"`
+}
+
+// Resolve keeps the request: the local entry is an in-process call with its address.
+func (in *fleetListInput) Resolve(ctx huma.Context) []error {
+	in.r, _ = humago.Unwrap(ctx)
+	return nil
+}
+
+type fleetLiveInput struct {
+	r         *http.Request
+	query     url.Values
+	Operation string `path:"operation" maxLength:"64" doc:"A live operation, for example get-analytics-summary"`
+	Instance  string `query:"instance" maxLength:"100" doc:"all (default), local or an instance ID"`
+	Dimension string `query:"dimension" maxLength:"64" doc:"The {dimension} path parameter of get-analytics-top"`
+	Cursors   string `query:"cursors" maxLength:"8192" doc:"Paging: a JSON object of instance ID (or local) to cursor; only the instances it names are asked"`
+}
+
+// Resolve keeps the request and its query: every parameter except instance, cursors and dimension is the
+// operation's own query and is passed on as it is.
+func (in *fleetLiveInput) Resolve(ctx huma.Context) []error {
+	in.r, _ = humago.Unwrap(ctx)
+	u := ctx.URL()
+	in.query = u.Query()
+	for _, k := range []string{"instance", "cursors", "dimension"} {
+		delete(in.query, k)
+	}
+	return nil
+}
+
+// fleetCaller returns the caller of a fleet list operation; a fleet principal (a controller acting here) may not
+// use them.
+func fleetCaller(ctx context.Context) (authz.Principal, error) {
+	p, _ := authz.FromContext(ctx)
+	if p.Kind == authz.PrincipalFleet {
+		return p, Err(http.StatusForbidden, "session_required",
+			"This operation is only available to a logged-in user.", "Open the instance's own UI; a controller cannot use it.")
+	}
+	return p, nil
+}
+
+// fleetRemote reports whether the remote instances take part: this instance is a controller and the caller has
+// scopes on all resources. Without the fleet service (OpenAPI export, tests) only the local entry is answered.
+func fleetRemote(ctx context.Context, d Deps, p authz.Principal) (bool, error) {
+	if d.Fleet == nil || len(authz.GlobalScopes(p)) == 0 {
+		return false, nil
+	}
+	role, err := d.Fleet.Role(ctx)
+	if err != nil {
+		return false, fleetError(ctx, d, err)
+	}
+	return role == fleet.RoleController, nil
+}
+
+func localName(ctx context.Context, d Deps) string {
+	if d.Fleet == nil {
+		return "npme"
+	}
+	return d.Fleet.Name(ctx)
+}
+
+// localCall runs a GET of this API in process as the caller (with the outer request's address and user agent) and
+// returns its JSON answer or the problem code.
+func localCall(ctx context.Context, root *rootHandler, outer *http.Request, p authz.Principal, target string) (json.RawMessage, string) {
+	ctx = WithBaseURL(WithInProcessPrincipal(ctx, p), BaseURL(ctx))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, http.NoBody)
+	if err != nil {
+		return nil, "internal_error"
+	}
+	if outer != nil {
+		req.RemoteAddr = outer.RemoteAddr
+		if ua := outer.Header.Get("User-Agent"); ua != "" {
+			req.Header.Set("User-Agent", ua)
+		}
+	}
+	w := &bufferWriter{header: http.Header{}, status: http.StatusOK}
+	root.h.ServeHTTP(w, req)
+	raw := bytes.TrimSpace(w.body.Bytes())
+	if w.status/100 != 2 {
+		var pr Problem
+		if json.Unmarshal(raw, &pr) == nil && pr.Code != "" {
+			return nil, pr.Code
+		}
+		return nil, "internal_error"
+	}
+	if !json.Valid(raw) {
+		return nil, "invalid_answer"
+	}
+	return raw, ""
+}
+
+func unknownFleetOp() error {
+	return Err(http.StatusNotFound, "not_found", "There is no fleet operation with this name.",
+		"Use one of the operations listed in the API docs of get-fleet-list and get-fleet-live.")
+}
+
+func registerFleetLists(h huma.API, d Deps, root *rootHandler) {
+	Register(h, huma.Operation{
+		OperationID: "list-fleet-instances", Method: http.MethodGet, Path: "/api/v1/fleet/instances",
+		Summary: "List the instances for the instance selector", Tags: []string{"fleet"},
+		Description: "The fleet role, this instance and, on a controller, every instance with its state, version and the address of its own UI. " +
+			"A caller without scopes on all resources gets no instances.",
+	}, OpMeta{}, func(ctx context.Context, _ *struct{}) (*fleetInstancesOutput, error) {
+		p, err := fleetCaller(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out := &fleetInstancesOutput{}
+		out.Body.Role, out.Body.Local = fleet.RoleOff, fleetLocalBody{ID: localInstance, Name: localName(ctx, d)}
+		out.Body.Instances = []fleetSelectorInstance{}
+		if d.Fleet == nil {
+			return out, nil
+		}
+		if out.Body.Role, err = d.Fleet.Role(ctx); err != nil {
+			return nil, fleetError(ctx, d, err)
+		}
+		if out.Body.Role != fleet.RoleController || len(authz.GlobalScopes(p)) == 0 {
+			return out, nil
+		}
+		for _, i := range d.Fleet.Instances() {
+			out.Body.Instances = append(out.Body.Instances, fleetSelectorInstance{
+				ID: i.ID, Name: i.Name, State: i.State, Version: i.Version, Compatible: i.Compatible,
+				Since: timePtr(i.Since), LastSeenAt: timePtr(i.LastSeenAt), UIURL: i.UIURL, Health: i.Health,
+			})
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "get-fleet-list", Method: http.MethodGet, Path: "/api/v1/fleet/lists/{operation}",
+		Summary: "Get a list of every instance", Tags: []string{"fleet"},
+		Description: "The answer of a cached list operation (list-hosts, list-certificates, list-dns-credentials, list-access-lists, list-networks, " +
+			"list-proxy-profiles, list-sites, list-apps, list-git-sources, list-builds, list-uptime-monitors, list-status-pages, " +
+			"list-notification-channels, list-notification-rules, list-scanner-blocks, list-error-incidents, get-security-overview) " +
+			"of this instance (local, called now with the caller's rights) and, on a controller, of the other instances from the cache " +
+			"(never waits on an instance; state and fetched_at tell its age). Remote entries need the operation's read scope on all resources.",
+	}, OpMeta{}, func(ctx context.Context, in *fleetListInput) (*fleetEntriesOutput, error) {
+		p, err := fleetCaller(ctx)
+		if err != nil {
+			return nil, err
+		}
+		op, ok := fleet.CachedOpByID(in.Operation)
+		if !ok {
+			return nil, unknownFleetOp()
+		}
+		remote, err := fleetRemote(ctx, d, p)
+		if err != nil {
+			return nil, err
+		}
+		sel := in.Instance
+		if sel == "" {
+			sel = "all"
+		}
+		out := &fleetEntriesOutput{}
+		out.Body.Instances = []fleetEntryBody{}
+		if sel == "all" || sel == localInstance {
+			target := op.Path
+			if op.Query != "" {
+				target += "?" + op.Query
+			}
+			now := d.Now()
+			body, code := localCall(ctx, root, in.r, p, target)
+			out.Body.Instances = append(out.Body.Instances, fleetEntryBody{ID: localInstance, Name: localName(ctx, d),
+				State: fleet.ListOnline, FetchedAt: &now, Error: code, Body: fleetJSON(body)})
+		}
+		if remote && sel != localInstance {
+			for _, e := range d.Fleet.ListEntries(op, sel, authz.GlobalScopes(p)) {
+				out.Body.Instances = append(out.Body.Instances, fleetEntryBody{ID: e.ID, Name: e.Name, State: e.State,
+					FetchedAt: timePtr(e.FetchedAt), Error: e.Error, Body: fleetJSON(e.Body)})
+			}
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "get-fleet-live", Method: http.MethodGet, Path: "/api/v1/fleet/live/{operation}",
+		Summary: "Ask every instance now", Tags: []string{"fleet"},
+		Description: "Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, list-analytics-requests, " +
+			"list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, " +
+			"list-uptime-incidents, get-uptime-overview) on this instance and, on a controller, on every selected online instance in parallel " +
+			"(5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter " +
+			"except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources.",
+	}, OpMeta{}, func(ctx context.Context, in *fleetLiveInput) (*fleetEntriesOutput, error) {
+		p, err := fleetCaller(ctx)
+		if err != nil {
+			return nil, err
+		}
+		op, ok := fleet.LiveOpByID(in.Operation)
+		if !ok {
+			return nil, unknownFleetOp()
+		}
+		var cursors map[string]string
+		if in.Cursors != "" {
+			if err := json.Unmarshal([]byte(in.Cursors), &cursors); err != nil || cursors == nil {
+				return nil, Err(http.StatusUnprocessableEntity, "invalid_input", "cursors must be a JSON object of strings.",
+					`Send cursors like {"local":"<cursor>","<instance id>":"<cursor>"}.`)
+			}
+		}
+		path := op.Path
+		if strings.Contains(path, "{dimension}") {
+			if in.Dimension == "" {
+				return nil, Err(http.StatusUnprocessableEntity, "invalid_input", "dimension is required for "+op.ID+".",
+					"Add the query parameter dimension, for example dimension=path.")
+			}
+			path = strings.ReplaceAll(path, "{dimension}", url.PathEscape(in.Dimension))
+		}
+		remote, err := fleetRemote(ctx, d, p)
+		if err != nil {
+			return nil, err
+		}
+		sel := in.Instance
+		if sel == "" {
+			sel = "all"
+		}
+		_, localPage := cursors[localInstance]
+		out := &fleetEntriesOutput{}
+		out.Body.Instances = []fleetEntryBody{}
+		var local *fleetEntryBody
+		var wg sync.WaitGroup
+		if (sel == "all" || sel == localInstance) && (cursors == nil || localPage) {
+			q := url.Values{}
+			for k, v := range in.query {
+				q[k] = v
+			}
+			if c := cursors[localInstance]; c != "" {
+				q.Set("cursor", c)
+			}
+			target := path
+			if len(q) > 0 {
+				target += "?" + q.Encode()
+			}
+			local = &fleetEntryBody{ID: localInstance, Name: localName(ctx, d), State: fleet.ListOnline}
+			wg.Add(1)
+			go func() { // in parallel with the instances: the answer waits for the slowest, never for the sum
+				defer wg.Done()
+				body, code := localCall(ctx, root, in.r, p, target)
+				local.Body, local.Error = fleetJSON(body), code
+			}()
+		}
+		var entries []fleet.LiveEntry
+		if remote && sel != localInstance {
+			entries = d.Fleet.Live(ctx, op, sel, path, in.query, cursors,
+				fleet.Caller{Actor: p.Label, Scopes: authz.GlobalScopes(p)})
+		}
+		wg.Wait()
+		if local != nil {
+			out.Body.Instances = append(out.Body.Instances, *local)
+		}
+		for _, e := range entries {
+			out.Body.Instances = append(out.Body.Instances, fleetEntryBody{ID: e.ID, Name: e.Name, State: e.State,
+				Error: e.Error, Body: fleetJSON(e.Body)})
+		}
+		return out, nil
+	})
+}

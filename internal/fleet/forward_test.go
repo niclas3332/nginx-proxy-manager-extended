@@ -23,6 +23,7 @@ import (
 type stubAPI struct {
 	mu     sync.Mutex
 	header http.Header
+	query  string
 	p      authz.Principal
 	hasP   bool
 }
@@ -30,7 +31,7 @@ type stubAPI struct {
 func (s *stubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p, ok := authz.FromContext(r.Context())
 	s.mu.Lock()
-	s.header, s.p, s.hasP = r.Header.Clone(), p, ok
+	s.header, s.query, s.p, s.hasP = r.Header.Clone(), r.URL.RawQuery, p, ok
 	s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/hosts" && !p.CanAny(authz.ScopeHostsWrite) {
@@ -39,6 +40,12 @@ func (s *stubAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = io.WriteString(w, `{"ok":true}`)
+}
+
+func (s *stubAPI) lastQuery() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.query
 }
 
 func (s *stubAPI) last() (http.Header, authz.Principal, bool) {

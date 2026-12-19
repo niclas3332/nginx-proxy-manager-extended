@@ -4611,6 +4611,55 @@ components:
       required:
         - instances
       type: object
+    FleetEntriesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/FleetEntriesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        instances:
+          items:
+            $ref: "#/components/schemas/FleetEntryBody"
+          type:
+            - array
+            - "null"
+      required:
+        - instances
+      type: object
+    FleetEntryBody:
+      additionalProperties: false
+      properties:
+        body:
+          description: The operation's answer on this instance
+        error:
+          description: "Why the body is missing or old: missing_scope (the caller lacks the read scope on all resources), not_fetched, instance_missing_scope (the instance does not give this controller the right), list_too_large, instance_unreachable, instance_offline, instance_timeout, response_too_large, invalid_answer or the instance's problem code"
+          type: string
+        fetched_at:
+          description: When the answer was fetched (lists only)
+          format: date-time
+          type: string
+        id:
+          description: local for this instance, else the instance ID
+          type: string
+        name:
+          type: string
+        state:
+          description: "stale: connected, but the cached list is older than 150 s or its last fetch failed"
+          enum:
+            - online
+            - offline
+            - stale
+            - version_mismatch
+          type: string
+      required:
+        - id
+        - name
+        - state
+      type: object
     FleetInstanceBody:
       additionalProperties: false
       properties:
@@ -4682,6 +4731,49 @@ components:
           $ref: "#/components/schemas/FleetInstanceBody"
       required:
         - dry_run
+      type: object
+    FleetInstancesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/FleetInstancesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        instances:
+          description: Empty unless this instance is a controller and the caller has scopes on all resources
+          items:
+            $ref: "#/components/schemas/FleetSelectorInstance"
+          type:
+            - array
+            - "null"
+        local:
+          $ref: "#/components/schemas/FleetLocalBody"
+        role:
+          enum:
+            - "off"
+            - controller
+            - managed
+          type: string
+      required:
+        - role
+        - local
+        - instances
+      type: object
+    FleetLocalBody:
+      additionalProperties: false
+      properties:
+        id:
+          enum:
+            - local
+          type: string
+        name:
+          type: string
+      required:
+        - id
+        - name
       type: object
     FleetManagedBody:
       additionalProperties: false
@@ -4805,6 +4897,45 @@ components:
       required:
         - role
         - dry_run
+      type: object
+    FleetSelectorInstance:
+      additionalProperties: false
+      properties:
+        compatible:
+          description: Same major.minor version as this controller (writes allowed)
+          type: boolean
+        health:
+          $ref: "#/components/schemas/Health"
+        id:
+          type: string
+        last_seen_at:
+          format: date-time
+          type: string
+        name:
+          type: string
+        since:
+          description: When the current state began
+          format: date-time
+          type: string
+        state:
+          enum:
+            - online
+            - offline
+            - connecting
+            - version_mismatch
+          type: string
+        ui_url:
+          description: The instance's own UI
+          type: string
+        version:
+          type: string
+      required:
+        - id
+        - name
+        - state
+        - version
+        - compatible
+        - ui_url
       type: object
     FleetSettingsBody:
       additionalProperties: false
@@ -18247,6 +18378,28 @@ paths:
       tags:
         - fleet
   /api/v1/fleet/instances:
+    get:
+      description: The fleet role, this instance and, on a controller, every instance with its state, version and the address of its own UI. A caller without scopes on all resources gets no instances.
+      operationId: list-fleet-instances
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetInstancesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List the instances for the instance selector
+      tags:
+        - fleet
     post:
       description: Pairs the instance of the connection text and starts managing it. This instance must be a controller.
       operationId: add-fleet-instance
@@ -18392,6 +18545,102 @@ paths:
         - bearer: []
         - session: []
       summary: Reconnect an instance now
+      tags:
+        - fleet
+  /api/v1/fleet/lists/{operation}:
+    get:
+      description: The answer of a cached list operation (list-hosts, list-certificates, list-dns-credentials, list-access-lists, list-networks, list-proxy-profiles, list-sites, list-apps, list-git-sources, list-builds, list-uptime-monitors, list-status-pages, list-notification-channels, list-notification-rules, list-scanner-blocks, list-error-incidents, get-security-overview) of this instance (local, called now with the caller's rights) and, on a controller, of the other instances from the cache (never waits on an instance; state and fetched_at tell its age). Remote entries need the operation's read scope on all resources.
+      operationId: get-fleet-list
+      parameters:
+        - description: A cached list operation, for example list-hosts
+          in: path
+          name: operation
+          required: true
+          schema:
+            description: A cached list operation, for example list-hosts
+            maxLength: 64
+            type: string
+        - description: all (default), local or an instance ID
+          explode: false
+          in: query
+          name: instance
+          schema:
+            description: all (default), local or an instance ID
+            maxLength: 100
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetEntriesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get a list of every instance
+      tags:
+        - fleet
+  /api/v1/fleet/live/{operation}:
+    get:
+      description: Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview) on this instance and, on a controller, on every selected online instance in parallel (5 s per instance, analytics 15 s; errors instance_offline, instance_timeout, response_too_large). Every query parameter except instance, cursors and dimension is passed to the operation. Remote instances run it with the caller's scopes on all resources.
+      operationId: get-fleet-live
+      parameters:
+        - description: A live operation, for example get-analytics-summary
+          in: path
+          name: operation
+          required: true
+          schema:
+            description: A live operation, for example get-analytics-summary
+            maxLength: 64
+            type: string
+        - description: all (default), local or an instance ID
+          explode: false
+          in: query
+          name: instance
+          schema:
+            description: all (default), local or an instance ID
+            maxLength: 100
+            type: string
+        - description: The {dimension} path parameter of get-analytics-top
+          explode: false
+          in: query
+          name: dimension
+          schema:
+            description: The {dimension} path parameter of get-analytics-top
+            maxLength: 64
+            type: string
+        - description: "Paging: a JSON object of instance ID (or local) to cursor; only the instances it names are asked"
+          explode: false
+          in: query
+          name: cursors
+          schema:
+            description: "Paging: a JSON object of instance ID (or local) to cursor; only the instances it names are asked"
+            maxLength: 8192
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetEntriesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Ask every instance now
       tags:
         - fleet
   /api/v1/fleet/role:
