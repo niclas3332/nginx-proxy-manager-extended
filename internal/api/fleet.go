@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -171,7 +172,12 @@ func fleetUnavailable() error {
 
 // fleetError maps an error of the fleet service to a problem.
 func fleetError(ctx context.Context, d Deps, err error) error {
+	var vm *fleet.VersionMismatchError
 	switch {
+	case errors.As(err, &vm):
+		return Err(http.StatusConflict, "fleet_version_mismatch",
+			fmt.Sprintf("%s runs npme %s; this controller runs %s. It is read-only from here until both run the same version.",
+				vm.Instance, vm.InstanceVersion, vm.ControllerVersion), vm.Hint())
 	case errors.Is(err, fleet.ErrRoleInUse):
 		return Err(http.StatusConflict, "fleet_role_in_use", err.Error(), "Remove all instances (controller) or the controller (managed instance) first.")
 	case errors.Is(err, fleet.ErrWrongRole):

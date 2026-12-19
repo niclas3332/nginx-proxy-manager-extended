@@ -2,6 +2,7 @@ package authz
 
 import (
 	"context"
+	"slices"
 	"time"
 )
 
@@ -96,4 +97,18 @@ func WithPrincipal(ctx context.Context, p Principal) context.Context {
 func FromContext(ctx context.Context) (Principal, bool) {
 	p, ok := ctx.Value(ctxKey{}).(Principal)
 	return p, ok
+}
+
+// GlobalScopes returns the scopes p holds on all resources (grants of kind "*"), unique and sorted. Grants limited
+// to resources (one host, or every site with ID "*") do not count: they give no rights on other instances of a
+// fleet.
+func GlobalScopes(p Principal) []Scope {
+	var out []Scope
+	for _, g := range p.Grants {
+		if g.Kind == KindAll {
+			out = append(out, g.Scope)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }

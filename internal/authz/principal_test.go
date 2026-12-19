@@ -73,3 +73,17 @@ func TestCovers(t *testing.T) {
 		}
 	}
 }
+
+func TestGlobalScopes(t *testing.T) {
+	got := GlobalScopes(SessionPrincipal("u1", "alice"))
+	if len(got) != len(AllScopes) {
+		t.Fatalf("session: %d scopes, want %d", len(got), len(AllScopes))
+	}
+	tok := Principal{Kind: PrincipalToken, Grants: []Grant{
+		{ScopeHostsRead, KindHost, "x"}, {ScopeSitesRead, KindSite, "*"},
+		{ScopeUptimeRead, KindAll, "*"}, {ScopeUptimeRead, KindAll, "*"},
+	}}
+	if got := GlobalScopes(tok); !reflect.DeepEqual(got, []Scope{ScopeUptimeRead}) {
+		t.Fatalf("token: %v", got)
+	}
+}

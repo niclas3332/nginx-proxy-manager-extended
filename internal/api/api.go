@@ -203,6 +203,8 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerAdminPort(h, d)
 	registerWizard(h, d)
 	registerFleet(h, d)
+	// any method and any path below the instance's /api/v1/: a plain handler with its own authentication (like /mcp)
+	mux.Handle(fleetProxyPattern, fleetProxy(d))
 	registerDocs(mux)
 	handler := rejectBadText(problemFallback(mux))
 	// set once, before any request: the config export and import call operations through it
