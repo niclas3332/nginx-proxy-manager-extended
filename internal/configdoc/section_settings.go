@@ -51,8 +51,8 @@ func exportSettings(ctx context.Context, e *Exporter, d *Doc) error {
 }
 
 // planSettings plans one item per setting of the document (kind setting, status update or unchanged). A field the
-// document leaves out keeps its stored value; secrets (crowdsec key, oidc client_secret) are sent only when the
-// document has them.
+// document leaves out keeps its stored value; secrets (crowdsec key, oidc client_secret, backup remote secrets) are
+// sent only when the document has them.
 func planSettings(ctx context.Context, p *Planner, d Doc) error {
 	keys := slices.Sorted(maps.Keys(d.Settings))
 	slices.SortStableFunc(keys, func(a, b string) int { return settingIndex(a) - settingIndex(b) })
@@ -101,6 +101,10 @@ func planSettings(ctx context.Context, p *Planner, d Doc) error {
 				it.add(SeverityBlocking, "secret_missing",
 					"The document sets a captcha provider but npme has no captcha secret: add captcha_secret to this setting or set it in npme first.")
 			}
+		case "backups":
+			if msg := backupRemoteSecretMissing(cur, doc); msg != "" {
+				it.add(SeverityWarning, "secret_missing", "%s", msg)
+			}
 		case "oidc":
 			if old, _ := cur["issuer"].(string); old != "" && doc["issuer"] != nil && doc["issuer"] != old {
 				it.add(SeverityWarning, "oidc_issuer_change",
@@ -114,6 +118,47 @@ func planSettings(ctx context.Context, p *Planner, d Doc) error {
 		p.Queue(it, op.update, nil, body, nil)
 	}
 	return nil
+}
+
+// backupRemoteSecretMissing returns a warning text when the document sets an S3 or SFTP remote target that npme will
+// have no secret for: the document has none, and npme has none stored or drops the stored ones because the type or
+// the server (S3 endpoint + access key ID, SFTP host + user) changes. Every upload would then fail. cur is the GET
+// answer (settings + remote_secrets), doc the document's setting.
+func backupRemoteSecretMissing(cur, doc map[string]any) string {
+	str := func(m map[string]any, k string) string { v, _ := m[k].(string); return v }
+	ds, _ := doc["settings"].(map[string]any)
+	dr, _ := ds["remote"].(map[string]any)
+	if dr == nil { // absent keeps the stored target and secrets
+		return ""
+	}
+	cs, _ := cur["settings"].(map[string]any)
+	cr, _ := cs["remote"].(map[string]any)
+	stored, _ := cur["remote_secrets"].(map[string]any)
+	typ := str(dr, "type")
+	same := func(fields ...string) bool {
+		for _, f := range append(fields, "type") {
+			if str(cr, f) != str(dr, f) {
+				return false
+			}
+		}
+		return true
+	}
+	switch typ {
+	case "s3":
+		if hasText(dr["secret_key"]) || (same("endpoint", "access_key_id") && stored["secret_key_set"] == true) {
+			return ""
+		}
+		return "The document turns on the S3 remote copy but npme has no secret access key for that server, so every upload " +
+			"would fail: add secret_key to settings.remote or set it on the Backups page after the import."
+	case "sftp":
+		if hasText(dr["password"]) || hasText(dr["private_key"]) ||
+			(same("host", "user") && (stored["password_set"] == true || stored["private_key_set"] == true)) {
+			return ""
+		}
+		return "The document turns on the SFTP remote copy but npme has no password or private key for that server, so every " +
+			"upload would fail: add password or private_key to settings.remote or set it on the Backups page after the import."
+	}
+	return ""
 }
 
 // settingIndex is the position of key in settingOps, len(settingOps) for an unknown key.
