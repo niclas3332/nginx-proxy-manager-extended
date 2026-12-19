@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -29,12 +30,16 @@ type hostList []hosts.Host
 
 func (l hostList) ListHosts(context.Context) ([]hosts.Host, error) { return l, nil }
 
+type mutableHosts struct{ list []hosts.Host }
+
+func (m *mutableHosts) ListHosts(context.Context) ([]hosts.Host, error) { return m.list, nil }
+
 var userActor = proxy.Actor{Principal: authz.SessionPrincipal("u1", "admin"), IP: "192.0.2.1"}
 
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 // notifyOn opens a notify service on s (with the fleet tables) and the share applier of that instance.
-func notifyOn(t *testing.T, s *store.Store, hl hostList) (*notify.Service, *fleet.ShareApplier, *fleetstore.Repo) {
+func notifyOn(t *testing.T, s *store.Store, hl fleet.HostLister) (*notify.Service, *fleet.ShareApplier, *fleetstore.Repo) {
 	t.Helper()
 	if err := fleetstore.Migrate(context.Background(), s.DB, s.Dialect); err != nil {
 		t.Fatal(err)
@@ -189,7 +194,7 @@ func TestRemoveControllerKeepsCopies(t *testing.T) {
 	}
 	ctrl := fleet.NewController(fleet.ControllerOptions{
 		Repo: fleetstore.NewRepo(cs, nil), Identity: ctrlKey, Version: "dev", HTTPClient: srv.Client(), Log: quiet(),
-		Name: func(context.Context) string { return "home" }, Shares: fleet.NewNotifyShareSource(cn, nil),
+		Name: func(context.Context) string { return "home" }, Shares: fleet.NewNotifyShareSource(cn, fleet.HostKeysFunc(hostList(nil))),
 	})
 	cn.SetOnChange(ctrl.SharesChanged)
 	cctx, cstop := context.WithCancel(ctx)
@@ -255,5 +260,91 @@ func TestRemoveControllerKeepsCopies(t *testing.T) {
 		if _, err := in.UpdateChannel(ctx, userActor, c.ID, upd, false); err != nil {
 			t.Fatalf("update %s after removal: %v", c.Type, err)
 		}
+	}
+}
+
+// A rule copied with a reduced host filter is resolved again at the next reconcile: its stored hash differs from
+// the controller's, so the controller resends it, and a host created later joins the filter.
+func TestSharePartialRuleResolvedAgain(t *testing.T) {
+	ctx := context.Background()
+	a1 := hosts.Host{ID: "hA", Name: "A", Kind: hosts.KindProxy, Domains: []string{"a.example.test"}}
+	b1 := hosts.Host{ID: "hB", Name: "B", Kind: hosts.KindProxy, Domains: []string{"b.example.test"}}
+	hl := &mutableHosts{list: []hosts.Host{a1}}
+	n, a, _ := notifyOn(t, open(t), hl)
+	rule := fleet.SharedRule{OriginID: "r1", Name: "Both", Enabled: true, EventTypes: []string{"*"},
+		HostKeys: []string{fleet.HostKeyOf(a1), fleet.HostKeyOf(b1)}, ChannelOriginIDs: []string{"c1"}, Hash: "hr"}
+	if err := a.Apply(ctx, fleet.ShareSet{Channels: []fleet.SharedChannel{webhookShare("Phone", "h1")}, Rules: []fleet.SharedRule{rule}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	rules, _ := n.ListRules(ctx)
+	if len(rules) != 1 || len(rules[0].HostIDs) != 1 || rules[0].HostIDs[0] != "hA" {
+		t.Fatalf("reduced rule: %+v", rules)
+	}
+	state, skipped, err := a.State(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range state {
+		if c.Kind == fleet.KindRule && c.Hash == "hr" {
+			t.Fatal("partly applied rule stored with the controller hash: it would never be resent")
+		}
+	}
+	if len(skipped) != 1 || !strings.Contains(skipped[0], "b.example.test") {
+		t.Fatalf("skipped %q", skipped)
+	}
+
+	hl.list = append(hl.list, b1)
+	if err := a.Apply(ctx, fleet.ShareSet{Rules: []fleet.SharedRule{rule}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	rules, _ = n.ListRules(ctx)
+	if len(rules) != 1 || !slices.Equal(slices.Sorted(slices.Values(rules[0].HostIDs)), []string{"hA", "hB"}) {
+		t.Fatalf("rule after host B appeared: %+v", rules)
+	}
+	if _, skipped, _ := a.State(ctx); len(skipped) != 0 {
+		t.Fatalf("skipped after full apply %q", skipped)
+	}
+}
+
+// A browser subscribed to a local channel is never taken by the fleet apply, and a user cannot take a copied one.
+func TestShareSubscriptionEndpointGuard(t *testing.T) {
+	ctx := context.Background()
+	n, a, _ := notifyOn(t, open(t), nil)
+	b64 := base64.RawURLEncoding
+	keys := func() (string, string) {
+		uaPriv, _ := ecdh.P256().GenerateKey(rand.Reader)
+		authKey := make([]byte, 16)
+		_, _ = rand.Read(authKey)
+		return b64.EncodeToString(uaPriv.PublicKey().Bytes()), b64.EncodeToString(authKey)
+	}
+	localCh, err := n.CreateChannel(ctx, userActor, notify.Channel{Name: "Local", Type: "webpush", Enabled: true}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p1, a1 := keys()
+	const shared, copied = "https://push.example.test/s/shared", "https://push.example.test/s/copied"
+	if _, err := n.AddSubscription(ctx, userActor, localCh.ID, notify.SubscriptionInput{Endpoint: shared, P256DH: p1, Auth: a1, Name: "Mine"}); err != nil {
+		t.Fatal(err)
+	}
+	p2, a2 := keys()
+	set := fleet.ShareSet{
+		Channels: []fleet.SharedChannel{{OriginID: "c1", Name: "Browsers", Type: "webpush", Enabled: true, Hash: "h"}},
+		Subs: []fleet.SharedSub{
+			{OriginID: "s1", ChannelOriginID: "c1", Label: "Same", Endpoint: shared, P256dh: p1, Auth: a1, Hash: "x"},
+			{OriginID: "s2", ChannelOriginID: "c1", Label: "Other", Endpoint: copied, P256dh: p2, Auth: a2, Hash: "y"},
+		},
+	}
+	if err := a.Apply(ctx, set, nil); err != nil {
+		t.Fatal(err)
+	}
+	if subs, _ := n.ListSubscriptions(ctx, localCh.ID); len(subs) != 1 || subs[0].Label != "Mine" {
+		t.Fatalf("local subscription taken: %+v", subs)
+	}
+	_, skipped, _ := a.State(ctx)
+	if len(skipped) != 1 || !strings.Contains(skipped[0], `"Same"`) {
+		t.Fatalf("skipped %q", skipped)
+	}
+	if _, err := n.AddSubscription(ctx, userActor, localCh.ID, notify.SubscriptionInput{Endpoint: copied, P256DH: p2, Auth: a2}); !errors.Is(err, notify.ErrFleetManaged) {
+		t.Fatalf("user took a copied subscription: %v", err)
 	}
 }

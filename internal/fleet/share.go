@@ -184,8 +184,12 @@ type notifySource struct {
 }
 
 // NewNotifyShareSource shares every notification channel (with secrets), rule and push subscription of n and its
-// VAPID key. hostKeys turns host IDs into host keys (see HostKeysFunc).
+// VAPID key. hostKeys turns host IDs into host keys (see HostKeysFunc). It panics when n or hostKeys is nil: a
+// missing host lookup would drop every rule with a host filter without a trace, so it is a wiring error.
 func NewNotifyShareSource(n *notify.Service, hostKeys func(ctx context.Context, ids []string) ([]string, error)) ShareSource {
+	if n == nil || hostKeys == nil {
+		panic("fleet: NewNotifyShareSource needs a notify service and a host key function")
+	}
 	return notifySource{n: n, hostKeys: hostKeys}
 }
 
@@ -221,9 +225,6 @@ func (s notifySource) Snapshot(ctx context.Context) (ShareSet, error) {
 		}
 		var keys []string
 		if len(r.HostIDs) > 0 {
-			if s.hostKeys == nil {
-				continue
-			}
 			if keys, err = s.hostKeys(ctx, r.HostIDs); err != nil {
 				return ShareSet{}, err
 			}
@@ -285,8 +286,8 @@ func diffShares(set ShareSet, state []CopyState) (ShareSet, []CopyRef) {
 	return out, del
 }
 
-// SharesChanged reconciles every connected instance one second after the last call in a row (the notify
-// change hook).
+// SharesChanged reconciles every connected instance one second after the first call of a burst (the notify change
+// hook); later calls in that second join it, as the snapshot is read when the timer fires.
 func (c *Controller) SharesChanged() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -408,7 +409,7 @@ type ShareApplier struct {
 	o  ShareApplierOptions
 	mu sync.Mutex // one State or Apply at a time
 
-	nameMu   sync.Mutex
+	stateMu  sync.Mutex
 	selfName func(ctx context.Context) string
 	skipped  []string // of the last Apply
 }
@@ -428,16 +429,16 @@ func NewShareApplier(o ShareApplierOptions) *ShareApplier {
 }
 
 func (a *ShareApplier) setSelfName(fn func(ctx context.Context) string) {
-	a.nameMu.Lock()
+	a.stateMu.Lock()
 	a.selfName = fn
-	a.nameMu.Unlock()
+	a.stateMu.Unlock()
 }
 
 // pushPath is the link of pushes through a copied webpush channel: the instance on the controller's Fleet page.
 func (a *ShareApplier) pushPath(ctx context.Context) string {
-	a.nameMu.Lock()
+	a.stateMu.Lock()
 	fn := a.selfName
-	a.nameMu.Unlock()
+	a.stateMu.Unlock()
 	name := ""
 	if fn != nil {
 		name = fn(ctx)
@@ -559,16 +560,16 @@ func (a *ShareApplier) State(ctx context.Context) ([]CopyState, []string, error)
 		}
 		return out[i].OriginID < out[j].OriginID
 	})
-	a.nameMu.Lock()
+	a.stateMu.Lock()
 	skipped := append([]string{}, a.skipped...)
-	a.nameMu.Unlock()
+	a.stateMu.Unlock()
 	return out, skipped, nil
 }
 
 // skippable errors are about the item (validation, a name used by a local object), not about the instance.
 func skippable(err error) bool {
 	return errors.Is(err, hosts.ErrInvalid) || errors.Is(err, hosts.ErrNameTaken) || errors.Is(err, notify.ErrInvalidTemplate) ||
-		errors.Is(err, notify.ErrInUse)
+		errors.Is(err, notify.ErrInUse) || errors.Is(err, notify.ErrSubscriptionLocal)
 }
 
 func skipText(err error) string {
@@ -717,6 +718,13 @@ func (r *applyRun) rule(ctx context.Context, sr SharedRule) error {
 		reason = "no host " + strings.Join(missing, ", ") + " on this instance"
 	}
 	cp, had := r.copies[KindRule][sr.OriginID]
+	if reason == "" && len(missing) > 0 {
+		r.skipped = append(r.skipped, what+": applied without host "+strings.Join(missing, ", ")+" (missing on this instance)")
+	}
+	if reason == "" && len(chans) < len(sr.ChannelOriginIDs) {
+		r.skipped = append(r.skipped, fmt.Sprintf("%s: applied without %d of its channels (not copied to this instance)",
+			what, len(sr.ChannelOriginIDs)-len(chans)))
+	}
 	if reason != "" {
 		r.skipped = append(r.skipped, what+": "+reason)
 		if had { // an old copy would keep routing with outdated settings
@@ -727,9 +735,14 @@ func (r *applyRun) rule(ctx context.Context, sr SharedRule) error {
 		}
 		return nil
 	}
+	stored := resolvedRuleHash(sr, hostIDs, chans, len(missing) > 0 || len(chans) < len(sr.ChannelOriginIDs))
+	if had && cp.Hash == stored {
+		r.done[ref] = true // resolved to the same local rule as before: nothing to write
+		return nil
+	}
 	in := notify.Rule{Name: sr.Name, Enabled: sr.Enabled, EventTypes: slices.Clone(sr.EventTypes), HostIDs: hostIDs,
 		ChannelIDs: chans, RepeatMinutes: sr.RepeatMinutes, QuietStart: sr.QuietStart, QuietEnd: sr.QuietEnd}
-	cctx := r.commit(ctx, KindRule, sr.OriginID, sr.Hash)
+	cctx := r.commit(ctx, KindRule, sr.OriginID, stored)
 	var err error
 	if had {
 		_, err = r.a.o.Notify.UpdateRule(cctx, fleetActor, cp.LocalID, in, false)
@@ -737,6 +750,26 @@ func (r *applyRun) rule(ctx context.Context, sr SharedRule) error {
 		_, err = r.a.o.Notify.CreateRule(cctx, fleetActor, in, false)
 	}
 	return r.result(ref, what, err)
+}
+
+// resolvedRuleHash is the hash stored for a rule copy. A rule without a host filter whose channels all exist
+// stores the controller's hash. A rule with a host filter or a reduced channel list stores the controller's hash
+// plus the hash of its local host and channel IDs (marked "partial" when something was missing): State then
+// differs from the controller's hash, so every reconcile resends the rule and Apply resolves it again (a host
+// created or recreated later, a channel copied later). Apply skips the write when the result did not change.
+func resolvedRuleHash(sr SharedRule, hostIDs, chans []string, partial bool) string {
+	if len(sr.HostKeys) == 0 && !partial {
+		return sr.Hash
+	}
+	mark := "~"
+	if partial {
+		mark = "~partial~"
+	}
+	h := slices.Clone(hostIDs)
+	slices.Sort(h)
+	c := slices.Clone(chans)
+	slices.Sort(c)
+	return sr.Hash + mark + hashJSON([][]string{h, c})
 }
 
 func (r *applyRun) upserts(ctx context.Context) error {
@@ -825,9 +858,9 @@ func (a *ShareApplier) Apply(ctx context.Context, set ShareSet, del []CopyRef) e
 			return err
 		}
 	}
-	a.nameMu.Lock()
+	a.stateMu.Lock()
 	a.skipped = r.skipped
-	a.nameMu.Unlock()
+	a.stateMu.Unlock()
 	return nil
 }
 

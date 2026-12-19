@@ -612,6 +612,9 @@ func (s *Service) AddSubscription(ctx context.Context, a proxy.Actor, channelID 
 		moved             Subscription
 	)
 	err = s.locked(func() error {
+		if err := s.guardMove(ctx, channelID, endpointHash(sub.Endpoint)); err != nil {
+			return err
+		}
 		return s.write(ctx, false, func(tx *sql.Tx) error {
 			ch, err := s.repo.GetChannel(ctx, tx, channelID, false)
 			if err != nil {

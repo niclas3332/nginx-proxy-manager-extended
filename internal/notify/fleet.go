@@ -23,6 +23,9 @@ const FleetVAPIDSecret = "vapid_private"
 // ErrFleetManaged: the object is a copy shared by the fleet controller; only the fleet apply changes it.
 var ErrFleetManaged = errors.New("shared by the fleet controller")
 
+// ErrSubscriptionLocal: the fleet apply would move a browser that is subscribed to a local channel.
+var ErrSubscriptionLocal = errors.New("this browser is subscribed to a local channel on this instance")
+
 const fleetResolveMaxAge = 24 * time.Hour
 
 type fleetApplyKey struct{}
@@ -99,6 +102,26 @@ func (s *Service) FleetManaged(ctx context.Context, kind, id string) bool {
 // guardFleet refuses changes of a copied object unless ctx is the fleet apply.
 func (s *Service) guardFleet(ctx context.Context, kind, id string) error {
 	if !isFleetApply(ctx) && s.FleetManaged(ctx, kind, id) {
+		return ErrFleetManaged
+	}
+	return nil
+}
+
+// guardMove protects both sides when a subscription would move a browser from another channel (a browser
+// belongs to one channel): a user may not take a copied subscription or a browser of a copied channel, and the
+// fleet apply never takes a local subscription. It runs under s.mu before the write transaction.
+func (s *Service) guardMove(ctx context.Context, channelID, hash string) error {
+	prev, found, err := s.repo.SubscriptionByHash(ctx, s.st.DB, hash)
+	if err != nil || !found || prev.ChannelID == channelID {
+		return err
+	}
+	if isFleetApply(ctx) {
+		if !s.FleetManaged(ctx, FleetKindSubscription, prev.ID) {
+			return ErrSubscriptionLocal
+		}
+		return nil
+	}
+	if s.FleetManaged(ctx, FleetKindChannel, prev.ChannelID) || s.FleetManaged(ctx, FleetKindSubscription, prev.ID) {
 		return ErrFleetManaged
 	}
 	return nil
