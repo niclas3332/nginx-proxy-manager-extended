@@ -243,11 +243,10 @@ function UserMenu({ me, compact }: { me: Me; compact?: boolean }) {
   );
 }
 
-/** Sidebar navigation (top bar + slide-in menu below lg) around every page behind the login. */
 /** A thin line on every page of a managed instance. Only asked for with settings:write (the API needs it too). */
 function ManagedBanner() {
   const can = useCan();
-  const fleet = useFleet(can("settings:write"));
+  const fleet = useFleet(can("settings:write"), true);
   const name = fleet.data?.managed?.controller_name;
   if (fleet.data?.role !== "managed" || !name) return null;
   return (
@@ -260,6 +259,7 @@ function ManagedBanner() {
   );
 }
 
+/** Sidebar navigation (top bar + slide-in menu below lg) around every page behind the login. */
 export function AppShell({ me, children }: { me: Me; children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false);
   // After a client-side page change, screen readers and keyboard users start at the new page (not on the first load,

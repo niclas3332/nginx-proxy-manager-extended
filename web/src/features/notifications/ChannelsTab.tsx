@@ -13,9 +13,9 @@ import {
   DropdownMenuTrigger,
 } from "../../components/ui/dropdown-menu";
 import { Switch } from "../../components/ui/switch";
-import { Tooltip } from "../../components/ui/tooltip";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
+import { Tooltip } from "../../components/ui/tooltip";
 import { formatDateTime } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
@@ -146,7 +146,8 @@ export function ChannelsTab() {
                               ? "1 browser"
                               : `${(c.subscriptions ?? []).length} browsers`}
                           </Badge>
-                          <WebPushDevices channel={c} write={write} />
+                          {/* the browsers of a shared channel are managed on the controller (409 fleet_managed here) */}
+                          <WebPushDevices channel={c} write={write && !c.fleet_managed} />
                         </>
                       )}
                     </TD>
@@ -177,7 +178,9 @@ export function ChannelsTab() {
                     <TD className="w-10 pr-2 text-right">
                       {c.fleet_managed ? (
                         <Tooltip content="Shared by the fleet controller. Change it there.">
-                          <span className="text-xs text-muted">Read only</span>
+                          <span tabIndex={0} className="rounded-sm text-xs text-muted">
+                            Read only
+                          </span>
                         </Tooltip>
                       ) : (
                         (write || remove) && (

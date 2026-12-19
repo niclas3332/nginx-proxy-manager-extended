@@ -13,13 +13,16 @@ export type FleetConnText = components["schemas"]["FleetConnTextOutputBody"];
 
 const invalidateFleet = () => queryClient.invalidateQueries({ queryKey: qk.fleet });
 
-/** The fleet state; refetched every 10 s. enabled false skips the request (no settings:write). */
-export function useFleet(enabled = true) {
+/**
+ * The fleet state. enabled false skips the request (no settings:write). The Fleet page refetches every 10 s; the
+ * banner on the other pages ("background") only every 60 s and not at all while the fleet is off.
+ */
+export function useFleet(enabled = true, background = false) {
   return useQuery({
     queryKey: qk.fleet,
     enabled,
     queryFn: async (): Promise<Fleet> => unwrap(await api.GET("/api/v1/fleet")),
-    refetchInterval: 10_000,
+    refetchInterval: background ? (q) => (q.state.data && q.state.data.role !== "off" ? 60_000 : false) : 10_000,
   });
 }
 

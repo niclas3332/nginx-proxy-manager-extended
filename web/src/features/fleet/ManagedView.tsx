@@ -76,10 +76,9 @@ export function ManagedView({ fleet }: { fleet: Fleet }) {
             <Row label="Paired since">{formatDateTime(m.since)}</Row>
             <Row label="Last contact">{m.last_seen ? formatRelative(m.last_seen) : "–"}</Row>
           </dl>
-          {m.controller_offline && (
-            <p className="text-sm text-warn">
-              The controller is offline.{m.only_self_cut ? " Only this instance lost the connection." : ""}
-            </p>
+          {m.controller_offline && <p className="text-sm text-warn">The controller is offline.</p>}
+          {!m.controller_offline && m.only_self_cut && (
+            <p className="text-sm text-warn">Only this instance lost the connection to the controller; other instances still see it.</p>
           )}
           <ControllerRights key={m.preset} preset={m.preset} />
           <div className="border-t border-line pt-4">

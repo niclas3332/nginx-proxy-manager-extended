@@ -4,7 +4,6 @@ import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
-import { Tooltip } from "../../components/ui/tooltip";
 import { Button } from "../../components/ui/button";
 import {
   DropdownMenu,
@@ -16,6 +15,7 @@ import {
 import { Switch } from "../../components/ui/switch";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
+import { Tooltip } from "../../components/ui/tooltip";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { useHosts } from "../hosts/api";
@@ -163,7 +163,9 @@ export function RulesTab() {
                     <TD className="w-10 pr-2 text-right">
                       {r.fleet_managed ? (
                         <Tooltip content="Shared by the fleet controller. Change it there.">
-                          <span className="text-xs text-muted">Read only</span>
+                          <span tabIndex={0} className="rounded-sm text-xs text-muted">
+                            Read only
+                          </span>
                         </Tooltip>
                       ) : (
                         (write || remove) && (

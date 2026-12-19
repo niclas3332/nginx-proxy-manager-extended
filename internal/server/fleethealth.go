@@ -46,6 +46,7 @@ type fleetHealthSource struct {
 	incidents int
 	free      uint64
 	haveFree  bool
+	freeWarn  bool // the unreadable free space was logged (once until it is readable again)
 }
 
 func newFleetHealth(dataDir string, apps bool, ctl *nginx.Controller, certsSvc *certs.Service, up *uptime.Service,
@@ -65,8 +66,9 @@ func (h *fleetHealthSource) Report(ctx context.Context) fleet.Health {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if free, err := h.statfs(h.dataDir); err == nil {
-		h.free, h.haveFree = free, true
-	} else if !h.haveFree {
+		h.free, h.haveFree, h.freeWarn = free, true, false
+	} else if !h.freeWarn {
+		h.freeWarn = true
 		h.log.Warn("fleet health: cannot read the free space of the data folder", "error", err)
 	}
 	out.DataFreeBytes = fleetFreeUnknown
