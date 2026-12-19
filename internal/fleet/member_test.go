@@ -305,3 +305,52 @@ func waitFor(t *testing.T, ctx context.Context, what string, cond func() bool) {
 		}
 	}
 }
+
+// TestMemberRemoveController removes the controller with a context that is already cancelled (like a leave
+// request whose connection dropped): the removal still finishes, the key is refused and the token revoked.
+func TestMemberRemoveController(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	if err := fleetstore.Migrate(ctx, s.DB, s.Dialect); err != nil {
+		t.Fatal(err)
+	}
+	repo := fleetstore.NewRepo(s, nil)
+	tokens := authz.NewTokens(s, time.Now)
+	host, ctrl := testKey(t), testKey(t)
+	secret, _, err := fleet.NewPairing(ctx, repo, time.Now(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := fleet.NewMember(fleet.MemberOptions{Repo: repo, Identity: host, Tokens: tokens})
+	sock := fleet.NewSocket(fleet.SocketOptions{Repo: repo, Identity: host, Limiter: auth.NewLoginLimiter(time.Now), Pair: m.Pair, Member: m})
+	srv := httptest.NewTLSServer(sock.Handler())
+	defer srv.Close()
+	body := `{"secret":"` + secret + `","controller_name":"ctl","controller_key":"` + authorizedKey(ctrl.PublicKey()) + `"}`
+	res, err := srv.Client().Post(srv.URL+"/api/fleet/pair", "application/json", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	var mem fleet.Membership
+	if ok, _ := repo.GetJSON(ctx, "fleet.membership", &mem); !ok {
+		t.Fatal("not paired")
+	}
+
+	dead, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := m.RemoveController(dead, authz.Principal{Kind: authz.PrincipalSystem, Label: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.AuthKey(ctrl.PublicKey()); ok {
+		t.Fatal("controller key still accepted")
+	}
+	if _, err := tokens.PrincipalFor(ctx, mem.TokenID, "fleet"); !errors.Is(err, authz.ErrTokenInvalid) {
+		t.Fatalf("fleet token not revoked: %v", err)
+	}
+	if role, _ := repo.Role(ctx); role != "off" {
+		t.Fatalf("role %q", role)
+	}
+	if err := m.RemoveController(ctx, authz.Principal{}); !errors.Is(err, fleet.ErrNotManaged) {
+		t.Fatalf("second removal: %v", err)
+	}
+}

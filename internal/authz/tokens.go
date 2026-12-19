@@ -302,6 +302,16 @@ func (t *Tokens) RevokeFleet(ctx context.Context, id string) error {
 	return nil
 }
 
+// RevokeAllFleet revokes every fleet token that is not revoked yet and returns how many it revoked.
+func (t *Tokens) RevokeAllFleet(ctx context.Context) (int64, error) {
+	res, err := t.s.DB.ExecContext(ctx, t.s.Rebind(
+		"UPDATE api_tokens SET revoked_at = ? WHERE kind = ? AND revoked_at IS NULL"), t.now().UTC().UnixMilli(), TokenKindFleet)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // PrincipalFor loads an active (not revoked, not expired) token row of any kind with its grants and records the
 // use like Authenticate. ErrTokenInvalid otherwise. The caller has already verified the secret.
 func (t *Tokens) PrincipalFor(ctx context.Context, tokenID, ip string) (Principal, error) {

@@ -62,8 +62,15 @@ func TestDecideOfflinePeers(t *testing.T) {
 	if !d.ControllerOffline || !d.Duty {
 		t.Fatalf("got %+v", d)
 	}
-	// a was never heard, b not for 5 min; c is alive.
-	if !slices.Equal(d.OfflinePeers, []string{"a", "b"}) {
+	// b was not heard for 5 min; c is alive; a was never heard (unreachable from here), so it is not listed.
+	if !slices.Equal(d.OfflinePeers, []string{"b"}) {
 		t.Fatalf("offline peers = %v", d.OfflinePeers)
+	}
+}
+
+func TestDecideNeverHeardNotOffline(t *testing.T) {
+	d := Decide(view(1, 4*time.Minute, nil, map[string]int{"a": 2}))
+	if !d.ControllerOffline || !d.Duty || len(d.OfflinePeers) != 0 {
+		t.Fatalf("got %+v", d)
 	}
 }

@@ -31,7 +31,7 @@ type Decision struct {
 	Duty bool
 	// OnlySelfCut: this instance has not seen the controller, but an alive peer has.
 	OnlySelfCut bool
-	// OfflinePeers are the listed peers not heard within the delay, sorted; only set with Duty.
+	// OfflinePeers are the listed peers heard before but not within the delay, sorted; only set with Duty.
 	OfflinePeers []string
 	// LastSeen is the latest time this instance or an alive peer saw the controller.
 	LastSeen time.Time
@@ -79,8 +79,9 @@ func Decide(v View) Decision {
 		if id == v.SelfID {
 			continue
 		}
+		// A peer never heard is unreachable from here (another network, for example), not offline.
 		st := v.Peers[id]
-		if st.LastHeard.IsZero() || v.Now.Sub(st.LastHeard) > v.Delay {
+		if !st.LastHeard.IsZero() && v.Now.Sub(st.LastHeard) > v.Delay {
 			d.OfflinePeers = append(d.OfflinePeers, id)
 		}
 	}

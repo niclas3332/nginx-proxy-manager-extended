@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -38,6 +39,7 @@ const (
 	noticeWriteTimeout    = 15 * time.Second
 	leaveCloseDelay       = time.Second
 	loadTimeout           = 5 * time.Second
+	removeTimeout         = 30 * time.Second
 	maxPeersBody          = 1 << 20
 	maxPeers              = 1000
 	maxPeerField          = 200
@@ -193,12 +195,22 @@ func (m *Member) signal() {
 }
 
 // Load reads the membership and the peer list from kv into memory. Run calls it; call it before the fleet
-// socket serves when Run starts later.
+// socket serves when Run starts later. Without a membership it revokes every fleet token left over from a
+// removal that did not finish.
 func (m *Member) Load(ctx context.Context) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
 	var mem Membership
 	ok, err := m.o.Repo.GetJSON(ctx, membershipKey, &mem)
 	if err != nil {
 		return err
+	}
+	if !ok {
+		if n, err := m.o.Tokens.RevokeAllFleet(ctx); err != nil {
+			return err
+		} else if n > 0 {
+			m.o.Log.Warn("fleet: revoked fleet tokens left over without a controller", "count", n)
+		}
 	}
 	var peers []Peer
 	if _, err := m.o.Repo.GetJSON(ctx, peersKey, &peers); err != nil {
@@ -315,7 +327,10 @@ var systemActor = authz.Principal{Kind: authz.PrincipalSystem, Label: "fleet"}
 func (m *Member) Pair(ctx context.Context, req PairRequest) (PairResponse, error) {
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	p, _ := PairingFrom(ctx)
+	p, ok := PairingFrom(ctx)
+	if !ok {
+		return PairResponse{}, ErrPairingInvalid
+	}
 	preset := cmp.Or(p.Preset, defaultPreset)
 	grants, err := presetGrants(preset)
 	if err != nil {
@@ -377,44 +392,28 @@ func (m *Member) Pair(ctx context.Context, req PairRequest) (PairResponse, error
 // shared copies into normal local objects, sets role off and closes every fleet connection.
 func (m *Member) RemoveController(ctx context.Context, actor authz.Principal) error {
 	conns, err := m.removeController(ctx, actor)
-	if err != nil {
-		return err
-	}
 	for _, c := range conns {
 		_ = c.Close()
 	}
-	return nil
+	return err
 }
 
-// removeController does the work of RemoveController and returns the connections to close.
+// removeController does the work of RemoveController and returns the connections to close. It first drops
+// the controller from memory (AuthKey refuses its key at once), then revokes the fleet token, then deletes
+// copies, peers, membership and sets role off. It runs on a context detached from the caller (the leave
+// request dies with the controller connection). A retry after a failed step finishes the job: the
+// membership is read from kv when memory has none, and Load revokes fleet tokens left without a membership.
 func (m *Member) removeController(ctx context.Context, actor authz.Principal) ([]*transport.Conn, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), removeTimeout)
+	defer cancel()
 	m.opMu.Lock()
 	defer m.opMu.Unlock()
-	m.mu.Lock()
-	mem := m.mem
-	m.mu.Unlock()
-	if mem == nil {
-		return nil, ErrNotManaged
-	}
-	// Copies first, token last: a step that fails leaves a membership that still works and can be removed again.
-	for _, step := range []func() error{
-		func() error { return m.o.Repo.DeleteAllCopies(ctx) },
-		func() error { return m.o.Repo.DeleteKey(ctx, peersKey) },
-		func() error { return m.o.Repo.DeleteKey(ctx, membershipKey) },
-		func() error { return m.o.Repo.SetRole(ctx, "off") },
-		func() error {
-			if err := m.o.Tokens.RevokeFleet(ctx, mem.TokenID); err != nil && !errors.Is(err, authz.ErrTokenNotFound) {
-				return err
-			}
-			return nil
-		},
-	} {
-		if err := step(); err != nil {
-			return nil, err
-		}
-	}
 
 	m.mu.Lock()
+	var mem Membership
+	if m.mem != nil {
+		mem = *m.mem
+	}
 	conns := make([]*transport.Conn, 0, len(m.ctrlConns)+len(m.peerConns))
 	for c := range m.ctrlConns {
 		conns = append(conns, c)
@@ -430,13 +429,44 @@ func (m *Member) removeController(ctx context.Context, actor authz.Principal) ([
 	pubOffline, pubPeers := m.pubOffline, m.pubPeers
 	m.pubOffline, m.pubPeers = false, map[string]bool{}
 	m.mu.Unlock()
+	m.signal()
 	if pubOffline {
 		m.o.Events.Resolve(events.FleetControllerOffline, "controller")
 	}
 	for id := range pubPeers {
 		m.o.Events.Resolve(events.FleetPeerOffline, id)
 	}
-	m.signal()
+
+	if mem.TokenID == "" { // memory empty: a retry after a failed removal, or not managed
+		ok, err := m.o.Repo.GetJSON(ctx, membershipKey, &mem)
+		if err != nil {
+			return conns, err
+		}
+		if !ok {
+			role, err := m.o.Repo.Role(ctx)
+			if err != nil {
+				return conns, err
+			}
+			if role != "managed" {
+				if _, err := m.o.Tokens.RevokeAllFleet(ctx); err != nil {
+					return conns, err
+				}
+				return conns, ErrNotManaged
+			}
+		}
+	}
+	for _, step := range []func() error{
+		func() error { _, err := m.o.Tokens.RevokeAllFleet(ctx); return err },
+		func() error { return m.o.Repo.DeleteAllCopies(ctx) },
+		func() error { return m.o.Repo.DeleteKey(ctx, peersKey) },
+		func() error { return m.o.Repo.DeleteKey(ctx, membershipKey) },
+		func() error { return m.o.Repo.SetRole(ctx, "off") },
+	} {
+		if err := step(); err != nil {
+			m.o.Log.Error("fleet: controller removal did not finish; remove the controller again", "error", err)
+			return conns, err
+		}
+	}
 	m.audit(ctx, actor, "fleet.controller_removed", map[string]any{"controller": mem.ControllerName})
 	m.o.Log.Info("fleet: controller removed; this instance is no longer managed", "controller", mem.ControllerName)
 	return conns, nil
@@ -595,7 +625,7 @@ func validPeers(peers []Peer) error {
 	if len(peers) > maxPeers {
 		return fmt.Errorf("at most %d peers", maxPeers)
 	}
-	ids := map[string]bool{}
+	ids, keys := map[string]bool{}, map[string]bool{}
 	for _, p := range peers {
 		if p.ID == "" || len(p.ID) > maxPeerField || ids[p.ID] {
 			return errors.New("every peer needs a unique id")
@@ -608,9 +638,10 @@ func validPeers(peers []Peer) error {
 		if err != nil || u.Scheme != "https" || u.Host == "" {
 			return errors.New("peer url must be https")
 		}
-		if !strings.HasPrefix(p.HostKey, "SHA256:") || len(p.HostKey) > maxPeerField {
-			return errors.New("peer host_key must be a SHA256 fingerprint")
+		if !strings.HasPrefix(p.HostKey, "SHA256:") || len(p.HostKey) > maxPeerField || keys[p.HostKey] {
+			return errors.New("every peer needs a unique SHA256 host_key fingerprint")
 		}
+		keys[p.HostKey] = true
 	}
 	return nil
 }
@@ -669,6 +700,11 @@ func (m *Member) leave(w http.ResponseWriter, r *http.Request) {
 	}
 	m.mu.Unlock()
 	conns, err := m.removeController(WithAuditIP(r.Context(), "fleet"), actor)
+	if err != nil {
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	}
 	switch {
 	case errors.Is(err, ErrNotManaged):
 		writeProblem(w, http.StatusConflict, "fleet_not_managed", "This instance is not managed.", "")
@@ -753,12 +789,16 @@ func (m *Member) decideTick(ctx context.Context) {
 		m.mu.Unlock()
 		return
 	}
+	selfPrio := m.selfPrio
+	if m.selfID == "" && len(m.peerByFP) > 0 {
+		selfPrio = math.MaxInt // not in the pushed list: never take the duty from a listed peer
+	}
 	selfSeen := m.selfSeenLocked(now)
 	if selfSeen.Before(m.start) {
 		selfSeen = m.start
 	}
 	v := View{
-		Now: now, Delay: m.delay, SelfID: m.selfID, SelfPriority: m.selfPrio, SelfSeen: selfSeen,
+		Now: now, Delay: m.delay, SelfID: m.selfID, SelfPriority: selfPrio, SelfSeen: selfSeen,
 		Peers: make(map[string]PeerState, len(m.heard)), PeerPriority: map[string]int{}, AliveWindow: m.o.AliveWindow,
 	}
 	names := map[string]string{}
