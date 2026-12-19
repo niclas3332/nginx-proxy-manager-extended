@@ -28,11 +28,12 @@ func ensureDir(dir string) error {
 	if !fi.IsDir() {
 		return fmt.Errorf("%s must be a directory, not a symlink or file", dir)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil { // MkdirAll keeps the mode of an existing directory
-		return err
+	// apps mode: nginx runs as its own user and checks the files through the nginx group (0710); set that mode
+	// directly, so nginx never loses access during a re-sync
+	if nginxuser.Enabled() {
+		return nginxuser.Grant(dir, nginxuser.Traverse)
 	}
-	// apps mode: nginx runs as its own user and checks the files through the nginx group (0710)
-	return nginxuser.Grant(dir, nginxuser.Traverse)
+	return os.Chmod(dir, 0o700) // MkdirAll keeps the mode of an existing directory
 }
 
 // syncDir makes dir hold exactly the marker files of want: it creates missing ones and removes names that parse as
