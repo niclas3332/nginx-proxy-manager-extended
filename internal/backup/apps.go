@@ -111,7 +111,9 @@ func appsWalk(ctx context.Context, w *Writer, files AppFiles, dataDir string, ap
 				continue
 			}
 			prefix := base + "/versions/" + vid + "/app"
-			if err := packInto(ctx, w, files, a, filepath.Join(appDir, "versions"), filepath.Join(vdir, "app"), prefix, &info, &missing); err != nil {
+			// Dir is the version folder (the app uid's, 0750): <app>/versions is npme's with mode 0711, which the app
+			// uid may pass through but not open. The app uid cannot rename the version folder (its parent is npme's).
+			if err := packInto(ctx, w, files, a, vdir, filepath.Join(vdir, "app"), prefix, &info, &missing); err != nil {
 				return info, missing, fmt.Errorf("app %s: version %s: %w", a.id, vid, err)
 			}
 			// A Laravel version links storage to <app>/data/storage (absolute, so the pack skips it): an empty storage
