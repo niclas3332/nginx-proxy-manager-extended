@@ -55,6 +55,7 @@ const (
 	defaultTouchEvery   = time.Minute
 	defaultTickEvery    = 5 * time.Second
 	defaultHelloTimeout = 15 * time.Second
+	defaultStableAfter  = 30 * time.Second
 	dialTimeout         = 30 * time.Second
 	pairTimeout         = 15 * time.Second
 	pushTimeout         = 15 * time.Second
@@ -105,6 +106,7 @@ type ControllerOptions struct {
 	TouchEvery   time.Duration // last_seen_at update while online; default 60 s
 	TickEvery    time.Duration // outage evaluation; default 5 s
 	HelloTimeout time.Duration // wait for the first health report after connect; default 15 s
+	StableAfter  time.Duration // a connection up this long resets the reconnect backoff; default 30 s
 }
 
 // InstanceStatus is the live state of one instance.
@@ -172,6 +174,7 @@ func NewController(o ControllerOptions) *Controller {
 	def(&o.TouchEvery, defaultTouchEvery)
 	def(&o.TickEvery, defaultTickEvery)
 	def(&o.HelloTimeout, defaultHelloTimeout)
+	def(&o.StableAfter, defaultStableAfter)
 
 	pc := &http.Client{}
 	if o.HTTPClient != nil {
@@ -277,7 +280,9 @@ func (c *Controller) instance(w *worker) fleetstore.Instance {
 	return w.inst
 }
 
-// loop dials the instance with backoff until ctx ends.
+// loop dials the instance with backoff until ctx ends. The backoff is reset only after a connection stayed up
+// for StableAfter (or on a Reconnect), so an instance that accepts and drops at once is not redialed in a
+// tight loop.
 func (c *Controller) loop(ctx context.Context, w *worker) {
 	var backoff time.Duration
 	for ctx.Err() == nil {
@@ -290,30 +295,44 @@ func (c *Controller) loop(ctx context.Context, w *worker) {
 				return
 			}
 			c.dialFailed(w, inst, err)
-			if backoff == 0 {
-				backoff = c.o.BackoffMin
-			} else {
-				backoff = min(backoff*2, c.o.BackoffMax)
-			}
-			t := time.NewTimer(backoff + time.Duration(rand.Int64N(int64(backoff)/5+1)))
-			select {
-			case <-ctx.Done():
-				t.Stop()
+			if !c.backoffWait(ctx, w, &backoff) {
 				return
-			case <-w.kick:
-				t.Stop()
-				backoff = 0
-			case <-t.C:
 			}
 			continue
 		}
-		backoff = 0
 		select { // a reconnect asked for during the dial is done
 		case <-w.kick:
 		default:
 		}
-		c.serve(ctx, w, conn)
+		up := time.Now()
+		if kicked := c.serve(ctx, w, conn); kicked || time.Since(up) >= c.o.StableAfter {
+			backoff = 0
+			continue
+		}
+		if !c.backoffWait(ctx, w, &backoff) {
+			return
+		}
 	}
+}
+
+// backoffWait grows the backoff (BackoffMin doubling up to BackoffMax, plus up to 20 % jitter) and waits for it.
+// A Reconnect ends the wait and resets the backoff. It returns false when ctx ended.
+func (c *Controller) backoffWait(ctx context.Context, w *worker, backoff *time.Duration) bool {
+	if *backoff == 0 {
+		*backoff = c.o.BackoffMin
+	} else {
+		*backoff = min(*backoff*2, c.o.BackoffMax)
+	}
+	t := time.NewTimer(*backoff + time.Duration(rand.Int64N(int64(*backoff)/5+1)))
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-w.kick:
+		*backoff = 0
+	case <-t.C:
+	}
+	return true
 }
 
 func (c *Controller) dialFailed(w *worker, inst fleetstore.Instance, err error) {
@@ -328,8 +347,8 @@ func (c *Controller) dialFailed(w *worker, inst fleetstore.Instance, err error) 
 	}
 }
 
-// serve runs one connection until it ends, ctx ends or a reconnect is requested.
-func (c *Controller) serve(ctx context.Context, w *worker, conn *transport.Conn) {
+// serve runs one connection until it ends, ctx ends or a reconnect is requested (then it returns true).
+func (c *Controller) serve(ctx context.Context, w *worker, conn *transport.Conn) (kicked bool) {
 	cctx, ccancel := context.WithCancel(ctx)
 	var cwg sync.WaitGroup
 	healthCh := make(chan Health)
@@ -378,7 +397,7 @@ func (c *Controller) serve(ctx context.Context, w *worker, conn *transport.Conn)
 		return
 	case <-w.kick:
 		hello.Stop()
-		return
+		return true
 	}
 	hello.Stop()
 
@@ -409,7 +428,7 @@ func (c *Controller) serve(ctx context.Context, w *worker, conn *transport.Conn)
 		case <-ctx.Done():
 			return
 		case <-w.kick:
-			return
+			return true
 		case <-touch.C:
 			c.touch(ctx, w, version)
 		case h := <-healthCh:

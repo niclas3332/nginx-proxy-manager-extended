@@ -153,3 +153,48 @@ func TestControllerAddPairs(t *testing.T) {
 		}
 	}
 }
+
+// dropMember accepts the controller and drops every connection at once.
+type dropMember struct {
+	ctrlKey  ssh.PublicKey
+	connects atomic.Int32
+}
+
+func (m *dropMember) AuthKey(k ssh.PublicKey) (string, bool) {
+	return "controller", string(k.Marshal()) == string(m.ctrlKey.Marshal())
+}
+func (m *dropMember) ServeController(*transport.Conn) { m.connects.Add(1) }
+func (m *dropMember) ServePeer(*transport.Conn)       {}
+
+func TestControllerBackoffAfterShortConnection(t *testing.T) {
+	ctx := context.Background()
+	host, ctrlKey := testKey(t), testKey(t)
+	member := &dropMember{ctrlKey: ctrlKey.PublicKey()}
+	instRepo, srv := newSocket(t, host, member, nil)
+	if err := instRepo.SetRole(ctx, "managed"); err != nil {
+		t.Fatal(err)
+	}
+	s := open(t)
+	if err := fleetstore.Migrate(ctx, s.DB, s.Dialect); err != nil {
+		t.Fatal(err)
+	}
+	repo := fleetstore.NewRepo(s, nil)
+	if err := repo.CreateInstance(ctx, &fleetstore.Instance{ID: "i1", Name: "edge", URL: srv.URL + "/api/fleet/connect",
+		HostKey: fleet.Fingerprint(host.PublicKey()), Priority: 1}); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := fleet.NewController(fleet.ControllerOptions{
+		Repo: repo, Identity: ctrlKey, Version: "dev", HTTPClient: srv.Client(),
+		BackoffMin: 50 * time.Millisecond, BackoffMax: 200 * time.Millisecond, StableAfter: 10 * time.Second,
+	})
+	runCtx, stop := context.WithCancel(ctx)
+	ran := make(chan struct{})
+	go func() { ctrl.Run(runCtx); close(ran) }()
+	time.Sleep(1500 * time.Millisecond)
+	stop()
+	<-ran
+	// Backoff 50, 100, 200, 200 … ms gives about 8 connects in 1.5 s; without backoff it would be hundreds.
+	if n := member.connects.Load(); n < 2 || n > 15 {
+		t.Fatalf("connects in 1.5 s: %d", n)
+	}
+}

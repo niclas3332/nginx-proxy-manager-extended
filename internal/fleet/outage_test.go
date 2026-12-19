@@ -58,3 +58,26 @@ func TestOutagePartial(t *testing.T) {
 		t.Fatalf("partial: %v %v", p, own)
 	}
 }
+
+func TestOutageOwnIgnoresLongOffline(t *testing.T) {
+	o := &outageTracker{delay: 3 * time.Minute, window: time.Minute}
+	aDown := t0.Add(-time.Hour)
+	if p, _, _ := o.Tick(t0, map[string]time.Time{"a": aDown}, 3); !slices.Equal(p, []string{"a"}) {
+		t.Fatalf("a not published: %v", p)
+	}
+	drop := t0.Add(10 * time.Minute)
+	down := map[string]time.Time{"a": aDown, "b": drop, "c": drop.Add(20 * time.Second)}
+	for _, at := range []time.Duration{4 * time.Minute, 30 * time.Minute} {
+		if p, r, own := o.Tick(drop.Add(at), down, 3); p != nil || r != nil || own != nil {
+			t.Fatalf("own outage at +%v: %v %v %v", at, p, r, own)
+		}
+	}
+	up := drop.Add(31 * time.Minute)
+	p, r, own := o.Tick(up, map[string]time.Time{"a": aDown}, 3)
+	if p != nil || r != nil || own == nil || !own[0].Equal(drop) || !own[1].Equal(up) {
+		t.Fatalf("back: %v %v %v", p, r, own)
+	}
+	if !o.published["a"] {
+		t.Fatal("a must stay published")
+	}
+}
