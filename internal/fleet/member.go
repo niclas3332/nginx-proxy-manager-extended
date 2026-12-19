@@ -241,6 +241,11 @@ func (m *Member) Load(ctx context.Context) error {
 			m.o.Log.Warn("fleet: revoked fleet tokens left over without a controller", "count", n)
 		}
 	}
+	if ok && m.o.Tokens != nil {
+		if err := m.recreateTokenLocked(ctx, &mem); err != nil {
+			return err
+		}
+	}
 	var peers []Peer
 	if _, err := m.o.Repo.GetJSON(ctx, peersKey, &peers); err != nil {
 		return err
@@ -255,6 +260,37 @@ func (m *Member) Load(ctx context.Context) error {
 	m.loaded = true
 	m.mu.Unlock()
 	m.signal()
+	return nil
+}
+
+// recreateTokenLocked gives a membership whose fleet token is gone (a restored backup does not hold the token the
+// membership names) a new token with the grants of its preset. Caller holds opMu.
+func (m *Member) recreateTokenLocked(ctx context.Context, mem *Membership) error {
+	if _, err := m.o.Tokens.PrincipalFor(ctx, mem.TokenID, "fleet"); !errors.Is(err, authz.ErrTokenInvalid) {
+		return nil // valid, or a read error that must not replace a good token
+	}
+	grants, err := presetGrants(cmp.Or(mem.Preset, defaultPreset))
+	if err != nil {
+		return err
+	}
+	createdBy := ""
+	if m.o.AdminUserID != nil {
+		if createdBy, err = m.o.AdminUserID(ctx); err != nil {
+			return err
+		}
+	}
+	tok, err := m.o.Tokens.CreateFleet(ctx, "Fleet controller "+mem.ControllerName, createdBy, grants)
+	if err != nil {
+		return err
+	}
+	next := *mem
+	next.TokenID = tok.ID
+	if err := m.o.Repo.PutJSON(ctx, membershipKey, next); err != nil {
+		_ = m.o.Tokens.RevokeFleet(context.WithoutCancel(ctx), tok.ID)
+		return err
+	}
+	*mem = next
+	m.o.Log.Warn("fleet: the controller's token was missing (restored backup?); created a new one")
 	return nil
 }
 

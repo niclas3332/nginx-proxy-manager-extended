@@ -96,3 +96,36 @@ func TestControllerRetriesPeersPush(t *testing.T) {
 		t.Fatalf("pushes %d, want 2", n)
 	}
 }
+
+// A connected instance gets the peers push (and reconcile) again every ResyncEvery, on the same connection.
+func TestControllerResyncsPeriodically(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	host, ctrlKey := testKey(t), testKey(t)
+	member := &ctrlMember{ctrlKey: ctrlKey.PublicKey(), peers: make(chan []fleet.Peer, 64)}
+	instRepo, srv := newSocket(t, host, member, nil)
+	if err := instRepo.SetRole(ctx, "managed"); err != nil {
+		t.Fatal(err)
+	}
+	repo := fleetstore.NewRepo(open(t), nil)
+	if err := repo.EnsureTables(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CreateInstance(ctx, &fleetstore.Instance{ID: "i1", Name: "edge", URL: srv.URL + "/api/fleet/connect",
+		HostKey: fleet.Fingerprint(host.PublicKey()), Priority: 1}); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := fleet.NewController(fleet.ControllerOptions{Repo: repo, Identity: ctrlKey, Version: "dev", HTTPClient: srv.Client(),
+		TouchEvery: 20 * time.Millisecond, ResyncEvery: 60 * time.Millisecond})
+	runCtx, stop := context.WithCancel(ctx)
+	ran := make(chan struct{})
+	go func() { ctrl.Run(runCtx); close(ran) }()
+	defer func() { stop(); <-ran }()
+	for i := 0; i < 3; i++ {
+		select {
+		case <-member.peers:
+		case <-ctx.Done():
+			t.Fatalf("only %d peers pushes", i)
+		}
+	}
+}

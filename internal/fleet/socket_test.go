@@ -5,10 +5,12 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,10 +38,11 @@ func testKey(t *testing.T) ssh.Signer {
 type stubMember struct {
 	peerKey ssh.PublicKey
 	handled chan struct{}
+	refuse  atomic.Bool // refuses peerKey while set
 }
 
 func (m *stubMember) AuthKey(k ssh.PublicKey) (string, bool) {
-	if string(k.Marshal()) == string(m.peerKey.Marshal()) {
+	if !m.refuse.Load() && string(k.Marshal()) == string(m.peerKey.Marshal()) {
 		return "peer", true
 	}
 	return "", false
@@ -140,5 +143,52 @@ func TestSocketPeerChannelOnly(t *testing.T) {
 	case <-m.handled:
 	case <-ctx.Done():
 		t.Fatal("peer channel not handled")
+	}
+}
+
+// A successful pairing clears the failure bucket of the controller key, so the controller connects at once even after
+// its key was refused (not yet paired) up to the limit.
+func TestPairClearsKeyBucket(t *testing.T) {
+	ctrl, host := testKey(t), testKey(t)
+	m := &stubMember{peerKey: ctrl.PublicKey(), handled: make(chan struct{})}
+	m.refuse.Store(true)
+	var repo *fleetstore.Repo
+	repo, srv := newSocket(t, host, m, func(ctx context.Context, req fleet.PairRequest) (fleet.PairResponse, error) {
+		m.refuse.Store(false)
+		return fleet.PairResponse{InstanceName: "i", Version: "v", HostKeyFP: "fp"}, repo.SetRole(ctx, "managed")
+	})
+	secret, _, err := fleet.NewPairing(context.Background(), repo, time.Now(), "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	url := "wss" + strings.TrimPrefix(srv.URL, "https") + "/api/fleet/connect"
+	fp := ssh.FingerprintSHA256(host.PublicKey())
+	dial := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		conn, err := transport.Dial(ctx, url, ctrl, fp, srv.Client())
+		if err == nil {
+			_ = conn.Close()
+		}
+		return err
+	}
+	for i := 0; i < 11; i++ {
+		_ = dial()
+	}
+	if err := dial(); !errors.Is(err, transport.ErrRefused) {
+		t.Fatalf("key not limited before pairing: %v", err)
+	}
+	ck := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(ctrl.PublicKey())))
+	body, _ := json.Marshal(map[string]string{"secret": secret, "controller_name": "c", "controller_key": ck})
+	res, err := srv.Client().Post(srv.URL+"/api/fleet/pair", "application/json", strings.NewReader(string(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("pair status %d", res.StatusCode)
+	}
+	if err := dial(); err != nil {
+		t.Fatalf("connect after pairing: %v", err)
 	}
 }

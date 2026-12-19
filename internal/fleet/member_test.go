@@ -444,3 +444,46 @@ func TestMemberRemoveController(t *testing.T) {
 		t.Fatalf("second removal: %v", err)
 	}
 }
+
+func TestLoadRecreatesMissingFleetToken(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		repo := fleetstore.NewRepo(s, nil)
+		tokens := authz.NewTokens(s, time.Now)
+		host, ctrl := testKey(t), testKey(t)
+		secret, _, err := fleet.NewPairing(ctx, repo, time.Now(), "full-admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := fleet.NewMember(fleet.MemberOptions{
+			Repo: repo, Identity: host, Tokens: tokens, Version: "1.2.0",
+			AdminUserID: func(context.Context) (string, error) { return "u1", nil },
+		})
+		pctx, err := fleet.PairingContext(ctx, repo, time.Now(), secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Pair(pctx, fleet.PairRequest{Secret: secret, ControllerName: "ctl", ControllerKey: authorizedKey(ctrl.PublicKey())}); err != nil {
+			t.Fatal(err)
+		}
+		old, _ := m.Membership()
+		if err := tokens.RevokeFleet(ctx, old.TokenID); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Load(ctx); err != nil {
+			t.Fatal(err)
+		}
+		cur, _ := m.Membership()
+		if cur.TokenID == old.TokenID {
+			t.Fatal("membership still names the revoked token")
+		}
+		p, err := tokens.PrincipalFor(ctx, cur.TokenID, "fleet")
+		if err != nil || !p.Can(authz.ScopeSettingsWrite, authz.KindAll, "*") {
+			t.Fatalf("new token: %v", err)
+		}
+		var stored fleet.Membership
+		if ok, _ := repo.GetJSON(ctx, "fleet.membership", &stored); !ok || stored.TokenID != cur.TokenID {
+			t.Fatalf("stored %+v", stored)
+		}
+	})
+}

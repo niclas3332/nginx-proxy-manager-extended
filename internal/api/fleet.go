@@ -140,7 +140,7 @@ type updateFleetInstanceInput struct {
 	clientInfo
 	ID     string `path:"id"`
 	DryRun bool   `query:"dry_run" doc:"Validate without changing anything"`
-	Body struct {
+	Body   struct {
 		Name     *string `json:"name,omitempty" maxLength:"100"`
 		Priority *int    `json:"priority,omitempty" minimum:"1"`
 	}

@@ -3,6 +3,7 @@ package fleet
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -19,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/configdoc"
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
@@ -118,9 +121,30 @@ func hashJSON(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (c SharedChannel) hash() string { c.Hash = ""; return hashJSON(c) }
-func (r SharedRule) hash() string    { r.Hash = ""; return hashJSON(r) }
-func (s SharedSub) hash() string     { s.Hash = ""; return hashJSON(s) }
+// hashKeyed is the HMAC-SHA256 of v's JSON under key. Hashes of items that hold secrets (channel secrets, push
+// keys) travel to the instances and are stored there, so they must not allow an offline guess of a low-entropy secret.
+func hashKeyed(key []byte, v any) string {
+	b, _ := json.Marshal(v)
+	mac := hmac.New(sha256.New, key)
+	mac.Write(b)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (c SharedChannel) hash(key []byte) string { c.Hash = ""; return hashKeyed(key, c) }
+func (r SharedRule) hash(key []byte) string    { r.Hash = ""; return hashKeyed(key, r) }
+func (s SharedSub) hash(key []byte) string     { s.Hash = ""; return hashKeyed(key, s) }
+
+// shareHashKey derives the key of the share hashes from the instance identity: SHA-256 of the signature over a fixed
+// text (Ed25519 signatures are deterministic, so nothing needs to be stored). Hashes of the old format (plain
+// SHA-256) never match, so the first reconcile after an update resends every item once.
+func shareHashKey(identity ssh.Signer) ([]byte, error) {
+	sig, err := identity.Sign(nil, []byte("npme-fleet-share-hash-v1"))
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(sig.Blob)
+	return sum[:], nil
+}
 
 // ---- hosts ----
 
@@ -181,16 +205,22 @@ type ShareSource interface {
 type notifySource struct {
 	n        *notify.Service
 	hostKeys func(ctx context.Context, ids []string) ([]string, error)
+	hashKey  []byte
 }
 
 // NewNotifyShareSource shares every notification channel (with secrets), rule and push subscription of n and its
 // VAPID key. hostKeys turns host IDs into host keys (see HostKeysFunc). It panics when n or hostKeys is nil: a
-// missing host lookup would drop every rule with a host filter without a trace, so it is a wiring error.
-func NewNotifyShareSource(n *notify.Service, hostKeys func(ctx context.Context, ids []string) ([]string, error)) ShareSource {
-	if n == nil || hostKeys == nil {
-		panic("fleet: NewNotifyShareSource needs a notify service and a host key function")
+// missing host lookup would drop every rule with a host filter without a trace, so it is a wiring error. The item
+// hashes are keyed with a key derived from identity.
+func NewNotifyShareSource(n *notify.Service, hostKeys func(ctx context.Context, ids []string) ([]string, error), identity ssh.Signer) ShareSource {
+	if n == nil || hostKeys == nil || identity == nil {
+		panic("fleet: NewNotifyShareSource needs a notify service, a host key function and the identity")
 	}
-	return notifySource{n: n, hostKeys: hostKeys}
+	key, err := shareHashKey(identity)
+	if err != nil {
+		panic("fleet: derive the share hash key: " + err.Error())
+	}
+	return notifySource{n: n, hostKeys: hostKeys, hashKey: key}
 }
 
 func (s notifySource) Snapshot(ctx context.Context) (ShareSet, error) {
@@ -203,14 +233,14 @@ func (s notifySource) Snapshot(ctx context.Context) (ShareSet, error) {
 	for _, c := range fs.Channels {
 		sc := SharedChannel{OriginID: c.ID, Name: c.Name, Type: c.Type, Enabled: c.Enabled,
 			Config: maps.Clone(c.Config), Secrets: maps.Clone(c.Secrets)}
-		sc.Hash = sc.hash()
+		sc.Hash = sc.hash(s.hashKey)
 		set.Channels = append(set.Channels, sc)
 		shared[c.ID] = true
 	}
 	for _, sub := range fs.Subscriptions {
 		ss := SharedSub{OriginID: sub.ID, ChannelOriginID: sub.ChannelID, Label: sub.Label, Endpoint: sub.Endpoint,
 			P256dh: sub.P256DH, Auth: sub.Auth}
-		ss.Hash = ss.hash()
+		ss.Hash = ss.hash(s.hashKey)
 		set.Subs = append(set.Subs, ss)
 	}
 	for _, r := range fs.Rules {
@@ -236,7 +266,7 @@ func (s notifySource) Snapshot(ctx context.Context) (ShareSet, error) {
 		sort.Strings(chans)
 		sr := SharedRule{OriginID: r.ID, Name: r.Name, Enabled: r.Enabled, EventTypes: slices.Clone(r.EventTypes),
 			HostKeys: keys, ChannelOriginIDs: chans, RepeatMinutes: r.RepeatMinutes, QuietStart: r.QuietStart, QuietEnd: r.QuietEnd}
-		sr.Hash = sr.hash()
+		sr.Hash = sr.hash(s.hashKey)
 		set.Rules = append(set.Rules, sr)
 	}
 	return set, nil

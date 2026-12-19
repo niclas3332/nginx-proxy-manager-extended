@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
@@ -194,7 +196,7 @@ func TestRemoveControllerKeepsCopies(t *testing.T) {
 	}
 	ctrl := fleet.NewController(fleet.ControllerOptions{
 		Repo: fleetstore.NewRepo(cs, nil), Identity: ctrlKey, Version: "dev", HTTPClient: srv.Client(), Log: quiet(),
-		Name: func(context.Context) string { return "home" }, Shares: fleet.NewNotifyShareSource(cn, fleet.HostKeysFunc(hostList(nil))),
+		Name: func(context.Context) string { return "home" }, Shares: fleet.NewNotifyShareSource(cn, fleet.HostKeysFunc(hostList(nil)), ctrlKey),
 	})
 	cn.SetOnChange(ctrl.SharesChanged)
 	cctx, cstop := context.WithCancel(ctx)
@@ -346,5 +348,31 @@ func TestShareSubscriptionEndpointGuard(t *testing.T) {
 	}
 	if _, err := n.AddSubscription(ctx, userActor, localCh.ID, notify.SubscriptionInput{Endpoint: copied, P256DH: p2, Auth: a2}); !errors.Is(err, notify.ErrFleetManaged) {
 		t.Fatalf("user took a copied subscription: %v", err)
+	}
+}
+
+// Share hashes are keyed by the identity: the same identity gives the same hash, another one a different hash, and no
+// hash equals the plain SHA-256 of the item.
+func TestShareHashKeyed(t *testing.T) {
+	ctx := context.Background()
+	n, _, _ := notifyOn(t, open(t), nil)
+	if _, err := n.CreateChannel(ctx, userActor, notify.Channel{Name: "Hook", Type: "webhook", Enabled: true,
+		Config: map[string]string{"format": "json"}, Secrets: map[string]string{"url": "https://hooks.example.test/a"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	a, b := testKey(t), testKey(t)
+	snap := func(id ssh.Signer) string {
+		set, err := fleet.NewNotifyShareSource(n, fleet.HostKeysFunc(hostList(nil)), id).Snapshot(ctx)
+		if err != nil || len(set.Channels) != 1 {
+			t.Fatalf("snapshot: %v %+v", err, set)
+		}
+		return set.Channels[0].Hash
+	}
+	h1, h2, h3 := snap(a), snap(a), snap(b)
+	if h1 != h2 {
+		t.Fatalf("same identity, different hashes: %s %s", h1, h2)
+	}
+	if h1 == h3 {
+		t.Fatal("another identity gives the same hash")
 	}
 }

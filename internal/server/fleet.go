@@ -55,7 +55,7 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	ctrl := fleet.NewController(fleet.ControllerOptions{
 		Repo: repo, Identity: d.identity, Events: d.notify, Audit: d.audit, Now: d.now, Log: d.log,
 		Version: version.Version, Name: name, OfflineDelay: delay,
-		Shares: fleet.NewNotifyShareSource(d.notify, fleet.HostKeysFunc(d.proxy)),
+		Shares: fleet.NewNotifyShareSource(d.notify, fleet.HostKeysFunc(d.proxy), d.identity),
 	})
 	applier := fleet.NewShareApplier(fleet.ShareApplierOptions{
 		Repo: repo, Notify: d.notify, HostIDs: fleet.HostIDsFunc(d.proxy), Log: d.log,

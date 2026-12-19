@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
@@ -69,15 +70,16 @@ func (l *connectLimiter) fail(keys ...string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	if now.Sub(l.sweep) >= time.Minute || len(l.fails) > connectMaxKeys {
+	// The full sweep runs at most once a second, also while the table is over its bound.
+	if now.Sub(l.sweep) >= time.Second {
 		for k := range l.fails {
 			l.prune(k, now)
 		}
 		l.sweep = now
 	}
 	for _, k := range keys {
-		if len(l.fails) > connectMaxKeys && l.fails[k] == nil && k[0] == 'k' {
-			continue // memory bound: no new address + key entries while the table is full; addresses still count
+		if len(l.fails) > connectMaxKeys && l.fails[k] == nil {
+			continue // memory bound: no new key of either kind while the table is full (SSH key auth stays the protection)
 		}
 		if list := l.prune(k, now); len(list) < l.limit(k) {
 			l.fails[k] = append(list, now)
@@ -89,5 +91,17 @@ func (l *connectLimiter) fail(keys ...string) {
 func (l *connectLimiter) reset(k string) {
 	l.mu.Lock()
 	delete(l.fails, k)
+	l.mu.Unlock()
+}
+
+// resetKey drops every address + key entry of the key fingerprint fp (after a successful pairing of that key).
+func (l *connectLimiter) resetKey(fp string) {
+	suffix := "|" + fp
+	l.mu.Lock()
+	for k := range l.fails {
+		if k[0] == 'k' && strings.HasSuffix(k, suffix) {
+			delete(l.fails, k)
+		}
+	}
 	l.mu.Unlock()
 }

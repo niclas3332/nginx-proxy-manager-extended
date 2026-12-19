@@ -54,6 +54,7 @@ const (
 	defaultBackoffMin   = time.Second
 	defaultBackoffMax   = time.Minute
 	defaultTouchEvery   = time.Minute
+	defaultResyncEvery  = 10 * time.Minute
 	defaultTickEvery    = 5 * time.Second
 	defaultHelloTimeout = 15 * time.Second
 	defaultStableAfter  = 30 * time.Second
@@ -107,6 +108,7 @@ type ControllerOptions struct {
 	TickEvery    time.Duration // outage evaluation; default 5 s
 	HelloTimeout time.Duration // wait for the first health report after connect; default 15 s
 	StableAfter  time.Duration // a connection up this long resets the reconnect backoff; default 30 s
+	ResyncEvery  time.Duration // peers push + reconcile again on a connected instance; default 10 min
 }
 
 // InstanceStatus is the live state of one instance.
@@ -153,6 +155,8 @@ type worker struct {
 	health     *Health
 	problems   map[string]string // check → detail
 	skipped    []string          // of the last reconcile
+	syncedAt   time.Time         // start of the last after-connect sync
+	syncFailed bool              // the last sync failed (reconcile error or first peers push)
 }
 
 // NewController returns a Controller; Run starts it.
@@ -181,6 +185,7 @@ func NewController(o ControllerOptions) *Controller {
 	def(&o.TickEvery, defaultTickEvery)
 	def(&o.HelloTimeout, defaultHelloTimeout)
 	def(&o.StableAfter, defaultStableAfter)
+	def(&o.ResyncEvery, defaultResyncEvery)
 
 	pc := &http.Client{}
 	if o.HTTPClient != nil {
@@ -438,6 +443,9 @@ func (c *Controller) serve(ctx context.Context, w *worker, conn *transport.Conn)
 			return true
 		case <-touch.C:
 			c.touch(ctx, w, version)
+			if c.resyncDue(w) {
+				startSync()
+			}
 		case h := <-healthCh:
 			c.applyHealth(w, h)
 			if h.Version != "" && h.Version != version {
@@ -478,10 +486,32 @@ func (c *Controller) setVersion(ctx context.Context, w *worker, version string) 
 	return due
 }
 
+// resyncDue reports whether the periodic re-sync is due: the instance is compatible and the last sync failed or is
+// older than ResyncEvery. It marks the sync as started, so a slow one is not started twice.
+func (c *Controller) resyncDue(w *worker) bool {
+	now := c.o.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !w.compatible || (!w.syncFailed && now.Sub(w.syncedAt) < c.o.ResyncEvery) {
+		return false
+	}
+	w.syncedAt = now
+	return true
+}
+
 func (c *Controller) afterConnect(ctx context.Context, w *worker, id string, push *peerPush, wg *sync.WaitGroup) {
-	c.pushPeers(push, w, id, wg)
+	c.mu.Lock()
+	w.syncedAt = c.o.Now()
+	c.mu.Unlock()
+	failed := !c.pushPeers(push, w, id, wg)
 	if err := c.Reconcile(ctx, id); err != nil && ctx.Err() == nil {
+		failed = true
 		c.o.Log.Warn("fleet: reconcile", "instance", c.instance(w).Name, "error", err)
+	}
+	if ctx.Err() == nil {
+		c.mu.Lock()
+		w.syncFailed = failed
+		c.mu.Unlock()
 	}
 }
 
@@ -711,13 +741,14 @@ type peerPush struct {
 // pushPeers sends the peer list (every instance, the receiver included) to the instance. A failed push is retried
 // in the background on wg (5 s, doubling up to 2 min) until one succeeds or the connection ends: an instance with
 // an old peer list refuses its new peers and dials removed ones. Pushes of one connection never overlap; a push
-// asked for while one runs or waits is folded into it (every attempt reads the current list).
-func (c *Controller) pushPeers(p *peerPush, w *worker, id string, wg *sync.WaitGroup) {
+// asked for while one runs or waits is folded into it (every attempt reads the current list). It reports whether the
+// first attempt succeeded (a folded call counts as success: the running push retries by itself).
+func (c *Controller) pushPeers(p *peerPush, w *worker, id string, wg *sync.WaitGroup) bool {
 	p.mu.Lock()
 	if p.running {
 		p.again = true
 		p.mu.Unlock()
-		return
+		return true
 	}
 	p.running, p.again = true, false
 	p.mu.Unlock()
@@ -749,7 +780,7 @@ func (c *Controller) pushPeers(p *peerPush, w *worker, id string, wg *sync.WaitG
 		}
 	}
 	if attempt() {
-		return
+		return true
 	}
 	wg.Add(1)
 	go func() {
@@ -770,6 +801,7 @@ func (c *Controller) pushPeers(p *peerPush, w *worker, id string, wg *sync.WaitG
 			}
 		}
 	}()
+	return false
 }
 
 // pushOnce sends the current peer list once.

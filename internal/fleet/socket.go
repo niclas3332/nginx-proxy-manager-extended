@@ -209,6 +209,9 @@ func (s *Socket) pair(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, "pair", err)
 		return
 	}
+	if k, _, _, _, perr := ssh.ParseAuthorizedKey([]byte(req.ControllerKey)); perr == nil {
+		s.conn.resetKey(Fingerprint(k))
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
 }
