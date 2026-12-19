@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches: [main, fleet-test]
     tags: ['v*.*.*']
   pull_request:
   workflow_dispatch:
@@ -192,11 +192,11 @@ jobs:
           path: web/test-results
           retention-days: 7
 
-  # image publishes the multi-arch image: pushes to main as :main and :<full sha>, tags vX.Y.Z as :X.Y.Z, :X.Y,
+  # image publishes the multi-arch image: pushes to main as :main and :<full sha> (branch fleet-test as :fleet-test), tags vX.Y.Z as :X.Y.Z, :X.Y,
   # :X (from 1.0 on) and :latest (prerelease tags vX.Y.Z-<pre> get :X.Y.Z-<pre> only).
   image:
     needs: [test, test-arm64, web, e2e]
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fleet-test' || startsWith(github.ref, 'refs/tags/v'))
     concurrency:
       group: image-${{ github.ref }}
       cancel-in-progress: false
@@ -237,6 +237,8 @@ jobs:
           tags: |
             type=raw,value=main,enable={{is_default_branch}}
             type=sha,format=long,prefix=,enable={{is_default_branch}}
+            type=raw,value=fleet-test,enable=${{ github.ref == 'refs/heads/fleet-test' }}
+            type=sha,format=long,prefix=,enable=${{ github.ref == 'refs/heads/fleet-test' }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
