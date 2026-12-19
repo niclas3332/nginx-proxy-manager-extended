@@ -1,16 +1,23 @@
-import { Plus, ShieldCheck } from "lucide-react";
+import { MoreHorizontal, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { useState } from "react";
 import { Link } from "react-router";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
 import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../components/ui/dropdown-menu";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
+import { toast } from "../../components/ui/toast";
 import { certState, type Certificate } from "../../lib/certs";
 import { cn } from "../../lib/cn";
 import { formatDateTime, formatRelative } from "../../lib/format";
+import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import { useCertificateList } from "./api";
+import { useDNSCredentials } from "../dns-credentials/api";
+import { useHosts } from "../hosts/api";
+import { useCertificateList, useDeleteCertificate } from "./api";
 import { CertStateBadge, SourceLabel } from "./parts";
 
 /** Problems first (failed, expired, expiring), then pending, then valid; by name within a group. */
@@ -42,7 +49,16 @@ function Expires({ cert, now }: { cert: Certificate; now: number }) {
 export function CertificatesPage() {
   const can = useCan();
   const certs = useCertificateList();
+  const hosts = useHosts();
+  const creds = useDNSCredentials();
+  const del = useDeleteCertificate();
+  const [deleting, setDeleting] = useState<Certificate | null>(null);
+  const remove = can("certs:delete");
   const now = certs.dataUpdatedAt;
+  // Hints that need the host and credential lists; while they load (or without permission) nothing is shown.
+  const unused = (c: Certificate) => hosts.data !== undefined && !hosts.data.some((h) => h.certificate_id === c.id);
+  const badLogin = (c: Certificate) =>
+    c.source === "acme" && c.challenge === "dns" ? creds.data?.find((d) => d.id === c.dns_credential_id && d.check.state === "invalid") : undefined;
   const addButton = can("certs:write") && (
     <Button asChild>
       <Link to="/certificates/new">
@@ -80,6 +96,11 @@ export function CertificatesPage() {
                 <TH className="hidden lg:table-cell">Issuer</TH>
                 <TH className="hidden sm:table-cell">Expires</TH>
                 <TH className="hidden xl:table-cell">Last error</TH>
+                {remove && (
+                  <TH>
+                    <span className="sr-only">Actions</span>
+                  </TH>
+                )}
               </tr>
             </THead>
             <TBody>
@@ -101,6 +122,16 @@ export function CertificatesPage() {
                     <TD>
                       <span className="flex flex-wrap items-center gap-1">
                         <CertStateBadge cert={c} now={now} />
+                        {badLogin(c) && (
+                          <Badge tone="danger" title={`The DNS credential "${badLogin(c)?.name}" does not work: this certificate cannot be renewed.`}>
+                            DNS login invalid
+                          </Badge>
+                        )}
+                        {unused(c) && (
+                          <Badge tone="neutral" title="No host uses this certificate. You can delete it.">
+                            Not used
+                          </Badge>
+                        )}
                         {c.staging && (
                           <Badge tone="warn" className="md:hidden" title="Test certificate: browsers show a warning">
                             Test
@@ -125,12 +156,51 @@ export function CertificatesPage() {
                         <span className="text-xs text-muted">–</span>
                       )}
                     </TD>
+                    {remove && (
+                      <TD className="w-10 pr-2 text-right">
+                        {unused(c) && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button variant="ghost" size="icon" className="relative z-10 size-8" aria-label={`Actions for ${c.name}`}>
+                                <MoreHorizontal aria-hidden />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              <DropdownMenuItem destructive onSelect={() => setDeleting(c)}>
+                                <Trash2 aria-hidden />
+                                Delete
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )}
+                      </TD>
+                    )}
                   </TR>
                 ))}
             </TBody>
           </Table>
         )}
       </QueryState>
+      <ConfirmDialog
+        open={deleting !== null}
+        onOpenChange={(o) => {
+          if (!o) {
+            setDeleting(null);
+            del.reset();
+          }
+        }}
+        title={`Delete certificate "${deleting?.name ?? ""}"?`}
+        description="No host uses it. The certificate and its key are deleted; this cannot be undone."
+        confirmLabel="Delete certificate"
+        destructive
+        pending={del.isPending}
+        problem={del.error ? toProblem(del.error) : null}
+        onConfirm={async () => {
+          if (!deleting) return;
+          await del.mutateAsync(deleting.id);
+          toast({ title: "Certificate deleted", description: deleting.name });
+        }}
+      />
     </>
   );
 }

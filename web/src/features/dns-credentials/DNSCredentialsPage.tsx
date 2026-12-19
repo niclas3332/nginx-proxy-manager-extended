@@ -1,4 +1,4 @@
-import { FileKey2, FlaskConical, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowRightLeft, FileKey2, FlaskConical, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -15,6 +15,7 @@ import { useCertificateList, type Certificate } from "../certificates/api";
 import { useDeleteDNSCredential, useDNSCredentials, useDNSProviders, type DNSCredential } from "./api";
 import { CheckBadge, CheckSummary, TestCredentialDialog } from "./CredentialCheck";
 import { DNSCredentialDialog } from "./DNSCredentialDialog";
+import { MoveCertificatesDialog } from "./MoveCertificatesDialog";
 
 function UsedBy({ certs }: { certs: Certificate[] | undefined }) {
   if (!certs) return <span className="text-xs text-muted">–</span>;
@@ -53,6 +54,7 @@ export function DNSCredentialsPage() {
   const [editing, setEditing] = useState<DNSCredential | "new" | null>(null);
   const [deleting, setDeleting] = useState<DNSCredential | null>(null);
   const [testing, setTesting] = useState<DNSCredential | null>(null);
+  const [moving, setMoving] = useState<DNSCredential | null>(null);
   const write = can("certs:write", "*");
   const remove = can("certs:delete", "*");
   const providerName = (code: string) => providers.data?.find((p) => p.code === code)?.name ?? code;
@@ -155,6 +157,12 @@ export function DNSCredentialsPage() {
                                 Test
                               </DropdownMenuItem>
                             )}
+                            {write && (usersOf(c.id)?.length ?? 0) > 0 && (
+                              <DropdownMenuItem onSelect={() => setMoving(c)}>
+                                <ArrowRightLeft aria-hidden />
+                                Move certificates…
+                              </DropdownMenuItem>
+                            )}
                             {remove && (
                               <>
                                 {write && <DropdownMenuSeparator />}
@@ -181,6 +189,13 @@ export function DNSCredentialsPage() {
         credential={editedCredential}
       />
       <TestCredentialDialog credential={testing} onOpenChange={(o) => !o && setTesting(null)} />
+      <MoveCertificatesDialog
+        credential={moving}
+        certs={(moving && usersOf(moving.id)) || []}
+        credentials={creds.data ?? []}
+        providerName={providerName}
+        onOpenChange={(o) => !o && setMoving(null)}
+      />
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(o) => {
@@ -192,7 +207,7 @@ export function DNSCredentialsPage() {
         title={`Delete DNS credential "${deleting?.name ?? ""}"?`}
         description={
           deletingUsers && deletingUsers.length > 0
-            ? `Used by ${deletingUsers.map((c) => c.name).join(", ")}. Switch these certificates to another credential first.`
+            ? `Used by ${deletingUsers.map((c) => c.name).join(", ")}. Move these certificates to another credential first (Move certificates… in the menu of this row).`
             : "No certificate uses it. The stored values are deleted; this cannot be undone."
         }
         confirmLabel="Delete DNS credential"

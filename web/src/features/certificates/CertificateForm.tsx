@@ -18,7 +18,9 @@ import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
 import { DNSCredentialDialog } from "../dns-credentials/DNSCredentialDialog";
 import { useDNSCredentials, useDNSProviders } from "../dns-credentials/api";
-import { saveCertificate, type Certificate, type CertificateInput } from "./api";
+import { saveCertificate, useCertificateList, type Certificate, type CertificateInput } from "./api";
+
+const credStateText = { ok: "works", invalid: "does not work", untested: "not tested" } as const;
 
 export type Source = "acme" | "custom";
 
@@ -266,6 +268,7 @@ export function CertificateForm({
   const [domains, challenge, upload] = useWatch({ control: form.control, name: ["domains", "challenge", "upload"] });
   const creds = useDNSCredentials();
   const providers = useDNSProviders();
+  const allCerts = useCertificateList(challenge === "dns");
   const [addCred, setAddCred] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   // "Looks good" holds only for the values that were checked: any edit makes it stale.
@@ -310,11 +313,20 @@ export function CertificateForm({
       () => requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()),
     );
 
-  const credOptions = (creds.data ?? []).map((c) => ({
-    value: c.id,
-    label: c.name,
-    description: providers.data?.find((p) => p.code === c.provider)?.name ?? c.provider,
-  }));
+  // Working logins first; each option says whether the login works and which other certificates use it.
+  const stateRank = { ok: 0, untested: 1, invalid: 2 } as const;
+  const credOptions = [...(creds.data ?? [])]
+    .sort((a, b) => stateRank[a.check.state] - stateRank[b.check.state] || a.name.localeCompare(b.name))
+    .map((c) => {
+      const others = (allCerts.data ?? []).filter((x) => x.dns_credential_id === c.id && x.id !== id).map((x) => x.name);
+      const used =
+        others.length === 0 ? "not used by other certificates" : `also used by ${others.slice(0, 3).join(", ")}${others.length > 3 ? ` +${others.length - 3}` : ""}`;
+      return {
+        value: c.id,
+        label: c.name,
+        description: [providers.data?.find((p) => p.code === c.provider)?.name ?? c.provider, credStateText[c.check.state], used].join(" · "),
+      };
+    });
 
   return (
     <form
@@ -405,32 +417,39 @@ export function CertificateForm({
                   name="dns_credential_id"
                   rules={{ validate: (v, all) => all.challenge !== "dns" || v !== "" || "Choose a DNS credential." }}
                   render={({ field }) => (
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
-                      <FormField
-                        label="DNS credential"
-                        required
-                        className="min-w-0 flex-1"
-                        error={err("dns_credential_id")}
-                        help={
-                          creds.isError
-                            ? "You may not list DNS credentials."
-                            : credOptions.length === 0
-                              ? "No DNS credential yet: add the login of the company that hosts your domain's DNS."
-                              : "The login npme uses to create the TXT record."
-                        }
-                      >
-                        <Select
-                          value={field.value}
-                          onValueChange={field.onChange}
-                          options={credOptions}
-                          placeholder={creds.isPending ? "Loading…" : "Choose a DNS credential"}
-                        />
-                      </FormField>
-                      {can("certs:write") && (
-                        <Button variant="secondary" className="sm:mt-7" onClick={() => setAddCred(true)}>
-                          <Plus aria-hidden />
-                          Add DNS credential
-                        </Button>
+                    <div className="space-y-1.5">
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+                        <FormField
+                          label="DNS credential"
+                          required
+                          className="min-w-0 flex-1"
+                          error={err("dns_credential_id")}
+                          help={
+                            creds.isError
+                              ? "You may not list DNS credentials."
+                              : credOptions.length === 0
+                                ? "No DNS credential yet: add the login of the company that hosts your domain's DNS."
+                                : "The login npme uses to create the TXT record."
+                          }
+                        >
+                          <Select
+                            value={field.value}
+                            onValueChange={field.onChange}
+                            options={credOptions}
+                            placeholder={creds.isPending ? "Loading…" : "Choose a DNS credential"}
+                          />
+                        </FormField>
+                        {can("certs:write") && (
+                          <Button variant="secondary" className="sm:mt-7" onClick={() => setAddCred(true)}>
+                            <Plus aria-hidden />
+                            Add DNS credential
+                          </Button>
+                        )}
+                      </div>
+                      {creds.data?.find((c) => c.id === field.value)?.check.state === "invalid" && (
+                        <p role="alert" className="text-[13px] text-danger">
+                          This login did not work at its last test: orders with it fail. Choose another one or fix it on the DNS credentials page.
+                        </p>
                       )}
                     </div>
                   )}

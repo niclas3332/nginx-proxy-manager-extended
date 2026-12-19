@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Certificates
+
+- The certificate list marks certificates whose DNS credential does not work ("DNS login invalid") and certificates no host uses ("Not used"); an unused certificate can be deleted from the list.
+- The certificate page shows the state of its DNS credential. The DNS credential choice shows for each login whether it works and which other certificates use it, and warns when the chosen one does not work.
+- DNS credentials: "Move certificates…" switches every certificate of a credential to another one (each is ordered again with the new login), so the old credential can be deleted.
+
 ## [1.1.0] - 2026-12-19
 
 ### Security scanning

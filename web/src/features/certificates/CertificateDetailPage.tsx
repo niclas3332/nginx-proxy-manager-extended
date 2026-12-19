@@ -16,6 +16,7 @@ import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { useDNSCredentials } from "../dns-credentials/api";
+import { CheckBadge } from "../dns-credentials/CredentialCheck";
 import { useHosts, type Host } from "../hosts/api";
 import { useCertificate, useDeleteCertificate, useRenewCertificate } from "./api";
 import { CertificateForm, type Source } from "./CertificateForm";
@@ -230,7 +231,7 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
             </p>
             <p className="mt-0.5 text-[13px] text-muted">
               {cred.check.checked_at ? `Tested ${formatDateTime(cred.check.checked_at)}. ` : ""}
-              Fix the values on the{" "}
+              Choose a working DNS credential under Edit below, or fix the values on the{" "}
               <Link to="/dns-credentials" className="text-accent underline-offset-2 hover:underline">
                 DNS credentials
               </Link>{" "}
@@ -269,9 +270,12 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
               {acme && cert.challenge === "dns" && (
                 <Row label="DNS credential">
                   {cred ? (
-                    <Link to="/dns-credentials" className="text-accent underline-offset-2 hover:underline">
-                      {cred.name}
-                    </Link>
+                    <span className="inline-flex flex-wrap items-center gap-2">
+                      <Link to="/dns-credentials" className="text-accent underline-offset-2 hover:underline">
+                        {cred.name}
+                      </Link>
+                      <CheckBadge check={cred.check} />
+                    </span>
                   ) : (
                     <span className="text-muted">{cert.dns_credential_id || "–"}</span>
                   )}
