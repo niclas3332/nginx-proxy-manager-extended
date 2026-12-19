@@ -15,6 +15,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -441,6 +442,7 @@ type ShareApplier struct {
 
 	stateMu  sync.Mutex
 	selfName func(ctx context.Context) string
+	selfID   func() string
 	skipped  []string // of the last Apply
 }
 
@@ -458,25 +460,57 @@ func NewShareApplier(o ShareApplierOptions) *ShareApplier {
 	return a
 }
 
-func (a *ShareApplier) setSelfName(fn func(ctx context.Context) string) {
+func (a *ShareApplier) setSelf(name func(ctx context.Context) string, id func() string) {
 	a.stateMu.Lock()
-	a.selfName = fn
+	a.selfName, a.selfID = name, id
 	a.stateMu.Unlock()
 }
 
-// pushPath is the link of pushes through a copied webpush channel: the instance on the controller's Fleet page.
-func (a *ShareApplier) pushPath(ctx context.Context) string {
+// pushPath is the link of pushes through a copied webpush channel: the event's page on this instance in the
+// controller's UI (pushLink), or the instance on the controller's Fleet page while its ID is not known.
+func (a *ShareApplier) pushPath(ctx context.Context, eventPath string) string {
 	a.stateMu.Lock()
-	fn := a.selfName
+	nameFn, idFn := a.selfName, a.selfID
 	a.stateMu.Unlock()
+	if idFn != nil {
+		if id := idFn(); id != "" {
+			return pushLink(id, eventPath)
+		}
+	}
 	name := ""
-	if fn != nil {
-		name = fn(ctx)
+	if nameFn != nil {
+		name = nameFn(ctx)
 	}
 	if name == "" {
 		return "/fleet"
 	}
 	return "/fleet?instance=" + url.QueryEscape(name)
+}
+
+// detailRoute matches the controller UI's detail pages that it also serves under /i/<instance> (web router
+// detailRoutes); list pages read the instance from ?instance= instead.
+var detailRoute = regexp.MustCompile(`^/(?:hosts/[^/]+|access-lists/[^/]+|sites/[^/]+(?:/(?:deploy|git|settings))?|` +
+	`apps/[^/]+(?:/(?:logs|versions|env|resources|git|settings))?|builds/[^/]+|certificates/[^/]+|` +
+	`uptime/monitors/[^/]+(?:/edit)?)$`)
+
+// pushLink is the controller UI path of eventPath on instance id: /i/<id><eventPath> for a detail page, else
+// eventPath with instance=<id> added to its query; an empty or unusable path opens /fleet.
+func pushLink(id, eventPath string) string {
+	if eventPath == "" || !strings.HasPrefix(eventPath, "/") || strings.HasPrefix(eventPath, "//") {
+		return "/fleet"
+	}
+	u, err := url.Parse(eventPath)
+	if err != nil {
+		return "/fleet"
+	}
+	if detailRoute.MatchString(u.Path) && u.Path != "/apps/runtimes" && u.Path != "/apps/protections" {
+		return "/i/" + url.PathEscape(id) + eventPath
+	}
+	if u.RawQuery != "" {
+		u.RawQuery += "&"
+	}
+	u.RawQuery += "instance=" + url.QueryEscape(id)
+	return u.String()
 }
 
 // IsManaged reports whether the notify object is a copy of the controller (notify.Service.SetManagedCheck). A

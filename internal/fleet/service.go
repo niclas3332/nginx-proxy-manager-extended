@@ -54,8 +54,10 @@ type ServiceOptions struct {
 	Member     *Member
 	Socket     *Socket
 	Shares     *ShareApplier
-	Audit      *audit.Logger
-	Now        func() time.Time
+	// Notices collects the cached lists changed on this instance (the member sends them to the controller).
+	Notices *Notices
+	Audit   *audit.Logger
+	Now     func() time.Time
 	// AdminHost returns the first domain of the enabled admin host with a valid, unexpired certificate.
 	AdminHost func(ctx context.Context) (domain string, ok bool, err error)
 }
@@ -80,6 +82,9 @@ func (s *Service) Controller() *Controller { return s.o.Controller }
 
 // Member returns the managed side (may be nil).
 func (s *Service) Member() *Member { return s.o.Member }
+
+// Notices returns the change collector of this instance (may be nil).
+func (s *Service) Notices() *Notices { return s.o.Notices }
 
 // Socket returns the fleet socket (may be nil).
 func (s *Service) Socket() *Socket { return s.o.Socket }

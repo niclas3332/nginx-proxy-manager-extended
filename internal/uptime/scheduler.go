@@ -253,7 +253,7 @@ func (s *scheduler) setHostDisabled(ids map[string]bool) {
 func (s *scheduler) applyPause(e *entry, now time.Time) {
 	switch {
 	case e.paused() && e.st.State != StatePaused:
-		r := record{}
+		r := record{Paused: true}
 		if e.st.IncidentID != "" {
 			r.CloseID = e.st.IncidentID
 			r.Resolve = [][2]string{{downType(e.m), e.m.ID}}
@@ -266,7 +266,7 @@ func (s *scheduler) applyPause(e *entry, now time.Time) {
 		e.st = monitorState{State: StatePending, Since: now}
 		e.next, e.grid = s.firstRun(now, e.m.Interval), time.Time{}
 		e.syncState()
-		s.queue(record{Monitor: e.m})
+		s.queue(record{Monitor: e.m, Paused: true})
 	}
 }
 

@@ -12,12 +12,18 @@ type Health struct {
 	AppsMode         bool   `json:"apps_mode"`
 }
 
-// NoticeHealth is the type of a health line on the notice channel.
-const NoticeHealth = "health"
+// Types of the lines on the notice channel.
+const (
+	// NoticeHealth carries a health report.
+	NoticeHealth = "health"
+	// NoticeChanged names the cached lists (operation IDs) that changed on the instance.
+	NoticeChanged = "changed"
+)
 
 // Notice is one JSON line on the notice channel (transport.ChanNotice) that a managed instance opens to the
 // controller. Lines of an unknown type are ignored.
 type Notice struct {
-	Type   string  `json:"type"`
-	Health *Health `json:"health,omitempty"`
+	Type       string   `json:"type"`
+	Health     *Health  `json:"health,omitempty"`
+	Operations []string `json:"operations,omitempty"`
 }

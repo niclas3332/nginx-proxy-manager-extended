@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -105,6 +106,8 @@ type Service struct {
 	checks chan string
 	testMu sync.Mutex
 	tests  []time.Time // manual tests of the last minute
+	// onChange is called after an order or renewal ended (SetOnChange)
+	onChange atomic.Pointer[func()]
 }
 
 func NewService(s *store.Store, repo *Repo, iss Issuer, certsDir string, rl Reloader, a *audit.Logger, now func() time.Time) *Service {
@@ -120,6 +123,22 @@ func (s *Service) SetLogger(l *slog.Logger) { s.log = l }
 
 // SetEvents sets the publisher of failed-order events (default events.Nop). Call it before the service is used.
 func (s *Service) SetEvents(p events.Publisher) { s.ev = p }
+
+// SetOnChange sets fn, called without a lock of the service after an order or renewal ended (success or failure).
+// fn must not block. nil removes it.
+func (s *Service) SetOnChange(fn func()) {
+	if fn == nil {
+		s.onChange.Store(nil)
+		return
+	}
+	s.onChange.Store(&fn)
+}
+
+func (s *Service) changed() {
+	if fn := s.onChange.Load(); fn != nil {
+		(*fn)()
+	}
+}
 
 func (s *Service) stamp() time.Time { return time.UnixMilli(s.now().UnixMilli()).UTC() }
 
@@ -698,6 +717,7 @@ func (s *Service) order(ctx context.Context, c Certificate) {
 		}
 		if err == nil {
 			s.mu.Unlock()
+			s.changed()
 			action := "certificate.renewed"
 			if !cur.Ready() {
 				action = "certificate.issued"
@@ -722,6 +742,8 @@ func (s *Service) order(ctx context.Context, c Certificate) {
 	s.mu.Unlock()
 	if uerr != nil {
 		s.log.Error("saving the failed order failed", "certificate", c.ID, "error", uerr)
+	} else {
+		s.changed()
 	}
 	s.log.Warn("certificate order failed", "certificate", c.ID, "failures", cur.Failures, "next_attempt_at", cur.NextAttemptAt, "error", msg)
 	s.publishOrderFailed(ctx, cur, msg)

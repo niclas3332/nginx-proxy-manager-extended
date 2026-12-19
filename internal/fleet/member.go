@@ -73,6 +73,8 @@ type MemberOptions struct {
 	HTTPClient *http.Client
 	// Shares keeps the copies of the controller's shared objects; nil = /fleet/shares answers 404.
 	Shares *ShareApplier
+	// Notices collects the cached lists that changed here; the notice channel sends them as changed lines. nil = none.
+	Notices *Notices
 
 	OfflineDelay   time.Duration // before fleet.controller_offline; default 3 min
 	HeartbeatEvery time.Duration // peer heartbeats; default 15 s
@@ -175,7 +177,7 @@ func NewMember(o MemberOptions) *Member {
 	m.mux.HandleFunc("PUT /fleet/peers", m.putPeers)
 	m.mux.HandleFunc("POST /fleet/leave", m.leave)
 	if o.Shares != nil {
-		o.Shares.setSelfName(m.selfName)
+		o.Shares.setSelf(m.selfName, m.SelfID)
 		m.mux.HandleFunc("GET /fleet/shares", m.getShares)
 		m.mux.HandleFunc("PUT /fleet/shares", m.putShares)
 	}
@@ -197,6 +199,13 @@ func (m *Member) selfName(ctx context.Context) string {
 		return m.o.Name(ctx)
 	}
 	return ""
+}
+
+// SelfID is this instance's ID in the controller's peer list ("" until the controller sent a list naming it).
+func (m *Member) SelfID() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.selfID
 }
 
 // SetAPI sets the REST handler for requests from the controller.
@@ -652,8 +661,8 @@ func (m *Member) health(ctx context.Context) Health {
 }
 
 // sendHealth opens the notice channel, sends one health report at once (the controller waits for it to
-// learn the version) and then one every HealthEvery and on every change. A failed write closes the
-// connection, so the controller reconnects.
+// learn the version) and then one every HealthEvery and on every change, and a changed line for every batch of
+// MemberOptions.Notices. A failed write closes the connection, so the controller reconnects.
 func (m *Member) sendHealth(ctx context.Context, conn *transport.Conn) {
 	octx, cancel := context.WithTimeout(ctx, noticeOpenTimeout)
 	nc, err := conn.Open(octx, transport.ChanNotice)
@@ -666,8 +675,8 @@ func (m *Member) sendHealth(ctx context.Context, conn *transport.Conn) {
 		return
 	}
 	defer nc.Close()
-	send := func(h Health) error {
-		b, err := json.Marshal(Notice{Type: NoticeHealth, Health: &h})
+	write := func(n Notice) error {
+		b, err := json.Marshal(n)
 		if err != nil {
 			return err
 		}
@@ -675,6 +684,11 @@ func (m *Member) sendHealth(ctx context.Context, conn *transport.Conn) {
 		_, err = nc.Write(append(b, '\n'))
 		_ = nc.SetWriteDeadline(time.Time{})
 		return err
+	}
+	send := func(h Health) error { return write(Notice{Type: NoticeHealth, Health: &h}) }
+	var notices <-chan struct{}
+	if m.o.Notices != nil {
+		notices = m.o.Notices.C()
 	}
 	last := m.health(ctx)
 	if err := send(last); err != nil {
@@ -690,6 +704,19 @@ func (m *Member) sendHealth(ctx context.Context, conn *transport.Conn) {
 			return
 		case <-conn.Done():
 			return
+		case <-notices:
+			ops := m.o.Notices.Take()
+			if len(ops) == 0 {
+				continue
+			}
+			if err := write(Notice{Type: NoticeChanged, Operations: ops}); err != nil {
+				if ctx.Err() == nil {
+					m.o.Log.Warn("fleet: change notice to the controller failed", "error", err)
+					_ = conn.Close()
+				}
+				return
+			}
+			continue
 		case <-t.C:
 		}
 		h := m.health(ctx)

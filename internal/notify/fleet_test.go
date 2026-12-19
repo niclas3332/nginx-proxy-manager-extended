@@ -139,7 +139,7 @@ func TestWebPushChannelVAPID(t *testing.T) {
 		env := &sendEnv{HTTP: hc, Now: time.Now, push: &pushEnv{
 			keys:      func(context.Context) (vapidKeys, error) { return own, nil },
 			subject:   func(context.Context) string { return "" },
-			fleetPath: func(context.Context) string { return "/fleet?instance=edge" },
+			fleetPath: func(_ context.Context, p string) string { return "/i/edge" + p },
 			repo:      repo, db: s.DB, log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		}}
 		stored, err := repo.GetChannel(ctx, s.DB, ch.ID, true)
@@ -155,7 +155,7 @@ func TestWebPushChannelVAPID(t *testing.T) {
 		if !ok || k != ctrl.PublicKey() || k == own.PublicKey() {
 			t.Fatalf("authorization %q: want k=%s", authHdr, ctrl.PublicKey())
 		}
-		if p := string(decryptPush(t, body, uaPriv, auth)); !strings.Contains(p, `"path":"/fleet?instance=edge"`) {
+		if p := string(decryptPush(t, body, uaPriv, auth)); !strings.Contains(p, `"path":"/i/edge/certs"`) {
 			t.Fatalf("payload %s", p)
 		}
 	})

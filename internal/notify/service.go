@@ -117,7 +117,7 @@ type Service struct {
 	fleetMu  sync.RWMutex // fleet hooks (fleet.go)
 	onChange func()
 	managed  func(ctx context.Context, kind, id string) bool
-	pushPath func(ctx context.Context) string
+	pushPath func(ctx context.Context, eventPath string) string
 
 	resolvedMu sync.Mutex
 	resolved   map[string]time.Time // "<fleet.* type>\x00<key>" → time of the last resolve (memory only, 24 h)

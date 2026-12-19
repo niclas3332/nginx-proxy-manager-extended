@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
@@ -28,6 +29,7 @@ type record struct {
 	Open     *Incident // wentDown
 	CloseID  string    // wentUp or paused; closed at Monitor.StateSince
 	NotifyID string    // flap guard expired for an open incident
+	Paused   bool      // the monitor was paused or resumed
 	Publish  []events.Event
 	Resolve  [][2]string // (type, key) pairs, called before Publish
 }
@@ -44,6 +46,8 @@ type writer struct {
 	pub     events.Publisher
 	metrics *metrics.Metrics // nil in tests
 	log     *slog.Logger
+	// onChange is called after a commit that opened or closed an incident or paused or resumed a monitor
+	onChange atomic.Pointer[func()]
 
 	// owned by the run goroutine
 	batch    []record
@@ -212,6 +216,13 @@ func (w *writer) store(ctx context.Context, recs []record) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	changed := false
+	for _, r := range kept {
+		changed = changed || r.Open != nil || r.CloseID != "" || r.Paused
+	}
+	if fn := w.onChange.Load(); changed && fn != nil {
+		(*fn)()
 	}
 	for _, r := range kept {
 		for _, k := range r.Resolve {

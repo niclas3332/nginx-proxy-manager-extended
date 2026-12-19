@@ -516,6 +516,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	sitesSvc.SetBeforeDelete(buildsSvc.BeforeTargetDelete)
 	appsSvc.SetBeforeDelete(buildsSvc.BeforeTargetDelete)
 	appsSvc.SetBuildGuard(buildsSvc.CancelForMemory)
+	fleetChangeHooks(fleetSvc.Notices(), up, certsSvc, buildsSvc, scan, errs)
 	if err := buildsSvc.Load(ctx); err != nil {
 		log.Error("git builds: files could not be prepared", "dir", buildsDir, "error", err)
 	}
@@ -783,6 +784,10 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		}
 	}
 	apiHandler, humaAPI := api.New(deps)
+	// Successful writes (REST, MCP and requests of the fleet controller) mark the cached lists they change; the
+	// member sends them to the controller as changed notices.
+	notices := fleetSvc.Notices()
+	apiHandler = notices.Middleware(apiHandler)
 	// requests of the fleet controller reach the REST API with the admin socket's body limit
 	fleetSvc.SetAPI(bodyLimit(apiHandler))
 	tools, err := mcpserver.BuildCatalog(humaAPI)
@@ -853,7 +858,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	statusSrv := newHTTPServer(securityHeaders(up.StatusHandler()))
 	// Hosts with a deploy endpoint proxy https://<domain>/api/deploy to this socket. Only a Bearer token counts there;
 	// its failed attempts have their own limiter, so a broken CI never locks the admin login.
-	deploySrv := newHTTPServer(securityHeaders(socketClientIP("deploy socket", api.DeployHandler(deps, auth.NewLoginLimiter(now)))))
+	deploySrv := newHTTPServer(securityHeaders(socketClientIP("deploy socket", notices.Middleware(api.DeployHandler(deps, auth.NewLoginLimiter(now))))))
 	// CrowdSec captcha page and AppSec checks (P18 g3a): only nginx connects (sockets 0600 in RunDir).
 	captchaSrv := newHTTPServer(csSvc.CaptchaHandler(nil))
 	appsecSrv := newHTTPServer(csSvc.AppSecHandler(nil))

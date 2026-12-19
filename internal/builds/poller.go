@@ -457,6 +457,7 @@ func (s *Service) runNext(ctx context.Context) bool {
 	s.running = act
 	s.mu.Unlock()
 	s.refreshStats(ctx)
+	s.changed()
 
 	s.execute(bctx, act, queuedSHA)
 	cancel(nil)
@@ -465,6 +466,7 @@ func (s *Service) runNext(ctx context.Context) bool {
 	s.mu.Unlock()
 	close(act.done)
 	s.refreshStats(ctx)
+	s.changed()
 	return true
 }
 

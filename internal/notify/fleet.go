@@ -75,8 +75,8 @@ func (s *Service) SetManagedCheck(fn func(ctx context.Context, kind, id string) 
 }
 
 // SetFleetPushPath sets fn, which returns the link path of pushes sent through a channel copied from the fleet
-// controller (the push opens the controller's UI, not this instance's).
-func (s *Service) SetFleetPushPath(fn func(ctx context.Context) string) {
+// controller (the push opens the controller's UI, not this instance's); eventPath is the event's own path.
+func (s *Service) SetFleetPushPath(fn func(ctx context.Context, eventPath string) string) {
 	s.fleetMu.Lock()
 	s.pushPath = fn
 	s.fleetMu.Unlock()
@@ -127,14 +127,14 @@ func (s *Service) guardMove(ctx context.Context, channelID, hash string) error {
 	return nil
 }
 
-func (s *Service) fleetPushPath(ctx context.Context) string {
+func (s *Service) fleetPushPath(ctx context.Context, eventPath string) string {
 	s.fleetMu.RLock()
 	fn := s.pushPath
 	s.fleetMu.RUnlock()
 	if fn == nil {
 		return ""
 	}
-	return fn(ctx)
+	return fn(ctx, eventPath)
 }
 
 // validateChannelFleet is validateChannel that also accepts FleetVAPIDSecret on a webpush channel when allow is

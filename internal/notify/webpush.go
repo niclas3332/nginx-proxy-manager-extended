@@ -185,8 +185,9 @@ func vapidAuthorization(endpoint string, k vapidKeys, subject string, now time.T
 type pushEnv struct {
 	keys    func(ctx context.Context) (vapidKeys, error) // cached after the first load
 	subject func(ctx context.Context) string
-	// fleetPath returns the link path of pushes through a channel copied from the fleet controller ("" = keep)
-	fleetPath func(ctx context.Context) string
+	// fleetPath returns the link path of pushes through a channel copied from the fleet controller for the event
+	// path ("" = keep)
+	fleetPath func(ctx context.Context, eventPath string) string
 	repo      *Repo
 	db        *sql.DB
 	log       *slog.Logger
@@ -258,7 +259,7 @@ func sendWebPush(ctx context.Context, env *sendEnv, ch Channel, m Message) error
 			return &SendError{Text: "cannot load VAPID key", Permanent: true}
 		}
 		if pe.fleetPath != nil {
-			if p := pe.fleetPath(ctx); p != "" {
+			if p := pe.fleetPath(ctx, m.Path); p != "" {
 				m.Path = p
 			}
 		}

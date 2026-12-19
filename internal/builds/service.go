@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -169,6 +170,8 @@ type active struct {
 
 // Service runs git sources: polling and webhooks, the build queue, branch and preview sync, events and metrics.
 type Service struct {
+	// onChange is called after a build was queued, started or ended (SetOnChange)
+	onChange  atomic.Pointer[func()]
 	st        *store.Store
 	repo      *Repo
 	hostsRepo *hosts.Repo
@@ -373,6 +376,22 @@ func (s *Service) Shutdown(ctx context.Context) {
 		case <-time.After(cancelWait):
 			s.log.Warn("a git build did not stop within 15 s", "build", act.b.ID)
 		}
+	}
+}
+
+// SetOnChange sets fn, called after a build was queued, started or ended. It may run while the service mutex is
+// held, so fn must not block and must not call the service. nil removes it.
+func (s *Service) SetOnChange(fn func()) {
+	if fn == nil {
+		s.onChange.Store(nil)
+		return
+	}
+	s.onChange.Store(&fn)
+}
+
+func (s *Service) changed() {
+	if fn := s.onChange.Load(); fn != nil {
+		(*fn)()
 	}
 }
 
@@ -1416,6 +1435,7 @@ func (s *Service) enqueue(ctx context.Context, src Source, branch, slug, sha, tr
 		s.buildMetric(o.TargetKind, StatusSuperseded, 0)
 	}
 	s.signal()
+	s.changed()
 	return b, nil
 }
 

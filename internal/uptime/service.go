@@ -122,6 +122,16 @@ func New(o Options) *Service {
 	}
 }
 
+// SetOnChange sets fn, called (without a lock of the service) after the writer stored an incident that opened or
+// closed or a monitor that was paused or resumed. fn must not block. nil removes it.
+func (s *Service) SetOnChange(fn func()) {
+	if fn == nil {
+		s.w.onChange.Store(nil)
+		return
+	}
+	s.w.onChange.Store(&fn)
+}
+
 // Run loads the monitors, starts the writer, reconciles the default checks with the stored hosts and runs the
 // scheduler, the reconciler and the hourly prune until ctx ends. A failed load or reconcile is tried again every
 // 30 s. It returns after the writer stored the queued records (Ruling 21).

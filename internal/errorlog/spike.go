@@ -287,6 +287,7 @@ func (s *Service) apply(ctx context.Context, st spikeStep, set Settings, minute 
 		h.incident, h.quiet, h.counted = &inc, 0, minute-1
 		mark(h, minute-int64(set.WindowMinutes), minute)
 		s.mu.Unlock()
+		s.changed()
 		s.o.Events.Resolve(events.SpikeEnded, st.host)
 		s.o.Events.Publish(spikeEvent(st.inc, st.ev, set.WindowMinutes, name, now))
 
@@ -305,6 +306,7 @@ func (s *Service) apply(ctx context.Context, st spikeStep, set Settings, minute 
 		h.incident, h.quiet, h.counted = nil, 0, 0
 		clear(h.causes)
 		s.mu.Unlock()
+		s.changed()
 		s.o.Events.Resolve(events.SpikeStarted, st.host)
 		s.o.Events.Publish(spikeEndedEvent(st.inc, name, now))
 

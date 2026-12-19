@@ -69,6 +69,8 @@ type Service struct {
 	openLoaded atomic.Bool
 
 	kick chan struct{} // the buffer reached storeBatch rows
+	// onChange is called after an incident opened or closed (SetOnChange)
+	onChange atomic.Pointer[func()]
 
 	mu     sync.Mutex
 	held   []heldRow              // 5xx access rows waiting for their error line, oldest first
@@ -423,4 +425,20 @@ func (s *Service) logError(msg string, err error) {
 		return
 	}
 	s.log.Error(msg, "error", err)
+}
+
+// SetOnChange sets fn, called without a lock of the service after an error incident opened or closed. fn must not
+// block. nil removes it.
+func (s *Service) SetOnChange(fn func()) {
+	if fn == nil {
+		s.onChange.Store(nil)
+		return
+	}
+	s.onChange.Store(&fn)
+}
+
+func (s *Service) changed() {
+	if fn := s.onChange.Load(); fn != nil {
+		(*fn)()
+	}
 }

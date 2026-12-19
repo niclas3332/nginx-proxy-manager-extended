@@ -13,11 +13,16 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/builds"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/version"
 )
 
@@ -60,11 +65,12 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	applier := fleet.NewShareApplier(fleet.ShareApplierOptions{
 		Repo: repo, Notify: d.notify, HostIDs: fleet.HostIDsFunc(d.proxy), Log: d.log,
 	})
+	notices := fleet.NewNotices(0)
 	member := fleet.NewMember(fleet.MemberOptions{
 		Repo: repo, Identity: d.identity, Tokens: d.tokens, WithPrincipal: api.WithInProcessPrincipal,
 		Events: d.notify, Audit: d.audit, Now: d.now, Log: d.log, Version: version.Version, Name: name,
 		AdminUserID: func(ctx context.Context) (string, error) { return adminUserID(ctx, d.store) },
-		Health:      d.health, Shares: applier, OfflineDelay: delay,
+		Health:      d.health, Shares: applier, OfflineDelay: delay, Notices: notices,
 	})
 	// The fleet socket may get a connection before Run has loaded the membership.
 	if err := member.Load(ctx); err != nil {
@@ -75,7 +81,7 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		Pair: member.Pair, Member: member,
 	})
 	svc = fleet.NewService(fleet.ServiceOptions{
-		Repo: repo, Identity: d.identity, Controller: ctrl, Member: member, Socket: sock, Shares: applier,
+		Repo: repo, Identity: d.identity, Controller: ctrl, Member: member, Socket: sock, Shares: applier, Notices: notices,
 		Audit: d.audit, Now: d.now, AdminHost: d.adminHost,
 	})
 	d.notify.SetOnChange(svc.SharesChanged)
@@ -87,6 +93,16 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	}
 	d.log.Info("fleet ready", "role", role, "host_key", fleet.Fingerprint(d.identity.PublicKey()))
 	return svc
+}
+
+// fleetChangeHooks marks the cached lists that background work changes (no REST write sees these changes). The
+// hooks only mark; Notices.Mark never blocks.
+func fleetChangeHooks(n *fleet.Notices, up *uptime.Service, c *certs.Service, b *builds.Service, sc *scanner.Service, errs *errorlog.Service) {
+	up.SetOnChange(func() { n.Mark("list-uptime-monitors") })
+	c.SetOnChange(func() { n.Mark("list-certificates") })
+	b.SetOnChange(func() { n.Mark("list-builds") })
+	sc.SetOnChange(func() { n.Mark("list-scanner-blocks") })
+	errs.SetOnChange(func() { n.Mark("list-error-incidents") })
 }
 
 // adminUserID returns the ID of the admin user (the first user, like npme reset-admin).

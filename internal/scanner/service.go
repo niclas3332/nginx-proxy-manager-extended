@@ -118,6 +118,8 @@ type Service struct {
 	// onSettings is called after a stored settings change (never under a lock; it must not block). Set once
 	// before Run and the API start (SetOnSettingsSaved).
 	onSettings func()
+	// onChange is called after a block was added or released (SetOnChange)
+	onChange atomic.Pointer[func()]
 
 	queue chan Suspect
 	// recheck (capacity 1) tells Run that the never-block set changed: SetHosts and UpdateSettings send without waiting.
@@ -284,6 +286,22 @@ func (s *Service) SetHosts(st hosts.State) {
 // SetOnSettingsSaved sets f, called after every stored settings change without a lock held (CrowdSec re-applies
 // the never-block set with it). f must not block. Call it before Run and before the API serves requests.
 func (s *Service) SetOnSettingsSaved(f func()) { s.onSettings = f }
+
+// SetOnChange sets fn, called after a block was added or released. It may run while opMu is held, so fn must not
+// block and must not call the service. nil removes it.
+func (s *Service) SetOnChange(fn func()) {
+	if fn == nil {
+		s.onChange.Store(nil)
+		return
+	}
+	s.onChange.Store(&fn)
+}
+
+func (s *Service) changed() {
+	if fn := s.onChange.Load(); fn != nil {
+		(*fn)()
+	}
+}
 
 // signalRecheck tells Run to release the active blocks inside the never-block set. It never waits.
 func (s *Service) signalRecheck() {
@@ -490,6 +508,7 @@ func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 		s.logError("scanner: creating block files failed", err)
 	}
 	s.m.ScannerBlock("auto")
+	s.changed()
 	if s.o.Alerts != nil {
 		t := net
 		if !t.IsValid() {
@@ -635,6 +654,9 @@ func (s *Service) release(ctx context.Context, due []rel, now time.Time, by, err
 	if nets {
 		// an allow-list change is an admin's change: apply it without the reload gap; expiries can wait
 		s.pushNets(by == releasedByAllowList)
+	}
+	if n > 0 {
+		s.changed()
 	}
 	return n, ok
 }
@@ -902,6 +924,7 @@ func (s *Service) Block(ctx context.Context, actor authz.Principal, ip string, i
 		s.m.ScannerBlock("manual")
 	}
 	s.opMu.Unlock()
+	s.changed()
 	s.audit(ctx, actor, ip, "scanner.ip_blocked", b.ID, map[string]any{
 		"ip": b.Target(), "duration_minutes": in.DurationMinutes, "note": in.Note, "replaced": replaced,
 	})
@@ -949,6 +972,7 @@ func (s *Service) Unblock(ctx context.Context, actor authz.Principal, ip, id str
 		s.logError("scanner: removing block files failed", err)
 	}
 	s.opMu.Unlock()
+	s.changed()
 	s.audit(ctx, actor, ip, "scanner.ip_unblocked", b.ID, map[string]any{"ip": b.Target(), "reason": b.Reason})
 	return b, nil
 }
