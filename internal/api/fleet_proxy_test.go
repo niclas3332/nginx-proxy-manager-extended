@@ -27,8 +27,10 @@ const proxyHosts = "/api/v1/fleet/instances/i1/api/v1/hosts"
 func TestFleetProxyCSRF(t *testing.T) {
 	f := newFixture(t)
 	cookie := f.sessionCookie(t)
-	if rec := f.do("POST", proxyHosts, `{}`, nil, cookie); rec.Code != 403 || decode(t, rec)["code"] != "csrf_header_missing" {
-		t.Fatalf("cookie POST without header: %d %s", rec.Code, rec.Body)
+	for _, m := range []string{"POST", "PATCH", "DELETE", "OPTIONS"} {
+		if rec := f.do(m, proxyHosts, `{}`, nil, cookie); rec.Code != 403 || decode(t, rec)["code"] != "csrf_header_missing" {
+			t.Fatalf("cookie %s without header: %d %s", m, rec.Code, rec.Body)
+		}
 	}
 	if rec := f.do("GET", proxyHosts, "", nil, ""); rec.Code != 401 || decode(t, rec)["code"] != "unauthenticated" {
 		t.Fatalf("without credentials: %d %s", rec.Code, rec.Body)
@@ -89,9 +91,18 @@ func TestFleetProxyForwards(t *testing.T) {
 			_, _ = io.WriteString(w, "data: 1\n\n")
 			w.(http.Flusher).Flush()
 			<-r.Context().Done()
+		case "/api/v1/evil":
+			for k, v := range map[string]string{"Content-Type": "text/html", "Set-Cookie": "x=1", "Content-Security-Policy": "*",
+				"X-Accel-Redirect": "/internal", "Location": "https://other.example/", "Access-Control-Allow-Origin": "*",
+				"X-Content-Type-Options": "x", "Cache-Control": "public", "Content-Disposition": "inline",
+				"Strict-Transport-Security": "max-age=1", "X-NPME-Fleet-Actor": "x", "ETag": `"e"`} {
+				w.Header().Set(k, v)
+			}
+			w.WriteHeader(http.StatusFound)
+			_, _ = io.WriteString(w, "<script>alert(1)</script>")
 		default:
+			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Set-Cookie", "x=1")
-			w.Header().Set("X-Instance", "1")
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{"path":"`+r.URL.EscapedPath()+`"}`)
 		}
@@ -138,9 +149,23 @@ func TestFleetProxyForwards(t *testing.T) {
 	bearer := map[string]string{"Authorization": "Bearer " + tok}
 	base := "/api/v1/fleet/instances/" + inst.ID + "/api/v1/"
 	rec := f.do("POST", base+"hosts/a%2Fb?x=1", `{}`, bearer, "")
-	if rec.Code != 201 || rec.Body.String() != `{"path":"/api/v1/hosts/a%2Fb"}` || rec.Header().Get("X-Instance") != "1" ||
+	if rec.Code != 201 || rec.Body.String() != `{"path":"/api/v1/hosts/a%2Fb"}` || rec.Header().Get("Content-Type") != "application/json" ||
 		rec.Header().Get("Set-Cookie") != "" {
 		t.Fatalf("write: %d %v %s", rec.Code, rec.Header(), rec.Body)
+	}
+
+	// a compromised instance cannot serve a page, set cookies or steer nginx on the controller's origin
+	rec = f.do("GET", base+"evil", "", bearer, "")
+	got := rec.Header()
+	if rec.Code != http.StatusFound || got.Get("Content-Type") != "application/octet-stream" || got.Get("Content-Disposition") != "attachment" ||
+		got.Get("Content-Security-Policy") != "default-src 'none'; sandbox" || got.Get("X-Content-Type-Options") != "nosniff" ||
+		got.Get("Cache-Control") != "no-store" || got.Get("ETag") != `"e"` {
+		t.Fatalf("evil answer: %d %v", rec.Code, got)
+	}
+	for _, k := range []string{"Set-Cookie", "X-Accel-Redirect", "Location", "Access-Control-Allow-Origin", "Strict-Transport-Security", "X-Npme-Fleet-Actor"} {
+		if v := got.Values(k); len(v) > 0 {
+			t.Errorf("instance header %s reached the browser: %v", k, v)
+		}
 	}
 
 	// an event stream ends at the next check after the token is revoked

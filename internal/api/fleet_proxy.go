@@ -18,7 +18,43 @@ const (
 	fleetProxyPattern = "/api/v1/fleet/instances/{id}/api/v1/{rest...}"
 	fleetProxyPrefix  = "/api/v1/fleet/instances/"
 	fleetProxyChunk   = 32 << 10
+	proxyCSP          = "default-src 'none'; sandbox"
 )
+
+// proxyTypes are the content types an instance answer keeps (the API's own types); any other type, or none, is sent
+// as application/octet-stream attachment.
+var proxyTypes = map[string]bool{
+	"application/json": true, "application/problem+json": true, "text/event-stream": true, "text/csv": true, "text/plain": true,
+}
+
+// copyAnswerHeaders copies the allowed headers of an instance answer to dst: Content-Type (allowed types only),
+// Content-Disposition (attachment only), Content-Length, ETag, Last-Modified, Retry-After and Allow. Everything else
+// (Set-Cookie, Location, CSP, CORS, HSTS, X-Accel-*, X-NPME-*, WWW-Authenticate, hop-by-hop headers, caching) is
+// dropped; the controller's own security headers stay. It reports whether the answer is an event stream.
+func copyAnswerHeaders(dst, src http.Header) (sse bool) {
+	mt, _, err := mime.ParseMediaType(src.Get("Content-Type"))
+	if err == nil && proxyTypes[mt] {
+		dst.Set("Content-Type", src.Get("Content-Type"))
+		if cd := src.Get("Content-Disposition"); cd != "" {
+			if dt, _, err := mime.ParseMediaType(cd); err == nil && dt == "attachment" {
+				dst.Set("Content-Disposition", cd)
+			}
+		}
+	} else {
+		dst.Set("Content-Type", "application/octet-stream")
+		dst.Set("Content-Disposition", "attachment")
+	}
+	for _, k := range []string{"Content-Length", "ETag", "Last-Modified", "Retry-After", "Allow"} {
+		if v := src.Get(k); v != "" {
+			dst.Set(k, v)
+		}
+	}
+	dst.Set("Cache-Control", "no-store")
+	if mt == "text/event-stream" || mt == "text/csv" {
+		dst.Set("X-Accel-Buffering", "no")
+	}
+	return mt == "text/event-stream" && proxyTypes[mt]
+}
 
 // fleetProxy forwards a request of a signed-in controller user to an instance of the fleet: the instance runs it
 // with its fleet token cut down to the scopes the caller holds on all resources here (authz.GlobalScopes). It is a
@@ -27,12 +63,17 @@ const (
 // cookie requests that are not GET or HEAD. A fleet principal (a controller acting on this instance) cannot use it,
 // and no path under the instance's /api/v1/fleet can be reached through it (no chaining, no fleet settings).
 //
-// The answer of the instance passes through unchanged (status, headers without hop-by-hop headers and
-// Set-Cookie, body in 32 KiB chunks with a 30 s write deadline each and a flush). An event stream is checked
+// The answer of the instance passes through with its status and body (32 KiB chunks with a 30 s write deadline
+// each and a flush), but only with the headers copyAnswerHeaders allows; every proxied answer carries
+// "Content-Security-Policy: default-src 'none'; sandbox" and nosniff, so a compromised instance cannot run script
+// in the controller's origin. A redirect passes its status without Location (the API never redirects). An event stream is checked
 // every 15 s: when the caller's session or token is gone it ends. A 2xx answer to a write first refreshes the
 // cached lists of the instance it changed (at most 3 s). Headers and bodies are never logged.
 func fleetProxy(d Deps) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// an instance answer must never run as a page of the controller's origin
+		w.Header().Set("Content-Security-Policy", proxyCSP)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		cookie := ""
 		if c, err := r.Cookie(sessionCookie); err == nil {
 			cookie = c.Value
@@ -112,16 +153,11 @@ func fleetProxy(d Deps) http.Handler {
 		}
 		defer resp.Body.Close()
 		if isMutating(r.Method) && resp.StatusCode/100 == 2 {
-			d.Fleet.AfterWrite(r.Context(), id, "/api/v1/"+rest)
+			d.Fleet.AfterWrite(r.Context(), id, "/api/v1/"+escRest)
 		}
 
-		fleet.RemoveHopHeaders(resp.Header)
-		resp.Header.Del("Set-Cookie")
-		h := w.Header()
-		for k, v := range resp.Header {
-			h[k] = v
-		}
-		if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt == "text/event-stream" {
+		sse := copyAnswerHeaders(w.Header(), resp.Header)
+		if sse {
 			// the caller logged out or its token was revoked: end the stream (cancel closes the instance's body)
 			same := proxyRecheck(d, p, authorization, cookie, r.RemoteAddr)
 			go func() {
@@ -141,6 +177,9 @@ func fleetProxy(d Deps) http.Handler {
 			}()
 		}
 		w.WriteHeader(resp.StatusCode)
+		if sse { // an EventSource opens at once, not with the instance's first event
+			_ = http.NewResponseController(w).Flush()
+		}
 		copyFlushing(w, resp)
 	})
 }

@@ -333,6 +333,10 @@ func TestRenderAdminHost(t *testing.T) {
 		"location ^~ /.well-known/acme-challenge/ {", "location ~ ^/api/v1/(?:import/npm/upload|sites/[^/]+/versions|site-uploads|apps/[^/]+/versions|app-uploads)$ {", "client_max_body_size 256m;",
 		"proxy_request_buffering off;", "proxy_read_timeout 600s;",
 		"location = /api/v1/backups/upload {", "client_max_body_size 8g;", "proxy_read_timeout 3600s;")
+	// an answer of npme (or of a fleet instance it proxies) can never make nginx serve another file
+	if n := strings.Count(text, "proxy_ignore_headers X-Accel-Redirect X-Accel-Expires X-Accel-Limit-Rate X-Accel-Charset;"); n != 3 {
+		t.Errorf("proxy_ignore_headers in %d admin locations, want 3:\n%s", n, text)
+	}
 	if strings.Contains(text, "X-NPME-Proxied 1") {
 		t.Errorf("admin host must not mark requests as proxied:\n%s", text)
 	}
