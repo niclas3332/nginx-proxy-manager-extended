@@ -93,6 +93,7 @@ export const router = createBrowserRouter(
         { path: "errors", lazy: page(() => import("./features/errors/ErrorsPage"), (m) => m.ErrorsPage) },
         { path: "errors/raw", lazy: page(() => import("./features/errors/ErrorsPage"), (m) => m.ErrorsPage) },
         { path: "errors/incidents", lazy: page(() => import("./features/errors/ErrorsPage"), (m) => m.ErrorsPage) },
+        { path: "fleet", lazy: page(() => import("./features/fleet/FleetPage"), (m) => m.FleetPage) },
         { path: "tokens", lazy: page(() => import("./features/tokens/TokensPage"), (m) => m.TokensPage) },
         { path: "audit", lazy: page(() => import("./features/audit/AuditPage"), (m) => m.AuditPage) },
         // One element for the three tabs (the page picks the tab from the path), so a tab change does not remount it.

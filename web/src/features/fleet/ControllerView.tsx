@@ -1,0 +1,277 @@
+import { ArrowDown, ArrowUp, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2, Waypoints } from "lucide-react";
+import { useState } from "react";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
+import { EmptyState } from "../../components/EmptyState";
+import { FormField } from "../../components/FormField";
+import { ProblemAlert } from "../../components/ProblemAlert";
+import { Badge } from "../../components/ui/badge";
+import { Button } from "../../components/ui/button";
+import { Card, CardContent, CardHeader } from "../../components/ui/card";
+import { Dialog, DialogClose, DialogContent, DialogFooter } from "../../components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "../../components/ui/dropdown-menu";
+import { Input } from "../../components/ui/input";
+import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
+import { toast } from "../../components/ui/toast";
+import { formatBytes, formatDateTime, formatRelative } from "../../lib/format";
+import { toProblem } from "../../lib/problem";
+import { AddInstanceDialog } from "./AddInstanceDialog";
+import {
+  useReconnectInstance,
+  useRemoveInstance,
+  useSetFleetRole,
+  useUpdateInstance,
+  type Fleet,
+  type FleetInstance,
+} from "./api";
+import { diskUnknown, healthProblems, stateLabel, stateTone } from "./model";
+import { SettingsCard } from "./SettingsCard";
+
+function StateCell({ i }: { i: FleetInstance }) {
+  return (
+    <div className="space-y-0.5">
+      <Badge tone={stateTone(i.state)} dot>
+        {stateLabel(i.state)}
+      </Badge>
+      {i.state === "offline" && i.since && <p className="text-xs text-muted">since {formatDateTime(i.since)}</p>}
+      {i.state === "version_mismatch" && <p className="text-xs text-muted">Update one of the two instances.</p>}
+    </div>
+  );
+}
+
+function HealthCell({ i }: { i: FleetInstance }) {
+  if (!i.health) return <span className="text-xs text-muted">–</span>;
+  const problems = healthProblems(i.health);
+  return (
+    <div className="space-y-0.5 text-xs">
+      {problems.length === 0 ? (
+        <p className="text-ok">Healthy</p>
+      ) : (
+        problems.map((p) => (
+          <p key={p} className="text-warn">
+            {p}
+          </p>
+        ))
+      )}
+      <p className="text-muted">
+        {i.health.open_incidents > 0 ? `${i.health.open_incidents} open incident${i.health.open_incidents === 1 ? "" : "s"} · ` : ""}
+        Disk free: {diskUnknown(i.health.data_free_bytes) ? "unknown" : formatBytes(i.health.data_free_bytes)}
+      </p>
+    </div>
+  );
+}
+
+function RenameDialog({ instance, onClose }: { instance: FleetInstance | null; onClose: () => void }) {
+  const update = useUpdateInstance();
+  const [name, setName] = useState(instance?.name ?? "");
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent title="Rename instance">
+        <form
+          noValidate
+          className="space-y-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!instance) return;
+            update.mutate({ id: instance.id, name: name.trim() }, { onSuccess: onClose });
+          }}
+        >
+          <FormField label="Name" required>
+            <Input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
+          </FormField>
+          <ProblemAlert problem={update.error ? toProblem(update.error) : null} />
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button type="button" variant="secondary">
+                Cancel
+              </Button>
+            </DialogClose>
+            <Button type="submit" pending={update.isPending} disabled={name.trim() === ""}>
+              Save name
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function ControllerView({ fleet }: { fleet: Fleet }) {
+  const instances = [...(fleet.controller?.instances ?? [])].sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
+  const update = useUpdateInstance();
+  const reconnect = useReconnectInstance();
+  const remove = useRemoveInstance();
+  const stop = useSetFleetRole();
+  const [adding, setAdding] = useState(false);
+  const [renaming, setRenaming] = useState<FleetInstance | null>(null);
+  const [removing, setRemoving] = useState<FleetInstance | null>(null);
+  const [stopping, setStopping] = useState(false);
+
+  const fail = (title: string) => (e: unknown) => toast({ title, description: toProblem(e).detail, tone: "danger" });
+
+  // Moving swaps the two places in the list; priorities are renumbered 1…n so equal values cannot block a move.
+  const move = async (index: number, by: -1 | 1) => {
+    const order = [...instances];
+    const other = index + by;
+    if (other < 0 || other >= order.length) return;
+    [order[index], order[other]] = [order[other], order[index]];
+    try {
+      for (const [n, inst] of order.entries()) {
+        if (inst.priority !== n + 1) await update.mutateAsync({ id: inst.id, priority: n + 1 });
+      }
+    } catch (e) {
+      fail("Priority not changed")(e);
+    }
+  };
+
+  const addButton = (
+    <Button onClick={() => setAdding(true)}>
+      <Plus aria-hidden />
+      Add instance
+    </Button>
+  );
+
+  return (
+    <div className="space-y-6">
+      {instances.length === 0 ? (
+        <EmptyState
+          icon={<Waypoints />}
+          title="No instances yet"
+          description="On the other instance open Fleet, choose “Let a controller manage this instance” and create a connection text. Paste it here."
+          action={addButton}
+        />
+      ) : (
+        <>
+          <div className="flex justify-end">{addButton}</div>
+          <Table>
+            <THead>
+              <tr>
+                <TH>Name</TH>
+                <TH>State</TH>
+                <TH className="hidden sm:table-cell">Version</TH>
+                <TH className="hidden md:table-cell">Last contact</TH>
+                <TH className="hidden md:table-cell">Round trip</TH>
+                <TH className="hidden lg:table-cell">Health</TH>
+                <TH>
+                  <span className="sr-only">Actions</span>
+                </TH>
+              </tr>
+            </THead>
+            <TBody>
+              {instances.map((i, index) => (
+                <TR key={i.id}>
+                  <TD className="max-w-48">
+                    <span className="block truncate font-medium">{i.name}</span>
+                    <span className="block text-xs text-muted">Priority {i.priority}</span>
+                  </TD>
+                  <TD>
+                    <StateCell i={i} />
+                  </TD>
+                  <TD className="hidden sm:table-cell">{i.version || "–"}</TD>
+                  <TD className="hidden whitespace-nowrap md:table-cell">{i.last_seen_at ? formatRelative(i.last_seen_at) : "–"}</TD>
+                  <TD className="hidden whitespace-nowrap md:table-cell">{i.state === "online" ? `${i.rtt_ms} ms` : "–"}</TD>
+                  <TD className="hidden lg:table-cell">
+                    <HealthCell i={i} />
+                  </TD>
+                  <TD className="w-10 pr-2 text-right">
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button variant="ghost" size="icon" className="size-8" aria-label={`Actions for ${i.name}`}>
+                          <MoreHorizontal aria-hidden />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem onSelect={() => setRenaming(i)}>
+                          <Pencil aria-hidden />
+                          Rename
+                        </DropdownMenuItem>
+                        <DropdownMenuItem disabled={index === 0 || update.isPending} onSelect={() => void move(index, -1)}>
+                          <ArrowUp aria-hidden />
+                          Move up
+                        </DropdownMenuItem>
+                        <DropdownMenuItem disabled={index === instances.length - 1 || update.isPending} onSelect={() => void move(index, 1)}>
+                          <ArrowDown aria-hidden />
+                          Move down
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onSelect={() =>
+                            reconnect.mutate(i.id, {
+                              onSuccess: () => toast({ title: "Reconnecting", description: i.name }),
+                              onError: fail("Reconnect failed"),
+                            })
+                          }
+                        >
+                          <RefreshCw aria-hidden />
+                          Reconnect now
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem destructive onSelect={() => setRemoving(i)}>
+                          <Trash2 aria-hidden />
+                          Remove
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  </TD>
+                </TR>
+              ))}
+            </TBody>
+          </Table>
+        </>
+      )}
+
+      <SettingsCard settings={fleet.settings} delayHelp="Minutes an instance must be unreachable before the offline alert (1 to 60)." />
+
+      {instances.length === 0 && (
+        <Card>
+          <CardHeader title="Controller role" description="Without instances you can give the role up again." />
+          <CardContent>
+            <Button variant="secondary" onClick={() => setStopping(true)}>
+              Stop being the controller
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
+      <AddInstanceDialog open={adding} onOpenChange={setAdding} />
+      {renaming && <RenameDialog key={renaming.id} instance={renaming} onClose={() => setRenaming(null)} />}
+      <ConfirmDialog
+        open={removing !== null}
+        onOpenChange={(o) => {
+          if (!o) {
+            setRemoving(null);
+            remove.reset();
+          }
+        }}
+        title={`Remove instance "${removing?.name ?? ""}"?`}
+        description="The instance is asked to drop its membership when it is online, then this controller forgets it. Nothing else on the instance changes."
+        confirmLabel="Remove instance"
+        destructive
+        pending={remove.isPending}
+        problem={remove.error ? toProblem(remove.error) : null}
+        onConfirm={async () => {
+          if (!removing) return;
+          await remove.mutateAsync(removing.id);
+          toast({ title: "Instance removed", description: removing.name });
+        }}
+      />
+      <ConfirmDialog
+        open={stopping}
+        onOpenChange={(o) => {
+          setStopping(o);
+          if (!o) stop.reset();
+        }}
+        title="Stop being the controller?"
+        description="This instance goes back to working on its own."
+        confirmLabel="Stop being the controller"
+        pending={stop.isPending}
+        problem={stop.error ? toProblem(stop.error) : null}
+        onConfirm={() => stop.mutateAsync("off")}
+      />
+    </div>
+  );
+}

@@ -30,6 +30,7 @@ export const qk = {
   audit: ["audit"] as const,
   notifyEventTypes: ["notifications", "event-types"] as const,
   notifyChannelTypes: ["notifications", "channel-types"] as const,
+  fleet: ["fleet"] as const,
   notifyChannels: ["notifications", "channels"] as const,
   notifyChannel: (id: string) => ["notifications", "channels", id] as const,
   notifyRules: ["notifications", "rules"] as const,

@@ -13,6 +13,7 @@ import {
   DropdownMenuTrigger,
 } from "../../components/ui/dropdown-menu";
 import { Switch } from "../../components/ui/switch";
+import { Tooltip } from "../../components/ui/tooltip";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { formatDateTime } from "../../lib/format";
@@ -130,6 +131,11 @@ export function ChannelsTab() {
                       <span className="block truncate font-medium">
                         {c.name}
                       </span>
+                      {c.fleet_managed && (
+                        <Badge tone="accent" className="mt-1">
+                          Shared by controller
+                        </Badge>
+                      )}
                       <span className="mt-0.5 block truncate text-xs text-muted sm:hidden">
                         {typeName(c.type)}
                       </span>
@@ -148,7 +154,7 @@ export function ChannelsTab() {
                     <TD>
                       <Switch
                         checked={c.enabled}
-                        disabled={!write || toggle.isPending}
+                        disabled={!write || c.fleet_managed || toggle.isPending}
                         aria-label={`${c.name} enabled`}
                         onCheckedChange={(enabled) =>
                           toggle.mutate(
@@ -169,52 +175,58 @@ export function ChannelsTab() {
                       <Status c={c} />
                     </TD>
                     <TD className="w-10 pr-2 text-right">
-                      {(write || remove) && (
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="size-8"
-                              aria-label={`Actions for ${c.name}`}
-                            >
-                              <MoreHorizontal aria-hidden />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            {write && (
-                              <>
-                                <DropdownMenuItem
-                                  disabled={test.isPending}
-                                  onSelect={() => sendTest(c)}
-                                >
-                                  <Send aria-hidden />
-                                  {test.isPending && test.variables === c.id
-                                    ? "Sending…"
-                                    : "Send test"}
-                                </DropdownMenuItem>
-                                <DropdownMenuItem
-                                  onSelect={() => setEditing(c)}
-                                >
-                                  <Pencil aria-hidden />
-                                  Edit
-                                </DropdownMenuItem>
-                              </>
-                            )}
-                            {remove && (
-                              <>
-                                {write && <DropdownMenuSeparator />}
-                                <DropdownMenuItem
-                                  destructive
-                                  onSelect={() => setDeleting(c)}
-                                >
-                                  <Trash2 aria-hidden />
-                                  Delete
-                                </DropdownMenuItem>
-                              </>
-                            )}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                      {c.fleet_managed ? (
+                        <Tooltip content="Shared by the fleet controller. Change it there.">
+                          <span className="text-xs text-muted">Read only</span>
+                        </Tooltip>
+                      ) : (
+                        (write || remove) && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-8"
+                                aria-label={`Actions for ${c.name}`}
+                              >
+                                <MoreHorizontal aria-hidden />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              {write && (
+                                <>
+                                  <DropdownMenuItem
+                                    disabled={test.isPending}
+                                    onSelect={() => sendTest(c)}
+                                  >
+                                    <Send aria-hidden />
+                                    {test.isPending && test.variables === c.id
+                                      ? "Sending…"
+                                      : "Send test"}
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem
+                                    onSelect={() => setEditing(c)}
+                                  >
+                                    <Pencil aria-hidden />
+                                    Edit
+                                  </DropdownMenuItem>
+                                </>
+                              )}
+                              {remove && (
+                                <>
+                                  {write && <DropdownMenuSeparator />}
+                                  <DropdownMenuItem
+                                    destructive
+                                    onSelect={() => setDeleting(c)}
+                                  >
+                                    <Trash2 aria-hidden />
+                                    Delete
+                                  </DropdownMenuItem>
+                                </>
+                              )}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )
                       )}
                     </TD>
                   </TR>

@@ -28,6 +28,7 @@ import {
   TriangleAlert,
   UserRound,
   UsersRound,
+  Waypoints,
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -35,6 +36,8 @@ import { Link, NavLink, useLocation, useNavigate } from "react-router";
 import { api } from "../api/client";
 import { queryClient } from "../api/queryClient";
 import type { Me } from "../features/auth/useMe";
+import { useCan } from "../features/auth/useMe";
+import { useFleet } from "../features/fleet/api";
 import { cn } from "../lib/cn";
 import { setTheme, themeOptions, useTheme, type Theme } from "./ThemeToggle";
 import { Button } from "./ui/button";
@@ -94,6 +97,7 @@ const nav: { group: string; items: NavItem[] }[] = [
       { to: "/tokens", label: "Tokens", icon: KeyRound },
       { to: "/audit", label: "Audit log", icon: ScrollText },
       { to: "/notifications", label: "Notifications", icon: Bell },
+      { to: "/fleet", label: "Fleet", icon: Waypoints },
       { to: "/backups", label: "Backups", icon: ArchiveRestore },
       { to: "/config", label: "Export / import", icon: FileCode },
       { to: "/import", label: "Import", icon: Import },
@@ -240,6 +244,22 @@ function UserMenu({ me, compact }: { me: Me; compact?: boolean }) {
 }
 
 /** Sidebar navigation (top bar + slide-in menu below lg) around every page behind the login. */
+/** A thin line on every page of a managed instance. Only asked for with settings:write (the API needs it too). */
+function ManagedBanner() {
+  const can = useCan();
+  const fleet = useFleet(can("settings:write"));
+  const name = fleet.data?.managed?.controller_name;
+  if (fleet.data?.role !== "managed" || !name) return null;
+  return (
+    <p className="mb-4 text-[13px] text-muted">
+      Managed by{" "}
+      <Link to="/fleet" className="font-medium text-ink underline underline-offset-2">
+        {name}
+      </Link>
+    </p>
+  );
+}
+
 export function AppShell({ me, children }: { me: Me; children: ReactNode }) {
   const [menuOpen, setMenuOpen] = useState(false);
   // After a client-side page change, screen readers and keyboard users start at the new page (not on the first load,
@@ -292,7 +312,10 @@ export function AppShell({ me, children }: { me: Me; children: ReactNode }) {
       </header>
 
       <main ref={mainRef} id="main" tabIndex={-1} className="min-w-0 px-4 py-6 outline-none sm:px-6 lg:px-10 lg:py-8">
-        <div className="mx-auto max-w-6xl">{children}</div>
+        <div className="mx-auto max-w-6xl">
+          <ManagedBanner />
+          {children}
+        </div>
       </main>
     </div>
   );

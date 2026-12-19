@@ -4,6 +4,7 @@ import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
+import { Tooltip } from "../../components/ui/tooltip";
 import { Button } from "../../components/ui/button";
 import {
   DropdownMenu,
@@ -102,6 +103,11 @@ export function RulesTab() {
                   <TR key={r.id}>
                     <TD className="max-w-40 font-medium">
                       <span className="block truncate">{r.name}</span>
+                      {r.fleet_managed && (
+                        <Badge tone="accent" className="mt-1">
+                          Shared by controller
+                        </Badge>
+                      )}
                     </TD>
                     <TD className="max-w-64">
                       <span className="flex flex-wrap gap-1">
@@ -137,7 +143,7 @@ export function RulesTab() {
                     <TD>
                       <Switch
                         checked={r.enabled}
-                        disabled={!write || toggle.isPending}
+                        disabled={!write || r.fleet_managed || toggle.isPending}
                         aria-label={`${r.name} enabled`}
                         onCheckedChange={(enabled) =>
                           toggle.mutate(
@@ -155,39 +161,47 @@ export function RulesTab() {
                       />
                     </TD>
                     <TD className="w-10 pr-2 text-right">
-                      {(write || remove) && (
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="size-8"
-                              aria-label={`Actions for ${r.name}`}
-                            >
-                              <MoreHorizontal aria-hidden />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            {write && (
-                              <DropdownMenuItem onSelect={() => setEditing(r)}>
-                                <Pencil aria-hidden />
-                                Edit
-                              </DropdownMenuItem>
-                            )}
-                            {remove && (
-                              <>
-                                {write && <DropdownMenuSeparator />}
+                      {r.fleet_managed ? (
+                        <Tooltip content="Shared by the fleet controller. Change it there.">
+                          <span className="text-xs text-muted">Read only</span>
+                        </Tooltip>
+                      ) : (
+                        (write || remove) && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="size-8"
+                                aria-label={`Actions for ${r.name}`}
+                              >
+                                <MoreHorizontal aria-hidden />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end">
+                              {write && (
                                 <DropdownMenuItem
-                                  destructive
-                                  onSelect={() => setDeleting(r)}
+                                  onSelect={() => setEditing(r)}
                                 >
-                                  <Trash2 aria-hidden />
-                                  Delete
+                                  <Pencil aria-hidden />
+                                  Edit
                                 </DropdownMenuItem>
-                              </>
-                            )}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                              )}
+                              {remove && (
+                                <>
+                                  {write && <DropdownMenuSeparator />}
+                                  <DropdownMenuItem
+                                    destructive
+                                    onSelect={() => setDeleting(r)}
+                                  >
+                                    <Trash2 aria-hidden />
+                                    Delete
+                                  </DropdownMenuItem>
+                                </>
+                              )}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        )
                       )}
                     </TD>
                   </TR>
