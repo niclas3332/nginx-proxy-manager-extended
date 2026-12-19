@@ -1,5 +1,5 @@
 import { Lock } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   useForm,
   useWatch,
@@ -7,16 +7,17 @@ import {
   type FieldPath,
 } from "react-hook-form";
 import { Link, useNavigate } from "react-router";
-import type { Problem } from "../../api/client";
+import { ApiError, type Problem } from "../../api/client";
 import { ChangePreviewDialog } from "../../components/ChangePreviewDialog";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Button } from "../../components/ui/button";
 import { toast } from "../../components/ui/toast";
-import { fieldErrors } from "../../lib/problem";
+import { fieldErrors, problemCode } from "../../lib/problem";
 import { savedButNotLoaded, useDryRunSave } from "../../lib/useDryRunSave";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useApps } from "../apps/api";
 import { useCan, useMe } from "../auth/useMe";
+import { saveCertificate, type CertificateInput } from "../certificates/api";
 import { useSites } from "../sites/api";
 import {
   saveHost,
@@ -32,6 +33,7 @@ import {
   formFieldErrors,
   hasField,
   hasSnippetSection,
+  newCertBody,
   sourceOf,
   targetOf,
   toBody,
@@ -108,6 +110,42 @@ function mapProblem(
       ),
   );
   return { fields, alert: { ...p, errors } };
+}
+
+/** What one save sends: the host, and the inline Let's Encrypt order when "New Let's Encrypt certificate" is chosen. */
+type SaveBody = { host: HostInput; cert?: CertificateInput };
+
+/**
+ * The host as the dry run checks it before the new certificate exists: without a certificate, so without the HTTPS
+ * switches and the deploy endpoint. The diff is what nginx serves right after the save too: a host whose certificate
+ * is not issued yet stays HTTP-only.
+ */
+function withoutCertificate(b: HostInput): HostInput {
+  return {
+    ...b,
+    certificate_id: "",
+    tls: b.tls && { ...b.tls, force_https: false, hsts: false, hsts_subdomains: false },
+    ...(b.deploy_endpoint ? { deploy_endpoint: false } : {}),
+  };
+}
+
+/**
+ * Marks a problem of the certificate order as such. Its challenge and DNS credential errors go to the inline fields;
+ * other field errors stay in the alert's list with their field name.
+ */
+function certProblem(e: unknown): never {
+  if (!(e instanceof ApiError)) throw e;
+  const p = e.problem;
+  const errors = Object.entries(fieldErrors(p)).map(([k, message]) =>
+    k === "challenge" || k === "dns_credential_id"
+      ? { message, location: `body.new_cert.${k}` }
+      : { message: `${k}: ${message}` },
+  );
+  throw new ApiError({
+    ...p,
+    detail: `New certificate: ${p.detail ?? p.title ?? p.code}`,
+    errors: errors.length > 0 ? errors : undefined,
+  });
 }
 
 const focusable =
@@ -207,11 +245,37 @@ export function HostForm({
     [apps.data],
   );
 
+  // With an inline order: the preview checks the host (without the certificate) and the order; the save orders the
+  // certificate first, then saves the host with it.
   const send = useCallback(
-    (body: HostInput, dryRun: boolean) => saveHost(body, id, dryRun),
-    [id],
+    async (b: SaveBody, dryRun: boolean) => {
+      if (!b.cert) return saveHost(b.host, id, dryRun);
+      if (dryRun) {
+        const r = await saveHost(withoutCertificate(b.host), id, true);
+        await saveCertificate(b.cert, undefined, true).catch(certProblem);
+        return r;
+      }
+      const c = (await saveCertificate(b.cert, undefined, false).catch(certProblem)).certificate;
+      // From here on the form uses the new certificate, so saving again after a failed host save orders no second one.
+      form.setValue("new_cert.on", false);
+      form.setValue("certificate_id", c.id, { shouldDirty: true });
+      try {
+        return await saveHost({ ...b.host, certificate_id: c.id }, id, false);
+      } catch (e) {
+        if (problemCode(e) !== "nginx_reload_failed")
+          toast({
+            title: "Certificate ordered, host not saved",
+            description: `"${c.name}" is now chosen in the form. Fix the problem below and save again.`,
+            tone: "danger",
+          });
+        throw e;
+      }
+    },
+    [id, form],
   );
   const save = useDryRunSave(send);
+  // The order of the open preview, shown in the dialog.
+  const [order, setOrder] = useState<CertificateInput | null>(null);
   const guard = useStaleGuard(
     form,
     host?.updated_at,
@@ -259,7 +323,11 @@ export function HostForm({
     return () => cancelAnimationFrame(t);
   }, [mapped, form, focusFirstError]);
 
-  const onSubmit = (v: HostFormValues) => save.preview(toBody(v, canSnippets));
+  const onSubmit = (v: HostFormValues) => {
+    const cert = newCertBody(v, (certs.data ?? []).map((c) => c.name));
+    setOrder(cert ?? null);
+    return save.preview({ host: toBody(v, canSnippets), cert });
+  };
 
   const confirm = () =>
     save.confirm().then(
@@ -268,6 +336,11 @@ export function HostForm({
           title: id ? "Host saved" : "Host created",
           description: r.host.name,
         });
+        if (order)
+          toast({
+            title: "Certificate ordered",
+            description: `Let's Encrypt issues "${order.name}" in the background. The host uses HTTPS once it is issued.`,
+          });
         // certificate_mismatch: saved, but browsers will show a certificate error for some domains
         for (const w of r.warnings ?? [])
           toast({ title: "Check the certificate", description: w.message, tone: "danger" });
@@ -390,7 +463,21 @@ export function HostForm({
         confirmLabel={id ? "Save host" : "Create host"}
         onOpenChange={(o) => !o && save.reset()}
         onConfirm={confirm}
-      />
+      >
+        {order && (
+          <p className="rounded-lg bg-accent-soft/60 px-3 py-2 text-[13px]">
+            npme also orders a Let's Encrypt {order.staging ? "test certificate" : "certificate"} for{" "}
+            <span className="font-mono wrap-anywhere">{(order.domains ?? []).join(", ")}</span>
+            {order.name !== order.domains?.[0] && (
+              <>
+                {" "}
+                (named <span className="font-medium">{order.name}</span>)
+              </>
+            )}
+            . The changes below are without HTTPS: the host stays HTTP-only until the certificate is issued.
+          </p>
+        )}
+      </ChangePreviewDialog>
     </form>
   );
 }

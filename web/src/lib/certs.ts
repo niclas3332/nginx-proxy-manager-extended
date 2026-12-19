@@ -27,6 +27,32 @@ export function uncoveredDomains(certDomains: string[], domains: string[]): stri
   return domains.filter((d) => d.trim() !== "" && !covers(certDomains, d));
 }
 
+const norm = (d: string) => d.trim().toLowerCase().replace(/\.$/, "");
+
+/** States a host can use: expired and failed certificates are never suggested. Lower = better. */
+const usableRank: Partial<Record<CertState, number>> = { valid: 0, expiring: 1, pending: 2 };
+
+/**
+ * The certificates that cover every one of domains (see covers) and are not expired or failed, best first: trusted
+ * before test (staging) certificates, then valid before expiring before pending, then the one that names more of the
+ * domains exactly (a wildcard is shared with other names), then by name. Empty when domains holds no name.
+ */
+export function matchingCertificates(certs: Certificate[], domains: string[], now: number): Certificate[] {
+  const names = domains.filter((d) => d.trim() !== "");
+  if (names.length === 0) return [];
+  return certs
+    .map((c) => {
+      const own = new Set((c.domains ?? []).map(norm));
+      return { c, rank: usableRank[certState(c, now)], exact: names.filter((d) => own.has(norm(d))).length };
+    })
+    .filter((x) => x.rank !== undefined && uncoveredDomains(x.c.domains ?? [], names).length === 0)
+    .sort(
+      (a, b) =>
+        Number(a.c.staging) - Number(b.c.staging) || (a.rank ?? 9) - (b.rank ?? 9) || b.exact - a.exact || a.c.name.localeCompare(b.c.name),
+    )
+    .map((x) => x.c);
+}
+
 /** State for badges and warnings: the order status first, then the validity period of the issued certificate. */
 export function certState(c: Certificate, now: number): CertState {
   if (c.status === "pending") return "pending";

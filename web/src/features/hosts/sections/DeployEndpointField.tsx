@@ -2,7 +2,8 @@ import { SwitchField, type HostFormApi } from "./fields";
 
 /** "Deploy endpoint" switch of proxy, site and 404 hosts; off and disabled until the host has a certificate. */
 export function DeployEndpointField({ form }: { form: HostFormApi }) {
-  const certId = form.watch("certificate_id");
+  // A new Let's Encrypt certificate ordered on save counts as a certificate.
+  const certId = form.watch("certificate_id") || form.watch("new_cert.on");
   const domain = form.watch("domains")[0] ?? "<domain>";
   return (
     <div className="border-t border-line pt-4">

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { certState, uncoveredDomains, type Certificate } from "./certs";
+import { certState, matchingCertificates, uncoveredDomains, type Certificate } from "./certs";
 
 const now = Date.parse("2026-12-16T12:00:00Z");
 const day = 24 * 3600 * 1000;
@@ -42,5 +42,38 @@ describe("uncoveredDomains", () => {
       "www.example.org",
       "*.example.org",
     ]);
+  });
+});
+
+describe("matchingCertificates", () => {
+  const c = (name: string, domains: string[], status = "valid", staging = false): Certificate => ({
+    ...cert(status, status === "valid" ? now + 80 * day : undefined),
+    id: name,
+    name,
+    domains,
+    staging,
+  });
+  const certs = [
+    c("wild", ["*.example.com"]),
+    c("shop", ["shop.example.com"]),
+    c("dev", ["*.dev.example.com"]),
+    c("shop-pending", ["shop.example.com", "www.example.com"], "pending"),
+    c("shop-failed", ["shop.example.com"], "failed"),
+    c("shop-test", ["shop.example.com"], "valid", true),
+  ];
+  const names = (domains: string[]) => matchingCertificates(certs, domains, now).map((x) => x.name);
+
+  it("exact names before wildcards, valid before pending, trusted before test certificates; never failed ones", () => {
+    expect(names(["shop.example.com"])).toEqual(["shop", "wild", "shop-pending", "shop-test"]);
+  });
+  it("a wildcard covers one label only: sub-sub-domains need the deeper wildcard", () => {
+    expect(names(["a.dev.example.com"])).toEqual(["dev"]);
+    expect(names(["x.y.dev.example.com"])).toEqual([]);
+    expect(names(["example.com"])).toEqual([]);
+  });
+  it("every domain must be covered", () => {
+    expect(names(["shop.example.com", "www.example.com"])).toEqual(["wild", "shop-pending"]);
+    expect(names(["shop.example.com", "a.dev.example.com"])).toEqual([]);
+    expect(names(["", " "])).toEqual([]);
   });
 });

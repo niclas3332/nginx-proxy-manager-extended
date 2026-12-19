@@ -1,3 +1,4 @@
+import type { CertificateInput } from "../certificates/api";
 import type { Host, HostInput } from "./api";
 
 export const kinds = [
@@ -67,6 +68,16 @@ export type HostFormValues = {
   snippet: string;
   access_list_id: string;
   certificate_id: string;
+  /**
+   * Inline Let's Encrypt order (not for admin hosts): with on, saving first orders a certificate for exactly the
+   * host's domains and then saves the host with it. certificate_id stays "" while on.
+   */
+  new_cert: {
+    on: boolean;
+    challenge: string;
+    dns_credential_id: string;
+    staging: boolean;
+  };
   tls: {
     force_https: boolean;
     http2: boolean;
@@ -188,6 +199,7 @@ export function toForm(
     snippet: h?.snippet ?? "",
     access_list_id: h?.access_list_id ?? "",
     certificate_id: h?.certificate_id ?? "",
+    new_cert: { on: false, challenge: "http", dns_credential_id: "", staging: false },
     tls: {
       force_https: h?.tls?.force_https ?? false,
       http2: h?.tls?.http2 ?? true,
@@ -296,6 +308,43 @@ export function toBody(v: HostFormValues, canSnippets = true): HostInput {
     };
   }
   return body;
+}
+
+/** Whether one of domains is a wildcard: Let's Encrypt allows only the DNS challenge for it. */
+export function hasWildcard(domains: string[]): boolean {
+  return domains.some((d) => d.trim().startsWith("*."));
+}
+
+/**
+ * Name of a new certificate for domains: the first domain, with " (2)", " (3)" … when a certificate already has that
+ * name (names are unique). Cut to stay within the 100 characters a name may have.
+ */
+export function newCertName(domains: string[], taken: string[]): string {
+  const base = (domains.find((d) => d.trim() !== "")?.trim().toLowerCase() ?? "Certificate").slice(0, 90);
+  const used = new Set(taken);
+  if (!used.has(base)) return base;
+  let n = 2;
+  while (used.has(`${base} (${n})`)) n++;
+  return `${base} (${n})`;
+}
+
+/**
+ * The order of the inline Let's Encrypt certificate (new_cert.on), else undefined. It covers exactly the host's
+ * domains; a wildcard domain forces the DNS challenge. taken: names of the existing certificates.
+ */
+export function newCertBody(v: HostFormValues, taken: string[]): CertificateInput | undefined {
+  if (!v.new_cert.on || v.kind === "admin" || v.kind === "stream") return undefined;
+  const domains = v.domains.map((d) => d.trim()).filter(Boolean);
+  const dns = hasWildcard(domains) || v.new_cert.challenge === "dns";
+  return {
+    name: newCertName(domains, taken),
+    source: "acme",
+    domains,
+    challenge: dns ? "dns" : "http",
+    ...(dns ? { dns_credential_id: v.new_cert.dns_credential_id } : {}),
+    staging: v.new_cert.staging,
+    key_type: "ec256",
+  };
 }
 
 /** Kinds whose form has the server snippet editor (for users with hosts:snippets). */
@@ -435,6 +484,7 @@ export function hasField(
   if (name === "deploy_endpoint") return hasDeployEndpoint(kind);
   if (name === "security_headers" || name === "crowdsec_appsec") return hasSecurityHeaders(kind);
   if (name.startsWith("tls.")) return kind !== "admin";
+  if (name === "new_cert.challenge" || name === "new_cert.dns_credential_id") return kind !== "admin";
   if (kind === "site") return name === "site.site_id";
   if (kind === "app") return name === "app.app_id" || name === "app.websockets";
   if (kind === "redirect") return /^redirect\.(scheme|domain|code)$/.test(name);

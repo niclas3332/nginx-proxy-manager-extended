@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The certificate page shows the state of its DNS credential. The DNS credential choice shows for each login whether it works and which other certificates use it, and warns when the chosen one does not work.
 - DNS credentials: "Move certificates…" switches every certificate of a credential to another one (each is ordered again with the new login), so the old credential can be deleted.
 
+### Hosts
+
+- The host form lists the certificates that cover all of the host's domains first ("Covers all domains", wildcards count for one label only) and offers the best one with "Use it" while no certificate is chosen. "New Let's Encrypt certificate for these domains" orders a certificate for exactly the host's domains (HTTP or DNS challenge, test mode) when the host is saved, without going to the Certificates page.
+
 ## [1.1.0] - 2026-12-19
 
 ### Security scanning
