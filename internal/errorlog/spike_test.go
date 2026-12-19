@@ -327,4 +327,32 @@ func TestSpike(t *testing.T) {
 			t.Fatalf("incidents = %+v", inc)
 		}
 	})
+
+	t.Run("seed leaves the window empty", func(t *testing.T) {
+		// A restart 30 minutes into an hour whose rollup holds an outage (50 % errors): the spread-out hour must not
+		// fill the first window, so no spike opens from seeded data alone.
+		start := time.UnixMilli((m0 + 30) * 60000).UTC()
+		lst := openStore(t)
+		clk, pub := &fakeClock{t: start}, &recPub{}
+		hist := func(_ context.Context, from, to time.Time) ([]analytics.HostHour, error) {
+			var out []analytics.HostHour
+			for h := from; h.Before(to); h = h.Add(time.Hour) {
+				errs := int64(60)
+				if h.Add(time.Hour).After(to) {
+					errs = 3000
+				}
+				out = append(out, analytics.HostHour{HostID: "h1", Hour: h.UnixMilli(), Requests: 6000, Errors: errs})
+			}
+			return out, nil
+		}
+		sd := &spikeEnv{t: t, s: New(Options{Store: lst, Events: pub, Now: clk.now, History: hist}), clk: clk, pub: pub, st: lst}
+		if err := sd.s.Load(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		sd.s.SetHosts(hosts.State{Hosts: []hosts.Host{{ID: "h1", Name: "shop.example.test", Kind: hosts.KindProxy, Enabled: true}}})
+		sd.eval(m0 + 31)
+		if calls, _ := sd.pub.take(); len(calls) != 0 || len(sd.open()) != 0 {
+			t.Fatalf("calls %v", calls)
+		}
+	})
 }

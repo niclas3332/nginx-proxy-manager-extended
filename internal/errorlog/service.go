@@ -142,9 +142,11 @@ func (s *Service) Load(ctx context.Context) error {
 }
 
 // seed fills the minute buckets of the last 24 h before now from the hourly analytics rollups: each hour's requests
-// and 5xx responses spread evenly over its minutes (the current hour over its minutes up to now). Minutes after the
-// start of an open incident are marked as incident minutes. On success spike detection needs no warm-up; without
-// History or when the query fails the 30-minute warm-up stays.
+// and 5xx responses spread evenly over its minutes (the current hour over its minutes up to now). Only the baseline is
+// seeded: the minutes a spike window can reach from the first evaluation on (the last window_minutes before now) stay
+// empty, so an outage just before a restart never opens a spike from spread-out hourly data. Minutes after the start
+// of an open incident are marked as incident minutes. On success spike detection needs no warm-up; without History or
+// when the query fails the 30-minute warm-up stays.
 func (s *Service) seed(ctx context.Context) {
 	if s.o.History == nil {
 		return
@@ -152,6 +154,8 @@ func (s *Service) seed(ctx context.Context) {
 	now := s.now()
 	cur := now.UnixMilli() / minuteMS
 	first := cur - seriesMinutes + 1
+	set, _ := s.Settings()
+	last := cur - int64(set.WindowMinutes) // the window of the first evaluation (minute cur+1) starts after it
 	from := time.UnixMilli(first * minuteMS).UTC().Truncate(time.Hour)
 	rows, err := s.o.History(ctx, from, now)
 	if err != nil {
@@ -173,7 +177,7 @@ func (s *Service) seed(ctx context.Context) {
 		h := s.seriesFor(r.HostID)
 		for i := range n {
 			m := start + i
-			if m < first {
+			if m < first || m > last {
 				continue
 			}
 			b := &h.buckets[m%seriesMinutes]
