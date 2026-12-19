@@ -15372,9 +15372,14 @@ export interface operations {
     };
     "update-fleet-instance": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Validate without changing anything */
+                dry_run?: boolean;
+            };
             header?: never;
-            path?: never;
+            path: {
+                id: string;
+            };
             cookie?: never;
         };
         requestBody: {

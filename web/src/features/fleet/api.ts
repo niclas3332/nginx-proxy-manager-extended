@@ -45,19 +45,11 @@ export function useAddInstance() {
   });
 }
 
-/**
- * Renames an instance or changes its priority. The generated type of this operation has no path parameters (the
- * server declares the id inside an embedded struct), so the call is typed by hand.
- */
+/** Renames an instance or changes its priority. */
 export function useUpdateInstance() {
   return useMutation({
-    mutationFn: async ({ id, ...body }: { id: string; name?: string; priority?: number }) => {
-      const patch = api.PATCH as unknown as (
-        path: string,
-        init: { params: { path: { id: string } }; body: { name?: string; priority?: number } },
-      ) => Promise<{ data?: unknown; error?: unknown; response: Response }>;
-      return unwrap(await patch("/api/v1/fleet/instances/{id}", { params: { path: { id } }, body }));
-    },
+    mutationFn: async ({ id, ...body }: { id: string; name?: string; priority?: number }) =>
+      unwrap(await api.PATCH("/api/v1/fleet/instances/{id}", { params: { path: { id } }, body })),
     onSettled: invalidateFleet,
   });
 }

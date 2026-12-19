@@ -18321,6 +18321,19 @@ paths:
         - fleet
     patch:
       operationId: update-fleet-instance
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate without changing anything
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without changing anything
+            type: boolean
       requestBody:
         content:
           application/json:
