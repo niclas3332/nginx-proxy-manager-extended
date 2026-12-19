@@ -164,7 +164,10 @@ func (s *Service) SetRole(ctx context.Context, actor authz.Principal, role strin
 	if dry {
 		return nil
 	}
-	if err := s.o.Repo.SetRole(ctx, role); err != nil {
+	if err := s.o.Repo.SetRoleIf(ctx, cur, role); err != nil {
+		if errors.Is(err, fleetstore.ErrRoleChanged) {
+			return fmt.Errorf("%w: the role changed meanwhile, try again", ErrRoleInUse)
+		}
 		return err
 	}
 	s.audit(ctx, actor, "fleet.role_changed", map[string]any{"from": cur, "to": role})
@@ -238,6 +241,8 @@ func (s *Service) CreateConnText(ctx context.Context, actor authz.Principal, pre
 	if err := ValidPreset(preset); err != nil {
 		return "", time.Time{}, fmt.Errorf("%w: %w", ErrPresetInvalid, err)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	role, err := s.o.Repo.Role(ctx)
 	if err != nil {
 		return "", time.Time{}, err
@@ -395,6 +400,13 @@ func (s *Service) AddInstance(ctx context.Context, actor authz.Principal, text, 
 			return fleetstore.Instance{}, ErrNameInvalid
 		}
 		return fleetstore.Instance{}, nil
+	}
+	// Held across the pairing so SetRole(off) cannot pass its instance count before the row exists.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, err = s.needController(ctx)
+	if err != nil {
+		return fleetstore.Instance{}, err
 	}
 	return c.Add(ctx, actor, text, name)
 }

@@ -2,8 +2,12 @@ package api
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
 )
 
@@ -40,5 +44,26 @@ func TestFleetConnTextNeedsAdminHost(t *testing.T) {
 	}
 	if rec := f.do("POST", path, `{"preset":"deploy-site"}`, csrfHdr, cookie); rec.Code != 422 || decode(t, rec)["code"] != "invalid_input" {
 		t.Fatalf("placeholder preset: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestFleetPrincipalCannotUseFleetOperations(t *testing.T) {
+	f := newFixture(t)
+	p := authz.Principal{Kind: authz.PrincipalFleet, UserID: "u1", TokenID: "t1", Label: "ctl (alice)",
+		Grants: []authz.Grant{{Scope: authz.ScopeSettingsWrite, Kind: authz.KindAll, ID: "*"}}}
+	for _, c := range []struct{ method, path, body string }{
+		{"PUT", "/api/v1/fleet/controller", `{"preset":"full-admin"}`},
+		{"DELETE", "/api/v1/fleet/controller", ""},
+		{"GET", "/api/v1/fleet", ""},
+		{"PUT", "/api/v1/fleet/settings", `{"offline_delay_minutes":5}`},
+	} {
+		req := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-NPME-Request", "1")
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req.WithContext(WithInProcessPrincipal(req.Context(), p)))
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s %s: %d %s", c.method, c.path, rec.Code, rec.Body)
+		}
 	}
 }

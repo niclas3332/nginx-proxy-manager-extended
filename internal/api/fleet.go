@@ -246,6 +246,10 @@ func registerFleet(h huma.API, d Deps) {
 			return nil, authz.Principal{}, ctx, err
 		}
 		p, _ := authz.FromContext(ctx)
+		if p.Kind == authz.PrincipalFleet { // a controller must never manage fleet settings or its own rights
+			return nil, authz.Principal{}, ctx, Err(http.StatusForbidden, "session_required",
+				"This operation is only available to a logged-in user.", "Open the instance's own UI; a controller cannot use it.")
+		}
 		return s, p, fleet.WithAuditIP(ctx, ip), nil
 	}
 	meta := OpMeta{Scope: authz.ScopeSettingsWrite}
@@ -418,7 +422,7 @@ func registerFleet(h huma.API, d Deps) {
 		OperationID: "remove-fleet-controller", Method: http.MethodDelete, Path: "/api/v1/fleet/controller",
 		Summary: "Remove the controller of this instance", Tags: []string{"fleet"},
 		Description: "Ends the membership of a managed instance: the controller loses all access and shared objects become normal local ones.",
-	}, meta, func(ctx context.Context, in *removeFleetControllerInput) (*fleetOKOutput, error) {
+	}, sessionMeta, func(ctx context.Context, in *removeFleetControllerInput) (*fleetOKOutput, error) {
 		s, p, ctx, err := begin(ctx, in.ip)
 		if err != nil {
 			return nil, err
@@ -437,7 +441,7 @@ func registerFleet(h huma.API, d Deps) {
 		OperationID: "update-fleet-controller", Method: http.MethodPut, Path: "/api/v1/fleet/controller",
 		Summary: "Change the rights of the controller", Tags: []string{"fleet"},
 		Description: "Replaces the grants of the controller's token with the grants of the preset. Managed instances only.",
-	}, meta, func(ctx context.Context, in *updateFleetControllerInput) (*fleetOKOutput, error) {
+	}, sessionMeta, func(ctx context.Context, in *updateFleetControllerInput) (*fleetOKOutput, error) {
 		s, p, ctx, err := begin(ctx, in.ip)
 		if err != nil {
 			return nil, err

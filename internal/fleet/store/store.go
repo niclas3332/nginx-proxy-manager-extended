@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"sync"
 	"time"
 
 	"github.com/pressly/goose/v3"
@@ -259,6 +260,25 @@ func (r *Repo) SetRole(ctx context.Context, role string) error {
 		return fmt.Errorf("invalid fleet role %q", role)
 	}
 	return r.s.KVSet(ctx, roleKey, role)
+}
+
+// ErrRoleChanged: SetRoleIf found another role than expected.
+var ErrRoleChanged = errors.New("fleet: the role changed meanwhile")
+
+var roleMu sync.Mutex // one process owns the database; makes SetRoleIf a compare-and-set
+
+// SetRoleIf sets the role to "to" only while it is still "from" (a missing key is off).
+func (r *Repo) SetRoleIf(ctx context.Context, from, to string) error {
+	roleMu.Lock()
+	defer roleMu.Unlock()
+	cur, err := r.Role(ctx)
+	if err != nil {
+		return err
+	}
+	if cur != from {
+		return ErrRoleChanged
+	}
+	return r.SetRole(ctx, to)
 }
 
 // GetJSON decodes the kv value of key into v; the bool is false when the key is missing.

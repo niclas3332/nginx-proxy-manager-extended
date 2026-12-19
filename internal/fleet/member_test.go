@@ -118,6 +118,52 @@ func TestMemberPairCreatesToken(t *testing.T) {
 	})
 }
 
+func TestMemberSetPreset(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, s *store.Store) {
+		ctx := context.Background()
+		repo := fleetstore.NewRepo(s, nil)
+		tokens := authz.NewTokens(s, time.Now)
+		host, ctrl := testKey(t), testKey(t)
+		secret, _, err := fleet.NewPairing(ctx, repo, time.Now(), "analytics-readonly")
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := fleet.NewMember(fleet.MemberOptions{
+			Repo: repo, Identity: host, Tokens: tokens, Version: "1.2.0",
+			AdminUserID: func(context.Context) (string, error) { return "u1", nil },
+		})
+		pctx, err := fleet.PairingContext(ctx, repo, time.Now(), secret)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Pair(pctx, fleet.PairRequest{Secret: secret, ControllerName: "ctl", ControllerKey: authorizedKey(ctrl.PublicKey())}); err != nil {
+			t.Fatal(err)
+		}
+		old, _ := m.Membership()
+		if err := m.SetPreset(ctx, authz.Principal{Kind: authz.PrincipalSystem}, "full-admin"); err != nil {
+			t.Fatal(err)
+		}
+		cur, _ := m.Membership()
+		if cur.Preset != "full-admin" || cur.TokenID == old.TokenID {
+			t.Fatalf("membership %+v (old %+v)", cur, old)
+		}
+		if _, err := tokens.PrincipalFor(ctx, old.TokenID, "fleet"); err == nil {
+			t.Fatal("old token still valid")
+		}
+		p, err := tokens.PrincipalFor(ctx, cur.TokenID, "fleet")
+		if err != nil || !p.Can(authz.ScopeSettingsWrite, authz.KindAll, "*") {
+			t.Fatalf("new token: %v", err)
+		}
+		var stored fleet.Membership
+		if ok, _ := repo.GetJSON(ctx, "fleet.membership", &stored); !ok || stored.TokenID != cur.TokenID {
+			t.Fatalf("stored %+v", stored)
+		}
+		if err := m.SetPreset(ctx, authz.Principal{}, "deploy-site"); err == nil {
+			t.Fatal("placeholder preset accepted")
+		}
+	})
+}
+
 // recorder records published fleet events.
 type recorder struct {
 	mu        sync.Mutex

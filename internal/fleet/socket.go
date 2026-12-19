@@ -193,6 +193,10 @@ func (s *Socket) pair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.o.Pair(WithAuditIP(withPairing(ctx, pairing), clientIP(r)), req)
+	if errors.Is(err, ErrRoleInUse) {
+		writeProblem(w, http.StatusConflict, "fleet_role_in_use", "This instance changed its fleet role while pairing.", "Try again.")
+		return
+	}
 	if err != nil {
 		s.internal(w, "pair", err)
 		return

@@ -18207,7 +18207,6 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: Error
       security:
-        - bearer: []
         - session: []
       summary: Remove the controller of this instance
       tags:
@@ -18243,7 +18242,6 @@ paths:
                 $ref: "#/components/schemas/Problem"
           description: Error
       security:
-        - bearer: []
         - session: []
       summary: Change the rights of the controller
       tags:

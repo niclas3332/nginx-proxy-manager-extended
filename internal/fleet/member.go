@@ -388,7 +388,10 @@ func (m *Member) Pair(ctx context.Context, req PairRequest) (PairResponse, error
 		err = m.o.Repo.DeleteKey(ctx, peersKey)
 	}
 	if err == nil {
-		err = m.o.Repo.SetRole(ctx, "managed")
+		err = m.o.Repo.SetRoleIf(ctx, "off", "managed")
+		if errors.Is(err, fleetstore.ErrRoleChanged) {
+			err = fmt.Errorf("%w: the role changed while pairing", ErrRoleInUse)
+		}
 	}
 	if err != nil {
 		_ = m.o.Repo.DeleteKey(context.WithoutCancel(ctx), membershipKey)
@@ -996,7 +999,7 @@ func (m *Member) SetPreset(ctx context.Context, actor authz.Principal, preset st
 	if err != nil {
 		return err
 	}
-	old := mem.TokenID
+	old, oldPreset := mem.TokenID, mem.Preset
 	mem.TokenID, mem.Preset = tok.ID, preset
 	if err := m.o.Repo.PutJSON(ctx, membershipKey, mem); err != nil {
 		_ = m.o.Tokens.RevokeFleet(context.WithoutCancel(ctx), tok.ID)
@@ -1010,6 +1013,6 @@ func (m *Member) SetPreset(ctx context.Context, actor authz.Principal, preset st
 			m.o.Log.Error("fleet: revoke the old fleet token", "error", err)
 		}
 	}
-	m.audit(ctx, actor, "fleet.controller_rights_updated", map[string]any{"controller": mem.ControllerName, "preset": preset})
+	m.audit(ctx, actor, "fleet.controller_rights_updated", map[string]any{"controller": mem.ControllerName, "from": oldPreset, "preset": preset})
 	return nil
 }

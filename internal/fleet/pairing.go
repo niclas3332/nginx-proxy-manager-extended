@@ -124,3 +124,13 @@ func PairingFrom(ctx context.Context) (Pairing, bool) {
 	p, ok := ctx.Value(pairingCtxKey{}).(Pairing)
 	return p, ok
 }
+
+// PairingContext consumes the pairing secret and returns a context carrying it, as the socket does before
+// it calls Pair. For tests of code that needs a paired instance.
+func PairingContext(ctx context.Context, repo *fleetstore.Repo, now time.Time, secret string) (context.Context, error) {
+	p, err := ConsumePairing(ctx, repo, now, secret)
+	if err != nil {
+		return ctx, err
+	}
+	return withPairing(ctx, p), nil
+}

@@ -180,7 +180,7 @@ func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixtur
 	}
 	d.Fleet = fleet.NewService(fleet.ServiceOptions{Repo: fleetstore.NewRepo(s, now), Identity: fleetKey,
 		Controller: fleet.NewController(fleet.ControllerOptions{Repo: fleetstore.NewRepo(s, now), Identity: fleetKey, Audit: d.Audit, Log: log}),
-		Audit: d.Audit, Now: now, AdminHost: d.AdminHostDomain})
+		Audit:      d.Audit, Now: now, AdminHost: d.AdminHostDomain})
 	restarts := &atomic.Int32{}
 	d.Backups = fixtureBackups(t, s, dbPath, d, log, restarts)
 	h, a := New(d)
