@@ -1,5 +1,6 @@
-import { Info } from "lucide-react";
+import { Info, TriangleAlert } from "lucide-react";
 import { useState } from "react";
+import { Link } from "react-router";
 import { Button } from "../../components/ui/button";
 import { toast } from "../../components/ui/toast";
 import { formatRelative } from "../../lib/format";
@@ -12,13 +13,37 @@ function headerText(s: ProxySuggestion) {
   return s.header === "CF-Connecting-IP" ? "a Cloudflare header (CF-Connecting-IP)" : "a proxy header (X-Forwarded-For)";
 }
 
+/** A public address that sends forwarding headers: a warning, never a one-click trust (anyone can send these headers). */
+function PublicSuggestion({ s }: { s: ProxySuggestion }) {
+  return (
+    <div className="flex flex-wrap items-start gap-3 rounded-lg border border-line bg-surface px-4 py-3">
+      <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
+      <div className="min-w-0 flex-1 text-[13px]">
+        <p>
+          Requests from the public address <span className="font-mono">{s.address}</span> carry {headerText(s)}. Anyone on the internet can send this
+          header. A trusted proxy can set any visitor address, which gets around IP rules and blocks. Only trust this address if it is your own proxy.
+        </p>
+        <p className="mt-1 text-xs text-muted">
+          {s.requests} requests in the last 24 hours, the last {formatRelative(s.last_seen)}. If it is your proxy, add a profile by hand on the{" "}
+          <Link to="/proxy-profiles" className="text-accent underline-offset-2 hover:underline">
+            Proxy profiles
+          </Link>{" "}
+          page.
+        </p>
+      </div>
+    </div>
+  );
+}
+
 function Suggestion({ s, write }: { s: ProxySuggestion; write: boolean }) {
   const [pending, setPending] = useState(false);
+  const profile = s.profile;
+  if (s.public || !profile) return <PublicSuggestion s={s} />;
   const trust = async () => {
     setPending(true);
     try {
-      await saveProxyProfile(s.profile, undefined, false);
-      toast({ title: "Proxy profile created", description: s.profile.name });
+      await saveProxyProfile(profile, undefined, false);
+      toast({ title: "Proxy profile created", description: profile.name });
     } catch (e) {
       if (savedButNotLoaded(e, "proxy profile")) return;
       const p = toProblem(e);
@@ -37,7 +62,7 @@ function Suggestion({ s, write }: { s: ProxySuggestion; write: boolean }) {
         </p>
         <p className="mt-1 text-xs text-muted">
           {s.requests} requests in the last 24 hours, the last {formatRelative(s.last_seen)}.
-          {write ? ` "Trust" adds the enabled profile "${s.profile.name}".` : " An administrator (settings:write) can trust it."}
+          {write ? ` "Trust" adds the enabled profile "${profile.name}".` : " An administrator (settings:write) can trust it."}
         </p>
       </div>
       {write && (

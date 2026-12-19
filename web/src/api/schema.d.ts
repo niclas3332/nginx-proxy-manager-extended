@@ -2529,7 +2529,7 @@ export interface paths {
         };
         /**
          * List proxies that no profile trusts
-         * @description Addresses that sent at least 50 requests in the last 24 hours with CF-Connecting-IP or X-Forwarded-For while no enabled proxy profile trusts them: npme logs these addresses instead of the visitors. Each entry has the profile that would trust it (create it with create-proxy-profile); npme never trusts an address by itself. Counted in memory since the start.
+         * @description Addresses that sent at least 50 requests in the last 24 hours with CF-Connecting-IP or X-Forwarded-For while no enabled proxy profile trusts them: npme logs these addresses instead of the visitors. Each entry has the profile that would trust it (create it with create-proxy-profile); a public address gets no profile (public is true), because anyone can send these headers. npme never trusts an address by itself. Counted in memory since the start.
          */
         get: operations["list-proxy-profile-suggestions"];
         put?: never;
@@ -8721,8 +8721,10 @@ export interface components {
             header: string;
             /** Format: date-time */
             last_seen: string;
-            /** @description An enabled profile that trusts this address: create it with create-proxy-profile */
-            profile: components["schemas"]["ProxyProfileInputBody"];
+            /** @description An enabled profile that trusts this address: create it with create-proxy-profile. Only for private, loopback, link-local and CGNAT addresses (public is false). */
+            profile?: components["schemas"]["ProxyProfileInputBody"];
+            /** @description The address is not private, loopback, link-local or CGNAT. Anyone can send forwarding headers from a public address, and a trusted address can set any visitor address, so there is no ready profile: trust it only when it is your own proxy (create the profile by hand). */
+            public: boolean;
             /**
              * Format: int64
              * @description Such requests in the last 24 hours

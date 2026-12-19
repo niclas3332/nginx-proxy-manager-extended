@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/adminnet"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/analytics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
@@ -94,8 +95,40 @@ type proxyProfileSuggestionBody struct {
 	Header   string    `json:"header" doc:"CF-Connecting-IP or X-Forwarded-For: the header the requests carried (never its value)"`
 	Requests int       `json:"requests" doc:"Such requests in the last 24 hours"`
 	LastSeen time.Time `json:"last_seen"`
+	Public   bool      `json:"public" doc:"The address is not private, loopback, link-local or CGNAT. Anyone can send forwarding headers from a public address, and a trusted address can set any visitor address, so there is no ready profile: trust it only when it is your own proxy (create the profile by hand)."`
 	// The profile the "Trust" button creates.
-	Profile ProxyProfileInputBody `json:"profile" doc:"An enabled profile that trusts this address: create it with create-proxy-profile"`
+	Profile *ProxyProfileInputBody `json:"profile,omitempty" doc:"An enabled profile that trusts this address: create it with create-proxy-profile. Only for private, loopback, link-local and CGNAT addresses (public is false)."`
+}
+
+// localProxyCIDRs are the ranges a suggestion may offer a ready profile for: adminnet.DefaultCIDRs (loopback, private,
+// ULA, IPv6 link-local) plus IPv4 link-local and CGNAT, the scanner's never-block set. cloudflared and local reverse
+// proxies live there.
+var localProxyCIDRs = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, c := range append(slices.Clone(adminnet.DefaultCIDRs), "169.254.0.0/16", "100.64.0.0/10") {
+		out = append(out, netip.MustParsePrefix(c))
+	}
+	return out
+}()
+
+// proxySuggestionBody turns a hint into a suggestion; only a local address gets the ready profile.
+func proxySuggestionBody(s analytics.ProxyHint) proxyProfileSuggestionBody {
+	b := proxyProfileSuggestionBody{Address: s.Address.String(), Requests: s.Requests, LastSeen: s.LastSeen, Header: "X-Forwarded-For"}
+	if s.Header == analytics.ForwardedCF {
+		b.Header = "CF-Connecting-IP"
+	}
+	a := s.Address.WithZone("").Unmap()
+	if !slices.ContainsFunc(localProxyCIDRs, func(p netip.Prefix) bool { return p.Contains(a) }) {
+		b.Public = true
+		return b
+	}
+	p := &ProxyProfileInputBody{Kind: "generic", Header: b.Header, Name: "Proxy " + b.Address,
+		CIDRs: []string{netip.PrefixFrom(s.Address, s.Address.BitLen()).String()}, Enabled: true}
+	if s.Header == analytics.ForwardedCF {
+		p.Kind, p.Name = "cloudflare_tunnel", "Cloudflare Tunnel "+b.Address
+	}
+	b.Profile = p
+	return b
 }
 
 type proxyProfileSuggestionsOutput struct {
@@ -130,14 +163,7 @@ func proxySuggestions(ctx context.Context, d Deps) ([]proxyProfileSuggestionBody
 		if slices.ContainsFunc(trusted, func(p netip.Prefix) bool { return p.Contains(s.Address) }) {
 			continue
 		}
-		b := proxyProfileSuggestionBody{Address: s.Address.String(), Requests: s.Requests, LastSeen: s.LastSeen}
-		b.Profile = ProxyProfileInputBody{Kind: "generic", Header: "X-Forwarded-For", Name: "Proxy " + b.Address,
-			CIDRs: []string{netip.PrefixFrom(s.Address, s.Address.BitLen()).String()}, Enabled: true}
-		if s.Header == analytics.ForwardedCF {
-			b.Profile.Kind, b.Profile.Header, b.Profile.Name = "cloudflare_tunnel", "CF-Connecting-IP", "Cloudflare Tunnel "+b.Address
-		}
-		b.Header = b.Profile.Header
-		out = append(out, b)
+		out = append(out, proxySuggestionBody(s))
 	}
 	return out, nil
 }
@@ -149,7 +175,8 @@ func registerProxyProfiles(h huma.API, d Deps) {
 		Summary: "List proxies that no profile trusts", Tags: []string{"proxy-profiles"},
 		Description: "Addresses that sent at least 50 requests in the last 24 hours with CF-Connecting-IP or X-Forwarded-For " +
 			"while no enabled proxy profile trusts them: npme logs these addresses instead of the visitors. Each entry has " +
-			"the profile that would trust it (create it with create-proxy-profile); npme never trusts an address by itself. " +
+			"the profile that would trust it (create it with create-proxy-profile); a public address gets no profile (public " +
+			"is true), because anyone can send these headers. npme never trusts an address by itself. " +
 			"Counted in memory since the start.",
 	}, OpMeta{Scope: authz.ScopeHostsRead}, func(ctx context.Context, _ *struct{}) (*proxyProfileSuggestionsOutput, error) {
 		list, err := proxySuggestions(ctx, d)

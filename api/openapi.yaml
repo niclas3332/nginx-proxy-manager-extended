@@ -8745,7 +8745,10 @@ components:
           type: string
         profile:
           $ref: "#/components/schemas/ProxyProfileInputBody"
-          description: "An enabled profile that trusts this address: create it with create-proxy-profile"
+          description: "An enabled profile that trusts this address: create it with create-proxy-profile. Only for private, loopback, link-local and CGNAT addresses (public is false)."
+        public:
+          description: "The address is not private, loopback, link-local or CGNAT. Anyone can send forwarding headers from a public address, and a trusted address can set any visitor address, so there is no ready profile: trust it only when it is your own proxy (create the profile by hand)."
+          type: boolean
         requests:
           description: Such requests in the last 24 hours
           format: int64
@@ -8755,7 +8758,7 @@ components:
         - header
         - requests
         - last_seen
-        - profile
+        - public
       type: object
     ProxyProfileSuggestionsOutputBody:
       additionalProperties: false
@@ -19791,7 +19794,7 @@ paths:
         - proxy-profiles
   /api/v1/proxy-profiles/suggestions:
     get:
-      description: "Addresses that sent at least 50 requests in the last 24 hours with CF-Connecting-IP or X-Forwarded-For while no enabled proxy profile trusts them: npme logs these addresses instead of the visitors. Each entry has the profile that would trust it (create it with create-proxy-profile); npme never trusts an address by itself. Counted in memory since the start."
+      description: "Addresses that sent at least 50 requests in the last 24 hours with CF-Connecting-IP or X-Forwarded-For while no enabled proxy profile trusts them: npme logs these addresses instead of the visitors. Each entry has the profile that would trust it (create it with create-proxy-profile); a public address gets no profile (public is true), because anyone can send these headers. npme never trusts an address by itself. Counted in memory since the start."
       operationId: list-proxy-profile-suggestions
       responses:
         "200":
