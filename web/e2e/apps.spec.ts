@@ -626,6 +626,85 @@ test.describe.serial("apps", () => {
     }
   });
 
+  // P18: app files in backups. The PHP app is deleted after the backup, so the restore extracts its version again (as the
+  // app uid into a new setgid version folder): the files must get group G = the nginx group, so nginx still serves them.
+  test("backup and restore of app files", async ({ page }) => {
+    test.setTimeout(8 * 60_000);
+    await login(page);
+    const api = page.request;
+    const appId: string = (await getApp(api, "e2e-php")).id;
+
+    const started = await api.post("/api/v1/backups", { headers, data: { include_analytics: false, include_apps: true } });
+    expect(started.status(), await started.text()).toBe(202);
+    let name = "";
+    await expect
+      .poll(
+        async () => {
+          const { backups, running } = await (await api.get("/api/v1/backups")).json();
+          const b = (backups ?? []).find((x: { kind: string; includes_apps: boolean }) => x.kind === "manual" && x.includes_apps);
+          name = b && !running ? b.name : "";
+          return name !== "" ? b.apps.apps : 0;
+        },
+        { timeout: 120_000, intervals: [1_000] },
+      )
+      .toBeGreaterThan(0);
+
+    expect((await api.delete(`/api/v1/hosts/${phpHostId}`, { headers })).ok()).toBe(true);
+    const deleted = await api.delete("/api/v1/apps/e2e-php", { headers });
+    expect(deleted.status(), await deleted.text()).toBe(200);
+    expect(inContainer(`test -e /data/apps/${appId} && echo present || echo gone`).trim()).toBe("gone");
+
+    const prepared = await api.post(`/api/v1/backups/${name}/restore-preparation`, { headers });
+    expect(prepared.status(), await prepared.text()).toBe(202);
+    await expect
+      .poll(
+        async () => {
+          const r = await (await api.get("/api/v1/backups/restore")).json();
+          if (r.state === "failed") throw new Error(`restore preparation failed: ${r.error}`);
+          return r.state;
+        },
+        { timeout: 120_000, intervals: [1_000] },
+      )
+      .toBe("ready");
+    const confirmed = await api.post("/api/v1/backups/restore/confirm", { headers, data: { name, include_analytics: false } });
+    expect(confirmed.status(), await confirmed.text()).toBe(202);
+
+    // npme restarts in the same container: wait for the login page of the restored instance.
+    await expect
+      .poll(
+        async () => {
+          await new Promise((ok) => setTimeout(ok, 2_000));
+          return (await api.get("/api/v1/auth/me").catch(() => undefined))?.status() ?? 0;
+        },
+        { timeout: 5 * 60_000, intervals: [1_000] },
+      )
+      .toBe(401);
+    await login(page);
+    // the deploy state is in memory only: after the restart the app just runs its restored version
+    await expect
+      .poll(
+        async () => {
+          const a = await getApp(page.request, "e2e-php");
+          return `${a.state} #${a.active_version?.number ?? 0}`;
+        },
+        { timeout: 120_000, intervals: [1_000] },
+      )
+      .toBe("running #1");
+    await expect.poll(async () => (await request("/", PHP_HOST)).body, { timeout: 30_000 }).toBe("php ok");
+    const css = await request("/style.css", PHP_HOST);
+    expect(css.status).toBe(200);
+
+    // owners on the real kernel: the restored version folder belongs to the app uid with group 199000 and setgid, and so
+    // does every restored file (inherited from the folder)
+    const { app } = await (await page.request.get("/api/v1/apps/e2e-php")).json();
+    const vdir = `/data/apps/${appId}/versions/${app.active_version.id}`;
+    const appUID = Number(inContainer(`stat -c %u /data/apps/${appId}/home`).trim());
+    expect(appUID).toBeGreaterThan(200000);
+    expect(inContainer(`stat -c '%u %g %A' ${vdir}`).trim()).toBe(`${appUID} 199000 drwxr-s---`);
+    expect(inContainer(`stat -c '%u %g' ${vdir}/app/public/style.css`, String(appUID)).trim()).toBe(`${appUID} 199000`);
+    expect(inContainer(`stat -c '%u %g %a' /data/apps/${appId}/data`).trim()).toBe(`${appUID} 199000 710`);
+  });
+
   test("delete hosts, apps and runtimes", async ({ page }) => {
     test.setTimeout(120_000);
     await login(page);
