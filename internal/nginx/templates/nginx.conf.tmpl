@@ -50,7 +50,7 @@ http {
     variables_hash_max_size 4096;
     server_names_hash_bucket_size 512;
     large_client_header_buffers 4 32k;
-    log_format npme_json escape=json '{"msec":"$msec","host_id":"$npme_host","host":"$host","method":"$request_method","uri":"$request_uri","status":"$status","proto":"$server_protocol","bytes_sent":"$bytes_sent","request_length":"$request_length","request_time":"$request_time","upstream_time":"$upstream_response_time","upstream_addr":"$upstream_addr","upstream_status":"$upstream_status","remote_addr":"$remote_addr","realip_remote_addr":"$realip_remote_addr","ua":"$http_user_agent","referer":"$http_referer","tls":"$ssl_protocol","cache":"$upstream_cache_status","request_id":"$request_id","pid":"$pid","connection":"$connection","cf_ray":"$http_cf_ray","cf_country":"$http_cf_ipcountry","trusted_proxy":"$npme_trusted_proxy","ctype":"$sent_http_content_type","fwd":"$npme_fwd"}';
+    log_format npme_json escape=json '{"msec":"$msec","host_id":"$npme_host","host":"$host","method":"$request_method","uri":"$request_uri","status":"$status","proto":"$server_protocol","bytes_sent":"$bytes_sent","request_length":"$request_length","request_time":"$request_time","upstream_time":"$upstream_response_time","upstream_addr":"$upstream_addr","upstream_status":"$upstream_status","remote_addr":"$remote_addr","realip_remote_addr":"$realip_remote_addr","ua":"$http_user_agent","referer":"$http_referer","tls":"$ssl_protocol","cache":"$upstream_cache_status","request_id":"$request_id","pid":"$pid","connection":"$connection","cf_ray":"$http_cf_ray","cf_country":"$http_cf_ipcountry","trusted_proxy":"$npme_trusted_proxy","ctype":"$sent_http_content_type","fwd":"$npme_fwd","fwd_ip":"$npme_fwd_ip"}';
 {{- if .AccessLogSocket}}
     access_log syslog:server=unix:{{.AccessLogSocket}},nohostname,tag=npme npme_json;
 {{- else}}
@@ -86,11 +86,14 @@ http {
         {{.}} 1;
 {{- end}}
     }
-    # a forwarding header from an address no enabled proxy profile trusts (an untrusted proxy such as cloudflared):
-    # only whether it is there is logged, never its value
+    # a forwarding header from an address no enabled proxy profile trusts (an untrusted proxy such as cloudflared)
     map $http_cf_connecting_ip $npme_has_cf { "" 0; default 1; }
     map $http_x_forwarded_for $npme_has_xff { "" 0; default 1; }
     map "$npme_trusted_proxy$npme_has_cf$npme_has_xff" $npme_fwd { ~^01 cf; "001" xff; default ""; }
+    # the address that proxy names as the client (CF-Connecting-IP, else the right-most X-Forwarded-For entry), so the
+    # stored requests can be corrected once a proxy profile trusts that proxy; npme stores it only when it is an IP
+    map $http_x_forwarded_for $npme_xff_last { "~(?<npme_xff_ip>[^,\s]+)\s*$" $npme_xff_ip; default ""; }
+    map $npme_fwd $npme_fwd_ip { cf $http_cf_connecting_ip; xff $npme_xff_last; default ""; }
     map "$npme_trusted_proxy:$http_x_forwarded_proto" $npme_proto { "1:https" https; "1:http" http; default $scheme; }
     map "$npme_proto:$npme_acme" $npme_need_https { "http:0" 1; default 0; }
 {{- if .HTTP3}}

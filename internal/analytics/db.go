@@ -84,7 +84,7 @@ func OpenAt(ctx context.Context, driver config.DBDriver, dsn string, version int
 		return nil, err
 	}
 	provider, err := goose.NewProvider(goose.DialectCustom, d.W, sub, goose.WithStore(st),
-		goose.WithGoMigrations(rowidMigration(driver), errorsMigration(driver), longLivedMigration()))
+		goose.WithGoMigrations(rowidMigration(driver), errorsMigration(driver), longLivedMigration(), forwardedMigration()))
 	if err != nil {
 		_ = d.W.Close()
 		return nil, fmt.Errorf("create analytics migration provider: %w", err)

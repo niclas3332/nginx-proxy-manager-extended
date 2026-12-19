@@ -15,7 +15,7 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors } from "../../lib/problem";
 import { savedButNotLoaded, useDryRunSave } from "../../lib/useDryRunSave";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
-import { saveProxyProfile, useProxyProfiles, type ProxyProfile, type ProxyProfileInput } from "./api";
+import { saveProxyProfile, savedProfileNote, useProxyProfiles, type ProxyProfile, type ProxyProfileInput } from "./api";
 
 export const kindOptions = [
   {
@@ -220,7 +220,10 @@ function ProfileForm({ profile, onDone }: { profile?: ProxyProfile; onDone: () =
         onConfirm={() =>
           save.confirm().then(
             (r) => {
-              toast({ title: id ? "Proxy profile saved" : "Proxy profile created", description: r.proxy_profile.name });
+              toast({
+                title: id ? "Proxy profile saved" : "Proxy profile created",
+                description: savedProfileNote(r.proxy_profile.name, r.proxy_profile.enabled === true),
+              });
               onDone();
             },
             (e) => {

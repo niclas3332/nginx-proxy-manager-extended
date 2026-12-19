@@ -37,8 +37,11 @@ type Line struct {
 	TrustedProxy     string `json:"trusted_proxy"`
 	CType            string `json:"ctype"` // response Content-Type ($sent_http_content_type)
 	// Fwd is "cf" (CF-Connecting-IP) or "xff" (X-Forwarded-For) when the request carried that header while no enabled
-	// proxy profile trusts the address it came from; only the presence, never the value.
+	// proxy profile trusts the address it came from.
 	Fwd string `json:"fwd"`
+	// FwdIP is the client address that untrusted proxy named (CF-Connecting-IP, else the right-most X-Forwarded-For
+	// entry); empty without Fwd. Raw header text: Normalize keeps it only when it is an IP address.
+	FwdIP string `json:"fwd_ip"`
 }
 
 // syslogTag is the tag nginx sets with "nohostname,tag=npme".

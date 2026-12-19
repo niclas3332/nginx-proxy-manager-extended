@@ -213,6 +213,15 @@ func (s *Salts) Rotate(ctx context.Context) error {
 	return nil
 }
 
+// cleanGeo applies the stored-string rules to a GeoIP result.
+func cleanGeo(g Geo) Geo {
+	g.Country = clean(g.Country, maxField)
+	g.Region = clean(g.Region, maxField)
+	g.City = clean(g.City, maxField)
+	g.ASNOrg = clean(g.ASNOrg, maxField)
+	return g
+}
+
 // UpstreamObserver gets every request that reached (or tried to reach) an upstream. It runs on the
 // pipeline worker and must not block.
 type UpstreamObserver interface {
@@ -343,10 +352,7 @@ func (p *Pipeline) Handle(b []byte) {
 	if p.geo != nil {
 		geo = p.geo.Lookup(r.IP)
 	}
-	geo.Country = clean(geo.Country, maxField)
-	geo.Region = clean(geo.Region, maxField)
-	geo.City = clean(geo.City, maxField)
-	geo.ASNOrg = clean(geo.ASNOrg, maxField)
+	geo = cleanGeo(geo)
 	if geo.Country == "" {
 		geo.Country = r.CFCountry // set only when the request came through a trusted proxy
 	}
@@ -363,16 +369,27 @@ func (p *Pipeline) Handle(b []byte) {
 		row.Visitor = VisitorHash(salt, ip, r.UA, r.Domain)
 	}
 
+	// the client address an untrusted proxy named gets exactly the treatment of the IP
+	fwd := ""
+	if r.ForwardedIP.IsValid() {
+		fwd = r.ForwardedIP.String()
+	}
 	switch level {
 	case "full":
-		row.IP = ip
+		row.IP, row.FwdIP = ip, fwd
 	case "anonymous":
 		row.IP, row.IPState = TruncateIP(r.IP), 1
+		if fwd != "" {
+			row.FwdIP = TruncateIP(r.ForwardedIP)
+		}
 	case "no_ip":
 		row.IPState = 2
 	default: // anonymize_after
-		row.IP = ip
+		row.IP, row.FwdIP = ip, fwd
 		row.IPAnonAt = r.TS + int64(settings.AnonymizeDays)*dayMS
+	}
+	if row.FwdIP != "" {
+		row.FwdKind = r.Forwarded
 	}
 	// The live stream gets exactly the rows that are stored, with the privacy level applied.
 	if l := p.live.Load(); l != nil && l.Active() {

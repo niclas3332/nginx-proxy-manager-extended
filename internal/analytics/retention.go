@@ -383,7 +383,7 @@ func (j *Jobs) Anonymize(ctx context.Context, s *Snapshot) error {
 		case "anonymous":
 			err = j.truncate(ctx, g.cond+" AND ip_state = 0", g.args)
 		case "no_ip", "off":
-			_, err = j.execChunks(ctx, "UPDATE an_requests SET ip = '', ip_state = 2 WHERE id IN (SELECT id FROM an_requests WHERE "+
+			_, err = j.execChunks(ctx, "UPDATE an_requests SET ip = '', ip_state = 2, fwd_ip = '', fwd_kind = '' WHERE id IN (SELECT id FROM an_requests WHERE "+
 				g.cond+" AND ip_state < 2"+lim, g.args, nil)
 		}
 		if err != nil {
@@ -416,10 +416,10 @@ func (j *Jobs) TruncateDue(ctx context.Context) error {
 
 // truncate replaces the full IP of the rows matching cond by its /24 or /48
 // prefix (ip_state 1), at most truncChunk rows per Exec. An IP that does not
-// parse becomes "".
+// parse becomes "". The forwarded client address (fwd_ip) is truncated with it.
 func (j *Jobs) truncate(ctx context.Context, cond string, args []any) error {
-	sel := j.db.Rebind("SELECT id, ip FROM an_requests WHERE " + cond + " LIMIT " + strconv.Itoa(truncChunk))
-	upd := j.db.Rebind("UPDATE an_requests SET ip = ?, ip_state = 1 WHERE id = ?")
+	sel := j.db.Rebind("SELECT id, ip, fwd_ip, fwd_kind FROM an_requests WHERE " + cond + " LIMIT " + strconv.Itoa(truncChunk))
+	upd := j.db.Rebind("UPDATE an_requests SET ip = ?, ip_state = 1, fwd_ip = ?, fwd_kind = ? WHERE id = ?")
 	for {
 		var n int
 		err := j.w.Exec(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -428,13 +428,13 @@ func (j *Jobs) truncate(ctx context.Context, cond string, args []any) error {
 				return err
 			}
 			type row struct {
-				id int64
-				ip string
+				id            int64
+				ip, fwd, kind string
 			}
 			var rows []row
 			for rs.Next() {
 				var r row
-				if err := rs.Scan(&r.id, &r.ip); err != nil {
+				if err := rs.Scan(&r.id, &r.ip, &r.fwd, &r.kind); err != nil {
 					_ = rs.Close()
 					return err
 				}
@@ -457,7 +457,11 @@ func (j *Jobs) truncate(ctx context.Context, cond string, args []any) error {
 				if a, err := netip.ParseAddr(r.ip); err == nil {
 					ip = TruncateIP(a)
 				}
-				if _, err := st.ExecContext(ctx, ip, r.id); err != nil {
+				fwd, kind := "", ""
+				if a, err := netip.ParseAddr(r.fwd); err == nil {
+					fwd, kind = TruncateIP(a), r.kind
+				}
+				if _, err := st.ExecContext(ctx, ip, fwd, kind, r.id); err != nil {
 					return err
 				}
 			}

@@ -39,6 +39,9 @@ type Request struct {
 	// Forwarded is ForwardedCF or ForwardedXFF when the request carried that header while no enabled proxy profile
 	// trusts IP (then IP is the proxy's address); empty otherwise.
 	Forwarded string
+	// ForwardedIP is the client address that proxy named in that header (invalid when it is not an IP address). It is
+	// stored with the row, so a proxy profile created later can correct the row (Jobs.FixForwarded).
+	ForwardedIP netip.Addr
 }
 
 // longLived reports whether a request with this status and response Content-Type kept its connection open.
@@ -121,8 +124,26 @@ func Normalize(l Line, s *Snapshot) (Request, error) {
 		r.CFCountry = clean(dash(l.CFCountry), maxField)
 	} else if l.Fwd == ForwardedCF || l.Fwd == ForwardedXFF {
 		r.Forwarded = l.Fwd
+		r.ForwardedIP = parseForwardedIP(l.FwdIP)
 	}
 	return r, nil
+}
+
+// maxForwardedIP is longer than any IPv6 address text; longer header values are never an address.
+const maxForwardedIP = 64
+
+// parseForwardedIP parses the client address an untrusted proxy sent (IPv4-mapped IPv6 unmapped); anything that is
+// not a plain IP address (with a zone, a port or other text) gives the invalid address.
+func parseForwardedIP(s string) netip.Addr {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > maxForwardedIP {
+		return netip.Addr{}
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil || a.Zone() != "" {
+		return netip.Addr{}
+	}
+	return a.Unmap()
 }
 
 // secretParams are query parameter names (lowercased, decoded) that are never stored.

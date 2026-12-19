@@ -21,9 +21,14 @@ func TestAnonymize(t *testing.T) {
 		now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 		nowMS := now.UnixMilli()
 		const ip = "203.0.113.7"
+		// every row came from an untrusted proxy: the client address it named (fwd_ip) follows the IP
 		row := func(id string, host string, ts int64, ipText string, state int, anonAt int64) {
+			fwd := "198.51.100.7"
+			if state == 1 {
+				fwd = "198.51.100.0/24"
+			}
 			w.Enqueue(Row{Request: Request{TS: ts, HostID: host, Domain: "example.com", Method: "GET", Path: "/", Status: 200,
-				RequestID: id, IP: netip.MustParseAddr(ip)}, IP: ipText, IPState: state, IPAnonAt: anonAt})
+				RequestID: id, IP: netip.MustParseAddr(ip)}, IP: ipText, IPState: state, IPAnonAt: anonAt, FwdIP: fwd, FwdKind: "cf"})
 		}
 		day := int64(dayMS)
 		row("anon7", "", nowMS-8*day, ip, 0, nowMS-1)
@@ -44,12 +49,15 @@ func TestAnonymize(t *testing.T) {
 
 		get := func(id string) (string, int, int64) {
 			t.Helper()
-			var ipText string
+			var ipText, fwd, kind string
 			var state int
 			var anonAt int64
-			if err := d.R.QueryRowContext(ctx, d.Rebind("SELECT ip, ip_state, ip_anon_at FROM an_requests WHERE request_id = ?"), id).
-				Scan(&ipText, &state, &anonAt); err != nil {
+			if err := d.R.QueryRowContext(ctx, d.Rebind("SELECT ip, ip_state, ip_anon_at, fwd_ip, fwd_kind FROM an_requests WHERE request_id = ?"), id).
+				Scan(&ipText, &state, &anonAt, &fwd, &kind); err != nil {
 				t.Fatal(id, err)
+			}
+			if want := map[int]string{0: "198.51.100.7", 1: "198.51.100.0/24", 2: ""}[state]; fwd != want || (fwd == "") != (kind == "") {
+				t.Errorf("%s: state %d with fwd_ip %q kind %q, want %q", id, state, fwd, kind, want)
 			}
 			return ipText, state, anonAt
 		}

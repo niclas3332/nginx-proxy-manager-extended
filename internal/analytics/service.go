@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,6 +26,9 @@ const (
 	liveStreams       = 8   // concurrent live streams
 	liveStreamsPerKey = 3   // concurrent live streams of one user or token
 	liveBuffer        = 256 // rows buffered per live stream
+	// fixDelay is the wait between a proxy profile change and the correction of stored requests: nginx reloads after
+	// the change, and its old workers still log the requests they started (worker_shutdown_timeout 30 s).
+	fixDelay = time.Minute
 )
 
 // Options configure a Service.
@@ -63,6 +67,11 @@ type Service struct {
 	ready   chan struct{}
 	mu      sync.Mutex // serializes UpdateSettings
 	hostsMu sync.Mutex // serializes handing hosts to the pipeline with clearing invalid
+
+	fixMu    sync.Mutex
+	fixRules TrustRules    // what the proxy profiles trust now
+	fixPrint string        // fingerprint of fixRules
+	fixKick  chan struct{} // capacity 1: a change while a correction runs starts one more run afterwards
 }
 
 // pipelineHosts returns the snapshot the pipeline gets: snap, or while the
@@ -85,7 +94,8 @@ func (s *Service) pipelineHosts(snap *Snapshot) *Snapshot {
 // settings that do not parse or validate are logged; the service then uses
 // the defaults with the global level off until an admin saves valid settings.
 func NewService(ctx context.Context, o Options) (*Service, error) {
-	s := &Service{o: o, log: o.Log, now: o.Now, m: o.Metrics, caps: newWildcardCap(), kick: make(chan struct{}, 1), ready: make(chan struct{})}
+	s := &Service{o: o, log: o.Log, now: o.Now, m: o.Metrics, caps: newWildcardCap(), kick: make(chan struct{}, 1), ready: make(chan struct{}),
+		fixKick: make(chan struct{}, 1)}
 	if s.log == nil {
 		s.log = slog.Default()
 	}
@@ -178,8 +188,23 @@ func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip 
 }
 
 // SetHosts hands the new host state to the pipeline and the metrics and
-// wakes the anonymize job. It does not block: it is the proxy's onApplied hook.
+// wakes the anonymize job. When the proxy addresses the hosts trust changed
+// (and on the first call), it queues the correction of stored requests from
+// those proxies (Jobs.FixForwarded). It does not block: it is the proxy's
+// onApplied hook.
 func (s *Service) SetHosts(st hosts.State) {
+	rules := TrustRulesFromState(st)
+	fp := rules.fingerprint()
+	s.fixMu.Lock()
+	changed := fp != s.fixPrint
+	s.fixPrint, s.fixRules = fp, rules
+	s.fixMu.Unlock()
+	if changed && len(rules) > 0 {
+		select {
+		case s.fixKick <- struct{}{}:
+		default:
+		}
+	}
 	snap := SnapshotFromState(st)
 	snap.caps = s.caps
 	s.hostsMu.Lock()
@@ -287,6 +312,7 @@ func (s *Service) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	wg.Go(func() { s.every(ctx, minuteInterval, nil, s.minuteJobs) })
 	wg.Go(func() { s.every(ctx, hourlyInterval, s.kick, s.hourlyJobs) })
+	wg.Go(func() { s.fixLoop(ctx) })
 	if s.o.GeoUpdater != nil {
 		wg.Go(func() { s.every(ctx, geoInterval, nil, s.geoJobs) })
 	}
@@ -338,6 +364,41 @@ func (s *Service) hourlyJobs(ctx context.Context) {
 	}
 	s.logJob(ctx, "retention", s.jobs.Retention(ctx))
 	s.logJob(ctx, "prune", s.jobs.Prune(ctx))
+}
+
+// fixLoop corrects stored requests from proxies that a proxy profile trusts now, fixDelay after each change, one run
+// at a time.
+func (s *Service) fixLoop(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.fixKick:
+		}
+		t := time.NewTimer(fixDelay)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		select { // a change during the wait is covered by this run
+		case <-s.fixKick:
+		default:
+		}
+		s.fixMu.Lock()
+		rules := s.fixRules
+		s.fixMu.Unlock()
+		var lookup func(netip.Addr) Geo
+		if s.o.GeoIP != nil {
+			lookup = s.o.GeoIP.Lookup
+		}
+		res, err := s.jobs.FixForwarded(ctx, rules, lookup)
+		s.logJob(ctx, "correct requests from trusted proxies", err)
+		if res.Rows > 0 {
+			s.log.Info("analytics: corrected stored requests from proxies a proxy profile trusts now", "rows", res.Rows, "days_closed_again", res.Days)
+		}
+	}
 }
 
 func (s *Service) geoJobs(ctx context.Context) {

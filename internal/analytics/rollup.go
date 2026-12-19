@@ -155,11 +155,22 @@ func (j *Jobs) Rollup(ctx context.Context) error {
 // to existing buckets. Long-lived rows (WebSocket, server-sent events) count in
 // requests and long_lived, never in time_sum_ms.
 func rollupSQL(table string, size int64) string {
+	return rollupWhereSQL(table, size, "id > ? AND id <= ?", false)
+}
+
+// rollupWhereSQL adds the raw rows matching where to the buckets of table like rollupSQL; with subtract it takes
+// them out again (the sums go in negated), so Jobs.FixForwarded can move rolled-up rows to their corrected country.
+func rollupWhereSQL(table string, size int64, where string, subtract bool) string {
 	b := "ts - ts % " + strconv.FormatInt(size, 10)
+	neg := ""
+	if subtract {
+		neg = "-"
+	}
 	return "INSERT INTO " + table + ` (bucket, host_id, domain_id, country, status_class, bot, requests, bytes_out, bytes_in, time_sum_ms, upstream_errors, long_lived)
 SELECT ` + b + `, host_id, domain_id, country, CASE WHEN status BETWEEN 100 AND 599 THEN status / 100 ELSE 0 END, bot,
-	COUNT(*), SUM(bytes_out), SUM(bytes_in), SUM(CASE WHEN long_lived = 0 THEN request_ms ELSE 0 END), SUM(upstream_error), SUM(long_lived)
-FROM an_requests WHERE id > ? AND id <= ?
+	` + neg + `COUNT(*), ` + neg + `SUM(bytes_out), ` + neg + `SUM(bytes_in), ` + neg + `SUM(CASE WHEN long_lived = 0 THEN request_ms ELSE 0 END), ` +
+		neg + `SUM(upstream_error), ` + neg + `SUM(long_lived)
+FROM an_requests WHERE ` + where + `
 GROUP BY 1, 2, 3, 4, 5, 6
 ON CONFLICT (bucket, host_id, domain_id, country, status_class, bot) DO UPDATE SET
 	requests = ` + table + `.requests + excluded.requests,

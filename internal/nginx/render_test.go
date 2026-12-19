@@ -381,6 +381,7 @@ func TestRenderAccessLog(t *testing.T) {
 	f := mustRender(t, st, o)
 	conf := string(f["nginx.conf"])
 	mustContain(t, "nginx.conf", conf, "log_format npme_json escape=json",
+		`"fwd":"$npme_fwd","fwd_ip":"$npme_fwd_ip"}';`, `map $npme_fwd $npme_fwd_ip { cf $http_cf_connecting_ip; xff $npme_xff_last; default ""; }`,
 		"access_log syslog:server=unix:/run/npme/log/access.sock,nohostname,tag=npme npme_json;",
 		"large_client_header_buffers 4 32k;", "server_names_hash_bucket_size 512;", `set $npme_host "";`)
 	if strings.Contains(conf, "access_log off") {

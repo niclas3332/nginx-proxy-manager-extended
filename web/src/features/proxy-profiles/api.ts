@@ -32,6 +32,10 @@ export async function saveProxyProfile(body: ProxyProfileInput, id: string | und
   }
 }
 
+/** Toast text after an enabled profile was saved: npme corrects the stored requests that came through its addresses. */
+export const savedProfileNote = (name: string, enabled: boolean) =>
+  enabled ? `${name}: requests from these addresses stored since npme 1.2 are corrected in the background.` : name;
+
 export type ProxySuggestion = components["schemas"]["ProxyProfileSuggestionBody"];
 
 /** Addresses that send CF-Connecting-IP or X-Forwarded-For while no enabled profile trusts them (hosts:read). */

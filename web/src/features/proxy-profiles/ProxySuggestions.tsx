@@ -7,7 +7,7 @@ import { formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { savedButNotLoaded } from "../../lib/useDryRunSave";
 import { useCan } from "../auth/useMe";
-import { saveProxyProfile, useProxySuggestions, type ProxySuggestion } from "./api";
+import { saveProxyProfile, savedProfileNote, useProxySuggestions, type ProxySuggestion } from "./api";
 
 function headerText(s: ProxySuggestion) {
   return s.header === "CF-Connecting-IP" ? "a Cloudflare header (CF-Connecting-IP)" : "a proxy header (X-Forwarded-For)";
@@ -43,7 +43,7 @@ function Suggestion({ s, write }: { s: ProxySuggestion; write: boolean }) {
     setPending(true);
     try {
       await saveProxyProfile(profile, undefined, false);
-      toast({ title: "Proxy profile created", description: profile.name });
+      toast({ title: "Proxy profile created", description: savedProfileNote(profile.name, true) });
     } catch (e) {
       if (savedButNotLoaded(e, "proxy profile")) return;
       const p = toProblem(e);
