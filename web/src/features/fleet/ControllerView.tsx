@@ -101,6 +101,33 @@ function RenameDialog({ instance, onClose }: { instance: FleetInstance | null; o
   );
 }
 
+// SkippedCard lists the shared notification objects each instance could not take at its last sync (name conflict,
+// missing hosts, invalid on the instance). A skipped channel can leave the instance's own alerts without a route.
+function SkippedCard({ instances }: { instances: FleetInstance[] }) {
+  const withSkipped = instances.filter((i) => (i.skipped?.length ?? 0) > 0);
+  if (withSkipped.length === 0) return null;
+  return (
+    <Card>
+      <CardHeader
+        title="Shared notifications not taken"
+        description="These instances could not take some shared channels, rules or browser subscriptions at the last sync, so some of their alerts may not reach you. Fix the cause (for example rename the instance's own channel with the same name); the next sync takes them."
+      />
+      <CardContent className="space-y-4">
+        {withSkipped.map((i) => (
+          <div key={i.id}>
+            <p className="font-medium">{i.name}</p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm text-warn">
+              {(i.skipped ?? []).map((s, n) => (
+                <li key={n}>{s}</li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
 export function ControllerView({ fleet }: { fleet: Fleet }) {
   const instances = [...(fleet.controller?.instances ?? [])].sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name));
   const update = useUpdateInstance();
@@ -168,6 +195,11 @@ export function ControllerView({ fleet }: { fleet: Fleet }) {
                   <TD className="max-w-48">
                     <span className="block truncate font-medium">{i.name}</span>
                     <span className="block text-xs text-muted">Priority {i.priority}</span>
+                    {(i.skipped?.length ?? 0) > 0 && (
+                      <span className="block text-xs text-warn">
+                        {i.skipped?.length} shared item{i.skipped?.length === 1 ? "" : "s"} not taken
+                      </span>
+                    )}
                   </TD>
                   <TD>
                     <StateCell i={i} />
@@ -221,6 +253,7 @@ export function ControllerView({ fleet }: { fleet: Fleet }) {
               ))}
             </TBody>
           </Table>
+          <SkippedCard instances={instances} />
         </>
       )}
 
