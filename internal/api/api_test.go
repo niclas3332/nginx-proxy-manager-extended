@@ -32,6 +32,8 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
+	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/gitsrc"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/lockfile"
@@ -169,6 +171,16 @@ func newFixtureEvents(t *testing.T, withUser bool, pub events.Publisher) *fixtur
 	}
 	d.Security = security.New(security.Options{Store: s, Audit: d.Audit, Events: d.Events, OSV: fixtureOSV{},
 		Targets: &fixtureSecTargets{sites: d.Sites, apps: d.Apps, sitesDir: sitesDir, appsDir: appsOpt.Layout.AppsDir}, Now: now, Log: log})
+	if err := fleetstore.Migrate(ctx, s.DB, s.Dialect); err != nil {
+		t.Fatal(err)
+	}
+	fleetKey, err := fleet.LoadIdentity(ctx, s, box)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.Fleet = fleet.NewService(fleet.ServiceOptions{Repo: fleetstore.NewRepo(s, now), Identity: fleetKey,
+		Controller: fleet.NewController(fleet.ControllerOptions{Repo: fleetstore.NewRepo(s, now), Identity: fleetKey, Audit: d.Audit, Log: log}),
+		Audit: d.Audit, Now: now, AdminHost: d.AdminHostDomain})
 	restarts := &atomic.Int32{}
 	d.Backups = fixtureBackups(t, s, dbPath, d, log, restarts)
 	h, a := New(d)

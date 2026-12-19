@@ -305,6 +305,28 @@ components:
       required:
         - session
       type: object
+    AddFleetInstanceInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AddFleetInstanceInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        name:
+          description: Display name; empty = the instance's own name
+          maxLength: 100
+          type: string
+        text:
+          description: Connection text created on the instance
+          maxLength: 4096
+          minLength: 1
+          type: string
+      required:
+        - text
+      type: object
     AddPushSubscriptionInputBody:
       additionalProperties: false
       properties:
@@ -3236,6 +3258,22 @@ components:
       required:
         - dry_run
       type: object
+    CreateFleetConnTextInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/CreateFleetConnTextInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        preset:
+          description: "Rights the controller gets on this instance: a preset that needs no resource (default full-admin)"
+          examples:
+            - full-admin
+          type: string
+      type: object
     CreateGitSourceBody:
       additionalProperties: false
       properties:
@@ -4540,6 +4578,268 @@ components:
         - name
         - credential
       type: object
+    FleetConnTextOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/FleetConnTextOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        expires_at:
+          format: date-time
+          type: string
+        text:
+          description: Copy this into the controller (Fleet → Add instance). Shown once
+          type: string
+      required:
+        - dry_run
+      type: object
+    FleetController:
+      additionalProperties: false
+      properties:
+        instances:
+          items:
+            $ref: "#/components/schemas/FleetInstanceBody"
+          type:
+            - array
+            - "null"
+      required:
+        - instances
+      type: object
+    FleetInstanceBody:
+      additionalProperties: false
+      properties:
+        health:
+          $ref: "#/components/schemas/Health"
+        host_key_fp:
+          type: string
+        id:
+          type: string
+        last_seen_at:
+          format: date-time
+          type: string
+        name:
+          type: string
+        priority:
+          description: Lower = takes the alert duty first
+          format: int64
+          type: integer
+        rtt_ms:
+          description: Round-trip time of the last keepalive
+          format: int64
+          type: integer
+        since:
+          description: When the current state began
+          format: date-time
+          type: string
+        skipped:
+          description: Shared objects the instance could not take at the last sync
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        state:
+          enum:
+            - online
+            - offline
+            - connecting
+            - version_mismatch
+          type: string
+        url:
+          description: Connect URL of the instance
+          type: string
+        version:
+          type: string
+      required:
+        - id
+        - name
+        - url
+        - priority
+        - state
+        - version
+        - rtt_ms
+        - host_key_fp
+      type: object
+    FleetInstanceOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/FleetInstanceOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        instance:
+          $ref: "#/components/schemas/FleetInstanceBody"
+      required:
+        - dry_run
+      type: object
+    FleetManagedBody:
+      additionalProperties: false
+      properties:
+        connected:
+          type: boolean
+        controller_fp:
+          type: string
+        controller_name:
+          type: string
+        controller_offline:
+          type: boolean
+        duty:
+          description: This instance sends the controller-offline alert
+          type: boolean
+        last_seen:
+          format: date-time
+          type: string
+        only_self_cut:
+          type: boolean
+        peers:
+          items:
+            $ref: "#/components/schemas/FleetPeerBody"
+          type:
+            - array
+            - "null"
+        preset:
+          description: Rights of the controller
+          type: string
+        since:
+          description: When the controller was paired
+          format: date-time
+          type: string
+      required:
+        - controller_name
+        - controller_fp
+        - connected
+        - since
+        - preset
+        - controller_offline
+        - duty
+        - only_self_cut
+        - peers
+      type: object
+    FleetOKOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/FleetOKOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+      required:
+        - dry_run
+      type: object
+    FleetOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/FleetOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        controller:
+          $ref: "#/components/schemas/FleetController"
+        managed:
+          $ref: "#/components/schemas/FleetManagedBody"
+        name:
+          type: string
+        role:
+          enum:
+            - "off"
+            - controller
+            - managed
+          type: string
+        settings:
+          $ref: "#/components/schemas/FleetSettingsBody"
+      required:
+        - role
+        - name
+        - settings
+      type: object
+    FleetPeerBody:
+      additionalProperties: false
+      properties:
+        alive:
+          type: boolean
+        last_heard:
+          format: date-time
+          type: string
+        name:
+          type: string
+        priority:
+          format: int64
+          type: integer
+      required:
+        - name
+        - alive
+        - priority
+      type: object
+    FleetRoleOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/FleetRoleOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        role:
+          type: string
+      required:
+        - role
+        - dry_run
+      type: object
+    FleetSettingsBody:
+      additionalProperties: false
+      properties:
+        name:
+          description: Display name of this instance in the fleet (sent to controllers). Empty = npme
+          type: string
+        offline_delay_minutes:
+          description: Minutes an instance or the controller must be unreachable before the offline alert
+          format: int64
+          maximum: 60
+          minimum: 1
+          type: integer
+      required:
+        - name
+        - offline_delay_minutes
+      type: object
+    FleetSettingsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/FleetSettingsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        settings:
+          $ref: "#/components/schemas/FleetSettingsBody"
+      required:
+        - settings
+        - dry_run
+      type: object
     GetAccessListOutputBody:
       additionalProperties: false
       properties:
@@ -5459,6 +5759,36 @@ components:
         - scope
         - kind
         - id
+      type: object
+    Health:
+      additionalProperties: false
+      properties:
+        apps_mode:
+          type: boolean
+        certs_expiring_14d:
+          format: int64
+          type: integer
+        data_free_bytes:
+          format: int64
+          minimum: 0
+          type: integer
+        last_reload_error:
+          type: string
+        nginx_running:
+          type: boolean
+        open_incidents:
+          format: int64
+          type: integer
+        version:
+          type: string
+      required:
+        - version
+        - nginx_running
+        - last_reload_error
+        - data_free_bytes
+        - certs_expiring_14d
+        - open_incidents
+        - apps_mode
       type: object
     HostAppBody:
       additionalProperties: false
@@ -10275,6 +10605,25 @@ components:
       required:
         - username
       type: object
+    SetFleetRoleInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/SetFleetRoleInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        role:
+          description: "controller turns this instance into a controller; off leaves the fleet (409 fleet_role_in_use while instances or a controller are attached). managed cannot be set: a pairing makes an instance managed"
+          enum:
+            - "off"
+            - controller
+          type: string
+      required:
+        - role
+      type: object
     SetupRestoreBody:
       additionalProperties: false
       properties:
@@ -11462,6 +11811,61 @@ components:
         - min_rate_percent
         - factor
         - window_minutes
+      type: object
+    UpdateFleetControllerInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateFleetControllerInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        preset:
+          description: "New rights of the controller: a preset that needs no resource"
+          type: string
+      required:
+        - preset
+      type: object
+    UpdateFleetInstanceInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateFleetInstanceInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        name:
+          maxLength: 100
+          type: string
+        priority:
+          format: int64
+          minimum: 1
+          type: integer
+      type: object
+    UpdateFleetSettingsInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateFleetSettingsInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        name:
+          description: Display name; omitted keeps it, empty resets it
+          type: string
+        offline_delay_minutes:
+          format: int64
+          maximum: 60
+          minimum: 1
+          type: integer
+      required:
+        - offline_delay_minutes
       type: object
     UpdateGitSourceBody:
       additionalProperties: false
@@ -17718,6 +18122,340 @@ paths:
       summary: Get errors over time
       tags:
         - errors
+  /api/v1/fleet:
+    get:
+      description: The role of this instance (off, controller or managed), the fleet settings and, by role, the instances with their live state (controller) or the controller card with the peers (managed).
+      operationId: get-fleet
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the fleet state
+      tags:
+        - fleet
+  /api/v1/fleet/connection-text:
+    post:
+      description: "Creates the one-time text a controller pastes to manage this instance: valid 1 hour, single use, shown once, replaces an open one. Needs an enabled admin host with a valid certificate (409 admin_host_required). The preset sets the rights the controller gets. Session only."
+      operationId: create-fleet-connection-text
+      parameters:
+        - description: Validate without creating a text
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without creating a text
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFleetConnTextInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetConnTextOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Create a fleet connection text
+      tags:
+        - fleet
+  /api/v1/fleet/controller:
+    delete:
+      description: "Ends the membership of a managed instance: the controller loses all access and shared objects become normal local ones."
+      operationId: remove-fleet-controller
+      parameters:
+        - description: Check without removing
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check without removing
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetOKOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Remove the controller of this instance
+      tags:
+        - fleet
+    put:
+      description: Replaces the grants of the controller's token with the grants of the preset. Managed instances only.
+      operationId: update-fleet-controller
+      parameters:
+        - description: Validate without changing the rights
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without changing the rights
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateFleetControllerInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetOKOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Change the rights of the controller
+      tags:
+        - fleet
+  /api/v1/fleet/instances:
+    post:
+      description: Pairs the instance of the connection text and starts managing it. This instance must be a controller.
+      operationId: add-fleet-instance
+      parameters:
+        - description: Validate the text and name without pairing
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the text and name without pairing
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddFleetInstanceInputBody"
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetInstanceOutputBody"
+          description: Created
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Add an instance to the fleet
+      tags:
+        - fleet
+  /api/v1/fleet/instances/{id}:
+    delete:
+      description: Asks the instance to drop its membership when it is online, then forgets it.
+      operationId: delete-fleet-instance
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate without changing anything
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without changing anything
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetOKOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Remove an instance from the fleet
+      tags:
+        - fleet
+    patch:
+      operationId: update-fleet-instance
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateFleetInstanceInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetOKOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Rename an instance or change its priority
+      tags:
+        - fleet
+  /api/v1/fleet/instances/{id}/reconnect:
+    post:
+      operationId: reconnect-fleet-instance
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate without changing anything
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without changing anything
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetOKOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Reconnect an instance now
+      tags:
+        - fleet
+  /api/v1/fleet/role:
+    put:
+      description: Turns this instance into a controller or back to off. Leaving the controller role with instances, or the managed role with a controller, is 409 fleet_role_in_use. Session only.
+      operationId: set-fleet-role
+      parameters:
+        - description: Validate without saving
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without saving
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SetFleetRoleInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetRoleOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - session: []
+      summary: Set the fleet role
+      tags:
+        - fleet
+  /api/v1/fleet/settings:
+    put:
+      description: Display name and the minutes before an offline alert. Recorded in the audit log as settings.fleet_updated.
+      operationId: update-fleet-settings
+      parameters:
+        - description: Validate without saving
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate without saving
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateFleetSettingsInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FleetSettingsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Change the fleet settings
+      tags:
+        - fleet
   /api/v1/git-sources:
     get:
       description: Sites and apps connected to a git repository, with their branches, poll state and newest build. Lists the sources whose target the caller has sites:read or apps:read on.

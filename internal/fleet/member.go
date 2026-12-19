@@ -947,3 +947,69 @@ func (m *Member) Status() MemberStatus {
 	}
 	return st
 }
+
+// ValidPreset reports whether preset can be the grants of a fleet token: a known preset without placeholder
+// resources (deploy-site and deploy-app need one site or app, a controller token has none).
+func ValidPreset(preset string) error {
+	_, err := presetGrants(preset)
+	return err
+}
+
+// Membership returns the stored membership of this managed instance.
+func (m *Member) Membership() (Membership, bool) {
+	m.ensureLoaded()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.mem == nil {
+		return Membership{}, false
+	}
+	return *m.mem, true
+}
+
+// SetPreset replaces the grants of the controller: it creates a new fleet token with the preset, stores it
+// in the membership and revokes the old one. Requests in flight keep the old token until they end.
+func (m *Member) SetPreset(ctx context.Context, actor authz.Principal, preset string) error {
+	grants, err := presetGrants(preset)
+	if err != nil {
+		return err
+	}
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.ensureLoaded()
+	m.mu.Lock()
+	if m.mem == nil {
+		m.mu.Unlock()
+		return ErrNotManaged
+	}
+	mem := *m.mem
+	m.mu.Unlock()
+	if mem.Preset == preset {
+		return nil
+	}
+	createdBy := ""
+	if m.o.AdminUserID != nil {
+		if createdBy, err = m.o.AdminUserID(ctx); err != nil {
+			return err
+		}
+	}
+	tok, err := m.o.Tokens.CreateFleet(ctx, "Fleet controller "+mem.ControllerName, createdBy, grants)
+	if err != nil {
+		return err
+	}
+	old := mem.TokenID
+	mem.TokenID, mem.Preset = tok.ID, preset
+	if err := m.o.Repo.PutJSON(ctx, membershipKey, mem); err != nil {
+		_ = m.o.Tokens.RevokeFleet(context.WithoutCancel(ctx), tok.ID)
+		return err
+	}
+	m.mu.Lock()
+	m.setMembershipLocked(&mem)
+	m.mu.Unlock()
+	if old != "" {
+		if err := m.o.Tokens.RevokeFleet(context.WithoutCancel(ctx), old); err != nil {
+			m.o.Log.Error("fleet: revoke the old fleet token", "error", err)
+		}
+	}
+	m.audit(ctx, actor, "fleet.controller_rights_updated", map[string]any{"controller": mem.ControllerName, "preset": preset})
+	return nil
+}

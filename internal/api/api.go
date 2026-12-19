@@ -32,6 +32,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/errorlog"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/histimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/metrics"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
@@ -93,6 +94,8 @@ type Deps struct {
 	Events events.Publisher
 	// Notify serves the notification endpoints (channels, rules, history, settings, update status).
 	Notify *notify.Service
+	// Fleet serves the Fleet page operations; nil answers 503 fleet_unavailable.
+	Fleet *fleet.Service
 	// Uptime serves the uptime monitors, incidents, status pages and uptime settings.
 	Uptime *uptime.Service
 	// Errors serves the error incidents and error settings; the error rows come from Analytics.
@@ -199,6 +202,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerHistoryImport(h, d)
 	registerAdminPort(h, d)
 	registerWizard(h, d)
+	registerFleet(h, d)
 	registerDocs(mux)
 	handler := rejectBadText(problemFallback(mux))
 	// set once, before any request: the config export and import call operations through it

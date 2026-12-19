@@ -66,20 +66,29 @@ func (d Deps) adminPortResponse(a adminnet.Access) *adminPortSettingsOutput {
 // AdminHostWorks reports whether an enabled admin host exists whose certificate is valid, has a PEM chain and is
 // not expired (an uploaded certificate keeps status valid after it expires).
 func (d Deps) AdminHostWorks(ctx context.Context) (bool, error) {
+	_, ok, err := d.AdminHostDomain(ctx)
+	return ok, err
+}
+
+// AdminHostDomain returns the first domain of the usable admin host (see AdminHostWorks); ok is false without one.
+func (d Deps) AdminHostDomain(ctx context.Context) (string, bool, error) {
 	if d.Proxy == nil || d.Certs == nil {
-		return false, nil
+		return "", false, nil
 	}
 	list, err := d.Proxy.ListHosts(ctx)
 	if err != nil {
-		return false, err
+		return "", false, err
 	}
 	for _, h := range list {
 		ok, err := d.adminHostUsable(ctx, h)
-		if ok || err != nil {
-			return ok, err
+		if err != nil {
+			return "", false, err
+		}
+		if ok && len(h.Domains) > 0 {
+			return h.Domains[0], true, nil
 		}
 	}
-	return false, nil
+	return "", false, nil
 }
 
 // adminHostUsable reports whether h is an enabled admin host whose certificate is valid, has a PEM chain and is not

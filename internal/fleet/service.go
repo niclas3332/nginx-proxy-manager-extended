@@ -1,0 +1,434 @@
+package fleet
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
+)
+
+const settingsKey = "fleet.settings"
+
+// Roles of an instance (kv fleet.role).
+const (
+	RoleOff        = "off"
+	RoleController = "controller"
+	RoleManaged    = "managed"
+)
+
+var (
+	// ErrRoleInUse: the role cannot change while instances or a controller are attached.
+	ErrRoleInUse = errors.New("fleet: remove all instances or the controller first")
+	// ErrAdminHostRequired: a connection text needs an enabled admin host with a valid certificate.
+	ErrAdminHostRequired = errors.New("fleet: an admin host with a valid certificate is required")
+	// ErrPresetInvalid: unknown preset, or one that needs a resource.
+	ErrPresetInvalid = errors.New("fleet: invalid preset")
+	// ErrRoleInvalid: not a role that can be set by hand.
+	ErrRoleInvalid = errors.New("fleet: invalid role")
+	// ErrSettingsInvalid: a setting is out of range.
+	ErrSettingsInvalid = errors.New("fleet: invalid settings")
+	// ErrWrongRole: the operation needs another role.
+	ErrWrongRole = errors.New("fleet: wrong role for this operation")
+)
+
+// Settings are the fleet settings (kv fleet.settings).
+type Settings struct {
+	Name                string `json:"name"`
+	OfflineDelayMinutes int    `json:"offline_delay_minutes"`
+}
+
+// ServiceOptions configures the Service. Controller, Member and Socket may be nil in tests.
+type ServiceOptions struct {
+	Repo       *fleetstore.Repo
+	Identity   ssh.Signer
+	Controller *Controller
+	Member     *Member
+	Socket     *Socket
+	Shares     *ShareApplier
+	Audit      *audit.Logger
+	Now        func() time.Time
+	// AdminHost returns the first domain of the enabled admin host with a valid, unexpired certificate.
+	AdminHost func(ctx context.Context) (domain string, ok bool, err error)
+}
+
+// Service is the facade the REST operations and the server use.
+type Service struct {
+	o ServiceOptions
+	// mu serializes role changes and connection text creation.
+	mu sync.Mutex
+}
+
+// NewService returns a Service.
+func NewService(o ServiceOptions) *Service {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	return &Service{o: o}
+}
+
+// Controller returns the controller side (may be nil).
+func (s *Service) Controller() *Controller { return s.o.Controller }
+
+// Member returns the managed side (may be nil).
+func (s *Service) Member() *Member { return s.o.Member }
+
+// Socket returns the fleet socket (may be nil).
+func (s *Service) Socket() *Socket { return s.o.Socket }
+
+// SetAPI sets the REST handler that serves requests from a controller.
+func (s *Service) SetAPI(h http.Handler) {
+	if s.o.Member != nil {
+		s.o.Member.SetAPI(h)
+	}
+}
+
+// SharesChanged tells the controller that shared objects changed.
+func (s *Service) SharesChanged() {
+	if s.o.Controller != nil {
+		s.o.Controller.SharesChanged()
+	}
+}
+
+// IsManaged reports whether the object is a copy shared by the controller.
+func (s *Service) IsManaged(ctx context.Context, kind, id string) bool {
+	return s.o.Shares != nil && s.o.Shares.IsManaged(ctx, kind, id)
+}
+
+// Run runs the controller and member side until ctx ends.
+func (s *Service) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	if s.o.Controller != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); s.o.Controller.Run(ctx) }()
+	}
+	if s.o.Member != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); s.o.Member.Run(ctx) }()
+	}
+	wg.Wait()
+}
+
+func (s *Service) audit(ctx context.Context, actor authz.Principal, action string, details map[string]any) {
+	if s.o.Audit == nil {
+		return
+	}
+	_ = s.o.Audit.Record(ctx, actor, auditIP(ctx), action, "fleet", "", details)
+}
+
+// Role returns off, controller or managed.
+func (s *Service) Role(ctx context.Context) (string, error) { return s.o.Repo.Role(ctx) }
+
+// SetRole switches between off and controller. Leaving controller with instances, or managed with a
+// controller, is ErrRoleInUse. dry_run callers validate with the same function and pass dry = true.
+func (s *Service) SetRole(ctx context.Context, actor authz.Principal, role string, dry bool) error {
+	if role != RoleOff && role != RoleController {
+		return ErrRoleInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, err := s.o.Repo.Role(ctx)
+	if err != nil {
+		return err
+	}
+	if cur == role {
+		return nil
+	}
+	switch cur {
+	case RoleController:
+		list, err := s.o.Repo.ListInstances(ctx)
+		if err != nil {
+			return err
+		}
+		if len(list) > 0 {
+			return fmt.Errorf("%w: %d instance(s) attached", ErrRoleInUse, len(list))
+		}
+	case RoleManaged:
+		var mem Membership
+		ok, err := s.o.Repo.GetJSON(ctx, membershipKey, &mem)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return fmt.Errorf("%w: this instance is managed by %q", ErrRoleInUse, mem.ControllerName)
+		}
+	}
+	if dry {
+		return nil
+	}
+	if err := s.o.Repo.SetRole(ctx, role); err != nil {
+		return err
+	}
+	s.audit(ctx, actor, "fleet.role_changed", map[string]any{"from": cur, "to": role})
+	return nil
+}
+
+// Settings returns the stored settings with defaults.
+func (s *Service) Settings(ctx context.Context) (Settings, error) {
+	st := Settings{OfflineDelayMinutes: int(DefaultOfflineDelay / time.Minute)}
+	var stored Settings
+	ok, err := s.o.Repo.GetJSON(ctx, settingsKey, &stored)
+	if err != nil {
+		return st, err
+	}
+	if ok {
+		st.Name = stored.Name
+		if stored.OfflineDelayMinutes >= 1 && stored.OfflineDelayMinutes <= 60 {
+			st.OfflineDelayMinutes = stored.OfflineDelayMinutes
+		}
+	}
+	return st, nil
+}
+
+// Name is this instance's display name in the fleet.
+func (s *Service) Name(ctx context.Context) string {
+	if st, err := s.Settings(ctx); err == nil && st.Name != "" {
+		return st.Name
+	}
+	return "npme"
+}
+
+// UpdateSettings stores the settings (name nil keeps it) and applies the offline delay.
+func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, name *string, delayMinutes int, dry bool) (Settings, error) {
+	st, err := s.Settings(ctx)
+	if err != nil {
+		return st, err
+	}
+	if delayMinutes < 1 || delayMinutes > 60 {
+		return st, fmt.Errorf("%w: offline_delay_minutes must be 1-60", ErrSettingsInvalid)
+	}
+	st.OfflineDelayMinutes = delayMinutes
+	if name != nil {
+		n := strings.TrimSpace(*name)
+		if n != "" && !validName(n) {
+			return st, fmt.Errorf("%w: %w", ErrSettingsInvalid, ErrNameInvalid)
+		}
+		st.Name = n
+	}
+	if dry {
+		return st, nil
+	}
+	if err := s.o.Repo.PutJSON(ctx, settingsKey, st); err != nil {
+		return st, err
+	}
+	d := time.Duration(st.OfflineDelayMinutes) * time.Minute
+	if s.o.Controller != nil {
+		s.o.Controller.SetOfflineDelay(d)
+	}
+	if s.o.Member != nil {
+		s.o.Member.SetOfflineDelay(d)
+	}
+	s.audit(ctx, actor, "settings.fleet_updated", map[string]any{"name": st.Name, "offline_delay_minutes": st.OfflineDelayMinutes})
+	return st, nil
+}
+
+// CreateConnText creates the one-time connection text for the controller. The role must be off or managed.
+func (s *Service) CreateConnText(ctx context.Context, actor authz.Principal, preset string, dry bool) (string, time.Time, error) {
+	if preset == "" {
+		preset = defaultPreset
+	}
+	if err := ValidPreset(preset); err != nil {
+		return "", time.Time{}, fmt.Errorf("%w: %w", ErrPresetInvalid, err)
+	}
+	role, err := s.o.Repo.Role(ctx)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if role == RoleController {
+		return "", time.Time{}, fmt.Errorf("%w: this instance is a controller", ErrRoleInUse)
+	}
+	if s.o.AdminHost == nil {
+		return "", time.Time{}, ErrAdminHostRequired
+	}
+	domain, ok, err := s.o.AdminHost(ctx)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if !ok || domain == "" {
+		return "", time.Time{}, ErrAdminHostRequired
+	}
+	if dry {
+		return "", time.Time{}, nil
+	}
+	secret, p, err := NewPairing(ctx, s.o.Repo, s.o.Now(), preset)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	text := ConnText{URL: "https://" + domain + "/api/fleet/connect", HostKeyFP: Fingerprint(s.o.Identity.PublicKey()), Secret: secret}.Encode()
+	s.audit(ctx, actor, "fleet.pairing_created", map[string]any{"preset": preset, "expires_at": p.ExpiresAt})
+	return text, p.ExpiresAt, nil
+}
+
+// RemoveController is DELETE /fleet/controller.
+func (s *Service) RemoveController(ctx context.Context, actor authz.Principal) error {
+	if s.o.Member == nil {
+		return ErrNotManaged
+	}
+	return s.o.Member.RemoveController(ctx, actor)
+}
+
+// UpdateController replaces the rights of the controller (managed only).
+func (s *Service) UpdateController(ctx context.Context, actor authz.Principal, preset string, dry bool) error {
+	if err := ValidPreset(preset); err != nil {
+		return fmt.Errorf("%w: %w", ErrPresetInvalid, err)
+	}
+	if s.o.Member == nil {
+		return ErrNotManaged
+	}
+	if _, ok := s.o.Member.Membership(); !ok {
+		return ErrNotManaged
+	}
+	if dry {
+		return nil
+	}
+	return s.o.Member.SetPreset(ctx, actor, preset)
+}
+
+// ControllerView is the controller part of the overview.
+type ControllerView struct{ Instances []InstanceStatus }
+
+// ManagedView is the managed part of the overview.
+type ManagedView struct {
+	ControllerName string
+	ControllerFP   string
+	Connected      bool
+	Since          time.Time // when the controller was paired
+	LastSeen       time.Time // zero = not since start
+	Preset         string
+	Offline        bool
+	Duty           bool
+	OnlySelfCut    bool
+	Peers          []PeerStatus
+}
+
+// Overview is the state for the Fleet page.
+type Overview struct {
+	Role       string
+	Settings   Settings
+	Controller *ControllerView
+	Managed    *ManagedView
+}
+
+// Overview returns the page state.
+func (s *Service) Overview(ctx context.Context) (Overview, error) {
+	role, err := s.o.Repo.Role(ctx)
+	if err != nil {
+		return Overview{}, err
+	}
+	st, err := s.Settings(ctx)
+	if err != nil {
+		return Overview{}, err
+	}
+	ov := Overview{Role: role, Settings: st}
+	switch role {
+	case RoleController:
+		ov.Controller = &ControllerView{Instances: []InstanceStatus{}}
+		if s.o.Controller != nil {
+			ov.Controller.Instances = s.o.Controller.Status()
+		}
+	case RoleManaged:
+		if s.o.Member == nil {
+			break
+		}
+		mem, ok := s.o.Member.Membership()
+		if !ok {
+			break
+		}
+		ms := s.o.Member.Status()
+		v := &ManagedView{
+			ControllerName: mem.ControllerName, Connected: ms.Connected, Since: mem.CreatedAt, LastSeen: ms.ControllerSeen,
+			Preset: mem.Preset, Offline: ms.ControllerOffline, Duty: ms.Duty, OnlySelfCut: ms.OnlySelfCut, Peers: ms.Peers,
+		}
+		if k, _, _, _, err := ssh.ParseAuthorizedKey([]byte(mem.ControllerKey)); err == nil {
+			v.ControllerFP = Fingerprint(k)
+		}
+		ov.Managed = v
+	}
+	return ov, nil
+}
+
+// Reconnect drops the connection of an instance and dials again.
+func (s *Service) Reconnect(ctx context.Context, id string) error {
+	if s.o.Controller == nil {
+		return ErrWrongRole
+	}
+	if _, err := s.o.Repo.GetInstance(ctx, id); err != nil {
+		return err
+	}
+	s.o.Controller.Reconnect(id)
+	return nil
+}
+
+func (s *Service) needController(ctx context.Context) (*Controller, error) {
+	if s.o.Controller == nil {
+		return nil, ErrWrongRole
+	}
+	role, err := s.o.Repo.Role(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if role != RoleController {
+		return nil, ErrWrongRole
+	}
+	return s.o.Controller, nil
+}
+
+// AddInstance pairs an instance (controller role only). A dry run only checks the text and the name.
+func (s *Service) AddInstance(ctx context.Context, actor authz.Principal, text, name string, dry bool) (fleetstore.Instance, error) {
+	c, err := s.needController(ctx)
+	if err != nil {
+		return fleetstore.Instance{}, err
+	}
+	if dry {
+		if _, err := ParseConnText(text); err != nil {
+			return fleetstore.Instance{}, err
+		}
+		if n := strings.TrimSpace(name); n != "" && !validName(n) {
+			return fleetstore.Instance{}, ErrNameInvalid
+		}
+		return fleetstore.Instance{}, nil
+	}
+	return c.Add(ctx, actor, text, name)
+}
+
+// UpdateInstance renames an instance and/or changes its priority.
+func (s *Service) UpdateInstance(ctx context.Context, actor authz.Principal, id string, name *string, priority *int, dry bool) error {
+	c, err := s.needController(ctx)
+	if err != nil {
+		return err
+	}
+	if dry {
+		if _, err := s.o.Repo.GetInstance(ctx, id); err != nil {
+			return err
+		}
+		if name != nil && !validName(strings.TrimSpace(*name)) {
+			return ErrNameInvalid
+		}
+		if priority != nil && *priority < 1 {
+			return ErrPriorityInvalid
+		}
+		return nil
+	}
+	return c.Update(ctx, actor, id, name, priority)
+}
+
+// RemoveInstance removes an instance from the fleet.
+func (s *Service) RemoveInstance(ctx context.Context, actor authz.Principal, id string, dry bool) error {
+	c, err := s.needController(ctx)
+	if err != nil {
+		return err
+	}
+	if dry {
+		_, err := s.o.Repo.GetInstance(ctx, id)
+		return err
+	}
+	return c.Remove(ctx, actor, id)
+}

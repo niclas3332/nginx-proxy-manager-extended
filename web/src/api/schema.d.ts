@@ -1602,6 +1602,168 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/fleet": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the fleet state
+         * @description The role of this instance (off, controller or managed), the fleet settings and, by role, the instances with their live state (controller) or the controller card with the peers (managed).
+         */
+        get: operations["get-fleet"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/connection-text": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a fleet connection text
+         * @description Creates the one-time text a controller pastes to manage this instance: valid 1 hour, single use, shown once, replaces an open one. Needs an enabled admin host with a valid certificate (409 admin_host_required). The preset sets the rights the controller gets. Session only.
+         */
+        post: operations["create-fleet-connection-text"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/controller": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change the rights of the controller
+         * @description Replaces the grants of the controller's token with the grants of the preset. Managed instances only.
+         */
+        put: operations["update-fleet-controller"];
+        post?: never;
+        /**
+         * Remove the controller of this instance
+         * @description Ends the membership of a managed instance: the controller loses all access and shared objects become normal local ones.
+         */
+        delete: operations["remove-fleet-controller"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/instances": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add an instance to the fleet
+         * @description Pairs the instance of the connection text and starts managing it. This instance must be a controller.
+         */
+        post: operations["add-fleet-instance"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/instances/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove an instance from the fleet
+         * @description Asks the instance to drop its membership when it is online, then forgets it.
+         */
+        delete: operations["delete-fleet-instance"];
+        options?: never;
+        head?: never;
+        /** Rename an instance or change its priority */
+        patch: operations["update-fleet-instance"];
+        trace?: never;
+    };
+    "/api/v1/fleet/instances/{id}/reconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reconnect an instance now */
+        post: operations["reconnect-fleet-instance"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/role": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the fleet role
+         * @description Turns this instance into a controller or back to off. Leaving the controller role with instances, or the managed role with a controller, is 409 fleet_role_in_use. Session only.
+         */
+        put: operations["set-fleet-role"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change the fleet settings
+         * @description Display name and the minutes before an offline alert. Recorded in the audit log as settings.fleet_updated.
+         */
+        put: operations["update-fleet-settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/git-sources": {
         parameters: {
             query?: never;
@@ -4062,6 +4224,18 @@ export interface components {
             readonly $schema?: string;
             session: components["schemas"]["AccesslogSessionBody"];
         };
+        AddFleetInstanceInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AddFleetInstanceInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Display name; empty = the instance's own name */
+            name?: string;
+            /** @description Connection text created on the instance */
+            text: string;
+        };
         AddPushSubscriptionInputBody: {
             /**
              * Format: uri
@@ -5781,6 +5955,19 @@ export interface components {
              */
             status?: "running";
         };
+        CreateFleetConnTextInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/CreateFleetConnTextInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description Rights the controller gets on this instance: a preset that needs no resource (default full-admin)
+             * @example full-admin
+             */
+            preset?: string;
+        };
         CreateGitSourceBody: {
             /**
              * Format: uri
@@ -6576,6 +6763,141 @@ export interface components {
              */
             name: string;
         };
+        FleetConnTextOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/FleetConnTextOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            /** Format: date-time */
+            expires_at?: string;
+            /** @description Copy this into the controller (Fleet → Add instance). Shown once */
+            text?: string;
+        };
+        FleetController: {
+            instances: components["schemas"]["FleetInstanceBody"][] | null;
+        };
+        FleetInstanceBody: {
+            health?: components["schemas"]["Health"];
+            host_key_fp: string;
+            id: string;
+            /** Format: date-time */
+            last_seen_at?: string;
+            name: string;
+            /**
+             * Format: int64
+             * @description Lower = takes the alert duty first
+             */
+            priority: number;
+            /**
+             * Format: int64
+             * @description Round-trip time of the last keepalive
+             */
+            rtt_ms: number;
+            /**
+             * Format: date-time
+             * @description When the current state began
+             */
+            since?: string;
+            /** @description Shared objects the instance could not take at the last sync */
+            skipped?: string[] | null;
+            /** @enum {string} */
+            state: "online" | "offline" | "connecting" | "version_mismatch";
+            /** @description Connect URL of the instance */
+            url: string;
+            version: string;
+        };
+        FleetInstanceOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/FleetInstanceOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            instance?: components["schemas"]["FleetInstanceBody"];
+        };
+        FleetManagedBody: {
+            connected: boolean;
+            controller_fp: string;
+            controller_name: string;
+            controller_offline: boolean;
+            /** @description This instance sends the controller-offline alert */
+            duty: boolean;
+            /** Format: date-time */
+            last_seen?: string;
+            only_self_cut: boolean;
+            peers: components["schemas"]["FleetPeerBody"][] | null;
+            /** @description Rights of the controller */
+            preset: string;
+            /**
+             * Format: date-time
+             * @description When the controller was paired
+             */
+            since: string;
+        };
+        FleetOKOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/FleetOKOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+        };
+        FleetOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/FleetOutputBody.json
+             */
+            readonly $schema?: string;
+            controller?: components["schemas"]["FleetController"];
+            managed?: components["schemas"]["FleetManagedBody"];
+            name: string;
+            /** @enum {string} */
+            role: "off" | "controller" | "managed";
+            settings: components["schemas"]["FleetSettingsBody"];
+        };
+        FleetPeerBody: {
+            alive: boolean;
+            /** Format: date-time */
+            last_heard?: string;
+            name: string;
+            /** Format: int64 */
+            priority: number;
+        };
+        FleetRoleOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/FleetRoleOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            role: string;
+        };
+        FleetSettingsBody: {
+            /** @description Display name of this instance in the fleet (sent to controllers). Empty = npme */
+            name: string;
+            /**
+             * Format: int64
+             * @description Minutes an instance or the controller must be unreachable before the offline alert
+             */
+            offline_delay_minutes: number;
+        };
+        FleetSettingsOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/FleetSettingsOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            settings: components["schemas"]["FleetSettingsBody"];
+        };
         GetAccessListOutputBody: {
             /**
              * Format: uri
@@ -7045,6 +7367,18 @@ export interface components {
             kind: string;
             /** @example hosts:read */
             scope: string;
+        };
+        Health: {
+            apps_mode: boolean;
+            /** Format: int64 */
+            certs_expiring_14d: number;
+            /** Format: int64 */
+            data_free_bytes: number;
+            last_reload_error: string;
+            nginx_running: boolean;
+            /** Format: int64 */
+            open_incidents: number;
+            version: string;
         };
         HostAppBody: {
             /** @description ID of the app (create-app) */
@@ -9544,6 +9878,19 @@ export interface components {
              */
             username: string;
         };
+        SetFleetRoleInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/SetFleetRoleInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description controller turns this instance into a controller; off leaves the fleet (409 fleet_role_in_use while instances or a controller are attached). managed cannot be set: a pairing makes an instance managed
+             * @enum {string}
+             */
+            role: "off" | "controller";
+        };
         SetupRestoreBody: {
             /**
              * Format: uri
@@ -10241,6 +10588,39 @@ export interface components {
              * @example 5
              */
             window_minutes: number;
+        };
+        UpdateFleetControllerInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateFleetControllerInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description New rights of the controller: a preset that needs no resource */
+            preset: string;
+        };
+        UpdateFleetInstanceInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateFleetInstanceInputBody.json
+             */
+            readonly $schema?: string;
+            name?: string;
+            /** Format: int64 */
+            priority?: number;
+        };
+        UpdateFleetSettingsInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateFleetSettingsInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Display name; omitted keeps it, empty resets it */
+            name?: string;
+            /** Format: int64 */
+            offline_delay_minutes: number;
         };
         UpdateGitSourceBody: {
             /**
@@ -14774,6 +15154,348 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GetErrorTimeseriesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-fleet": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "create-fleet-connection-text": {
+        parameters: {
+            query?: {
+                /** @description Validate without creating a text */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateFleetConnTextInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetConnTextOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-fleet-controller": {
+        parameters: {
+            query?: {
+                /** @description Validate without changing the rights */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateFleetControllerInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetOKOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "remove-fleet-controller": {
+        parameters: {
+            query?: {
+                /** @description Check without removing */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetOKOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "add-fleet-instance": {
+        parameters: {
+            query?: {
+                /** @description Validate the text and name without pairing */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddFleetInstanceInputBody"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetInstanceOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "delete-fleet-instance": {
+        parameters: {
+            query?: {
+                /** @description Validate without changing anything */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetOKOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-fleet-instance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateFleetInstanceInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetOKOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "reconnect-fleet-instance": {
+        parameters: {
+            query?: {
+                /** @description Validate without changing anything */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetOKOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "set-fleet-role": {
+        parameters: {
+            query?: {
+                /** @description Validate without saving */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetFleetRoleInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetRoleOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-fleet-settings": {
+        parameters: {
+            query?: {
+                /** @description Validate without saving */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateFleetSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetSettingsOutputBody"];
                 };
             };
             /** @description Error */
