@@ -337,6 +337,14 @@ func TestRenderAdminHost(t *testing.T) {
 		t.Errorf("admin host must not mark requests as proxied:\n%s", text)
 	}
 
+	if strings.Contains(text, "/api/fleet/") {
+		t.Errorf("fleet location without FleetSocket:\n%s", text)
+	}
+	o.FleetSocket = "/tmp/npme/fleet.sock"
+	text = string(mustRender(t, st, o)["http/"+idA+".conf"])
+	mustContain(t, "admin host with fleet socket", text, "location ~ ^/api/fleet/(?:pair|connect)$ {", "proxy_set_header Upgrade $http_upgrade;", "proxy_pass http://unix:/tmp/npme/fleet.sock:;")
+	o.FleetSocket = ""
+
 	st.ReadyCerts = nil
 	text = string(mustRender(t, st, o)["http/"+idA+".conf"])
 	mustContain(t, "not-ready admin host", text, "return 503;", "listen 8080;", "location ^~ /.well-known/acme-challenge/ {")

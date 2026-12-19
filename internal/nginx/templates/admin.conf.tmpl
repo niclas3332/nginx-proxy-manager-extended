@@ -43,6 +43,26 @@ server {
         proxy_read_timeout 3600s;
     }
 
+{{- if .FleetSocket}}
+
+    # fleet: pairing and the controller/peer connection (WebSocket); auth by SSH keys, so no access list here
+    location ~ ^/api/fleet/(?:pair|connect)$ {
+        if ($npme_proto != "https") { return 403; }
+        auth_basic off;
+        allow all;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-NPME-Proxied "";
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        client_max_body_size 64k;
+        proxy_pass http://unix:{{.FleetSocket}}:;
+    }
+{{- end}}
+
     location / {
         proxy_pass http://unix:{{.Socket}}:;
         proxy_http_version 1.1;

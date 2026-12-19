@@ -40,6 +40,7 @@ type Options struct {
 	StatusSocket string // absolute path of the status page unix socket; needed for a status host
 	SitesDir     string // absolute; a site is served from <SitesDir>/<site id>/current; needed for a site host
 	DeploySocket string // absolute path of the deploy unix socket; needed for a host with a deploy endpoint
+	FleetSocket  string // absolute path of the fleet unix socket; the admin host proxies /api/fleet/{pair,connect} to it
 	// AppsDir is the absolute apps folder: a PHP app is served from <AppsDir>/<app id>/versions/<vid>/app/<document
 	// root>. AppMarkerDir is the absolute folder of the health markers <app id>.up. Both are needed for an app host.
 	AppsDir, AppMarkerDir string
@@ -97,7 +98,7 @@ var (
 
 // Validate checks the options as Render does. GenDir must be set (any absolute path of a generation).
 func (o Options) Validate() error {
-	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "SitesDir": o.SitesDir, "DeploySocket": o.DeploySocket, "AppsDir": o.AppsDir, "AppMarkerDir": o.AppMarkerDir, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir, "CrowdSecBlockDir": o.CrowdSecBlockDir, "BlockNetFile": o.BlockNetFile, "CaptchaDir": o.CaptchaDir, "CaptchaSocket": o.CaptchaSocket, "AppSecSocket": o.AppSecSocket} {
+	for name, p := range map[string]string{"GenDir": o.GenDir, "RunDir": o.RunDir, "CertsDir": o.CertsDir, "ACMEWebroot": o.ACMEWebroot, "StreamModule": o.StreamModule, "MimeTypes": o.MimeTypes, "AdminSocket": o.AdminSocket, "StatusSocket": o.StatusSocket, "SitesDir": o.SitesDir, "DeploySocket": o.DeploySocket, "FleetSocket": o.FleetSocket, "AppsDir": o.AppsDir, "AppMarkerDir": o.AppMarkerDir, "AccessLogSocket": o.AccessLogSocket, "ErrorLogSocket": o.ErrorLogSocket, "BlockDir": o.BlockDir, "CrowdSecBlockDir": o.CrowdSecBlockDir, "BlockNetFile": o.BlockNetFile, "CaptchaDir": o.CaptchaDir, "CaptchaSocket": o.CaptchaSocket, "AppSecSocket": o.AppSecSocket} {
 		if p != "" && !pathOptRe.MatchString(p) {
 			return fmt.Errorf("nginx options: %s contains characters that are not allowed in a config path", name)
 		}
@@ -116,6 +117,9 @@ func (o Options) Validate() error {
 	}
 	if o.DeploySocket != "" && !filepath.IsAbs(o.DeploySocket) {
 		return errors.New("nginx options: DeploySocket must be an absolute path")
+	}
+	if o.FleetSocket != "" && !filepath.IsAbs(o.FleetSocket) {
+		return errors.New("nginx options: FleetSocket must be an absolute path")
 	}
 	if o.AppsDir != "" && !filepath.IsAbs(o.AppsDir) {
 		return errors.New("nginx options: AppsDir must be an absolute path")
@@ -272,8 +276,9 @@ var securityHeaders = map[string][]header{
 // adminView is the server block of the admin host. Socket is set only with a ready certificate.
 type adminView struct {
 	serverView
-	Socket    string
-	ClearAuth bool
+	Socket      string
+	FleetSocket string
+	ClearAuth   bool
 }
 
 // siteView is the server block of a site host: static files from Root (<SitesDir>/<site id>/current, or
@@ -604,6 +609,7 @@ func (r *renderer) renderHost(h hosts.Host) error {
 				return errors.New("nginx options: AdminSocket is required for an admin host")
 			}
 			av.Socket = r.o.AdminSocket
+			av.FleetSocket = r.o.FleetSocket
 		}
 		return r.execute("admin.conf.tmpl", "http/"+h.ID+".conf", av)
 	case hosts.KindStatus:
