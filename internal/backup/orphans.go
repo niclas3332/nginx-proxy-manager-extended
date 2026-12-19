@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -124,7 +125,9 @@ func plainUsage(root string) (int64, bool) {
 
 // RestoreUnclaimed restores an uploaded backup on an instance without an admin (the setup page, P18): the file is
 // stored like an upload (checked with the master key: ErrKeyMismatch), prepared and confirmed at once; npme then
-// restarts and comes back with the backup's admin. The caller checked the setup code. RestoreStatus shows the progress.
+// restarts and comes back with the backup's admin. The caller checked the setup code; Options.Claimed is checked again
+// after the upload (ErrClaimed, the uploaded file stays in the list) and before the confirm. RestoreStatus shows the
+// progress.
 func (s *Service) RestoreUnclaimed(ctx context.Context, a Actor, r io.Reader, size int64, includeAnalytics bool) (Info, error) {
 	if _, _, busy := s.Running(); busy {
 		return Info{}, ErrBusy
@@ -133,8 +136,27 @@ func (s *Service) RestoreUnclaimed(ctx context.Context, a Actor, r io.Reader, si
 	if err != nil {
 		return Info{}, err
 	}
+	// the setup code was checked before the upload, which can take long: an admin may exist by now
+	if err := s.checkUnclaimed(ctx); err != nil {
+		return Info{}, err
+	}
 	if err := s.prepare(a, info.Name, &autoConfirm{includeAnalytics: includeAnalytics && s.AnalyticsAvailable()}); err != nil {
 		return Info{}, err
 	}
 	return info, nil
+}
+
+// checkUnclaimed returns ErrClaimed when the instance has an admin account (or the check fails).
+func (s *Service) checkUnclaimed(ctx context.Context) error {
+	if s.o.Claimed == nil {
+		return nil
+	}
+	claimed, err := s.o.Claimed(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrClaimed, err)
+	}
+	if claimed {
+		return ErrClaimed
+	}
+	return nil
 }

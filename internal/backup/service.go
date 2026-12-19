@@ -30,7 +30,12 @@ var (
 	ErrNotPrepared = errors.New("backup: no prepared restore for this backup")
 	// ErrNoAnalytics: the restore asks for analytics but the backup has none.
 	ErrNoAnalytics = errors.New("backup: this backup has no analytics data")
+	// ErrClaimed: the restore before the claim found an admin account (409 already_claimed).
+	ErrClaimed = errors.New("backup: the instance has an admin account")
 )
+
+// claimedMessage is the restore error when the instance got an admin while the restore before the claim ran.
+const claimedMessage = "this instance got an admin account while the backup was uploaded; log in and restore the backup on the Backups page"
 
 const (
 	stageTTL        = time.Hour
@@ -59,6 +64,9 @@ type Options struct {
 	Box *secretbox.Box
 	// Orphans measures and removes the app folders a restore moved aside (P18); nil = plain file operations.
 	Orphans OrphanFiles
+	// Claimed reports whether the instance has an admin account: the restore before the claim checks it again after
+	// the upload and before its automatic confirm. nil = not checked.
+	Claimed func(context.Context) (bool, error)
 	Now     func() time.Time
 	Log     *slog.Logger
 }
@@ -532,6 +540,16 @@ func (s *Service) prepare(a Actor, name string, auto *autoConfirm) error {
 		if auto != nil {
 			s.release() // ConfirmRestore takes the slot again and keeps it while npme restarts
 			released = true
+			if err := s.checkUnclaimed(s.base); err != nil {
+				s.mu.Lock()
+				if s.stage == st {
+					s.stage = nil
+				}
+				s.restore = RestoreStatus{State: "failed", Backup: name, Error: claimedMessage}
+				s.mu.Unlock()
+				_ = s.o.Engine.DiscardStage(st)
+				return
+			}
 			if _, err := s.ConfirmRestore(s.base, a, name, auto.includeAnalytics && sum.HasAnalytics, false); err != nil {
 				s.mu.Lock()
 				s.restore = RestoreStatus{State: "failed", Backup: name, Error: shortError(err)}

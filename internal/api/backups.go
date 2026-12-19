@@ -99,6 +99,9 @@ func backupError(ctx context.Context, d Deps, err error) error {
 	case errors.Is(err, backup.ErrInvalid):
 		// fixed text: the error tail can name paths of the restore stage
 		return Err(http.StatusUnprocessableEntity, "backup_invalid", "The file is not a valid npme backup.", "The file is damaged or not an npme backup.")
+	case errors.Is(err, backup.ErrClaimed):
+		return Err(http.StatusConflict, "already_claimed", "This instance already has an admin account.",
+			"Log in and restore the backup on the Backups page.")
 	case errors.Is(err, backup.ErrNotPrepared):
 		return Err(http.StatusConflict, "restore_not_prepared", "This backup is not prepared for a restore, or the preparation expired.",
 			"Prepare the restore (prepare-restore), wait until it is ready and confirm within an hour.")

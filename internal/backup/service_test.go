@@ -234,3 +234,29 @@ func TestRestoreUnclaimed(t *testing.T) {
 		t.Fatalf("wrong key: %v", err)
 	}
 }
+
+// TestRestoreUnclaimedClaimedMeanwhile: an admin created while the backup was uploaded stops the restore (M-10).
+func TestRestoreUnclaimedClaimedMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	e, _ := newEngine(t)
+	st, err := store.Open(ctx, config.DriverSQLite, "file:"+filepath.Join(e.Paths.DataDir, "svc.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	info, err := e.Create(ctx, CreateOptions{Kind: "manual"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _ := e.Path(info.Name)
+	b, _ := os.ReadFile(p)
+	s := NewService(Options{Engine: e, Store: st, Restart: func() { t.Error("restart after the claim") },
+		Claimed: func(context.Context) (bool, error) { return true, nil }})
+	a := Actor{Principal: authz.Principal{Kind: authz.PrincipalSystem, Label: "setup restore"}, IP: "192.0.2.1"}
+	if _, err := s.RestoreUnclaimed(ctx, a, bytes.NewReader(b), int64(len(b)), false); !errors.Is(err, ErrClaimed) {
+		t.Fatalf("claimed meanwhile: %v", err)
+	}
+	if rs := s.RestoreStatus(); rs.State == "preparing" || rs.State == "restarting" {
+		t.Fatalf("status %+v", rs)
+	}
+}

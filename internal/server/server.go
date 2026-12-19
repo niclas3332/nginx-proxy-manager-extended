@@ -516,6 +516,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	var restartOnce sync.Once
 	backupSvc := backup.NewService(backup.Options{
 		Engine: backupEng, Store: st, Audit: auditLog, Events: notifySvc, Metrics: m, Box: box, Orphans: backupOrphans{appsSvc},
+		Claimed: setup.Claimed,
 		Restart: func() { restartOnce.Do(func() { close(restart) }) }, Now: now, Log: log,
 	})
 	// History import from an accesslog-collector: only with analytics storage (nil answers 503 analytics_unavailable).
