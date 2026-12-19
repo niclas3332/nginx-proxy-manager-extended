@@ -80,6 +80,10 @@ http {
     ssl_session_tickets off;
 
     map $uri $npme_acme { ~^/\.well-known/acme-challenge/[A-Za-z0-9_-]+$ 1; default 0; }
+{{- if .FleetSocket}}
+    # fleet pairing and connections: the admin host's network policy does not apply (key auth, own limiter)
+    map $uri $npme_fleet { ~^/api/fleet/(?:pair|connect)$ 1; default 0; }
+{{- end}}
     geo $realip_remote_addr $npme_trusted_proxy {
         default 0;
 {{- range .TrustedProxies}}
@@ -117,10 +121,17 @@ http {
 {{- end}}
     }
 
+{{- if .Fleet}}
+    map "${{.Var}}$npme_acme$npme_fleet" ${{.DenyVar}} {
+        "000" 1;
+        default 0;
+    }
+{{- else}}
     map "${{.Var}}$npme_acme" ${{.DenyVar}} {
         "00" 1;
         default 0;
     }
+{{- end}}
 {{- end}}
 {{- if .BlockNetFile}}
 

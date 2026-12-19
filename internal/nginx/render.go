@@ -165,11 +165,14 @@ func (o Options) Validate() error {
 // --- template data ---
 
 // geoView is a network restriction: geo Var is 1 for allowed clients; map DenyVar is 1 for a denied request that is
-// not an ACME challenge (nginx "if" takes a single variable, so the combination needs its own map).
+// not an ACME challenge (nginx "if" takes a single variable, so the combination needs its own map). Fleet (admin host
+// with the fleet socket) also lets /api/fleet/{pair,connect} through: they authenticate with the pairing secret or a
+// pinned SSH key, and a controller or peer from another network must reach them.
 type geoView struct {
 	Var     string
 	DenyVar string
 	CIDRs   []string
+	Fleet   bool
 }
 
 type mainView struct {
@@ -544,7 +547,8 @@ func (r *renderer) renderHost(h hosts.Host) error {
 	if restricted {
 		v.NetVar = "npme_deny_" + hostVar(h.ID)
 		v.NetReturn = map[string]string{"": "403", "403": "403", "404": "404", "close": "444"}[h.Network.Deny]
-		r.geos = append(r.geos, geoView{Var: "npme_net_" + hostVar(h.ID), DenyVar: v.NetVar, CIDRs: cidrs})
+		r.geos = append(r.geos, geoView{Var: "npme_net_" + hostVar(h.ID), DenyVar: v.NetVar, CIDRs: cidrs,
+			Fleet: h.Kind == hosts.KindAdmin && v.TLS != nil && r.o.FleetSocket != ""})
 	}
 	var clearAuth bool
 	if v.ACL, clearAuth, err = r.accessList(h); err != nil {
