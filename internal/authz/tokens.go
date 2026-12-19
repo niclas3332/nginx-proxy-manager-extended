@@ -287,10 +287,12 @@ func (t *Tokens) CreateFleet(ctx context.Context, name string, createdBy string,
 	return Token{ID: id, Name: name, CreatedBy: createdBy, CreatedAt: created, Grants: grants, Kind: TokenKindFleet}, nil
 }
 
-// RevokeFleet revokes a fleet token. Revoke (the tokens API) refuses fleet tokens.
+// RevokeFleet revokes a fleet token and every token created through it (root_id = the fleet token, OAuth grants
+// included). Revoke (the tokens API) refuses fleet tokens.
 func (t *Tokens) RevokeFleet(ctx context.Context, id string) error {
+	now := t.now().UTC().UnixMilli()
 	res, err := t.s.DB.ExecContext(ctx, t.s.Rebind(
-		"UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND kind = ?"), t.now().UTC().UnixMilli(), id, TokenKindFleet)
+		"UPDATE api_tokens SET revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND kind = ?"), now, id, TokenKindFleet)
 	if err != nil {
 		return err
 	}
@@ -299,17 +301,30 @@ func (t *Tokens) RevokeFleet(ctx context.Context, id string) error {
 	} else if n == 0 {
 		return ErrTokenNotFound
 	}
-	return nil
+	_, err = t.s.DB.ExecContext(ctx, t.s.Rebind(
+		"UPDATE api_tokens SET revoked_at = ? WHERE root_id = ? AND id <> ? AND revoked_at IS NULL"), now, id, id)
+	return err
 }
 
-// RevokeAllFleet revokes every fleet token that is not revoked yet and returns how many it revoked.
+// RevokeAllFleet revokes every fleet token that is not revoked yet and every token created through a fleet token
+// (root_id = a fleet token, also an already revoked one). It returns how many fleet tokens it revoked.
 func (t *Tokens) RevokeAllFleet(ctx context.Context) (int64, error) {
+	now := t.now().UTC().UnixMilli()
 	res, err := t.s.DB.ExecContext(ctx, t.s.Rebind(
-		"UPDATE api_tokens SET revoked_at = ? WHERE kind = ? AND revoked_at IS NULL"), t.now().UTC().UnixMilli(), TokenKindFleet)
+		"UPDATE api_tokens SET revoked_at = ? WHERE kind = ? AND revoked_at IS NULL"), now, TokenKindFleet)
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if _, err := t.s.DB.ExecContext(ctx, t.s.Rebind(
+		"UPDATE api_tokens SET revoked_at = ? WHERE kind <> ? AND revoked_at IS NULL AND root_id IN (SELECT id FROM api_tokens WHERE kind = ?)"),
+		now, TokenKindFleet, TokenKindFleet); err != nil {
+		return n, err
+	}
+	return n, nil
 }
 
 // PrincipalFor loads an active (not revoked, not expired) token row of any kind with its grants and records the
