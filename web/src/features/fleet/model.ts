@@ -82,6 +82,10 @@ export function bannerLines(instances: ListInstance[], what: string, now: number
       case "response_too_large":
         lines.push(`${i.name}: ${what} could not be fetched (larger than 8 MiB).${from}`);
         continue;
+      case "unauthenticated":
+      case "instance_refused":
+        lines.push(`${i.name} refused the controller's access — check the Fleet page.`);
+        continue;
       case "instance_timeout":
         lines.push(`${i.name} did not answer in time.`);
         continue;

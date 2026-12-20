@@ -19,6 +19,10 @@ const (
 	fleetProxyPrefix  = "/api/v1/fleet/instances/"
 	fleetProxyChunk   = 32 << 10
 	proxyCSP          = "default-src 'none'; sandbox"
+	// fleetForwardedHeader marks an answer that came from an instance (set by the proxy itself, never copied from
+	// the instance: copyAnswerHeaders drops every X-NPME-* header). The web UI ends the session only on a 401
+	// without it, so an instance that refuses the controller never logs the user out of the controller.
+	fleetForwardedHeader = "X-NPME-Fleet-Forwarded"
 )
 
 // proxyTypes are the content types an instance answer keeps (the API's own types); any other type, or none, is sent
@@ -66,7 +70,7 @@ func copyAnswerHeaders(dst, src http.Header) (sse bool) {
 // The answer of the instance passes through with its status and body (32 KiB chunks with a 30 s write deadline
 // each and a flush), but only with the headers copyAnswerHeaders allows; every proxied answer carries
 // "Content-Security-Policy: default-src 'none'; sandbox" and nosniff, so a compromised instance cannot run script
-// in the controller's origin. A redirect passes its status without Location (the API never redirects). An event stream is checked
+// in the controller's origin, and X-NPME-Fleet-Forwarded: 1 (the proxy's own errors never carry it). A redirect passes its status without Location (the API never redirects). An event stream is checked
 // every 15 s: when the caller's session or token is gone it ends. A 2xx answer to a write first refreshes the
 // cached lists of the instance it changed (at most 3 s). Headers and bodies are never logged.
 func fleetProxy(d Deps) http.Handler {
@@ -157,6 +161,7 @@ func fleetProxy(d Deps) http.Handler {
 		}
 
 		sse := copyAnswerHeaders(w.Header(), resp.Header)
+		w.Header().Set(fleetForwardedHeader, "1")
 		if sse {
 			// the caller logged out or its token was revoked: end the stream (cancel closes the instance's body)
 			same := proxyRecheck(d, p, authorization, cookie, r.RemoteAddr)

@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
-import { api, ApiError, unwrap, type Problem } from "../../api/client";
+import { api, ApiError, fleetForwardedHeader, unwrap, type Problem } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components, operations } from "../../api/schema";
@@ -247,7 +247,8 @@ export function postArchive<T>(
     for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
     xhr.upload.onprogress = (e) => onProgress(e.loaded, e.lengthComputable ? e.total : archive.size);
     xhr.onload = () => {
-      if (xhr.status === 401) {
+      // A 401 an instance sent through the fleet proxy does not end the session here.
+      if (xhr.status === 401 && xhr.getResponseHeader(fleetForwardedHeader) !== "1") {
         queryClient.clear();
         reject(new ApiError(uploadProblem(xhr.status, xhr.responseText, xhr.statusText, tooLargeHint)));
         return;

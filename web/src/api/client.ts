@@ -35,7 +35,27 @@ export function setUnauthorizedHandler(fn: () => void): void {
   onUnauthorized = fn;
 }
 
-const middleware: Middleware = {
+/**
+ * Header the fleet proxy of this controller sets on every answer that came from another instance (never copied from
+ * the instance). A 401 with it means the instance refused the controller, not that the session here ended.
+ */
+export const fleetForwardedHeader = "X-NPME-Fleet-Forwarded";
+
+/** Problem of a 401 an instance sent through the fleet proxy. */
+export const instanceRefused: Problem = {
+  status: 401,
+  code: "instance_refused",
+  detail: "The instance refused the controller's access — check the Fleet page.",
+  hint: "Open the Fleet page: reconnect the instance, or remove it and pair it again.",
+};
+
+/** Whether an answer of the API client ends the session here: a 401 of this instance outside login/setup. */
+export function endsSession(response: Response, schemaPath: string): boolean {
+  return response.status === 401 && response.headers.get(fleetForwardedHeader) !== "1" && !noRedirectOn401.has(schemaPath);
+}
+
+/** Middleware of every API client (also the per-instance clients of clientFor). Exported for its test. */
+export const apiMiddleware: Middleware = {
   onRequest({ request }) {
     // The API rejects state-changing cookie requests without this header (CSRF protection).
     if (request.method !== "GET" && request.method !== "HEAD") {
@@ -44,15 +64,20 @@ const middleware: Middleware = {
     return request;
   },
   onResponse({ response, schemaPath }) {
-    if (response.status === 401 && !noRedirectOn401.has(schemaPath)) {
-      onUnauthorized();
+    if (response.status === 401 && response.headers.get(fleetForwardedHeader) === "1") {
+      // The controller session is fine: show the instance's refusal as an error of that instance only.
+      return new Response(JSON.stringify(instanceRefused), {
+        status: 401,
+        headers: { "Content-Type": "application/problem+json", [fleetForwardedHeader]: "1" },
+      });
     }
+    if (endsSession(response, schemaPath)) onUnauthorized();
     return undefined;
   },
 };
 
 export const api: Client<paths> = createClient<paths>({ baseUrl: "", credentials: "same-origin" });
-api.use(middleware);
+api.use(apiMiddleware);
 
 /** Path prefix of the fleet proxy to another instance: its API paths (/api/v1/…) follow it. */
 export function instanceBase(id: string): string {
@@ -70,7 +95,7 @@ export function clientFor(instance: InstanceRef): Client<paths> {
   let c = instanceClients.get(instance);
   if (!c) {
     c = createClient<paths>({ baseUrl: instanceBase(instance), credentials: "same-origin" });
-    c.use(middleware);
+    c.use(apiMiddleware);
     instanceClients.set(instance, c);
   }
   return c;

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,7 +96,7 @@ func TestFleetProxyForwards(t *testing.T) {
 			for k, v := range map[string]string{"Content-Type": "text/html", "Set-Cookie": "x=1", "Content-Security-Policy": "*",
 				"X-Accel-Redirect": "/internal", "Location": "https://other.example/", "Access-Control-Allow-Origin": "*",
 				"X-Content-Type-Options": "x", "Cache-Control": "public", "Content-Disposition": "inline",
-				"Strict-Transport-Security": "max-age=1", "X-NPME-Fleet-Actor": "x", "ETag": `"e"`} {
+				"Strict-Transport-Security": "max-age=1", "X-NPME-Fleet-Actor": "x", "ETag": `"e"`, "X-NPME-Fleet-Forwarded": "0"} {
 				w.Header().Set(k, v)
 			}
 			w.WriteHeader(http.StatusFound)
@@ -150,8 +151,12 @@ func TestFleetProxyForwards(t *testing.T) {
 	base := "/api/v1/fleet/instances/" + inst.ID + "/api/v1/"
 	rec := f.do("POST", base+"hosts/a%2Fb?x=1", `{}`, bearer, "")
 	if rec.Code != 201 || rec.Body.String() != `{"path":"/api/v1/hosts/a%2Fb"}` || rec.Header().Get("Content-Type") != "application/json" ||
-		rec.Header().Get("Set-Cookie") != "" {
+		rec.Header().Get("Set-Cookie") != "" || rec.Header().Get("X-NPME-Fleet-Forwarded") != "1" {
 		t.Fatalf("write: %d %v %s", rec.Code, rec.Header(), rec.Body)
+	}
+	// the proxy's own 401 (no credentials) carries no forwarded marker: the web UI ends the session on it
+	if rec := f.do("GET", base+"hosts", "", nil, ""); rec.Code != http.StatusUnauthorized || len(rec.Header().Values("X-NPME-Fleet-Forwarded")) != 0 {
+		t.Fatalf("own 401: %d %v", rec.Code, rec.Header())
 	}
 
 	// the fleet list operations show the instance next to the local entry
@@ -173,7 +178,8 @@ func TestFleetProxyForwards(t *testing.T) {
 	got := rec.Header()
 	if rec.Code != http.StatusFound || got.Get("Content-Type") != "application/octet-stream" || got.Get("Content-Disposition") != "attachment" ||
 		got.Get("Content-Security-Policy") != "default-src 'none'; sandbox" || got.Get("X-Content-Type-Options") != "nosniff" ||
-		got.Get("Cache-Control") != "no-store" || got.Get("ETag") != `"e"` {
+		got.Get("Cache-Control") != "no-store" || got.Get("ETag") != `"e"` ||
+		strings.Join(got.Values("X-NPME-Fleet-Forwarded"), ",") != "1" {
 		t.Fatalf("evil answer: %d %v", rec.Code, got)
 	}
 	for _, k := range []string{"Set-Cookie", "X-Accel-Redirect", "Location", "Access-Control-Allow-Origin", "Strict-Transport-Security", "X-Npme-Fleet-Actor"} {

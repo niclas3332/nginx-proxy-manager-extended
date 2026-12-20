@@ -39,6 +39,7 @@ describe("bannerLines", () => {
         { ref: "e", id: "e", name: "eps", state: "online", error: "missing_scope" },
         { ref: "f", id: "f", name: "phi", state: "stale", error: "not_fetched" },
         { ref: "g", id: "g", name: "gee", state: "stale", error: "list_too_large", fetchedAt: "2026-12-20T11:00:00Z" },
+        { ref: "h", id: "h", name: "eta", state: "online", error: "unauthenticated" },
       ],
       "hosts",
       now,
@@ -50,6 +51,7 @@ describe("bannerLines", () => {
       "You cannot see hosts of other instances (needs the read right on all resources).",
       "phi: no data yet.",
       "gee: hosts could not be fetched (larger than 8 MiB). Data from 1 hour ago.",
+      "eta refused the controller's access — check the Fleet page.",
     ]);
   });
   test("stale data names its age", () => {
