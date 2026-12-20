@@ -2,6 +2,7 @@ import { useId, useState } from "react";
 import type { Problem } from "../../api/client";
 import { FormField } from "../../components/FormField";
 import { PageHeader } from "../../components/PageHeader";
+import { Skeleton } from "../../components/ui/skeleton";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
@@ -242,9 +243,22 @@ function ImportCard() {
 /** /config: YAML export of the instance (or one host) and a checked import of such a file. */
 export function ConfigPage() {
   const sel = useSelection();
+  // A picked instance is not validated until the instance list is loaded: show no forms or actions before that.
+  if (sel.pending && sel.value !== "all") {
+    return (
+      <>
+        <PageHeader title="Export and import" />
+        <Skeleton className="h-40 w-full" />
+      </>
+    );
+  }
+  return <ConfigContent key={sel.value} />;
+}
+
+function ConfigContent() {
+  const sel = useSelection();
   const fleet = useFleetInstances();
-  // Wait for the instance list: an unchecked ?instance= must not reach the proxy.
-  const ref = sel.pending ? null : (selectionRef(sel.value) ?? null);
+  const ref = selectionRef(sel.value) ?? null;
   return (
     <>
       <PageHeader

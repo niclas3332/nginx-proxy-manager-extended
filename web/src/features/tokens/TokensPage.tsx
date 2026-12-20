@@ -3,6 +3,7 @@ import { Fragment, useState } from "react";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
+import { Skeleton } from "../../components/ui/skeleton";
 import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -337,11 +338,19 @@ function TokensView() {
 /** Tokens of one instance: the selected one, with All this instance (through the fleet proxy for another one). */
 export function TokensPage() {
   const sel = useSelection();
-  // Wait for the instance list: an unchecked ?instance= must not reach the proxy.
-  const ref = sel.pending ? null : (selectionRef(sel.value) ?? null);
+  // A picked instance is not validated until the instance list is loaded: show no actions before that.
+  if (sel.pending && sel.value !== "all") {
+    return (
+      <>
+        <PageHeader title="API tokens" />
+        <Skeleton className="h-40 w-full" />
+      </>
+    );
+  }
+  const ref = selectionRef(sel.value) ?? null;
   return (
     <InstanceProvider value={ref}>
-      <TokensView />
+      <TokensView key={ref ?? "local"} />
     </InstanceProvider>
   );
 }

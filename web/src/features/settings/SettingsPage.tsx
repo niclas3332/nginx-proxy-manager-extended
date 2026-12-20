@@ -154,12 +154,26 @@ function ServerCards() {
 }
 
 export function SettingsPage() {
+  const sel = useSelection();
+  // A picked instance is not validated until the instance list is loaded: show no forms or actions before that.
+  if (sel.pending && sel.value !== "all") {
+    return (
+      <>
+        <PageHeader title="Settings" />
+        <Skeleton className="h-40 w-full" />
+      </>
+    );
+  }
+  // Keyed by the instance, so no form state carries over from another instance.
+  return <SettingsContent key={sel.value} />;
+}
+
+function SettingsContent() {
   const can = useCan();
   const fleet = useFleetInstances();
   const sel = useSelection();
   // With All the settings are those of this instance; one instance selected: the cards work on it through the proxy.
-  // Wait for the instance list: an unchecked ?instance= must not reach the proxy.
-  const ref = sel.pending ? null : (selectionRef(sel.value) ?? null);
+  const ref = selectionRef(sel.value) ?? null;
   const inst = ref === null ? undefined : fleet.find(ref);
   // The wizard and the admin port need a login session (not an API token) and settings:write.
   const session = useMe().data?.kind === "session";
