@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
@@ -163,12 +164,18 @@ func scannerError(ctx context.Context, d Deps, err error) error {
 // unblockCrowdSec removes the CrowdSec decisions of exactly the unblocked address or range (crowdsec.Unblocked); nil
 // while CrowdSec is off. It runs after the scanner released the block, so a client that hangs up does not stop it.
 func (d Deps) unblockCrowdSec(ctx context.Context, b scanner.Block) *unblockCrowdSecBody {
-	if d.CrowdSec == nil {
-		return nil
-	}
 	target := b.Net
 	if !target.IsValid() {
 		target = netip.PrefixFrom(b.IP, b.IP.BitLen())
+	}
+	return d.unblockCrowdSecTarget(ctx, target)
+}
+
+// unblockCrowdSecTarget removes the CrowdSec decisions whose value is exactly target (an address as /32 or /128, or a
+// range); nil while CrowdSec is off. A client that hangs up does not stop it.
+func (d Deps) unblockCrowdSecTarget(ctx context.Context, target netip.Prefix) *unblockCrowdSecBody {
+	if d.CrowdSec == nil {
+		return nil
 	}
 	n, err := d.CrowdSec.Unblocked(context.WithoutCancel(ctx), target)
 	switch {
@@ -338,6 +345,220 @@ func registerScanner(h huma.API, d Deps) {
 		}
 		out := &updateScannerSettingsOutput{}
 		out.Body.ScannerSettingsOutputBody, out.Body.DryRun = scannerSettingsResponse(saved, false), in.DryRun
+		return out, nil
+	})
+
+	registerScannerAllow(h, d)
+}
+
+type scannerAllowEntryBody struct {
+	CIDR     string `json:"cidr" example:"198.51.100.0/24" doc:"Canonical form: an address is a /32 or /128"`
+	Source   string `json:"source" enum:"local,fleet,shared" doc:"local: this instance's allow list (allow_cidrs); fleet: the fleet allow list of this controller; shared: shared by the fleet controller (change it there)"`
+	SharedBy string `json:"shared_by,omitempty" doc:"Name of the controller that shares the entry (source shared)"`
+}
+
+type listScannerAllowListOutput struct {
+	Body struct {
+		Entries []scannerAllowEntryBody `json:"entries" doc:"local entries first, then fleet and shared entries"`
+		Max     int                     `json:"max" doc:"Most entries per list (local and fleet each)"`
+	}
+}
+
+type addScannerAllowEntryInput struct {
+	clientInfo
+	DryRun bool `query:"dry_run" doc:"Validate the entry without saving it"`
+	Body   struct {
+		CIDR  string `json:"cidr" maxLength:"64" example:"203.0.113.9" doc:"IPv4 or IPv6 address or CIDR (no host bits)"`
+		Fleet bool   `json:"fleet,omitempty" doc:"Add the entry to the fleet allow list (fleet controller only)"`
+	}
+}
+
+type addScannerAllowEntryOutput struct {
+	Body struct {
+		Entry          scannerAllowEntryBody `json:"entry"`
+		Added          bool                  `json:"added" doc:"false when the entry was already in the list (nothing changed)"`
+		ReleasedBlocks int                   `json:"released_blocks" doc:"Scanner blocks released because the entry is now never blocked (dry run: active blocks inside the entry)"`
+		CrowdSec       *unblockCrowdSecBody  `json:"crowdsec,omitempty" doc:"Present while CrowdSec is on (not on a dry run): the CrowdSec decisions of exactly this address or range that npme removed"`
+		DryRun         bool                  `json:"dry_run" doc:"true when the entry was only validated and not saved"`
+	}
+}
+
+type removeScannerAllowEntryInput struct {
+	clientInfo
+	CIDR   string `query:"cidr" required:"true" maxLength:"64" example:"203.0.113.9" doc:"The entry (address or CIDR)"`
+	Fleet  bool   `query:"fleet" doc:"Remove the entry from the fleet allow list (fleet controller only)"`
+	DryRun bool   `query:"dry_run" doc:"Check the entry without removing it"`
+}
+
+type removeScannerAllowEntryOutput struct {
+	Body struct {
+		CIDR   string `json:"cidr" doc:"The removed entry (canonical form)"`
+		DryRun bool   `json:"dry_run" doc:"true when the entry was only checked and not removed"`
+	}
+}
+
+type forgetScannerSuspectInput struct {
+	clientInfo
+	IP     string `path:"ip" maxLength:"64" example:"203.0.113.9"`
+	DryRun bool   `query:"dry_run" doc:"Check the address without forgetting it"`
+}
+
+type forgetScannerSuspectOutput struct {
+	Body struct {
+		IP     string `json:"ip" doc:"The forgotten address (canonical form)"`
+		DryRun bool   `json:"dry_run" doc:"true when the address was only checked"`
+	}
+}
+
+// fleetAllowWrongRole is the answer to fleet=true where the fleet allow list is not served.
+func fleetAllowWrongRole() error {
+	return Err(http.StatusConflict, "fleet_wrong_role", "The fleet allow list is kept on the fleet controller.",
+		"Change it on the fleet controller, or leave fleet off to change this instance's allow list.")
+}
+
+// allowListError maps an error of an allow-list change; unknown errors are logged and become a 500.
+func allowListError(ctx context.Context, d Deps, err error) error {
+	var verr *hosts.ValidationError
+	switch {
+	case errors.As(err, &verr):
+		return invalidAnalyticsInput(verr.Field, verr.Reason)
+	case errors.Is(err, hosts.ErrNotFound):
+		return Err(http.StatusNotFound, "not_found", "The allow list has no such entry.",
+			"List the entries with GET /api/v1/scanner/allow-list.")
+	}
+	if ctx.Err() == nil {
+		d.Log.Error("scanner allow list", "error", err)
+	}
+	return internalError()
+}
+
+// registerScannerAllow adds the allow-list operations and forget-scanner-suspect.
+func registerScannerAllow(h huma.API, d Deps) {
+	const tag = "scanner"
+	read, settings, write := authz.ScopeLogsRead, authz.ScopeSettingsWrite, authz.ScopeScannerWrite
+
+	Register(h, huma.Operation{
+		OperationID: "list-scanner-allow-list", Method: http.MethodGet, Path: "/api/v1/scanner/allow-list",
+		Summary: "List the scanner allow list", Tags: []string{tag},
+		Description: "The addresses and CIDRs that are never blocked by the scanner blocker or CrowdSec: this instance's allow_cidrs (local) " +
+			"and, in a fleet, the fleet allow list (fleet, on the controller) or the entries the controller shares (shared). " +
+			"Loopback, trusted proxies and private addresses are never blocked anyway and are not listed. Needs logs:read on all resources.",
+	}, OpMeta{Scope: read}, func(ctx context.Context, _ *struct{}) (*listScannerAllowListOutput, error) {
+		if err := requireGlobal(ctx, read); err != nil {
+			return nil, err
+		}
+		set, _ := d.Scanner.Settings()
+		out := &listScannerAllowListOutput{}
+		out.Body.Max = scanner.MaxAllowCIDRs
+		out.Body.Entries = make([]scannerAllowEntryBody, 0, len(set.AllowCIDRs))
+		for _, c := range set.AllowCIDRs {
+			out.Body.Entries = append(out.Body.Entries, scannerAllowEntryBody{CIDR: c, Source: "local"})
+		}
+		if d.AllowSources != nil {
+			fleetList, shared, controller := d.AllowSources(ctx)
+			for _, c := range fleetList {
+				out.Body.Entries = append(out.Body.Entries, scannerAllowEntryBody{CIDR: c, Source: "fleet"})
+			}
+			for _, c := range shared {
+				out.Body.Entries = append(out.Body.Entries, scannerAllowEntryBody{CIDR: c, Source: "shared", SharedBy: controller})
+			}
+		}
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "add-scanner-allow-entry", Method: http.MethodPost, Path: "/api/v1/scanner/allow-list",
+		Summary: "Allow an address (never block it)", Tags: []string{tag},
+		Description: "Adds an address or CIDR to this instance's allow list (allow_cidrs, at most 100 entries; 422 invalid_input above). " +
+			"npme releases the scanner blocks inside it at once (released_blocks; a range block within about 10 seconds) and never blocks it again. " +
+			"While CrowdSec is on, npme also deletes the CrowdSec decisions whose value is exactly this address or range at the Local API with the machine login; " +
+			"the result is in crowdsec (also when the entry was already in the list; the entry is saved also when that fails). " +
+			"An entry already in the list changes nothing (added false). fleet=true adds it to the fleet allow list (fleet controller only, else 409 fleet_wrong_role). " +
+			"Recorded in the audit log as scanner.allow_added (with crowdsec_deleted). Needs settings:write on all resources.",
+	}, OpMeta{Scope: settings}, func(ctx context.Context, in *addScannerAllowEntryInput) (*addScannerAllowEntryOutput, error) {
+		if err := requireGlobal(ctx, settings); err != nil {
+			return nil, err
+		}
+		if in.Body.Fleet {
+			return nil, fleetAllowWrongRole()
+		}
+		p, _ := authz.FromContext(ctx)
+		var cs *unblockCrowdSecBody
+		cidr, added, released, err := d.Scanner.AddAllowWith(ctx, p, in.ip, in.Body.CIDR, in.DryRun, func(target netip.Prefix) map[string]any {
+			cs = d.unblockCrowdSecTarget(ctx, target)
+			if cs == nil {
+				return nil
+			}
+			return map[string]any{"crowdsec_deleted": cs.Deleted}
+		})
+		if err != nil {
+			return nil, allowListError(ctx, d, err)
+		}
+		out := &addScannerAllowEntryOutput{}
+		b := &out.Body
+		b.Entry, b.Added, b.ReleasedBlocks, b.CrowdSec, b.DryRun = scannerAllowEntryBody{CIDR: cidr, Source: "local"}, added, released, cs, in.DryRun
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "remove-scanner-allow-entry", Method: http.MethodDelete, Path: "/api/v1/scanner/allow-list",
+		Summary: "Remove an entry from the scanner allow list", Tags: []string{tag},
+		Description: "Removes an address or CIDR from this instance's allow list; the address can be blocked again from its next scored request " +
+			"(released blocks are not restored). 404 not_found when the entry is not in the list; an entry shared by the fleet controller " +
+			"gives 409 fleet_managed. fleet=true removes it from the fleet allow list (fleet controller only, else 409 fleet_wrong_role). " +
+			"Recorded in the audit log as scanner.allow_removed. Needs settings:write on all resources.",
+	}, OpMeta{Scope: settings}, func(ctx context.Context, in *removeScannerAllowEntryInput) (*removeScannerAllowEntryOutput, error) {
+		if err := requireGlobal(ctx, settings); err != nil {
+			return nil, err
+		}
+		if in.Fleet {
+			return nil, fleetAllowWrongRole()
+		}
+		target, err := scanner.AllowEntry(in.CIDR)
+		if err != nil {
+			return nil, allowListError(ctx, d, err)
+		}
+		p, _ := authz.FromContext(ctx)
+		err = d.Scanner.RemoveAllow(ctx, p, in.ip, in.CIDR, in.DryRun)
+		if errors.Is(err, hosts.ErrNotFound) && d.AllowSources != nil {
+			if _, shared, _ := d.AllowSources(ctx); slices.Contains(shared, target.String()) {
+				return nil, fleetManagedProblem()
+			}
+		}
+		if err != nil {
+			return nil, allowListError(ctx, d, err)
+		}
+		out := &removeScannerAllowEntryOutput{}
+		out.Body.CIDR, out.Body.DryRun = target.String(), in.DryRun
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "forget-scanner-suspect", Method: http.MethodDelete, Path: "/api/v1/scanner/suspects/{ip}",
+		Summary: "Forget a watched address", Tags: []string{tag},
+		Description: "Drops the score of an address on the watch list (the scored addresses below the threshold in get-scanner-status); " +
+			"its score starts at zero with its next hit. It does not allow the address (use add-scanner-allow-entry for that). " +
+			"404 not_found when the address is not watched. Recorded in the audit log as scanner.suspect_forgotten. Needs scanner:write on all resources.",
+	}, OpMeta{Scope: write}, func(ctx context.Context, in *forgetScannerSuspectInput) (*forgetScannerSuspectOutput, error) {
+		if err := requireGlobal(ctx, write); err != nil {
+			return nil, err
+		}
+		a, err := netip.ParseAddr(in.IP)
+		if err != nil {
+			return nil, invalidAnalyticsInput("ip", "must be an IP address")
+		}
+		a = a.WithZone("").Unmap()
+		p, _ := authz.FromContext(ctx)
+		ok, err := d.Scanner.Forget(ctx, p, in.ip, a, in.DryRun)
+		if err != nil {
+			return nil, scannerError(ctx, d, err)
+		}
+		if !ok {
+			return nil, Err(http.StatusNotFound, "not_found", "The address is not on the watch list.",
+				"Get the watched addresses with GET /api/v1/scanner/status (suspects).")
+		}
+		out := &forgetScannerSuspectOutput{}
+		out.Body.IP, out.Body.DryRun = a.String(), in.DryRun
 		return out, nil
 	})
 }

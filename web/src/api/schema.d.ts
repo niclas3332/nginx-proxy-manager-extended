@@ -2879,6 +2879,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/scanner/allow-list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the scanner allow list
+         * @description The addresses and CIDRs that are never blocked by the scanner blocker or CrowdSec: this instance's allow_cidrs (local) and, in a fleet, the fleet allow list (fleet, on the controller) or the entries the controller shares (shared). Loopback, trusted proxies and private addresses are never blocked anyway and are not listed. Needs logs:read on all resources.
+         */
+        get: operations["list-scanner-allow-list"];
+        put?: never;
+        /**
+         * Allow an address (never block it)
+         * @description Adds an address or CIDR to this instance's allow list (allow_cidrs, at most 100 entries; 422 invalid_input above). npme releases the scanner blocks inside it at once (released_blocks; a range block within about 10 seconds) and never blocks it again. While CrowdSec is on, npme also deletes the CrowdSec decisions whose value is exactly this address or range at the Local API with the machine login; the result is in crowdsec (also when the entry was already in the list; the entry is saved also when that fails). An entry already in the list changes nothing (added false). fleet=true adds it to the fleet allow list (fleet controller only, else 409 fleet_wrong_role). Recorded in the audit log as scanner.allow_added (with crowdsec_deleted). Needs settings:write on all resources.
+         */
+        post: operations["add-scanner-allow-entry"];
+        /**
+         * Remove an entry from the scanner allow list
+         * @description Removes an address or CIDR from this instance's allow list; the address can be blocked again from its next scored request (released blocks are not restored). 404 not_found when the entry is not in the list; an entry shared by the fleet controller gives 409 fleet_managed. fleet=true removes it from the fleet allow list (fleet controller only, else 409 fleet_wrong_role). Recorded in the audit log as scanner.allow_removed. Needs settings:write on all resources.
+         */
+        delete: operations["remove-scanner-allow-entry"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/scanner/blocks": {
         parameters: {
             query?: never;
@@ -2958,6 +2986,26 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/scanner/suspects/{ip}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Forget a watched address
+         * @description Drops the score of an address on the watch list (the scored addresses below the threshold in get-scanner-status); its score starts at zero with its next hit. It does not allow the address (use add-scanner-allow-entry for that). 404 not_found when the address is not watched. Recorded in the audit log as scanner.suspect_forgotten. Needs scanner:write on all resources.
+         */
+        delete: operations["forget-scanner-suspect"];
         options?: never;
         head?: never;
         patch?: never;
@@ -4358,6 +4406,41 @@ export interface components {
             keys: components["schemas"]["PushSubscriptionKeys"];
             /** @description Label of this browser; default: browser and OS from the User-Agent */
             name?: string;
+        };
+        AddScannerAllowEntryInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AddScannerAllowEntryInputBody.json
+             */
+            readonly $schema?: string;
+            /**
+             * @description IPv4 or IPv6 address or CIDR (no host bits)
+             * @example 203.0.113.9
+             */
+            cidr: string;
+            /** @description Add the entry to the fleet allow list (fleet controller only) */
+            fleet?: boolean;
+        };
+        AddScannerAllowEntryOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/AddScannerAllowEntryOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description false when the entry was already in the list (nothing changed) */
+            added: boolean;
+            /** @description Present while CrowdSec is on (not on a dry run): the CrowdSec decisions of exactly this address or range that npme removed */
+            crowdsec?: components["schemas"]["UnblockCrowdSecBody"];
+            /** @description true when the entry was only validated and not saved */
+            dry_run: boolean;
+            entry: components["schemas"]["ScannerAllowEntryBody"];
+            /**
+             * Format: int64
+             * @description Scanner blocks released because the entry is now never blocked (dry run: active blocks inside the entry)
+             */
+            released_blocks: number;
         };
         AdminPortSettingsBody: {
             /**
@@ -7143,6 +7226,18 @@ export interface components {
             /** @description Domains of the hosts on the instance that use the copy (certificates and access lists, state of the last sync) */
             used_by: string[] | null;
         };
+        ForgetScannerSuspectOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ForgetScannerSuspectOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description true when the address was only checked */
+            dry_run: boolean;
+            /** @description The forgotten address (canonical form) */
+            ip: string;
+        };
         GetAccessListOutputBody: {
             /**
              * Format: uri
@@ -8242,6 +8337,21 @@ export interface components {
             error: string;
             /** @description Installed, installing and failed versions */
             installed: components["schemas"]["RuntimeBody"][] | null;
+        };
+        ListScannerAllowListOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListScannerAllowListOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description local entries first, then fleet and shared entries */
+            entries: components["schemas"]["ScannerAllowEntryBody"][] | null;
+            /**
+             * Format: int64
+             * @description Most entries per list (local and fleet each)
+             */
+            max: number;
         };
         ListScannerBlocksOutputBody: {
             /**
@@ -9539,6 +9649,18 @@ export interface components {
             /** Format: int64 */
             size_bytes: number;
         };
+        RemoveScannerAllowEntryOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/RemoveScannerAllowEntryOutputBody.json
+             */
+            readonly $schema?: string;
+            /** @description The removed entry (canonical form) */
+            cidr: string;
+            /** @description true when the entry was only checked and not removed */
+            dry_run: boolean;
+        };
         RenamePasskeyInputBody: {
             /**
              * Format: uri
@@ -9729,6 +9851,20 @@ export interface components {
             dry_run: boolean;
             /** @description The targets that are scanned */
             targets: components["schemas"]["SecurityTargetRefBody"][] | null;
+        };
+        ScannerAllowEntryBody: {
+            /**
+             * @description Canonical form: an address is a /32 or /128
+             * @example 198.51.100.0/24
+             */
+            cidr: string;
+            /** @description Name of the controller that shares the entry (source shared) */
+            shared_by?: string;
+            /**
+             * @description local: this instance's allow list (allow_cidrs); fleet: the fleet allow list of this controller; shared: shared by the fleet controller (change it there)
+             * @enum {string}
+             */
+            source: "local" | "fleet" | "shared";
         };
         ScannerBlockBody: {
             /** @description Not released and not expired */
@@ -18443,6 +18579,107 @@ export interface operations {
             };
         };
     };
+    "list-scanner-allow-list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListScannerAllowListOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "add-scanner-allow-entry": {
+        parameters: {
+            query?: {
+                /** @description Validate the entry without saving it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddScannerAllowEntryInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddScannerAllowEntryOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "remove-scanner-allow-entry": {
+        parameters: {
+            query: {
+                /** @description The entry (address or CIDR) */
+                cidr: string;
+                /** @description Remove the entry from the fleet allow list (fleet controller only) */
+                fleet?: boolean;
+                /** @description Check the entry without removing it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoveScannerAllowEntryOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     "list-scanner-blocks": {
         parameters: {
             query?: {
@@ -18599,6 +18836,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GetScannerStatusOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "forget-scanner-suspect": {
+        parameters: {
+            query?: {
+                /** @description Check the address without forgetting it */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                ip: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgetScannerSuspectOutputBody"];
                 };
             };
             /** @description Error */

@@ -354,6 +354,59 @@ components:
         - endpoint
         - keys
       type: object
+    AddScannerAllowEntryInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AddScannerAllowEntryInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        cidr:
+          description: IPv4 or IPv6 address or CIDR (no host bits)
+          examples:
+            - 203.0.113.9
+          maxLength: 64
+          type: string
+        fleet:
+          description: Add the entry to the fleet allow list (fleet controller only)
+          type: boolean
+      required:
+        - cidr
+      type: object
+    AddScannerAllowEntryOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/AddScannerAllowEntryOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        added:
+          description: false when the entry was already in the list (nothing changed)
+          type: boolean
+        crowdsec:
+          $ref: "#/components/schemas/UnblockCrowdSecBody"
+          description: "Present while CrowdSec is on (not on a dry run): the CrowdSec decisions of exactly this address or range that npme removed"
+        dry_run:
+          description: true when the entry was only validated and not saved
+          type: boolean
+        entry:
+          $ref: "#/components/schemas/ScannerAllowEntryBody"
+        released_blocks:
+          description: "Scanner blocks released because the entry is now never blocked (dry run: active blocks inside the entry)"
+          format: int64
+          type: integer
+      required:
+        - entry
+        - added
+        - released_blocks
+        - dry_run
+      type: object
     AdminPortSettingsBody:
       additionalProperties: false
       properties:
@@ -5124,6 +5177,26 @@ components:
         - status
         - used_by
       type: object
+    ForgetScannerSuspectOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ForgetScannerSuspectOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          description: true when the address was only checked
+          type: boolean
+        ip:
+          description: The forgotten address (canonical form)
+          type: string
+      required:
+        - ip
+        - dry_run
+      type: object
     GetAccessListOutputBody:
       additionalProperties: false
       properties:
@@ -7301,6 +7374,31 @@ components:
         - installed
         - available
         - error
+      type: object
+    ListScannerAllowListOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListScannerAllowListOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        entries:
+          description: local entries first, then fleet and shared entries
+          items:
+            $ref: "#/components/schemas/ScannerAllowEntryBody"
+          type:
+            - array
+            - "null"
+        max:
+          description: Most entries per list (local and fleet each)
+          format: int64
+          type: integer
+      required:
+        - entries
+        - max
       type: object
     ListScannerBlocksOutputBody:
       additionalProperties: false
@@ -9823,6 +9921,26 @@ components:
         - mod_time
         - local
       type: object
+    RemoveScannerAllowEntryOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/RemoveScannerAllowEntryOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        cidr:
+          description: The removed entry (canonical form)
+          type: string
+        dry_run:
+          description: true when the entry was only checked and not removed
+          type: boolean
+      required:
+        - cidr
+        - dry_run
+      type: object
     RenamePasskeyInputBody:
       additionalProperties: false
       properties:
@@ -10191,6 +10309,28 @@ components:
       required:
         - targets
         - dry_run
+      type: object
+    ScannerAllowEntryBody:
+      additionalProperties: false
+      properties:
+        cidr:
+          description: "Canonical form: an address is a /32 or /128"
+          examples:
+            - 198.51.100.0/24
+          type: string
+        shared_by:
+          description: Name of the controller that shares the entry (source shared)
+          type: string
+        source:
+          description: "local: this instance's allow list (allow_cidrs); fleet: the fleet allow list of this controller; shared: shared by the fleet controller (change it there)"
+          enum:
+            - local
+            - fleet
+            - shared
+          type: string
+      required:
+        - cidr
+        - source
       type: object
     ScannerBlockBody:
       additionalProperties: false
@@ -21476,6 +21616,113 @@ paths:
       summary: Delete an app runtime
       tags:
         - apps
+  /api/v1/scanner/allow-list:
+    delete:
+      description: Removes an address or CIDR from this instance's allow list; the address can be blocked again from its next scored request (released blocks are not restored). 404 not_found when the entry is not in the list; an entry shared by the fleet controller gives 409 fleet_managed. fleet=true removes it from the fleet allow list (fleet controller only, else 409 fleet_wrong_role). Recorded in the audit log as scanner.allow_removed. Needs settings:write on all resources.
+      operationId: remove-scanner-allow-entry
+      parameters:
+        - description: The entry (address or CIDR)
+          explode: false
+          in: query
+          name: cidr
+          required: true
+          schema:
+            description: The entry (address or CIDR)
+            examples:
+              - 203.0.113.9
+            maxLength: 64
+            type: string
+        - description: Remove the entry from the fleet allow list (fleet controller only)
+          explode: false
+          in: query
+          name: fleet
+          schema:
+            description: Remove the entry from the fleet allow list (fleet controller only)
+            type: boolean
+        - description: Check the entry without removing it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the entry without removing it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RemoveScannerAllowEntryOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Remove an entry from the scanner allow list
+      tags:
+        - scanner
+    get:
+      description: "The addresses and CIDRs that are never blocked by the scanner blocker or CrowdSec: this instance's allow_cidrs (local) and, in a fleet, the fleet allow list (fleet, on the controller) or the entries the controller shares (shared). Loopback, trusted proxies and private addresses are never blocked anyway and are not listed. Needs logs:read on all resources."
+      operationId: list-scanner-allow-list
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListScannerAllowListOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List the scanner allow list
+      tags:
+        - scanner
+    post:
+      description: Adds an address or CIDR to this instance's allow list (allow_cidrs, at most 100 entries; 422 invalid_input above). npme releases the scanner blocks inside it at once (released_blocks; a range block within about 10 seconds) and never blocks it again. While CrowdSec is on, npme also deletes the CrowdSec decisions whose value is exactly this address or range at the Local API with the machine login; the result is in crowdsec (also when the entry was already in the list; the entry is saved also when that fails). An entry already in the list changes nothing (added false). fleet=true adds it to the fleet allow list (fleet controller only, else 409 fleet_wrong_role). Recorded in the audit log as scanner.allow_added (with crowdsec_deleted). Needs settings:write on all resources.
+      operationId: add-scanner-allow-entry
+      parameters:
+        - description: Validate the entry without saving it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate the entry without saving it
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddScannerAllowEntryInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AddScannerAllowEntryOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Allow an address (never block it)
+      tags:
+        - scanner
   /api/v1/scanner/blocks:
     get:
       description: Active blocks, or released blocks (kept 90 days). Needs logs:read on all resources.
@@ -21666,6 +21913,45 @@ paths:
         - bearer: []
         - session: []
       summary: Get the scanner blocker status
+      tags:
+        - scanner
+  /api/v1/scanner/suspects/{ip}:
+    delete:
+      description: Drops the score of an address on the watch list (the scored addresses below the threshold in get-scanner-status); its score starts at zero with its next hit. It does not allow the address (use add-scanner-allow-entry for that). 404 not_found when the address is not watched. Recorded in the audit log as scanner.suspect_forgotten. Needs scanner:write on all resources.
+      operationId: forget-scanner-suspect
+      parameters:
+        - in: path
+          name: ip
+          required: true
+          schema:
+            examples:
+              - 203.0.113.9
+            maxLength: 64
+            type: string
+        - description: Check the address without forgetting it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check the address without forgetting it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ForgetScannerSuspectOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Forget a watched address
       tags:
         - scanner
   /api/v1/security:

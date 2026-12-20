@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
@@ -18,6 +19,9 @@ const (
 	maxAllowCIDRs     = 100
 	maxCustomPatterns = 100
 )
+
+// MaxAllowCIDRs is the most entries allow_cidrs holds.
+const MaxAllowCIDRs = maxAllowCIDRs
 
 // Settings are the scanner blocker settings (config kv key scanner.settings).
 type Settings struct {
@@ -97,6 +101,26 @@ func (s *Settings) Normalize() error {
 	}
 	s.AllowCIDRs, s.CustomPatterns = cidrs, patterns
 	return nil
+}
+
+// NormalizeAllowList canonicalizes an allow list like allow_cidrs (an address becomes /32 or /128, no host bits,
+// IPv4-mapped forms unmapped) and drops duplicates, keeping the first order. More than 100 distinct entries is an error.
+// Errors are *hosts.ValidationError with field cidrs[i] (an entry) or cidrs (too many).
+func NormalizeAllowList(in []string) ([]string, error) {
+	out := make([]string, 0, min(len(in), maxAllowCIDRs))
+	for i, c := range in {
+		p, err := canonicalPrefix(strings.TrimSpace(c))
+		if err != nil {
+			return nil, &hosts.ValidationError{Field: fmt.Sprintf("cidrs[%d]", i), Reason: err.Error()}
+		}
+		if v := p.String(); !slices.Contains(out, v) {
+			if len(out) >= maxAllowCIDRs {
+				return nil, &hosts.ValidationError{Field: "cidrs", Reason: fmt.Sprintf("at most %d entries", maxAllowCIDRs)}
+			}
+			out = append(out, v)
+		}
+	}
+	return out, nil
 }
 
 // canonicalPrefix parses an address or a masked CIDR. An address becomes a /32 or /128 prefix;

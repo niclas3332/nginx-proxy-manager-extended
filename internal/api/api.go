@@ -104,6 +104,10 @@ type Deps struct {
 	Scanner *scanner.Service
 	// CrowdSec serves the CrowdSec bouncer: status, settings, decisions and sync; nil answers with 503 (OpenAPI export).
 	CrowdSec *crowdsec.Service
+	// AllowSources returns the fleet entries of the scanner allow list: fleet = the fleet list of this controller,
+	// shared = the copy a controller shares with this instance, controller = that controller's name. nil = only the
+	// local allow_cidrs.
+	AllowSources func(ctx context.Context) (fleet []string, shared []string, controller string)
 	// CrowdSecAccessLogPath is the path of the access log file for CrowdSec (shown in the settings).
 	CrowdSecAccessLogPath string
 	// Sites serves the static sites, their versions, upload URLs, release sources and workflows.

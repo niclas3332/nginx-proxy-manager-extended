@@ -109,8 +109,10 @@ type Service struct {
 	log  *slog.Logger
 
 	cfg   atomic.Pointer[config]
-	cfgMu sync.Mutex // serializes SetHosts and UpdateSettings
+	cfgMu sync.Mutex // serializes SetHosts, SetSharedAllow and every settings change
 	state hosts.State
+	// shared are the extra never-block entries of the fleet (SetSharedAllow); guarded by cfgMu.
+	shared []string
 
 	// opMu serializes every change of a block (database row, in-memory entry and marker files) and the file sync.
 	opMu sync.Mutex
@@ -158,17 +160,17 @@ func New(o Options) *Service {
 	if o.Store != nil {
 		s.repo = NewRepo(o.Store, o.Now)
 	}
-	s.cfg.Store(buildConfig(disabledDefaults(), false, hosts.State{}))
+	s.cfg.Store(buildConfig(disabledDefaults(), false, hosts.State{}, nil))
 	return s
 }
 
-func buildConfig(set Settings, invalid bool, st hosts.State) *config {
+func buildConfig(set Settings, invalid bool, st hosts.State, shared []string) *config {
 	var patterns []string
 	if set.BuiltinPatterns {
 		patterns = append(patterns, Builtin...)
 	}
 	patterns = append(patterns, set.CustomPatterns...)
-	return &config{set: set, invalid: invalid, match: compile(patterns), allow: newAllowSet(st, set)}
+	return &config{set: set, invalid: invalid, match: compile(patterns), allow: newAllowSet(st, set, shared...)}
 }
 
 // Load reads the settings and the active blocks, releases expired blocks and blocks of addresses the never-block
@@ -188,7 +190,7 @@ func (s *Service) Load(ctx context.Context) error {
 		s.log.Error("scanner: stored scanner settings are invalid; the blocker is off until the scanner settings are saved again")
 	}
 	s.cfgMu.Lock()
-	c := buildConfig(set, invalid, s.state)
+	c := buildConfig(set, invalid, s.state, s.shared)
 	s.cfg.Store(c)
 	s.cfgMu.Unlock()
 
@@ -278,7 +280,7 @@ func (s *Service) SetHosts(st hosts.State) {
 	s.cfgMu.Lock()
 	s.state = st
 	c := s.cfg.Load()
-	s.cfg.Store(&config{set: c.set, invalid: c.invalid, match: c.match, allow: newAllowSet(st, c.set)})
+	s.cfg.Store(&config{set: c.set, invalid: c.invalid, match: c.match, allow: newAllowSet(st, c.set, s.shared...)})
 	s.cfgMu.Unlock()
 	s.signalRecheck()
 }
@@ -665,8 +667,14 @@ func (s *Service) release(ctx context.Context, due []rel, now time.Time, by, err
 // and removes their files: never_block_private, allow_cidrs or a proxy profile can widen the set after a block.
 // It reports false when a release failed.
 func (s *Service) releaseAllowed(ctx context.Context) bool {
+	_, ok := s.releaseAllowedN(ctx)
+	return ok
+}
+
+// releaseAllowedN is releaseAllowed and also returns the number of released blocks.
+func (s *Service) releaseAllowedN(ctx context.Context) (int, bool) {
 	if s.repo == nil {
-		return true
+		return 0, true
 	}
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
@@ -691,7 +699,7 @@ func (s *Service) releaseAllowed(ctx context.Context) bool {
 	if n > 0 {
 		s.log.Info("scanner: released blocks of addresses that are never blocked", "count", n)
 	}
-	return ok
+	return n, ok
 }
 
 // syncNow makes the block directory match the active blocks.
@@ -747,7 +755,7 @@ func (s *Service) UpdateSettings(ctx context.Context, actor authz.Principal, ip 
 		s.cfgMu.Unlock()
 		return Settings{}, err
 	}
-	s.cfg.Store(buildConfig(in, false, s.state))
+	s.cfg.Store(buildConfig(in, false, s.state, s.shared))
 	s.cfgMu.Unlock()
 	s.signalRecheck()
 	if s.onSettings != nil {
@@ -990,12 +998,36 @@ func (s *Service) UnblockWith(ctx context.Context, actor authz.Principal, ip, id
 }
 
 func (s *Service) audit(ctx context.Context, actor authz.Principal, ip, action, id string, details map[string]any) {
+	s.record(ctx, actor, ip, action, "scanner_block", id, details)
+}
+
+// record writes one audit entry (nothing without an audit logger).
+func (s *Service) record(ctx context.Context, actor authz.Principal, ip, action, objType, id string, details map[string]any) {
 	if s.o.Audit == nil {
 		return
 	}
-	if err := s.o.Audit.Record(context.WithoutCancel(ctx), actor, ip, action, "scanner_block", id, details); err != nil {
+	if err := s.o.Audit.Record(context.WithoutCancel(ctx), actor, ip, action, objType, id, details); err != nil {
 		s.log.Error("writing audit entry failed", "action", action, "error", err)
 	}
+}
+
+// Forget drops the score of addr from the watch list (it starts at zero with its next hit). It reports false when
+// addr is not tracked. With dryRun it only checks. ip is the address of the requester (audit scanner.suspect_forgotten).
+func (s *Service) Forget(ctx context.Context, actor authz.Principal, ip string, addr netip.Addr, dryRun bool) (bool, error) {
+	addr = addr.WithZone("").Unmap()
+	if !addr.IsValid() {
+		return false, &hosts.ValidationError{Field: "ip", Reason: "must be an IP address"}
+	}
+	s.mu.Lock()
+	_, ok := s.tr.m[addr]
+	if ok && !dryRun {
+		s.tr.forget(addr)
+	}
+	s.mu.Unlock()
+	if ok && !dryRun {
+		s.record(ctx, actor, ip, "scanner.suspect_forgotten", "scanner_suspect", "", map[string]any{"ip": addr.String()})
+	}
+	return ok, nil
 }
 
 // Blockable reports whether a may be blocked: false for every address of the current never-block set (loopback,

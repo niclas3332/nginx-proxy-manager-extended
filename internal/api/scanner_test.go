@@ -69,3 +69,37 @@ func TestScannerEndpoints(t *testing.T) {
 		t.Fatalf("status %v", m)
 	}
 }
+
+func TestAllowListOps(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := f.sessionCookie(t), map[string]string{"X-NPME-Request": "1"}
+	do := func(method, path, body string, want int) map[string]any {
+		t.Helper()
+		rec := f.do(method, path, body, csrf, cookie)
+		if rec.Code != want {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body)
+		}
+		return decode(t, rec)
+	}
+
+	scannerOnly := tokenWith(t, f, authz.Grant{Scope: authz.ScopeScannerWrite, Kind: authz.KindAll, ID: "*"})
+	if rec := f.do("POST", "/api/v1/scanner/allow-list", `{"cidr":"203.0.113.9"}`, scannerOnly, ""); rec.Code != 403 {
+		t.Fatalf("add without settings:write: %d %s", rec.Code, rec.Body)
+	}
+	m := do("POST", "/api/v1/scanner/allow-list", `{"cidr":"203.0.113.9"}`, 200)
+	if m["added"] != true || m["entry"].(map[string]any)["cidr"] != "203.0.113.9/32" {
+		t.Fatalf("add %v", m)
+	}
+	if _, ok := m["crowdsec"]; ok {
+		t.Fatalf("crowdsec field while CrowdSec is off: %v", m)
+	}
+	if m := do("POST", "/api/v1/scanner/allow-list", `{"cidr":"203.0.113.9/32"}`, 200); m["added"] != false {
+		t.Fatalf("second add %v", m)
+	}
+	if m := do("GET", "/api/v1/scanner/allow-list", "", 200); len(m["entries"].([]any)) != 1 || m["max"] != 100.0 {
+		t.Fatalf("list %v", m)
+	}
+	do("DELETE", "/api/v1/scanner/allow-list?cidr=198.51.100.0/24", "", 404)
+	do("DELETE", "/api/v1/scanner/allow-list?cidr=203.0.113.9", "", 200)
+	do("DELETE", "/api/v1/scanner/suspects/203.0.113.77", "", 404)
+}

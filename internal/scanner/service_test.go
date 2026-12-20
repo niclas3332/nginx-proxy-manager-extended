@@ -451,3 +451,142 @@ func TestScannerService(t *testing.T) {
 		})
 	})
 }
+
+// newLoaded returns a loaded service on st with the block directory in a temp folder.
+func newLoaded(t *testing.T, st *store.Store, al *audit.Logger, now func() time.Time) *Service {
+	t.Helper()
+	s := New(Options{Store: st, Audit: al, BlockDir: filepath.Join(t.TempDir(), "blocks"), Now: now})
+	if err := s.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestAddAllowReleasesBlock(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	admin := authz.SessionPrincipal("u1", "admin")
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		ctx := context.Background()
+		now := func() time.Time { return t0 }
+		al := audit.NewLogger(st, now)
+		s := newLoaded(t, st, al, now)
+		ip := netip.MustParseAddr("203.0.113.9")
+		for range 5 {
+			s.Observe(&analytics.Request{TS: t0.UnixMilli(), Path: "/.env", Status: 404, IP: ip})
+		}
+		s.processQueue(ctx)
+		l, err := s.ListBlocks(ctx, BlockFilter{State: "active"})
+		if err != nil || len(l) != 1 || l[0].Reason != "auto" {
+			t.Fatalf("auto block = %+v %v", l, err)
+		}
+		cidr, added, err := s.AddAllow(ctx, admin, "192.0.2.1", "203.0.113.9", false)
+		if err != nil || !added || cidr != "203.0.113.9/32" {
+			t.Fatalf("AddAllow = %q %v %v", cidr, added, err)
+		}
+		// Run's recheck finds nothing left to release
+		select {
+		case <-s.recheck:
+			s.releaseAllowed(ctx)
+		default:
+		}
+		got, err := s.repo.Get(ctx, st.DB, l[0].ID)
+		if err != nil || got.ReleasedBy != releasedByAllowList || s.ActiveCount() != 0 || s.Blockable(ip) {
+			t.Fatalf("after AddAllow: %+v %v, %d active, blockable %v", got, err, s.ActiveCount(), s.Blockable(ip))
+		}
+		if set, _ := s.Settings(); !slices.Equal(set.AllowCIDRs, []string{"203.0.113.9/32"}) {
+			t.Fatalf("allow_cidrs = %v", set.AllowCIDRs)
+		}
+		if _, added, err := s.AddAllow(ctx, admin, "192.0.2.1", "203.0.113.9/32", false); err != nil || added {
+			t.Fatalf("second AddAllow = %v %v", added, err)
+		}
+		entries, err := al.Find(ctx, audit.ListOptions{Limit: 10, ActionPrefix: "scanner.allow"})
+		if err != nil || len(entries) != 1 || entries[0].Action != "scanner.allow_added" {
+			t.Fatalf("audit = %+v %v", entries, err)
+		}
+		if err := s.RemoveAllow(ctx, admin, "192.0.2.1", "203.0.113.9", false); err != nil || !s.Blockable(ip) {
+			t.Fatalf("RemoveAllow = %v, blockable %v", err, s.Blockable(ip))
+		}
+		if err := s.RemoveAllow(ctx, admin, "192.0.2.1", "203.0.113.9", false); !errors.Is(err, hosts.ErrNotFound) {
+			t.Fatalf("second RemoveAllow = %v", err)
+		}
+	})
+}
+
+func TestAllowCap(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	admin := authz.SessionPrincipal("u1", "admin")
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		ctx := context.Background()
+		s := newLoaded(t, st, nil, func() time.Time { return t0 })
+		set := DefaultSettings()
+		for i := range 100 {
+			set.AllowCIDRs = append(set.AllowCIDRs, "198.51.100."+strconv.Itoa(i))
+		}
+		if _, err := s.UpdateSettings(ctx, admin, "192.0.2.1", set, false); err != nil {
+			t.Fatal(err)
+		}
+		var ve *hosts.ValidationError
+		if _, _, err := s.AddAllow(ctx, admin, "192.0.2.1", "203.0.113.9", false); !errors.As(err, &ve) || ve.Field != "allow_cidrs" {
+			t.Fatalf("101st entry = %v", err)
+		}
+		if _, added, err := s.AddAllow(ctx, admin, "192.0.2.1", "198.51.100.5", false); err != nil || added {
+			t.Fatalf("existing entry at the cap = %v %v", added, err)
+		}
+	})
+}
+
+func TestSharedAllowUnion(t *testing.T) {
+	s := New(Options{BlockDir: "/run/npme/blocks"})
+	ip := netip.MustParseAddr("198.51.100.7")
+	if !s.Blockable(ip) {
+		t.Fatal("blocked before the shared list")
+	}
+	s.SetSharedAllow([]string{"198.51.100.0/24"})
+	if s.Blockable(ip) || !slices.Equal(s.SharedAllow(), []string{"198.51.100.0/24"}) {
+		t.Fatal("shared entry not in the never-block set")
+	}
+	s.SetSharedAllow(nil)
+	if !s.Blockable(ip) {
+		t.Fatal("shared entry still in the never-block set")
+	}
+	// a local entry of the same CIDR stays effective when the shared one goes
+	c := s.cfg.Load()
+	set := c.set
+	set.AllowCIDRs = []string{"198.51.100.0/24"}
+	s.cfg.Store(buildConfig(set, false, hosts.State{}, nil))
+	s.SetSharedAllow([]string{"198.51.100.0/24"})
+	s.SetSharedAllow(nil)
+	if s.Blockable(ip) {
+		t.Fatal("local entry lost with the shared one")
+	}
+}
+
+func TestForget(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	admin := authz.SessionPrincipal("u1", "admin")
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		ctx := context.Background()
+		s := newLoaded(t, st, nil, func() time.Time { return t0 })
+		ip := netip.MustParseAddr("203.0.113.20")
+		s.Observe(&analytics.Request{TS: t0.UnixMilli(), Path: "/.env", Status: 404, IP: ip})
+		has := func() bool {
+			st, err := s.Status(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return slices.ContainsFunc(st.Suspects, func(x Suspect) bool { return x.IP == ip })
+		}
+		if !has() {
+			t.Fatal("address not watched")
+		}
+		if ok, err := s.Forget(ctx, admin, "192.0.2.1", ip, true); err != nil || !ok || !has() {
+			t.Fatalf("dry run forget = %v %v", ok, err)
+		}
+		if ok, err := s.Forget(ctx, admin, "192.0.2.1", ip, false); err != nil || !ok || has() {
+			t.Fatalf("forget = %v %v", ok, err)
+		}
+		if ok, err := s.Forget(ctx, admin, "192.0.2.1", ip, false); err != nil || ok {
+			t.Fatalf("second forget = %v %v", ok, err)
+		}
+	})
+}

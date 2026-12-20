@@ -1,9 +1,15 @@
 package scanner
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"net/netip"
+	"slices"
+	"strings"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/adminnet"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
@@ -20,9 +26,9 @@ type allowSet struct {
 }
 
 // newAllowSet builds the never-block set: loopback, the CIDRs of every enabled proxy profile (a
-// blocked proxy address would block everyone behind it), allow_cidrs and, while never_block_private
-// is on, the private ranges. Entries that do not parse are skipped.
-func newAllowSet(st hosts.State, set Settings) *allowSet {
+// blocked proxy address would block everyone behind it), allow_cidrs, the shared entries of the fleet
+// (SetSharedAllow) and, while never_block_private is on, the private ranges. Entries that do not parse are skipped.
+func newAllowSet(st hosts.State, set Settings, shared ...string) *allowSet {
 	a := &allowSet{}
 	add := func(cidrs []string) {
 		for _, c := range cidrs {
@@ -41,6 +47,7 @@ func newAllowSet(st hosts.State, set Settings) *allowSet {
 		}
 	}
 	add(set.AllowCIDRs)
+	add(shared)
 	if set.NeverBlockPrivate {
 		add(privateCIDRs)
 	}
@@ -77,4 +84,233 @@ func (a *allowSet) overlaps(p netip.Prefix) bool {
 		}
 	}
 	return false
+}
+
+// storedInvalidError is the error of an allow-list change while the stored settings cannot be read: saving would
+// replace them with the defaults (blocker off), so the settings must be saved as a whole first.
+func storedInvalidError() error {
+	return &hosts.ValidationError{Field: "allow_cidrs", Reason: "the stored scanner settings cannot be read: save the scanner settings first"}
+}
+
+// SetSharedAllow sets the extra never-block entries of the fleet (the fleet allow list on the controller, its copy on a
+// managed instance). Entries that do not parse are skipped. The never-block set becomes loopback ∪ proxy profiles ∪
+// allow_cidrs ∪ shared ∪ private; Run releases the blocks inside it. Safe before Load (Load uses what is set).
+func (s *Service) SetSharedAllow(cidrs []string) {
+	s.cfgMu.Lock()
+	if slices.Equal(s.shared, cidrs) {
+		s.cfgMu.Unlock()
+		return
+	}
+	s.shared = slices.Clone(cidrs)
+	c := s.cfg.Load()
+	s.cfg.Store(&config{set: c.set, invalid: c.invalid, match: c.match, allow: newAllowSet(s.state, c.set, s.shared...)})
+	s.cfgMu.Unlock()
+	s.signalRecheck()
+	if s.onSettings != nil {
+		s.onSettings() // CrowdSec re-applies the never-block set
+	}
+}
+
+// SharedAllow returns the entries set with SetSharedAllow.
+func (s *Service) SharedAllow() []string {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	return slices.Clone(s.shared)
+}
+
+// AllowEntry returns the canonical form of an allow-list entry (an address becomes /32 or /128). Errors are
+// *hosts.ValidationError for field cidr.
+func AllowEntry(cidr string) (netip.Prefix, error) {
+	p, err := canonicalPrefix(strings.TrimSpace(cidr))
+	if err != nil {
+		return netip.Prefix{}, &hosts.ValidationError{Field: "cidr", Reason: err.Error()}
+	}
+	return p, nil
+}
+
+// AddAllow adds one entry to allow_cidrs; see AddAllowWith.
+func (s *Service) AddAllow(ctx context.Context, actor authz.Principal, ip, cidr string, dryRun bool) (canonical string, added bool, err error) {
+	canonical, added, _, err = s.AddAllowWith(ctx, actor, ip, cidr, dryRun, nil)
+	return canonical, added, err
+}
+
+// AddAllowWith adds one address or CIDR to allow_cidrs (read-modify-write under cfgMu, stored like UpdateSettings) and
+// releases the active blocks inside the new never-block set at once. added is false when the entry is already in
+// allow_cidrs (nothing is stored). released is the number of released blocks (dry run: the active blocks inside the
+// entry). More than 100 entries is a *hosts.ValidationError for field allow_cidrs. after (nil = none) runs once the entry
+// is in the list, also when it was already there, outside the scanner locks, never on a dry run or an error; its result
+// is added to the audit entry scanner.allow_added, which is recorded only when the entry was added. ip is the address
+// of the requester (audit).
+func (s *Service) AddAllowWith(ctx context.Context, actor authz.Principal, ip, cidr string, dryRun bool,
+	after func(netip.Prefix) map[string]any) (canonical string, added bool, released int, err error) {
+	p, err := AllowEntry(cidr)
+	if err != nil {
+		return "", false, 0, err
+	}
+	canonical = p.String()
+	if s.o.Store == nil {
+		return "", false, 0, errors.New("scanner: no config store")
+	}
+	s.cfgMu.Lock()
+	c := s.cfg.Load()
+	if c.invalid {
+		s.cfgMu.Unlock()
+		return "", false, 0, storedInvalidError()
+	}
+	added = !slices.Contains(c.set.AllowCIDRs, canonical)
+	if added && len(c.set.AllowCIDRs) >= maxAllowCIDRs {
+		s.cfgMu.Unlock()
+		return "", false, 0, &hosts.ValidationError{Field: "allow_cidrs", Reason: fmt.Sprintf("at most %d entries", maxAllowCIDRs)}
+	}
+	if dryRun {
+		s.cfgMu.Unlock()
+		if added {
+			released = s.covered(p)
+		}
+		return canonical, added, released, nil
+	}
+	if added {
+		set := c.set
+		set.AllowCIDRs = append(slices.Clone(c.set.AllowCIDRs), canonical)
+		if err := SaveSettings(ctx, s.o.Store, set); err != nil {
+			s.cfgMu.Unlock()
+			return "", false, 0, err
+		}
+		s.cfg.Store(&config{set: set, match: c.match, allow: newAllowSet(s.state, set, s.shared...)})
+	}
+	s.cfgMu.Unlock()
+	if added {
+		n, ok := s.releaseAllowedN(context.WithoutCancel(ctx))
+		released = n
+		if !ok {
+			s.signalRecheck() // Run tries the failed releases again
+		}
+		if s.onSettings != nil {
+			s.onSettings()
+		}
+	}
+	details := map[string]any{"cidr": canonical, "fleet": false}
+	if after != nil {
+		for k, v := range after(p) {
+			details[k] = v
+		}
+	}
+	if added {
+		s.record(ctx, actor, ip, "scanner.allow_added", "scanner_settings", "", details)
+	}
+	return canonical, added, released, nil
+}
+
+// RemoveAllow removes one entry from allow_cidrs (stored like UpdateSettings); hosts.ErrNotFound when it is not in
+// the list. Blocks are not restored. With dryRun it only checks. ip is the address of the requester (audit
+// scanner.allow_removed).
+func (s *Service) RemoveAllow(ctx context.Context, actor authz.Principal, ip, cidr string, dryRun bool) error {
+	p, err := AllowEntry(cidr)
+	if err != nil {
+		return err
+	}
+	if s.o.Store == nil {
+		return errors.New("scanner: no config store")
+	}
+	canonical := p.String()
+	s.cfgMu.Lock()
+	c := s.cfg.Load()
+	if c.invalid {
+		s.cfgMu.Unlock()
+		return storedInvalidError()
+	}
+	i := slices.Index(c.set.AllowCIDRs, canonical)
+	if i < 0 {
+		s.cfgMu.Unlock()
+		return hosts.ErrNotFound
+	}
+	if dryRun {
+		s.cfgMu.Unlock()
+		return nil
+	}
+	set := c.set
+	set.AllowCIDRs = slices.Delete(slices.Clone(c.set.AllowCIDRs), i, i+1)
+	if err := SaveSettings(ctx, s.o.Store, set); err != nil {
+		s.cfgMu.Unlock()
+		return err
+	}
+	s.cfg.Store(&config{set: set, match: c.match, allow: newAllowSet(s.state, set, s.shared...)})
+	s.cfgMu.Unlock()
+	if s.onSettings != nil {
+		s.onSettings()
+	}
+	s.record(ctx, actor, ip, "scanner.allow_removed", "scanner_settings", "", map[string]any{"cidr": canonical, "fleet": false})
+	return nil
+}
+
+// MergeAllow adds entries to allow_cidrs (canonical, entries already in the list skipped) up to 100 and returns the
+// entries that did not fit. Used when a fleet copy of the allow list becomes local. A change is recorded in the audit
+// log as settings.scanner_updated. ip is the address of the requester (audit).
+func (s *Service) MergeAllow(ctx context.Context, actor authz.Principal, ip string, cidrs []string) (dropped []string, err error) {
+	if s.o.Store == nil {
+		return nil, errors.New("scanner: no config store")
+	}
+	list := make([]string, 0, len(cidrs))
+	for _, c := range cidrs {
+		p, err := AllowEntry(c)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, p.String())
+	}
+	s.cfgMu.Lock()
+	c := s.cfg.Load()
+	if c.invalid {
+		s.cfgMu.Unlock()
+		return nil, storedInvalidError()
+	}
+	before := c.set
+	cur := slices.Clone(c.set.AllowCIDRs)
+	for _, v := range list {
+		switch {
+		case slices.Contains(cur, v):
+		case len(cur) >= maxAllowCIDRs:
+			if !slices.Contains(dropped, v) {
+				dropped = append(dropped, v)
+			}
+		default:
+			cur = append(cur, v)
+		}
+	}
+	if len(cur) == len(c.set.AllowCIDRs) {
+		s.cfgMu.Unlock()
+		return dropped, nil
+	}
+	set := c.set
+	set.AllowCIDRs = cur
+	if err := SaveSettings(ctx, s.o.Store, set); err != nil {
+		s.cfgMu.Unlock()
+		return nil, err
+	}
+	s.cfg.Store(&config{set: set, match: c.match, allow: newAllowSet(s.state, set, s.shared...)})
+	s.cfgMu.Unlock()
+	s.signalRecheck()
+	if s.onSettings != nil {
+		s.onSettings()
+	}
+	s.record(ctx, actor, ip, "settings.scanner_updated", "scanner_settings", "", map[string]any{"before": before, "after": set})
+	return dropped, nil
+}
+
+// covered returns the number of active blocks inside p (address blocks it contains, range blocks it overlaps).
+func (s *Service) covered(p netip.Prefix) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for ip := range s.active {
+		if p.Contains(ip) {
+			n++
+		}
+	}
+	for q := range s.nets {
+		if p.Overlaps(q) {
+			n++
+		}
+	}
+	return n
 }
