@@ -2,9 +2,12 @@ package fleet_test
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -177,5 +180,227 @@ func TestFleetEndToEnd(t *testing.T) {
 	waitFor(t, ctx, "fleet.controller_offline resolved", resolved)
 	if n := total(); n != 1 {
 		t.Fatalf("controller_offline published %d times in total, want 1", n)
+	}
+}
+
+// hostsAPI is the REST API of the managed instance in TestFleetDashboardEndToEnd: GET /api/v1/hosts lists the
+// stored host names, POST /api/v1/hosts adds one. Other paths answer 404.
+type hostsAPI struct {
+	mu    sync.Mutex
+	names []string
+}
+
+func (s *hostsAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path != "/api/v1/hosts" {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"status":404,"code":"not_found"}`)
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		s.mu.Lock()
+		type host struct {
+			Name string `json:"name"`
+		}
+		out := struct {
+			Hosts []host `json:"hosts"`
+		}{Hosts: []host{}}
+		for _, n := range s.names {
+			out.Hosts = append(out.Hosts, host{n})
+		}
+		s.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(out)
+	case http.MethodPost:
+		var in struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Name == "" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = io.WriteString(w, `{"status":422,"code":"invalid_input"}`)
+			return
+		}
+		s.mu.Lock()
+		s.names = append(s.names, in.Name)
+		s.mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+// cachedHosts returns the instance's list-hosts entry as the controller serves it, with the host names of its body.
+func cachedHosts(t *testing.T, svc *fleet.Service, id string) (fleet.ListEntry, []string) {
+	t.Helper()
+	op, _ := fleet.CachedOpByID("list-hosts")
+	entries := svc.ListEntries(op, id, []authz.Scope{authz.ScopeHostsRead})
+	if len(entries) != 1 {
+		t.Fatalf("list-hosts entries %+v", entries)
+	}
+	e := entries[0]
+	if e.Body == nil {
+		return e, nil
+	}
+	var body struct {
+		Hosts []struct {
+			Name string `json:"name"`
+		} `json:"hosts"`
+	}
+	if err := json.Unmarshal(e.Body, &body); err != nil {
+		t.Fatalf("cached body %s: %v", e.Body, err)
+	}
+	names := make([]string, len(body.Hosts))
+	for i, h := range body.Hosts {
+		names[i] = h.Name
+	}
+	return e, names
+}
+
+// TestFleetDashboardEndToEnd runs a controller with the list cache and one managed instance in process. The
+// instance's API (a hosts stub) is wrapped in its Notices middleware like in the server. It checks the paths that
+// keep the controller's merged lists current: the first fetch after the connect, the refresh after a proxied write
+// (Forward + AfterWrite), a changed notice after a write on the instance itself, and the cached body that stays
+// when the instance goes offline.
+func TestFleetDashboardEndToEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	tmp := httptest.NewTLSServer(http.NotFoundHandler())
+	client := tmp.Client()
+	tmp.Close()
+
+	// The managed instance "edge" (default notice debounce of 1 s, like in production).
+	api := &hostsAPI{names: []string{"a.example.com"}}
+	notices := fleet.NewNotices(0)
+	memberAPI := notices.Middleware(api)
+	ms := open(t)
+	if err := fleetstore.Migrate(ctx, ms.DB, ms.Dialect); err != nil {
+		t.Fatal(err)
+	}
+	mrepo, mkey := fleetstore.NewRepo(ms, nil), testKey(t)
+	m := fleet.NewMember(fleet.MemberOptions{
+		Repo: mrepo, Identity: mkey, Tokens: authz.NewTokens(ms, time.Now), Version: "dev",
+		API: memberAPI, WithPrincipal: authz.WithPrincipal, Notices: notices, HTTPClient: client, Events: events.Nop{},
+		Name:   func(context.Context) string { return "edge" },
+		Health: func(context.Context) fleet.Health { return fleet.Health{NginxRunning: true, DataFreeBytes: 5 << 30} },
+	})
+	sock := fleet.NewSocket(fleet.SocketOptions{
+		Repo: mrepo, Identity: mkey, Limiter: auth.NewLoginLimiter(time.Now), Pair: m.Pair, Member: m,
+	})
+	srv := httptest.NewTLSServer(sock.Handler())
+	mctx, mstop := context.WithCancel(ctx)
+	mran := make(chan struct{})
+	go func() { m.Run(mctx); close(mran) }()
+	var once sync.Once
+	stopMember := func() { once.Do(func() { mstop(); <-mran; srv.Close() }) }
+	t.Cleanup(stopMember)
+
+	// The controller "home" with the list cache. TouchEvery is long, so only the connect, AfterWrite and changed
+	// notices refresh the lists in this test (not the 60 s full refresh).
+	cs := open(t)
+	if err := fleetstore.Migrate(ctx, cs.DB, cs.Dialect); err != nil {
+		t.Fatal(err)
+	}
+	crepo, ckey := fleetstore.NewRepo(cs, nil), testKey(t)
+	if err := crepo.SetRole(ctx, fleet.RoleController); err != nil {
+		t.Fatal(err)
+	}
+	var ctrl *fleet.Controller
+	cache := fleet.NewCache(fleet.CacheOptions{Repo: crepo, Do: func(ctx context.Context, id string, req *http.Request) (*http.Response, error) {
+		return ctrl.Do(ctx, id, req)
+	}})
+	ctrl = fleet.NewController(fleet.ControllerOptions{
+		Repo: crepo, Identity: ckey, Version: "dev", HTTPClient: client, Events: events.Nop{}, Cache: cache,
+		Name:       func(context.Context) string { return "home" },
+		BackoffMin: 50 * time.Millisecond, BackoffMax: 200 * time.Millisecond, TouchEvery: time.Hour,
+	})
+	cctx, cstop := context.WithCancel(ctx)
+	cran := make(chan struct{})
+	go func() { ctrl.Run(cctx); close(cran) }()
+	t.Cleanup(func() { cstop(); <-cran })
+	svc := fleet.NewService(fleet.ServiceOptions{Repo: crepo, Identity: ckey, Controller: ctrl})
+
+	secret, _, err := fleet.NewPairing(ctx, mrepo, time.Now(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := fleet.ConnText{URL: srv.URL + "/api/fleet/connect", HostKeyFP: fleet.Fingerprint(mkey.PublicKey()), Secret: secret}.Encode()
+	inst, err := ctrl.Add(ctx, authz.Principal{Kind: authz.PrincipalSession, UserID: "u", Label: "admin"}, text, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, ctx, "instance online", func() bool {
+		for _, st := range ctrl.Status() {
+			if st.ID == inst.ID && st.State == fleet.StateOnline {
+				return true
+			}
+		}
+		return false
+	})
+
+	// 1. The connect fetches every list: list-hosts has the body.
+	start := time.Now()
+	waitFor(t, ctx, "list-hosts cached after the connect", func() bool {
+		_, names := cachedHosts(t, svc, inst.ID)
+		return slices.Equal(names, []string{"a.example.com"})
+	})
+	// Target: within 2 s. 10 s leaves room for a slow runner under -race.
+	if took := time.Since(start); took > 10*time.Second {
+		t.Fatalf("list-hosts cached %v after the instance came online", took)
+	} else {
+		t.Logf("list-hosts cached %v after the instance came online", took.Round(time.Millisecond))
+	}
+	if e, _ := cachedHosts(t, svc, inst.ID); e.State != fleet.ListOnline || e.Error != "" || e.Name != "edge" {
+		t.Fatalf("entry after the connect %+v", e)
+	}
+
+	// 2. A proxied write + AfterWrite: the cache shows the new host as soon as AfterWrite returns.
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://fleet/api/v1/hosts", strings.NewReader(`{"name":"b.example.com"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := svc.Forward(ctx, inst.ID, fleet.Caller{Actor: "alice", Scopes: []authz.Scope{authz.ScopeHostsRead, authz.ScopeHostsWrite}}, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("forwarded POST: %d", resp.StatusCode)
+	}
+	svc.AfterWrite(ctx, inst.ID, "/api/v1/hosts")
+	if _, names := cachedHosts(t, svc, inst.ID); !slices.Equal(names, []string{"a.example.com", "b.example.com"}) {
+		t.Fatalf("cache right after AfterWrite: %v", names)
+	}
+
+	// 3. A write on the instance itself (not through the controller): its changed notice refreshes the cache.
+	rec := httptest.NewRecorder()
+	memberAPI.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/hosts", strings.NewReader(`{"name":"c.example.com"}`)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("local write on the instance: %d", rec.Code)
+	}
+	start = time.Now()
+	waitFor(t, ctx, "local write in the controller cache", func() bool {
+		_, names := cachedHosts(t, svc, inst.ID)
+		return slices.Contains(names, "c.example.com")
+	})
+	// Target: within 3 s (debounce 1 s + one fetch). 10 s leaves room for a slow runner under -race.
+	if took := time.Since(start); took > 10*time.Second {
+		t.Fatalf("local write reached the controller cache after %v", took)
+	} else {
+		t.Logf("local write reached the controller cache after %v", took.Round(time.Millisecond))
+	}
+
+	// 4. The instance stops: the entry turns offline and keeps its last body.
+	stopMember()
+	waitFor(t, ctx, "instance offline", func() bool {
+		e, _ := cachedHosts(t, svc, inst.ID)
+		return e.State == fleet.ListOffline
+	})
+	e, names := cachedHosts(t, svc, inst.ID)
+	if !slices.Equal(names, []string{"a.example.com", "b.example.com", "c.example.com"}) || e.FetchedAt.IsZero() {
+		t.Fatalf("offline entry %+v names %v", e, names)
 	}
 }
