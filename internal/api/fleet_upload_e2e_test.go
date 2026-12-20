@@ -145,8 +145,8 @@ func testFleetUploadEndToEnd(t *testing.T, path string) {
 		t.Fatalf("upload while the instance goes away: %+v (%v)", res, res.err)
 	}
 
-	// no goroutine of the forward stays: the handler returned, the tunnel round trip ended, and every HTTP/1
-	// client connection (the controller's over the tunnel, the test client's) is gone
+	// no goroutine of the forward stays: the handler returned, the tunnel round trip ended, and the HTTP/1 client
+	// connections (the controller's over the tunnel, the test client's) are back to the baseline
 	deadline := time.Now().Add(time.Minute)
 	for {
 		h, c := forwardGoroutines()
