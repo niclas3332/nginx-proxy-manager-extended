@@ -330,10 +330,11 @@ func (s *Service) snapshotsOf(ctx context.Context, views []MonitorView, historyD
 		out[v.ID] = snap
 	}
 
-	// pages of 500, newest start first; an incident that started before the window may still end in it, so the
-	// paging stops at a short page (at most snapshotIncidentPages pages)
+	// pages of 500, newest start first, only incidents still open or ended within the window (an incident that
+	// started before the window may still end in it); the paging stops at a short page (at most snapshotIncidentPages)
+	cutoff := now.Add(-incidentLookback)
 	var incs []Incident
-	f := IncidentFilter{MonitorIDs: ids, Limit: maxListLimit}
+	f := IncidentFilter{MonitorIDs: ids, EndedAfter: cutoff, Limit: maxListLimit}
 	for range snapshotIncidentPages {
 		page, err := s.repo.ListIncidents(ctx, s.st.DB, f)
 		if err != nil {
@@ -346,7 +347,6 @@ func (s *Service) snapshotsOf(ctx context.Context, views []MonitorView, historyD
 		c := page[len(page)-1].Cursor()
 		f.Cursor = &c
 	}
-	cutoff := now.Add(-incidentLookback)
 	for _, inc := range incs {
 		snap, ok := out[inc.MonitorID]
 		if !ok || !inc.EndedAt.IsZero() && inc.EndedAt.Before(cutoff) {

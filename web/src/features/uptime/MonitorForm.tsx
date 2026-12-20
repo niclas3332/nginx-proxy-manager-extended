@@ -77,8 +77,8 @@ function mapProblem(p: Problem): { fields: { name: FieldPath<V>; message: string
   const fields: { name: FieldPath<V>; message: string }[] = [];
   let other = false;
   for (const [k, message] of Object.entries(fieldErrors(p))) {
-    // http.headers[2].value → the header list; check_from.instances[1] → Check from
-    const name = k.startsWith("check_from") ? "checkFrom" : apiFields[k.startsWith("http.headers[") ? "http.headers" : k];
+    // http.headers.2.value (fieldErrors turns [2] into .2) → the header list; check_from.instances.1 → Check from
+    const name = k.startsWith("check_from") ? "checkFrom" : apiFields[k.startsWith("http.headers.") ? "http.headers" : k];
     if (name) fields.push({ name, message });
     else other = true;
   }

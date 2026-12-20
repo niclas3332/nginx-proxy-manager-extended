@@ -106,15 +106,29 @@ func (a *alertState) cancel(target netip.Prefix, now time.Time) <-chan struct{} 
 	return nil
 }
 
-// startSend records the targets of a batch that is pushed now; endSend ends it.
-func (a *alertState) startSend(batch []pendingAlert) {
+// startSend returns the alerts of batch that were not cancelled meanwhile (a new slice) and records their targets as
+// pushed now; endSend ends it. The check and the record share one lock with cancel, so an unblock either drops the
+// alert here or waits for the push (it never deletes a decision that the push then creates again). Without alerts
+// left it records nothing (no endSend).
+func (a *alertState) startSend(batch []pendingAlert) []pendingAlert {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.sending = make(map[netip.Prefix]struct{}, len(batch))
+	send := make([]pendingAlert, 0, len(batch))
 	for _, x := range batch {
+		if t, ok := a.cancelled[x.target]; ok && !x.at.After(t) {
+			continue
+		}
+		send = append(send, x)
+	}
+	if len(send) == 0 {
+		return nil
+	}
+	a.sending = make(map[netip.Prefix]struct{}, len(send))
+	for _, x := range send {
 		a.sending[x.target] = struct{}{}
 	}
 	a.sendDone = make(chan struct{})
+	return send
 }
 
 func (a *alertState) endSend() {
@@ -197,15 +211,22 @@ func (s *Service) RunAlerts(ctx context.Context) {
 			continue
 		}
 		batch := pending[:min(alertBatch, len(pending))]
-		s.alerts.startSend(batch)
-		err := s.sendAlerts(ctx, batch, now)
+		send := s.alerts.startSend(batch)
+		if n := len(batch) - len(send); n > 0 {
+			s.m.CrowdSecAlert("dropped", n) // unblocked since dropStale
+		}
+		if len(send) == 0 {
+			pending = pending[len(batch):]
+			continue
+		}
+		err := s.sendAlerts(ctx, send, now)
 		s.alerts.endSend()
 		if ctx.Err() != nil {
-			s.m.CrowdSecAlert("dropped", len(pending))
+			s.m.CrowdSecAlert("dropped", len(pending)-(len(batch)-len(send)))
 			return
 		}
 		if err == nil {
-			s.m.CrowdSecAlert("sent", len(batch))
+			s.m.CrowdSecAlert("sent", len(send))
 			pending = pending[len(batch):]
 			failures = 0
 			s.alerts.mu.Lock()
@@ -215,7 +236,7 @@ func (s *Service) RunAlerts(ctx context.Context) {
 		}
 		failures++
 		next = time.Now().Add(min(backoff(2*time.Second, failures), alertMaxBackoff))
-		s.m.CrowdSecAlert("failed", len(batch))
+		s.m.CrowdSecAlert("failed", len(send))
 		class := ErrorClass(err)
 		s.alerts.mu.Lock()
 		if s.alerts.state != "failing" || s.alerts.lastError != class {
@@ -223,9 +244,10 @@ func (s *Service) RunAlerts(ctx context.Context) {
 		}
 		s.alerts.state, s.alerts.lastError = "failing", class
 		s.alerts.mu.Unlock()
-		for i := range batch {
-			batch[i].tries++
+		for i := range send {
+			send[i].tries++
 		}
+		pending = append(send, pending[len(batch):]...) // the cancelled ones of batch are gone
 	}
 }
 

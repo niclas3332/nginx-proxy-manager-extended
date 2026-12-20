@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -269,14 +270,18 @@ func (c *Controller) StatusChanged() {
 	})
 }
 
-// StatusWrites calls changed after next answered a write (not GET, HEAD or OPTIONS) with a 2xx status whose path
-// changes status pages or uptime monitors (ListsForPath), so a change made on this controller is fed in 2 s like one
-// on an instance (whose changed notice starts the run). changed must not block (Controller.StatusChanged).
+// StatusWrites calls changed after next answered a write (not GET, HEAD or OPTIONS, not a dry run) with a 2xx status
+// whose path changes status pages or uptime monitors (ListsForPath), so a change made on this controller is fed in
+// 2 s like one on an instance (whose changed notice starts the run). changed must not block (Controller.StatusChanged).
 func StatusWrites(next http.Handler, changed func()) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
 			next.ServeHTTP(w, r)
+			return
+		}
+		if dry, _ := strconv.ParseBool(r.URL.Query().Get("dry_run")); dry {
+			next.ServeHTTP(w, r) // saves nothing
 			return
 		}
 		sw := &statusWriter{ResponseWriter: w}

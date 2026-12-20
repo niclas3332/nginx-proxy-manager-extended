@@ -637,7 +637,8 @@ func (r *Repo) Results(ctx context.Context, q hosts.DBTX, id string, from, to ti
 type IncidentFilter struct {
 	MonitorIDs []string // nil = all
 	OpenOnly   bool
-	Limit      int // clamped to 1..500, default 100
+	EndedAfter time.Time // non-zero: only open incidents and those that ended at or after this time
+	Limit      int       // clamped to 1..500, default 100
 	Cursor     *audit.Cursor
 }
 
@@ -712,6 +713,10 @@ func (r *Repo) ListIncidents(ctx context.Context, q hosts.DBTX, f IncidentFilter
 	}
 	if f.OpenOnly {
 		where = append(where, "ended_at = 0")
+	}
+	if !f.EndedAfter.IsZero() {
+		where = append(where, "(ended_at = 0 OR ended_at >= ?)")
+		args = append(args, f.EndedAfter.UnixMilli())
 	}
 	if f.Cursor != nil {
 		where = append(where, "(started_at < ? OR (started_at = ? AND id < ?))")
