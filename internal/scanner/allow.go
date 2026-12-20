@@ -138,11 +138,12 @@ func (s *Service) AddAllow(ctx context.Context, actor authz.Principal, ip, cidr 
 // releases the active blocks inside the new never-block set at once. added is false when the entry is already in
 // allow_cidrs (nothing is stored). released is the number of released blocks (dry run: the active blocks inside the
 // entry). More than 100 entries is a *hosts.ValidationError for field allow_cidrs. after (nil = none) runs once the entry
-// is in the list, also when it was already there, outside the scanner locks, never on a dry run or an error; its result
-// is added to the audit entry scanner.allow_added, which is recorded only when the entry was added. ip is the address
-// of the requester (audit).
+// is in the list, also when it was already there (added tells which), outside the scanner locks, never on a dry run or
+// an error; its result is added to the audit entry scanner.allow_added. That entry is recorded when the entry was added,
+// and for an entry already in the list (with added false) only when after returned details (it changed something).
+// ip is the address of the requester (audit).
 func (s *Service) AddAllowWith(ctx context.Context, actor authz.Principal, ip, cidr string, dryRun bool,
-	after func(netip.Prefix) map[string]any) (canonical string, added bool, released int, err error) {
+	after func(target netip.Prefix, added bool) map[string]any) (canonical string, added bool, released int, err error) {
 	p, err := AllowEntry(cidr)
 	if err != nil {
 		return "", false, 0, err
@@ -180,8 +181,9 @@ func (s *Service) AddAllowWith(ctx context.Context, actor authz.Principal, ip, c
 	}
 	s.cfgMu.Unlock()
 	if added {
-		n, ok := s.releaseAllowedN(context.WithoutCancel(ctx))
-		released = n
+		inside := s.covered(p)
+		_, ok := s.releaseAllowedN(context.WithoutCancel(ctx))
+		released = max(inside-s.covered(p), 0) // only the blocks inside the entry, not other releases of the same pass
 		if !ok {
 			s.signalRecheck() // Run tries the failed releases again
 		}
@@ -190,12 +192,17 @@ func (s *Service) AddAllowWith(ctx context.Context, actor authz.Principal, ip, c
 		}
 	}
 	details := map[string]any{"cidr": canonical, "fleet": false}
+	var extra map[string]any
 	if after != nil {
-		for k, v := range after(p) {
-			details[k] = v
-		}
+		extra = after(p, added)
 	}
-	if added {
+	for k, v := range extra {
+		details[k] = v
+	}
+	if !added {
+		details["added"] = false
+	}
+	if added || len(extra) > 0 {
 		s.record(ctx, actor, ip, "scanner.allow_added", "scanner_settings", "", details)
 	}
 	return canonical, added, released, nil

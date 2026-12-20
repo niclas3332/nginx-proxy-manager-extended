@@ -288,6 +288,7 @@ var openWorld = map[string]bool{
 	"sync-crowdsec":             true,
 	"delete-crowdsec-decision":  true,
 	"unblock-ip":                true, // deletes the CrowdSec decisions of the address while CrowdSec is on
+	"add-scanner-allow-entry":   true, // deletes the CrowdSec decisions of the entry while CrowdSec is on
 	"import-config":             true, // crowdsec and oidc settings, git sources with apply_start_command
 }
 

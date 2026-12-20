@@ -439,6 +439,12 @@ func (s *Service) autoBlock(ctx context.Context, sus Suspect) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	ip := sus.IP
+	s.mu.Lock()
+	_, queued := s.queued[ip]
+	s.mu.Unlock()
+	if !queued {
+		return // forgotten (Forget) while it waited in the queue
+	}
 	done := func(forget bool) {
 		s.mu.Lock()
 		delete(s.queued, ip)
@@ -1011,8 +1017,9 @@ func (s *Service) record(ctx context.Context, actor authz.Principal, ip, action,
 	}
 }
 
-// Forget drops the score of addr from the watch list (it starts at zero with its next hit). It reports false when
-// addr is not tracked. With dryRun it only checks. ip is the address of the requester (audit scanner.suspect_forgotten).
+// Forget drops the score of addr from the watch list (it starts at zero with its next hit); a block of addr that waits
+// in the queue is dropped too. It reports false when addr is not tracked. With dryRun it only checks. ip is the address
+// of the requester (audit scanner.suspect_forgotten).
 func (s *Service) Forget(ctx context.Context, actor authz.Principal, ip string, addr netip.Addr, dryRun bool) (bool, error) {
 	addr = addr.WithZone("").Unmap()
 	if !addr.IsValid() {
@@ -1022,6 +1029,7 @@ func (s *Service) Forget(ctx context.Context, actor authz.Principal, ip string, 
 	_, ok := s.tr.m[addr]
 	if ok && !dryRun {
 		s.tr.forget(addr)
+		delete(s.queued, addr)
 	}
 	s.mu.Unlock()
 	if ok && !dryRun {

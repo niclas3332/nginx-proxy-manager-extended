@@ -474,7 +474,8 @@ func registerScannerAllow(h huma.API, d Deps) {
 			"While CrowdSec is on, npme also deletes the CrowdSec decisions whose value is exactly this address or range at the Local API with the machine login; " +
 			"the result is in crowdsec (also when the entry was already in the list; the entry is saved also when that fails). " +
 			"An entry already in the list changes nothing (added false). fleet=true adds it to the fleet allow list (fleet controller only, else 409 fleet_wrong_role). " +
-			"Recorded in the audit log as scanner.allow_added (with crowdsec_deleted). Needs settings:write on all resources.",
+			"Recorded in the audit log as scanner.allow_added (with crowdsec_deleted and crowdsec_error; for an entry already in the list with added false, " +
+			"and only when CrowdSec deleted decisions or failed). Needs settings:write on all resources.",
 	}, OpMeta{Scope: settings}, func(ctx context.Context, in *addScannerAllowEntryInput) (*addScannerAllowEntryOutput, error) {
 		if err := requireGlobal(ctx, settings); err != nil {
 			return nil, err
@@ -484,12 +485,16 @@ func registerScannerAllow(h huma.API, d Deps) {
 		}
 		p, _ := authz.FromContext(ctx)
 		var cs *unblockCrowdSecBody
-		cidr, added, released, err := d.Scanner.AddAllowWith(ctx, p, in.ip, in.Body.CIDR, in.DryRun, func(target netip.Prefix) map[string]any {
+		cidr, added, released, err := d.Scanner.AddAllowWith(ctx, p, in.ip, in.Body.CIDR, in.DryRun, func(target netip.Prefix, added bool) map[string]any {
 			cs = d.unblockCrowdSecTarget(ctx, target)
-			if cs == nil {
-				return nil
+			if cs == nil || (!added && cs.Deleted == 0 && cs.Error == "") {
+				return nil // nothing changed at CrowdSec
 			}
-			return map[string]any{"crowdsec_deleted": cs.Deleted}
+			details := map[string]any{"crowdsec_deleted": cs.Deleted}
+			if cs.Error != "" {
+				details["crowdsec_error"] = cs.Error
+			}
+			return details
 		})
 		if err != nil {
 			return nil, allowListError(ctx, d, err)
