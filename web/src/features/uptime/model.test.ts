@@ -77,9 +77,9 @@ describe("status page entry instance", () => {
 
 describe("remoteEntryNote", () => {
   it("puts feed errors in plain words", () => {
-    expect(remoteEntryNote({ error: "monitor_not_found" }, "Hetzner")).toEqual({ text: "Monitor not found on Hetzner", problem: true });
-    expect(remoteEntryNote({ error: "instance_offline" }, "Hetzner").text).toBe("Instance offline: no data yet");
-    expect(remoteEntryNote({}, "Hetzner").problem).toBe(false);
+    expect(remoteEntryNote({ error: "monitor_not_found" }, "edge-1")).toEqual({ text: "Monitor not found on edge-1", problem: true });
+    expect(remoteEntryNote({ error: "instance_offline" }, "edge-1").text).toBe("Instance offline: no data yet");
+    expect(remoteEntryNote({}, "edge-1").problem).toBe(false);
   });
 });
 
