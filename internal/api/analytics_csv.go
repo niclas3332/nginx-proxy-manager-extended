@@ -107,16 +107,20 @@ func registerAnalyticsCSV(h huma.API, d Deps) {
 	})
 }
 
+// setCSVHeaders sets the headers of a CSV download with the file name name.
+func setCSVHeaders(h http.Header, name string) {
+	h.Set("Content-Type", "text/csv; charset=utf-8")
+	h.Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Accel-Buffering", "no") // the admin host's nginx must not spool the export
+}
+
 // writeRequestsCSV writes the header, first and the following pages up to
 // csvMaxRows. A later page that fails aborts the response, so the client sees
 // an incomplete download instead of a short file.
 func writeRequestsCSV(ctx context.Context, d Deps, w http.ResponseWriter, q *analytics.Query, f analytics.Filter, page analytics.Page, name string) {
 	rc := http.NewResponseController(w)
-	h := w.Header()
-	h.Set("Content-Type", "text/csv; charset=utf-8")
-	h.Set("Content-Disposition", `attachment; filename="`+name+`"`)
-	h.Set("Cache-Control", "no-store")
-	h.Set("X-Accel-Buffering", "no") // the admin host's nginx must not spool the export
+	setCSVHeaders(w.Header(), name)
 	w.WriteHeader(http.StatusOK)
 
 	bw := bufio.NewWriterSize(w, 64<<10)

@@ -5,6 +5,7 @@ import { Select } from "../../../components/ui/select";
 import { Tooltip } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/cn";
 import { formatNumber } from "../../../lib/format";
+import { useFleetInstances } from "../../fleet/lists";
 import { CSV_MAX_ROWS, requestsCsvUrl, useExportInstance, useRawDays } from "../api";
 import { DAY_MS, resolveRange, toSearch, type AnalyticsState, type Bots } from "../state";
 
@@ -55,6 +56,9 @@ export function useCsvBlocked(state: AnalyticsState, now: number): { reason: str
   };
 }
 
+/** Note of the fleet export (selector "All"). */
+export const fleetCsvNote = `Rows of every instance, newest first, up to 100 000 rows. Offline instances are left out.`;
+
 export const csvNote = `Single requests of this range and these filters, newest first, up to ${formatNumber(CSV_MAX_ROWS)} rows. Times are UTC.`;
 
 /**
@@ -65,21 +69,8 @@ export const csvNote = `Single requests of this range and these filters, newest 
 export function CsvLink({ state, now }: { state: AnalyticsState; now: number }) {
   const blocked = useCsvBlocked(state, now);
   const instance = useExportInstance(state);
+  const fleet = useFleetInstances();
   const note = "text-xs text-muted";
-  if (instance === undefined) {
-    // All instances: a CSV file comes from one instance.
-    return (
-      <span className="inline-flex items-center gap-2">
-        <Tooltip content="A CSV export comes from one instance. Pick an instance in the selector, or filter by one of its hosts.">
-          <Button variant="secondary" size="sm" aria-disabled className="cursor-not-allowed opacity-50" onClick={(e) => e.preventDefault()}>
-            <Download aria-hidden />
-            Download CSV
-          </Button>
-        </Tooltip>
-        <span className={note}>Pick one instance</span>
-      </span>
-    );
-  }
   if (blocked) {
     return (
       <span className="inline-flex items-center gap-2">
@@ -93,9 +84,13 @@ export function CsvLink({ state, now }: { state: AnalyticsState; now: number }) 
       </span>
     );
   }
+  const all = instance === "all";
+  // All instances: one file from the fleet export; instances that cannot answer now are named before the download.
+  const offline = all ? fleet.instances.filter((i) => i.state === "offline" || i.state === "connecting").map((i) => i.name) : [];
+  const otherVersion = all ? fleet.instances.filter((i) => i.state === "version_mismatch").map((i) => i.name) : [];
   return (
-    <span className="inline-flex items-center gap-2">
-      <Tooltip content={csvNote}>
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <Tooltip content={all ? fleetCsvNote : csvNote}>
         <Button asChild variant="secondary" size="sm">
           <a href={requestsCsvUrl(state, now, instance)} download>
             <Download aria-hidden />
@@ -103,7 +98,9 @@ export function CsvLink({ state, now }: { state: AnalyticsState; now: number }) 
           </a>
         </Button>
       </Tooltip>
-      <span className={note}>Up to {formatNumber(CSV_MAX_ROWS)} rows</span>
+      <span className={note}>{all ? `All instances, up to ${formatNumber(CSV_MAX_ROWS)} rows` : `Up to ${formatNumber(CSV_MAX_ROWS)} rows`}</span>
+      {offline.length > 0 && <span className={note}>Offline, left out: {offline.join(", ")}</span>}
+      {otherVersion.length > 0 && <span className={note}>Other npme version, left out if it does not answer: {otherVersion.join(", ")}</span>}
     </span>
   );
 }

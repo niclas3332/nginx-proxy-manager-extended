@@ -208,6 +208,7 @@ func New(d Deps) (http.Handler, huma.API) {
 	registerWizard(h, d)
 	registerFleet(h, d)
 	registerFleetLists(h, d, root)
+	registerFleetCSV(h, d)
 	// any method and any path below the instance's /api/v1/: a plain handler with its own authentication (like /mcp)
 	mux.Handle(fleetProxyPattern, fleetProxy(d))
 	registerDocs(mux)

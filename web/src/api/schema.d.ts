@@ -1642,6 +1642,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/fleet/analytics/requests.csv": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export raw requests of every instance as CSV
+         * @description The raw request rows of the range and filters of this instance and the selected instances of the fleet as one CSV file, merged newest first (same time: this instance first, then by priority), at most 100 000 rows over all instances together. The columns are those of export-analytics-requests plus a last column instance (the instance name). Every instance's first page is read before the answer starts: an instance that fails (offline, timeout, a range that starts before its raw retention, …) is left out and named in the header X-NPME-Fleet-Skipped (names URL-escaped, comma-separated); when every instance fails the answer is the first problem. A failure after the answer started aborts the download, so a file is never silently short. Text cells are always in double quotes, and those that start with =, +, -, @, TAB or CR get a leading '. Controller only (409 fleet_wrong_role); needs analytics:read on all resources. A host filter names a host of one instance: it needs instance.
+         */
+        get: operations["export-fleet-analytics-requests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/fleet/connection-text": {
         parameters: {
             query?: never;
@@ -15673,6 +15693,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FleetOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "export-fleet-analytics-requests": {
+        parameters: {
+            query?: {
+                /** @description Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h. */
+                from?: string;
+                /** @description End of the range (exclusive): unix ms or RFC 3339. Default: now. */
+                to?: string;
+                /** @description Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host. */
+                host?: string;
+                /** @description Only this domain; _ is the default server */
+                domain?: string;
+                /** @description Only this ISO 3166-1 alpha-2 country code */
+                country?: string;
+                /** @description Only this status class: 1..5 (1xx..5xx); 0 or omitted: any */
+                status_class?: string;
+                /** @description include (default), exclude or only */
+                bots?: string;
+                /** @description Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention. */
+                path?: string;
+                /** @description Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention. */
+                referrer_domain?: string;
+                /** @description Only this browser name. Raw-only filter: needs a range inside the raw retention. */
+                browser?: string;
+                /** @description Only this operating system name. Raw-only filter: needs a range inside the raw retention. */
+                os?: string;
+                /** @description Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention. */
+                device?: string;
+                /** @description Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention. */
+                asn?: string;
+                /** @description Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention. */
+                ip?: string;
+                /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
+                status?: string;
+                /** @description all (default), local or an instance ID */
+                instance?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description CSV file */
+            200: {
+                headers: {
+                    /** @description The instances left out, URL-escaped and comma-separated; absent when none */
+                    "X-NPME-Fleet-Skipped"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
                 };
             };
             /** @description Error */

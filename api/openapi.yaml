@@ -18739,6 +18739,186 @@ paths:
       summary: Get the fleet state
       tags:
         - fleet
+  /api/v1/fleet/analytics/requests.csv:
+    get:
+      description: "The raw request rows of the range and filters of this instance and the selected instances of the fleet as one CSV file, merged newest first (same time: this instance first, then by priority), at most 100 000 rows over all instances together. The columns are those of export-analytics-requests plus a last column instance (the instance name). Every instance's first page is read before the answer starts: an instance that fails (offline, timeout, a range that starts before its raw retention, …) is left out and named in the header X-NPME-Fleet-Skipped (names URL-escaped, comma-separated); when every instance fails the answer is the first problem. A failure after the answer started aborts the download, so a file is never silently short. Text cells are always in double quotes, and those that start with =, +, -, @, TAB or CR get a leading '. Controller only (409 fleet_wrong_role); needs analytics:read on all resources. A host filter names a host of one instance: it needs instance."
+      operationId: export-fleet-analytics-requests
+      parameters:
+        - description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+          explode: false
+          in: query
+          name: from
+          schema:
+            description: "Start of the range (inclusive): unix ms or RFC 3339. Default: to minus 24 h."
+            examples:
+              - "2026-12-15T00:00:00Z"
+            type: string
+        - description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+          explode: false
+          in: query
+          name: to
+          schema:
+            description: "End of the range (exclusive): unix ms or RFC 3339. Default: now."
+            examples:
+              - "1765929600000"
+            type: string
+        - description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+          explode: false
+          in: query
+          name: host
+          schema:
+            description: Only this host ID; _ is the default server (requests for unknown domains). Tokens need analytics:read on the host.
+            maxLength: 512
+            type: string
+        - description: Only this domain; _ is the default server
+          explode: false
+          in: query
+          name: domain
+          schema:
+            description: Only this domain; _ is the default server
+            examples:
+              - example.com
+            maxLength: 512
+            type: string
+        - description: Only this ISO 3166-1 alpha-2 country code
+          explode: false
+          in: query
+          name: country
+          schema:
+            description: Only this ISO 3166-1 alpha-2 country code
+            examples:
+              - DE
+            maxLength: 512
+            type: string
+        - description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+          explode: false
+          in: query
+          name: status_class
+          schema:
+            description: "Only this status class: 1..5 (1xx..5xx); 0 or omitted: any"
+            examples:
+              - "5"
+            type: string
+        - description: include (default), exclude or only
+          explode: false
+          in: query
+          name: bots
+          schema:
+            description: include (default), exclude or only
+            examples:
+              - exclude
+            type: string
+        - description: "Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: path
+          schema:
+            description: "Only this path (exact match, without query string). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - /index.html
+            maxLength: 2048
+            type: string
+        - description: "Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: referrer_domain
+          schema:
+            description: "Only requests with a referrer from this domain. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - www.example.test
+            maxLength: 2048
+            type: string
+        - description: "Only this browser name. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: browser
+          schema:
+            description: "Only this browser name. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - Chrome
+            maxLength: 512
+            type: string
+        - description: "Only this operating system name. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: os
+          schema:
+            description: "Only this operating system name. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - Windows
+            maxLength: 512
+            type: string
+        - description: "Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: device
+          schema:
+            description: "Only this device type: desktop, mobile, tablet, bot or other. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - mobile
+            maxLength: 512
+            type: string
+        - description: "Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: asn
+          schema:
+            description: "Only this autonomous system number (decimal, 1 or more). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - "64500"
+            type: string
+        - description: "Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: ip
+          schema:
+            description: "Only this client IP, or the CIDR of a truncated IP as shown in the request list; never matches rows without a stored IP. Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - 203.0.113.5
+            maxLength: 512
+            type: string
+        - description: "Only this status code (100..599). Raw-only filter: needs a range inside the raw retention."
+          explode: false
+          in: query
+          name: status
+          schema:
+            description: "Only this status code (100..599). Raw-only filter: needs a range inside the raw retention."
+            examples:
+              - "404"
+            type: string
+        - description: all (default), local or an instance ID
+          explode: false
+          in: query
+          name: instance
+          schema:
+            description: all (default), local or an instance ID
+            maxLength: 100
+            type: string
+      responses:
+        "200":
+          content:
+            text/csv:
+              schema:
+                type: string
+          description: CSV file
+          headers:
+            X-NPME-Fleet-Skipped:
+              description: The instances left out, URL-escaped and comma-separated; absent when none
+              schema:
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Export raw requests of every instance as CSV
+      tags:
+        - fleet
+        - analytics
   /api/v1/fleet/connection-text:
     post:
       description: "Creates the one-time text a controller pastes to manage this instance: valid 1 hour, single use, shown once, replaces an open one. Needs an enabled admin host with a valid certificate (409 admin_host_required). The preset sets the rights the controller gets. Session only."

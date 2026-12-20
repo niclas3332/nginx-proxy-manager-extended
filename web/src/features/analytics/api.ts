@@ -165,27 +165,36 @@ export function useRequests(s: AnalyticsState, now: number) {
   return pages;
 }
 
-/** The instance a CSV export of s comes from: the host filter's instance, else the selected one; undefined = several. */
-export function useExportInstance(s: AnalyticsState): InstanceRef | undefined {
+/** Where a CSV export of s comes from: one instance (the host filter's, else the selected one) or "all" (every instance). */
+export type ExportInstance = InstanceRef | "all";
+
+/** The instance a CSV export of s comes from: the host filter's instance, else the selected one; "all" = several. */
+export function useExportInstance(s: AnalyticsState): ExportInstance {
   const sel = useSelection();
   const fleet = useFleetInstances();
   if (!fleet.isController) return null;
-  return selectionRef(filterSelection(s.filters) ?? sel.value);
+  return selectionRef(filterSelection(s.filters) ?? sel.value) ?? "all";
 }
 
 /** The raw retention (days) of the one selected instance; undefined while loading or with several instances. */
 export function useRawDays(s: AnalyticsState): number | undefined {
   const ref = useExportInstance(s);
-  const q = useQuery(analyticsSettingsQuery(ref ?? null, ref !== undefined));
-  return ref === undefined ? undefined : q.data?.raw_retention_days;
+  const one = ref !== "all";
+  const q = useQuery(analyticsSettingsQuery(one ? ref : null, one));
+  return one ? q.data?.raw_retention_days : undefined;
 }
 
 /** Most rows one CSV export contains (the API stops there). */
 export const CSV_MAX_ROWS = 100_000;
 
-/** URL of the CSV export with the range and filters of s (same parameters as the request list). */
-export function requestsCsvUrl(s: AnalyticsState, now: number, instance: InstanceRef = null): string {
-  return instanceUrl(instance, `/api/v1/analytics/requests.csv?${new URLSearchParams(apiParams(s, now)).toString()}`);
+/**
+ * URL of the CSV export with the range and filters of s (same parameters as the request list). "all" is the fleet
+ * export: the rows of every instance in one file, with the instance as last column.
+ */
+export function requestsCsvUrl(s: AnalyticsState, now: number, instance: ExportInstance = null): string {
+  const query = new URLSearchParams(apiParams(s, now)).toString();
+  if (instance === "all") return `/api/v1/fleet/analytics/requests.csv?${query}`;
+  return instanceUrl(instance, `/api/v1/analytics/requests.csv?${query}`);
 }
 
 /** Parameters of the live stream: the filters and bots of s (the host filter as the plain ID); the range does not apply. */
