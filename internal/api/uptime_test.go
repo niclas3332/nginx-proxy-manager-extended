@@ -197,3 +197,49 @@ func TestUptimeCheckFrom(t *testing.T) {
 		t.Fatalf("get: %v", got)
 	}
 }
+
+// TestUptimeCheckFromAfterRoleOff: after the controller role ended a stored check_from is answered as local, a save
+// that sends it back unchanged stores local, and a new multi-location check_from is still refused (final review
+// Minor 3).
+func TestUptimeCheckFromAfterRoleOff(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := f.sessionCookie(t), map[string]string{"X-NPME-Request": "1"}
+	do := func(method, path, body string, want int) map[string]any {
+		t.Helper()
+		rec := f.do(method, path, body, csrf, cookie)
+		if rec.Code != want {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body)
+		}
+		return decode(t, rec)
+	}
+	repo := fleetstore.NewRepo(f.deps.Store, nil)
+	if err := repo.SetRole(context.Background(), fleet.RoleController); err != nil {
+		t.Fatal(err)
+	}
+	const all = `{"name":"multi","type":"http","http":{"url":"https://shop.example.test/"},"check_from":{"mode":"all"},"down_rule":"majority"}`
+	id := do("POST", "/api/v1/uptime/monitors", all, 201)["monitor"].(map[string]any)["id"].(string)
+	if err := repo.SetRole(context.Background(), fleet.RoleOff); err != nil {
+		t.Fatal(err)
+	}
+	got := do("GET", "/api/v1/uptime/monitors/"+id, "", 200)["monitor"].(map[string]any)
+	if got["check_from"].(map[string]any)["mode"] != "local" || got["down_rule"] != "all" {
+		t.Fatalf("answer outside a controller: %v %v", got["check_from"], got["down_rule"])
+	}
+	saved := do("PUT", "/api/v1/uptime/monitors/"+id, all, 200)["monitor"].(map[string]any)
+	if saved["check_from"].(map[string]any)["mode"] != "local" {
+		t.Fatalf("save keeping check_from: %v", saved["check_from"])
+	}
+	if err := repo.SetRole(context.Background(), fleet.RoleController); err != nil {
+		t.Fatal(err)
+	}
+	if got := do("GET", "/api/v1/uptime/monitors/"+id, "", 200)["monitor"].(map[string]any); got["check_from"].(map[string]any)["mode"] != "local" {
+		t.Fatalf("the save did not store local: %v", got["check_from"])
+	}
+	if err := repo.SetRole(context.Background(), fleet.RoleOff); err != nil {
+		t.Fatal(err)
+	}
+	sel := `{"name":"multi","type":"http","http":{"url":"https://shop.example.test/"},"check_from":{"mode":"selected","instances":["local"]}}`
+	if m := do("PUT", "/api/v1/uptime/monitors/"+id, sel, 422); m["code"] != "invalid_input" {
+		t.Fatalf("new check_from outside a controller: %v", m)
+	}
+}

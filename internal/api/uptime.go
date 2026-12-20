@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -514,11 +515,16 @@ func monitorModel(b uptimeMonitorInputBody) uptime.Monitor {
 type fleetNames struct {
 	ids   map[string]string // instance ID → name
 	local string            // name of this instance
+	// controller: this instance is a fleet controller (also when the role cannot be read, so a read error never
+	// hides a stored check_from); elsewhere a stored check_from is answered as local
+	controller bool
 }
 
 func instanceNames(ctx context.Context, d Deps) fleetNames {
 	n := fleetNames{ids: map[string]string{}, local: localName(ctx, d)}
 	if d.Fleet != nil {
+		role, err := d.Fleet.Role(ctx)
+		n.controller = err != nil || role == fleet.RoleController
 		for _, i := range d.Fleet.Instances() {
 			n.ids[i.ID] = i.Name
 		}
@@ -526,18 +532,37 @@ func instanceNames(ctx context.Context, d Deps) fleetNames {
 	return n
 }
 
+// sameCheckFrom reports whether a and b name the same mode and locations (in any order).
+func sameCheckFrom(a, b uptime.CheckFrom) bool {
+	if cmp.Or(a.Mode, uptime.CheckLocal) != cmp.Or(b.Mode, uptime.CheckLocal) || len(a.Instances) != len(b.Instances) {
+		return false
+	}
+	x, y := slices.Clone(a.Instances), slices.Clone(b.Instances)
+	slices.Sort(x)
+	slices.Sort(y)
+	return slices.Equal(x, y)
+}
+
 // resolveCheckFrom checks that a monitor that checks from other instances is created on a fleet controller and
-// replaces instance names with their IDs (local stays local).
-func resolveCheckFrom(ctx context.Context, d Deps, m *uptime.Monitor) error {
+// replaces instance names with their IDs (local stays local). old is the stored monitor of an update (nil on create):
+// outside a controller an update that sends the stored check_from unchanged is saved as local (the role ended since).
+func resolveCheckFrom(ctx context.Context, d Deps, m *uptime.Monitor, old *uptime.MonitorView) error {
 	if !m.CheckFrom.Multi() {
 		return nil
 	}
 	const hint = "Checks from other instances need the fleet controller role."
-	if d.Fleet == nil {
+	notController := func() error {
+		if old != nil && sameCheckFrom(old.CheckFrom, m.CheckFrom) {
+			m.CheckFrom, m.DownRule = uptime.CheckFrom{Mode: uptime.CheckLocal}, uptime.DownAll
+			return nil
+		}
 		return Err(http.StatusUnprocessableEntity, "invalid_input", "check_from: this instance is not a fleet controller.", hint)
 	}
+	if d.Fleet == nil {
+		return notController()
+	}
 	if err := d.Fleet.RequireController(ctx); errors.Is(err, fleet.ErrWrongRole) {
-		return Err(http.StatusUnprocessableEntity, "invalid_input", "check_from: this instance is not a fleet controller.", hint)
+		return notController()
 	} else if err != nil {
 		return fleetError(ctx, d, err)
 	}
@@ -614,6 +639,11 @@ func monitorResponse(v uptime.MonitorView, names fleetNames) uptimeMonitorBody {
 	}
 	b.CheckFrom = uptimeCheckFromBody{Mode: cmp.Or(v.CheckFrom.Mode, uptime.CheckLocal), Instances: []string{}, InstanceNames: []string{}}
 	b.DownRule = cmp.Or(v.DownRule, uptime.DownAll)
+	if !names.controller && v.CheckFrom.Multi() {
+		// no longer a controller: this instance checks alone (the scheduler does the same); a save stores local
+		b.CheckFrom.Mode, b.DownRule = uptime.CheckLocal, uptime.DownAll
+		v.CheckFrom.Instances = nil
+	}
 	for _, id := range v.CheckFrom.Instances {
 		name, ok := names.ids[id]
 		if id == uptime.LocalLocation {
@@ -757,7 +787,7 @@ func registerUptime(h huma.API, d Deps) {
 			return nil, missingScope(write)
 		}
 		m := monitorModel(in.Body)
-		if err := resolveCheckFrom(ctx, d, &m); err != nil {
+		if err := resolveCheckFrom(ctx, d, &m, nil); err != nil {
 			return nil, err
 		}
 		v, err := d.Uptime.CreateMonitor(ctx, actorOf(ctx, in.ip), m, in.DryRun)
@@ -788,7 +818,7 @@ func registerUptime(h huma.API, d Deps) {
 			return nil, missingScope(write)
 		}
 		m := monitorModel(in.Body)
-		if err := resolveCheckFrom(ctx, d, &m); err != nil {
+		if err := resolveCheckFrom(ctx, d, &m, &old); err != nil {
 			return nil, err
 		}
 		v, err := d.Uptime.UpdateMonitor(ctx, actorOf(ctx, in.ip), in.ID, m, in.DryRun)

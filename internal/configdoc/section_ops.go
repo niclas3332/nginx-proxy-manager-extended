@@ -274,7 +274,7 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 	for i := range stored {
 		stored[i] = docCheckFrom(stored[i])
 	}
-	instances, err := planInstances(ctx, p, u.Monitors)
+	instances, role, err := planInstances(ctx, p, u.Monitors)
 	if err != nil {
 		return err
 	}
@@ -303,6 +303,12 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 		if host := opsStr0(m.Host); host != "" {
 			p.RefHost(it, host, m.HostKey)
 		}
+		// outside a controller a monitor that checks from other instances is imported to check from this instance
+		local := role != "" && role != "controller" && docMulti(m.Body)
+		if local {
+			it.add(SeverityWarning, "check_from_local",
+				"Monitor %q checks from other instances, which needs the fleet controller role; it is imported to check from this instance.", m.Name)
+		}
 		if instances != nil {
 			for _, name := range checkFromInstances(m.Body) {
 				if name != "local" && !instances[name] {
@@ -315,6 +321,9 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 		}
 		build := func() (map[string]any, error) {
 			body := opsBody(m.Body, m.Name)
+			if local {
+				body["check_from"], body["down_rule"] = map[string]any{"mode": "local"}, "all"
+			}
 			if m.Host != nil || cur == nil { // left out: the stored host stays
 				id, err := opsHostID(p.Names, opsStr0(m.Host), m.HostKey)
 				if err != nil {
@@ -628,6 +637,13 @@ func docCheckFrom(m map[string]any) map[string]any {
 	return out
 }
 
+// docMulti reports whether a document monitor checks from other instances (check_from mode selected or all).
+func docMulti(body map[string]any) bool {
+	cf, _ := body["check_from"].(map[string]any)
+	mode, _ := cf["mode"].(string)
+	return mode != "" && mode != "local"
+}
+
 // checkFromInstances returns the instance names of a document monitor's check_from.
 func checkFromInstances(body map[string]any) []string {
 	cf, _ := body["check_from"].(map[string]any)
@@ -643,16 +659,18 @@ func checkFromInstances(body map[string]any) []string {
 
 // planInstances returns the IDs and names of the fleet instances when a document monitor checks from listed
 // instances and this instance is a fleet controller with instances the caller can see; nil otherwise
-// (create-uptime-monitor and update-uptime-monitor then answer for the instances themselves).
-func planInstances(ctx context.Context, p *Planner, monitors []Monitor) (map[string]bool, error) {
+// (create-uptime-monitor and update-uptime-monitor then answer for the instances themselves). role is the fleet role
+// of this instance when a document monitor checks from other instances ("" when it is not needed or cannot be read).
+func planInstances(ctx context.Context, p *Planner, monitors []Monitor) (map[string]bool, string, error) {
 	need := false
 	for _, m := range monitors {
+		need = need || docMulti(m.Body)
 		for _, name := range checkFromInstances(m.Body) {
 			need = need || name != "local"
 		}
 	}
 	if !need {
-		return nil, nil
+		return nil, "", nil
 	}
 	var out struct {
 		Role      string `json:"role"`
@@ -663,18 +681,18 @@ func planInstances(ctx context.Context, p *Planner, monitors []Monitor) (map[str
 	}
 	var re *RESTError
 	if err := p.REST.Call(ctx, "list-fleet-instances", nil, nil, &out); errors.As(err, &re) {
-		return nil, nil
+		return nil, "", nil
 	} else if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if out.Role != "controller" || len(out.Instances) == 0 { // a caller without global scopes sees no instances
-		return nil, nil
+		return nil, out.Role, nil
 	}
 	known := map[string]bool{}
 	for _, i := range out.Instances {
 		known[i.ID], known[i.Name] = true, true
 	}
-	return known, nil
+	return known, out.Role, nil
 }
 
 // opsEnabled queues pause-uptime-monitor or resume-uptime-monitor when the document's enabled (a bool) differs from

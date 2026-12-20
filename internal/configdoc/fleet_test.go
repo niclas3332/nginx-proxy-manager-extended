@@ -118,3 +118,30 @@ func TestStatusPageRemoteEntry(t *testing.T) {
 		t.Fatalf("plan against the stored page: %+v, %d operations", p.items[0], len(p.queue))
 	}
 }
+
+// A monitor that checks from other instances imports on an instance that is not a fleet controller as a local
+// monitor with the warning check_from_local (final review Minor 3).
+func TestCheckFromImportedLocal(t *testing.T) {
+	r := &fakeREST{ops: map[string]func(map[string]string, any) (any, error){
+		"list-uptime-monitors": func(map[string]string, any) (any, error) { return map[string]any{"monitors": []any{}}, nil },
+		"list-status-pages":    func(map[string]string, any) (any, error) { return map[string]any{"status_pages": []any{}}, nil },
+		"list-fleet-instances": func(map[string]string, any) (any, error) {
+			return map[string]any{"role": "off", "instances": []any{}}, nil
+		},
+	}}
+	d := Doc{Uptime: &Uptime{Monitors: []Monitor{{Name: "multi", Body: map[string]any{"type": "http",
+		"http": map[string]any{"url": "https://shop.example.test/"}, "check_from": map[string]any{"mode": "all"}, "down_rule": "majority"}}}}}
+	p := &Planner{REST: r, Names: NewNames(), Stage: StageUptime}
+	if err := planUptime(context.Background(), p, d); err != nil {
+		t.Fatal(err)
+	}
+	p.finish()
+	it := p.items[0]
+	if it.Status != StatusNew || len(it.Messages) != 1 || it.Messages[0].Code != "check_from_local" || len(p.queue) != 1 {
+		t.Fatalf("plan: %+v, %d operations", it, len(p.queue))
+	}
+	body, _ := p.queue[0].body.(map[string]any)
+	if got := canonical(body["check_from"]); got != `{"mode":"local"}` || body["down_rule"] != "all" {
+		t.Fatalf("create body: %v", body)
+	}
+}

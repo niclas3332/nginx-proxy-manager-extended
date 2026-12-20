@@ -1316,6 +1316,7 @@ An uptime monitor on the controller can run its check from several instances, so
 - **Secrets:** secret header values and the basic auth password travel only inside the fleet connection. The instance holds them in memory only: never stored, logged, audited or returned, also not on its Fleet page.
 - **Removed instances:** an instance that leaves the fleet stops checking at once and is no longer a location. A monitor whose selected instances are all gone checks from the controller only.
 - **Config export:** `check_from.instances` names the instances; an import resolves the names (an unknown name blocks the monitor with `reference_missing`).
+- **Role ends:** on an instance that is not (or no longer) a controller, a stored Check from counts as **This instance**: the monitor answers `check_from.mode` `local` and down rule `all`, a save that sends the old value back stores local (a new value other than local is still 422 `invalid_input`), and a YAML import of such a monitor imports it as local with the warning `check_from_local`.
 
 ### Status pages across instances
 
