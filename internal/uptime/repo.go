@@ -1,6 +1,7 @@
 package uptime
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -176,7 +177,36 @@ func configJSON(m *Monitor) (string, error) {
 		return "", fmt.Errorf("unknown monitor type %q", m.Type)
 	}
 	b, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	// check_from and down_rule are written only when they are not the defaults, so the config of a monitor that
+	// checks from this instance stays as before (older images ignore the keys and check from the controller only).
+	if !m.CheckFrom.Multi() && (m.DownRule == "" || m.DownRule == DownAll) {
+		return string(b), nil
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(b, &obj); err != nil {
+		return "", err
+	}
+	cf := m.CheckFrom
+	if cf.Mode == "" {
+		cf.Mode = CheckLocal
+	}
+	if obj["check_from"], err = json.Marshal(cf); err != nil {
+		return "", err
+	}
+	if obj["down_rule"], err = json.Marshal(cmp.Or(m.DownRule, DownAll)); err != nil {
+		return "", err
+	}
+	b, err = json.Marshal(obj)
 	return string(b), err
+}
+
+// locationConfig is the part of config_json that says where the checks run.
+type locationConfig struct {
+	CheckFrom *CheckFrom `json:"check_from"`
+	DownRule  string     `json:"down_rule"`
 }
 
 type scanner interface{ Scan(dest ...any) error }
@@ -222,6 +252,14 @@ func (r *Repo) scanMonitor(sc scanner) (Monitor, error) {
 	}
 	if err := json.Unmarshal([]byte(cfg), target); err != nil {
 		return Monitor{}, fmt.Errorf("monitor %s: config: %w", m.ID, err)
+	}
+	var lc locationConfig
+	if err := json.Unmarshal([]byte(cfg), &lc); err != nil {
+		return Monitor{}, fmt.Errorf("monitor %s: config: %w", m.ID, err)
+	}
+	m.CheckFrom, m.DownRule = CheckFrom{Mode: CheckLocal}, cmp.Or(lc.DownRule, DownAll)
+	if lc.CheckFrom != nil && lc.CheckFrom.Mode != "" {
+		m.CheckFrom = *lc.CheckFrom
 	}
 	return m, r.openSecrets(&m, sealed)
 }

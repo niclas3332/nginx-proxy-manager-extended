@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
+	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
 )
 
 func TestUptimeEndpoints(t *testing.T) {
@@ -149,5 +151,49 @@ func TestUptimeEndpoints(t *testing.T) {
 	o := decode(t, rec)
 	if n := o["up"].(float64) + o["down"].(float64) + o["pending"].(float64) + o["unknown"].(float64) + o["paused"].(float64); n != 2 {
 		t.Fatalf("host-limited overview counts %v monitors: %v", n, o)
+	}
+}
+
+// TestUptimeCheckFrom: checks from other instances only on a fleet controller and only for http, tcp, ping and cert
+// monitors; instance names resolve to IDs; the answer lists the locations.
+func TestUptimeCheckFrom(t *testing.T) {
+	f := newFixture(t)
+	cookie, csrf := f.sessionCookie(t), map[string]string{"X-NPME-Request": "1"}
+	do := func(method, path, body string, want int) map[string]any {
+		t.Helper()
+		rec := f.do(method, path, body, csrf, cookie)
+		if rec.Code != want {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body)
+		}
+		return decode(t, rec)
+	}
+	const sel = `"check_from":{"mode":"selected","instances":["local"]},"down_rule":"any"`
+	httpMon := `{"name":"multi","type":"http","http":{"url":"https://shop.example.test/"},` + sel + `}`
+	if m := do("POST", "/api/v1/uptime/monitors", httpMon, 422); m["code"] != "invalid_input" ||
+		m["hint"] != "Checks from other instances need the fleet controller role." {
+		t.Fatalf("not a controller: %v", m)
+	}
+	if err := fleetstore.NewRepo(f.deps.Store, nil).SetRole(context.Background(), fleet.RoleController); err != nil {
+		t.Fatal(err)
+	}
+	host := do("POST", "/api/v1/hosts", hostJSON("h1", "h1.example.test", ""), 201)["host"].(map[string]any)["id"].(string)
+	passive := `{"name":"p","type":"passive","host_id":"` + host + `",` + sel + `}`
+	if m := do("POST", "/api/v1/uptime/monitors", passive, 422); m["code"] != "invalid_input" || !strings.Contains(m["detail"].(string), "only http, tcp, ping and cert") {
+		t.Fatalf("passive monitor: %v", m)
+	}
+	unknown := `{"name":"u","type":"tcp","tcp":{"host":"192.0.2.1","port":80},"check_from":{"mode":"selected","instances":["nope"]}}`
+	if m := do("POST", "/api/v1/uptime/monitors", unknown, 422); m["code"] != "invalid_input" {
+		t.Fatalf("unknown instance: %v", m)
+	}
+	mon := do("POST", "/api/v1/uptime/monitors", httpMon, 201)["monitor"].(map[string]any)
+	cf := mon["check_from"].(map[string]any)
+	locs := mon["locations"].([]any)
+	if cf["mode"] != "selected" || len(cf["instances"].([]any)) != 1 || cf["instance_names"].([]any)[0] != "local" ||
+		mon["down_rule"] != "any" || len(locs) != 1 || locs[0].(map[string]any)["id"] != "local" || locs[0].(map[string]any)["state"] != "pending" {
+		t.Fatalf("monitor: %v", mon)
+	}
+	got := do("GET", "/api/v1/uptime/monitors/"+mon["id"].(string), "", 200)["monitor"].(map[string]any)
+	if len(got["locations"].([]any)) != 1 {
+		t.Fatalf("get: %v", got)
 	}
 }

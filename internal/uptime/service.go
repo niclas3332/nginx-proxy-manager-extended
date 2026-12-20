@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
@@ -58,6 +59,8 @@ type MonitorView struct {
 	Uptime        map[string]*float64 // keys 24h, 7d, 30d; nil without checks
 	Last24        [24]Bucket
 	PassiveWindow *Window // passive monitors: the current window
+	// Locations is the state per location of a monitor whose Check from is not local (memory only; nil otherwise).
+	Locations []LocationView
 }
 
 type Overview struct {
@@ -94,6 +97,8 @@ type Service struct {
 
 	checkMu sync.Mutex
 	checks  []time.Time // times of the manual checks of the last minute
+
+	onCheckNow atomic.Pointer[func(monitorID string)]
 
 	icmpOnce   sync.Once
 	icmpOK     bool
@@ -137,6 +142,7 @@ func (s *Service) SetOnChange(fn func()) {
 // 30 s. It returns after the writer stored the queued records (Ruling 21).
 func (s *Service) Run(ctx context.Context) {
 	var wg sync.WaitGroup
+	s.sched.refreshLocations() // the locations are known before the monitors are loaded
 	if err := s.sched.load(ctx); err != nil && ctx.Err() == nil {
 		s.log.Error("loading the uptime monitors failed, trying again in 30 s", "error", err)
 		wg.Go(func() { s.loadLoop(ctx) })
@@ -363,6 +369,9 @@ func (m Monitor) clone() Monitor {
 		v := *m.HTTP
 		v.Headers = slices.Clone(v.Headers)
 		c.HTTP = &v
+	}
+	c.CheckFrom.Instances = slices.Clone(m.CheckFrom.Instances)
+	switch {
 	case m.TCP != nil:
 		v := *m.TCP
 		c.TCP = &v
@@ -388,6 +397,9 @@ func monitorDetails(m Monitor) map[string]any {
 		"id": m.ID, "name": m.Name, "type": string(m.Type), "enabled": m.Enabled, "host_id": m.HostID, "managed": m.Managed,
 		"interval_seconds": int(m.Interval / time.Second), "timeout_seconds": int(m.Timeout / time.Second),
 		"failure_threshold": m.FailureThreshold, "severity": string(m.Severity),
+	}
+	if m.CheckFrom.Multi() {
+		d["check_from"], d["down_rule"] = m.CheckFrom, m.DownRule
 	}
 	switch {
 	case m.HTTP != nil:
@@ -423,6 +435,7 @@ type liveState struct {
 	m            Monitor
 	incidentID   string
 	hostDisabled bool
+	locations    []LocationView
 }
 
 // live returns the in-memory state of every monitor the scheduler knows.
@@ -431,7 +444,11 @@ func (s *Service) live() map[string]liveState {
 	defer s.sched.mu.Unlock()
 	out := make(map[string]liveState, len(s.sched.states))
 	for id, e := range s.sched.states {
-		out[id] = liveState{m: e.m, incidentID: e.st.IncidentID, hostDisabled: e.hostDisabled}
+		l := liveState{m: e.m, incidentID: e.st.IncidentID, hostDisabled: e.hostDisabled}
+		if e.multi() {
+			l.locations = s.sched.locationViews(e)
+		}
+		out[id] = l
 	}
 	return out
 }
@@ -448,6 +465,9 @@ func (s *Service) overlay(ctx context.Context, list []Monitor) ([]MonitorView, e
 			v.State, v.StateSince, v.Failures = l.m.State, l.m.StateSince, l.m.Failures
 			v.LastCheckAt, v.LastMS, v.LastError, v.CertNotAfter = l.m.LastCheckAt, l.m.LastMS, l.m.LastError, l.m.CertNotAfter
 			v.IncidentID = l.incidentID
+			if m.CheckFrom.Multi() && l.m.CheckFrom.Multi() {
+				v.Locations = l.locations
+			}
 			if l.hostDisabled {
 				v.Paused = "host_disabled"
 			}
@@ -668,6 +688,9 @@ func (s *Service) CreateMonitor(ctx context.Context, a proxy.Actor, in Monitor, 
 	}
 	if !dryRun {
 		s.auditLog(ctx, a, "uptime_monitor.created", "uptime_monitor", m.ID, map[string]any{"after": monitorDetails(m)})
+		if m.CheckFrom.Multi() {
+			s.sched.probesChanged()
+		}
 	}
 	return s.view(ctx, m)
 }
@@ -716,6 +739,9 @@ func (s *Service) UpdateMonitor(ctx context.Context, a proxy.Actor, id string, i
 	if !dryRun {
 		s.auditLog(ctx, a, "uptime_monitor.updated", "uptime_monitor", id,
 			map[string]any{"before": monitorDetails(old), "after": monitorDetails(m)})
+		if old.CheckFrom.Multi() || m.CheckFrom.Multi() {
+			s.sched.probesChanged()
+		}
 	}
 	return s.view(ctx, m)
 }
@@ -746,6 +772,9 @@ func (s *Service) DeleteMonitor(ctx context.Context, a proxy.Actor, id string, d
 	}
 	if !dryRun {
 		s.auditLog(ctx, a, "uptime_monitor.deleted", "uptime_monitor", id, map[string]any{"before": monitorDetails(v.Monitor)})
+		if v.CheckFrom.Multi() {
+			s.sched.probesChanged()
+		}
 	}
 	return v, nil
 }
@@ -783,6 +812,9 @@ func (s *Service) SetMonitorEnabled(ctx context.Context, a proxy.Actor, id strin
 			action = "uptime_monitor.paused"
 		}
 		s.auditLog(ctx, a, action, "uptime_monitor", id, map[string]any{"monitor": monitorDetails(m)})
+		if m.CheckFrom.Multi() {
+			s.sched.probesChanged()
+		}
 	}
 	v, err := s.view(ctx, m)
 	if err != nil {
@@ -817,9 +849,13 @@ func (s *Service) takeCheckSlot() bool {
 // like a scheduled one. While a check of the monitor runs, it waits for that check and returns its result, so it
 // takes at most about the monitor timeout. A paused monitor is probed, but nothing is stored and the result has
 // state paused.
+// A monitor that checks from several locations probes this instance now (when it is a location) and evaluates the
+// locations; the SetOnCheckNow hook asks the other instances to probe at once, and their results update the
+// locations as they arrive.
 // dryRun only checks that the monitor exists: no probe, no slot of the limit.
 func (s *Service) CheckNow(ctx context.Context, _ proxy.Actor, id string, dryRun bool) (Result, error) {
-	if _, err := s.repo.GetMonitor(ctx, s.st.DB, id); err != nil {
+	m, err := s.repo.GetMonitor(ctx, s.st.DB, id)
+	if err != nil {
 		return Result{}, err
 	}
 	if dryRun {
@@ -827,6 +863,9 @@ func (s *Service) CheckNow(ctx context.Context, _ proxy.Actor, id string, dryRun
 	}
 	if !s.takeCheckSlot() {
 		return Result{}, ErrRateLimited
+	}
+	if fn := s.onCheckNow.Load(); fn != nil && m.CheckFrom.Multi() && m.Enabled {
+		(*fn)(id) // the other instances probe now; their results update the locations as they arrive
 	}
 	res, _, err := s.sched.checkNow(ctx, id)
 	return res, err

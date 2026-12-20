@@ -1,8 +1,10 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 )
@@ -180,6 +183,29 @@ type uptimeMonitorInputBody struct {
 	Cert             *uptimeCertInputBody    `json:"cert,omitempty" doc:"Type cert only"`
 	Passive          *uptimePassiveInputBody `json:"passive,omitempty" doc:"Type passive only; omitted: the defaults"`
 	Traffic          *uptimeTrafficBody      `json:"traffic,omitempty" doc:"Type traffic only; omitted: the defaults"`
+	CheckFrom        *uptimeCheckFromInput   `json:"check_from,omitempty" doc:"Where the checks run (fleet controller only). Omitted: this instance. Not for passive, traffic and default checks."`
+	DownRule         string                  `json:"down_rule,omitempty" enum:"any,majority,all" doc:"With several locations: down when any, a majority or all (default) of the locations with a result are down. Locations that are offline or have no recent result are ignored; when none is left the state is unknown."`
+}
+
+type uptimeCheckFromInput struct {
+	Mode      string   `json:"mode" enum:"local,selected,all" doc:"local: this instance (default); selected: the listed instances; all: this instance and every instance of the fleet"`
+	Instances []string `json:"instances,omitempty" maxItems:"21" doc:"With selected: instance IDs or names, local = this instance (the controller); at most 20 instances plus local, each once. Ignored for the other modes."`
+}
+
+type uptimeCheckFromBody struct {
+	Mode          string   `json:"mode" enum:"local,selected,all"`
+	Instances     []string `json:"instances" doc:"With selected: the instance IDs (local = this instance); instances that no longer exist are left out"`
+	InstanceNames []string `json:"instance_names" doc:"The names of instances in the same order; local stays local"`
+}
+
+type uptimeLocationBody struct {
+	ID          string    `json:"id" doc:"Instance ID, or local for this instance"`
+	Name        string    `json:"name"`
+	State       string    `json:"state" enum:"pending,up,down,unknown" doc:"pending: no result yet; unknown: the instance is offline, runs another version or sent no recent result"`
+	LastCheckAt time.Time `json:"last_check_at,omitzero" doc:"Absent before the first result"`
+	LastMS      int       `json:"last_ms" doc:"-1 without one"`
+	LastError   string    `json:"last_error"`
+	StatusCode  int       `json:"status_code" doc:"HTTP status, 0 for other types"`
 }
 
 type uptimePercentBody struct {
@@ -229,6 +255,9 @@ type uptimeMonitorBody struct {
 	Uptime         uptimePercentBody        `json:"uptime"`
 	Last24h        []uptimeHourBody         `json:"last_24h" doc:"24 hourly buckets, oldest first; the last one is the current hour"`
 	PassiveWindow  *uptimePassiveWindowBody `json:"passive_window,omitempty" doc:"Traffic in the current window (passive monitors only)"`
+	CheckFrom      uptimeCheckFromBody      `json:"check_from"`
+	DownRule       string                   `json:"down_rule" enum:"any,majority,all"`
+	Locations      []uptimeLocationBody     `json:"locations" doc:"State per location while check_from is not local (held in memory: empty after a restart until results arrive); empty otherwise"`
 	CreatedAt      time.Time                `json:"created_at"`
 	UpdatedAt      time.Time                `json:"updated_at"`
 }
@@ -474,10 +503,71 @@ func monitorModel(b uptimeMonitorInputBody) uptime.Monitor {
 	if c := b.Traffic; c != nil {
 		m.Traffic = &uptime.TrafficConfig{MinPercent: c.MinPercent, MinBaseline: c.MinBaseline}
 	}
+	if c := b.CheckFrom; c != nil {
+		m.CheckFrom = uptime.CheckFrom{Mode: c.Mode, Instances: c.Instances}
+	}
+	m.DownRule = b.DownRule
 	return m
 }
 
-func monitorResponse(v uptime.MonitorView) uptimeMonitorBody {
+// fleetNames names the fleet instances in monitor answers.
+type fleetNames struct {
+	ids   map[string]string // instance ID → name
+	local string            // name of this instance
+}
+
+func instanceNames(ctx context.Context, d Deps) fleetNames {
+	n := fleetNames{ids: map[string]string{}, local: localName(ctx, d)}
+	if d.Fleet != nil {
+		for _, i := range d.Fleet.Instances() {
+			n.ids[i.ID] = i.Name
+		}
+	}
+	return n
+}
+
+// resolveCheckFrom checks that a monitor that checks from other instances is created on a fleet controller and
+// replaces instance names with their IDs (local stays local).
+func resolveCheckFrom(ctx context.Context, d Deps, m *uptime.Monitor) error {
+	if !m.CheckFrom.Multi() {
+		return nil
+	}
+	const hint = "Checks from other instances need the fleet controller role."
+	if d.Fleet == nil {
+		return Err(http.StatusUnprocessableEntity, "invalid_input", "check_from: this instance is not a fleet controller.", hint)
+	}
+	if err := d.Fleet.RequireController(ctx); errors.Is(err, fleet.ErrWrongRole) {
+		return Err(http.StatusUnprocessableEntity, "invalid_input", "check_from: this instance is not a fleet controller.", hint)
+	} else if err != nil {
+		return fleetError(ctx, d, err)
+	}
+	if m.CheckFrom.Mode != uptime.CheckSelected {
+		return nil
+	}
+	insts := d.Fleet.Instances()
+	out := make([]string, len(m.CheckFrom.Instances))
+	for i, ref := range m.CheckFrom.Instances {
+		if ref == uptime.LocalLocation {
+			out[i] = ref
+			continue
+		}
+		for _, in := range insts {
+			if in.ID == ref || in.Name == ref {
+				out[i] = in.ID
+				break
+			}
+		}
+		if out[i] == "" {
+			return Err(http.StatusUnprocessableEntity, "invalid_input",
+				fmt.Sprintf("check_from.instances[%d]: no instance with this ID or name.", i),
+				"List the instances with list-fleet-instances; local is this instance.")
+		}
+	}
+	m.CheckFrom.Instances = out
+	return nil
+}
+
+func monitorResponse(v uptime.MonitorView, names fleetNames) uptimeMonitorBody {
 	b := uptimeMonitorBody{
 		ID: v.ID, Name: v.Name, Type: string(v.Type), Enabled: v.Enabled, HostID: v.HostID, Managed: v.Managed,
 		IntervalSeconds: int(v.Interval / time.Second), TimeoutSeconds: int(v.Timeout / time.Second),
@@ -521,6 +611,29 @@ func monitorResponse(v uptime.MonitorView) uptimeMonitorBody {
 	}
 	if w := v.PassiveWindow; w != nil {
 		b.PassiveWindow = &uptimePassiveWindowBody{Requests: w.Requests, Errors: w.Errors}
+	}
+	b.CheckFrom = uptimeCheckFromBody{Mode: cmp.Or(v.CheckFrom.Mode, uptime.CheckLocal), Instances: []string{}, InstanceNames: []string{}}
+	b.DownRule = cmp.Or(v.DownRule, uptime.DownAll)
+	for _, id := range v.CheckFrom.Instances {
+		name, ok := names.ids[id]
+		if id == uptime.LocalLocation {
+			name, ok = id, true
+		}
+		if ok { // instances that no longer exist are left out
+			b.CheckFrom.Instances = append(b.CheckFrom.Instances, id)
+			b.CheckFrom.InstanceNames = append(b.CheckFrom.InstanceNames, name)
+		}
+	}
+	b.Locations = make([]uptimeLocationBody, 0, len(v.Locations))
+	for _, l := range v.Locations {
+		name := l.Name
+		if l.ID == uptime.LocalLocation {
+			name = names.local
+		} else if n, ok := names.ids[l.ID]; ok {
+			name = n
+		}
+		b.Locations = append(b.Locations, uptimeLocationBody{ID: l.ID, Name: name, State: string(l.State), LastCheckAt: l.LastCheckAt,
+			LastMS: l.LastMS, LastError: l.LastError, StatusCode: l.StatusCode})
 	}
 	return b
 }
@@ -584,9 +697,9 @@ func registerUptime(h huma.API, d Deps) {
 		}
 		return ids, nil
 	}
-	changeOut := func(status int, v uptime.MonitorView, dryRun bool) *uptimeMonitorChangeOutput {
+	changeOut := func(ctx context.Context, status int, v uptime.MonitorView, dryRun bool) *uptimeMonitorChangeOutput {
 		out := &uptimeMonitorChangeOutput{Status: status}
-		out.Body.Monitor, out.Body.DryRun = monitorResponse(v), dryRun
+		out.Body.Monitor, out.Body.DryRun = monitorResponse(v, instanceNames(ctx, d)), dryRun
 		return out
 	}
 
@@ -605,9 +718,10 @@ func registerUptime(h huma.API, d Deps) {
 		p, _ := authz.FromContext(ctx)
 		out := &listUptimeMonitorsOutput{}
 		out.Body.Monitors = make([]uptimeMonitorBody, 0, len(list))
+		names := instanceNames(ctx, d)
 		for _, v := range list {
 			if canMonitor(p, read, v.HostID) {
-				out.Body.Monitors = append(out.Body.Monitors, monitorResponse(v))
+				out.Body.Monitors = append(out.Body.Monitors, monitorResponse(v, names))
 			}
 		}
 		return out, nil
@@ -622,7 +736,7 @@ func registerUptime(h huma.API, d Deps) {
 			return nil, err
 		}
 		out := &getUptimeMonitorOutput{}
-		out.Body.Monitor = monitorResponse(v)
+		out.Body.Monitor = monitorResponse(v, instanceNames(ctx, d))
 		return out, nil
 	})
 
@@ -639,7 +753,11 @@ func registerUptime(h huma.API, d Deps) {
 		if p, _ := authz.FromContext(ctx); !canMonitor(p, write, in.Body.HostID) {
 			return nil, missingScope(write)
 		}
-		v, err := d.Uptime.CreateMonitor(ctx, actorOf(ctx, in.ip), monitorModel(in.Body), in.DryRun)
+		m := monitorModel(in.Body)
+		if err := resolveCheckFrom(ctx, d, &m); err != nil {
+			return nil, err
+		}
+		v, err := d.Uptime.CreateMonitor(ctx, actorOf(ctx, in.ip), m, in.DryRun)
 		if err != nil {
 			return nil, uptimeError(ctx, d.Log, err)
 		}
@@ -647,7 +765,7 @@ func registerUptime(h huma.API, d Deps) {
 		if in.DryRun {
 			status = http.StatusOK
 		}
-		return changeOut(status, v, in.DryRun), nil
+		return changeOut(ctx, status, v, in.DryRun), nil
 	})
 
 	Register(h, huma.Operation{
@@ -666,11 +784,15 @@ func registerUptime(h huma.API, d Deps) {
 		if p, _ := authz.FromContext(ctx); in.Body.HostID != old.HostID && !canMonitor(p, write, in.Body.HostID) {
 			return nil, missingScope(write)
 		}
-		v, err := d.Uptime.UpdateMonitor(ctx, actorOf(ctx, in.ip), in.ID, monitorModel(in.Body), in.DryRun)
+		m := monitorModel(in.Body)
+		if err := resolveCheckFrom(ctx, d, &m); err != nil {
+			return nil, err
+		}
+		v, err := d.Uptime.UpdateMonitor(ctx, actorOf(ctx, in.ip), in.ID, m, in.DryRun)
 		if err != nil {
 			return nil, uptimeError(ctx, d.Log, err)
 		}
-		return changeOut(http.StatusOK, v, in.DryRun), nil
+		return changeOut(ctx, http.StatusOK, v, in.DryRun), nil
 	})
 
 	Register(h, huma.Operation{
@@ -686,7 +808,7 @@ func registerUptime(h huma.API, d Deps) {
 		if err != nil {
 			return nil, uptimeError(ctx, d.Log, err)
 		}
-		return changeOut(http.StatusOK, v, in.DryRun), nil
+		return changeOut(ctx, http.StatusOK, v, in.DryRun), nil
 	})
 
 	for _, a := range []struct {
@@ -709,7 +831,7 @@ func registerUptime(h huma.API, d Deps) {
 			if err != nil {
 				return nil, uptimeError(ctx, d.Log, err)
 			}
-			return changeOut(http.StatusOK, v, in.DryRun), nil
+			return changeOut(ctx, http.StatusOK, v, in.DryRun), nil
 		})
 	}
 

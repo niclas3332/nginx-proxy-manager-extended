@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -39,6 +40,11 @@ type entry struct {
 	applied          uint64  // outcomes applied so far
 	lastRes          Result  // of the last applied outcome
 	lastOut          Outcome // the last applied outcome
+
+	// Monitors that check from several locations (memory only): the state per location ID and the order of the
+	// locations. nil for a monitor that checks from this instance only.
+	locs     map[string]*locState
+	locOrder []string
 }
 
 func (e *entry) paused() bool { return !e.m.Enabled || e.hostDisabled }
@@ -77,6 +83,16 @@ type scheduler struct {
 	pending []record // records not yet handed to the writer; under mu
 
 	drainMu sync.Mutex // one drain at a time, so records reach the writer in order
+
+	// Locations (checks from several instances). locFn lists the instances; it is read without s.mu by
+	// refreshLocations. The cache below is under mu.
+	locFn     atomic.Pointer[func() []LocationInstance]
+	onProbes  atomic.Pointer[func()]
+	locList   []LocationInstance // remote instances in list order
+	locByID   map[string]LocationInstance
+	locKey    string // the list as read last time
+	locReady  string // the ready instance IDs as read last time
+	localName string // name of the local location
 }
 
 func newScheduler(p *Prober, w *writer, met *metrics.Metrics, now func() time.Time, log *slog.Logger) *scheduler {
@@ -84,6 +100,7 @@ func newScheduler(p *Prober, w *writer, met *metrics.Metrics, now func() time.Ti
 		probe: p.Check, passive: p.Passive, w: w, metrics: met, now: now, log: log,
 		jitter: func(d time.Duration) time.Duration { return rand.N(d) },
 		slots:  make(chan struct{}, maxWorkers), wake: make(chan struct{}, 1), states: map[string]*entry{},
+		locByID: map[string]LocationInstance{}, localName: localFallback,
 	}
 }
 
@@ -191,6 +208,7 @@ func (s *scheduler) load(ctx context.Context) error {
 		if inc, ok := attached[m.ID]; ok {
 			e.st.IncidentID, e.st.Notified, e.cause = inc.ID, inc.Notified, inc.Cause
 		}
+		s.syncLocs(e, StateUnknown, now) // memory only: unknown until results arrive (a stored down stays down)
 		s.states[m.ID] = e
 	}
 	s.signal()
@@ -221,7 +239,9 @@ func (s *scheduler) upsert(m Monitor) {
 			e.next, e.grid = soon, time.Time{}
 		}
 	}
+	lost := s.syncLocs(e, StatePending, now)
 	s.applyPause(e, now)
+	s.evalIfFlip(e, now, lost)
 	s.signal()
 }
 
@@ -276,9 +296,12 @@ func (s *scheduler) run(ctx context.Context) {
 	defer s.workers.Wait()
 	flap := time.NewTicker(flapTickEvery)
 	defer flap.Stop()
+	locTick := time.NewTicker(locationRefresh)
+	defer locTick.Stop()
 	timer := time.NewTimer(maxWait)
 	defer timer.Stop()
 	for {
+		s.refreshLocations()
 		s.runDue(ctx)
 		wait := maxWait
 		if next, ok := s.nextDue(); ok {
@@ -292,6 +315,8 @@ func (s *scheduler) run(ctx context.Context) {
 		case <-s.wake:
 		case <-flap.C:
 			s.flapTick(ctx)
+		case <-locTick.C:
+			s.sweepStale()
 		}
 	}
 }
@@ -312,9 +337,11 @@ func (s *scheduler) nextDue() (time.Time, bool) {
 	return next, !next.IsZero()
 }
 
-// runDue starts every due check, oldest first; it waits for free workers but not for the checks.
+// runDue starts every due check, oldest first; it waits for free workers but not for the checks. A monitor that
+// checks from several locations without this instance is evaluated at once (no probe).
 func (s *scheduler) runDue(ctx context.Context) {
 	now := s.stamp()
+	defer s.drain()
 	s.mu.Lock()
 	var due []*entry
 	for _, e := range s.states {
@@ -323,10 +350,9 @@ func (s *scheduler) runDue(ctx context.Context) {
 		}
 	}
 	slices.SortFunc(due, func(a, b *entry) int { return a.next.Compare(b.next) })
-	defs := make([]Monitor, len(due))
-	for i, e := range due {
-		defs[i] = e.m
-		e.running, e.idle = true, make(chan struct{})
+	defs := make([]Monitor, 0, len(due))
+	probe := make([]*entry, 0, len(due))
+	for _, e := range due {
 		// every interval from the planned time; missed slots are skipped. A retry keeps the grid: the next check
 		// is the grid time it replaced.
 		if !e.grid.IsZero() {
@@ -337,8 +363,16 @@ func (s *scheduler) runDue(ctx context.Context) {
 		if !e.next.After(now) {
 			e.next = e.next.Add((now.Sub(e.next)/e.m.Interval + 1) * e.m.Interval)
 		}
+		if e.multi() && !e.hasLocal() {
+			s.tickRemote(e, now)
+			continue
+		}
+		defs = append(defs, e.m)
+		probe = append(probe, e)
+		e.running, e.idle = true, make(chan struct{})
 	}
 	s.mu.Unlock()
+	due = probe
 
 	for i, e := range due {
 		select {
@@ -371,8 +405,31 @@ func (s *scheduler) check(ctx context.Context, e *entry, m Monitor) {
 	if ctx.Err() != nil || s.states[m.ID] != e || e.paused() {
 		return // shutdown, removed or paused meanwhile: dropped
 	}
-	s.apply(e, o, start)
+	if e.multi() {
+		s.applyLocal(e, o, start)
+	} else {
+		s.apply(e, o, start)
+	}
 	s.signal()
+}
+
+// tickRemote is the interval tick of a monitor that checks from other instances only: one evaluation of the
+// location states. While no location has a result yet (after a start or a change), the state stays. s.mu is held.
+func (s *scheduler) tickRemote(e *entry, now time.Time) {
+	o := s.evaluate(e)
+	if o.Unknown && !e.anySeen() {
+		return
+	}
+	s.apply(e, o, now)
+}
+
+// applyLocal steps the local location of e with the outcome of a probe that started at at (when this instance is a
+// location) and applies the combined outcome. s.mu is held.
+func (s *scheduler) applyLocal(e *entry, o Outcome, at time.Time) Result {
+	if l := e.locs[LocalLocation]; l != nil {
+		s.stepLoc(e, l, o, at, at)
+	}
+	return s.apply(e, s.evaluate(e), at)
 }
 
 // endRun marks the end of a check of e. s.mu is held.
@@ -399,6 +456,19 @@ func (s *scheduler) checkNow(ctx context.Context, id string) (Result, Outcome, e
 		if e = s.states[id]; e == nil {
 			s.mu.Unlock()
 			return Result{}, Outcome{}, hosts.ErrNotFound
+		}
+		if e.multi() && !e.hasLocal() {
+			// checks from other instances only: no probe here, the combined state is evaluated now
+			defer s.drain()
+			defer s.mu.Unlock()
+			now := s.stamp()
+			o := s.evaluate(e)
+			if e.paused() {
+				return Result{MonitorID: id, Time: now, OK: o.OK, State: StatePaused, MS: o.MS, StatusCode: o.StatusCode, Error: o.Error}, o, nil
+			}
+			res := s.apply(e, o, now)
+			s.signal()
+			return res, o, nil
 		}
 		if e == waited && e.applied != applied { // the awaited check ended with an outcome
 			res, o := e.lastRes, e.lastOut
@@ -439,7 +509,13 @@ func (s *scheduler) checkNow(ctx context.Context, id string) (Result, Outcome, e
 	case e.paused():
 		return Result{MonitorID: id, Time: start, OK: o.OK, State: StatePaused, MS: o.MS, StatusCode: o.StatusCode, Error: o.Error}, o, nil
 	}
-	res := s.apply(e, o, start)
+	var res Result
+	if e.multi() {
+		res = s.applyLocal(e, o, start)
+		o = e.lastOut
+	} else {
+		res = s.apply(e, o, start)
+	}
 	s.signal()
 	return res, o, nil
 }
@@ -448,7 +524,11 @@ func (s *scheduler) checkNow(ctx context.Context, id string) (Result, Outcome, e
 // s.mu is held.
 func (s *scheduler) apply(e *entry, o Outcome, at time.Time) Result {
 	old := e.st
-	st, tr := step(old, o, e.m.FailureThreshold, at)
+	threshold := e.m.FailureThreshold
+	if e.multi() {
+		threshold = 1 // the locations count their failures themselves
+	}
+	st, tr := step(old, o, threshold, at)
 	id := e.m.ID
 	r := record{}
 	switch tr {
@@ -580,6 +660,9 @@ func downEvent(m Monitor, since time.Time, cause string, at time.Time) events.Ev
 		},
 		Path: "/uptime/monitors/" + m.ID,
 		Time: at,
+	}
+	if m.CheckFrom.Multi() {
+		e.Fields["locations"] = cause
 	}
 	if m.HostID != "" {
 		e.HostIDs = []string{m.HostID}

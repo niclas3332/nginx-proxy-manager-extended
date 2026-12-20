@@ -11559,6 +11559,23 @@ export interface components {
             /** @description Verify the chain and the name. Default true. */
             verify?: boolean;
         };
+        UptimeCheckFromBody: {
+            /** @description The names of instances in the same order; local stays local */
+            instance_names: string[] | null;
+            /** @description With selected: the instance IDs (local = this instance); instances that no longer exist are left out */
+            instances: string[] | null;
+            /** @enum {string} */
+            mode: "local" | "selected" | "all";
+        };
+        UptimeCheckFromInput: {
+            /** @description With selected: instance IDs or names, local = this instance (the controller); at most 20 instances plus local, each once. Ignored for the other modes. */
+            instances?: string[] | null;
+            /**
+             * @description local: this instance (default); selected: the listed instances; all: this instance and every instance of the fleet
+             * @enum {string}
+             */
+            mode: "local" | "selected" | "all";
+        };
         UptimeDownMonitorBody: {
             /** @description Error of the last check */
             cause: string;
@@ -11707,6 +11724,32 @@ export interface components {
             /** Format: date-time */
             started_at: string;
         };
+        UptimeLocationBody: {
+            /** @description Instance ID, or local for this instance */
+            id: string;
+            /**
+             * Format: date-time
+             * @description Absent before the first result
+             */
+            last_check_at?: string;
+            last_error: string;
+            /**
+             * Format: int64
+             * @description -1 without one
+             */
+            last_ms: number;
+            name: string;
+            /**
+             * @description pending: no result yet; unknown: the instance is offline, runs another version or sent no recent result
+             * @enum {string}
+             */
+            state: "pending" | "up" | "down" | "unknown";
+            /**
+             * Format: int64
+             * @description HTTP status, 0 for other types
+             */
+            status_code: number;
+        };
         UptimeMonitorBody: {
             cert?: components["schemas"]["UptimeCertBody"];
             /**
@@ -11714,8 +11757,11 @@ export interface components {
              * @description Expiry of the certificate seen by the last https or cert check
              */
             cert_not_after?: string;
+            check_from: components["schemas"]["UptimeCheckFromBody"];
             /** Format: date-time */
             created_at: string;
+            /** @enum {string} */
+            down_rule: "any" | "majority" | "all";
             enabled: boolean;
             /** Format: int64 */
             failure_threshold: number;
@@ -11743,6 +11789,8 @@ export interface components {
              * @description Response time of the last check in ms; -1 without one
              */
             last_ms: number;
+            /** @description State per location while check_from is not local (held in memory: empty after a restart until results arrive); empty otherwise */
+            locations: components["schemas"]["UptimeLocationBody"][] | null;
             /** @description Empty for your own monitors; http, tcp or passive for the default checks of a host, which cannot be deleted (pause them to opt out). Their name, type, host_id, http.url, http.host_header, http.verify_tls, http.follow_redirects and tcp follow the host and cannot be changed. */
             managed: string;
             name: string;
@@ -11789,6 +11837,13 @@ export interface components {
             readonly $schema?: string;
             /** @description Type cert only */
             cert?: components["schemas"]["UptimeCertInputBody"];
+            /** @description Where the checks run (fleet controller only). Omitted: this instance. Not for passive, traffic and default checks. */
+            check_from?: components["schemas"]["UptimeCheckFromInput"];
+            /**
+             * @description With several locations: down when any, a majority or all (default) of the locations with a result are down. Locations that are offline or have no recent result are ignored; when none is left the state is unknown.
+             * @enum {string}
+             */
+            down_rule?: "any" | "majority" | "all";
             /** @description Default true; false keeps the monitor paused */
             enabled?: boolean;
             /**

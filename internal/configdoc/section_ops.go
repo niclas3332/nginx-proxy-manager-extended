@@ -96,9 +96,16 @@ func exportUptime(ctx context.Context, e *Exporter, d *Doc) error {
 	byID := make(map[string]map[string]any, len(monitors))
 	for _, m := range monitors {
 		byID[opsStr(m, "id")] = m
-		body := e.Strip(opUpdateMonitor, m)
+		body := e.Strip(opUpdateMonitor, docCheckFrom(m))
 		delete(body, "name")
 		delete(body, "host_id")
+		// the defaults (check from this instance, down rule all) are left out, so such monitors export as before
+		if cf, _ := body["check_from"].(map[string]any); cf != nil && cf["mode"] == "local" {
+			delete(body, "check_from")
+		}
+		if body["down_rule"] == "all" {
+			delete(body, "down_rule")
+		}
 		mon := Monitor{Name: opsStr(m, "name"), Host: new(""), Managed: opsStr(m, "managed"), Body: body}
 		if id := opsStr(m, "host_id"); id != "" {
 			name, ok := e.Names.Name(KindHost, id)
@@ -253,6 +260,13 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 	if err != nil {
 		return err
 	}
+	for i := range stored {
+		stored[i] = docCheckFrom(stored[i])
+	}
+	instances, err := planInstances(ctx, p, u.Monitors)
+	if err != nil {
+		return err
+	}
 	seen := map[string]bool{}
 	for _, m := range u.Monitors {
 		if m.Managed != "" {
@@ -277,6 +291,13 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 		}
 		if host := opsStr0(m.Host); host != "" {
 			p.RefHost(it, host, m.HostKey)
+		}
+		if instances != nil {
+			for _, name := range checkFromInstances(m.Body) {
+				if name != "local" && !instances[name] {
+					it.add(SeverityBlocking, "reference_missing", "Fleet instance %q (check_from) is not an instance of this controller.", name)
+				}
+			}
 		}
 		if it.blocked() {
 			continue
@@ -533,6 +554,71 @@ func opsObject(p *Planner, it *Item, createOp, updateOp string, cur map[string]a
 		return
 	}
 	p.Queue(it, op, params, Merge(current, b), then)
+}
+
+// docCheckFrom returns m with check_from in its document form: {mode, instances} with instance names (local stays
+// local), so a document can be moved to another controller.
+func docCheckFrom(m map[string]any) map[string]any {
+	cf, ok := m["check_from"].(map[string]any)
+	if !ok {
+		return m
+	}
+	out := maps.Clone(m)
+	doc := map[string]any{"mode": cf["mode"]}
+	if names, ok := cf["instance_names"].([]any); ok && len(names) > 0 {
+		doc["instances"] = names
+	}
+	out["check_from"] = doc
+	return out
+}
+
+// checkFromInstances returns the instance names of a document monitor's check_from.
+func checkFromInstances(body map[string]any) []string {
+	cf, _ := body["check_from"].(map[string]any)
+	list, _ := cf["instances"].([]any)
+	out := make([]string, 0, len(list))
+	for _, v := range list {
+		if s, ok := v.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// planInstances returns the IDs and names of the fleet instances when a document monitor checks from listed
+// instances and this instance is a fleet controller with instances the caller can see; nil otherwise
+// (create-uptime-monitor and update-uptime-monitor then answer for the instances themselves).
+func planInstances(ctx context.Context, p *Planner, monitors []Monitor) (map[string]bool, error) {
+	need := false
+	for _, m := range monitors {
+		for _, name := range checkFromInstances(m.Body) {
+			need = need || name != "local"
+		}
+	}
+	if !need {
+		return nil, nil
+	}
+	var out struct {
+		Role      string `json:"role"`
+		Instances []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"instances"`
+	}
+	var re *RESTError
+	if err := p.REST.Call(ctx, "list-fleet-instances", nil, nil, &out); errors.As(err, &re) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	if out.Role != "controller" || len(out.Instances) == 0 { // a caller without global scopes sees no instances
+		return nil, nil
+	}
+	known := map[string]bool{}
+	for _, i := range out.Instances {
+		known[i.ID], known[i.Name] = true, true
+	}
+	return known, nil
 }
 
 // opsEnabled queues pause-uptime-monitor or resume-uptime-monitor when the document's enabled (a bool) differs from

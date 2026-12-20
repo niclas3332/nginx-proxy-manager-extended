@@ -87,6 +87,11 @@ type Monitor struct {
 	FailureThreshold  int
 	Severity          events.Severity // warning | critical
 
+	// CheckFrom says where the checks run (fleet controller only; default: this instance). DownRule combines the
+	// states of the locations (any | majority | all, default all). Both are stored in config_json.
+	CheckFrom CheckFrom
+	DownRule  string
+
 	// Exactly the one block of Type is set.
 	HTTP    *HTTPConfig
 	TCP     *TCPConfig
@@ -104,6 +109,31 @@ type Monitor struct {
 
 	CreatedAt, UpdatedAt time.Time
 }
+
+// Check from modes and down rules of a monitor that checks from several locations.
+const (
+	CheckLocal    = "local"    // this instance only (default)
+	CheckSelected = "selected" // the listed instances (Instances; "local" = this instance)
+	CheckAll      = "all"      // this instance and every instance of the fleet
+
+	DownAny      = "any"      // down when one location is down
+	DownMajority = "majority" // down when more than half of the known locations are down
+	DownAll      = "all"      // down when every known location is down (default)
+
+	// LocalLocation is the location ID of this instance (the controller).
+	LocalLocation = "local"
+
+	maxLocations = 21 // 20 instances plus local
+)
+
+// CheckFrom is where the checks of a monitor run. Instances is set only with mode selected.
+type CheckFrom struct {
+	Mode      string   `json:"mode"`
+	Instances []string `json:"instances,omitempty"`
+}
+
+// Multi reports whether the monitor checks from locations other than (or besides) this instance.
+func (c CheckFrom) Multi() bool { return c.Mode != "" && c.Mode != CheckLocal }
 
 type HTTPConfig struct {
 	URL             string `json:"url"`
@@ -405,6 +435,9 @@ func (m *Monitor) Normalize() error {
 	}
 
 	m.applyDefaults()
+	if err := m.normalizeLocations(); err != nil {
+		return err
+	}
 	if m.Interval%time.Second != 0 || m.Interval < 20*time.Second || m.Interval > 24*time.Hour {
 		return invalid("interval", "must be a whole number of seconds between 20 and 86400")
 	}
@@ -443,6 +476,59 @@ func (m *Monitor) Normalize() error {
 		return m.Passive.normalize()
 	case TypeTraffic:
 		return m.Traffic.normalize()
+	}
+	return nil
+}
+
+// normalizeLocations validates check_from and down_rule: several locations only for http, tcp, ping and cert monitors
+// of your own, at most 21 unique entries (20 instances plus local).
+func (m *Monitor) normalizeLocations() error {
+	if m.CheckFrom.Mode == "" {
+		m.CheckFrom.Mode = CheckLocal
+	}
+	if m.DownRule == "" {
+		m.DownRule = DownAll
+	}
+	switch m.DownRule {
+	case DownAny, DownMajority, DownAll:
+	default:
+		return invalid("down_rule", "must be any, majority or all")
+	}
+	switch m.CheckFrom.Mode {
+	case CheckLocal, CheckAll:
+		m.CheckFrom.Instances = nil
+		if m.CheckFrom.Mode == CheckLocal {
+			return nil
+		}
+	case CheckSelected:
+		n := len(m.CheckFrom.Instances)
+		if n < 1 || n > maxLocations {
+			return invalid("check_from.instances", "must list 1 to 21 locations (instances or local)")
+		}
+		seen := map[string]bool{}
+		for i, id := range m.CheckFrom.Instances {
+			f := "check_from.instances[" + strconv.Itoa(i) + "]"
+			if err := plainText(f, id); err != nil {
+				return err
+			}
+			if id != LocalLocation {
+				if err := validID(f, id); err != nil {
+					return err
+				}
+			}
+			if seen[id] {
+				return invalid(f, "is listed twice")
+			}
+			seen[id] = true
+		}
+	default:
+		return invalid("check_from.mode", "must be local, selected or all")
+	}
+	switch {
+	case m.Managed != "":
+		return invalid("check_from", "a default check of a host checks from this instance only")
+	case m.Type != TypeHTTP && m.Type != TypeTCP && m.Type != TypePing && m.Type != TypeCert:
+		return invalid("check_from", "only http, tcp, ping and cert monitors can check from other instances")
 	}
 	return nil
 }
