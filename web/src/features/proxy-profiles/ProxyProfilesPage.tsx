@@ -15,7 +15,7 @@ import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider } from "../fleet/instance";
 import { InstanceGroupSelect, InstanceRows, useGroupedByInstance, useReadOnlyInstances } from "../fleet/listUtil";
-import { rowKey, selectionRef, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
+import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { hostsQuery, type Host } from "../hosts/api";
 import { proxyProfilesQuery, useDeleteProxyProfile, type ProxyProfile } from "./api";
 import { kindLabel, ProxyProfileDialog } from "./ProxyProfileDialog";
@@ -97,8 +97,6 @@ export function ProxyProfilesPage() {
   const readOnlyInstances = useReadOnlyInstances(instances);
   const grouped = useGroupedByInstance();
   const showInstance = fleet.isController && selection.value === "all";
-  // Suggestions are about this instance's own traffic: hidden while another instance is selected.
-  const showSuggestions = selectionRef(selection.value) !== undefined ? selectionRef(selection.value) === null : true;
   // Key of the opened profile ("new" = create); the dialog gets the latest copy from the list. The dialogs sit outside the row providers.
   const [editing, setEditing] = useState<Row | "new" | null>(null);
   const [deleting, setDeleting] = useState<Row | null>(null);
@@ -123,7 +121,7 @@ export function ProxyProfilesPage() {
         description="When Cloudflare or another proxy sits in front of npme, every request seems to come from that proxy. A profile tells npme which proxies to trust, so IP rules, networks and analytics see each visitor's real address."
         actions={addButton}
       />
-      {showSuggestions && <ProxySuggestions />}
+      <ProxySuggestions />
       <InstanceBanners instances={instances} what="proxy profiles" />
       {fleet.isController && (
         <div className="mb-4 flex justify-end">

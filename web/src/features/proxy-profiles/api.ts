@@ -48,15 +48,8 @@ export const savedProfileNote = (name: string, enabled: boolean) =>
 
 export type ProxySuggestion = components["schemas"]["ProxyProfileSuggestionBody"];
 
-/** Addresses that send CF-Connecting-IP or X-Forwarded-For while no enabled profile trusts them (hosts:read). */
-export function useProxySuggestions(enabled = true) {
-  return useQuery({
-    queryKey: [...qk.proxyProfiles, "suggestions"],
-    enabled,
-    queryFn: async (): Promise<ProxySuggestion[]> => unwrap(await api.GET("/api/v1/proxy-profiles/suggestions")).suggestions ?? [],
-    refetchInterval: 60_000,
-  });
-}
+/** Query key of the proxy hints (list-proxy-profile-suggestions; under All the hints of every instance). */
+export const proxySuggestionsKey = [...qk.proxyProfiles, "suggestions"] as const;
 
 /** DELETE; answers 409 in_use while a host has picked the profile. */
 export function useDeleteProxyProfile(instance?: InstanceRef) {
