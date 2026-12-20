@@ -189,10 +189,12 @@ type CopyRef struct {
 	OriginID string `json:"origin_id"`
 }
 
-// sharesState is the answer of GET and PUT /fleet/shares.
+// sharesState is the answer of GET and PUT /fleet/shares. ProbesAllowed says whether the instance takes uptime probes
+// (the fleet token holds uptime:write on all resources); an instance without the field (older npme) takes none.
 type sharesState struct {
-	Copies  []CopyState `json:"copies"`
-	Skipped []string    `json:"skipped"`
+	Copies        []CopyState `json:"copies"`
+	Skipped       []string    `json:"skipped"`
+	ProbesAllowed *bool       `json:"probes_allowed,omitempty"`
 }
 
 // sharesUpdate is the body of PUT /fleet/shares.
@@ -755,8 +757,12 @@ func (c *Controller) Reconcile(ctx context.Context, instanceID string) error {
 		return fmt.Errorf("read shared objects: %w", err)
 	}
 	var state sharesState
-	if err := c.sharesCall(ctx, instanceID, http.MethodGet, nil, &state); err != nil {
+	if err := c.sharesCall(ctx, instanceID, http.MethodGet, nil, &state, true); err != nil {
 		return err
+	}
+	probes := set.Probes
+	if !probesAllowed(state) {
+		set.Probes = nil // no definitions (and no secrets) for an instance that does not take them; held ones go
 	}
 	changed, del := diffShares(set, state.Copies)
 	if len(changed.Channels)+len(changed.Subs)+len(changed.Rules)+len(changed.DNS)+len(changed.Certs)+len(changed.ACLs)+
@@ -768,7 +774,7 @@ func (c *Controller) Reconcile(ctx context.Context, instanceID string) error {
 		if len(body) > maxSharesBody {
 			return fmt.Errorf("the shared objects are too large to send (%d MiB, at most %d MiB)", len(body)>>20, maxSharesBody>>20)
 		}
-		if err := c.sharesCall(ctx, instanceID, http.MethodPut, body, &state); err != nil {
+		if err := c.sharesCall(ctx, instanceID, http.MethodPut, body, &state, false); err != nil {
 			return err
 		}
 	}
@@ -776,7 +782,7 @@ func (c *Controller) Reconcile(ctx context.Context, instanceID string) error {
 	w.skipped = slices.Clone(state.Skipped)
 	w.copies = cloneCopies(state.Copies)
 	w.copiesKnown = true
-	w.probeSkips = probeSkips(set, state)
+	w.probeSkips = probeSkips(probes, state)
 	c.mu.Unlock()
 	return nil
 }
@@ -803,7 +809,8 @@ func (c *Controller) CopyStates(instanceID string) ([]CopyState, bool) {
 	return cloneCopies(w.copies), true
 }
 
-func (c *Controller) sharesCall(ctx context.Context, id, method string, body []byte, out *sharesState) error {
+// sharesCall calls /fleet/shares on the instance; sync marks the GET of a reconcile (headerSync).
+func (c *Controller) sharesCall(ctx context.Context, id, method string, body []byte, out *sharesState, sync bool) error {
 	sctx, cancel := context.WithTimeout(ctx, shareTimeout)
 	defer cancel()
 	var rd io.Reader
@@ -816,6 +823,9 @@ func (c *Controller) sharesCall(ctx context.Context, id, method string, body []b
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if sync {
+		req.Header.Set(headerSync, "1")
 	}
 	resp, err := c.Do(sctx, id, req)
 	if err != nil {
@@ -853,7 +863,8 @@ type ShareApplierOptions struct {
 	// instance checks nothing for the controller.
 	Probes ProbeTarget
 	// CanProbe reports whether the fleet token holds uptime:write on all resources; nil = NewMember sets it.
-	CanProbe func(ctx context.Context) bool
+	// A read error (not an invalid token) keeps the last decision.
+	CanProbe func(ctx context.Context) (bool, error)
 	Log      *slog.Logger
 }
 
@@ -875,7 +886,9 @@ type ShareApplier struct {
 
 	probeMu  sync.Mutex
 	probes   map[string]probeCopy // monitor ID → the probe definition (memory only: it holds secrets)
-	canProbe func(ctx context.Context) bool
+	canProbe func(ctx context.Context) (bool, error)
+	// the last decision of canProbe (kept while the rights cannot be read)
+	rightOK, rightKnown bool
 }
 
 var fleetActor = proxy.Actor{Principal: systemActor, IP: "fleet"}
@@ -1747,7 +1760,14 @@ func (m *Member) getShares(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, http.StatusInternalServerError, "internal_error", "Internal error.", "Check the npme log.")
 		return
 	}
-	writeJSON(w, sharesState{Copies: copies, Skipped: orEmpty(skipped)})
+	allowed, note := m.o.Shares.probesAnswer(r.Context())
+	if note != "" && !slices.Contains(skipped, note) {
+		skipped = append(skipped, note)
+	}
+	if r.Method == http.MethodGet && r.Header.Get(headerSync) != "" {
+		m.armProbes()
+	}
+	writeJSON(w, sharesState{Copies: copies, Skipped: orEmpty(skipped), ProbesAllowed: allowed})
 }
 
 func (m *Member) putShares(w http.ResponseWriter, r *http.Request) {

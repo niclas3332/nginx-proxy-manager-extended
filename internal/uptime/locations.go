@@ -47,6 +47,9 @@ type RemoteResult struct {
 	StatusCode   int       `json:"status_code,omitempty"`
 	Error        string    `json:"error,omitempty"`
 	CertNotAfter time.Time `json:"cert_not_after,omitzero"`
+	// AgeMS is how old the result is when the instance sends it (its own clock); the fleet controller sets At from its
+	// receive time minus AgeMS, so a clock difference of the instance does not matter. nil = At is used as sent.
+	AgeMS *int64 `json:"age_ms,omitempty"`
 }
 
 // LocationView is the current state of one location of a monitor (memory only).

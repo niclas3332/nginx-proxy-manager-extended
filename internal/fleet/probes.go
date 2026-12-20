@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -35,8 +36,21 @@ const (
 	// probeSkipLabel starts the skip text of one probe; probeRightSkip is the one text of an instance without the right.
 	probeSkipLabel = "Uptime check"
 	probeRightSkip = "Uptime checks from this instance: " + noProbeRight
-	// probeOutdated is the reason of a probe an instance neither holds nor names (it runs an npme without this).
+	// probeOutdated is the reason of the probes of an instance that does not report probes_allowed (it runs an npme
+	// without this).
 	probeOutdated = "This instance runs an npme version that does not check for other instances."
+	// probeUnknownSkip is the skip text while the rights of the fleet token cannot be read (never read yet);
+	// probeUnknown is its reason on the controller.
+	probeUnknown     = "The controller's rights on this instance could not be read; trying again at the next sync."
+	probeUnknownSkip = "Uptime checks from this instance: " + probeUnknown
+	// probeNotTaken is the reason of a probe an allowed instance does not hold and names no reason for.
+	probeNotTaken = "This instance has not taken the check yet."
+
+	// headerSync marks the GET /fleet/shares of a controller's reconcile: only a controller with a compatible version
+	// reconciles, so the member starts its probes then (never for a controller it cannot work with).
+	headerSync = "X-NPME-Fleet-Sync"
+
+	probeDropLogEvery = time.Minute
 )
 
 // SharedProbe is a monitor definition of the controller for one instance, with its secrets.
@@ -89,10 +103,15 @@ func (s *shareSource) probes(ctx context.Context, instanceID string) ([]SharedPr
 	return out, nil
 }
 
-// probeSkips returns, per monitor ID, why the instance does not run a probe of set that its state does not list: the
-// skip text it wrote for it, the missing right, or an npme version without remote checks.
-func probeSkips(set ShareSet, st sharesState) map[string]string {
-	if len(set.Probes) == 0 {
+// probesAllowed reports whether the instance takes probes (its answer carries probes_allowed true). The controller
+// leaves the probe definitions, and so their secrets, out for every other instance.
+func probesAllowed(st sharesState) bool { return st.ProbesAllowed != nil && *st.ProbesAllowed }
+
+// probeSkips returns, per monitor ID, why the instance does not run a probe that its state does not list: an npme
+// version without remote checks (no probes_allowed), the missing right, rights that could not be read, or the skip
+// text it wrote for the probe.
+func probeSkips(probes []SharedProbe, st sharesState) map[string]string {
+	if len(probes) == 0 {
 		return nil
 	}
 	held := map[string]bool{}
@@ -101,16 +120,23 @@ func probeSkips(set ShareSet, st sharesState) map[string]string {
 			held[c.OriginID] = true
 		}
 	}
-	noRight := slices.Contains(st.Skipped, probeRightSkip)
+	all := ""
+	switch {
+	case st.ProbesAllowed == nil:
+		all = probeOutdated
+	case slices.Contains(st.Skipped, probeUnknownSkip):
+		all = probeUnknown
+	case !*st.ProbesAllowed, slices.Contains(st.Skipped, probeRightSkip):
+		all = noProbeRight
+	}
 	out := map[string]string{}
-	for _, p := range set.Probes {
+	for _, p := range probes {
 		if held[p.OriginID] {
 			continue
 		}
-		why := probeOutdated
-		if noRight {
-			why = noProbeRight
-		} else {
+		why := all
+		if why == "" {
+			why = probeNotTaken
 			prefix := fmt.Sprintf("%s %q: ", probeSkipLabel, p.Def.Name)
 			for _, t := range st.Skipped {
 				if r, ok := strings.CutPrefix(t, prefix); ok {
@@ -120,6 +146,40 @@ func probeSkips(set ShareSet, st sharesState) map[string]string {
 			}
 		}
 		out[p.OriginID] = why
+	}
+	return out
+}
+
+// probeDropped logs dropped result batches at most once a minute (the uptime service is busy).
+func (c *Controller) probeDropped(id string) {
+	n := c.probeDrops.Add(1)
+	now := c.o.Now().UnixMilli()
+	last := c.probeDropAt.Load()
+	if now-last < probeDropLogEvery.Milliseconds() || !c.probeDropAt.CompareAndSwap(last, now) {
+		return
+	}
+	c.probeDrops.Add(-n)
+	c.o.Log.Warn("fleet: check results of the instances were dropped; the uptime service is busy", "batches", n, "instance", id)
+}
+
+// receivedAt sets the time of every result from the controller's clock: the receive time minus the age the
+// instance measured (its own clock), so an instance whose clock differs is judged correctly. Results of instances
+// that send no age keep their time.
+func receivedAt(rs []uptime.RemoteResult, now time.Time) {
+	for i := range rs {
+		if rs[i].AgeMS != nil {
+			rs[i].At = now.Add(-time.Duration(max(*rs[i].AgeMS, 0)) * time.Millisecond)
+			rs[i].AgeMS = nil
+		}
+	}
+}
+
+// stampAge sets the age of every result (instance clock) just before it is sent.
+func stampAge(rs []uptime.RemoteResult, now time.Time) []uptime.RemoteResult {
+	out := slices.Clone(rs)
+	for i := range out {
+		age := max(now.Sub(out[i].At).Milliseconds(), 0)
+		out[i].AgeMS = &age
 	}
 	return out
 }
@@ -202,7 +262,7 @@ type probeCopy struct {
 }
 
 // setCanProbe sets the rights check of the probes when the options have none (NewMember: the fleet token).
-func (a *ShareApplier) setCanProbe(fn func(ctx context.Context) bool) {
+func (a *ShareApplier) setCanProbe(fn func(ctx context.Context) (bool, error)) {
 	a.probeMu.Lock()
 	if a.canProbe == nil {
 		a.canProbe = fn
@@ -210,11 +270,37 @@ func (a *ShareApplier) setCanProbe(fn func(ctx context.Context) bool) {
 	a.probeMu.Unlock()
 }
 
-func (a *ShareApplier) probeAllowed(ctx context.Context) bool {
+// probeRight returns whether probes are allowed. When the rights cannot be read (a database error) it keeps the last
+// decision (known false when there is none yet), so a short read error never drops the probes.
+func (a *ShareApplier) probeRight(ctx context.Context) (allowed, known bool) {
 	a.probeMu.Lock()
 	fn := a.canProbe
 	a.probeMu.Unlock()
-	return fn != nil && fn(ctx)
+	if fn == nil {
+		return false, true
+	}
+	ok, err := fn(ctx)
+	a.probeMu.Lock()
+	defer a.probeMu.Unlock()
+	if err != nil {
+		a.o.Log.Warn("fleet: read the rights of the controller for the uptime checks; keeping the last decision", "error", err)
+		return a.rightOK, a.rightKnown
+	}
+	a.rightOK, a.rightKnown = ok, true
+	return ok, true
+}
+
+// probesAnswer is the probes_allowed field of GET /fleet/shares and, while the rights were never read, the skip
+// text that says so. nil without a runner (the instance checks nothing for the controller).
+func (a *ShareApplier) probesAnswer(ctx context.Context) (*bool, string) {
+	if a.o.Probes == nil {
+		return nil, ""
+	}
+	ok, known := a.probeRight(ctx)
+	if !known {
+		return &ok, probeUnknownSkip
+	}
+	return &ok, ""
 }
 
 // pushProbesLocked hands every held definition to the runner. a.probeMu is held.
@@ -258,7 +344,10 @@ func (a *ShareApplier) applyProbes(ctx context.Context, probes []SharedProbe) []
 	if len(probes) == 0 && !had {
 		return nil
 	}
-	allowed := a.probeAllowed(ctx)
+	allowed, known := a.probeRight(ctx)
+	if !known {
+		return []string{probeUnknownSkip} // nothing changes until the rights can be read
+	}
 	a.probeMu.Lock()
 	defer a.probeMu.Unlock()
 	if !allowed {
@@ -288,7 +377,10 @@ func (a *ShareApplier) applyProbes(ctx context.Context, probes []SharedProbe) []
 // recheckProbes drops every probe when the fleet token no longer holds uptime:write (new rights); the skip text
 // names the reason until the next apply.
 func (a *ShareApplier) recheckProbes(ctx context.Context) {
-	if a.o.Probes == nil || a.probeAllowed(ctx) {
+	if a.o.Probes == nil {
+		return
+	}
+	if ok, known := a.probeRight(ctx); ok || !known {
 		return
 	}
 	a.probeMu.Lock()
@@ -326,19 +418,35 @@ func (a *ShareApplier) probeStates() []CopyState {
 	return out
 }
 
-// holdsGlobal reports whether the fleet token holds scope on all resources.
-func (m *Member) holdsGlobal(ctx context.Context, scope authz.Scope) bool {
+// holdsGlobal reports whether the fleet token holds scope on all resources. An invalid token holds nothing; any other
+// read error is returned (the caller keeps its last decision).
+func (m *Member) holdsGlobal(ctx context.Context, scope authz.Scope) (bool, error) {
 	m.mu.Lock()
 	mem := m.mem
 	m.mu.Unlock()
 	if mem == nil || m.o.Tokens == nil {
-		return false
+		return false, nil
 	}
 	p, err := m.o.Tokens.PrincipalFor(ctx, mem.TokenID, "fleet")
-	if err != nil {
-		return false
+	if errors.Is(err, authz.ErrTokenInvalid) {
+		return false, nil
 	}
-	return slices.Contains(authz.GlobalScopes(p), scope)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(authz.GlobalScopes(p), scope), nil
+}
+
+// armProbes starts the probes on the first reconcile of a controller connection (only a controller with a
+// compatible version reconciles). The runner pauses again when the last controller connection ends.
+func (m *Member) armProbes() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.ctrlConns) == 0 || m.probesArmed {
+		return
+	}
+	m.probesArmed = true
+	m.setProbesRunningLocked()
 }
 
 type probeCheckBody struct {
@@ -363,13 +471,16 @@ func (m *Member) probeCheck(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// setProbesRunning resumes the runner while a controller connection is up and pauses it when the last one ended.
-// m.mu is held.
+// setProbesRunningLocked resumes the runner while a controller connection is up that reconciled (armProbes) and pauses
+// it when the last one ended. m.mu is held.
 func (m *Member) setProbesRunningLocked() {
+	if len(m.ctrlConns) == 0 {
+		m.probesArmed = false
+	}
 	if m.o.Probes == nil {
 		return
 	}
-	if len(m.ctrlConns) > 0 {
+	if len(m.ctrlConns) > 0 && m.probesArmed {
 		m.o.Probes.Resume()
 	} else {
 		m.o.Probes.Pause()

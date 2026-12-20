@@ -17,6 +17,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 )
@@ -102,12 +103,15 @@ func TestProbesOverFleet(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	host, ctrlKey := testKey(t), testKey(t)
 
+	// the instance's clock is 10 minutes behind: its results still count on the controller's clock
+	instNow := func() time.Time { return time.Now().Add(-10 * time.Minute) }
 	is := open(t)
 	in, _, instRepo := notifyOn(t, is, nil)
 	runner := &fakeRunner{out: make(chan []uptime.RemoteResult, 1)}
 	applier := fleet.NewShareApplier(fleet.ShareApplierOptions{Repo: instRepo, Notify: in, Probes: runner, Log: log})
 	m := fleet.NewMember(fleet.MemberOptions{
 		Repo: instRepo, Identity: host, Tokens: authz.NewTokens(is, time.Now), Version: "dev", Shares: applier, Probes: runner,
+		Now: instNow,
 		Log: log, Health: func(context.Context) fleet.Health { return fleet.Health{NginxRunning: true, DataFreeBytes: 5 << 30} },
 	})
 	sock := fleet.NewSocket(fleet.SocketOptions{Repo: instRepo, Identity: host, Limiter: auth.NewLoginLimiter(time.Now), Pair: m.Pair, Member: m})
@@ -169,10 +173,11 @@ func TestProbesOverFleet(t *testing.T) {
 	}
 
 	// results of B reach the controller
-	at := time.Now().UTC().Truncate(time.Millisecond)
+	at := instNow().UTC().Truncate(time.Millisecond)
 	runner.out <- []uptime.RemoteResult{{MonitorID: view.ID, At: at, OK: true, MS: 7, StatusCode: 200}}
 	waitFor(t, ctx, "B's result on the controller", func() bool { rs, _ := sink.got(inst.ID); return len(rs) == 1 })
-	if rs, _ := sink.got(inst.ID); rs[0].MonitorID != view.ID || !rs[0].OK || rs[0].MS != 7 || !rs[0].At.Equal(at) {
+	if rs, _ := sink.got(inst.ID); rs[0].MonitorID != view.ID || !rs[0].OK || rs[0].MS != 7 ||
+		time.Since(rs[0].At).Abs() > 5*time.Second {
 		t.Fatalf("result %+v", rs[0])
 	}
 
@@ -237,6 +242,27 @@ func TestProbesOverFleet(t *testing.T) {
 	}
 	noSecret("skipped without the right", skipped)
 	noSecret("instance status without the right", ctrl.Status())
+
+	// probes_allowed is false: the next sync that writes (a new shared channel) carries no probe definitions, so no
+	// secret goes to the instance (an apply with probes would list the rights text again and call the runner)
+	_, setsBefore, _, _, _ := runner.state()
+	if _, err := cn.CreateChannel(ctx, userActor, notify.Channel{Name: "Hook", Type: "webhook", Enabled: true,
+		Config: map[string]string{"format": "json"}, Secrets: map[string]string{"url": "https://hooks.example.test/a"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.SharesChanged()
+	waitFor(t, ctx, "the channel copy", func() bool { l, _ := in.ListChannels(ctx); return len(l) == 1 })
+	_, skipped, _ = applier.State(ctx)
+	if _, sets, _, _, _ := runner.state(); sets != setsBefore || slices.ContainsFunc(skipped, func(s string) bool {
+		return strings.Contains(s, "uptime:write")
+	}) {
+		t.Fatalf("probe definitions were sent to an instance without uptime:write: sets %d→%d, skipped %q", setsBefore, sets, skipped)
+	}
+	for _, x := range ctrl.Status() {
+		if x.ID == inst.ID && !strings.Contains(x.ProbeSkips[view.ID], "uptime:write") {
+			t.Fatalf("reason after the sync: %q", x.ProbeSkips[view.ID])
+		}
+	}
 	if out := logs.String(); strings.Contains(out, headerSecret) || strings.Contains(out, passSecret) {
 		t.Fatalf("a log line holds a secret:\n%s", out)
 	}

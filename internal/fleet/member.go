@@ -137,6 +137,9 @@ type Member struct {
 	last       Decision
 	pubOffline bool
 	pubPeers   map[string]bool
+
+	// probesArmed: a controller connection reconciled (compatible version); the probes run while it is set
+	probesArmed bool
 }
 
 type peerConnInfo struct{ id, fp string }
@@ -190,7 +193,7 @@ func NewMember(o MemberOptions) *Member {
 		m.mux.HandleFunc("GET /fleet/shares", m.getShares)
 		m.mux.HandleFunc("PUT /fleet/shares", m.putShares)
 		// probes are applied only while the fleet token holds uptime:write on all resources
-		o.Shares.setCanProbe(func(ctx context.Context) bool { return m.holdsGlobal(ctx, authz.ScopeUptimeWrite) })
+		o.Shares.setCanProbe(func(ctx context.Context) (bool, error) { return m.holdsGlobal(ctx, authz.ScopeUptimeWrite) })
 	}
 	if o.Probes != nil {
 		m.mux.HandleFunc("POST /fleet/probes/check", m.probeCheck)
@@ -754,7 +757,7 @@ func (m *Member) sendHealth(ctx context.Context, conn *transport.Conn) {
 			}
 			continue
 		case rs := <-results:
-			for _, part := range splitResults(rs) {
+			for _, part := range splitResults(stampAge(rs, m.o.Now())) {
 				if err := write(Notice{Type: NoticeProbeResults, Results: part}); err != nil {
 					if ctx.Err() == nil {
 						m.o.Log.Warn("fleet: check results to the controller failed", "error", err)

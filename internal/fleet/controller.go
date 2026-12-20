@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -146,6 +147,9 @@ type Controller struct {
 	// shareTimer is the pending debounced reconcile of SharesChanged
 	shareTimer *time.Timer
 	wg         sync.WaitGroup // workers and background pushes; Add only under mu while running
+
+	probeDrops  atomic.Int64 // result batches dropped since the last warning
+	probeDropAt atomic.Int64 // unix ms of the last warning
 }
 
 type worker struct {
@@ -607,10 +611,11 @@ func (c *Controller) acceptNotices(ctx context.Context, conn *transport.Conn, id
 					if c.o.Probes == nil {
 						continue
 					}
+					receivedAt(n.Results, c.o.Now())
 					select {
 					case probeCh <- n.Results:
 					default:
-						c.o.Log.Debug("fleet: check results of an instance dropped (the uptime service is busy)", "instance", id)
+						c.probeDropped(id)
 					}
 					continue
 				}

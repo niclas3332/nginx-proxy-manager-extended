@@ -357,7 +357,7 @@ func (c *Controller) freshCopies(ctx context.Context, id string) []CopyState {
 	qctx, cancel := context.WithTimeout(ctx, inUseTimeout)
 	defer cancel()
 	var st sharesState
-	err := c.sharesCall(qctx, id, "GET", nil, &st)
+	err := c.sharesCall(qctx, id, "GET", nil, &st, false)
 	if err == nil {
 		return st.Copies
 	}
