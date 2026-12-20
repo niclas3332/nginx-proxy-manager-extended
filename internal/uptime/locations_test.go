@@ -390,3 +390,33 @@ func TestMultiLocationUnknownIncident(t *testing.T) {
 		}
 	})
 }
+
+// TestUnknownResultNotUp: the in-memory result of an unknown outcome (the one a manual check that waited on a running
+// check returns) carries the kept state, never up (final review P8).
+func TestUnknownResultNotUp(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+		clock := &fakeClock{t: t0}
+		e := &schedEnv{t: t, ctx: context.Background(), st: st, repo: NewRepo(st, clock.now), clock: clock, sc: &script{t: t, q: map[string][]Outcome{}}}
+		const b = "inst-b"
+		m := schedMonitor("waited", "", 1)
+		m.CheckFrom = CheckFrom{Mode: CheckSelected, Instances: []string{LocalLocation, b}}
+		m = e.monitor(m)
+		s, w := e.newScheduler(&recPub{}, nil)
+		s.setLocations(func() []LocationInstance { return []LocationInstance{{ID: b, Name: "B", Ready: true}} })
+		if err := s.load(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+		s.reportRemote(b, []RemoteResult{{MonitorID: m.ID, At: t0, OK: true, MS: 9}})
+		e.flush(w)
+		clock.set(t0.Add(5 * time.Second))
+		s.remoteGone(b)
+		e.checkAt(s, w, t0.Add(10*time.Second), m.ID, Outcome{Unknown: true, MS: -1, Error: "ICMP not permitted"})
+		s.mu.Lock()
+		res := s.states[m.ID].lastRes
+		s.mu.Unlock()
+		if res.State == StateUp {
+			t.Fatalf("the result of an unknown outcome says up: %+v", res)
+		}
+	})
+}

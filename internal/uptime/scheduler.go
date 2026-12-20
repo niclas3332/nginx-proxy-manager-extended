@@ -191,8 +191,9 @@ func (s *scheduler) load(ctx context.Context) error {
 	attached := map[string]Incident{}
 	for _, m := range list {
 		incs := open[m.ID]
-		// a multi-location monitor keeps its incident open while it is unknown (all locations unknown)
-		if (m.State == StateDown || (m.State == StateUnknown && m.CheckFrom.Multi())) && len(incs) > 0 {
+		// an unknown monitor keeps its incident open (all locations unknown; also after an edit back to local before
+		// the restart, so the next known result closes it with an up event)
+		if (m.State == StateDown || m.State == StateUnknown) && len(incs) > 0 {
 			attached[m.ID], incs = incs[0], incs[1:]
 		}
 		for _, inc := range incs {
@@ -597,7 +598,10 @@ func (s *scheduler) apply(e *entry, o Outcome, at time.Time) Result {
 	}
 
 	res := Result{MonitorID: id, Time: at, OK: o.OK, State: StateUp, MS: o.MS, StatusCode: o.StatusCode, Error: o.Error}
-	if st.State == StateDown {
+	switch {
+	case o.Unknown:
+		res.State = st.State // never up for an unknown outcome (a manual check waiting on this one returns lastRes)
+	case st.State == StateDown:
 		res.State = StateDown
 	}
 	e.applied, e.lastRes, e.lastOut = e.applied+1, res, o

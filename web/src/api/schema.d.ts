@@ -11976,7 +11976,7 @@ export interface components {
             ms: number;
             /** @description Whether the check passed */
             ok: boolean;
-            /** @description up or down: the state of the monitor after the check (paused for a manual check of a paused monitor) */
+            /** @description up, down or unknown: the state of the monitor after the check (unknown when every location of a multi-location monitor is unknown; pending before its first known result; paused for a manual check of a paused monitor) */
             state: string;
             /**
              * Format: int64

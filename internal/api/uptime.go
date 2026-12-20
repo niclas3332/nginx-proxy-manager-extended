@@ -265,7 +265,7 @@ type uptimeMonitorBody struct {
 type uptimeResultBody struct {
 	Time       time.Time `json:"time"`
 	OK         bool      `json:"ok" doc:"Whether the check passed"`
-	State      string    `json:"state" doc:"up or down: the state of the monitor after the check (paused for a manual check of a paused monitor)"`
+	State      string    `json:"state" doc:"up, down or unknown: the state of the monitor after the check (unknown when every location of a multi-location monitor is unknown; pending before its first known result; paused for a manual check of a paused monitor)"`
 	MS         int       `json:"ms" doc:"Response time in ms; -1 without one"`
 	StatusCode int       `json:"status_code" doc:"HTTP status, 0 for other types"`
 	Error      string    `json:"error"`
