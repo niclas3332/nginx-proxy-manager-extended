@@ -9,7 +9,9 @@ import (
 func TestPlanFleetManaged(t *testing.T) {
 	src := fixture(t)
 	cur := src.current()
-	cur.CredentialValues = func(string) (map[string]string, error) { return map[string]string{"CF_DNS_API_TOKEN": secretValue}, nil }
+	cur.CredentialValues = func(string) (map[string]string, error) {
+		return map[string]string{"CF_DNS_API_TOKEN": secretValue}, nil
+	}
 	cur.Managed = func(kind, id string) bool {
 		return kind == KindAccessList && id == idListStaff || kind == KindDNSCredential && id == idCred
 	}

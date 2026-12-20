@@ -194,7 +194,7 @@ func DefaultSettings() Settings {
 
 type StatusPage struct {
 	ID, Name, HostID, Title, Description string
-	HistoryDays                          int // 30 | 60 | 90
+	HistoryDays                          int  // 30 | 60 | 90
 	HidePaused                           bool // the public page leaves out monitors that are paused when it is built
 	Monitors                             []StatusPageMonitor
 	CreatedAt, UpdatedAt                 time.Time

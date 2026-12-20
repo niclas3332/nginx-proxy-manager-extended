@@ -57,7 +57,9 @@ type remoteProblem struct {
 	code, detail, hint string
 }
 
-func (p *remoteProblem) Error() string { return "instance answered " + strconv.Itoa(p.status) + " " + p.code }
+func (p *remoteProblem) Error() string {
+	return "instance answered " + strconv.Itoa(p.status) + " " + p.code
+}
 
 // errPageTimeout: another instance did not answer a page in time.
 var errPageTimeout = errors.New("fleet CSV: the instance did not answer in time")
