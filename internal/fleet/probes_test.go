@@ -87,7 +87,7 @@ type logBuf struct {
 }
 
 func (l *logBuf) Write(p []byte) (int, error) { l.mu.Lock(); defer l.mu.Unlock(); return l.b.Write(p) }
-func (l *logBuf) String() string               { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
+func (l *logBuf) String() string              { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
 
 // TestProbesOverFleet runs remote probes over a real fleet connection: a monitor that checks from selected [B]
 // reaches B's runner with its secrets; B's results reach the controller's sink; a disconnect reports the instance gone
