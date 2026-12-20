@@ -113,6 +113,9 @@ func TestStatusFeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	var ctrl *fleet.Controller
+	cup := uptime.New(uptime.Options{Store: cs, Log: quiet()})
+	centries := fleet.NewStatusEntries(crepo, nil)
+	cup.SetPageExtras(centries)
 	cache := fleet.NewCache(fleet.CacheOptions{Repo: crepo, Log: quiet(),
 		Do: func(ctx context.Context, id string, req *http.Request) (*http.Response, error) {
 			return ctrl.Do(ctx, id, req)
@@ -120,7 +123,7 @@ func TestStatusFeed(t *testing.T) {
 	ctrl = fleet.NewController(fleet.ControllerOptions{
 		Repo: crepo, Identity: testKey(t), Version: "dev", HTTPClient: client, Log: quiet(), Cache: cache,
 		Name:          func(context.Context) string { return "home" },
-		StatusEntries: fleet.NewStatusEntries(crepo, nil), StatusUptime: uptime.New(uptime.Options{Store: cs, Log: quiet()}),
+		StatusEntries: centries, StatusUptime: cup,
 		BackoffMin: 50 * time.Millisecond, BackoffMax: 200 * time.Millisecond,
 	})
 	cctx, cstop := context.WithCancel(ctx)
@@ -155,14 +158,27 @@ func TestStatusFeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	row := func(pageID string) fleetstore.StatusEntry {
+	// an entry still naming beta's old ID (beta removed and paired again) and an entry naming alpha itself
+	repaired, err := alpha.up.CreateStatusPage(ctx, actor, uptime.StatusPage{Name: "repaired", Title: "Status", HistoryDays: 30,
+		Monitors: []uptime.StatusPageMonitor{{Instance: "old-instance", InstanceName: "beta", MonitorID: "old-monitor",
+			MonitorName: "API", Label: "API"}}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := alpha.up.CreateStatusPage(ctx, actor, uptime.StatusPage{Name: "self", Title: "Status", HistoryDays: 30,
+		Monitors: []uptime.StatusPageMonitor{{InstanceName: "alpha", MonitorName: "API", Label: "API"}}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rowOf := func(repo *fleetstore.Repo, pageID string) fleetstore.StatusEntry {
 		t.Helper()
-		rows, err := alpha.repo.StatusEntries(ctx, []string{pageID})
+		rows, err := repo.StatusEntries(ctx, []string{pageID})
 		if err != nil || len(rows) != 1 {
 			t.Fatalf("rows of %s: %+v %v", pageID, rows, err)
 		}
 		return rows[0]
 	}
+	row := func(pageID string) fleetstore.StatusEntry { t.Helper(); return rowOf(alpha.repo, pageID) }
 
 	// one run resolves the names to beta's IDs and stores a snapshot
 	ctrl.StatusChanged()
@@ -176,6 +192,13 @@ func TestStatusFeed(t *testing.T) {
 	if err := json.Unmarshal([]byte(r1.Snapshot), &snap); err != nil || len(snap.Days) != 30 {
 		t.Fatalf("snapshot %s: %v", r1.Snapshot, err)
 	}
+	waitFor(t, ctx, "the re-paired entry fed", func() bool { return row(repaired.ID).FetchedAt > 0 })
+	if r := row(repaired.ID); r.InstanceID != ids["beta"] || r.MonitorID != view.ID || r.Error != "" {
+		t.Fatalf("entry with an old instance ID %+v", r)
+	}
+	if r := row(self.ID); r.Error != fleet.FeedSameInstance || r.Snapshot != "" {
+		t.Fatalf("entry naming its own instance %+v", r)
+	}
 
 	// a changed notice of beta naming list-uptime-monitors starts a run within 5 s
 	time.Sleep(2500 * time.Millisecond) // runs asked for before are done
@@ -185,6 +208,31 @@ func TestStatusFeed(t *testing.T) {
 	waitFor(t, ctx, "a run after the notice", func() bool { return row(p1.ID).FetchedAt > before })
 	if took := time.Since(start); took > 5*time.Second {
 		t.Fatalf("the run came %v after the notice", took)
+	}
+
+	// a page saved on the controller itself (a REST write through StatusWrites) is fed within 5 s
+	var cpage uptime.StatusPage
+	save := fleet.StatusWrites(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var err error
+		cpage, err = cup.CreateStatusPage(r.Context(), actor, page("home", "API"), false)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+	}), ctrl.StatusChanged)
+	rec := httptest.NewRecorder()
+	start = time.Now()
+	save.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/status-pages", nil))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("save on the controller: %d %s", rec.Code, rec.Body)
+	}
+	waitFor(t, ctx, "the controller's page fed", func() bool { return rowOf(crepo, cpage.ID).FetchedAt > 0 })
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("the controller's page was fed %v after the save", took)
+	}
+	if r := rowOf(crepo, cpage.ID); r.InstanceID != ids["beta"] || r.MonitorID != view.ID || r.Error != "" {
+		t.Fatalf("entry on the controller %+v", r)
 	}
 
 	// an entry edited on alpha between the controller's read and its feed is not overwritten

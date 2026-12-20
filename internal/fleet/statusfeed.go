@@ -48,7 +48,7 @@ const (
 	maxFeedsBody       = 8 << 20
 	maxSnapshotReqBody = 64 << 10
 	maxEntriesAnswer   = 8 << 20
-	maxSnapshotsAnswer = maxSnapshotIDs*maxSnapshotBytes + 64<<10
+	maxSnapshotsAnswer = 16 << 20 // real answers stay near 4 MiB (500 monitors × ~7 KiB)
 
 	controllerSource = "controller" // the instance ID of the controller in entries on managed instances
 	opUptimeMonitors = "list-uptime-monitors"
@@ -269,6 +269,24 @@ func (c *Controller) StatusChanged() {
 	})
 }
 
+// StatusWrites calls changed after next answered a write (not GET, HEAD or OPTIONS) with a 2xx status whose path
+// changes status pages or uptime monitors (ListsForPath), so a change made on this controller is fed in 2 s like one
+// on an instance (whose changed notice starts the run). changed must not block (Controller.StatusChanged).
+func StatusWrites(next http.Handler, changed func()) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
+		sw := &statusWriter{ResponseWriter: w}
+		next.ServeHTTP(sw, r)
+		if sw.status >= 200 && sw.status < 300 && statusOps(ListsForPath(r.URL.Path)) {
+			changed()
+		}
+	})
+}
+
 // startStatusLocked starts a feed run on c.wg; while one runs it asks for one more run after it. c.mu is held.
 func (c *Controller) startStatusLocked() {
 	if !c.running || c.o.StatusEntries == nil {
@@ -321,6 +339,7 @@ type monRef struct {
 
 // monList is the monitor list of one source during a run.
 type monList struct {
+	src               string
 	loaded, refreshed bool
 	list              []monRef // nil = not known
 	err               string   // problem code while list is nil
@@ -379,9 +398,22 @@ func (c *Controller) feedStatus(parent context.Context) {
 		return
 	}
 
-	// 2. resolve every entry to its source instance and monitor
+	// 2. resolve every entry to its source instance, load the monitor lists of the sources at once (a slow instance
+	// does not hold up the others), then resolve the monitors
 	for _, j := range jobs {
-		run.resolve(ctx, j)
+		run.resolveInstance(j)
+	}
+	var srcs []*monList
+	for _, j := range jobs {
+		if j.source != "" && run.lists[j.source] == nil {
+			l := &monList{src: j.source}
+			run.lists[j.source] = l
+			srcs = append(srcs, l)
+		}
+	}
+	parallel(len(srcs), func(i int) { run.load(ctx, srcs[i], false) })
+	for _, j := range jobs {
+		run.resolveMonitor(ctx, j)
 	}
 
 	// 3. one snapshot request per source and history days (each page gets its own days, so nothing is cut)
@@ -441,19 +473,22 @@ func parallel(n int, fn func(i int)) {
 	wg.Wait()
 }
 
-// resolve sets the source, the identity to store and, when the entry cannot be fed, its problem code.
-func (r *feedRun) resolve(ctx context.Context, j *feedJob) {
+// resolveInstance sets the source instance and its identity to store or, when the entry cannot be fed, its problem
+// code (no I/O).
+func (r *feedRun) resolveInstance(j *feedJob) {
 	m := j.match
 	j.set = statusFeedSet{InstanceID: m.InstanceID, InstanceName: m.InstanceName, MonitorID: m.MonitorID, MonitorName: m.MonitorName}
 	fail := func(code string) { j.set.Error, j.source = code, "" }
 
-	// the instance: by ID, else by name (fleet instance names and the controller's own name)
+	// the instance: by a known ID, else by name (fleet instance names and the controller's own name), so an entry of an
+	// instance that was removed and paired again (new ID) finds it by its name
 	var cands []string
 	if m.InstanceID != "" {
 		if _, ok := r.insts[m.InstanceID]; ok || m.InstanceID == controllerSource {
 			cands = []string{m.InstanceID}
 		}
-	} else if m.InstanceName != "" {
+	}
+	if len(cands) == 0 && m.InstanceName != "" {
 		cands = slices.Clone(r.byName[m.InstanceName])
 		if m.InstanceName == r.ownName {
 			cands = append(cands, controllerSource)
@@ -488,17 +523,30 @@ func (r *feedRun) resolve(ctx context.Context, j *feedJob) {
 			return
 		}
 	}
+	j.source = src
+}
 
-	// the monitor: by ID in the source's list, else by its unique name; a miss refreshes the list once per run
-	ref, code := r.monitor(ctx, src, m.MonitorID, m.MonitorName, false)
-	if code == FeedMonitorNotFound {
-		ref, code = r.monitor(ctx, src, m.MonitorID, m.MonitorName, true)
-	}
-	if code != "" {
-		fail(code)
+// resolveMonitor finds the monitor of an entry whose instance resolved: by ID in the source's list, else by its unique
+// name; a miss refreshes the list once per run. A monitor ID of another instance (the entry's instance was found by
+// name under a new ID) is not used.
+func (r *feedRun) resolveMonitor(ctx context.Context, j *feedJob) {
+	if j.source == "" {
 		return
 	}
-	j.set.MonitorID, j.set.MonitorName, j.source = ref.ID, ref.Name, src
+	m := j.match
+	id := m.MonitorID
+	if m.InstanceID != j.source {
+		id = ""
+	}
+	ref, code := r.monitor(ctx, j.source, id, m.MonitorName, false)
+	if code == FeedMonitorNotFound {
+		ref, code = r.monitor(ctx, j.source, id, m.MonitorName, true)
+	}
+	if code != "" {
+		j.set.Error, j.source = code, ""
+		return
+	}
+	j.set.MonitorID, j.set.MonitorName = ref.ID, ref.Name
 	if j.days != 30 && j.days != 60 {
 		j.days = 90
 	}
@@ -542,32 +590,39 @@ func (r *feedRun) monitor(ctx context.Context, src, id, name string, refresh boo
 func (r *feedRun) list(ctx context.Context, src string, refresh bool) *monList {
 	l := r.lists[src]
 	if l == nil {
-		l = &monList{}
+		l = &monList{src: src}
 		r.lists[src] = l
 	}
+	r.load(ctx, l, refresh)
+	return l
+}
+
+// load fills l (see list); loads of different lists may run at once.
+func (r *feedRun) load(ctx context.Context, l *monList, refresh bool) {
 	if l.loaded && (!refresh || l.refreshed) {
-		return l
+		return
 	}
+	src := l.src
 	l.loaded, l.list, l.err = true, nil, FeedFailed
 	c := r.c
 	if src == controllerSource {
 		l.refreshed = true
 		if c.o.StatusUptime == nil {
-			return l
+			return
 		}
 		views, err := c.o.StatusUptime.ListMonitors(ctx, uptime.MonitorFilter{})
 		if err != nil {
 			c.o.Log.Warn("fleet: status feed: list the monitors", "error", err)
-			return l
+			return
 		}
 		l.list = make([]monRef, len(views))
 		for i, v := range views {
 			l.list[i] = monRef{ID: v.ID, Name: v.Name}
 		}
-		return l
+		return
 	}
 	if c.o.Cache == nil {
-		return l
+		return
 	}
 	e, ok := c.o.Cache.Get(src, opUptimeMonitors)
 	if refresh || !ok || e.Body == nil {
@@ -581,19 +636,18 @@ func (r *feedRun) list(ctx context.Context, src string, refresh bool) *monList {
 		l.err = FeedMissingScope
 	}
 	if !ok || e.Body == nil {
-		return l
+		return
 	}
 	var body struct {
 		Monitors []monRef `json:"monitors"`
 	}
 	if err := json.Unmarshal(e.Body, &body); err != nil {
-		return l
+		return
 	}
 	l.list = body.Monitors
 	if l.list == nil {
 		l.list = []monRef{}
 	}
-	return l
 }
 
 // fetchSnapshots asks the source for the snapshots of the jobs' monitors (pages of 500) and sets each job's snapshot
