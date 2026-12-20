@@ -4830,6 +4830,27 @@ export interface components {
             stopped?: boolean;
             version_id: string;
         };
+        AppDeployFailed: {
+            /** @example app_deploy_failed */
+            code: string;
+            deploy: components["schemas"]["AppDeployBody"] | null;
+            detail?: string;
+            dry_run: boolean;
+            hint?: string;
+            /**
+             * Format: int64
+             * @example 422
+             */
+            status?: number;
+            /** @example Unprocessable Entity */
+            title?: string;
+            /**
+             * Format: uri
+             * @default about:blank
+             */
+            type: string;
+            version: components["schemas"]["AppVersionBody"];
+        };
         AppEnvInputVar: {
             /**
              * @description Letters, digits and _, not starting with a digit; PORT, HOST, HOSTNAME, HOME, TMPDIR, PATH and NPME_* are reserved
@@ -13040,6 +13061,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AppUploadBody"];
+                };
+            };
+            /** @description Accepted: the deploy still runs after 540 s (wait); deploy of get-app shows its end */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppUploadBody"];
+                };
+            };
+            /** @description Unprocessable Entity: app_deploy_failed (wait) with version, deploy and dry_run, or another problem */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["AppDeployFailed"] | components["schemas"]["Problem"];
                 };
             };
             /** @description Error */

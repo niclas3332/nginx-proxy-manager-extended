@@ -1159,6 +1159,44 @@ components:
         - error
         - started_at
       type: object
+    AppDeployFailed:
+      additionalProperties: false
+      properties:
+        code:
+          examples:
+            - app_deploy_failed
+          type: string
+        deploy:
+          oneOf:
+            - $ref: "#/components/schemas/AppDeployBody"
+            - type: "null"
+        detail:
+          type: string
+        dry_run:
+          type: boolean
+        hint:
+          type: string
+        status:
+          examples:
+            - 422
+          format: int64
+          type: integer
+        title:
+          examples:
+            - Unprocessable Entity
+          type: string
+        type:
+          default: about:blank
+          format: uri
+          type: string
+        version:
+          $ref: "#/components/schemas/AppVersionBody"
+      required:
+        - code
+        - version
+        - deploy
+        - dry_run
+      type: object
     AppEnvInputVar:
       additionalProperties: false
       properties:
@@ -15810,6 +15848,20 @@ paths:
               schema:
                 $ref: "#/components/schemas/AppUploadBody"
           description: Created
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppUploadBody"
+          description: "Accepted: the deploy still runs after 540 s (wait); deploy of get-app shows its end"
+        "422":
+          content:
+            application/problem+json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/AppDeployFailed"
+                  - $ref: "#/components/schemas/Problem"
+          description: "Unprocessable Entity: app_deploy_failed (wait) with version, deploy and dry_run, or another problem"
         default:
           content:
             application/problem+json:

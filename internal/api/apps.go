@@ -637,6 +637,37 @@ type appUploadOutput struct {
 	Body   appUploadBody
 }
 
+// appDeployFailed is the OpenAPI shape of deployFailedProblem (huma cannot build the schema link of a type that
+// embeds *Problem): the problem fields and the extension members version, deploy and dry_run.
+type appDeployFailed struct {
+	Type    string                `json:"type,omitempty" format:"uri" default:"about:blank"`
+	Title   string                `json:"title,omitempty" example:"Unprocessable Entity"`
+	Status  int                   `json:"status,omitempty" example:"422"`
+	Detail  string                `json:"detail,omitempty"`
+	Code    string                `json:"code" example:"app_deploy_failed"`
+	Hint    string                `json:"hint,omitempty"`
+	Version appVersionBody        `json:"version"`
+	Deploy  orNull[appDeployBody] `json:"deploy"`
+	DryRun  bool                  `json:"dry_run"`
+}
+
+// waitResponses documents the extra answers of upload-app-version with wait: 202 (the deploy still runs, same body
+// as 201) and 422 app_deploy_failed (a problem with version, deploy and dry_run as extension members; any other 422
+// is a plain problem). huma adds 201 from the output; the default error answer is listed here because huma drops it
+// once responses are set.
+func waitResponses(h huma.API) map[string]*huma.Response {
+	reg := h.OpenAPI().Components.Schemas
+	problem := reg.Schema(reflect.TypeFor[Problem](), true, "Problem")
+	return map[string]*huma.Response{
+		"202": {Description: "Accepted: the deploy still runs after 540 s (wait); deploy of get-app shows its end",
+			Content: map[string]*huma.MediaType{"application/json": {Schema: reg.Schema(reflect.TypeFor[appUploadBody](), true, "AppUploadBody")}}},
+		"422": {Description: "Unprocessable Entity: app_deploy_failed (wait) with version, deploy and dry_run, or another problem",
+			Content: map[string]*huma.MediaType{"application/problem+json": {Schema: &huma.Schema{
+				OneOf: []*huma.Schema{reg.Schema(reflect.TypeFor[appDeployFailed](), true, "AppDeployFailed"), problem}}}}},
+		"default": {Description: "Error", Content: map[string]*huma.MediaType{"application/problem+json": {Schema: problem}}},
+	}
+}
+
 type uploadAppVersionInput struct {
 	rawUpload
 	ID       string `path:"id" doc:"App ID or name"`
@@ -1201,6 +1232,7 @@ func registerApps(h huma.API, d Deps) {
 			"built in the background (status building). With activate it goes live once ready, without downtime while the app runs; deploy " +
 			"of get-app shows the progress. One operation per app at a time (409 app_busy).",
 		RequestBody: uploadBody,
+		Responses:   waitResponses(h),
 	}, OpMeta{Scope: deploy}, func(ctx context.Context, in *uploadAppVersionInput) (*appUploadOutput, error) {
 		a, err := appFor(ctx, d, in.ID, deploy)
 		if err != nil {
