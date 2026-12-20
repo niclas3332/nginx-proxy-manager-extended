@@ -13,7 +13,7 @@ import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { formatDateTime, formatNumber } from "../../lib/format";
 import { problemCode, toProblem } from "../../lib/problem";
-import { useInstance } from "../fleet/instance";
+import { useInstance, useListPath } from "../fleet/instance";
 import { useHosts } from "../hosts/api";
 import {
   cancelAccesslogImport,
@@ -209,6 +209,7 @@ const stateLabel: Record<AccesslogJob["state"], { label: string; tone: "accent" 
 
 function JobStep({ job, onNew }: { job: AccesslogJob; onNew: () => void }) {
   const inst = useInstance();
+  const listPath = useListPath();
   const [cancelling, setCancelling] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const pct = job.windows_total > 0 ? Math.round((job.windows_done / job.windows_total) * 100) : 0;
@@ -268,7 +269,7 @@ function JobStep({ job, onNew }: { job: AccesslogJob; onNew: () => void }) {
             <>
               {job.state === "done" && (
                 <Button asChild>
-                  <Link to="/analytics">Open analytics</Link>
+                  <Link to={listPath("/analytics")}>Open analytics</Link>
                 </Button>
               )}
               <Button variant="secondary" onClick={onNew}>

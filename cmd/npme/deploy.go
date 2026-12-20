@@ -239,6 +239,9 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 			q.Set("instance", instance)
 		}
 		target = deployURL + "?" + q.Encode()
+	} else if instance != "" {
+		q.Set("source", "push") // like --deploy-url: the version shows it was pushed
+		target = sitePath + "/versions?" + q.Encode()
 	}
 	body, err := openArchive(paths[0], lockfiles)
 	if err != nil {

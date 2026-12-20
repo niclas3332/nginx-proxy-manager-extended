@@ -39,7 +39,7 @@ import {
 import { HistoryImport } from "./HistoryImport";
 import { ImportItems, kinds } from "./ImportItems";
 import { NPMApiSource } from "./NPMApiSource";
-import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
+import { InstanceProvider, useInstance, useListPath, type InstanceRef } from "../fleet/instance";
 import { useSelectedRemote } from "../fleet/RunsOn";
 
 const maxUpload = 256 * 1024 * 1024;
@@ -604,6 +604,7 @@ type Done = { result: ImportRunResult | null };
 
 function DoneStep({ done, onRestart }: { done: Done; onRestart: () => void }) {
   const c = done.result?.counts;
+  const listPath = useListPath();
   const links: { to: string; label: string; n?: number }[] = [
     { to: "/hosts", label: "Hosts", n: c?.hosts },
     { to: "/certificates", label: "Certificates", n: c?.certificates },
@@ -626,7 +627,7 @@ function DoneStep({ done, onRestart }: { done: Done; onRestart: () => void }) {
           <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {links.map((l) => (
               <li key={l.to}>
-                <Link to={l.to} className="block rounded-lg border border-line px-4 py-3 hover:bg-raised">
+                <Link to={listPath(l.to)} className="block rounded-lg border border-line px-4 py-3 hover:bg-raised">
                   {l.n !== undefined && <span className="block text-2xl font-semibold tabular-nums">{l.n}</span>}
                   <span className="block text-sm text-muted">{l.label}</span>
                 </Link>

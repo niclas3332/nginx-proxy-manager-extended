@@ -390,6 +390,8 @@ func TestDeployInstance(t *testing.T) {
 		}
 		if r := lastReq(); r.method != "POST" || r.path != "/api/v1/fleet/instances/"+id+"/api/v1/sites/shop/versions" {
 			t.Fatalf("--instance %s: %+v", ref, r)
+		} else if !strings.Contains(r.query, "source=push") {
+			t.Fatalf("--instance %s: query %q lacks source=push", ref, r.query)
 		}
 	}
 	if err := run("--instance", "i-1", "--site", "shop", "--list"); err != nil || lastReq().path != "/api/v1/fleet/instances/i-1/api/v1/sites/shop/versions" {
@@ -397,6 +399,9 @@ func TestDeployInstance(t *testing.T) {
 	}
 	if err := run("--instance", "i-1", "--app", "shop", "--no-wait", dir); err != nil || lastReq().path != "/api/v1/fleet/instances/i-1/api/v1/apps/shop/versions" {
 		t.Fatalf("--app: %v %+v", err, lastReq())
+	}
+	if !strings.Contains(lastReq().query, "source=push") {
+		t.Fatalf("--app query lacks source=push: %+v", lastReq())
 	}
 
 	// --deploy-url: the controller's deploy endpoint gets instance=

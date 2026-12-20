@@ -67,6 +67,9 @@ func deployApp(ctx context.Context, c *deployClient, a appDeployArgs) error {
 			q.Set("instance", a.instance)
 		}
 		target = a.deployURL + "?" + q.Encode()
+	} else if a.instance != "" {
+		q.Set("source", "push") // like --deploy-url: the version shows it was pushed
+		target = a.baseURL + "/api/v1/apps/" + url.PathEscape(a.app) + "/versions?" + q.Encode()
 	}
 	body, err := openArchive(a.path, nil)
 	if err != nil {

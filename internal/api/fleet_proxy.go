@@ -48,7 +48,14 @@ func copyAnswerHeaders(dst, src http.Header) (sse bool) {
 		}
 	} else {
 		dst.Set("Content-Type", "application/octet-stream")
-		dst.Set("Content-Disposition", "attachment")
+		// a download keeps its file name (attachment only, never inline)
+		cd := "attachment"
+		if v := src.Get("Content-Disposition"); v != "" {
+			if dt, _, err := mime.ParseMediaType(v); err == nil && dt == "attachment" {
+				cd = v
+			}
+		}
+		dst.Set("Content-Disposition", cd)
 	}
 	for _, k := range []string{"Content-Length", "ETag", "Last-Modified", "Retry-After", "Allow"} {
 		if v := src.Get(k); v != "" {
@@ -56,9 +63,7 @@ func copyAnswerHeaders(dst, src http.Header) (sse bool) {
 		}
 	}
 	dst.Set("Cache-Control", "no-store")
-	if err == nil && (mt == "text/event-stream" || mt == "text/csv") {
-		dst.Set("X-Accel-Buffering", "no")
-	}
+	dst.Set("X-Accel-Buffering", "no") // the controller's nginx never buffers a proxied answer (backups are up to 8 GiB)
 	return err == nil && mt == "text/event-stream" && proxyTypes[mt]
 }
 

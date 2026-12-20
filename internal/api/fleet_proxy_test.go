@@ -243,3 +243,28 @@ func fixtureKey(t *testing.T) ssh.Signer {
 	}
 	return s
 }
+
+// TestCopyAnswerHeadersDownload: a backup download keeps its attachment file name, inline never passes, and no
+// proxied answer is buffered by the controller's nginx.
+func TestCopyAnswerHeadersDownload(t *testing.T) {
+	for _, tc := range []struct{ cd, want string }{
+		{`attachment; filename="npme-20261220T010101Z-manual.npmebak"`, `attachment; filename="npme-20261220T010101Z-manual.npmebak"`},
+		{`inline; filename="x.npmebak"`, "attachment"},
+		{"", "attachment"},
+	} {
+		src := http.Header{"Content-Type": {"application/octet-stream"}}
+		if tc.cd != "" {
+			src.Set("Content-Disposition", tc.cd)
+		}
+		dst := http.Header{}
+		copyAnswerHeaders(dst, src)
+		if dst.Get("Content-Type") != "application/octet-stream" || dst.Get("Content-Disposition") != tc.want || dst.Get("X-Accel-Buffering") != "no" {
+			t.Fatalf("cd %q: %v", tc.cd, dst)
+		}
+	}
+	dst := http.Header{}
+	copyAnswerHeaders(dst, http.Header{"Content-Type": {"application/json"}})
+	if dst.Get("X-Accel-Buffering") != "no" {
+		t.Fatalf("json: %v", dst)
+	}
+}
