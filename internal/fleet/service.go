@@ -117,6 +117,13 @@ func (s *Service) SharesChanged() {
 	}
 }
 
+// StatusChanged tells the controller that monitors or status pages changed (a status feed run follows in 2 s).
+func (s *Service) StatusChanged() {
+	if s.o.Controller != nil {
+		s.o.Controller.StatusChanged()
+	}
+}
+
 // IsManaged reports whether the object is a copy shared by the controller.
 func (s *Service) IsManaged(ctx context.Context, kind, id string) bool {
 	return s.o.Shares != nil && s.o.Shares.IsManaged(ctx, kind, id)

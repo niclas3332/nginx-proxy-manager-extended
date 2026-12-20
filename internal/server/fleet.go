@@ -72,17 +72,23 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	})
 	// Uptime checks from several locations: the controller sends the definitions as shares and takes the results
 	// (ProbeSink); a managed instance runs them with the uptime remote runner.
+	// Status pages that list monitors of other instances keep those entries in the fleet table; the controller feeds
+	// them with the public snapshots of the instances that run the monitors.
 	var (
-		probeSink   fleet.ProbeSink
-		probeRunner fleet.ProbeRunner
-		probeTarget fleet.ProbeTarget
+		probeSink    fleet.ProbeSink
+		probeRunner  fleet.ProbeRunner
+		probeTarget  fleet.ProbeTarget
+		entries      *fleet.StatusEntries
+		statusUptime fleet.StatusUptime
 	)
 	if d.uptime != nil {
 		probeSink, probeRunner, probeTarget = d.uptime, d.uptime.RemoteRunner(), d.uptime.RemoteRunner()
+		entries, statusUptime = fleet.NewStatusEntries(repo, d.now), d.uptime
 	}
 	ctrl = fleet.NewController(fleet.ControllerOptions{
 		Repo: repo, Identity: d.identity, Events: d.notify, Audit: d.audit, Now: d.now, Log: d.log,
 		Version: version.Version, Name: name, OfflineDelay: delay, Cache: cache, Probes: probeSink,
+		StatusEntries: entries, StatusUptime: statusUptime,
 		Shares: fleet.NewShareSource(fleet.ShareSourceOptions{
 			Notify: d.notify, Certs: d.certs, Proxy: d.proxy, Uptime: d.uptime, Repo: repo,
 			HostKeys: fleet.HostKeysFunc(d.proxy), Identity: d.identity, Log: d.log,
@@ -104,7 +110,7 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		Events: d.notify, Audit: d.audit, Now: d.now, Log: d.log, Version: version.Version, Name: name,
 		AdminUserID: func(ctx context.Context) (string, error) { return adminUserID(ctx, d.store) },
 		Health:      d.health, Shares: applier, OfflineDelay: delay, Notices: notices, MergeAllow: mergeAllow,
-		Probes: probeRunner,
+		Probes: probeRunner, StatusEntries: entries, StatusUptime: statusUptime,
 	})
 	// The fleet socket may get a connection before Run has loaded the membership.
 	if err := member.Load(ctx); err != nil {
@@ -134,8 +140,6 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	d.proxy.SetDeleteGuard(svc.ShareDeleteGuard)
 	if d.uptime != nil {
 		wireUptimeLocations(d.uptime, ctrl, svc)
-		// status pages that list monitors of other instances keep those entries in the fleet table
-		entries := fleet.NewStatusEntries(repo, d.now)
 		d.uptime.SetPageExtras(entries)
 		// entries of deleted pages or on a position a local row holds (left by a backup restore)
 		if n, err := entries.Cleanup(ctx); err != nil {
@@ -154,9 +158,14 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 }
 
 // fleetChangeHooks marks the cached lists that background work changes (no REST write sees these changes). The
-// hooks only mark; Notices.Mark never blocks.
-func fleetChangeHooks(n *fleet.Notices, up *uptime.Service, c *certs.Service, b *builds.Service, sc *scanner.Service, errs *errorlog.Service) {
-	up.SetOnChange(func() { n.Mark("list-uptime-monitors") })
+// hooks only mark; Notices.Mark never blocks. An uptime change also asks the controller for a status feed run
+// (statusChanged never blocks; it does nothing unless this instance is a controller).
+func fleetChangeHooks(n *fleet.Notices, statusChanged func(), up *uptime.Service, c *certs.Service, b *builds.Service,
+	sc *scanner.Service, errs *errorlog.Service) {
+	up.SetOnChange(func() {
+		n.Mark("list-uptime-monitors")
+		statusChanged()
+	})
 	c.SetOnChange(func() { n.Mark("list-certificates") })
 	b.SetOnChange(func() { n.Mark("list-builds") })
 	sc.SetOnChange(func() { n.Mark("list-scanner-blocks") })

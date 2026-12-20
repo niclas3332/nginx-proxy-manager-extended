@@ -756,6 +756,39 @@ func (r *Repo) UpdateStatusFeed(ctx context.Context, match, set StatusEntry, sna
 	return n > 0, err
 }
 
+// FeedEntry is a status entry with the history days of its page (what the status feeder reads).
+type FeedEntry struct {
+	StatusEntry
+	HistoryDays int
+}
+
+// FeedEntries returns every entry of an existing page with the page's history days, ordered by page and position;
+// Snapshot is left empty (the feeder never reads it). Without the tables there are none.
+func (r *Repo) FeedEntries(ctx context.Context) ([]FeedEntry, error) {
+	rows, err := r.s.DB.QueryContext(ctx, `SELECT e.page_id, e.position, e.instance_id, e.instance_name, e.monitor_id, e.monitor_name,
+       e.label, e.fetched_at, e.error, p.history_days
+FROM fleet_status_entries e JOIN status_pages p ON p.id = e.page_id
+ORDER BY e.page_id, e.position`)
+	if r.missing(ctx, err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []FeedEntry
+	for rows.Next() {
+		var f FeedEntry
+		e := &f.StatusEntry
+		if err := rows.Scan(&e.PageID, &e.Position, &e.InstanceID, &e.InstanceName, &e.MonitorID, &e.MonitorName, &e.Label,
+			&e.FetchedAt, &e.Error, &f.HistoryDays); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 // DeleteOrphanStatusEntries removes entries whose status page no longer exists and entries at a position a local
 // monitor row of the same page holds (both can be left by a backup restore, which keeps the fleet tables, or by a
 // page saved while the fleet role could not be read). It returns the number of removed rows; without the tables 0.

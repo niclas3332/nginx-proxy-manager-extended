@@ -83,6 +83,11 @@ type MemberOptions struct {
 	// Probes runs the checks of the controller's monitors (the uptime remote runner, also Shares' ProbeTarget): it runs
 	// while a controller connection is up, its results go out on the notice channel. nil = none.
 	Probes ProbeRunner
+	// StatusEntries holds the remote entries of this instance's status pages: the controller reads them and stores
+	// their feeds (GET /fleet/status-entries, PUT /fleet/status-feeds). nil = both answer 404.
+	StatusEntries *StatusEntries
+	// StatusUptime gives the public snapshots of this instance's monitors (POST /fleet/status-snapshot). nil = 404.
+	StatusUptime StatusUptime
 
 	OfflineDelay   time.Duration // before fleet.controller_offline; default 3 min
 	HeartbeatEvery time.Duration // peer heartbeats; default 15 s
@@ -197,6 +202,13 @@ func NewMember(o MemberOptions) *Member {
 	}
 	if o.Probes != nil {
 		m.mux.HandleFunc("POST /fleet/probes/check", m.probeCheck)
+	}
+	if o.StatusEntries != nil {
+		m.mux.HandleFunc("GET /fleet/status-entries", m.statusEntriesGet)
+		m.mux.HandleFunc("PUT /fleet/status-feeds", m.statusFeedsPut)
+	}
+	if o.StatusUptime != nil {
+		m.mux.HandleFunc("POST /fleet/status-snapshot", m.statusSnapshot)
 	}
 	return m
 }

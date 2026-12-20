@@ -526,7 +526,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	sitesSvc.SetBeforeDelete(buildsSvc.BeforeTargetDelete)
 	appsSvc.SetBeforeDelete(buildsSvc.BeforeTargetDelete)
 	appsSvc.SetBuildGuard(buildsSvc.CancelForMemory)
-	fleetChangeHooks(fleetSvc.Notices(), up, certsSvc, buildsSvc, scan, errs)
+	fleetChangeHooks(fleetSvc.Notices(), fleetSvc.StatusChanged, up, certsSvc, buildsSvc, scan, errs)
 	if err := buildsSvc.Load(ctx); err != nil {
 		log.Error("git builds: files could not be prepared", "dir", buildsDir, "error", err)
 	}

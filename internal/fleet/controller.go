@@ -109,6 +109,12 @@ type ControllerOptions struct {
 	// Probes takes the results of the checks the instances run for this controller's monitors (the uptime service);
 	// nil = results are dropped.
 	Probes ProbeSink
+	// StatusEntries holds the remote entries of this controller's status pages; with it the controller runs the status
+	// feed (statusfeed.go). nil = no feed.
+	StatusEntries *StatusEntries
+	// StatusUptime is the controller's uptime service for the feed: its monitor list and public snapshots. nil = its
+	// monitors cannot be listed on other instances' pages.
+	StatusUptime StatusUptime
 
 	OfflineDelay time.Duration // before fleet.instance_offline; default 3 min
 	BackoffMin   time.Duration // first reconnect delay; default 1 s
@@ -118,6 +124,8 @@ type ControllerOptions struct {
 	HelloTimeout time.Duration // wait for the first health report after connect; default 15 s
 	StableAfter  time.Duration // a connection up this long resets the reconnect backoff; default 30 s
 	ResyncEvery  time.Duration // peers push + reconcile again on a connected instance; default 10 min
+	// StatusEvery is the period of the status feed; default 60 s. StatusDebounce is the wait after a change; default 2 s.
+	StatusEvery, StatusDebounce time.Duration
 }
 
 // InstanceStatus is the live state of one instance.
@@ -146,7 +154,11 @@ type Controller struct {
 	delay   time.Duration
 	// shareTimer is the pending debounced reconcile of SharesChanged
 	shareTimer *time.Timer
-	wg         sync.WaitGroup // workers and background pushes; Add only under mu while running
+	// statusTimer is the pending debounced status feed run; statusRunning: a run is going on, statusAgain: one more
+	// run follows it
+	statusTimer                *time.Timer
+	statusRunning, statusAgain bool
+	wg                         sync.WaitGroup // workers and background pushes; Add only under mu while running
 
 	probeDrops  atomic.Int64 // result batches dropped since the last warning
 	probeDropAt atomic.Int64 // unix ms of the last warning
@@ -203,6 +215,8 @@ func NewController(o ControllerOptions) *Controller {
 	def(&o.HelloTimeout, defaultHelloTimeout)
 	def(&o.StableAfter, defaultStableAfter)
 	def(&o.ResyncEvery, defaultResyncEvery)
+	def(&o.StatusEvery, defaultStatusEvery)
+	def(&o.StatusDebounce, defaultStatusDebounce)
 
 	pc := &http.Client{}
 	if o.HTTPClient != nil {
@@ -271,15 +285,21 @@ func (c *Controller) Run(ctx context.Context) {
 
 	tracker := &outageTracker{window: ownOutageWindow}
 	t := time.NewTicker(c.o.TickEvery)
+	feed := time.NewTicker(c.o.StatusEvery)
 	for done := false; !done; {
 		select {
 		case <-ctx.Done():
 			done = true
 		case <-t.C:
 			c.tick(ctx, tracker)
+		case <-feed.C:
+			c.mu.Lock()
+			c.startStatusLocked()
+			c.mu.Unlock()
 		}
 	}
 	t.Stop()
+	feed.Stop()
 	c.mu.Lock()
 	c.running = false
 	c.mu.Unlock()
@@ -558,6 +578,7 @@ func (c *Controller) afterConnect(ctx context.Context, w *worker, id string, pus
 		c.mu.Lock()
 		w.syncFailed = failed
 		c.mu.Unlock()
+		c.StatusChanged() // its status pages and its monitors are fed again
 	}
 }
 
@@ -605,6 +626,9 @@ func (c *Controller) acceptNotices(ctx context.Context, conn *transport.Conn, id
 				}
 				if n.Type == NoticeChanged && len(n.Operations) > 0 {
 					c.refreshLists(id, n.Operations)
+					if statusOps(n.Operations) {
+						c.StatusChanged()
+					}
 					continue
 				}
 				if n.Type == NoticeProbeResults && len(n.Results) > 0 {
