@@ -770,7 +770,7 @@ func (r *Repo) loadPageMonitors(ctx context.Context, q hosts.DBTX, pages []Statu
 	for i, p := range pages {
 		idx[p.ID] = i
 	}
-	rows, err := q.QueryContext(ctx, "SELECT page_id, monitor_id, label FROM status_page_monitors ORDER BY page_id, position")
+	rows, err := q.QueryContext(ctx, "SELECT page_id, monitor_id, label, position FROM status_page_monitors ORDER BY page_id, position")
 	if err != nil {
 		return err
 	}
@@ -778,7 +778,7 @@ func (r *Repo) loadPageMonitors(ctx context.Context, q hosts.DBTX, pages []Statu
 	for rows.Next() {
 		var pid string
 		var m StatusPageMonitor
-		if err := rows.Scan(&pid, &m.MonitorID, &m.Label); err != nil {
+		if err := rows.Scan(&pid, &m.MonitorID, &m.Label, &m.pos); err != nil {
 			return err
 		}
 		if i, ok := idx[pid]; ok {
@@ -849,8 +849,13 @@ func pageConflict(err error) error {
 	return hosts.ErrNameTaken
 }
 
+// writePageMonitors writes the local entries of p at their index in p.Monitors (remote entries are stored through
+// PageExtras with their index).
 func (r *Repo) writePageMonitors(ctx context.Context, q hosts.DBTX, p *StatusPage) error {
 	for i, m := range p.Monitors {
+		if m.Remote() {
+			continue
+		}
 		if _, err := r.exec(ctx, q, "INSERT INTO status_page_monitors (page_id, monitor_id, label, position) VALUES (?, ?, ?, ?)", p.ID, m.MonitorID, m.Label, i); err != nil {
 			return err
 		}

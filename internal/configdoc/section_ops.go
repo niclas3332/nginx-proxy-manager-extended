@@ -147,6 +147,17 @@ func exportUptime(ctx context.Context, e *Exporter, d *Doc) error {
 		for _, x := range list {
 			pm, _ := x.(map[string]any)
 			entry := StatusPageMonitor{Label: opsStr(pm, "label")}
+			if opsStr(pm, "instance") != "" || opsStr(pm, "instance_name") != "" {
+				// a monitor of another instance travels by names (IDs are those of this fleet)
+				entry.Instance, entry.Monitor = opsStr(pm, "instance_name"), opsStr(pm, "monitor_name")
+				if entry.Instance == "" || entry.Monitor == "" {
+					d.Skipped = append(d.Skipped, fmt.Sprintf("status page %q: the entry %q of another instance is left out (the fleet controller has not resolved its names yet)",
+						page.Name, entry.Label))
+					continue
+				}
+				entries = append(entries, entry)
+				continue
+			}
 			mon, found := byID[opsStr(pm, "monitor_id")]
 			if managed := opsStr(mon, "managed"); found && managed != "" {
 				// a default check is named by its host and managed: its name is the host's and not unique
@@ -340,11 +351,17 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 		}
 		// entries holds the monitors of the page: the ID of a default check (resolved now; one that does not exist
 		// yet is left out with a warning) or the name of a monitor of your own
-		type entry struct{ id, name, label string }
+		type entry struct{ id, name, label, instance string }
 		var entries []entry
 		if sp.Monitors != nil {
 			for _, m := range *sp.Monitors {
 				switch {
+				case m.Instance != "" && (m.Monitor == "" || m.Host != "" || m.HostKey != "" || m.Managed != ""):
+					it.add(SeverityBlocking, "invalid_input", "A status page monitor of another instance names instance and monitor (its name on that instance) only.")
+				case m.Instance != "":
+					it.add(SeverityWarning, "remote_monitor_later",
+						"Monitor %q of instance %q is resolved by the fleet controller at its next status sync.", m.Monitor, m.Instance)
+					entries = append(entries, entry{name: m.Monitor, label: m.Label, instance: m.Instance})
 				case m.Monitor != "" && (m.Host != "" || m.HostKey != "" || m.Managed != ""):
 					it.add(SeverityBlocking, "invalid_input", "A status page monitor names either monitor or host and managed, not both.")
 				case m.Monitor != "":
@@ -363,7 +380,7 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 		if it.blocked() {
 			continue
 		}
-		cur := opsByName(pages, sp.Name)
+		cur := inputMonitors(opsByName(pages, sp.Name))
 		opsObject(p, it, "create-status-page", opUpdateStatusPage, cur, func() (map[string]any, error) {
 			body := opsBody(sp.Body, sp.Name)
 			// a reference field the document leaves out keeps the stored value (a new page: none)
@@ -377,6 +394,14 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 			if sp.Monitors != nil || cur == nil {
 				list := make([]any, 0, len(entries))
 				for _, e := range entries {
+					if e.instance != "" {
+						pm := map[string]any{"instance_name": e.instance, "monitor_name": e.name}
+						if e.label != "" {
+							pm["label"] = e.label
+						}
+						list = append(list, pm)
+						continue
+					}
 					id := e.id
 					if id == "" {
 						ids, err := opsResolve(p.Names, KindUptimeMonitor, []string{e.name})
@@ -397,6 +422,37 @@ func planUptime(ctx context.Context, p *Planner, d Doc) error {
 		}, opsRecordID(p.Names, KindStatusPage, sp.Name, "status_page"))
 	}
 	return nil
+}
+
+// inputMonitors returns the stored page sp with its monitors in the input form of update-status-page: monitor_id and
+// label, for a monitor of another instance its names (or instance and monitor_id while the names are not resolved),
+// so the comparison with the document and a kept monitor list never carry answer-only fields (fetched_at, error).
+func inputMonitors(sp map[string]any) map[string]any {
+	list, ok := sp["monitors"].([]any)
+	if !ok {
+		return sp
+	}
+	out := make([]any, 0, len(list))
+	for _, x := range list {
+		pm, _ := x.(map[string]any)
+		in := map[string]any{"label": pm["label"]}
+		switch {
+		case opsStr(pm, "instance") == "" && opsStr(pm, "instance_name") == "":
+			in["monitor_id"] = pm["monitor_id"]
+		case opsStr(pm, "instance_name") != "" && opsStr(pm, "monitor_name") != "":
+			in["instance_name"], in["monitor_name"] = pm["instance_name"], pm["monitor_name"]
+		default:
+			for _, k := range []string{"instance", "monitor_id", "instance_name", "monitor_name"} {
+				if v := opsStr(pm, k); v != "" {
+					in[k] = v
+				}
+			}
+		}
+		out = append(out, in)
+	}
+	sp = maps.Clone(sp)
+	sp["monitors"] = out
+	return sp
 }
 
 // statusManaged resolves a default check on a status page by its host and managed: the ID of the stored monitor, or

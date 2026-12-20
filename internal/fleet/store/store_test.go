@@ -30,7 +30,7 @@ func TestMigrateTwice(t *testing.T) {
 			t.Fatalf("migrate %d: %v", i, err)
 		}
 	}
-	for _, n := range []string{"fleet_instances", "fleet_copies", "fleet_cache", "fleet_shares", "fleet_goose_db_version"} {
+	for _, n := range []string{"fleet_instances", "fleet_copies", "fleet_cache", "fleet_shares", "fleet_status_entries", "fleet_goose_db_version"} {
 		var c int
 		if err := s.DB.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, n).Scan(&c); err != nil || c != 1 {
 			t.Fatalf("table %s missing (n=%d err=%v)", n, c, err)
@@ -149,6 +149,83 @@ func TestCacheRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, _ := r.ListCache(ctx); len(got) != 1 || got[0].InstanceID != "i2" {
+		t.Fatalf("after delete: %+v", got)
+	}
+}
+
+// Status entries: a replace keeps the feeder's data of an entry that names the same monitor, and UpdateStatusFeed
+// changes a row only while its identity is still the one the feeder read.
+func TestStatusEntries(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	if err := fleetstore.Migrate(ctx, s.DB, s.Dialect); err != nil {
+		t.Fatal(err)
+	}
+	r := fleetstore.NewRepo(s, time.Now)
+	replace := func(page string, list []fleetstore.StatusEntry) {
+		t.Helper()
+		tx, err := s.DB.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if err := r.ReplaceStatusEntries(ctx, tx, page, list); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace("p1", []fleetstore.StatusEntry{
+		{Position: 0, InstanceName: "berlin", MonitorName: "Shop", Label: "Shop"},
+		{Position: 2, InstanceID: "controller", MonitorID: "m-2", Label: "API"},
+	})
+	replace("p2", []fleetstore.StatusEntry{{Position: 1, InstanceName: "other", MonitorName: "X", Label: "X"}})
+	got, err := r.StatusEntries(ctx, []string{"p1"})
+	if err != nil || len(got) != 2 || got[0].PageID != "p1" || got[0].MonitorName != "Shop" || got[1].Position != 2 || got[1].MonitorID != "m-2" {
+		t.Fatalf("entries of p1: %+v %v", got, err)
+	}
+	if all, err := r.StatusEntries(ctx, nil); err != nil || len(all) != 3 {
+		t.Fatalf("all entries: %+v %v", all, err)
+	}
+
+	match := got[0]
+	set := match
+	set.InstanceID, set.MonitorID, set.Snapshot, set.FetchedAt = "i-1", "m-1", `{"state":"up"}`, 1000
+	if ok, err := r.UpdateStatusFeed(ctx, match, set, true); err != nil || !ok {
+		t.Fatalf("feed: %v %v", ok, err)
+	}
+	// the stored identity changed: a feed that read the old one changes nothing
+	if ok, err := r.UpdateStatusFeed(ctx, match, set, true); err != nil || ok {
+		t.Fatalf("feed with a stale identity: %v %v", ok, err)
+	}
+	fed := set
+	set.Error = "instance_offline"
+	if ok, err := r.UpdateStatusFeed(ctx, fed, set, false); err != nil || !ok {
+		t.Fatalf("feed without snapshot: %v %v", ok, err)
+	}
+	got, _ = r.StatusEntries(ctx, []string{"p1"})
+	if e := got[0]; e.InstanceID != "i-1" || e.Snapshot != `{"state":"up"}` || e.FetchedAt != 1000 || e.Error != "instance_offline" {
+		t.Fatalf("fed entry: %+v", e)
+	}
+
+	// saved again by names only (moved to position 1): the feeder's data stays
+	replace("p1", []fleetstore.StatusEntry{{Position: 1, InstanceName: "berlin", MonitorName: "Shop", Label: "Shop!"}})
+	got, _ = r.StatusEntries(ctx, []string{"p1"})
+	if len(got) != 1 || got[0].Position != 1 || got[0].InstanceID != "i-1" || got[0].MonitorID != "m-1" || got[0].FetchedAt != 1000 || got[0].Label != "Shop!" {
+		t.Fatalf("after a replace: %+v", got)
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DeleteStatusEntries(ctx, tx, "p1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.StatusEntries(ctx, []string{"p1", "p2"}); len(got) != 1 || got[0].PageID != "p2" {
 		t.Fatalf("after delete: %+v", got)
 	}
 }

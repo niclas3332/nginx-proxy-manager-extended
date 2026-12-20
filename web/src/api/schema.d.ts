@@ -9492,6 +9492,11 @@ export interface components {
             started_at: string;
         };
         PublicMonitorBody: {
+            /**
+             * Format: date-time
+             * @description A monitor of another instance whose data is older than 180 s: when it was fetched
+             */
+            data_from?: string;
             /** @description One per day of the instance time zone, oldest first */
             days: components["schemas"]["PublicDayBody"][] | null;
             label: string;
@@ -10471,7 +10476,7 @@ export interface components {
             history_days?: 30 | 60 | 90;
             /** @description A host of kind status that serves the page (one page per host). Empty: a draft that is not served. */
             host_id?: string;
-            /** @description Monitors shown, in display order. Visitors only see the label, the state and the uptime, never targets or errors. */
+            /** @description Monitors shown, in display order (at most 50, remote entries included). Visitors only see the label, the state and the uptime, never targets, instances or errors. A remote entry (instance or instance_name) lists a monitor of another instance of the fleet; the fleet controller feeds its public data, and outside a fleet it is refused (422 invalid_input). */
             monitors: components["schemas"]["StatusPageMonitorInputBody"][] | null;
             /** @example Public status */
             name: string;
@@ -10482,14 +10487,35 @@ export interface components {
             title: string;
         };
         StatusPageMonitorBody: {
+            /** @description Remote entry: the last problem of the fleet controller with it (instance_offline, instance_outdated, missing_scope, monitor_not_found, ambiguous_name, same_instance); the page keeps the last data */
+            error?: string;
+            /**
+             * Format: date-time
+             * @description Remote entry: when the fleet controller last fetched the monitor's public data; absent = never
+             */
+            fetched_at?: string;
+            /** @description Remote entry: the fleet controller's ID of the instance with the monitor, or controller */
+            instance?: string;
+            /** @description Remote entry: name of the instance with the monitor */
+            instance_name?: string;
             /** @description Name shown to visitors */
             label: string;
+            /** @description Monitor of this instance, or of the instance of a remote entry (empty until the fleet controller resolved it) */
             monitor_id: string;
+            /** @description Remote entry: name of the monitor on its instance */
+            monitor_name?: string;
         };
         StatusPageMonitorInputBody: {
-            /** @description Name shown to visitors. Default: the monitor name at save time. */
+            /** @description A monitor of another instance of the fleet (remote entry): the fleet controller's ID of the instance, or controller for a monitor on the controller (on the controller itself that is a monitor of this instance). Needs monitor_id. */
+            instance?: string;
+            /** @description Remote entry by names: the instance name; needs monitor_name. The fleet controller resolves names to IDs at its next status sync. */
+            instance_name?: string;
+            /** @description Name shown to visitors. Default: the monitor name at save time (monitor_name for a remote entry). */
             label?: string;
-            monitor_id: string;
+            /** @description A monitor of this instance; with instance: the monitor on that instance */
+            monitor_id?: string;
+            /** @description Remote entry by names: the monitor name on that instance */
+            monitor_name?: string;
         };
         StreamBody: {
             forward_host: string;

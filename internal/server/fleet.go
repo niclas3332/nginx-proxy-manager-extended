@@ -134,6 +134,8 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	d.proxy.SetDeleteGuard(svc.ShareDeleteGuard)
 	if d.uptime != nil {
 		wireUptimeLocations(d.uptime, ctrl, svc)
+		// status pages that list monitors of other instances keep those entries in the fleet table
+		d.uptime.SetPageExtras(fleet.NewStatusEntries(repo))
 	}
 
 	role, err := repo.Role(ctx)

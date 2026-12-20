@@ -100,6 +100,7 @@ type Service struct {
 	checks  []time.Time // times of the manual checks of the last minute
 
 	onCheckNow atomic.Pointer[func(monitorID string)]
+	extras     atomic.Pointer[PageExtras] // remote status page entries (fleet); nil = none
 
 	icmpOnce   sync.Once
 	icmpOK     bool
@@ -423,6 +424,9 @@ func pageDetails(p StatusPage) map[string]any {
 	ms := make([]map[string]string, len(p.Monitors))
 	for i, m := range p.Monitors {
 		ms[i] = map[string]string{"monitor_id": m.MonitorID, "label": m.Label}
+		if m.Remote() {
+			ms[i]["instance"], ms[i]["instance_name"], ms[i]["monitor_name"] = m.Instance, m.InstanceName, m.MonitorName
+		}
 	}
 	return map[string]any{
 		"id": p.ID, "name": p.Name, "host_id": p.HostID, "title": p.Title, "description": p.Description,
@@ -992,17 +996,105 @@ func (s *Service) UpdateSettings(ctx context.Context, a proxy.Actor, in Settings
 
 // ---- status pages ----
 
+// SetPageExtras sets the store of remote status page entries (the fleet). Without it, or while x.Enabled is false,
+// a page with a remote entry is refused and stored remote entries are left out.
+func (s *Service) SetPageExtras(x PageExtras) {
+	if x == nil {
+		s.extras.Store(nil)
+		return
+	}
+	s.extras.Store(&x)
+}
+
+// pageExtras returns the store of remote entries while it is enabled, else nil. It reads the database: never call
+// it inside a transaction.
+func (s *Service) pageExtras(ctx context.Context) PageExtras {
+	x := s.extras.Load()
+	if x == nil || !(*x).Enabled(ctx) {
+		return nil
+	}
+	return *x
+}
+
+// withRemote adds the stored remote entries to the pages at their positions.
+func (s *Service) withRemote(ctx context.Context, pages []StatusPage) error {
+	x := s.pageExtras(ctx)
+	if x == nil || len(pages) == 0 {
+		return nil
+	}
+	ids := make([]string, len(pages))
+	for i, p := range pages {
+		ids[i] = p.ID
+	}
+	remote, err := x.Load(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range pages {
+		list := remote[pages[i].ID]
+		if len(list) == 0 {
+			continue
+		}
+		for _, e := range list {
+			pages[i].Monitors = append(pages[i].Monitors, StatusPageMonitor{
+				MonitorID: e.MonitorID, Label: e.Label, Instance: e.Instance, InstanceName: e.InstanceName, MonitorName: e.MonitorName,
+				FetchedAt: e.FetchedAt, Error: e.Error, Snapshot: e.Snapshot, pos: e.Position,
+			})
+		}
+		slices.SortStableFunc(pages[i].Monitors, func(a, b StatusPageMonitor) int { return a.pos - b.pos })
+	}
+	return nil
+}
+
+// remoteEntries returns the remote entries of p with their index as position.
+func remoteEntries(p StatusPage) []RemoteEntry {
+	var out []RemoteEntry
+	for i, m := range p.Monitors {
+		if m.Remote() {
+			out = append(out, RemoteEntry{Position: i, Instance: m.Instance, InstanceName: m.InstanceName, MonitorID: m.MonitorID,
+				MonitorName: m.MonitorName, Label: m.Label})
+		}
+	}
+	return out
+}
+
 func (s *Service) ListStatusPages(ctx context.Context) ([]StatusPage, error) {
-	return s.repo.ListStatusPages(ctx, s.st.DB)
+	list, err := s.repo.ListStatusPages(ctx, s.st.DB)
+	if err != nil {
+		return nil, err
+	}
+	return list, s.withRemote(ctx, list)
 }
 
 func (s *Service) GetStatusPage(ctx context.Context, id string) (StatusPage, error) {
-	return s.repo.GetStatusPage(ctx, s.st.DB, id)
+	p, err := s.repo.GetStatusPage(ctx, s.st.DB, id)
+	if err != nil {
+		return StatusPage{}, err
+	}
+	pages := []StatusPage{p}
+	if err := s.withRemote(ctx, pages); err != nil {
+		return StatusPage{}, err
+	}
+	return pages[0], nil
 }
 
-// preparePage checks that every listed monitor exists, fills empty labels with the monitor name, validates the
-// page and requires its host (when set) to be a host of kind status. s.mu is held.
-func (s *Service) preparePage(ctx context.Context, in StatusPage) (StatusPage, error) {
+// statusPageByHost is StatusPageByHost with the remote entries.
+func (s *Service) statusPageByHost(ctx context.Context, hostID string) (StatusPage, error) {
+	p, err := s.repo.StatusPageByHost(ctx, s.st.DB, hostID)
+	if err != nil {
+		return StatusPage{}, err
+	}
+	pages := []StatusPage{p}
+	if err := s.withRemote(ctx, pages); err != nil {
+		return StatusPage{}, err
+	}
+	return pages[0], nil
+}
+
+// preparePage checks that every listed monitor of this instance exists, fills empty labels with the monitor name,
+// validates the page and requires its host (when set) to be a host of kind status. A remote entry needs the fleet
+// (x, the enabled PageExtras). s.mu is held.
+func (s *Service) preparePage(ctx context.Context, in StatusPage, x PageExtras) (StatusPage, error) {
 	p := in
 	p.Monitors = slices.Clone(in.Monitors)
 	list, err := s.repo.ListMonitors(ctx, s.st.DB)
@@ -1015,6 +1107,13 @@ func (s *Service) preparePage(ctx context.Context, in StatusPage) (StatusPage, e
 	}
 	for i := range p.Monitors {
 		m := &p.Monitors[i]
+		m.FetchedAt, m.Error, m.Snapshot = time.Time{}, "", nil // the feeder's data, never input
+		if m.Remote() {
+			if x == nil {
+				return StatusPage{}, invalid("monitors["+strconv.Itoa(i)+"].instance", "This instance is not part of a fleet.")
+			}
+			continue
+		}
 		name, ok := names[m.MonitorID]
 		if !ok {
 			return StatusPage{}, invalid("monitors["+strconv.Itoa(i)+"].monitor_id", "no monitor with this id")
@@ -1038,17 +1137,40 @@ func (s *Service) preparePage(ctx context.Context, in StatusPage) (StatusPage, e
 	return p, nil
 }
 
+// reread returns the stored page with its remote entries after a write (with the feeder's data a save kept); p when
+// that read fails.
+func (s *Service) reread(ctx context.Context, p StatusPage) StatusPage {
+	got, err := s.GetStatusPage(ctx, p.ID)
+	if err != nil {
+		return p
+	}
+	return got
+}
+
 // CreateStatusPage creates a page; a page without host is a draft.
 func (s *Service) CreateStatusPage(ctx context.Context, a proxy.Actor, in StatusPage, dryRun bool) (StatusPage, error) {
 	s.mu.Lock()
 	var p StatusPage
 	err := func() error {
+		x := s.pageExtras(ctx)
 		var err error
-		if p, err = s.preparePage(ctx, in); err != nil {
+		if p, err = s.preparePage(ctx, in, x); err != nil {
 			return err
 		}
 		p.ID = ""
-		return s.write(ctx, dryRun, func(tx *sql.Tx) error { return s.repo.CreateStatusPage(ctx, tx, &p) })
+		err = s.write(ctx, dryRun, func(tx *sql.Tx) error {
+			if err := s.repo.CreateStatusPage(ctx, tx, &p); err != nil {
+				return err
+			}
+			if x == nil {
+				return nil
+			}
+			return x.Save(ctx, tx, p.ID, remoteEntries(p))
+		})
+		if err == nil && !dryRun {
+			p = s.reread(ctx, p)
+		}
+		return err
 	}()
 	s.mu.Unlock()
 	if err != nil {
@@ -1065,14 +1187,27 @@ func (s *Service) UpdateStatusPage(ctx context.Context, a proxy.Actor, id string
 	var old, p StatusPage
 	err := func() error {
 		var err error
-		if old, err = s.repo.GetStatusPage(ctx, s.st.DB, id); err != nil {
+		if old, err = s.GetStatusPage(ctx, id); err != nil {
 			return err
 		}
-		if p, err = s.preparePage(ctx, in); err != nil {
+		x := s.pageExtras(ctx)
+		if p, err = s.preparePage(ctx, in, x); err != nil {
 			return err
 		}
 		p.ID = id
-		return s.write(ctx, dryRun, func(tx *sql.Tx) error { return s.repo.UpdateStatusPage(ctx, tx, &p) })
+		err = s.write(ctx, dryRun, func(tx *sql.Tx) error {
+			if err := s.repo.UpdateStatusPage(ctx, tx, &p); err != nil {
+				return err
+			}
+			if x == nil {
+				return nil
+			}
+			return x.Save(ctx, tx, p.ID, remoteEntries(p))
+		})
+		if err == nil && !dryRun {
+			p = s.reread(ctx, p)
+		}
+		return err
 	}()
 	s.mu.Unlock()
 	if err != nil {
@@ -1087,13 +1222,22 @@ func (s *Service) UpdateStatusPage(ctx context.Context, a proxy.Actor, id string
 func (s *Service) DeleteStatusPage(ctx context.Context, a proxy.Actor, id string, dryRun bool) (StatusPage, error) {
 	s.mu.Lock()
 	var old StatusPage
-	err := s.write(ctx, dryRun, func(tx *sql.Tx) error {
+	err := func() error {
 		var err error
-		if old, err = s.repo.GetStatusPage(ctx, tx, id); err != nil {
+		if old, err = s.GetStatusPage(ctx, id); err != nil {
 			return err
 		}
-		return s.repo.DeleteStatusPage(ctx, tx, id)
-	})
+		xs := s.pageExtras(ctx) // outside a fleet there are no remote rows (the fleet tables are dropped)
+		return s.write(ctx, dryRun, func(tx *sql.Tx) error {
+			if err := s.repo.DeleteStatusPage(ctx, tx, id); err != nil {
+				return err
+			}
+			if xs == nil {
+				return nil
+			}
+			return xs.Delete(ctx, tx, id)
+		})
+	}()
 	s.mu.Unlock()
 	if err != nil {
 		return StatusPage{}, err

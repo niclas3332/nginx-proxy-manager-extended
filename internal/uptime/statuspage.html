@@ -34,6 +34,7 @@ p{margin:0}
 .bars .down{background:var(--down)}
 .legend{display:flex;justify-content:space-between;gap:12px;font-size:12px;color:var(--muted)}
 .muted{color:var(--muted);font-size:14px}
+.from{color:var(--muted);font-size:13px;font-weight:400;margin-left:8px}
 footer{margin-top:32px;color:var(--muted);font-size:13px}
 </style>
 </head>
@@ -50,7 +51,7 @@ footer{margin-top:32px;color:var(--muted);font-size:13px}
 <ul class="list">
 {{- range .Monitors}}
 <li>
-<div class="row"><span class="name">{{.Label}}</span><span class="state {{.State}}">{{.StateText}}</span></div>
+<div class="row"><span class="name">{{.Label}}{{if .DataFrom}}<span class="from">{{.DataFrom}}</span>{{end}}</span><span class="state {{.State}}">{{.StateText}}</span></div>
 <div class="bars">
 {{- range .Bars}}<span class="{{.Class}}" role="img" title="{{.Text}}" aria-label="{{.Text}}"></span>{{end -}}
 </div>

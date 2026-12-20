@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	_ "embed"
 	"encoding/base64"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"html/template"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +39,8 @@ type PublicMonitor struct {
 	State  string      `json:"state"`  // up | down | unknown | paused
 	Uptime *float64    `json:"uptime"` // over history_days, null without checks
 	Days   []PublicDay `json:"days"`   // oldest first, one per local day
+	// DataFrom is set for a monitor of another instance whose data is older than 180 s: when it was fetched.
+	DataFrom *time.Time `json:"data_from,omitempty"`
 }
 
 // PublicDay is the uptime of one local day (YYYY-MM-DD); Uptime is null without checks.
@@ -61,6 +65,99 @@ type PublicPage struct {
 	HistoryDays int              `json:"history_days"`
 	Monitors    []PublicMonitor  `json:"monitors"`
 	Incidents   []PublicIncident `json:"incidents"` // last 14 days, newest first
+}
+
+// PublicSnapshot is the public data of one monitor, exactly what a status page shows of it: state, uptime and days
+// over the requested history days and the start and end of its incidents of the last 14 days (never targets, IDs,
+// errors or response times). The fleet's status feeder carries it to status pages on other instances.
+type PublicSnapshot struct {
+	State     string               `json:"state"`     // up | down | unknown | paused
+	Uptime    *float64             `json:"uptime"`    // null without checks
+	Days      []PublicDay          `json:"days"`      // oldest first, one per day of the source instance
+	Incidents []PublicIncidentTime `json:"incidents"` // newest first
+}
+
+// PublicIncidentTime is an incident of a PublicSnapshot; EndedAt is null while it is ongoing.
+type PublicIncidentTime struct {
+	StartedAt time.Time  `json:"started_at"`
+	EndedAt   *time.Time `json:"ended_at"`
+}
+
+const (
+	maxSnapshotDays      = 90
+	maxSnapshotIncidents = 50
+	// remoteStaleAfter: a remote entry whose data is older shows when it was fetched (data_from).
+	remoteStaleAfter = 180 * time.Second
+)
+
+// Clean returns p limited to valid public values (a snapshot from another instance is untrusted): a state outside
+// up/down/unknown/paused becomes unknown, a percentage outside 0..100 null, at most the last 90 days (all dropped
+// when a date is invalid or out of order) and the first 50 incidents (one without start or ending before it starts
+// is dropped).
+func (p PublicSnapshot) Clean() PublicSnapshot {
+	out := PublicSnapshot{State: "unknown", Uptime: cleanPct(p.Uptime), Days: []PublicDay{}, Incidents: []PublicIncidentTime{}}
+	switch p.State {
+	case "up", "down", "unknown", "paused":
+		out.State = p.State
+	}
+	days := p.Days
+	if len(days) > maxSnapshotDays {
+		days = days[len(days)-maxSnapshotDays:]
+	}
+	var prev time.Time
+	for _, d := range days {
+		t, err := time.Parse(time.DateOnly, d.Date)
+		if err != nil || t.Format(time.DateOnly) != d.Date || !t.After(prev) {
+			out.Days = []PublicDay{}
+			break
+		}
+		prev = t
+		out.Days = append(out.Days, PublicDay{Date: d.Date, Uptime: cleanPct(d.Uptime)})
+	}
+	for _, inc := range p.Incidents {
+		if len(out.Incidents) == maxSnapshotIncidents {
+			break
+		}
+		if inc.StartedAt.IsZero() || inc.EndedAt != nil && inc.EndedAt.Before(inc.StartedAt) {
+			continue
+		}
+		pi := PublicIncidentTime{StartedAt: inc.StartedAt.UTC()}
+		if inc.EndedAt != nil {
+			end := inc.EndedAt.UTC()
+			pi.EndedAt = &end
+		}
+		out.Incidents = append(out.Incidents, pi)
+	}
+	return out
+}
+
+// cleanPct returns v rounded down to two decimals, or nil when it is not a percentage.
+func cleanPct(v *float64) *float64 {
+	if v == nil || math.IsNaN(*v) || *v < 0 || *v > 100 {
+		return nil
+	}
+	x := math.Floor(*v*100) / 100
+	return &x
+}
+
+// RemoteEntry is a status page entry that lists a monitor of another instance, as PageExtras stores it. Position is
+// its index on the page.
+type RemoteEntry struct {
+	Position                                              int
+	Instance, InstanceName, MonitorID, MonitorName, Label string
+	Snapshot                                              *PublicSnapshot // nil: never fetched
+	FetchedAt                                             time.Time
+	Error                                                 string
+}
+
+// PageExtras stores the remote entries of status pages (the fleet). Enabled reports whether this instance is in a
+// fleet; it reads the database and is never called inside a transaction. Save replaces and Delete removes the remote
+// entries of a page inside the transaction that writes the page; Load returns them per page ID.
+type PageExtras interface {
+	Enabled(ctx context.Context) bool
+	Save(ctx context.Context, tx *sql.Tx, pageID string, list []RemoteEntry) error
+	Delete(ctx context.Context, tx *sql.Tx, pageID string) error
+	Load(ctx context.Context, pageIDs []string) (map[string][]RemoteEntry, error)
 }
 
 //go:embed statuspage.html
@@ -110,7 +207,7 @@ func uptimePct(checks, down int) float64 {
 
 // PublicView builds the public view of a status page from the current monitor states and the hourly rows.
 func (s *Service) PublicView(ctx context.Context, pageID string) (PublicPage, error) {
-	p, err := s.repo.GetStatusPage(ctx, s.st.DB, pageID)
+	p, err := s.GetStatusPage(ctx, pageID)
 	if err != nil {
 		return PublicPage{}, err
 	}
@@ -131,67 +228,51 @@ func (s *Service) publicView(ctx context.Context, p StatusPage) (PublicPage, err
 	for _, m := range list {
 		byID[m.ID] = m
 	}
-	var (
-		monitors []Monitor
-		labels   = map[string]string{}
-	)
+	var local []Monitor
 	for _, pm := range p.Monitors {
-		if m, ok := byID[pm.MonitorID]; ok {
-			monitors = append(monitors, m)
-			labels[m.ID] = pm.Label
+		if m, ok := byID[pm.MonitorID]; ok && !pm.Remote() {
+			local = append(local, m)
 		}
 	}
-	views, err := s.overlay(ctx, monitors)
+	views, err := s.overlay(ctx, local)
 	if err != nil {
 		return PublicPage{}, err
 	}
-	if p.HidePaused {
-		// Paused now (also by a disabled host): left out with their incidents.
-		kept := views[:0]
-		for _, v := range views {
-			if publicState(v) != "paused" {
-				kept = append(kept, v)
-			}
-		}
-		views = kept
+	snaps, err := s.snapshotsOf(ctx, views, p.HistoryDays, now)
+	if err != nil {
+		return PublicPage{}, err
 	}
 
-	l := now.In(time.Local)
-	first := time.Date(l.Year(), l.Month(), l.Day()-(p.HistoryDays-1), 0, 0, 0, 0, time.Local)
-	ids := make([]string, len(views))
+	cutoff := now.Add(-incidentLookback)
 	up, down := 0, 0
-	for i, v := range views {
-		ids[i] = v.ID
-		buckets, err := s.repo.History(ctx, s.st.DB, v.ID, first, now, true, time.Local)
-		if err != nil {
-			return PublicPage{}, err
+	for _, pm := range p.Monitors {
+		var (
+			snap PublicSnapshot
+			from *time.Time
+		)
+		if pm.Remote() {
+			snap, from = remotePublic(pm, p.HistoryDays, now)
+		} else if v, ok := snaps[pm.MonitorID]; ok {
+			snap = v
+		} else {
+			continue // deleted meanwhile
 		}
-		byDay := make(map[string]Bucket, len(buckets))
-		for _, b := range buckets {
-			byDay[b.Start.Format(time.DateOnly)] = b
+		if p.HidePaused && snap.State == "paused" {
+			continue // paused now (also by a disabled host): left out with its incidents
 		}
-		pm := PublicMonitor{Label: labels[v.ID], State: publicState(v), Days: make([]PublicDay, 0, p.HistoryDays)}
-		checks, downs := 0, 0
-		for d := range p.HistoryDays {
-			day := PublicDay{Date: time.Date(first.Year(), first.Month(), first.Day()+d, 0, 0, 0, 0, time.Local).Format(time.DateOnly)}
-			if b, ok := byDay[day.Date]; ok && b.Checks > 0 {
-				u := uptimePct(b.Checks, b.Down)
-				day.Uptime = &u
-				checks, downs = checks+b.Checks, downs+b.Down
-			}
-			pm.Days = append(pm.Days, day)
-		}
-		if checks > 0 {
-			u := uptimePct(checks, downs)
-			pm.Uptime = &u
-		}
-		switch pm.State {
+		out.Monitors = append(out.Monitors, PublicMonitor{Label: pm.Label, State: snap.State, Uptime: snap.Uptime, Days: snap.Days, DataFrom: from})
+		switch snap.State {
 		case "up":
 			up++
 		case "down":
 			down++
 		}
-		out.Monitors = append(out.Monitors, pm)
+		for _, inc := range snap.Incidents {
+			if inc.EndedAt != nil && inc.EndedAt.Before(cutoff) {
+				continue
+			}
+			out.Incidents = append(out.Incidents, PublicIncident{Label: pm.Label, StartedAt: inc.StartedAt, EndedAt: inc.EndedAt})
+		}
 	}
 	switch {
 	case down == 0:
@@ -201,24 +282,155 @@ func (s *Service) publicView(ctx context.Context, p StatusPage) (PublicPage, err
 	default:
 		out.Overall = "degraded"
 	}
+	slices.SortStableFunc(out.Incidents, func(a, b PublicIncident) int { return b.StartedAt.Compare(a.StartedAt) })
+	return out, nil
+}
+
+// historyStart is the first local day of a history of days days ending today.
+func historyStart(now time.Time, days int) time.Time {
+	l := now.In(time.Local)
+	return time.Date(l.Year(), l.Month(), l.Day()-(days-1), 0, 0, 0, 0, time.Local)
+}
+
+// snapshotsOf builds the public snapshot of every view: state, uptime and one day per local day over historyDays,
+// and its incidents of the last 14 days (newest first).
+func (s *Service) snapshotsOf(ctx context.Context, views []MonitorView, historyDays int, now time.Time) (map[string]PublicSnapshot, error) {
+	out := make(map[string]PublicSnapshot, len(views))
+	if len(views) == 0 {
+		return out, nil
+	}
+	first := historyStart(now, historyDays)
+	ids := make([]string, len(views))
+	for i, v := range views {
+		ids[i] = v.ID
+		buckets, err := s.repo.History(ctx, s.st.DB, v.ID, first, now, true, time.Local)
+		if err != nil {
+			return nil, err
+		}
+		byDay := make(map[string]Bucket, len(buckets))
+		for _, b := range buckets {
+			byDay[b.Start.Format(time.DateOnly)] = b
+		}
+		snap := PublicSnapshot{State: publicState(v), Days: make([]PublicDay, 0, historyDays), Incidents: []PublicIncidentTime{}}
+		checks, downs := 0, 0
+		for d := range historyDays {
+			day := PublicDay{Date: time.Date(first.Year(), first.Month(), first.Day()+d, 0, 0, 0, 0, time.Local).Format(time.DateOnly)}
+			if b, ok := byDay[day.Date]; ok && b.Checks > 0 {
+				u := uptimePct(b.Checks, b.Down)
+				day.Uptime = &u
+				checks, downs = checks+b.Checks, downs+b.Down
+			}
+			snap.Days = append(snap.Days, day)
+		}
+		if checks > 0 {
+			u := uptimePct(checks, downs)
+			snap.Uptime = &u
+		}
+		out[v.ID] = snap
+	}
 
 	incs, err := s.repo.ListIncidents(ctx, s.st.DB, IncidentFilter{MonitorIDs: ids, Limit: maxListLimit})
 	if err != nil {
-		return PublicPage{}, err
+		return nil, err
 	}
 	cutoff := now.Add(-incidentLookback)
 	for _, inc := range incs {
-		if !inc.EndedAt.IsZero() && inc.EndedAt.Before(cutoff) {
+		snap, ok := out[inc.MonitorID]
+		if !ok || !inc.EndedAt.IsZero() && inc.EndedAt.Before(cutoff) {
 			continue
 		}
-		pi := PublicIncident{Label: labels[inc.MonitorID], StartedAt: inc.StartedAt.UTC()}
+		pi := PublicIncidentTime{StartedAt: inc.StartedAt.UTC()}
 		if !inc.EndedAt.IsZero() {
 			end := inc.EndedAt.UTC()
 			pi.EndedAt = &end
 		}
-		out.Incidents = append(out.Incidents, pi)
+		snap.Incidents = append(snap.Incidents, pi)
+		out[inc.MonitorID] = snap
 	}
 	return out, nil
+}
+
+// PublicSnapshots returns the public snapshot of each listed monitor that exists (unknown IDs are left out of the
+// map), with historyDays (30, 60 or 90) days. The fleet's status feeder asks for them.
+func (s *Service) PublicSnapshots(ctx context.Context, ids []string, historyDays int) (map[string]PublicSnapshot, error) {
+	if historyDays != 30 && historyDays != 60 && historyDays != 90 {
+		return nil, invalid("history_days", "must be 30, 60 or 90")
+	}
+	list, err := s.repo.ListMonitors(ctx, s.st.DB)
+	if err != nil {
+		return nil, err
+	}
+	want := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		want[id] = true
+	}
+	var pick []Monitor
+	for _, m := range list {
+		if want[m.ID] {
+			pick = append(pick, m)
+		}
+	}
+	views, err := s.overlay(ctx, pick)
+	if err != nil {
+		return nil, err
+	}
+	snaps, err := s.snapshotsOf(ctx, views, historyDays, s.now())
+	if err != nil {
+		return nil, err
+	}
+	for id, snap := range snaps {
+		snaps[id] = snap.Clean()
+	}
+	return snaps, nil
+}
+
+// remotePublic is the public data of a remote entry on a page of historyDays days: the stored snapshot (cleaned)
+// with its last historyDays days, padded with days without data at the front, and the fetch time when it is older
+// than 180 s. A trimmed snapshot gets the mean of its shown days as uptime (its own covers more days). Never
+// fetched: unknown without data.
+func remotePublic(pm StatusPageMonitor, historyDays int, now time.Time) (PublicSnapshot, *time.Time) {
+	if pm.Snapshot == nil || pm.FetchedAt.IsZero() {
+		first := historyStart(now, historyDays)
+		snap := PublicSnapshot{State: "unknown", Days: make([]PublicDay, 0, historyDays), Incidents: []PublicIncidentTime{}}
+		for d := range historyDays {
+			snap.Days = append(snap.Days, PublicDay{Date: time.Date(first.Year(), first.Month(), first.Day()+d, 0, 0, 0, 0, time.Local).Format(time.DateOnly)})
+		}
+		return snap, nil
+	}
+	snap := pm.Snapshot.Clean()
+	if len(snap.Days) > historyDays {
+		snap.Days = snap.Days[len(snap.Days)-historyDays:]
+		sum, n := 0.0, 0
+		for _, d := range snap.Days {
+			if d.Uptime != nil {
+				sum, n = sum+*d.Uptime, n+1
+			}
+		}
+		snap.Uptime = nil
+		if n > 0 {
+			snap.Uptime = cleanPct(new(sum / float64(n)))
+		}
+	}
+	if pad := historyDays - len(snap.Days); pad > 0 {
+		var first time.Time
+		if len(snap.Days) > 0 {
+			t, _ := time.Parse(time.DateOnly, snap.Days[0].Date) // checked by Clean
+			first = t.AddDate(0, 0, -pad)
+		} else {
+			first = historyStart(now, historyDays)
+		}
+		days := make([]PublicDay, 0, historyDays)
+		for d := range pad {
+			days = append(days, PublicDay{Date: time.Date(first.Year(), first.Month(), first.Day()+d, 0, 0, 0, 0, first.Location()).Format(time.DateOnly)})
+		}
+		snap.Days = append(days, snap.Days...)
+	}
+	var from *time.Time
+	if now.Sub(pm.FetchedAt) > remoteStaleAfter {
+		t := pm.FetchedAt.UTC()
+		from = &t
+	}
+	return snap, from
 }
 
 // ---- HTML ----
@@ -227,6 +439,7 @@ type htmlBar struct{ Class, Text string }
 
 type htmlMonitor struct {
 	Label, State, StateText, UptimeText string
+	DataFrom                            string // "data from 14:03 UTC" for older data of another instance
 	Bars                                []htmlBar
 }
 
@@ -277,6 +490,13 @@ func renderStatusHTML(p PublicPage) ([]byte, error) {
 		hm := htmlMonitor{Label: m.Label, State: m.State, StateText: stateText[m.State], UptimeText: "no data"}
 		if m.Uptime != nil {
 			hm.UptimeText = fmt.Sprintf("%.2f %% uptime", *m.Uptime)
+		}
+		if m.DataFrom != nil {
+			from, layout := m.DataFrom.UTC(), "15:04 UTC"
+			if from.Format(time.DateOnly) != p.UpdatedAt.UTC().Format(time.DateOnly) {
+				layout = statusTimeFormat
+			}
+			hm.DataFrom = "data from " + from.Format(layout)
 		}
 		for _, d := range m.Days {
 			b := htmlBar{Class: "none", Text: d.Date + ": no data"}
@@ -371,7 +591,7 @@ func (s *Service) snapshot(ctx context.Context, c *statusCache, hostID string) (
 }
 
 func (s *Service) loadSnapshot(ctx context.Context, hostID string) (bool, []byte, []byte, error) {
-	p, err := s.repo.StatusPageByHost(ctx, s.st.DB, hostID)
+	p, err := s.statusPageByHost(ctx, hostID)
 	if errors.Is(err, hosts.ErrNotFound) {
 		return false, nil, nil, nil
 	}

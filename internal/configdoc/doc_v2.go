@@ -97,13 +97,16 @@ type StatusPage struct {
 // StatusPageMonitor is one monitor of a status page: a monitor of your own by Monitor (its name), or a default check
 // by Host and Managed (http, tcp or passive). A default check that does not exist yet (npme creates it after its
 // host) is left out of the page with the warning managed_monitor_later. HostKey tells apart hosts with the same name
-// (see Monitor).
+// (see Monitor). With Instance (the name of another instance of the fleet) Monitor names a monitor on that instance:
+// the fleet controller resolves both at its next status sync (warning remote_monitor_later); outside a fleet the
+// page is blocked.
 type StatusPageMonitor struct {
-	Monitor string `yaml:"monitor,omitempty"`
-	Host    string `yaml:"host,omitempty"`
-	HostKey string `yaml:"host_key,omitempty"`
-	Managed string `yaml:"managed,omitempty"`
-	Label   string `yaml:"label,omitempty"`
+	Instance string `yaml:"instance,omitempty"`
+	Monitor  string `yaml:"monitor,omitempty"`
+	Host     string `yaml:"host,omitempty"`
+	HostKey  string `yaml:"host_key,omitempty"`
+	Managed  string `yaml:"managed,omitempty"`
+	Label    string `yaml:"label,omitempty"`
 }
 
 // SiteRef is the site config of a host of kind site (the hosting section fills it).

@@ -5,6 +5,7 @@
 package fleetstore
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"embed"
@@ -13,6 +14,7 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,7 +35,7 @@ const gooseTable = "fleet_goose_db_version"
 var ErrNotFound = errors.New("not found")
 
 // Tables are the fleet tables, children first (DropTables drops them in this order).
-var Tables = []string{"fleet_shares", "fleet_cache", "fleet_copies", "fleet_instances", gooseTable}
+var Tables = []string{"fleet_status_entries", "fleet_shares", "fleet_cache", "fleet_copies", "fleet_instances", gooseTable}
 
 // Migrate applies the fleet migrations (creates the tables). It is safe to call again.
 func Migrate(ctx context.Context, db *sql.DB, d config.DBDriver) error {
@@ -603,4 +605,153 @@ func (r *Repo) DropShareInstance(ctx context.Context, instanceID string) error {
 		}
 	}
 	return nil
+}
+
+// StatusEntry is one entry of a status page on this instance that lists a monitor of another instance (the
+// controller, InstanceID "controller", or another managed instance). Label is what visitors see; Snapshot is the
+// JSON of the monitor's public snapshot (uptime.PublicSnapshot) as the status feeder stored it, FetchedAt (unix ms,
+// 0 = never) when the feeder fetched it and Error the feeder's last problem code ("" = none).
+type StatusEntry struct {
+	PageID                                           string
+	Position                                         int
+	InstanceID, InstanceName, MonitorID, MonitorName string
+	Label, Snapshot                                  string
+	FetchedAt                                        int64
+	Error                                            string
+}
+
+const statusEntryCols = "page_id, position, instance_id, instance_name, monitor_id, monitor_name, label, snapshot, fetched_at, error"
+
+func scanStatusEntry(sc interface{ Scan(...any) error }) (StatusEntry, error) {
+	var e StatusEntry
+	err := sc.Scan(&e.PageID, &e.Position, &e.InstanceID, &e.InstanceName, &e.MonitorID, &e.MonitorName, &e.Label, &e.Snapshot,
+		&e.FetchedAt, &e.Error)
+	return e, err
+}
+
+// StatusEntries returns the entries of the pages ordered by page and position; nil pageIDs = every page, an empty
+// list none. Without the tables (role off) there are none.
+func (r *Repo) StatusEntries(ctx context.Context, pageIDs []string) ([]StatusEntry, error) {
+	if pageIDs != nil && len(pageIDs) == 0 {
+		return nil, nil
+	}
+	q, args := "SELECT "+statusEntryCols+" FROM fleet_status_entries", []any{}
+	if pageIDs != nil {
+		q += " WHERE page_id IN (" + strings.TrimSuffix(strings.Repeat("?, ", len(pageIDs)), ", ") + ")"
+		for _, id := range pageIDs {
+			args = append(args, id)
+		}
+	}
+	rows, err := r.s.DB.QueryContext(ctx, r.s.Rebind(q+" ORDER BY page_id, position"), args...)
+	if r.missing(ctx, err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []StatusEntry
+	for rows.Next() {
+		e, err := scanStatusEntry(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// sameTarget reports whether the new entry n names the monitor of the stored row o: by instance ID when n has one,
+// else by instance name, and by monitor ID when n has one, else by monitor name.
+func sameTarget(n, o StatusEntry) bool {
+	inst := n.InstanceID == o.InstanceID
+	if n.InstanceID == "" {
+		inst = n.InstanceName != "" && n.InstanceName == o.InstanceName
+	}
+	mon := n.MonitorID == o.MonitorID
+	if n.MonitorID == "" {
+		mon = n.MonitorName != "" && n.MonitorName == o.MonitorName
+	}
+	return inst && mon
+}
+
+// ReplaceStatusEntries replaces every entry of the page with list inside tx (PageID of the entries is set to pageID).
+// An entry without snapshot that names the monitor of a stored row (see sameTarget; each row once) keeps that row's
+// snapshot, fetched_at and error and fills its empty IDs and names from it, so saving a page again does not drop
+// the data the feeder stored.
+func (r *Repo) ReplaceStatusEntries(ctx context.Context, tx *sql.Tx, pageID string, list []StatusEntry) error {
+	rows, err := tx.QueryContext(ctx, r.s.Rebind("SELECT "+statusEntryCols+" FROM fleet_status_entries WHERE page_id = ? ORDER BY position"), pageID)
+	if err != nil {
+		return err
+	}
+	var old []StatusEntry
+	for rows.Next() {
+		e, err := scanStatusEntry(rows)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		old = append(old, e)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	if err := r.DeleteStatusEntries(ctx, tx, pageID); err != nil {
+		return err
+	}
+	used := make([]bool, len(old))
+	for _, e := range list {
+		e.PageID = pageID
+		if e.Snapshot == "" && e.FetchedAt == 0 {
+			for i, o := range old {
+				if used[i] || !sameTarget(e, o) {
+					continue
+				}
+				used[i] = true
+				e.Snapshot, e.FetchedAt, e.Error = o.Snapshot, o.FetchedAt, o.Error
+				e.InstanceID = cmp.Or(e.InstanceID, o.InstanceID)
+				e.InstanceName = cmp.Or(e.InstanceName, o.InstanceName)
+				e.MonitorID = cmp.Or(e.MonitorID, o.MonitorID)
+				e.MonitorName = cmp.Or(e.MonitorName, o.MonitorName)
+				break
+			}
+		}
+		if _, err := tx.ExecContext(ctx, r.s.Rebind("INSERT INTO fleet_status_entries ("+statusEntryCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+			e.PageID, e.Position, e.InstanceID, e.InstanceName, e.MonitorID, e.MonitorName, e.Label, e.Snapshot, e.FetchedAt, e.Error); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DeleteStatusEntries removes every entry of the page inside tx.
+func (r *Repo) DeleteStatusEntries(ctx context.Context, tx *sql.Tx, pageID string) error {
+	_, err := tx.ExecContext(ctx, r.s.Rebind("DELETE FROM fleet_status_entries WHERE page_id = ?"), pageID)
+	return err
+}
+
+// UpdateStatusFeed stores what the status feeder found for one entry: the identity fields and the error of set and,
+// with snapshot, also set.Snapshot and set.FetchedAt (else both stay). It changes the row only while page, position
+// and the four stored identity fields still equal match, so an entry edited since the feeder read it is never
+// overwritten; the bool reports whether a row changed. Without the tables nothing changes.
+func (r *Repo) UpdateStatusFeed(ctx context.Context, match, set StatusEntry, snapshot bool) (bool, error) {
+	q := "UPDATE fleet_status_entries SET instance_id = ?, instance_name = ?, monitor_id = ?, monitor_name = ?, error = ?"
+	args := []any{set.InstanceID, set.InstanceName, set.MonitorID, set.MonitorName, set.Error}
+	if snapshot {
+		q += ", snapshot = ?, fetched_at = ?"
+		args = append(args, set.Snapshot, set.FetchedAt)
+	}
+	q += " WHERE page_id = ? AND position = ? AND instance_id = ? AND instance_name = ? AND monitor_id = ? AND monitor_name = ?"
+	args = append(args, match.PageID, match.Position, match.InstanceID, match.InstanceName, match.MonitorID, match.MonitorName)
+	res, err := r.s.DB.ExecContext(ctx, r.s.Rebind(q), args...)
+	if r.missing(ctx, err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }

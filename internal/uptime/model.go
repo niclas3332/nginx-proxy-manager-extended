@@ -230,7 +230,24 @@ type StatusPage struct {
 	CreatedAt, UpdatedAt                 time.Time
 }
 
-type StatusPageMonitor struct{ MonitorID, Label string }
+// StatusPageMonitor is one entry of a status page: a monitor of this instance (MonitorID) or, with Instance or
+// InstanceName set, a monitor of another instance of the fleet (a remote entry, stored through PageExtras).
+// Instance is the controller's ID of that instance or "controller" for a monitor on the controller; a remote entry
+// names its monitor by Instance + MonitorID or by InstanceName + MonitorName (the status feeder of the controller
+// resolves the rest). FetchedAt, Error and Snapshot are the feeder's data of a remote entry (read only).
+type StatusPageMonitor struct {
+	MonitorID, Label                    string
+	Instance, InstanceName, MonitorName string
+
+	FetchedAt time.Time       // remote: when the feeder fetched Snapshot; zero = never
+	Error     string          // remote: the feeder's last problem code
+	Snapshot  *PublicSnapshot // remote: the last public data of the monitor; nil = never fetched
+
+	pos int // stored position (merges local and remote entries)
+}
+
+// Remote reports whether the entry lists a monitor of another instance.
+func (m StatusPageMonitor) Remote() bool { return m.Instance != "" || m.InstanceName != "" }
 
 // DefaultMonitor returns a monitor of type t with every default of Ruling 3 set, including the booleans that
 // default to true (a zero bool cannot tell "unset" from "off", so Normalize leaves bools alone).
@@ -976,6 +993,14 @@ func (p *StatusPage) Normalize() error {
 	for i := range p.Monitors {
 		f := "monitors[" + strconv.Itoa(i) + "]"
 		m := &p.Monitors[i]
+		m.Label = strings.Trim(m.Label, " ")
+		if m.Remote() {
+			if err := m.normalizeRemote(f, seen); err != nil {
+				return err
+			}
+			continue
+		}
+		m.MonitorName = ""
 		if err := plainText(f+".monitor_id", m.MonitorID); err != nil {
 			return err
 		}
@@ -986,10 +1011,59 @@ func (p *StatusPage) Normalize() error {
 			return invalid(f+".monitor_id", "is listed twice")
 		}
 		seen[m.MonitorID] = true
-		m.Label = strings.Trim(m.Label, " ")
 		if err := label(f+".label", m.Label); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// normalizeRemote validates a remote entry f: Instance and MonitorID are IDs, the names labels, and it needs
+// Instance + MonitorID or InstanceName + MonitorName. An empty label becomes the monitor name. seen catches an entry
+// that names a monitor twice.
+func (m *StatusPageMonitor) normalizeRemote(f string, seen map[string]bool) error {
+	m.InstanceName, m.MonitorName = strings.Trim(m.InstanceName, " "), strings.Trim(m.MonitorName, " ")
+	for _, x := range []struct{ field, v string }{{".instance", m.Instance}, {".monitor_id", m.MonitorID}} {
+		if x.v == "" {
+			continue
+		}
+		if err := plainText(f+x.field, x.v); err != nil {
+			return err
+		}
+		if err := validID(f+x.field, x.v); err != nil {
+			return err
+		}
+	}
+	for _, x := range []struct{ field, v string }{{".instance_name", m.InstanceName}, {".monitor_name", m.MonitorName}} {
+		if x.v == "" {
+			continue
+		}
+		if err := label(f+x.field, x.v); err != nil {
+			return err
+		}
+	}
+	byID, byName := m.Instance != "" && m.MonitorID != "", m.InstanceName != "" && m.MonitorName != ""
+	if !byID && !byName {
+		return invalid(f, "a monitor of another instance needs instance and monitor_id, or instance_name and monitor_name")
+	}
+	var keys []string
+	if byID {
+		keys = append(keys, "id\x00"+m.Instance+"\x00"+m.MonitorID)
+	}
+	if byName {
+		keys = append(keys, "name\x00"+m.InstanceName+"\x00"+m.MonitorName)
+	}
+	for _, key := range keys {
+		if seen[key] {
+			return invalid(f, "is listed twice")
+		}
+		seen[key] = true
+	}
+	if m.Label == "" {
+		m.Label = m.MonitorName
+	}
+	if m.Label == "" {
+		return invalid(f+".label", "needs a label or monitor_name")
+	}
+	return label(f+".label", m.Label)
 }

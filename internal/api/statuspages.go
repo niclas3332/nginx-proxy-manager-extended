@@ -3,24 +3,34 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 )
 
 // ---- bodies ----
 
 type statusPageMonitorBody struct {
-	MonitorID string `json:"monitor_id"`
-	Label     string `json:"label" doc:"Name shown to visitors"`
+	MonitorID    string     `json:"monitor_id" doc:"Monitor of this instance, or of the instance of a remote entry (empty until the fleet controller resolved it)"`
+	Label        string     `json:"label" doc:"Name shown to visitors"`
+	Instance     string     `json:"instance,omitempty" doc:"Remote entry: the fleet controller's ID of the instance with the monitor, or controller"`
+	InstanceName string     `json:"instance_name,omitempty" doc:"Remote entry: name of the instance with the monitor"`
+	MonitorName  string     `json:"monitor_name,omitempty" doc:"Remote entry: name of the monitor on its instance"`
+	FetchedAt    *time.Time `json:"fetched_at,omitempty" doc:"Remote entry: when the fleet controller last fetched the monitor's public data; absent = never"`
+	Error        string     `json:"error,omitempty" doc:"Remote entry: the last problem of the fleet controller with it (instance_offline, instance_outdated, missing_scope, monitor_not_found, ambiguous_name, same_instance); the page keeps the last data"`
 }
 
 type statusPageMonitorInputBody struct {
-	MonitorID string `json:"monitor_id" maxLength:"64"`
-	Label     string `json:"label,omitempty" maxLength:"100" doc:"Name shown to visitors. Default: the monitor name at save time."`
+	MonitorID    string `json:"monitor_id,omitempty" maxLength:"64" doc:"A monitor of this instance; with instance: the monitor on that instance"`
+	Label        string `json:"label,omitempty" maxLength:"100" doc:"Name shown to visitors. Default: the monitor name at save time (monitor_name for a remote entry)."`
+	Instance     string `json:"instance,omitempty" maxLength:"64" doc:"A monitor of another instance of the fleet (remote entry): the fleet controller's ID of the instance, or controller for a monitor on the controller (on the controller itself that is a monitor of this instance). Needs monitor_id."`
+	InstanceName string `json:"instance_name,omitempty" maxLength:"100" doc:"Remote entry by names: the instance name; needs monitor_name. The fleet controller resolves names to IDs at its next status sync."`
+	MonitorName  string `json:"monitor_name,omitempty" maxLength:"100" doc:"Remote entry by names: the monitor name on that instance"`
 }
 
 type statusPageBody struct {
@@ -43,14 +53,15 @@ type statusPageInputBody struct {
 	Description string                       `json:"description,omitempty" maxLength:"1000" doc:"Plain text under the title"`
 	HistoryDays int                          `json:"history_days,omitempty" enum:"30,60,90" doc:"Days of history on the page. Default 90."`
 	HidePaused  bool                         `json:"hide_paused,omitempty" doc:"Leave out monitors that are paused (also by a disabled host) when the public page is built, with their incidents. Default false."`
-	Monitors    []statusPageMonitorInputBody `json:"monitors" minItems:"1" maxItems:"50" doc:"Monitors shown, in display order. Visitors only see the label, the state and the uptime, never targets or errors."`
+	Monitors    []statusPageMonitorInputBody `json:"monitors" minItems:"1" maxItems:"50" doc:"Monitors shown, in display order (at most 50, remote entries included). Visitors only see the label, the state and the uptime, never targets, instances or errors. A remote entry (instance or instance_name) lists a monitor of another instance of the fleet; the fleet controller feeds its public data, and outside a fleet it is refused (422 invalid_input)."`
 }
 
 type publicMonitorBody struct {
-	Label  string          `json:"label"`
-	State  string          `json:"state" enum:"up,down,unknown,paused"`
-	Uptime *float64        `json:"uptime" nullable:"true" doc:"Percent over history_days; null without checks"`
-	Days   []publicDayBody `json:"days" doc:"One per day of the instance time zone, oldest first"`
+	Label    string          `json:"label"`
+	State    string          `json:"state" enum:"up,down,unknown,paused"`
+	Uptime   *float64        `json:"uptime" nullable:"true" doc:"Percent over history_days; null without checks"`
+	Days     []publicDayBody `json:"days" doc:"One per day of the instance time zone, oldest first"`
+	DataFrom *time.Time      `json:"data_from,omitempty" doc:"A monitor of another instance whose data is older than 180 s: when it was fetched"`
 }
 
 type publicDayBody struct {
@@ -117,7 +128,12 @@ func statusPageResponse(p uptime.StatusPage) statusPageBody {
 		HistoryDays: p.HistoryDays, HidePaused: p.HidePaused, Monitors: make([]statusPageMonitorBody, 0, len(p.Monitors)),
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt}
 	for _, m := range p.Monitors {
-		b.Monitors = append(b.Monitors, statusPageMonitorBody{MonitorID: m.MonitorID, Label: m.Label})
+		mb := statusPageMonitorBody{MonitorID: m.MonitorID, Label: m.Label, Instance: m.Instance, InstanceName: m.InstanceName,
+			MonitorName: m.MonitorName, Error: m.Error}
+		if !m.FetchedAt.IsZero() {
+			mb.FetchedAt = &m.FetchedAt
+		}
+		b.Monitors = append(b.Monitors, mb)
 	}
 	return b
 }
@@ -126,9 +142,31 @@ func statusPageModel(b statusPageInputBody) uptime.StatusPage {
 	p := uptime.StatusPage{Name: b.Name, HostID: b.HostID, Title: b.Title, Description: b.Description, HistoryDays: b.HistoryDays,
 		HidePaused: b.HidePaused, Monitors: make([]uptime.StatusPageMonitor, 0, len(b.Monitors))}
 	for _, m := range b.Monitors {
-		p.Monitors = append(p.Monitors, uptime.StatusPageMonitor{MonitorID: m.MonitorID, Label: m.Label})
+		p.Monitors = append(p.Monitors, uptime.StatusPageMonitor{MonitorID: m.MonitorID, Label: m.Label, Instance: m.Instance,
+			InstanceName: m.InstanceName, MonitorName: m.MonitorName})
 	}
 	return p
+}
+
+// localControllerEntries turns remote entries with instance controller into entries of this instance when this
+// instance is the fleet controller (a status page on the controller lists its own monitors directly).
+func localControllerEntries(ctx context.Context, d Deps, p *uptime.StatusPage) error {
+	if d.Fleet == nil || !slices.ContainsFunc(p.Monitors, func(m uptime.StatusPageMonitor) bool { return m.Instance == "controller" }) {
+		return nil
+	}
+	role, err := d.Fleet.Role(ctx)
+	if err != nil {
+		return fleetError(ctx, d, err)
+	}
+	if role != fleet.RoleController {
+		return nil
+	}
+	for i, m := range p.Monitors {
+		if m.Instance == "controller" {
+			p.Monitors[i].Instance, p.Monitors[i].InstanceName, p.Monitors[i].MonitorName = "", "", ""
+		}
+	}
+	return nil
 }
 
 func publicPageResponse(p uptime.PublicPage) publicPageBody {
@@ -136,7 +174,7 @@ func publicPageResponse(p uptime.PublicPage) publicPageBody {
 		HistoryDays: p.HistoryDays, Monitors: make([]publicMonitorBody, 0, len(p.Monitors)),
 		Incidents: make([]publicIncidentBody, 0, len(p.Incidents))}
 	for _, m := range p.Monitors {
-		mb := publicMonitorBody{Label: m.Label, State: m.State, Uptime: m.Uptime, Days: make([]publicDayBody, 0, len(m.Days))}
+		mb := publicMonitorBody{Label: m.Label, State: m.State, Uptime: m.Uptime, Days: make([]publicDayBody, 0, len(m.Days)), DataFrom: m.DataFrom}
 		for _, d := range m.Days {
 			mb.Days = append(mb.Days, publicDayBody{Date: d.Date, Uptime: d.Uptime})
 		}
@@ -209,7 +247,11 @@ func registerStatusPages(h huma.API, d Deps) {
 		if err := requireGlobal(ctx, write); err != nil {
 			return nil, err
 		}
-		p, err := d.Uptime.CreateStatusPage(ctx, actorOf(ctx, in.ip), statusPageModel(in.Body), in.DryRun)
+		page := statusPageModel(in.Body)
+		if err := localControllerEntries(ctx, d, &page); err != nil {
+			return nil, err
+		}
+		p, err := d.Uptime.CreateStatusPage(ctx, actorOf(ctx, in.ip), page, in.DryRun)
 		if err != nil {
 			return nil, uptimeError(ctx, d.Log, err)
 		}
@@ -228,7 +270,11 @@ func registerStatusPages(h huma.API, d Deps) {
 		if err := requireGlobal(ctx, write); err != nil {
 			return nil, err
 		}
-		p, err := d.Uptime.UpdateStatusPage(ctx, actorOf(ctx, in.ip), in.ID, statusPageModel(in.Body), in.DryRun)
+		page := statusPageModel(in.Body)
+		if err := localControllerEntries(ctx, d, &page); err != nil {
+			return nil, err
+		}
+		p, err := d.Uptime.UpdateStatusPage(ctx, actorOf(ctx, in.ip), in.ID, page, in.DryRun)
 		if err != nil {
 			return nil, uptimeError(ctx, d.Log, err)
 		}

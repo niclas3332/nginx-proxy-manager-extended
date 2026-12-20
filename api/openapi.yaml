@@ -9572,6 +9572,10 @@ components:
     PublicMonitorBody:
       additionalProperties: false
       properties:
+        data_from:
+          description: "A monitor of another instance whose data is older than 180 s: when it was fetched"
+          format: date-time
+          type: string
         days:
           description: One per day of the instance time zone, oldest first
           items:
@@ -11391,7 +11395,7 @@ components:
           maxLength: 64
           type: string
         monitors:
-          description: Monitors shown, in display order. Visitors only see the label, the state and the uptime, never targets or errors.
+          description: Monitors shown, in display order (at most 50, remote entries included). Visitors only see the label, the state and the uptime, never targets, instances or errors. A remote entry (instance or instance_name) lists a monitor of another instance of the fleet; the fleet controller feeds its public data, and outside a fleet it is refused (422 invalid_input).
           items:
             $ref: "#/components/schemas/StatusPageMonitorInputBody"
           maxItems: 50
@@ -11420,10 +11424,27 @@ components:
     StatusPageMonitorBody:
       additionalProperties: false
       properties:
+        error:
+          description: "Remote entry: the last problem of the fleet controller with it (instance_offline, instance_outdated, missing_scope, monitor_not_found, ambiguous_name, same_instance); the page keeps the last data"
+          type: string
+        fetched_at:
+          description: "Remote entry: when the fleet controller last fetched the monitor's public data; absent = never"
+          format: date-time
+          type: string
+        instance:
+          description: "Remote entry: the fleet controller's ID of the instance with the monitor, or controller"
+          type: string
+        instance_name:
+          description: "Remote entry: name of the instance with the monitor"
+          type: string
         label:
           description: Name shown to visitors
           type: string
         monitor_id:
+          description: Monitor of this instance, or of the instance of a remote entry (empty until the fleet controller resolved it)
+          type: string
+        monitor_name:
+          description: "Remote entry: name of the monitor on its instance"
           type: string
       required:
         - monitor_id
@@ -11432,15 +11453,26 @@ components:
     StatusPageMonitorInputBody:
       additionalProperties: false
       properties:
+        instance:
+          description: "A monitor of another instance of the fleet (remote entry): the fleet controller's ID of the instance, or controller for a monitor on the controller (on the controller itself that is a monitor of this instance). Needs monitor_id."
+          maxLength: 64
+          type: string
+        instance_name:
+          description: "Remote entry by names: the instance name; needs monitor_name. The fleet controller resolves names to IDs at its next status sync."
+          maxLength: 100
+          type: string
         label:
-          description: "Name shown to visitors. Default: the monitor name at save time."
+          description: "Name shown to visitors. Default: the monitor name at save time (monitor_name for a remote entry)."
           maxLength: 100
           type: string
         monitor_id:
+          description: "A monitor of this instance; with instance: the monitor on that instance"
           maxLength: 64
           type: string
-      required:
-        - monitor_id
+        monitor_name:
+          description: "Remote entry by names: the monitor name on that instance"
+          maxLength: 100
+          type: string
       type: object
     StreamBody:
       additionalProperties: false
