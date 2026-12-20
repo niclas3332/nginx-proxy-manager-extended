@@ -883,6 +883,9 @@ type ShareApplier struct {
 
 	allowMu   sync.Mutex
 	allowCopy *allowCopyDoc // the allow list copy in memory (Member.Load reads it); nil = none
+	canAllow  func(ctx context.Context) (bool, error)
+	// the last decision of canAllow (kept while the rights cannot be read)
+	allowOK, allowKnown bool
 
 	probeMu  sync.Mutex
 	probes   map[string]probeCopy // monitor ID → the probe definition (memory only: it holds secrets)

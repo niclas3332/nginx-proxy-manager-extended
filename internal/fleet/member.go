@@ -199,6 +199,8 @@ func NewMember(o MemberOptions) *Member {
 		m.mux.HandleFunc("PUT /fleet/shares", m.putShares)
 		// probes are applied only while the fleet token holds uptime:write on all resources
 		o.Shares.setCanProbe(func(ctx context.Context) (bool, error) { return m.holdsGlobal(ctx, authz.ScopeUptimeWrite) })
+		// the allow list only while it holds settings:write on all resources (the right to edit allow_cidrs here)
+		o.Shares.setCanAllow(func(ctx context.Context) (bool, error) { return m.holdsGlobal(ctx, authz.ScopeSettingsWrite) })
 	}
 	if o.Probes != nil {
 		m.mux.HandleFunc("POST /fleet/probes/check", m.probeCheck)
@@ -302,6 +304,9 @@ func (m *Member) Load(ctx context.Context) error {
 	m.setPeersLocked(peers)
 	m.loaded = true
 	m.mu.Unlock()
+	if ok && m.o.Shares != nil {
+		m.o.Shares.recheckAllow(ctx) // the start applied the stored copy; the fleet token may have lost settings:write
+	}
 	m.signal()
 	return nil
 }
@@ -1163,6 +1168,7 @@ func (m *Member) SetPreset(ctx context.Context, actor authz.Principal, preset st
 	}
 	if m.o.Shares != nil {
 		m.o.Shares.recheckProbes(ctx) // the new rights may not include uptime:write
+		m.o.Shares.recheckAllow(ctx)  // nor settings:write (a preset with it gets the list at the next reconcile)
 	}
 	m.audit(ctx, actor, "fleet.controller_rights_updated", map[string]any{"controller": mem.ControllerName, "from": oldPreset, "preset": preset})
 	return nil

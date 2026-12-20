@@ -293,3 +293,87 @@ func TestAddFleetAllowAudit(t *testing.T) {
 		t.Fatalf("re-add with a CrowdSec delete: %+v", l)
 	}
 }
+
+// A fleet token without settings:write on all resources gets no allow list copy (final review Important 1): a preset
+// change removes the copy at once, the next sync skips the list with a reason the controller shows, and a preset with
+// the right gets the list again at the next sync.
+func TestAllowListNeedsSettingsWrite(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	host, ctrlKey := testKey(t), testKey(t)
+
+	is := open(t)
+	in, _, instRepo := notifyOn(t, is, nil)
+	isc := scannerOn(t, is)
+	hook := &allowHook{sc: isc}
+	applier := fleet.NewShareApplier(fleet.ShareApplierOptions{Repo: instRepo, Notify: in, Allow: hook.set, Log: quiet()})
+	m := fleet.NewMember(fleet.MemberOptions{
+		Repo: instRepo, Identity: host, Tokens: authz.NewTokens(is, time.Now), Version: "dev", Shares: applier, Log: quiet(),
+		Health: func(context.Context) fleet.Health { return fleet.Health{NginxRunning: true, DataFreeBytes: 5 << 30} },
+	})
+	sock := fleet.NewSocket(fleet.SocketOptions{Repo: instRepo, Identity: host, Limiter: auth.NewLoginLimiter(time.Now), Pair: m.Pair, Member: m})
+	srv := httptest.NewTLSServer(sock.Handler())
+	defer srv.Close()
+	mctx, mstop := context.WithCancel(ctx)
+	mran := make(chan struct{})
+	go func() { m.Run(mctx); close(mran) }()
+	defer func() { mstop(); <-mran }()
+
+	cs := open(t)
+	cn, _, crepo := notifyOn(t, cs, nil)
+	if err := crepo.SetRole(ctx, fleet.RoleController); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := fleet.NewController(fleet.ControllerOptions{
+		Repo: crepo, Identity: ctrlKey, Version: "dev", HTTPClient: srv.Client(), Log: quiet(),
+		Name: func(context.Context) string { return "home" },
+		Shares: fleet.NewShareSource(fleet.ShareSourceOptions{Notify: cn, Repo: crepo, HostKeys: fleet.HostKeysFunc(hostList(nil)),
+			Identity: ctrlKey, Log: quiet()}),
+	})
+	svc := fleet.NewService(fleet.ServiceOptions{Repo: crepo, Identity: ctrlKey, Controller: ctrl, Log: quiet()})
+	if _, _, err := svc.AddFleetAllow(ctx, userActor.Principal, "203.0.113.0/24", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	cctx, cstop := context.WithCancel(ctx)
+	cran := make(chan struct{})
+	go func() { ctrl.Run(cctx); close(cran) }()
+	defer func() { cstop(); <-cran }()
+
+	secret, _, err := fleet.NewPairing(ctx, instRepo, time.Now(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := ctrl.Add(ctx, userActor.Principal, fleet.ConnText{URL: srv.URL + "/api/fleet/connect",
+		HostKeyFP: fleet.Fingerprint(host.PublicKey()), Secret: secret}.Encode(), "edge")
+	if err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	waitFor(t, ctx, "the copy with full-admin", func() bool { return len(isc.SharedAllow()) == 1 })
+
+	if err := m.SetPreset(ctx, userActor.Principal, "analytics-readonly"); err != nil {
+		t.Fatal(err)
+	}
+	if len(isc.SharedAllow()) != 0 || !blockable(isc, "203.0.113.5") {
+		t.Fatalf("the shared entry still applies without settings:write: %v", isc.SharedAllow())
+	}
+	if c, _ := m.AllowCopy(); c != nil {
+		t.Fatalf("copy kept without settings:write: %v", c)
+	}
+	ctrl.SharesChanged()
+	waitFor(t, ctx, "the reason on the controller", func() bool {
+		st, _, _, _ := ctrl.Lookup(inst.ID)
+		return slices.ContainsFunc(st.Skipped, func(s string) bool { return strings.Contains(s, "settings:write") })
+	})
+	if len(isc.SharedAllow()) != 0 || !blockable(isc, "203.0.113.5") {
+		t.Fatalf("the sync applied the list without settings:write: %v", isc.SharedAllow())
+	}
+
+	if err := m.SetPreset(ctx, userActor.Principal, "full-admin"); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.SharesChanged()
+	waitFor(t, ctx, "the copy again", func() bool { return len(isc.SharedAllow()) == 1 })
+	if blockable(isc, "203.0.113.5") {
+		t.Fatal("the shared entry does not protect its address after the right came back")
+	}
+}

@@ -355,12 +355,61 @@ func (a *ShareApplier) readAllowCopy(ctx context.Context) (allowCopyDoc, bool, e
 	return d, ok, err
 }
 
+// The allow list widens the never-block set of the scanner and of CrowdSec, so an instance takes it only while the
+// fleet token holds settings:write on all resources (the right to edit allow_cidrs here); else it holds no copy.
+const (
+	noAllowRight = "The controller's rights on this instance do not include settings:write."
+	// allowRightSkip is the skip text of an instance whose fleet token lacks the right; allowUnknownSkip the one while
+	// the rights were never read (the copy stays as it is until they can be read).
+	allowRightSkip   = `Allow list "` + AllowListName + `": ` + noAllowRight
+	allowUnknownSkip = `Allow list "` + AllowListName + `": The controller's rights on this instance could not be read; trying again at the next sync.`
+)
+
+// setCanAllow sets the rights check of the allow list (NewMember: the fleet token).
+func (a *ShareApplier) setCanAllow(fn func(ctx context.Context) (bool, error)) {
+	a.allowMu.Lock()
+	if a.canAllow == nil {
+		a.canAllow = fn
+	}
+	a.allowMu.Unlock()
+}
+
+// allowRight returns whether the allow list may apply. Without a check nothing applies; when the rights cannot be read
+// (a database error) it keeps the last decision (unknown when there is none yet).
+func (a *ShareApplier) allowRight(ctx context.Context) (allowed, known bool) {
+	a.allowMu.Lock()
+	fn := a.canAllow
+	a.allowMu.Unlock()
+	if fn == nil {
+		return false, true
+	}
+	ok, err := fn(ctx)
+	a.allowMu.Lock()
+	defer a.allowMu.Unlock()
+	if err != nil {
+		a.o.Log.Warn("fleet: read the rights of the controller for the allow list; keeping the last decision", "error", err)
+		return a.allowOK, a.allowKnown
+	}
+	a.allowOK, a.allowKnown = ok, true
+	return ok, true
+}
+
 // applyAllow stores the allow list copy (with the controller's name) and hands its entries to the scanner. An invalid
-// list is not applied (the old copy stays); skip is its text for the Fleet page.
+// list is not applied (the old copy stays); without settings:write the copy is removed; skip is the text for the Fleet
+// page.
 func (a *ShareApplier) applyAllow(ctx context.Context, sa SharedAllow) (skip string, err error) {
 	cidrs, verr := scanner.NormalizeAllowList(sa.CIDRs)
 	if verr != nil {
 		return fmt.Sprintf("%s %q: the allow list is invalid: %s", skipLabel(KindAllowList), AllowListName, cut(verr.Error(), 200)), nil
+	}
+	switch allowed, known := a.allowRight(ctx); {
+	case !known:
+		return allowUnknownSkip, nil
+	case !allowed:
+		if err := a.dropAllowCopy(ctx); err != nil {
+			return "", err
+		}
+		return allowRightSkip, nil
 	}
 	a.stateMu.Lock()
 	nameFn := a.ctrlName
@@ -375,6 +424,46 @@ func (a *ShareApplier) applyAllow(ctx context.Context, sa SharedAllow) (skip str
 	}
 	a.setAllowMem(&d)
 	return "", nil
+}
+
+// dropAllowCopy removes the allow list copy when there is one (stored or in memory).
+func (a *ShareApplier) dropAllowCopy(ctx context.Context) error {
+	_, ok, err := a.readAllowCopy(ctx)
+	if err != nil {
+		return err
+	}
+	a.allowMu.Lock()
+	held := a.allowCopy != nil
+	a.allowMu.Unlock()
+	if !ok && !held {
+		return nil
+	}
+	return a.deleteAllow(ctx)
+}
+
+// recheckAllow removes the allow list copy when the fleet token no longer holds settings:write (new rights, or a
+// start after the token changed); the skip text names the reason until the next apply. A preset that holds the right
+// again gets the list at the next reconcile of the controller. Callers hold the member's opMu.
+func (a *ShareApplier) recheckAllow(ctx context.Context) {
+	a.allowMu.Lock()
+	held := a.allowCopy != nil
+	a.allowMu.Unlock()
+	if !held {
+		return
+	}
+	if ok, known := a.allowRight(ctx); ok || !known {
+		return
+	}
+	if err := a.dropAllowCopy(ctx); err != nil {
+		a.o.Log.Error("fleet: remove the allow list copy after a rights change", "error", err)
+		return
+	}
+	a.o.Log.Info("fleet: the allow list copy was removed; the controller's rights on this instance do not include settings:write")
+	a.stateMu.Lock()
+	if !slices.Contains(a.skipped, allowRightSkip) {
+		a.skipped = append(slices.Clone(a.skipped), allowRightSkip)
+	}
+	a.stateMu.Unlock()
 }
 
 // deleteAllow removes the allow list copy (the controller no longer shares it with this instance).
