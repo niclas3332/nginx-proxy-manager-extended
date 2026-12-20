@@ -355,8 +355,9 @@ func (a *ShareApplier) readAllowCopy(ctx context.Context) (allowCopyDoc, bool, e
 	return d, ok, err
 }
 
-// The allow list widens the never-block set of the scanner and of CrowdSec, so an instance takes it only while the
-// fleet token holds settings:write on all resources (the right to edit allow_cidrs here); else it holds no copy.
+// The allow list widens the never-block set of the scanner and of CrowdSec, so an instance takes a list with entries
+// only while the fleet token holds settings:write on all resources (the right to edit allow_cidrs here); else it holds
+// no copy. An empty list widens nothing and is taken with any rights (the Fleet page then shows it as copied).
 const (
 	noAllowRight = "The controller's rights on this instance do not include settings:write."
 	// allowRightSkip is the skip text of an instance whose fleet token lacks the right; allowUnknownSkip the one while
@@ -395,14 +396,18 @@ func (a *ShareApplier) allowRight(ctx context.Context) (allowed, known bool) {
 }
 
 // applyAllow stores the allow list copy (with the controller's name) and hands its entries to the scanner. An invalid
-// list is not applied (the old copy stays); without settings:write the copy is removed; skip is the text for the Fleet
-// page.
+// list is not applied (the old copy stays); a list with entries without settings:write removes the copy; skip is the
+// text for the Fleet page.
 func (a *ShareApplier) applyAllow(ctx context.Context, sa SharedAllow) (skip string, err error) {
 	cidrs, verr := scanner.NormalizeAllowList(sa.CIDRs)
 	if verr != nil {
 		return fmt.Sprintf("%s %q: the allow list is invalid: %s", skipLabel(KindAllowList), AllowListName, cut(verr.Error(), 200)), nil
 	}
-	switch allowed, known := a.allowRight(ctx); {
+	allowed, known := true, true
+	if len(cidrs) > 0 {
+		allowed, known = a.allowRight(ctx)
+	}
+	switch {
 	case !known:
 		return allowUnknownSkip, nil
 	case !allowed:
@@ -446,7 +451,7 @@ func (a *ShareApplier) dropAllowCopy(ctx context.Context) error {
 // again gets the list at the next reconcile of the controller. Callers hold the member's opMu.
 func (a *ShareApplier) recheckAllow(ctx context.Context) {
 	a.allowMu.Lock()
-	held := a.allowCopy != nil
+	held := a.allowCopy != nil && len(a.allowCopy.CIDRs) > 0 // an empty copy widens nothing
 	a.allowMu.Unlock()
 	if !held {
 		return
