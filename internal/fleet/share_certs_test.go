@@ -11,6 +11,7 @@ import (
 	"errors"
 	"math/big"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,8 +30,10 @@ import (
 
 type okApplier struct{}
 
-func (okApplier) Prepare(context.Context, hosts.State) (proxy.Pending, error) { return okPending{}, nil }
-func (okApplier) RedactedDiff(hosts.State, hosts.State) (string, error)      { return "", nil }
+func (okApplier) Prepare(context.Context, hosts.State) (proxy.Pending, error) {
+	return okPending{}, nil
+}
+func (okApplier) RedactedDiff(hosts.State, hosts.State) (string, error) { return "", nil }
 
 type okPending struct{}
 
@@ -262,5 +265,72 @@ func TestShareCertsDNSAccessLists(t *testing.T) {
 		if rows, _ := inst.repo.ListCopies(ctx, kind); len(rows) != 0 {
 			t.Fatalf("%s copy rows left: %+v", kind, rows)
 		}
+	}
+}
+
+// TestShareCertRenewalNotBlockedByLocalName: certificate names are not unique. A local certificate created after the
+// copy with the same name never blocks a renewal of the copy; a new copy of a taken name is skipped.
+func TestShareCertRenewalNotBlockedByLocalName(t *testing.T) {
+	ctx := context.Background()
+	ctrl, inst := newSide(t), newSide(t)
+	cp, kp := certPair(t, "a.example.test")
+	cert, err := ctrl.certs.CreateCertificate(ctx, userActor, certs.Certificate{Name: "web", Source: certs.SourceCustom, CertPEM: cp, KeyPEM: kp}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shareAll(t, ctrl.repo, fleet.KindCertificate, cert.ID, fleet.ShareAll)
+	src := fleet.NewShareSource(fleet.ShareSourceOptions{Notify: ctrl.notify, Certs: ctrl.certs, Proxy: ctrl.proxy, Repo: ctrl.repo,
+		HostKeys: fleet.HostKeysFunc(ctrl.proxy), Identity: testKey(t), Log: quiet()})
+	syncShares(t, src, "i1", inst.applier)
+	ic, _ := inst.certs.ListCertificates(ctx)
+	if len(ic) != 1 {
+		t.Fatalf("copies %+v", ic)
+	}
+	copyID := ic[0].ID
+
+	lp, lk := certPair(t, "b.example.test")
+	if _, err := inst.certs.CreateCertificate(ctx, userActor, certs.Certificate{Name: "web", Source: certs.SourceCustom, CertPEM: lp, KeyPEM: lk}, false); err != nil {
+		t.Fatal(err)
+	}
+	cp2, kp2 := certPair(t, "a.example.test")
+	if _, err := ctrl.certs.UpdateCertificate(ctx, userActor, cert.ID, certs.Certificate{Name: "web", Source: certs.SourceCustom, CertPEM: cp2, KeyPEM: kp2}, false); err != nil {
+		t.Fatal(err)
+	}
+	if skipped := syncShares(t, src, "i1", inst.applier); len(skipped) != 0 {
+		t.Fatalf("skipped %q", skipped)
+	}
+	if got, err := inst.certs.GetCertificate(ctx, copyID); err != nil || got.CertPEM != cp2 {
+		t.Fatalf("renewal did not reach the copy: %v", err)
+	}
+
+	// a rename on the controller to a name taken locally: the copy keeps its name, a renewal still arrives
+	if _, err := inst.certs.CreateCertificate(ctx, userActor, certs.Certificate{Name: "shop", Source: certs.SourceCustom, CertPEM: lp, KeyPEM: lk}, false); err != nil {
+		t.Fatal(err)
+	}
+	cp3, kp3 := certPair(t, "a.example.test")
+	if _, err := ctrl.certs.UpdateCertificate(ctx, userActor, cert.ID, certs.Certificate{Name: "shop", Source: certs.SourceCustom, CertPEM: cp3, KeyPEM: kp3}, false); err != nil {
+		t.Fatal(err)
+	}
+	skipped := syncShares(t, src, "i1", inst.applier)
+	if got, _ := inst.certs.GetCertificate(ctx, copyID); got.CertPEM != cp3 || got.Name != "web" {
+		t.Fatalf("copy after a rename to a taken name: %q", got.Name)
+	}
+	if len(skipped) != 1 || !strings.Contains(skipped[0], `keeps the name "web"`) {
+		t.Fatalf("skipped %q", skipped)
+	}
+
+	// a new copy whose name a local certificate has is skipped
+	np, nk := certPair(t, "c.example.test")
+	other, err := ctrl.certs.CreateCertificate(ctx, userActor, certs.Certificate{Name: "web", Source: certs.SourceCustom, CertPEM: np, KeyPEM: nk}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shareAll(t, ctrl.repo, fleet.KindCertificate, other.ID, fleet.ShareAll)
+	skipped = syncShares(t, src, "i1", inst.applier)
+	if !slices.Contains(skipped, `Certificate "web": the name is used by a local object`) {
+		t.Fatalf("skipped %q", skipped)
+	}
+	if ic, _ := inst.certs.ListCertificates(ctx); len(ic) != 3 {
+		t.Fatalf("certificates %d, want 3", len(ic))
 	}
 }

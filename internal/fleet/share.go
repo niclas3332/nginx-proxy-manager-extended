@@ -1331,22 +1331,35 @@ func (r *applyRun) cert(ctx context.Context, sc SharedCert) error {
 	}
 	what := fmt.Sprintf("Certificate %q", sc.Name)
 	cp, had := r.copies[ref.Kind][ref.OriginID]
-	// certificate names are not unique in the database: a local certificate of the same name still wins, so the two
-	// cannot be confused on this instance
-	if r.localCertNamed(sc.Name) {
+	// Certificate names are not unique in the database, so the applier checks them: a new copy whose name a local
+	// certificate has is skipped, so the two cannot be confused. An existing copy is always updated (a renewal must
+	// never be blocked, hosts serve it); when its new name is taken locally it keeps its current name and stores a
+	// marked hash, so every reconcile resends it and the rename is tried again (nothing is written while the
+	// certificate itself is unchanged).
+	name, hash := sc.Name, sc.Hash
+	if had {
+		if cur := r.l.certs[cp.LocalID]; sc.Name != cur && r.localCertNamed(sc.Name) {
+			name, hash = cur, sc.Hash+"~kept-name"
+			r.skipped = append(r.skipped, fmt.Sprintf("%s: keeps the name %q here (the name is used by a local object)", what, cur))
+			if cp.Hash == hash {
+				r.done[ref] = true
+				return nil
+			}
+		}
+	} else if r.localCertNamed(sc.Name) {
 		r.skipped = append(r.skipped, what+": "+skipText(hosts.ErrNameTaken))
 		return nil
 	}
-	in := certs.Certificate{Name: sc.Name, Source: certs.SourceCustom, CertPEM: sc.CertPEM, KeyPEM: sc.KeyPEM}
+	in := certs.Certificate{Name: name, Source: certs.SourceCustom, CertPEM: sc.CertPEM, KeyPEM: sc.KeyPEM}
 	var localID string
-	cctx := r.rowCommit(ctx, ref, sc.Hash, &localID)
+	cctx := r.rowCommit(ctx, ref, hash, &localID)
 	var err error
 	if had {
 		_, err = r.a.o.Certs.UpdateCertificate(cctx, fleetActor, cp.LocalID, in, false)
 	} else {
 		_, err = r.a.o.Certs.CreateCertificate(cctx, fleetActor, in, false)
 	}
-	return r.stored(ref, localID, sc.Hash, what, err)
+	return r.stored(ref, localID, hash, what, err)
 }
 
 // localCertNamed reports whether a certificate named name exists that is not a certificate copy.
@@ -1502,6 +1515,11 @@ func (r *applyRun) deleteOther(ctx context.Context, ref CopyRef, cp fleetstore.C
 		if err != nil {
 			r.a.o.Log.Warn("fleet: a shared object was deleted, but nginx did not reload", "kind", ref.Kind, "error", err)
 		}
+	case nginxRejected(err):
+		// the copy stays; later deletes still run, and the next reconcile tries again
+		r.a.o.Log.Warn("fleet: nginx rejected the delete of a shared object", "kind", ref.Kind, "error", err)
+		r.skipped = append(r.skipped, fmt.Sprintf("Delete of a shared %s: %s", strings.ReplaceAll(ref.Kind, "_", " "), skipText(err)))
+		return nil
 	default:
 		return err
 	}
