@@ -904,6 +904,12 @@ func (r *Repo) UpdateStatusPage(ctx context.Context, q hosts.DBTX, p *StatusPage
 	return nil
 }
 
+// ClearStatusPageHost unbinds the page from its host (the page becomes a draft); its monitor rows stay as stored.
+func (r *Repo) ClearStatusPageHost(ctx context.Context, q hosts.DBTX, id string) error {
+	_, err := r.exec(ctx, q, "UPDATE status_pages SET host_id = ?, updated_at = ? WHERE id = ?", "", r.stamp().UnixMilli(), id)
+	return err
+}
+
 func (r *Repo) DeleteStatusPage(ctx context.Context, q hosts.DBTX, id string) error {
 	n, err := r.exec(ctx, q, "DELETE FROM status_pages WHERE id = ?", id)
 	if err != nil {

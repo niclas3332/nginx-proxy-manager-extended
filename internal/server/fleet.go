@@ -135,7 +135,14 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	if d.uptime != nil {
 		wireUptimeLocations(d.uptime, ctrl, svc)
 		// status pages that list monitors of other instances keep those entries in the fleet table
-		d.uptime.SetPageExtras(fleet.NewStatusEntries(repo))
+		entries := fleet.NewStatusEntries(repo, d.now)
+		d.uptime.SetPageExtras(entries)
+		// entries of deleted pages or on a position a local row holds (left by a backup restore)
+		if n, err := entries.Cleanup(ctx); err != nil {
+			d.log.Error("fleet: remove orphan status page entries", "error", err)
+		} else if n > 0 {
+			d.log.Info("fleet: removed orphan status page entries", "count", n)
+		}
 	}
 
 	role, err := repo.Role(ctx)

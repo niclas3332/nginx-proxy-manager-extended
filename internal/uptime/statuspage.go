@@ -84,8 +84,9 @@ type PublicIncidentTime struct {
 }
 
 const (
-	maxSnapshotDays      = 90
-	maxSnapshotIncidents = 50
+	maxSnapshotDays       = 90
+	snapshotIncidentPages = 10 // pages of 500 incidents read per snapshot request
+	maxSnapshotIncidents  = 50
 	// remoteStaleAfter: a remote entry whose data is older shows when it was fetched (data_from).
 	remoteStaleAfter = 180 * time.Second
 )
@@ -329,9 +330,21 @@ func (s *Service) snapshotsOf(ctx context.Context, views []MonitorView, historyD
 		out[v.ID] = snap
 	}
 
-	incs, err := s.repo.ListIncidents(ctx, s.st.DB, IncidentFilter{MonitorIDs: ids, Limit: maxListLimit})
-	if err != nil {
-		return nil, err
+	// pages of 500, newest start first; an incident that started before the window may still end in it, so the
+	// paging stops at a short page (at most snapshotIncidentPages pages)
+	var incs []Incident
+	f := IncidentFilter{MonitorIDs: ids, Limit: maxListLimit}
+	for range snapshotIncidentPages {
+		page, err := s.repo.ListIncidents(ctx, s.st.DB, f)
+		if err != nil {
+			return nil, err
+		}
+		incs = append(incs, page...)
+		if len(page) < maxListLimit {
+			break
+		}
+		c := page[len(page)-1].Cursor()
+		f.Cursor = &c
 	}
 	cutoff := now.Add(-incidentLookback)
 	for _, inc := range incs {

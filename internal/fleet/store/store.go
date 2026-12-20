@@ -755,3 +755,19 @@ func (r *Repo) UpdateStatusFeed(ctx context.Context, match, set StatusEntry, sna
 	n, err := res.RowsAffected()
 	return n > 0, err
 }
+
+// DeleteOrphanStatusEntries removes entries whose status page no longer exists and entries at a position a local
+// monitor row of the same page holds (both can be left by a backup restore, which keeps the fleet tables, or by a
+// page saved while the fleet role could not be read). It returns the number of removed rows; without the tables 0.
+func (r *Repo) DeleteOrphanStatusEntries(ctx context.Context) (int64, error) {
+	res, err := r.s.DB.ExecContext(ctx, `DELETE FROM fleet_status_entries
+WHERE NOT EXISTS (SELECT 1 FROM status_pages p WHERE p.id = fleet_status_entries.page_id)
+   OR EXISTS (SELECT 1 FROM status_page_monitors m WHERE m.page_id = fleet_status_entries.page_id AND m.position = fleet_status_entries.position)`)
+	if r.missing(ctx, err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

@@ -236,8 +236,8 @@ func (s *Service) reconcileLocked(ctx context.Context, st hosts.State) error {
 			if p.HostID == "" || kinds[p.HostID] == hosts.KindStatus {
 				continue
 			}
-			p.HostID = ""
-			if err := s.repo.UpdateStatusPage(ctx, tx, &p); err != nil {
+			// only the host: rewriting the monitor rows would renumber them around the remote entries (fleet)
+			if err := s.repo.ClearStatusPageHost(ctx, tx, p.ID); err != nil {
 				return err
 			}
 		}

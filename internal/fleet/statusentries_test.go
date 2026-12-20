@@ -42,7 +42,7 @@ func TestStatusEntriesSurviveRestart(t *testing.T) {
 		}
 		up := uptime.New(uptime.Options{Store: s, Now: func() time.Time { return now }, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 			Hosts: func(context.Context) (hosts.State, error) { return hosts.State{Hosts: []hosts.Host{statusHost}}, nil }})
-		x := fleet.NewStatusEntries(repo)
+		x := fleet.NewStatusEntries(repo, func() time.Time { return now })
 		up.SetPageExtras(x)
 		return s, up, x
 	}
@@ -123,5 +123,65 @@ func TestStatusEntriesSurviveRestart(t *testing.T) {
 	got, err := up.GetStatusPage(ctx, page.ID)
 	if b, _ := json.Marshal(got.Monitors); err != nil || got.Monitors[0].Instance != "controller" || got.Monitors[0].FetchedAt.IsZero() {
 		t.Fatalf("stored entry: %s %v", b, err)
+	}
+}
+
+// A fetch time ahead of this instance's clock is stored as now; Cleanup removes entries of deleted pages and entries
+// on a position a local row holds (as a backup restore can leave them), and keeps the rest.
+func TestStatusEntriesClampAndCleanup(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	repo := fleetstore.NewRepo(s, nil)
+	if err := repo.SetRole(ctx, fleet.RoleManaged); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.EnsureTables(ctx); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
+	up := uptime.New(uptime.Options{Store: s, Now: func() time.Time { return now }, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	x := fleet.NewStatusEntries(repo, func() time.Time { return now })
+	up.SetPageExtras(x)
+	mon := uptime.DefaultMonitor(uptime.TypeTCP)
+	mon.Name, mon.TCP.Host, mon.TCP.Port = "a", "a.example.test", 443
+	actor := proxy.Actor{Principal: authz.Principal{Kind: authz.PrincipalSession}, IP: "192.0.2.1"}
+	created, err := up.CreateMonitor(ctx, actor, mon, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := up.CreateStatusPage(ctx, actor, uptime.StatusPage{Name: "public", Title: "Status", Monitors: []uptime.StatusPageMonitor{
+		{InstanceName: "ctl", MonitorName: "Shop"}, {MonitorID: created.ID, Label: "A"}}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, _ := repo.StatusEntries(ctx, nil)
+	if ok, err := x.UpdateFeed(ctx, rows[0], rows[0], &uptime.PublicSnapshot{State: "up"}, now.Add(time.Hour)); err != nil || !ok {
+		t.Fatalf("feed: %v %v", ok, err)
+	}
+	if rows, _ = repo.StatusEntries(ctx, nil); rows[0].FetchedAt != now.UnixMilli() {
+		t.Fatalf("fetched_at %d, want %d (clamped)", rows[0].FetchedAt, now.UnixMilli())
+	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []struct {
+		page string
+		pos  int
+	}{{"gone", 0}, {page.ID, 1}} { // a deleted page; the position of local monitor A
+		if _, err := tx.ExecContext(ctx, `INSERT INTO fleet_status_entries (page_id, position, instance_name, monitor_name, label) VALUES (?, ?, 'ctl', 'X', 'X')`,
+			r.page, r.pos); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := x.Cleanup(ctx); err != nil || n != 2 {
+		t.Fatalf("cleanup: %d %v", n, err)
+	}
+	if rows, _ = repo.StatusEntries(ctx, nil); len(rows) != 1 || rows[0].PageID != page.ID || rows[0].Position != 0 {
+		t.Fatalf("left: %+v", rows)
 	}
 }

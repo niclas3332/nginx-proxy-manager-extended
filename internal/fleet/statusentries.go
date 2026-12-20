@@ -35,10 +35,22 @@ var (
 // the entries vanish with the fleet tables when the instance leaves the fleet.
 type StatusEntries struct {
 	repo *fleetstore.Repo
+	now  func() time.Time
 }
 
-// NewStatusEntries returns the store of remote status page entries.
-func NewStatusEntries(repo *fleetstore.Repo) *StatusEntries { return &StatusEntries{repo: repo} }
+// NewStatusEntries returns the store of remote status page entries; now is this instance's clock (nil = time.Now).
+func NewStatusEntries(repo *fleetstore.Repo, now func() time.Time) *StatusEntries {
+	if now == nil {
+		now = time.Now
+	}
+	return &StatusEntries{repo: repo, now: now}
+}
+
+// Cleanup removes orphan entries (see fleetstore.Repo.DeleteOrphanStatusEntries). The server runs it at start, which
+// is also the first start after a backup restore.
+func (e *StatusEntries) Cleanup(ctx context.Context) (int64, error) {
+	return e.repo.DeleteOrphanStatusEntries(ctx)
+}
 
 var _ uptime.PageExtras = (*StatusEntries)(nil)
 
@@ -89,7 +101,8 @@ func (e *StatusEntries) Load(ctx context.Context, pageIDs []string) (map[string]
 
 // UpdateFeed stores what the status feeder found for one entry (see fleetstore.Repo.UpdateStatusFeed): the
 // identity fields and the error of set and, with snap, the cleaned snapshot fetched at fetchedAt. Every field is
-// checked first (ErrStatusFeedInvalid). It reports whether the row changed (false: the entry changed meanwhile).
+// checked first (ErrStatusFeedInvalid); a fetchedAt ahead of this instance's clock is clamped to it. It reports
+// whether the row changed (false: the entry changed meanwhile).
 func (e *StatusEntries) UpdateFeed(ctx context.Context, match, set fleetstore.StatusEntry, snap *uptime.PublicSnapshot, fetchedAt time.Time) (bool, error) {
 	if err := checkFeed(set); err != nil {
 		return false, err
@@ -101,6 +114,10 @@ func (e *StatusEntries) UpdateFeed(ctx context.Context, match, set fleetstore.St
 		}
 		if len(b) > maxSnapshotBytes || fetchedAt.IsZero() {
 			return false, ErrStatusFeedInvalid
+		}
+		// a fetch time ahead of this instance's clock (another clock) would delay "data from": clamp it to now
+		if now := e.now(); fetchedAt.After(now) {
+			fetchedAt = now
 		}
 		set.Snapshot, set.FetchedAt = string(b), fetchedAt.UnixMilli()
 	}

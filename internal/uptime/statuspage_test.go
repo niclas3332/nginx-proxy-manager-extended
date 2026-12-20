@@ -273,3 +273,46 @@ func TestStatusPageRemoteEntries(t *testing.T) {
 		t.Fatalf("delete: %v %+v", err, x.rows)
 	}
 }
+
+// The managed reconcile unbinds a page from a removed status host without renumbering its monitor rows: a page
+// [remote, A, B] keeps that order.
+func TestStatusHostRemovedKeepsOrder(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, config.DriverSQLite, filepath.Join(t.TempDir(), "npme.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	list := []hosts.Host{{ID: "st1", Name: "Status", Kind: hosts.KindStatus, Enabled: true, Domains: []string{"status.example.test"}}}
+	svc := New(Options{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Hosts: func(context.Context) (hosts.State, error) { return hosts.State{Hosts: list}, nil }})
+	x := &memExtras{on: true, rows: map[string][]RemoteEntry{}}
+	svc.SetPageExtras(x)
+	var ids []string
+	for _, n := range []string{"a", "b"} {
+		m := DefaultMonitor(TypeTCP)
+		m.Name, m.TCP.Host, m.TCP.Port = n, n+".example.test", 443
+		if err := m.Normalize(); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.repo.CreateMonitor(ctx, st.DB, &m); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, m.ID)
+	}
+	actor := proxy.Actor{Principal: authz.Principal{Kind: authz.PrincipalSession}, IP: "192.0.2.1"}
+	p, err := svc.CreateStatusPage(ctx, actor, StatusPage{Name: "public", HostID: "st1", Title: "Status", Monitors: []StatusPageMonitor{
+		{InstanceName: "berlin", MonitorName: "Shop"}, {MonitorID: ids[0], Label: "A"}, {MonitorID: ids[1], Label: "B"}}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list = nil // the status host is deleted
+	if err := svc.ReconcileNow(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.GetStatusPage(ctx, p.ID)
+	if err != nil || got.HostID != "" || len(got.Monitors) != 3 || got.Monitors[0].MonitorName != "Shop" ||
+		got.Monitors[1].Label != "A" || got.Monitors[2].Label != "B" {
+		t.Fatalf("after the host was removed: %+v %v", got, err)
+	}
+}
