@@ -1744,7 +1744,8 @@ func (a *ShareApplier) Apply(ctx context.Context, set ShareSet, del []CopyRef) e
 			r.skipped = append(r.skipped, skip)
 		}
 	}
-	r.skipped = append(r.skipped, a.applyProbes(ctx, set.Probes)...)
+	removed := slices.ContainsFunc(del, func(ref CopyRef) bool { return ref.Kind == KindProbe })
+	r.skipped = append(r.skipped, a.applyProbes(ctx, set.Probes, removed)...)
 	a.stateMu.Lock()
 	a.skipped = r.skipped
 	a.stateMu.Unlock()

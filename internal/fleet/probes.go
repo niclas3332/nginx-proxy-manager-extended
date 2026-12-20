@@ -333,8 +333,10 @@ func (a *ShareApplier) deleteProbes(del []CopyRef) {
 
 // applyProbes stores the probe definitions of set and hands them to the runner. Without uptime:write on all resources
 // every probe is dropped and one skip text names the reason; an invalid definition is skipped with its validation text
-// (never a value) and an old copy of it is dropped.
-func (a *ShareApplier) applyProbes(ctx context.Context, probes []SharedProbe) []string {
+// (never a value) and an old copy of it is dropped. removed says that this apply deleted probe copies: when that
+// happened because the right is gone (the controller saw it before recheckProbes emptied the copies), the skip text
+// still names the reason, so the apply does not drop the text recheckProbes wrote.
+func (a *ShareApplier) applyProbes(ctx context.Context, probes []SharedProbe, removed bool) []string {
 	if a.o.Probes == nil {
 		return nil
 	}
@@ -342,6 +344,12 @@ func (a *ShareApplier) applyProbes(ctx context.Context, probes []SharedProbe) []
 	had := len(a.probes) > 0
 	a.probeMu.Unlock()
 	if len(probes) == 0 && !had {
+		if !removed {
+			return nil
+		}
+		if allowed, known := a.probeRight(ctx); known && !allowed {
+			return []string{probeRightSkip}
+		}
 		return nil
 	}
 	allowed, known := a.probeRight(ctx)
