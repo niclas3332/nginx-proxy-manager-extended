@@ -344,3 +344,86 @@ func TestDeployApp(t *testing.T) {
 		t.Fatalf("output %q", out)
 	}
 }
+
+// TestDeployInstance: --instance goes through the controller's proxy with --url (the name resolved to the ID) and
+// adds instance= to the deploy endpoint's query with --deploy-url.
+func TestDeployInstance(t *testing.T) {
+	var mu sync.Mutex
+	var reqs []recorded
+	role := "controller"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		reqs = append(reqs, recorded{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, body: b})
+		ro := role
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/fleet/instances":
+			_, _ = io.WriteString(w, `{"role":"`+ro+`","local":{"id":"local","name":"ctl"},"instances":[{"id":"i-1","name":"edge"},{"id":"edge","name":"other"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/apps/shop/versions") || strings.Contains(r.URL.RawQuery, "app=shop"):
+			w.WriteHeader(201)
+			_, _ = io.WriteString(w, `{"version":{"id":"v4id","number":4},"deploy":{"version_id":"v4id","stage":"done"},"dry_run":false}`)
+		default:
+			w.WriteHeader(201)
+			_, _ = io.WriteString(w, `{"version":{"id":"v3id","number":3,"files":1,"size_bytes":7},"activated":true,"dry_run":false,"urls":[]}`)
+		}
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<h1>hi</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"NPME_TOKEN": "npme_x", "NPME_URL": srv.URL}
+	run := func(args ...string) error {
+		mu.Lock()
+		reqs = nil
+		mu.Unlock()
+		return deploy(context.Background(), func(k string) string { return env[k] }, append([]string{"--insecure"}, args...), io.Discard)
+	}
+	lastReq := func() recorded { mu.Lock(); defer mu.Unlock(); return reqs[len(reqs)-1] }
+
+	// --url: the instance's name and its ID both resolve to the ID (an ID wins over a name)
+	for ref, id := range map[string]string{"edge": "edge", "i-1": "i-1", "other": "edge"} {
+		if err := run("--instance", ref, "--site", "shop", dir); err != nil {
+			t.Fatal(err)
+		}
+		if r := lastReq(); r.method != "POST" || r.path != "/api/v1/fleet/instances/"+id+"/api/v1/sites/shop/versions" {
+			t.Fatalf("--instance %s: %+v", ref, r)
+		}
+	}
+	if err := run("--instance", "i-1", "--site", "shop", "--list"); err != nil || lastReq().path != "/api/v1/fleet/instances/i-1/api/v1/sites/shop/versions" {
+		t.Fatalf("--list: %v %+v", err, lastReq())
+	}
+	if err := run("--instance", "i-1", "--app", "shop", "--no-wait", dir); err != nil || lastReq().path != "/api/v1/fleet/instances/i-1/api/v1/apps/shop/versions" {
+		t.Fatalf("--app: %v %+v", err, lastReq())
+	}
+
+	// --deploy-url: the controller's deploy endpoint gets instance=
+	if err := run("--instance", "edge", "--site", "shop", "--deploy-url", srv.URL+"/api/deploy", dir); err != nil {
+		t.Fatal(err)
+	}
+	if r := lastReq(); r.path != "/api/deploy" || !strings.Contains(r.query, "instance=edge") || !strings.Contains(r.query, "site=shop") || len(reqs) != 1 {
+		t.Fatalf("--deploy-url site: %+v", r)
+	}
+	if err := run("--instance", "edge", "--app", "shop", "--deploy-url", srv.URL+"/api/deploy", dir); err != nil {
+		t.Fatal(err)
+	}
+	if r := lastReq(); r.path != "/api/deploy" || !strings.Contains(r.query, "instance=edge") || !strings.Contains(r.query, "app=shop") ||
+		!strings.Contains(r.query, "wait=true") {
+		t.Fatalf("--deploy-url app: %+v", r)
+	}
+
+	if err := run("--instance", "nope", "--site", "shop", dir); err == nil || !strings.Contains(err.Error(), `no instance "nope"`) {
+		t.Fatalf("unknown instance: %v", err)
+	}
+	if err := run("--instance", "", "--site", "shop", dir); err == nil || !strings.Contains(err.Error(), "--instance needs") {
+		t.Fatalf("empty instance: %v", err)
+	}
+	mu.Lock()
+	role = "off"
+	mu.Unlock()
+	if err := run("--instance", "edge", "--site", "shop", dir); err == nil || !strings.Contains(err.Error(), "fleet controller") || len(reqs) != 1 {
+		t.Fatalf("no controller: %v", err)
+	}
+}

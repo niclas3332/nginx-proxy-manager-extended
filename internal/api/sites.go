@@ -455,6 +455,15 @@ type uploadSiteVersionInput struct {
 	Activate bool   `query:"activate" default:"true" doc:"Make the new version live"`
 	Label    string `query:"label" doc:"Up to 200 characters, for example the commit SHA"`
 	DryRun   bool   `query:"dry_run" doc:"Unpack and check the archive, store nothing"`
+	Source   string `query:"source" enum:"upload,push" default:"upload" doc:"Source shown on the version: push marks it like a deploy through a deploy endpoint (a fleet controller sets it for npme deploy --instance)"`
+}
+
+// uploadSource is the version source of a REST upload: push when the caller asked for it, else upload.
+func uploadSource(s string) sites.Source {
+	if s == string(sites.SourcePush) {
+		return sites.SourcePush
+	}
+	return sites.SourceUpload
 }
 
 func (in *uploadSiteVersionInput) Resolve(ctx huma.Context) []error {
@@ -771,7 +780,7 @@ func registerSites(h huma.API, d Deps) {
 			return nil, err
 		}
 		res, err := uploadVersion(ctx, d, siteActor(ctx, in.ip), site.ID, in.body, in.w,
-			sites.DeployOptions{Source: sites.SourceUpload, Label: in.Label, Activate: in.Activate, DryRun: in.DryRun})
+			sites.DeployOptions{Source: uploadSource(in.Source), Label: in.Label, Activate: in.Activate, DryRun: in.DryRun})
 		if err != nil {
 			return nil, err
 		}

@@ -5063,6 +5063,8 @@ export interface components {
              * @example https://example.com/api/v1/schemas/AppUploadBody.json
              */
             readonly $schema?: string;
+            /** @description The deploy of this version (null in a dry run); with wait its end state */
+            deploy: components["schemas"]["AppDeployBody"] | null;
             dry_run: boolean;
             /** @description status ready, or building when the app has a build command */
             version: components["schemas"]["AppVersionBody"];
@@ -13013,6 +13015,10 @@ export interface operations {
                 label?: string;
                 /** @description Unpack and check the archive, store nothing */
                 dry_run?: boolean;
+                /** @description Source shown on the version: push marks it like a deploy through a deploy endpoint (a fleet controller sets it for npme deploy --instance) */
+                source?: "upload" | "push";
+                /** @description Wait up to 540 s for the deploy to end: 201 when done, 422 app_deploy_failed when it failed, 202 while it still runs */
+                wait?: boolean;
             };
             header?: never;
             path: {
@@ -20366,6 +20372,8 @@ export interface operations {
                 label?: string;
                 /** @description Unpack and check the archive, store nothing */
                 dry_run?: boolean;
+                /** @description Source shown on the version: push marks it like a deploy through a deploy endpoint (a fleet controller sets it for npme deploy --instance) */
+                source?: "upload" | "push";
             };
             header?: never;
             path: {

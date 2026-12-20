@@ -37,12 +37,14 @@ const maxWebhookBody = 5 << 20
 var webhookIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
 
 // DeployHandler serves the public deploy endpoint (Ruling 12): POST /api/deploy?site=<id|name>&label=&activate=&dry_run=
-// or POST /api/deploy?app=<id|name>&label=&activate=&dry_run=&wait= with the archive as body. Only a Bearer token counts; cookies and forwarded headers are never read. Failed
+// or POST /api/deploy?app=<id|name>&label=&activate=&dry_run=&wait= (both optionally with &instance=) with the
+// archive as body. Only a Bearer token counts; cookies and forwarded headers are never read. Failed
 // authentications go through limiter (key auth.IPKey of the client address), whose slot is freed right after the
 // token check, so long uploads hold none. The answer is the one of upload-site-version or upload-app-version with
 // source push; for an app it adds deploy (with wait=true after the deploy finished: 201 when done, 422
-// app_deploy_failed when it failed, 202 after 540 s while it runs). Paths below WebhookPathPrefix are git webhook
-// deliveries (gitWebhook).
+// app_deploy_failed when it failed, 202 after 540 s while it runs). With instance=<instance ID or name> a fleet
+// controller forwards the deploy to that instance and answers with the instance's answer (deployToInstance). Paths
+// below WebhookPathPrefix are git webhook deliveries (gitWebhook).
 func DeployHandler(d Deps, limiter *auth.LoginLimiter) http.Handler {
 	if d.Log == nil {
 		d.Log = slog.Default()
@@ -115,14 +117,22 @@ func DeployHandler(d Deps, limiter *auth.LoginLimiter) http.Handler {
 			writeDeployError(w, Err(http.StatusUnprocessableEntity, "invalid_input", "Send either site or app, not both.",
 				"Use ?site=<site ID or name> for a static site or ?app=<app ID or name> for an app."))
 			return
-		case appRef != "":
+		case siteRef == "" && appRef == "":
+			writeDeployError(w, Err(http.StatusUnprocessableEntity, "invalid_input", "The query parameter site or app is missing.",
+				"Add ?site=<site ID or name> or ?app=<app ID or name> to the URL."))
+			return
+		}
+		if q.Has("instance") {
+			deployToInstance(ctx, d, w, r, p, instanceDeploy{
+				instance: q.Get("instance"), site: siteRef, app: appRef, label: q.Get("label"),
+				activate: activate, dryRun: dryRun, wait: waitDeploy,
+			})
+			return
+		}
+		if appRef != "" {
 			deployApp(ctx, d, w, r, p, ip, appRef, apps.DeployOptions{
 				Source: sites.SourcePush, Label: q.Get("label"), Activate: activate, DryRun: dryRun,
 			}, waitDeploy)
-			return
-		case siteRef == "":
-			writeDeployError(w, Err(http.StatusUnprocessableEntity, "invalid_input", "The query parameter site or app is missing.",
-				"Add ?site=<site ID or name> or ?app=<app ID or name> to the URL."))
 			return
 		}
 		if !p.CanAny(authz.ScopeSitesDeploy) {
@@ -247,14 +257,9 @@ var (
 	deployWriteDeadline = 600 * time.Second
 )
 
-type deployAppResponse struct {
-	Version appVersionBody `json:"version"`
-	Deploy  *appDeployBody `json:"deploy"`
-	DryRun  bool           `json:"dry_run"`
-}
-
-// deployApp uploads the body as a version of the app ref (apps:deploy) and answers 201 with the version and the
-// deploy state; with wait it first waits up to deployWait for the deploy to finish (202 when it still runs).
+// deployApp uploads the body as a version of the app ref (apps:deploy) and answers like upload-app-version
+// (appUploadAnswer): 201 with the version and the deploy state; with wait it first waits up to deployWait for the
+// deploy to finish (202 when it still runs, 422 app_deploy_failed when it failed).
 func deployApp(ctx context.Context, d Deps, w http.ResponseWriter, r *http.Request, p authz.Principal, ip, ref string, o apps.DeployOptions, wait bool) {
 	if !p.CanAny(authz.ScopeAppsDeploy) {
 		writeDeployError(w, missingScope(authz.ScopeAppsDeploy))
@@ -270,67 +275,82 @@ func deployApp(ctx context.Context, d Deps, w http.ResponseWriter, r *http.Reque
 		writeDeployError(w, err)
 		return
 	}
+	status, res, err := appUploadAnswer(ctx, d, w, a, v, o.DryRun, wait)
+	var fp *deployFailedProblem
+	switch {
+	case errors.As(err, &fp):
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(fp.Status)
+		_ = json.NewEncoder(w).Encode(fp)
+	case err != nil: // the client went away
+	default:
+		writeDeployJSON(w, status, res)
+	}
+}
+
+// appUploadAnswer is the answer to an uploaded app version v (deploy socket and upload-app-version): the version
+// with its live state and the deploy of the version. With wait it first waits up to deployWait for the deploy to end
+// (status 202 when it still runs; the write deadline becomes deployWriteDeadline, as the upload deadline started
+// before the upload); a deploy that failed comes back as *deployFailedProblem (422 app_deploy_failed). Any other
+// error means the client went away during the wait.
+func appUploadAnswer(ctx context.Context, d Deps, w http.ResponseWriter, a apps.App, v apps.Version, dryRun, wait bool) (int, appUploadBody, error) {
 	status := http.StatusCreated
-	res := deployAppResponse{Version: appVersionResponse(v, apps.App{}), DryRun: o.DryRun}
-	if !o.DryRun {
-		var dp apps.Deploy
-		if wait {
-			// the upload deadline started before the upload; the wait needs its own
-			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(deployWriteDeadline))
-			wctx, cancel := context.WithTimeout(ctx, deployWait)
-			dp, err = d.Apps.WaitDeploy(wctx, a.ID, v.ID)
-			cancel()
-			if errors.Is(err, context.DeadlineExceeded) {
-				status, err = http.StatusAccepted, nil
-			}
-			if err != nil { // the client went away
-				return
-			}
+	res := appUploadBody{Version: appVersionResponse(v, apps.App{}), DryRun: dryRun}
+	if dryRun {
+		return status, res, nil
+	}
+	var dp apps.Deploy
+	if wait {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(deployWriteDeadline))
+		wctx, cancel := context.WithTimeout(ctx, deployWait)
+		var err error
+		dp, err = d.Apps.WaitDeploy(wctx, a.ID, v.ID)
+		cancel()
+		if errors.Is(err, context.DeadlineExceeded) {
+			status, err = http.StatusAccepted, nil
 		}
-		if dp.VersionID != v.ID { // WaitDeploy returns another version's deploy when one replaced it
-			dp = apps.Deploy{}
-		}
-		if dp.FinishedAt.IsZero() {
-			if view, err := d.Apps.Get(ctx, a.ID); err == nil && view.Deploy != nil && view.Deploy.VersionID == v.ID {
-				dp = *view.Deploy
-			}
-		}
-		if dp.VersionID != "" {
-			b := appDeployResponse(dp)
-			res.Deploy = &b
-		}
-		if after, err := d.Apps.Resolve(ctx, a.ID); err == nil {
-			res.Version = appVersionResponse(v, after)
-		}
-		if wait && dp.Stage == apps.DeployFailed {
-			writeDeployFailed(w, a, res, dp)
-			return
+		if err != nil {
+			return 0, appUploadBody{}, err
 		}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(res)
+	if dp.VersionID != v.ID { // WaitDeploy returns another version's deploy when one replaced it
+		dp = apps.Deploy{}
+	}
+	if dp.FinishedAt.IsZero() {
+		if view, err := d.Apps.Get(ctx, a.ID); err == nil && view.Deploy != nil && view.Deploy.VersionID == v.ID {
+			dp = *view.Deploy
+		}
+	}
+	if dp.VersionID != "" {
+		b := appDeployResponse(dp)
+		res.Deploy = orNull[appDeployBody]{&b}
+	}
+	if after, err := d.Apps.Resolve(ctx, a.ID); err == nil {
+		res.Version = appVersionResponse(v, after)
+	}
+	if wait && dp.Stage == apps.DeployFailed {
+		return 0, appUploadBody{}, deployFailed(a, res, dp)
+	}
+	return status, res, nil
 }
 
 // deployFailedProblem is 422 app_deploy_failed with the version and deploy of the answer as extension members.
 type deployFailedProblem struct {
 	*Problem
-	Version appVersionBody `json:"version"`
-	Deploy  *appDeployBody `json:"deploy"`
-	DryRun  bool           `json:"dry_run"`
+	Version appVersionBody        `json:"version"`
+	Deploy  orNull[appDeployBody] `json:"deploy"`
+	DryRun  bool                  `json:"dry_run"`
 }
 
-// writeDeployFailed answers a wait=true deploy that failed: 422 problem+json app_deploy_failed, so curl --fail and the
-// CLI see the failure; the body keeps version and deploy.
-func writeDeployFailed(w http.ResponseWriter, a apps.App, res deployAppResponse, dp apps.Deploy) {
+// deployFailed is the answer to a wait=true deploy that failed: 422 problem+json app_deploy_failed, so curl --fail
+// and the CLI see the failure; the body keeps version and deploy.
+func deployFailed(a apps.App, res appUploadBody, dp apps.Deploy) *deployFailedProblem {
 	p := Err(http.StatusUnprocessableEntity, "app_deploy_failed",
 		fmt.Sprintf("The deploy of version %d of app %s failed: %s", res.Version.Number, a.Name, dp.Error),
 		fmt.Sprintf("Read the app log (GET /api/v1/apps/%s/logs) and, for a failed build, the build log "+
 			"(GET /api/v1/apps/%s/versions/%d/build-log). The live version did not change unless the app was stopped.",
 			a.Name, a.Name, res.Version.Number)).(*Problem)
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.WriteHeader(p.Status)
-	_ = json.NewEncoder(w).Encode(deployFailedProblem{Problem: p, Version: res.Version, Deploy: res.Deploy, DryRun: res.DryRun})
+	return &deployFailedProblem{Problem: p, Version: res.Version, Deploy: res.Deploy, DryRun: res.DryRun}
 }
 
 // deployPrincipal checks a Bearer token. It returns the zero Principal for a missing or invalid token; an error

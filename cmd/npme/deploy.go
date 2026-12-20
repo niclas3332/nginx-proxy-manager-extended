@@ -30,6 +30,7 @@ import (
 const deployUsage = `usage: npme deploy --site <name|id> [options] <folder|archive>
        npme deploy --site <name|id> --list | --rollback | --activate-version <version>
        npme deploy --app <name|id> [--label <text>] [--no-activate] [--dry-run] [--no-wait] [--timeout 15m] <folder|archive>
+       add --instance <name|id> to any of them to deploy to an instance of the fleet through its controller
 
 --lockfile <file> (only with --site and a folder, repeatable, at most 5) adds a lockfile as .npme/<name> for the
 security scan; .npme/ is never served. Allowed names: package-lock.json, npm-shrinkwrap.json, pnpm-lock.yaml,
@@ -38,7 +39,12 @@ dependencies for yarn.lock). The folder needs index.html at its top.
 
 The token comes from NPME_TOKEN or --token-file (never from an argument). The address of the admin UI comes
 from NPME_URL or --url; --deploy-url <https://domain/api/deploy> uses the public deploy endpoint of a site host
-instead (upload only; for an app it waits on the server until the build is done). Addresses must be https; plain http is only accepted for localhost or with --allow-http.`
+instead (upload only; for an app it waits on the server until the build is done). Addresses must be https; plain http is only accepted for localhost or with --allow-http.
+
+--instance <name|id> deploys to an instance of a fleet: NPME_URL/--url or --deploy-url then point at the
+controller, which forwards the upload to the instance (the token of the controller needs sites:deploy or
+apps:deploy on all resources). With --url, --list, --rollback, --activate-version and the build wait of an app
+also go through the controller.`
 
 // deploy runs "npme deploy": it uploads a folder (packed as tar.gz while streaming) or an archive file to a
 // site, or lists, activates and rolls back versions. getenv gives NPME_TOKEN and NPME_URL; out gets the result lines.
@@ -46,11 +52,12 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 	flags := flag.NewFlagSet("deploy", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var (
-		site, app, baseURL, deployURL, tokenFile, label, fingerprint, activateVersion string
-		noActivate, dryRun, list, rollback, insecure, allowHTTP, noWait               bool
-		timeout                                                                       time.Duration
+		site, app, baseURL, deployURL, tokenFile, label, fingerprint, activateVersion, instance string
+		noActivate, dryRun, list, rollback, insecure, allowHTTP, noWait                         bool
+		timeout                                                                                 time.Duration
 	)
 	flags.StringVar(&site, "site", "", "")
+	flags.StringVar(&instance, "instance", "", "")
 	flags.StringVar(&app, "app", "", "")
 	flags.BoolVar(&noWait, "no-wait", false, "")
 	flags.DurationVar(&timeout, "timeout", 15*time.Minute, "")
@@ -128,6 +135,9 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 	if insecure && fingerprint != "" {
 		return errors.New("use either --insecure or --fingerprint")
 	}
+	if flagSet(flags, "instance") && strings.TrimSpace(instance) == "" {
+		return errors.New("--instance needs the name or ID of an instance")
+	}
 
 	token := ""
 	if tokenFile != "" {
@@ -191,9 +201,16 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 	// Status polls are short GETs: their own client ends each one after 30 s (the upload client waits up to 10 min).
 	poll := &http.Client{Transport: client.Transport, CheckRedirect: client.CheckRedirect, Timeout: 30 * time.Second}
 	c := &deployClient{client: client, poll: poll, token: token, out: out}
+	if instance != "" && deployURL == "" {
+		// through the controller's proxy: every path of the instance's API below /api/v1/fleet/instances/<id>
+		var err error
+		if baseURL, err = c.instanceBase(ctx, baseURL, instance); err != nil {
+			return err
+		}
+	}
 	if app != "" {
 		return deployApp(ctx, c, appDeployArgs{
-			app: app, baseURL: baseURL, deployURL: deployURL, label: label, path: paths[0],
+			app: app, baseURL: baseURL, deployURL: deployURL, instance: instance, label: label, path: paths[0],
 			activate: !noActivate, dryRun: dryRun, wait: !noWait, timeout: timeout,
 		})
 	}
@@ -218,6 +235,9 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 	target := sitePath + "/versions?" + q.Encode()
 	if deployURL != "" {
 		q.Set("site", site)
+		if instance != "" {
+			q.Set("instance", instance)
+		}
 		target = deployURL + "?" + q.Encode()
 	}
 	body, err := openArchive(paths[0], lockfiles)
@@ -226,6 +246,46 @@ func deploy(ctx context.Context, getenv func(string) string, args []string, out 
 	}
 	defer body.Close()
 	return c.upload(ctx, target, body)
+}
+
+// flagSet reports whether the flag was given on the command line.
+func flagSet(flags *flag.FlagSet, name string) bool {
+	set := false
+	flags.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+	return set
+}
+
+// instanceBase returns the address below which the controller at baseURL proxies the API of the fleet instance
+// with this ID or name (list-fleet-instances resolves a name to the ID).
+func (c *deployClient) instanceBase(ctx context.Context, baseURL, ref string) (string, error) {
+	var res struct {
+		Role      string `json:"role"`
+		Instances []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"instances"`
+	}
+	if err := c.getJSON(ctx, baseURL+"/api/v1/fleet/instances", &res); err != nil {
+		return "", fmt.Errorf("list the fleet instances: %w", err)
+	}
+	if res.Role != "controller" {
+		return "", errors.New("--instance needs the address of a fleet controller in NPME_URL or --url")
+	}
+	id := ""
+	for _, i := range res.Instances {
+		if i.ID == ref {
+			id = i.ID
+		}
+	}
+	for _, i := range res.Instances {
+		if id == "" && i.Name == ref {
+			id = i.ID
+		}
+	}
+	if id == "" {
+		return "", fmt.Errorf("the controller has no instance %q (a token without scopes on all resources sees none)", clean(ref, 100))
+	}
+	return baseURL + "/api/v1/fleet/instances/" + url.PathEscape(id), nil
 }
 
 // usageError is a wrong combination of arguments: "npme deploy" exits with code 2.

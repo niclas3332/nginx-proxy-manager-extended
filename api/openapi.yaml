@@ -1554,6 +1554,11 @@ components:
           format: uri
           readOnly: true
           type: string
+        deploy:
+          description: The deploy of this version (null in a dry run); with wait its end state
+          oneOf:
+            - $ref: "#/components/schemas/AppDeployBody"
+            - type: "null"
         dry_run:
           type: boolean
         version:
@@ -1561,6 +1566,7 @@ components:
           description: status ready, or building when the app has a build command
       required:
         - version
+        - deploy
         - dry_run
       type: object
     AppVersionBody:
@@ -15771,6 +15777,24 @@ paths:
           schema:
             description: Unpack and check the archive, store nothing
             type: boolean
+        - description: "Source shown on the version: push marks it like a deploy through a deploy endpoint (a fleet controller sets it for npme deploy --instance)"
+          explode: false
+          in: query
+          name: source
+          schema:
+            default: upload
+            description: "Source shown on the version: push marks it like a deploy through a deploy endpoint (a fleet controller sets it for npme deploy --instance)"
+            enum:
+              - upload
+              - push
+            type: string
+        - description: "Wait up to 540 s for the deploy to end: 201 when done, 422 app_deploy_failed when it failed, 202 while it still runs"
+          explode: false
+          in: query
+          name: wait
+          schema:
+            description: "Wait up to 540 s for the deploy to end: 201 when done, 422 app_deploy_failed when it failed, 202 while it still runs"
+            type: boolean
       requestBody:
         content:
           application/octet-stream:
@@ -23377,6 +23401,17 @@ paths:
           schema:
             description: Unpack and check the archive, store nothing
             type: boolean
+        - description: "Source shown on the version: push marks it like a deploy through a deploy endpoint (a fleet controller sets it for npme deploy --instance)"
+          explode: false
+          in: query
+          name: source
+          schema:
+            default: upload
+            description: "Source shown on the version: push marks it like a deploy through a deploy endpoint (a fleet controller sets it for npme deploy --instance)"
+            enum:
+              - upload
+              - push
+            type: string
       requestBody:
         content:
           application/octet-stream:

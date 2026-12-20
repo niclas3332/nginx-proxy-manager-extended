@@ -18,6 +18,7 @@ var appPollInterval = 2 * time.Second
 
 type appDeployArgs struct {
 	app, baseURL, deployURL, label, path string
+	instance                             string // fleet instance of a --deploy-url upload (with --url baseURL points at it)
 	activate, dryRun, wait               bool
 	timeout                              time.Duration
 }
@@ -61,6 +62,9 @@ func deployApp(ctx context.Context, c *deployClient, a appDeployArgs) error {
 		q.Set("app", a.app)
 		if a.wait {
 			q.Set("wait", "true")
+		}
+		if a.instance != "" {
+			q.Set("instance", a.instance)
 		}
 		target = a.deployURL + "?" + q.Encode()
 	}

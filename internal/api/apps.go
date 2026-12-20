@@ -627,8 +627,9 @@ type listAppVersionsOutput struct {
 }
 
 type appUploadBody struct {
-	Version appVersionBody `json:"version" doc:"status ready, or building when the app has a build command"`
-	DryRun  bool           `json:"dry_run"`
+	Version appVersionBody        `json:"version" doc:"status ready, or building when the app has a build command"`
+	Deploy  orNull[appDeployBody] `json:"deploy" doc:"The deploy of this version (null in a dry run); with wait its end state"`
+	DryRun  bool                  `json:"dry_run"`
 }
 
 type appUploadOutput struct {
@@ -642,6 +643,8 @@ type uploadAppVersionInput struct {
 	Activate bool   `query:"activate" default:"true" doc:"Make the new version live once it is ready (zero-downtime switch while the app runs)"`
 	Label    string `query:"label" doc:"Up to 200 characters, for example the commit SHA"`
 	DryRun   bool   `query:"dry_run" doc:"Unpack and check the archive, store nothing"`
+	Source   string `query:"source" enum:"upload,push" default:"upload" doc:"Source shown on the version: push marks it like a deploy through a deploy endpoint (a fleet controller sets it for npme deploy --instance)"`
+	Wait     bool   `query:"wait" doc:"Wait up to 540 s for the deploy to end: 201 when done, 422 app_deploy_failed when it failed, 202 while it still runs"`
 }
 
 func (in *uploadAppVersionInput) Resolve(ctx huma.Context) []error {
@@ -1204,11 +1207,18 @@ func registerApps(h huma.API, d Deps) {
 			return nil, err
 		}
 		v, err := uploadAppVersion(ctx, d, appActor(ctx, in.ip), a.ID, in.body, in.w,
-			apps.DeployOptions{Source: sites.SourceUpload, Label: in.Label, Activate: in.Activate, DryRun: in.DryRun})
+			apps.DeployOptions{Source: uploadSource(in.Source), Label: in.Label, Activate: in.Activate, DryRun: in.DryRun})
 		if err != nil {
 			return nil, err
 		}
-		return &appUploadOutput{Status: http.StatusCreated, Body: appUploadBody{Version: appVersionResponse(v, apps.App{}), DryRun: in.DryRun}}, nil
+		status, body, err := appUploadAnswer(ctx, d, in.w, a, v, in.DryRun, in.Wait)
+		if err != nil {
+			if fp := (*deployFailedProblem)(nil); errors.As(err, &fp) {
+				return nil, fp
+			}
+			return nil, appsError(ctx, d, err)
+		}
+		return &appUploadOutput{Status: status, Body: body}, nil
 	})
 
 	Register(h, huma.Operation{
@@ -1226,7 +1236,8 @@ func registerApps(h huma.API, d Deps) {
 		if err != nil {
 			return nil, appsError(ctx, d, err)
 		}
-		if _, err := d.Apps.Resolve(ctx, g.AppID); errors.Is(err, apps.ErrNotFound) {
+		a, err := d.Apps.Resolve(ctx, g.AppID)
+		if errors.Is(err, apps.ErrNotFound) {
 			return nil, appsError(ctx, d, sites.ErrUploadURLInvalid) // the app was deleted
 		} else if err != nil {
 			return nil, appsError(ctx, d, err)
@@ -1237,7 +1248,11 @@ func registerApps(h huma.API, d Deps) {
 		if err != nil {
 			return nil, err
 		}
-		return &appUploadOutput{Status: http.StatusCreated, Body: appUploadBody{Version: appVersionResponse(v, apps.App{}), DryRun: in.DryRun}}, nil
+		status, body, err := appUploadAnswer(ctx, d, in.w, a, v, in.DryRun, false)
+		if err != nil {
+			return nil, appsError(ctx, d, err)
+		}
+		return &appUploadOutput{Status: status, Body: body}, nil
 	})
 
 	Register(h, huma.Operation{
