@@ -22,6 +22,7 @@ import { toProblem } from "../../lib/problem";
 import { useAdminDomain } from "./useAdminDomain";
 import { OidcLinks } from "./OidcLinks";
 import { useMe } from "./useMe";
+import { RemoteOnly, useSelectedRemote } from "../fleet/RunsOn";
 
 function withHint(p: Problem): string {
   return `${p.detail ?? p.code} ${p.hint ?? ""}`.trim();
@@ -434,12 +435,14 @@ function PasskeysCard() {
 }
 
 export function AccountPage() {
+  const remote = useSelectedRemote();
   const me = useMe().data;
   if (!me) return null;
   const enabled = me.totp_enabled === true;
   return (
     <>
       <PageHeader title="Account" description={`Login settings of ${me.username ?? me.label}.`} />
+      <RemoteOnly instance={remote} page="The account" />
       <div className="max-w-3xl space-y-6">
         <PasswordCard username={me.username ?? me.label} />
         <PasskeysCard />

@@ -18,6 +18,7 @@ import { formatDateTime } from "../../lib/format";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
 import { insecureTransport, saveCrowdSecSettings, skipText, useCrowdSecSettings, useCrowdSecStatus, useSyncCrowdSec, type CrowdSecSettings, type CrowdSecStatus } from "./crowdsec";
 import { CrowdSecDecisionsDialog } from "./CrowdSecDecisionsDialog";
 
@@ -192,6 +193,7 @@ function SwitchRow({ id, label, help, children }: { id: string; label: string; h
 function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: boolean }) {
   const id = useId();
   const can = useCan();
+  const inst = useInstance();
   const form = useForm<Values>({ defaultValues: toValues(saved) });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
@@ -222,7 +224,7 @@ function CrowdSecForm({ saved, readOnly }: { saved: CrowdSecSettings; readOnly: 
         captcha_site_id: v.captcha_provider === "none" ? "" : v.captcha_site_id.trim(),
         captcha_secret: secretValue(v.captcha_secret_action, v.captcha_secret),
         captcha_grace_minutes: v.captcha_grace_minutes,
-      });
+      }, inst);
       // Drop the secrets from the form state right after the request.
       form.reset(toValues(res));
       toast({ title: "CrowdSec settings saved" });

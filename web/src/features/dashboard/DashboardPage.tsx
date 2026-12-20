@@ -1,4 +1,4 @@
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import type { UseQueryResult } from "@tanstack/react-query";
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -15,7 +15,6 @@ import {
 import { useMemo, type ReactNode } from "react";
 import { Link } from "react-router";
 import { Area, AreaChart, Tooltip, XAxis, YAxis, type TooltipContentProps } from "recharts";
-import { api, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import type { components } from "../../api/schema";
 import { EmptyState } from "../../components/EmptyState";
@@ -30,20 +29,26 @@ import { Tooltip as Hint } from "../../components/ui/tooltip";
 import { certState, type Certificate } from "../../lib/certs";
 import { cn } from "../../lib/cn";
 import { deltaPercent, formatBytes, formatDateTime, formatNumber, formatPercent, formatRelative } from "../../lib/format";
-import { analyticsRetry, problemCode, toProblem } from "../../lib/problem";
+import { problemCode, toProblem } from "../../lib/problem";
 import { domainLabel, fineMs } from "../analytics/labels";
 import { AppsCard } from "../apps/AppsCard";
 import { useCan } from "../auth/useMe";
-import { useCertificateList } from "../certificates/api";
-import { useOpenErrorIncidents } from "../errors/api";
-import { formatRate, type ErrorIncident } from "../errors/model";
-import { useHosts, type Host } from "../hosts/api";
+import { analyticsOff, bodies, useAnalyticsLive } from "../analytics/api";
+import { certificatesQuery } from "../certificates/api";
+import { openErrorIncidentsQuery } from "../errors/api";
+import { formatRate, hostKey, type ErrorIncident } from "../errors/model";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { instancePath, listPath } from "../fleet/instance";
+import { selectionRef, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
+import { sumSeries, sumSummary, sumTop } from "../fleet/merge";
+import { healthProblems, stateLabel, stateTone } from "../fleet/model";
+import { hostsQuery, type Host } from "../hosts/api";
 import { kindMeta } from "../hosts/kinds";
 import { kinds } from "../hosts/model";
 import { ProxySuggestions } from "../proxy-profiles/ProxySuggestions";
 import { SecurityCard } from "../security/SecurityCard";
 import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
-import { isNginxNotManaged, NginxNotManaged, useNginxStatus, type NginxStatus } from "../settings/NginxStatusCard";
+import { isNginxNotManaged, NginxNotManaged, useNginxStatus } from "../settings/NginxStatusCard";
 import { UptimeCard } from "../uptime/UptimeCard";
 
 type Summary = components["schemas"]["AnalyticsSummaryBody"];
@@ -58,35 +63,37 @@ const hourMs = 3600_000;
 
 // Refetch every minute; with analytics off (503) the polling stops.
 const live = {
-  retry: analyticsRetry,
   refetchInterval: (q: { state: { error: Error | null } }) => (problemCode(q.state.error) === offCode ? false : 60_000),
 };
 
 function useSummary() {
   const query = { compare: "previous" };
-  return useQuery({
-    queryKey: qk.analyticsQuery("summary", query),
-    queryFn: async (): Promise<Summary> => unwrap(await api.GET("/api/v1/analytics/summary", { params: { query } })),
-    ...live,
-  });
+  return useAnalyticsLive("get-analytics-summary", qk.analyticsQuery("summary", query), query, undefined, bodies<Summary>, (items) => (items.length === 1 ? items[0] : sumSummary(items)) as Summary, live);
 }
 
 function useRequestsOverTime() {
-  return useQuery({
-    queryKey: qk.analyticsQuery("timeseries", {}),
-    queryFn: async (): Promise<Point[]> => unwrap(await api.GET("/api/v1/analytics/timeseries")).series?.[0]?.points ?? [],
-    ...live,
-  });
+  return useAnalyticsLive(
+    "get-analytics-timeseries",
+    qk.analyticsQuery("timeseries", {}),
+    {},
+    undefined,
+    bodies<components["schemas"]["AnalyticsTimeseriesBody"]>,
+    (items, remote): Point[] => (remote ? sumSeries(items.map((b) => ({ ref: b._instance, name: b._instanceName, body: b }))) : items[0]).series?.[0]?.points ?? [],
+    live,
+  );
 }
 
 function useTopDomains() {
   const query = { limit: "5" };
-  return useQuery({
-    queryKey: qk.analyticsQuery("top/domains", query),
-    queryFn: async (): Promise<TopItem[]> =>
-      unwrap(await api.GET("/api/v1/analytics/top/{dimension}", { params: { path: { dimension: "domains" }, query } })).items ?? [],
-    ...live,
-  });
+  return useAnalyticsLive(
+    "get-analytics-top",
+    qk.analyticsQuery("top/domains", query),
+    { ...query, dimension: "domains" },
+    undefined,
+    bodies<components["schemas"]["AnalyticsTopBody"]>,
+    (items): TopItem[] => (items.length === 1 ? (items[0].items ?? []) : sumTop(items.map((b) => b.items)).slice(0, 5)),
+    live,
+  );
 }
 
 // ---- Formatting ----
@@ -294,9 +301,10 @@ function Sparkline({ points }: { points: UseQueryResult<Point[]> }) {
 }
 
 function TrafficCard() {
+  const sel = useSelection();
   const summary = useSummary();
   const series = useRequestsOverTime();
-  if (problemCode(summary.error) === offCode) {
+  if (analyticsOff(summary.error, summary.instances)) {
     return (
       <Card>
         <CardContent>
@@ -312,11 +320,12 @@ function TrafficCard() {
         description="All hosts, compared with the 24 hours before."
         actions={
           <Button asChild variant="secondary" size="sm">
-            <Link to="/analytics">Open analytics</Link>
+            <Link to={listPath(selectionRef(sel.value) ?? null, "/analytics")}>Open analytics</Link>
           </Button>
         }
       />
       <CardContent className="space-y-6">
+        <InstanceBanners instances={summary.instances} what="analytics" />
         <KpiTiles summary={summary} />
         <Sparkline points={series} />
       </CardContent>
@@ -338,21 +347,26 @@ function hostList(hosts: Host[]): string {
   return names.length <= 3 ? names.join(", ") : `${names.slice(0, 3).join(", ")} and ${names.length - 3} more`;
 }
 
-function certItems(certs: Certificate[], hosts: Host[] | undefined, now: number): Attention[] {
+/** " on <instance>" when the dashboard shows several instances. */
+const onName = (x: { _instanceName: string }, several: boolean) => (several ? ` on ${x._instanceName}` : "");
+
+function certItems(certs: Tagged<Certificate>[], hosts: Tagged<Host>[] | undefined, now: number, several: boolean): Attention[] {
   const out: Attention[] = [];
   for (const c of certs) {
     const s = certState(c, now);
-    const users = (hosts ?? []).filter((h) => h.enabled && h.certificate_id === c.id);
+    // A certificate is used by the hosts of its own instance only.
+    const users = (hosts ?? []).filter((h) => h._instance === c._instance && h.enabled && h.certificate_id === c.id);
     const usedBy = users.length > 0 ? ` Used by ${hostList(users)}.` : "";
-    const to = `/certificates/${c.id}`;
+    const to = instancePath(c._instance, `/certificates/${c.id}`);
+    const at = onName(c, several);
     if (s === "failed") {
-      out.push({ key: `cert-${c.id}`, tone: "danger", icon: ShieldX, title: `Certificate “${c.name}” could not be issued`, detail: usedBy.trim() || undefined, code: c.last_error, to, action: "Open certificate" });
+      out.push({ key: `cert-${c._instance ?? "local"}-${c.id}`, tone: "danger", icon: ShieldX, title: `Certificate “${c.name}” could not be issued${at}`, detail: usedBy.trim() || undefined, code: c.last_error, to, action: "Open certificate" });
     } else if (s === "expired") {
       out.push({
-        key: `cert-${c.id}`,
+        key: `cert-${c._instance ?? "local"}-${c.id}`,
         tone: "danger",
         icon: ShieldX,
-        title: `Certificate “${c.name}” expired ${formatRelative(c.not_after!, now)}`,
+        title: `Certificate “${c.name}”${at} expired ${formatRelative(c.not_after!, now)}`,
         detail: `Browsers show a warning for its domains.${usedBy}`,
         to,
         action: "Open certificate",
@@ -360,10 +374,10 @@ function certItems(certs: Certificate[], hosts: Host[] | undefined, now: number)
     } else if (s === "expiring") {
       const what = c.source === "acme" ? "npme renews it about 30 days before the end, so the last renewal did not work." : "Upload a renewed certificate before then.";
       out.push({
-        key: `cert-${c.id}`,
+        key: `cert-${c._instance ?? "local"}-${c.id}`,
         tone: "warn",
         icon: ShieldAlert,
-        title: `Certificate “${c.name}” expires ${formatRelative(c.not_after!, now)}`,
+        title: `Certificate “${c.name}”${at} expires ${formatRelative(c.not_after!, now)}`,
         detail: `${what}${usedBy}`,
         code: c.last_error,
         to,
@@ -371,15 +385,15 @@ function certItems(certs: Certificate[], hosts: Host[] | undefined, now: number)
       });
     } else if (s === "pending" && users.length > 0) {
       out.push({
-        key: `wait-${c.id}`,
+        key: `wait-${c._instance ?? "local"}-${c.id}`,
         tone: "accent",
         icon: Clock,
-        title: users.length === 1 ? `Host “${users[0].name}” waits for its certificate` : `${users.length} hosts wait for their certificate`,
+        title: users.length === 1 ? `Host “${users[0].name}”${at} waits for its certificate` : `${users.length} hosts${at} wait for their certificate`,
         detail:
           users.length === 1
             ? `It answers over HTTP only until “${c.name}” is issued.`
             : `${hostList(users)} answer over HTTP only until “${c.name}” is issued.`,
-        to: users.length === 1 ? `/hosts/${users[0].id}` : to,
+        to: users.length === 1 ? instancePath(c._instance, `/hosts/${users[0].id}`) : to,
         action: users.length === 1 ? "Open host" : "Open certificate",
       });
     }
@@ -387,44 +401,48 @@ function certItems(certs: Certificate[], hosts: Host[] | undefined, now: number)
   return out;
 }
 
-function nginxItems(s: NginxStatus): Attention[] {
+/** nginx problems of one instance (null = this instance, read from its nginx status; others from their health report). */
+function nginxItems(s: { running: boolean; last_exit?: string; last_reload_error?: string }, name: string | null): Attention[] {
   const out: Attention[] = [];
+  const at = name ? ` on ${name}` : "";
+  const to = name ? "/fleet" : "/settings";
+  const key = name ?? "local";
   if (!s.running) {
     out.push({
-      key: "nginx-down",
+      key: `nginx-down-${key}`,
       tone: "danger",
       icon: CircleAlert,
-      title: "nginx is not running",
+      title: `nginx is not running${at}`,
       detail: "No host answers requests. npme starts nginx again by itself; if it stays down, check the server logs.",
       code: s.last_exit,
-      to: "/settings",
-      action: "nginx status",
+      to,
+      action: name ? "Open fleet" : "nginx status",
     });
   }
   if (s.last_reload_error) {
     out.push({
-      key: "nginx-reload",
+      key: `nginx-reload-${key}`,
       tone: "danger",
       icon: TriangleAlert,
-      title: "The last nginx reload failed",
+      title: `The last nginx reload failed${at}`,
       detail: "nginx still runs the config from before the last change.",
       code: s.last_reload_error,
-      to: "/settings",
-      action: "nginx status",
+      to,
+      action: name ? "Open fleet" : "nginx status",
     });
   }
   return out;
 }
 
-function spikeItems(list: ErrorIncident[], hosts: Host[] | undefined): Attention[] {
-  const names = new Map((hosts ?? []).map((h) => [h.id, h.name]));
+function spikeItems(list: Tagged<ErrorIncident>[], hosts: Tagged<Host>[] | undefined, several: boolean): Attention[] {
+  const names = new Map((hosts ?? []).map((h) => [hostKey(h._instance, h.id), h.name]));
   return list.map((i) => ({
-    key: `spike-${i.id}`,
+    key: `spike-${i._instance ?? "local"}-${i.id}`,
     tone: "warn",
     icon: TriangleAlert,
-    title: `Error spike on ${i.host_name || names.get(i.host_id) || i.host_id} since ${formatDateTime(i.started_at)}`,
+    title: `Error spike on ${i.host_name || names.get(hostKey(i._instance, i.host_id)) || i.host_id}${onName(i, several)} since ${formatDateTime(i.started_at)}`,
     detail: `Up to ${formatRate(i.peak_rate_percent)} of the requests failed, usually ${formatRate(i.baseline_rate_percent)}.${i.top_cause_name ? ` Most common cause: ${i.top_cause_name}.` : ""}`,
-    to: `/errors/incidents?host=${encodeURIComponent(i.host_id)}`,
+    to: `/errors/incidents?host=${encodeURIComponent(hostKey(i._instance, i.host_id))}`,
     action: "Open incidents",
   }));
 }
@@ -467,25 +485,56 @@ function SourceError({ what, query }: { what: string; query: UseQueryResult<unkn
 
 function AttentionCard({ canCerts, canHosts, canLogs }: { canCerts: boolean; canHosts: boolean; canLogs: boolean }) {
   // Only what the user may read is loaded; the sources below follow the same checks.
-  const certs = useCertificateList(canCerts);
-  const hosts = useHosts(canHosts);
-  const nginx = useNginxStatus(canHosts);
-  const spikes = useOpenErrorIncidents(canLogs);
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  const several = fleet.isController && sel.value === "all";
+  const { query: certs, instances: certInstances } = useMergedList({
+    op: "list-certificates",
+    local: certificatesQuery,
+    pick: (b) => (b as { certificates?: Certificate[] | null }).certificates ?? [],
+    enabled: canCerts,
+  });
+  const { query: hosts } = useMergedList({
+    op: "list-hosts",
+    local: hostsQuery,
+    pick: (b) => (b as { hosts?: Host[] | null }).hosts ?? [],
+    enabled: canHosts,
+  });
+  // nginx of this instance from its status; the other instances report it in their health.
+  const showLocal = sel.value === "all" || sel.value === "local" || !fleet.isController;
+  const nginx = useNginxStatus(canHosts && showLocal);
+  const spikes = useMergedList({
+    op: "list-error-incidents",
+    local: openErrorIncidentsQuery,
+    pick: (b) => ((b as { incidents?: ErrorIncident[] | null }).incidents ?? []) as ErrorIncident[],
+    enabled: canLogs,
+  }).query;
   const now = certs.dataUpdatedAt;
+
+  const remoteNginx = useMemo(
+    () =>
+      fleet.isController && canHosts
+        ? fleet.instances
+            .filter((i) => i.health && i.state === "online" && (sel.value === "all" || sel.value === i.id))
+            .flatMap((i) => nginxItems({ running: i.health!.nginx_running, last_reload_error: i.health!.last_reload_error }, i.name))
+        : [],
+    [fleet.isController, fleet.instances, canHosts, sel.value],
+  );
 
   const items = useMemo(() => {
     const list = [
-      ...(canCerts && certs.data ? certItems(certs.data, hosts.data, now) : []),
-      ...(canHosts && nginx.data ? nginxItems(nginx.data) : []),
-      ...(canLogs && spikes.data ? spikeItems(spikes.data, hosts.data) : []),
+      ...(canCerts && certs.data ? certItems(certs.data, hosts.data, now, several) : []),
+      ...(canHosts && showLocal && nginx.data ? nginxItems(nginx.data, null) : []),
+      ...remoteNginx,
+      ...(canLogs && spikes.data ? spikeItems(spikes.data.filter((i) => !i.ended_at), hosts.data, several) : []),
     ];
     return list.sort((a, b) => toneOrder[a.tone] - toneOrder[b.tone]);
-  }, [canCerts, canHosts, canLogs, certs.data, hosts.data, nginx.data, spikes.data, now]);
+  }, [canCerts, canHosts, canLogs, certs.data, hosts.data, nginx.data, spikes.data, now, several, showLocal, remoteNginx]);
 
   const sources = [
     canCerts && { what: "certificates", query: certs as UseQueryResult<unknown> },
     canHosts && { what: "hosts", query: hosts as UseQueryResult<unknown> },
-    canHosts && !isNginxNotManaged(nginx.error) && { what: "nginx", query: nginx as UseQueryResult<unknown> },
+    canHosts && showLocal && !isNginxNotManaged(nginx.error) && { what: "nginx", query: nginx as UseQueryResult<unknown> },
     canLogs && { what: "error spikes", query: spikes as UseQueryResult<unknown> },
   ].filter((s): s is { what: string; query: UseQueryResult<unknown> } => !!s);
   if (sources.length === 0) return null;
@@ -496,6 +545,7 @@ function AttentionCard({ canCerts, canHosts, canLogs }: { canCerts: boolean; can
     <Card>
       <CardHeader title="Needs attention" description="Certificates that fail or run out, error spikes on your hosts, and problems with nginx." />
       <CardContent>
+        <InstanceBanners instances={certInstances} what="certificates" />
         {items.length === 0 && failed.length === 0 && !loading ? (
           <p className="flex items-center gap-2 text-sm">
             <CircleCheck className="size-4 text-ok" aria-hidden />
@@ -528,18 +578,26 @@ function AttentionCard({ canCerts, canHosts, canLogs }: { canCerts: boolean; can
 // ---- Hosts and nginx ----
 
 function HostsCard({ canWrite }: { canWrite: boolean }) {
-  const hosts = useHosts();
+  const sel = useSelection();
+  const { query: hosts, instances } = useMergedList({
+    op: "list-hosts",
+    local: hostsQuery,
+    pick: (b) => (b as { hosts?: Host[] | null }).hosts ?? [],
+  });
+  // The list pages keep the instance of the selector.
+  const to = (path: string) => listPath(selectionRef(sel.value) ?? null, path);
   return (
     <Card>
       <CardHeader
         title="Hosts"
         actions={
-          <Link to="/hosts" className="text-[13px] font-medium text-accent hover:underline">
+          <Link to={to("/hosts")} className="text-[13px] font-medium text-accent hover:underline">
             All hosts
           </Link>
         }
       />
       <CardContent>
+        <InstanceBanners instances={instances} what="hosts" />
         <QueryState
           query={hosts}
           loading={<Skeleton className="h-24 w-full" />}
@@ -574,7 +632,7 @@ function HostsCard({ canWrite }: { canWrite: boolean }) {
                     const { label, icon: Icon } = kindMeta[k];
                     return (
                       <li key={k}>
-                        <Link to={`/hosts?kind=${k}&state=all`} className="-mx-2 flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm hover:bg-raised">
+                        <Link to={to(`/hosts?kind=${k}&state=all`)} className="-mx-2 flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm hover:bg-raised">
                           <Icon className="size-4 text-muted" aria-hidden />
                           <span className="flex-1">{label}</span>
                           <span className="tabular-nums">{n}</span>
@@ -596,19 +654,35 @@ function HostsCard({ canWrite }: { canWrite: boolean }) {
 }
 
 function NginxCard() {
-  const nginx = useNginxStatus();
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  // One other instance selected: its nginx state comes from its health report; else this instance's nginx status.
+  const remote = fleet.isController ? fleet.find(sel.value) : undefined;
+  const nginx = useNginxStatus(!remote);
+  const health = remote?.health;
   return (
     <Card>
       <CardHeader
-        title="nginx"
+        title={remote ? `nginx on ${remote.name}` : "nginx"}
         actions={
-          <Link to="/settings" className="text-[13px] font-medium text-accent hover:underline">
+          <Link to={remote ? "/fleet" : "/settings"} className="text-[13px] font-medium text-accent hover:underline">
             Details
           </Link>
         }
       />
       <CardContent>
-        {isNginxNotManaged(nginx.error) ? (
+        {remote ? (
+          health ? (
+            <div className="space-y-1.5 text-[13px]">
+              <Badge tone={health.nginx_running ? "ok" : "danger"} dot>
+                {health.nginx_running ? "Running" : "Not running"}
+              </Badge>
+              {health.last_reload_error && <p className="text-danger">The last reload failed.</p>}
+            </div>
+          ) : (
+            <p className="text-[13px] text-muted">No health report yet.</p>
+          )
+        ) : isNginxNotManaged(nginx.error) ? (
           <NginxNotManaged />
         ) : (
           <QueryState query={nginx} loading={<Skeleton className="h-12 w-full" />}>
@@ -638,12 +712,14 @@ function NginxCard() {
 
 function TopDomainsCard() {
   const top = useTopDomains();
+  const sel = useSelection();
   // With analytics off the traffic card already says so.
   if (problemCode(top.error) === offCode) return null;
   return (
     <Card>
       <CardHeader title="Top domains" description="Most requested domains in the last 24 hours." />
       <CardContent>
+        <InstanceBanners instances={top.instances} what="analytics" />
         <QueryState
           query={top}
           loading={<Skeleton className="h-32 w-full" />}
@@ -656,7 +732,7 @@ function TopDomainsCard() {
                 {items.map((i) => (
                   <li key={i.key}>
                     <Link
-                      to={`/analytics?domain=${encodeURIComponent(i.key)}`}
+                      to={listPath(selectionRef(sel.value) ?? null, `/analytics?domain=${encodeURIComponent(i.key)}`)}
                       className="block rounded-md px-2 py-2 hover:bg-raised"
                       title={i.key === "_" ? "Requests for domains that no host answers (nginx default server)" : undefined}
                     >
@@ -702,22 +778,77 @@ function InlineError({ query }: { query: UseQueryResult<unknown> }) {
   );
 }
 
+// ---- Instances ----
+
+/** The instances of a controller: state, health problems and a link to the fleet page. */
+function InstancesCard() {
+  const fleet = useFleetInstances();
+  if (!fleet.isController) return null;
+  return (
+    <Card>
+      <CardHeader
+        title="Instances"
+        description="This instance and the instances it manages."
+        actions={
+          <Link to="/fleet" className="text-[13px] font-medium text-accent hover:underline">
+            Fleet
+          </Link>
+        }
+      />
+      <CardContent>
+        <ul className="divide-y divide-line">
+          <li className="flex items-center gap-3 py-2.5 first:pt-0 last:pb-0">
+            <span className="min-w-0 flex-1 truncate text-sm font-medium">{fleet.localName}</span>
+            <span className="text-[13px] text-muted">This instance</span>
+          </li>
+          {fleet.instances.map((i) => {
+            const problems = i.state === "online" ? healthProblems(i.health) : [];
+            return (
+              <li key={i.id} className="py-2.5 first:pt-0 last:pb-0">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium">{i.name}</span>
+                  <Badge tone={stateTone(i.state)} dot>
+                    {stateLabel(i.state)}
+                  </Badge>
+                </div>
+                {i.state === "version_mismatch" && <p className="mt-0.5 text-[13px] text-muted">Runs {i.version}: read-only from here until both run the same version.</p>}
+                {problems.length > 0 && (
+                  <ul className="mt-1 space-y-0.5 text-[13px] text-warn">
+                    {problems.map((p) => (
+                      <li key={p} className="flex gap-1.5">
+                        <TriangleAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                        {p}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </CardContent>
+    </Card>
+  );
+}
+
 /** Start page: traffic of the last 24 h, what needs attention, uptime, apps, hosts, nginx and the busiest domains. */
 export function DashboardPage() {
   const can = useCan();
   const canAnalytics = can("analytics:read", "any");
   const canHosts = can("hosts:read", "any");
+  const fleet = useFleetInstances();
   return (
     <>
       <PageHeader title="Dashboard" />
       <div className="space-y-6">
+        <InstancesCard />
         <ProxySuggestions className="space-y-2" />
         {canAnalytics && <TrafficCard />}
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
           <div className="min-w-0 space-y-6">
             <AttentionCard canCerts={can("certs:read")} canHosts={canHosts} canLogs={can("logs:read", "*")} />
             {can("uptime:read", "*") && <UptimeCard />}
-            {can("apps:read", "app", "*") && <AppsCard />}
+            {(can("apps:read", "app", "*") || fleet.isController) && <AppsCard />}
             {(can("sites:read", "site", "*") || can("apps:read", "app", "*")) && <SecurityCard />}
             {canAnalytics && <TopDomainsCard />}
           </div>

@@ -16,6 +16,7 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
 import { saveScannerSettings, useScannerSettings, type ScannerSettings, type ScannerSettingsInput } from "./api";
 import { parsePatternLines } from "./patterns";
 
@@ -122,6 +123,7 @@ function SettingsForm({ saved, readOnly }: { saved: ScannerSettings; readOnly: b
   const [sent, setSent] = useState<ScannerSettingsInput | null>(null);
   const [pending, setPending] = useState(false);
   // The settings have no updated_at; their values are the version.
+  const inst = useInstance();
   const guard = useStaleGuard(form, JSON.stringify(toValues(saved)), () => toValues(saved), pending);
   const custom = useWatch({ control: form.control, name: "custom" });
   const parsed = parsePatternLines(custom);
@@ -140,7 +142,7 @@ function SettingsForm({ saved, readOnly }: { saved: ScannerSettings; readOnly: b
     const body = toBody(v);
     setSent(body);
     try {
-      await saveScannerSettings(body);
+      await saveScannerSettings(body, inst);
       // The form shows what was sent (patterns lowercased, blank lines dropped); the refetched stored form (canonical
       // CIDRs) replaces it through the stale guard, as the form has no edits then.
       form.reset({ ...v, allow: lines(v.allow).join("\n"), custom: parsePatternLines(v.custom).patterns.join("\n") });

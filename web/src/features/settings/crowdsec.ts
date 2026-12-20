@@ -1,9 +1,8 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, clientFor, unwrap } from "../../api/client";
+import { clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
-import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
-import { ikey, invalidateFor, useInstance } from "../fleet/instance";
+import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 
 export type CrowdSecSettings = components["schemas"]["CrowdSecSettingsBody"];
 export type CrowdSecSettingsInput = components["schemas"]["UpdateCrowdSecSettingsInputBody"];
@@ -20,19 +19,20 @@ export const skipText: Record<string, string> = {
 };
 
 export function useCrowdSecSettings(enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.crowdsecSettings,
+    queryKey: ikey(inst, qk.crowdsecSettings),
     enabled,
-    queryFn: async (): Promise<CrowdSecSettings> => unwrap(await api.GET("/api/v1/settings/crowdsec")),
+    queryFn: async (): Promise<CrowdSecSettings> => unwrap(await clientFor(inst).GET("/api/v1/settings/crowdsec")),
   });
 }
 
-export async function saveCrowdSecSettings(body: CrowdSecSettingsInput) {
+export async function saveCrowdSecSettings(body: CrowdSecSettingsInput, instance: InstanceRef = null) {
   try {
-    return unwrap(await api.PUT("/api/v1/settings/crowdsec", { body }));
+    return unwrap(await clientFor(instance).PUT("/api/v1/settings/crowdsec", { body }));
   } finally {
-    await queryClient.invalidateQueries({ queryKey: qk.crowdsecSettings });
-    await queryClient.invalidateQueries({ queryKey: qk.crowdsecStatus });
+    await invalidateFor(instance, qk.crowdsecSettings);
+    await invalidateFor(instance, qk.crowdsecStatus);
   }
 }
 

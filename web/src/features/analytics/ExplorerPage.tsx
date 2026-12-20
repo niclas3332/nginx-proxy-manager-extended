@@ -9,11 +9,12 @@ import { SkeletonRows } from "../../components/ui/skeleton";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { cn } from "../../lib/cn";
 import { formatBytes, formatDateTime, formatNumber } from "../../lib/format";
-import { problemCode, toProblem } from "../../lib/problem";
+import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import { useAnalyticsSettings } from "../hosts/api";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { useFleetInstances, useSelection, rowKey } from "../fleet/lists";
 import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
-import { OFF, useRequests, type AnalyticsRequest } from "./api";
+import { analyticsOff, noAnswer, useRawDays, useRequests, type FleetRequest } from "./api";
 import { AnalyticsViews, BotsSelect, CsvLink } from "./components/AnalyticsNav";
 import { FilterBar } from "./components/FilterBar";
 import { RangePicker } from "./components/RangePicker";
@@ -65,12 +66,15 @@ export function FilterValue({
   );
 }
 
-function Rows({ rows, state, onChange, now, onOpen }: { rows: AnalyticsRequest[]; state: AnalyticsState; onChange: Change; now: number; onOpen: (r: AnalyticsRequest) => void }) {
+type Row = FleetRequest;
+
+function Rows({ rows, state, onChange, now, onOpen, showInstance }: { rows: Row[]; state: AnalyticsState; onChange: Change; now: number; onOpen: (r: Row) => void; showInstance: boolean }) {
   return (
     <Table>
       <THead>
         <tr>
           <TH>Time</TH>
+          {showInstance && <TH>Instance</TH>}
           <TH>Domain</TH>
           <TH>Request</TH>
           <TH>Status</TH>
@@ -84,7 +88,7 @@ function Rows({ rows, state, onChange, now, onOpen }: { rows: AnalyticsRequest[]
       </THead>
       <TBody>
         {rows.map((r) => (
-          <TR key={r.id}>
+          <TR key={rowKey(r as Row & { id: number; _instance: string | null; _instanceName: string })}>
             <TD className="whitespace-nowrap">
               <button
                 type="button"
@@ -95,6 +99,7 @@ function Rows({ rows, state, onChange, now, onOpen }: { rows: AnalyticsRequest[]
                 {requestTime(r.ts, now)}
               </button>
             </TD>
+            {showInstance && <TD className="max-w-40 truncate text-[13px] whitespace-nowrap">{r._instanceName}</TD>}
             <TD className="max-w-60 font-mono text-[13px] whitespace-nowrap">
               <FilterValue k="domain" value={r.domain} state={state} onChange={onChange}>
                 {r.domain === "_" ? <span className="text-muted italic">{domainLabel("_")}</span> : r.domain}
@@ -165,10 +170,16 @@ export function ExplorerPage() {
   const [state, setState] = useAnalyticsState();
   // Relative ranges include the current minute; a filter change in a new minute moves them forward, as on the overview.
   const { now, refresh, freshen, reset } = useAnalyticsNow();
-  const [open, setOpen] = useState<AnalyticsRequest | null>(null);
+  const [open, setOpen] = useState<Row | null>(null);
   const ids = useId();
-  const requests = useRequests(state, now);
-  const days = useAnalyticsSettings().data?.raw_retention_days;
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  const result = useRequests(state, now);
+  const requests = result.query;
+  const days = useRawDays(state);
+  const showInstance = fleet.isController && sel.value === "all";
+  // A controller whose instances all failed has no query error; a problem from the instances stands in for it.
+  const error = requests.error ?? (result.items.length === 0 && !requests.isPending ? noAnswer(result.instances) : null);
 
   const change = useCallback(
     (next: AnalyticsState) => {
@@ -189,7 +200,7 @@ export function ExplorerPage() {
       </>
     );
   }
-  if (problemCode(requests.error) === OFF) {
+  if (analyticsOff(requests.error, result.instances)) {
     return (
       <>
         {header}
@@ -198,7 +209,7 @@ export function ExplorerPage() {
     );
   }
 
-  const rows = requests.data?.pages.flatMap((p) => p.items ?? []) ?? [];
+  const rows: Row[] = result.items;
   const filtered = Object.keys(state.filters).length > 0 || state.bots !== "include";
   const { from } = resolveRange(state, now);
   const oldest = days !== undefined ? now - days * DAY_MS : undefined;
@@ -207,10 +218,10 @@ export function ExplorerPage() {
   let body: ReactNode;
   if (requests.isPending) {
     body = <SkeletonRows rows={10} />;
-  } else if (requests.isError && rows.length === 0) {
+  } else if (error && rows.length === 0) {
     body = (
       <div className="space-y-3">
-        <ProblemAlert problem={toProblem(requests.error)} />
+        <ProblemAlert problem={toProblem(error)} />
         <Button variant="secondary" size="sm" onClick={() => requests.refetch()} pending={requests.isFetching}>
           <RotateCw aria-hidden />
           Try again
@@ -241,14 +252,14 @@ export function ExplorerPage() {
       <>
         {requests.isError && !requests.isFetchNextPageError && <ProblemAlert className="mb-3" problem={toProblem(requests.error)} />}
         <div aria-busy={reloading || undefined} className={cn("transition-opacity", reloading && "opacity-60")}>
-          <Rows rows={rows} state={state} onChange={change} now={now} onOpen={setOpen} />
+          <Rows rows={rows} state={state} onChange={change} now={now} onOpen={setOpen} showInstance={showInstance} />
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
           <span>
             {formatNumber(rows.length)} {rows.length === 1 ? "request" : "requests"}
           </span>
-          {requests.hasNextPage ? (
-            <Button variant="secondary" size="sm" onClick={() => requests.fetchNextPage()} pending={requests.isFetchingNextPage}>
+          {result.hasMore ? (
+            <Button variant="secondary" size="sm" onClick={result.loadMore} pending={result.loadingMore}>
               Load more
             </Button>
           ) : (
@@ -263,6 +274,7 @@ export function ExplorerPage() {
   return (
     <>
       {header}
+      <InstanceBanners instances={result.instances} what="requests" />
       <div className="space-y-5">
         <div className="space-y-3">
           <div className="flex flex-wrap items-center gap-x-5 gap-y-3">

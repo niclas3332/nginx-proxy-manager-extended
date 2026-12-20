@@ -2,6 +2,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { qk } from "../../api/keys";
+import type { InstanceRef } from "../fleet/context";
+import type { Selection } from "../fleet/lists";
 
 // The analytics page state lives in the URL only (shareable, bookmarkable, back button). Bad or stale values fall
 // back to the default of that part, so a hand-edited URL never crashes the page or sends a request the API rejects.
@@ -107,6 +109,28 @@ function validIP(v: string): boolean {
   return (addrValue(addr, max === 128) & ((1n << hostBits) - 1n)) === 0n;
 }
 
+/**
+ * Splits a scoped ID "<instance ID or local>:<id>" (host filter value, key of a summed series) into the instance and
+ * the plain ID. "local:<id>" and a plain ID belong to this instance (instance null).
+ */
+export function parseScopedId(v: string): { instance: InstanceRef; id: string } {
+  const i = v.indexOf(":");
+  if (i < 0) return { instance: null, id: v };
+  const head = v.slice(0, i);
+  return { instance: head === "local" ? null : head, id: v.slice(i + 1) };
+}
+
+/**
+ * The selection a host filter narrows the page to: the instance the host lives on ("local" = this instance), or
+ * undefined without a host filter or for "_" (the default server exists on every instance).
+ */
+export function filterSelection(filters: AnalyticsState["filters"]): Selection | undefined {
+  const host = filters.host;
+  if (!host || host === "_") return undefined;
+  const { instance } = parseScopedId(host);
+  return instance === null ? "local" : instance;
+}
+
 const filterRules: Record<FilterKey, (v: string) => boolean> = {
   host: text,
   domain: text,
@@ -200,7 +224,8 @@ export function apiParams(s: AnalyticsState, now: number): Record<string, string
   const p: Record<string, string> = { from: String(from), to: String(to), bots: s.bots };
   for (const k of FILTER_KEYS) {
     const v = s.filters[k];
-    if (v) p[k] = v;
+    // The host filter may carry its instance ("<instance>:<id>"); the instance gets the plain ID.
+    if (v) p[k] = k === "host" ? parseScopedId(v).id : v;
   }
   return p;
 }
@@ -228,11 +253,21 @@ export function useAnalyticsState(): [AnalyticsState, (next: AnalyticsState) => 
   const [sp, setSp] = useSearchParams();
   const raw = sp.toString();
   const state = useMemo(() => parseState(new URLSearchParams(raw)), [raw]);
-  const canonical = toSearch(state).toString();
+  // The instance selector (?instance=) is not part of the analytics state and stays in the URL.
+  const instance = new URLSearchParams(raw).get("instance");
+  const search = useCallback(
+    (s: AnalyticsState) => {
+      const q = toSearch(s);
+      if (instance) q.set("instance", instance);
+      return q;
+    },
+    [instance],
+  );
+  const canonical = search(state).toString();
   useEffect(() => {
     if (canonical !== raw) setSp(new URLSearchParams(canonical), { replace: true });
   }, [canonical, raw, setSp]);
-  const set = useCallback((next: AnalyticsState) => setSp(toSearch(next)), [setSp]);
+  const set = useCallback((next: AnalyticsState) => setSp(search(next)), [setSp, search]);
   return [state, set];
 }
 

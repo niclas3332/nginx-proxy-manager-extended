@@ -13,6 +13,8 @@ import { formatDateTime, formatRelative } from "../../lib/format";
 import type { Grant } from "../../lib/grants";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { InstanceProvider } from "../fleet/instance";
+import { selectionRef, useFleetInstances, useSelection } from "../fleet/lists";
 import { useApps, type App } from "../apps/api";
 import { useHosts, type Host } from "../hosts/api";
 import { useSites, type Site } from "../sites/api";
@@ -123,8 +125,10 @@ function GrantList({
   );
 }
 
-export function TokensPage() {
+function TokensView() {
   const can = useCan();
+  const fleet = useFleetInstances();
+  const sel = useSelection();
   const tokens = useTokens();
   const scopes = useTokenScopes();
   const hosts = useHosts();
@@ -155,6 +159,11 @@ export function TokensPage() {
         description="Tokens let scripts, CI jobs and other programs use the npme API. Each token has only the scopes you give it, and you can revoke it at any time."
         actions={addButton}
       />
+      {fleet.isController && sel.value === "all" && (
+        <p role="status" className="mb-4 rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
+          These are the tokens of {fleet.localName}. Pick another instance in the selector to see its tokens.
+        </p>
+      )}
       <QueryState
         query={tokens}
         empty={
@@ -322,5 +331,16 @@ export function TokensPage() {
         }}
       />
     </>
+  );
+}
+
+/** Tokens of one instance: the selected one, with All this instance (through the fleet proxy for another one). */
+export function TokensPage() {
+  const sel = useSelection();
+  const ref = selectionRef(sel.value) ?? null;
+  return (
+    <InstanceProvider value={ref}>
+      <TokensView />
+    </InstanceProvider>
   );
 }

@@ -6,11 +6,11 @@ import { Button } from "../../components/ui/button";
 import { Select } from "../../components/ui/select";
 import { Skeleton } from "../../components/ui/skeleton";
 import { Switch } from "../../components/ui/switch";
-import { problemCode, toProblem } from "../../lib/problem";
+import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import { useAnalyticsSettings } from "../hosts/api";
+import { InstanceBanners } from "../fleet/InstanceBanners";
 import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
-import { OFF, useSummary, useTop, type Dimension } from "./api";
+import { analyticsOff, useRawDays, useSummary, useTop, type Dimension } from "./api";
 import { AnalyticsCard } from "./components/AnalyticsCard";
 import { AnalyticsViews, CsvLink } from "./components/AnalyticsNav";
 import { CountryTable } from "./components/CountryTable";
@@ -57,7 +57,7 @@ export function AnalyticsPage() {
   const { now, refresh, freshen, reset } = useAnalyticsNow();
   const [auto, setAuto] = useState(false);
   const ids = useId();
-  const settings = useAnalyticsSettings();
+  const days = useRawDays(state);
   const summary = useSummary(state, now);
 
   // A hidden tab skips the refresh; coming back to it moves the range forward (useAnalyticsNow).
@@ -80,7 +80,6 @@ export function AnalyticsPage() {
   );
 
   // Raw-only filters (path, referrer, browser, …) need a range inside the raw retention.
-  const days = settings.data?.raw_retention_days;
   const { from } = resolveRange(state, now);
   const rawBlocked = (source: string): string | null => {
     const outside = days !== undefined ? from < now - days * DAY_MS : source === "daily";
@@ -98,7 +97,7 @@ export function AnalyticsPage() {
     );
   }
 
-  const off = problemCode(summary.error) === OFF;
+  const off = analyticsOff(summary.error, summary.instances);
   // The other cards start once the summary has answered, so with analytics off only one request fails.
   const answered = !summary.isPending;
 
@@ -114,6 +113,7 @@ export function AnalyticsPage() {
           </>
         }
       />
+      <InstanceBanners instances={summary.instances} what="analytics" />
       {off ? (
         <AnalyticsOff hint={toProblem(summary.error).hint} />
       ) : (

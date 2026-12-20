@@ -11,6 +11,8 @@ import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { cn } from "../../lib/cn";
 import { formatDateTime } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { rowKey, useFleetInstances, useSelection } from "../fleet/lists";
 import {
   useEventTypes,
   useNotifyEvents,
@@ -90,8 +92,12 @@ export function HistoryTab() {
   const [type, setType] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   const types = useEventTypes();
-  const history = useNotifyEvents(type);
-  const events = history.data?.pages.flatMap((p) => p.events) ?? [];
+  const result = useNotifyEvents(type);
+  const history = result.query;
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  const showInstance = fleet.isController && sel.value === "all";
+  const events = result.items;
   // The event types list does not contain notify.test: test messages appear only under "All events".
   const options = [
     { value: anyType, label: "All events" },
@@ -109,6 +115,7 @@ export function HistoryTab() {
           />
         </FormField>
       </div>
+      <InstanceBanners instances={result.instances} what="notification history" />
       {history.isPending ? (
         <SkeletonRows rows={6} />
       ) : history.isError && !history.data ? (
@@ -136,6 +143,7 @@ export function HistoryTab() {
             <THead>
               <tr>
                 <TH>Time</TH>
+                {showInstance && <TH>Instance</TH>}
                 <TH>Severity</TH>
                 <TH className="hidden sm:table-cell">Type</TH>
                 <TH>Title</TH>
@@ -143,16 +151,17 @@ export function HistoryTab() {
             </THead>
             <TBody>
               {events.map((e) => {
-                const expanded = open === e.id;
+                const id = rowKey(e);
+                const expanded = open === id;
                 return (
-                  <Fragment key={e.id}>
+                  <Fragment key={id}>
                     <TR className={cn(expanded && "bg-raised/40")}>
                       <TD className="whitespace-nowrap">
                         <button
                           type="button"
-                          onClick={() => setOpen(expanded ? null : e.id)}
+                          onClick={() => setOpen(expanded ? null : id)}
                           aria-expanded={expanded}
-                          aria-controls={`event-${e.id}`}
+                          aria-controls={`event-${id}`}
                           className="flex items-center gap-1.5 rounded text-left text-[13px]"
                         >
                           <ChevronRight
@@ -165,6 +174,7 @@ export function HistoryTab() {
                           {formatDateTime(e.time)}
                         </button>
                       </TD>
+                      {showInstance && <TD className="max-w-40 truncate text-[13px] whitespace-nowrap">{e._instanceName}</TD>}
                       <TD>
                         <Badge tone={severityTone(e.severity)}>
                           {e.severity}
@@ -178,9 +188,9 @@ export function HistoryTab() {
                       </TD>
                     </TR>
                     {expanded && (
-                      <tr id={`event-${e.id}`} className="bg-raised/40">
+                      <tr id={`event-${id}`} className="bg-raised/40">
                         <td
-                          colSpan={4}
+                          colSpan={showInstance ? 5 : 4}
                           className="max-w-0 px-3 pt-1 pb-4 sm:pl-9"
                         >
                           <Details e={e} />
@@ -196,12 +206,12 @@ export function HistoryTab() {
             <span>
               {events.length} {events.length === 1 ? "event" : "events"}
             </span>
-            {history.hasNextPage ? (
+            {result.hasMore ? (
               <Button
                 variant="secondary"
                 size="sm"
-                onClick={() => history.fetchNextPage()}
-                pending={history.isFetchingNextPage}
+                onClick={result.loadMore}
+                pending={result.loadingMore}
               >
                 Load more
               </Button>

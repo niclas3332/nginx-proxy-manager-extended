@@ -4,7 +4,7 @@ import { useRef, type ReactNode } from "react";
 import { Badge, type BadgeTone } from "../../components/ui/badge";
 import { cn } from "../../lib/cn";
 import { formatBytes, formatNumber } from "../../lib/format";
-import { useHostName, type AnalyticsRequest } from "./api";
+import { rowHostKey, useHostName, type AnalyticsRequest, type FleetRequest } from "./api";
 import { countryName } from "./isoNumeric";
 import { deviceLabel, domainLabel, fineMs, longLivedKind, openFor } from "./labels";
 
@@ -89,7 +89,7 @@ function ipHelp(r: AnalyticsRequest, now: number): string {
 }
 
 /** Every field of one stored request, grouped, all values as text. */
-function Details({ r, now }: { r: AnalyticsRequest; now: number }) {
+function Details({ r, now }: { r: FleetRequest; now: number }) {
   const hostName = useHostName();
   return (
     <>
@@ -110,8 +110,11 @@ function Details({ r, now }: { r: AnalyticsRequest; now: number }) {
           {text(r.query)}
         </Field>
         <Field label="Host" help={r.host_id === "_" ? "No host answers this domain; nginx's default server did." : undefined}>
-          {hostName(r.host_id)}
+          {hostName(rowHostKey(r))}
         </Field>
+        {r._instanceName && (
+          <Field label="Instance">{r._instanceName}</Field>
+        )}
         <Field label="Protocol" mono>
           {text(r.proto)}
         </Field>
@@ -205,7 +208,7 @@ function Details({ r, now }: { r: AnalyticsRequest; now: number }) {
  * Side panel with all fields of one request. Open while request is set.
  * <RequestDetail request={row} now={now} onClose={() => setRow(null)} />
  */
-export function RequestDetail({ request, now, onClose }: { request: AnalyticsRequest | null; now: number; onClose: () => void }) {
+export function RequestDetail({ request, now, onClose }: { request: FleetRequest | null; now: number; onClose: () => void }) {
   // The sheet opens without a Dialog trigger, so Radix does not know where focus came from: remember the opener
   // (the focused row button) and return focus there on close.
   const opener = useRef<HTMLElement | null>(null);

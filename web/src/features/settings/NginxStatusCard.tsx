@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { ServerOff } from "lucide-react";
 import type { ReactNode } from "react";
-import { api, ApiError, unwrap } from "../../api/client";
+import { ApiError, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import type { components } from "../../api/schema";
 import { CodeBlock } from "../../components/CodeBlock";
@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Skeleton } from "../../components/ui/skeleton";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { problemCode } from "../../lib/problem";
+import { ikey, useInstance } from "../fleet/instance";
 
 export type NginxStatus = components["schemas"]["NginxStatusBody"];
 
@@ -21,10 +22,11 @@ const notManagedCode = "nginx_unavailable";
  * retry, no polling.
  */
 export function useNginxStatus(enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.nginxStatus,
+    queryKey: ikey(inst, qk.nginxStatus),
     enabled,
-    queryFn: async (): Promise<NginxStatus> => unwrap(await api.GET("/api/v1/nginx/status")),
+    queryFn: async (): Promise<NginxStatus> => unwrap(await clientFor(inst).GET("/api/v1/nginx/status")),
     retry: nginxRetry,
     refetchInterval: (q) => (problemCode(q.state.error) === notManagedCode ? false : 30_000),
   });

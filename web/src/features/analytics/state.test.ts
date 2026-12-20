@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apiParams, DEFAULT_STATE, parseState, resolveRange, toSearch, withFilter, withoutFilter, type AnalyticsState } from "./state";
+import { apiParams, filterSelection, parseScopedId, DEFAULT_STATE, parseState, resolveRange, toSearch, withFilter, withoutFilter, type AnalyticsState } from "./state";
 
 const parse = (q: string) => parseState(new URLSearchParams(q));
 
@@ -73,5 +73,23 @@ describe("analytics URL state", () => {
     expect(Object.values(p).every((v) => v !== "")).toBe(true);
     expect(p.path).toBe("/x");
     expect("domain" in p).toBe(false);
+  });
+});
+
+describe("scoped host filter", () => {
+  it("parseScopedId splits the instance from the ID", () => {
+    expect(parseScopedId("inst-1:host-9")).toEqual({ instance: "inst-1", id: "host-9" });
+    expect(parseScopedId("local:host-9")).toEqual({ instance: null, id: "host-9" });
+    expect(parseScopedId("host-9")).toEqual({ instance: null, id: "host-9" });
+    expect(parseScopedId("_")).toEqual({ instance: null, id: "_" });
+  });
+
+  it("the API gets the plain host ID, the filter names the instance", () => {
+    const s = { ...DEFAULT_STATE, filters: { host: "inst-1:host-9" } };
+    expect(apiParams(s, 0).host).toBe("host-9");
+    expect(filterSelection(s.filters)).toBe("inst-1");
+    expect(filterSelection({ host: "local:host-9" })).toBe("local");
+    expect(filterSelection({ host: "_" })).toBeUndefined();
+    expect(filterSelection({})).toBeUndefined();
   });
 });

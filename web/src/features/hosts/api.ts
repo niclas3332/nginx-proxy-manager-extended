@@ -103,13 +103,16 @@ export function useCertificates() {
 }
 
 /** enabled false skips the request (no analytics:read). */
-export function useAnalyticsSettings(enabled = true) {
-  const inst = useInstance();
-  return useQuery({
+export function analyticsSettingsQuery(inst: InstanceRef, enabled = true) {
+  return queryOptions({
     queryKey: ikey(inst, qk.analyticsSettings),
     enabled,
     queryFn: async (): Promise<AnalyticsSettings> =>
       unwrap(await clientFor(inst).GET("/api/v1/settings/analytics")),
     retry: analyticsRetry,
   });
+}
+
+export function useAnalyticsSettings(enabled = true) {
+  return useQuery(analyticsSettingsQuery(useInstance(), enabled));
 }

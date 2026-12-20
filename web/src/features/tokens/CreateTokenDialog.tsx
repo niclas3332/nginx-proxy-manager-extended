@@ -18,6 +18,7 @@ import { useApps } from "../apps/api";
 import { useMe } from "../auth/useMe";
 import { useHosts } from "../hosts/api";
 import { useSites } from "../sites/api";
+import { useInstance } from "../fleet/instance";
 import { createToken, useTokenPresets, useTokenScopes, type CreatedToken, type Preset, type TokenInput } from "./api";
 import { choicesProblem, choicesToGrants, GrantEditor, SensitiveNote, type GrantChoices } from "./GrantEditor";
 
@@ -79,6 +80,7 @@ function PresetScopes({ preset }: { preset: Preset }) {
 }
 
 function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }) {
+  const inst = useInstance();
   const me = useMe().data;
   const own: Grant[] = me?.grants ?? [];
   const viaToken = me?.kind === "token";
@@ -128,7 +130,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
     }
     setPending(true);
     try {
-      onCreated(await createToken(body));
+      onCreated(await createToken(body, inst));
     } catch (err) {
       const p = toProblem(err);
       const expiryMsg = expiryErrors[p.code];

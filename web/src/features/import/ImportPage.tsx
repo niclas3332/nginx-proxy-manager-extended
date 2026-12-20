@@ -39,6 +39,7 @@ import {
 import { HistoryImport } from "./HistoryImport";
 import { ImportItems, kinds } from "./ImportItems";
 import { NPMApiSource } from "./NPMApiSource";
+import { RemoteOnly, useSelectedRemote } from "../fleet/RunsOn";
 
 const maxUpload = 256 * 1024 * 1024;
 const exportCommand = "tar czf npm-export.tar.gz --exclude=data/logs data letsencrypt";
@@ -650,6 +651,7 @@ function Wizard({ data, onDone }: { data: NPMImport; onDone: (d: Done) => void }
  * server session (GET /import/npm); only the selection, the preview and the result live in the page.
  */
 export function ImportPage() {
+  const remote = useSelectedRemote();
   const imp = useNPMImport();
   const [done, setDone] = useState<Done | null>(null);
   const [tab, setTab] = useState("npm");
@@ -659,6 +661,7 @@ export function ImportPage() {
         title="Import"
         description="Copies the configuration of Nginx Proxy Manager into npme, or the request history of an accesslog-collector into the analytics. The sources are not changed."
       />
+      <RemoteOnly instance={remote} page="Import" />
       <Tabs value={tab} onValueChange={setTab} className="space-y-6">
         <TabsList aria-label="Import source">
           <TabsTrigger value="npm">Nginx Proxy Manager</TabsTrigger>

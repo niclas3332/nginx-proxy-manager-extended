@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { BarChart3, Info, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { Controller, useForm } from "react-hook-form";
-import { api, unwrap } from "../../api/client";
+import { clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -18,6 +18,7 @@ import { privacyLevels } from "../../lib/privacy";
 import { fieldErrors, problemCode, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { ikey, invalidateFor, useInstance } from "../fleet/instance";
 import { useAnalyticsSettings, type AnalyticsSettings } from "../hosts/api";
 
 /** The shared levels; the global default is marked. */
@@ -74,13 +75,14 @@ function SettingsForm({ saved, readOnly }: { saved: AnalyticsSettings; readOnly:
   const guard = useStaleGuard(form, JSON.stringify(toValues(saved)), () => toValues(saved));
   const [confirm, setConfirm] = useState<{ values: Values; lost: string[] } | null>(null);
 
+  const inst = useInstance();
   const save = useMutation({
-    mutationFn: async (v: Values) => unwrap(await api.PUT("/api/v1/settings/analytics", { body: v })),
+    mutationFn: async (v: Values) => unwrap(await clientFor(inst).PUT("/api/v1/settings/analytics", { body: v })),
     onSuccess: (s) => {
-      queryClient.setQueryData(qk.analyticsSettings, s);
+      queryClient.setQueryData(ikey(inst, qk.analyticsSettings), s);
       form.reset(toValues(s));
       // Analytics answers depend on the retention (which ranges still have single requests).
-      void queryClient.invalidateQueries({ queryKey: qk.analytics });
+      void invalidateFor(inst, qk.analytics);
       toast({ title: "Analytics settings saved" });
     },
   });

@@ -15,6 +15,9 @@ import { toProblem } from "../../lib/problem";
 import { AppsSettingsCard } from "../apps/AppsSettingsCard";
 import { BuildsSettingsCard } from "../builds/BuildsSettingsCard";
 import { useCan, useMe } from "../auth/useMe";
+import { InstanceProvider } from "../fleet/instance";
+import { selectionRef, useFleetInstances, useSelection } from "../fleet/lists";
+import { RemoteOnly } from "../fleet/RunsOn";
 import { ErrorSettingsCard } from "../errors/ErrorSettingsCard";
 import { useUpdateStatus } from "../notifications/api";
 import { NotificationSettingsCard } from "../notifications/NotificationSettingsCard";
@@ -120,8 +123,43 @@ function SetupWizardCard() {
   );
 }
 
+/** The feature settings cards of one instance (the provider above decides which); the rights follow that instance. */
+function FeatureCards({ afterAnalytics }: { afterAnalytics?: ReactNode }) {
+  const can = useCan();
+  return (
+    <>
+      {can("analytics:read", "any") && <AnalyticsSettingsForm />}
+      {afterAnalytics}
+      {can("notifications:read") && <NotificationSettingsCard />}
+      {can("uptime:read", "*") && <UptimeSettingsCard />}
+      {can("logs:read", "*") && <ErrorSettingsCard />}
+      {can("logs:read", "*") && <ScannerSettingsCard />}
+      {can("apps:read", "app", "*") && <AppsSettingsCard />}
+      <BuildsSettingsCard />
+      {(can("sites:read", "site", "*") || can("apps:read", "app", "*")) && <SecuritySettingsCard />}
+    </>
+  );
+}
+
+/** CrowdSec and nginx of one instance. */
+function ServerCards() {
+  const can = useCan();
+  return (
+    <>
+      <CrowdSecCard />
+      {can("hosts:read") && <NginxStatusCard />}
+      {can("hosts:snippets") && <NginxConfigViewer />}
+    </>
+  );
+}
+
 export function SettingsPage() {
   const can = useCan();
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  // With All the settings are those of this instance; one instance selected: the cards work on it through the proxy.
+  const ref = selectionRef(sel.value) ?? null;
+  const inst = ref === null ? undefined : fleet.find(ref);
   // The wizard and the admin port need a login session (not an API token) and settings:write.
   const session = useMe().data?.kind === "session";
   return (
@@ -130,23 +168,37 @@ export function SettingsPage() {
         title="Settings"
         description="Analytics privacy and retention, notification, uptime, error reporting, scanner blocker, apps and security scanning settings, the admin port, the state of nginx, the setup wizard, the version of this npme and the update status."
       />
+      {fleet.isController && sel.value === "all" && (
+        <p role="status" className="mb-4 rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
+          These are the settings of {fleet.localName}. Pick another instance in the selector to see and change its settings.
+        </p>
+      )}
+      {inst && (
+        <p role="status" className="mb-4 rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
+          Settings of <span className="font-medium">{inst.name}</span>
+          {inst.state !== "online" && ` (${inst.state === "version_mismatch" ? `runs ${inst.version}: read-only until both run the same version` : "offline: nothing can load or save until it is back"})`}.
+        </p>
+      )}
       <div className="space-y-6">
-        {can("analytics:read", "any") && <AnalyticsSettingsForm />}
-        {can("settings:write") && <AdminPortCard />}
-        {can("notifications:read") && <NotificationSettingsCard />}
-        {can("uptime:read", "*") && <UptimeSettingsCard />}
-        {can("logs:read", "*") && <ErrorSettingsCard />}
-        {can("logs:read", "*") && <ScannerSettingsCard />}
-        {can("apps:read", "app", "*") && <AppsSettingsCard />}
-        <BuildsSettingsCard />
-        {(can("sites:read", "site", "*") || can("apps:read", "app", "*")) && <SecuritySettingsCard />}
-        <OidcCard />
-        <OAuthCard />
-        <CrowdSecCard />
-        {can("hosts:read") && <NginxStatusCard />}
-        {can("hosts:snippets") && <NginxConfigViewer />}
-        {session && can("settings:write") && <SetupWizardCard />}
-        <About />
+        <InstanceProvider value={ref}>
+          <FeatureCards afterAnalytics={ref === null ? can("settings:write") && <AdminPortCard /> : <RemoteOnly instance={ref} page="The admin port" />} />
+        </InstanceProvider>
+        {ref === null ? (
+          <>
+            <OidcCard />
+            <OAuthCard />
+          </>
+        ) : (
+          <>
+            <RemoteOnly instance={ref} page="Single sign-on (OIDC)" />
+            <RemoteOnly instance={ref} page="OAuth for MCP" />
+          </>
+        )}
+        <InstanceProvider value={ref}>
+          <ServerCards />
+        </InstanceProvider>
+        {ref === null && session && can("settings:write") && <SetupWizardCard />}
+        {ref === null && <About />}
       </div>
     </>
   );

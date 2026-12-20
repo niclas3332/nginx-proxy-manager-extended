@@ -15,6 +15,7 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
 import { saveSecuritySettings, useSecuritySettings, type SecuritySettings, type SecuritySettingsInput } from "./api";
 
 type Values = {
@@ -68,6 +69,7 @@ function SettingsForm({ saved, readOnly }: { saved: SecuritySettings; readOnly: 
   const [sent, setSent] = useState<string[]>([]);
   const [pending, setPending] = useState(false);
   // The settings have no updated_at; their values are the version.
+  const inst = useInstance();
   const guard = useStaleGuard(form, JSON.stringify(toValues(saved)), () => toValues(saved), pending);
   const serverErrors = problem ? fieldErrors(problem) : {};
   const excludeKey = Object.keys(serverErrors).find((k) => k === "exclude_packages" || k.startsWith("exclude_packages."));
@@ -82,7 +84,7 @@ function SettingsForm({ saved, readOnly }: { saved: SecuritySettings; readOnly: 
     const patterns = lines(v.exclude);
     setSent(patterns);
     try {
-      await saveSecuritySettings({ enabled: v.enabled, event_min_severity: v.event_min_severity, event_dev: v.event_dev, exclude_packages: patterns });
+      await saveSecuritySettings({ enabled: v.enabled, event_min_severity: v.event_min_severity, event_dev: v.event_dev, exclude_packages: patterns }, inst);
       form.reset({ ...v, exclude: patterns.join("\n") });
       toast({ title: "Security settings saved" });
     } catch (e) {

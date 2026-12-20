@@ -102,6 +102,12 @@ export function RunsOnField({ value, onChange }: { value: InstanceRef; onChange:
   );
 }
 
+/** The selected other instance (null for All or this instance): pages that only work on this instance say so for it. */
+export function useSelectedRemote(): InstanceRef {
+  const sel = useSelection();
+  return selectionRef(sel.value) ?? null;
+}
+
 /**
  * Note for pages that work only on this instance: with another instance (instance non-null), "<page> of <name> is only
  * available in its own UI." and a link to it. Renders nothing for this instance.

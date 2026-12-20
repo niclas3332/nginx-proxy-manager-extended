@@ -34,6 +34,7 @@ import { canDownload } from "./model";
 import { OrphanedAppsCard } from "./OrphanedAppsCard";
 import { RemoteCard } from "./RemoteCard";
 import { RestoreDialog } from "./RestoreDialog";
+import { RemoteOnly, useSelectedRemote } from "../fleet/RunsOn";
 
 const kindMeta: Record<Backup["kind"], { label: string; tone: BadgeTone }> = {
   manual: { label: "Manual", tone: "accent" },
@@ -311,6 +312,7 @@ function LastRestoreNotice({ lr }: { lr: LastRestore }) {
 
 /** /backups: create, schedule, download, upload, delete and restore backups of the whole instance. */
 export function BackupsPage() {
+  const remote = useSelectedRemote();
   const backups = useBackups();
   const settings = useBackupSettings();
   const me = useMe();
@@ -318,6 +320,7 @@ export function BackupsPage() {
   return (
     <>
       <PageHeader title="Backups" description="Copies of the whole instance: configuration, users, tokens, secrets, site files and optionally analytics." />
+      <RemoteOnly instance={remote} page="Backups" />
       <div className="space-y-6">
         {settings.data?.last_restore && <LastRestoreNotice lr={settings.data.last_restore} />}
         <QueryState query={backups} loading={<Skeleton className="h-40" />}>

@@ -12,6 +12,7 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
 import {
   saveNotifySettings,
   useNotifySettings,
@@ -48,6 +49,7 @@ function SettingsForm({
 }) {
   const form = useForm<Values>({ defaultValues: toValues(saved) });
   // The settings have no updated_at; their values are the version.
+  const inst = useInstance();
   const guard = useStaleGuard(form, JSON.stringify(toValues(saved)), () =>
     toValues(saved),
   );
@@ -61,10 +63,13 @@ function SettingsForm({
     setProblem(null);
     setPending(true);
     try {
-      await saveNotifySettings({
-        ...v,
-        web_push_contact: v.web_push_contact.trim(),
-      });
+      await saveNotifySettings(
+        {
+          ...v,
+          web_push_contact: v.web_push_contact.trim(),
+        },
+        inst,
+      );
       form.reset({ ...v, web_push_contact: v.web_push_contact.trim() });
       toast({ title: "Notification settings saved" });
     } catch (e) {

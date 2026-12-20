@@ -1,8 +1,10 @@
-import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
-import { api, unwrap } from "../../api/client";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
+import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
+import { useLivePages } from "../fleet/lists";
 
 export type NotifyChannel = components["schemas"]["NotificationChannelBody"];
 export type NotifyChannelInput =
@@ -203,42 +205,33 @@ export function useDeleteRule() {
 
 export const eventsPageSize = 50;
 
-/** History, newest first, in pages of 50; "Load more" continues with the API's next_cursor. */
+/** History, newest first, in pages of 50, of every selected instance merged by time; "Load more" continues with the next cursors. */
 export function useNotifyEvents(type: string) {
-  return useInfiniteQuery({
-    queryKey: [...qk.notifyEvents, type],
-    initialPageParam: "",
-    queryFn: async ({ pageParam }) => {
-      const query = {
-        limit: eventsPageSize,
-        ...(pageParam ? { cursor: pageParam } : {}),
-        ...(type ? { type } : {}),
-      };
-      const body = unwrap(
-        await api.GET("/api/v1/notifications/events", { params: { query } }),
-      );
-      return { events: body.events ?? [], next: body.next_cursor };
-    },
-    getNextPageParam: (last) => last.next || undefined,
+  const query = { limit: String(eventsPageSize), ...(type ? { type } : {}) };
+  return useLivePages<NotifyEvent>("list-notification-events", query, (b) => (b as { events?: NotifyEvent[] | null }).events ?? [], (e) => Date.parse(e.time), {
+    key: [...qk.notifyEvents, type],
   });
 }
 
+/** The notification settings of the current instance (InstanceProvider; this instance without one). */
 export function useNotifySettings() {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.notifySettings,
+    queryKey: ikey(inst, qk.notifySettings),
     queryFn: async () =>
-      unwrap(await api.GET("/api/v1/settings/notifications")),
+      unwrap(await clientFor(inst).GET("/api/v1/settings/notifications")),
   });
 }
 
 export async function saveNotifySettings(
   body: NotifySettingsInput,
+  instance: InstanceRef = null,
 ): Promise<void> {
   try {
-    unwrap(await api.PUT("/api/v1/settings/notifications", { body }));
+    unwrap(await clientFor(instance).PUT("/api/v1/settings/notifications", { body }));
   } finally {
     await Promise.all([
-      queryClient.invalidateQueries({ queryKey: qk.notifySettings }),
+      invalidateFor(instance, qk.notifySettings),
       queryClient.invalidateQueries({ queryKey: qk.updateStatus }),
     ]);
   }

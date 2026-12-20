@@ -1,8 +1,8 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, unwrap } from "../../api/client";
+import { clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
-import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
+import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 
 export type Token = components["schemas"]["TokenBody"];
 export type TokenInput = components["schemas"]["CreateTokenInputBody"];
@@ -39,46 +39,51 @@ export const siteScopes = new Set(["sites:read", "sites:deploy", "sites:write", 
  */
 export const appScopes = new Set(["apps:read", "apps:deploy", "apps:write", "apps:delete", "analytics:read"]);
 
+// The token hooks work on the current instance (InstanceProvider; this instance without one).
 export function useTokens() {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.tokens,
-    queryFn: async (): Promise<Token[]> => unwrap(await api.GET("/api/v1/tokens")).tokens ?? [],
+    queryKey: ikey(inst, qk.tokens),
+    queryFn: async (): Promise<Token[]> => unwrap(await clientFor(inst).GET("/api/v1/tokens")).tokens ?? [],
   });
 }
 
 export function useTokenPresets() {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.tokenPresets,
-    queryFn: async (): Promise<Preset[]> => unwrap(await api.GET("/api/v1/tokens/presets")).presets ?? [],
+    queryKey: ikey(inst, qk.tokenPresets),
+    queryFn: async (): Promise<Preset[]> => unwrap(await clientFor(inst).GET("/api/v1/tokens/presets")).presets ?? [],
     staleTime: Infinity,
   });
 }
 
 export function useTokenScopes() {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.tokenScopes,
-    queryFn: async (): Promise<ScopeInfo[]> => unwrap(await api.GET("/api/v1/tokens/scopes")).scopes ?? [],
+    queryKey: ikey(inst, qk.tokenScopes),
+    queryFn: async (): Promise<ScopeInfo[]> => unwrap(await clientFor(inst).GET("/api/v1/tokens/scopes")).scopes ?? [],
     staleTime: Infinity,
   });
 }
 
-function invalidateTokens() {
-  return queryClient.invalidateQueries({ queryKey: qk.tokens, exact: true });
+function invalidateTokens(instance: InstanceRef) {
+  return invalidateFor(instance, qk.tokens);
 }
 
 /**
  * Creates a token. A plain function on purpose: useMutation would keep the answer (with the plaintext token) in the
  * mutation cache. The caller holds the result in state and drops it when the "token created" dialog closes.
  */
-export async function createToken(body: TokenInput): Promise<CreatedToken> {
-  const res = unwrap(await api.POST("/api/v1/tokens", { body }));
-  void invalidateTokens();
+export async function createToken(body: TokenInput, instance: InstanceRef = null): Promise<CreatedToken> {
+  const res = unwrap(await clientFor(instance).POST("/api/v1/tokens", { body }));
+  void invalidateTokens(instance);
   return res;
 }
 
 export function useRevokeToken() {
+  const inst = useInstance();
   return useMutation({
-    mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/tokens/{id}", { params: { path: { id } } })),
-    onSettled: invalidateTokens,
+    mutationFn: async (id: string) => unwrap(await clientFor(inst).DELETE("/api/v1/tokens/{id}", { params: { path: { id } } })),
+    onSettled: () => invalidateTokens(inst),
   });
 }

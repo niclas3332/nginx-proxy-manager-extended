@@ -12,6 +12,7 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
 import {
   saveBuildSettings,
   useBuildSettings,
@@ -50,6 +51,7 @@ function SettingsForm({
   const form = useForm<Values>({ defaultValues: toValues(saved) });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
+  const inst = useInstance();
   const guard = useStaleGuard(
     form,
     JSON.stringify(toValues(saved)),
@@ -62,7 +64,7 @@ function SettingsForm({
     setProblem(null);
     setPending(true);
     try {
-      await saveBuildSettings(v);
+      await saveBuildSettings(v, inst);
       form.reset(v);
       toast({ title: "Build settings saved" });
     } catch (e) {

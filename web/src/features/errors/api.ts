@@ -115,17 +115,13 @@ export function useErrorIncidents({ open = false, host = "" }: { open?: boolean;
   });
 }
 
-/** The open incidents for the dashboard (one page of up to 200); enabled false skips the request. */
-export function useOpenErrorIncidents(enabled: boolean) {
-  const query = { open: true, limit: 200 };
-  return useQuery({
-    queryKey: qk.errorIncidents({ open: "true", limit: "200" }),
-    enabled,
-    queryFn: async ({ signal }): Promise<ErrorIncident[]> =>
-      unwrap(await api.GET("/api/v1/errors/incidents", { params: { query }, signal })).incidents ?? [],
-    refetchInterval,
-  });
-}
+/** The open incidents of this instance for the dashboard (one page of up to 200; the local part of a merged list). */
+export const openErrorIncidentsQuery = queryOptions({
+  queryKey: qk.errorIncidents({ open: "true", limit: "200" }),
+  queryFn: async ({ signal }): Promise<ErrorIncident[]> =>
+    (unwrap(await api.GET("/api/v1/errors/incidents", { params: { query: { open: true, limit: 200 } }, signal })).incidents ?? []) as ErrorIncident[],
+  refetchInterval,
+});
 
 /** Spike detection settings and the cause table; needs logs:read on all resources (enabled false skips it). */
 export function useErrorSettings(enabled = true) {

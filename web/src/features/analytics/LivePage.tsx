@@ -8,14 +8,16 @@ import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format";
 import { useCan } from "../auth/useMe";
-import { liveParams, type AnalyticsRequest } from "./api";
+import { useRunsOnTargets } from "../fleet/RunsOn";
+import { selectionRef, useFleetInstances, useSelection } from "../fleet/lists";
+import { liveParams, type FleetRequest } from "./api";
 import { AnalyticsViews, BotsSelect } from "./components/AnalyticsNav";
 import { FilterBar } from "./components/FilterBar";
 import { countryName } from "./isoNumeric";
 import { domainLabel, durationText, longLivedKind } from "./labels";
 import { requestClock, requestTimeFull, RequestDetail, statusTone } from "./RequestDetail";
-import { useAnalyticsState, type AnalyticsState } from "./state";
-import { LIVE_MAX_ROWS, liveRowKey, useLiveStream, type LiveStream } from "./useLiveStream";
+import { filterSelection, useAnalyticsState, type AnalyticsState } from "./state";
+import { LIVE_MAX_ROWS, liveRowKey, useLiveStream, type LiveSource, type LiveStream } from "./useLiveStream";
 
 const TOO_MANY = "too_many_live_streams";
 
@@ -33,6 +35,9 @@ const edge: Record<string, string> = {
 // One fixed grid for the header and every row: columns never change width, rows never change height.
 const grid =
   "grid grid-cols-[4.25rem_3rem_minmax(0,1fr)_4rem] items-center gap-x-3 sm:grid-cols-[4.75rem_3.25rem_3.75rem_minmax(0,12rem)_minmax(0,1fr)_4.5rem_2.75rem] lg:grid-cols-[4.75rem_3.25rem_3.75rem_minmax(0,14rem)_minmax(0,1fr)_4.5rem_2.75rem_9.5rem]";
+// With several instances the domain column is followed by the instance name.
+const gridInstance =
+  "grid grid-cols-[4.25rem_3rem_minmax(0,1fr)_4rem] items-center gap-x-3 sm:grid-cols-[4.75rem_3.25rem_3.75rem_minmax(0,12rem)_minmax(0,1fr)_4.5rem_2.75rem] lg:grid-cols-[4.75rem_3.25rem_3.75rem_minmax(0,14rem)_minmax(0,1fr)_4.5rem_2.75rem_9.5rem_8rem]";
 
 function StatusLine({ live }: { live: LiveStream }) {
   const { status, reconnecting } = live;
@@ -64,7 +69,7 @@ function StatusLine({ live }: { live: LiveStream }) {
   );
 }
 
-function LiveRow({ r, onOpen }: { r: AnalyticsRequest; onOpen: (r: AnalyticsRequest) => void }) {
+function LiveRow({ r, onOpen, showInstance }: { r: FleetRequest; onOpen: (r: FleetRequest) => void; showInstance: boolean }) {
   const domain = r.domain === "_" ? domainLabel("_") : r.domain;
   return (
     <li className="animate-row-in">
@@ -72,7 +77,7 @@ function LiveRow({ r, onOpen }: { r: AnalyticsRequest; onOpen: (r: AnalyticsRequ
         type="button"
         onClick={() => onOpen(r)}
         title={`${requestTimeFull(r.ts)}. Show all details`}
-        className={cn(grid, "h-12 w-full border-l-2 px-3 text-left text-[13px] hover:bg-raised/60 sm:h-9", edge[statusTone(r.status)])}
+        className={cn(showInstance ? gridInstance : grid, "h-12 w-full border-l-2 px-3 text-left text-[13px] hover:bg-raised/60 sm:h-9", edge[statusTone(r.status)])}
       >
         <span className="tabular-nums text-muted">{requestClock(r.ts)}</span>
         <span>
@@ -100,14 +105,16 @@ function LiveRow({ r, onOpen }: { r: AnalyticsRequest; onOpen: (r: AnalyticsRequ
           {r.country || "–"}
         </span>
         <span className="hidden truncate font-mono text-xs text-muted lg:block">{r.ip || "–"}</span>
+        {showInstance && <span className="hidden truncate text-xs text-muted lg:block">{r._instanceName}</span>}
       </button>
     </li>
   );
 }
 
-function LiveView({ params, state, onChange }: { params: Record<string, string>; state: AnalyticsState; onChange: (next: AnalyticsState) => void }) {
-  const live = useLiveStream(params);
-  const [open, setOpen] = useState<{ r: AnalyticsRequest; at: number } | null>(null);
+function LiveView({ params, sources, state, onChange }: { params: Record<string, string>; sources: LiveSource[]; state: AnalyticsState; onChange: (next: AnalyticsState) => void }) {
+  const live = useLiveStream(params, sources);
+  const showInstance = sources.length > 1;
+  const [open, setOpen] = useState<{ r: FleetRequest; at: number } | null>(null);
   const ids = useId();
   const tooMany = live.problem?.code === TOO_MANY;
 
@@ -160,7 +167,18 @@ function LiveView({ params, state, onChange }: { params: Record<string, string>;
           </Button>
         </div>
       )}
-      {live.status !== "closed" && live.problem && (
+      {live.status !== "closed" && live.stopped.map((x, i) => (
+        <div key={i} className="space-y-2">
+          <ProblemAlert problem={{ ...x.problem, detail: `${x.name}: ${x.problem.code === TOO_MANY ? "too many live views are open on this instance (at most 3 per user or token)." : (x.problem.detail ?? x.problem.code)}` }} />
+        </div>
+      ))}
+      {live.status !== "closed" && live.stopped.length > 0 && (
+        <Button variant="secondary" size="sm" onClick={live.retry}>
+          <RotateCw aria-hidden />
+          Try again
+        </Button>
+      )}
+      {live.status !== "closed" && live.stopped.length === 0 && live.problem && (
         <p role="status" className="rounded-lg bg-warn-soft/60 px-3.5 py-2.5 text-[13px]">
           {live.problem.detail || "The live stream is not available."} Trying again in a few seconds; the wait grows with each failed try, up to 30 seconds.
         </p>
@@ -172,7 +190,7 @@ function LiveView({ params, state, onChange }: { params: Record<string, string>;
       )}
 
       <div className="overflow-hidden rounded-xl border border-line bg-surface">
-        <div className={cn(grid, "h-8 border-b border-l-2 border-line border-l-transparent bg-raised/50 px-3 text-xs font-medium text-muted")} aria-hidden>
+        <div className={cn(showInstance ? gridInstance : grid, "h-8 border-b border-l-2 border-line border-l-transparent bg-raised/50 px-3 text-xs font-medium text-muted")} aria-hidden>
           <span>Time</span>
           <span>Status</span>
           <span className="hidden sm:block">Method</span>
@@ -184,6 +202,7 @@ function LiveView({ params, state, onChange }: { params: Record<string, string>;
           <span className="text-right">Time taken</span>
           <span className="hidden sm:block">Country</span>
           <span className="hidden lg:block">IP address</span>
+          {showInstance && <span className="hidden lg:block">Instance</span>}
         </div>
         {live.rows.length === 0 ? (
           <div className="px-6 py-12 text-center">
@@ -196,7 +215,7 @@ function LiveView({ params, state, onChange }: { params: Record<string, string>;
         ) : (
           <ul className={cn("divide-y divide-line/70", live.status === "paused" && "opacity-80")} aria-label="Live requests, newest first">
             {live.rows.map((r) => (
-              <LiveRow key={liveRowKey(r)} r={r} onOpen={(row) => setOpen({ r: row, at: Date.now() })} />
+              <LiveRow key={liveRowKey(r)} r={r} showInstance={showInstance} onOpen={(row) => setOpen({ r: row, at: Date.now() })} />
             ))}
           </ul>
         )}
@@ -211,7 +230,18 @@ export function LivePage() {
   const can = useCan();
   const [state, setState] = useAnalyticsState();
   const params = liveParams(state);
-  const key = new URLSearchParams(params).toString();
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  const targets = useRunsOnTargets();
+  // One stream per instance: All = this instance and every online one (at most 10), else the selected instance (a
+  // host filter narrows it to the host's instance).
+  const one = filterSelection(state.filters) ?? sel.value;
+  const sources: LiveSource[] = !fleet.isController
+    ? [{ ref: null, name: "" }]
+    : one === "all"
+      ? targets.slice(0, 10)
+      : [targets.find((t) => t.ref === selectionRef(one)) ?? { ref: selectionRef(one) ?? null, name: fleet.nameOf(selectionRef(one) ?? null) }];
+  const key = `${new URLSearchParams(params).toString()}|${sources.map((s) => s.ref ?? "local").join(",")}`;
   const header = <PageHeader title="Live" description="Requests to your hosts as nginx answers them, newest at the top. Click a row for all its details." actions={<AnalyticsViews state={state} />} />;
 
   if (!can("analytics:read", "any")) {
@@ -226,7 +256,7 @@ export function LivePage() {
     <>
       {header}
       {/* Other filters: a new stream with an empty list. */}
-      <LiveView key={key} params={params} state={state} onChange={setState} />
+      <LiveView key={key} params={params} sources={sources} state={state} onChange={setState} />
     </>
   );
 }

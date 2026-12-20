@@ -14,6 +14,8 @@ import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { cn } from "../../lib/cn";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { rowKey, useFleetInstances, useSelection, type Tagged } from "../fleet/lists";
 import { useAudit, type AuditEntry, type AuditFilters } from "./api";
 import { actorKind, AuditDetails } from "./AuditDetails";
 
@@ -82,16 +84,19 @@ function CommitInput({ value, onCommit, ...props }: { value: string; onCommit: (
   );
 }
 
-function useFilters(): [AuditFilters, (patch: Partial<AuditFilters>) => void] {
+function useFilters(): [AuditFilters, (patch: Partial<AuditFilters>, instance?: string) => void] {
   const [params, setParams] = useSearchParams();
   const f: AuditFilters = {
     action: params.get("action") ?? "",
     targetKind: params.get("target_kind") ?? "",
     targetID: params.get("target_id") ?? "",
   };
-  const set = (patch: Partial<AuditFilters>) => {
+  const set = (patch: Partial<AuditFilters>, onInstance?: string) => {
     const n = { ...f, ...patch };
+    // The instance selector stays.
     const next = new URLSearchParams();
+    const instance = onInstance ?? params.get("instance");
+    if (instance) next.set("instance", instance);
     if (n.action) next.set("action", n.action);
     if (n.targetKind) next.set("target_kind", n.targetKind);
     if (n.targetID) next.set("target_id", n.targetID);
@@ -102,22 +107,27 @@ function useFilters(): [AuditFilters, (patch: Partial<AuditFilters>) => void] {
 
 export function AuditPage() {
   const [f, setFilters] = useFilters();
-  const audit = useAudit(f);
+  const result = useAudit(f);
+  const audit = result.query;
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  const showInstance = fleet.isController && sel.value === "all";
   const [open, setOpen] = useState<string | null>(null);
   // "Other action…" picked: the free text field shows, also while the URL still holds a group or nothing.
   const [otherPicked, setOtherPicked] = useState(false);
   const isGroup = actionGroups.some((g) => g.value === f.action);
   const actionSelect = otherPicked || (f.action !== "" && !isGroup) ? otherValue : f.action || anyValue;
   const filtered = f.action !== "" || f.targetKind !== "" || f.targetID !== "";
-  const entries = audit.data?.pages.flatMap((p) => p.entries) ?? [];
+  const entries = result.items;
   const now = audit.dataUpdatedAt;
   const clear = () => {
     setOtherPicked(false);
     setFilters({ action: "", targetKind: "", targetID: "" });
   };
-  const showObject = (e: AuditEntry) => {
+  const showObject = (e: Tagged<AuditEntry>) => {
     setOtherPicked(false);
-    setFilters({ action: "", targetKind: e.target_kind, targetID: e.target_id });
+    // Object IDs belong to one instance, so the list follows the entry's instance.
+    setFilters({ action: "", targetKind: e.target_kind, targetID: e.target_id }, fleet.isController ? (e._instance ?? "local") : undefined);
   };
 
   return (
@@ -168,6 +178,7 @@ export function AuditPage() {
         )}
       </div>
 
+      <InstanceBanners instances={result.instances} what="audit entries" />
       {audit.isPending ? (
         <SkeletonRows rows={8} />
       ) : audit.isError && !audit.data ? (
@@ -200,6 +211,7 @@ export function AuditPage() {
               <tr>
                 <TH>Time</TH>
                 <TH>Action</TH>
+                {showInstance && <TH className="hidden sm:table-cell">Instance</TH>}
                 <TH className="hidden sm:table-cell">By</TH>
                 <TH className="hidden md:table-cell">Object</TH>
                 <TH className="hidden lg:table-cell">IP address</TH>
@@ -207,17 +219,18 @@ export function AuditPage() {
             </THead>
             <TBody>
               {entries.map((e) => {
-                const expanded = open === e.id;
+                const id = rowKey(e);
+                const expanded = open === id;
                 const name = targetName(e);
                 return (
-                  <Fragment key={e.id}>
+                  <Fragment key={id}>
                     <TR className={cn(expanded && "bg-raised/40")}>
                       <TD className="whitespace-nowrap">
                         <button
                           type="button"
-                          onClick={() => setOpen(expanded ? null : e.id)}
+                          onClick={() => setOpen(expanded ? null : id)}
                           aria-expanded={expanded}
-                          aria-controls={`audit-${e.id}`}
+                          aria-controls={`audit-${id}`}
                           className="flex items-start gap-1.5 rounded text-left"
                           title={formatDateTime(e.time)}
                         >
@@ -236,6 +249,7 @@ export function AuditPage() {
                           {name ?? kindLabel(e.target_kind)}{e.actor_label && ` by ${e.actor_label}`}
                         </span>
                       </TD>
+                      {showInstance && <TD className="hidden max-w-40 truncate text-[13px] sm:table-cell">{e._instanceName}</TD>}
                       <TD className="hidden max-w-48 sm:table-cell">
                         <span className="block truncate text-[13px]">{e.actor_label || "–"}</span>
                         <span className="block text-xs text-muted">{actorKind(e)}</span>
@@ -267,8 +281,8 @@ export function AuditPage() {
                       <TD className="hidden font-mono text-xs lg:table-cell">{e.ip || "–"}</TD>
                     </TR>
                     {expanded && (
-                      <tr id={`audit-${e.id}`} className="bg-raised/40">
-                        <td colSpan={5} className="max-w-0 px-3 pt-1 pb-4 sm:pl-9">
+                      <tr id={`audit-${id}`} className="bg-raised/40">
+                        <td colSpan={showInstance ? 6 : 5} className="max-w-0 px-3 pt-1 pb-4 sm:pl-9">
                           <AuditDetails entry={e} />
                           {e.target_id && !(f.targetID === e.target_id && f.targetKind === e.target_kind) && (
                             <Button
@@ -293,8 +307,8 @@ export function AuditPage() {
             <span>
               {entries.length} {entries.length === 1 ? "entry" : "entries"}
             </span>
-            {audit.hasNextPage ? (
-              <Button variant="secondary" size="sm" onClick={() => audit.fetchNextPage()} pending={audit.isFetchingNextPage}>
+            {result.hasMore ? (
+              <Button variant="secondary" size="sm" onClick={result.loadMore} pending={result.loadingMore}>
                 Load more
               </Button>
             ) : (

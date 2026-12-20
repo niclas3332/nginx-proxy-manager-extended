@@ -10,6 +10,7 @@ import { useFleet, useSetFleetRole } from "./api";
 import { ConnectionTextDialog } from "./ConnectionTextDialog";
 import { ControllerView } from "./ControllerView";
 import { ManagedView } from "./ManagedView";
+import { RemoteOnly, useSelectedRemote } from "./RunsOn";
 
 function RoleChoice() {
   const setRole = useSetFleetRole();
@@ -45,12 +46,14 @@ export function FleetPage() {
   const can = useCan();
   const allowed = can("settings:write");
   const fleet = useFleet(allowed);
+  const remote = useSelectedRemote();
   return (
     <>
       <PageHeader
         title="Fleet"
         description="Let npme instances watch each other and share notification channels and rules. One instance is the controller, the others are managed."
       />
+      <RemoteOnly instance={remote} page="The fleet settings" />
       {!allowed ? (
         <p className="text-sm text-muted">The Fleet page needs the settings:write permission.</p>
       ) : (

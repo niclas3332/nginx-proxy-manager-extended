@@ -247,7 +247,7 @@ export function useLiveFleet<T>(
   op: LiveOpId,
   query: Record<string, string>,
   pick: (body: unknown) => T[],
-  opts: { key?: readonly unknown[]; enabled?: boolean; refetchInterval?: number | false | (() => number | false); selection?: Selection; retry?: (failureCount: number, error: Error) => boolean; keepPrevious?: boolean } = {},
+  opts: { key?: readonly unknown[]; enabled?: boolean; refetchInterval?: number | false | ((q: { state: { error: Error | null } }) => number | false); selection?: Selection; retry?: (failureCount: number, error: Error) => boolean; keepPrevious?: boolean } = {},
 ): ListResult<T> {
   const fleet = useFleetInstances();
   const sel = useSelection();

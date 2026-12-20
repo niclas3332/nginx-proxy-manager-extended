@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { FileCode2 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { api, unwrap } from "../../api/client";
+import { clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { CodeBlock } from "../../components/CodeBlock";
 import { FormField } from "../../components/FormField";
@@ -10,6 +10,7 @@ import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Select } from "../../components/ui/select";
 import { cn } from "../../lib/cn";
+import { ikey, useInstance } from "../fleet/instance";
 import { useHosts } from "../hosts/api";
 import { isNginxNotManaged, NginxNotManaged, nginxRetry } from "./NginxStatusCard";
 
@@ -84,9 +85,10 @@ function ConfigFiles({ generation, files }: { generation: string; files: Record<
  */
 export function NginxConfigViewer() {
   const [open, setOpen] = useState(false);
+  const inst = useInstance();
   const config = useQuery({
-    queryKey: qk.nginxConfig,
-    queryFn: async () => unwrap(await api.GET("/api/v1/nginx/config")),
+    queryKey: ikey(inst, qk.nginxConfig),
+    queryFn: async () => unwrap(await clientFor(inst).GET("/api/v1/nginx/config")),
     enabled: open,
     retry: nginxRetry,
   });

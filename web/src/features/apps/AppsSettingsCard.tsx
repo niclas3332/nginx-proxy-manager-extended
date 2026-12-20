@@ -14,6 +14,7 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
 import { saveAppsSettings, useAppsSettings, useAppsSystem, type AppsSettings, type AppsSystem } from "./api";
 import { ContainerMemory } from "./AppsCard";
 
@@ -36,6 +37,7 @@ function SettingsForm({ saved, system, readOnly }: { saved: AppsSettings; system
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
   // The settings have no updated_at; their values are the version.
+  const inst = useInstance();
   const guard = useStaleGuard(form, JSON.stringify(toValues(saved)), () => toValues(saved), pending);
   const serverErrors = problem ? fieldErrors(problem) : {};
   const errors = form.formState.errors;
@@ -44,7 +46,7 @@ function SettingsForm({ saved, system, readOnly }: { saved: AppsSettings; system
     setProblem(null);
     setPending(true);
     try {
-      await saveAppsSettings(v);
+      await saveAppsSettings(v, inst);
       form.reset(v);
       toast({ title: "Apps settings saved" });
     } catch (e) {

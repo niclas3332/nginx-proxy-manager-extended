@@ -1,12 +1,11 @@
 import { Download } from "lucide-react";
-import { NavLink } from "react-router";
+import { NavLink, useSearchParams } from "react-router";
 import { Button } from "../../../components/ui/button";
 import { Select } from "../../../components/ui/select";
 import { Tooltip } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/cn";
 import { formatNumber } from "../../../lib/format";
-import { useAnalyticsSettings } from "../../hosts/api";
-import { CSV_MAX_ROWS, requestsCsvUrl } from "../api";
+import { CSV_MAX_ROWS, requestsCsvUrl, useExportInstance, useRawDays } from "../api";
 import { DAY_MS, resolveRange, toSearch, type AnalyticsState, type Bots } from "../state";
 
 const views = [
@@ -20,7 +19,12 @@ const views = [
  * <AnalyticsViews state={s} />
  */
 export function AnalyticsViews({ state }: { state: AnalyticsState }) {
-  const search = toSearch(state).toString();
+  // The instance selector stays when the user moves between the views.
+  const [sp] = useSearchParams();
+  const q = toSearch(state);
+  const instance = sp.get("instance");
+  if (instance) q.set("instance", instance);
+  const search = q.toString();
   return (
     <nav aria-label="Analytics views" className="inline-flex rounded-lg border border-line bg-surface p-0.5">
       {views.map((v) => (
@@ -41,7 +45,7 @@ export function AnalyticsViews({ state }: { state: AnalyticsState }) {
 
 /** Why the CSV export is not possible for this range (it must start inside the raw retention), or null. */
 export function useCsvBlocked(state: AnalyticsState, now: number): { reason: string; days: number } | null {
-  const days = useAnalyticsSettings().data?.raw_retention_days;
+  const days = useRawDays(state);
   if (days === undefined) return null;
   const { from } = resolveRange(state, now);
   if (from >= now - days * DAY_MS) return null;
@@ -60,7 +64,22 @@ export const csvNote = `Single requests of this range and these filters, newest 
  */
 export function CsvLink({ state, now }: { state: AnalyticsState; now: number }) {
   const blocked = useCsvBlocked(state, now);
+  const instance = useExportInstance(state);
   const note = "text-xs text-muted";
+  if (instance === undefined) {
+    // All instances: a CSV file comes from one instance.
+    return (
+      <span className="inline-flex items-center gap-2">
+        <Tooltip content="A CSV export comes from one instance. Pick an instance in the selector, or filter by one of its hosts.">
+          <Button variant="secondary" size="sm" aria-disabled className="cursor-not-allowed opacity-50" onClick={(e) => e.preventDefault()}>
+            <Download aria-hidden />
+            Download CSV
+          </Button>
+        </Tooltip>
+        <span className={note}>Pick one instance</span>
+      </span>
+    );
+  }
   if (blocked) {
     return (
       <span className="inline-flex items-center gap-2">
@@ -78,7 +97,7 @@ export function CsvLink({ state, now }: { state: AnalyticsState; now: number }) 
     <span className="inline-flex items-center gap-2">
       <Tooltip content={csvNote}>
         <Button asChild variant="secondary" size="sm">
-          <a href={requestsCsvUrl(state, now)} download>
+          <a href={requestsCsvUrl(state, now, instance)} download>
             <Download aria-hidden />
             Download CSV
           </a>

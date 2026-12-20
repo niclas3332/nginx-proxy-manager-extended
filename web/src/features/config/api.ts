@@ -1,7 +1,8 @@
-import { api, unwrap } from "../../api/client";
+import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
+import type { InstanceRef } from "../fleet/instance";
 
 export type ConfigExport = components["schemas"]["ExportConfigOutputBody"];
 export type ConfigImportResult = components["schemas"]["ImportConfigOutputBody"];
@@ -12,11 +13,11 @@ export type ConfigMessage = components["schemas"]["ConfigMessageBody"];
 export const maxYamlBytes = 4 * 1024 * 1024;
 
 /** The whole instance, or one host (hostId) with the objects it uses. secrets=true needs config:export-secrets. */
-export async function exportConfig(opts: { hostId?: string; secrets?: boolean }): Promise<ConfigExport> {
+export async function exportConfig(opts: { hostId?: string; secrets?: boolean }, instance: InstanceRef = null): Promise<ConfigExport> {
   const query: { host_id?: string; secrets?: boolean } = {};
   if (opts.hostId) query.host_id = opts.hostId;
   if (opts.secrets) query.secrets = true;
-  return unwrap(await api.GET("/api/v1/config/export", { params: { query } }));
+  return unwrap(await clientFor(instance).GET("/api/v1/config/export", { params: { query } }));
 }
 
 /**

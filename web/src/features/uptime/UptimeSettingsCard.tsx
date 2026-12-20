@@ -15,6 +15,7 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
 import { saveUptimeSettings, useUptimeSettings, type UptimeSettings } from "./api";
 import { icmpSysctl } from "./model";
 
@@ -75,6 +76,7 @@ function SettingsForm({ saved, readOnly }: { saved: UptimeSettings; readOnly: bo
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
   // The settings have no updated_at; their values are the version.
+  const inst = useInstance();
   const guard = useStaleGuard(form, JSON.stringify(toValues(saved)), () => toValues(saved), pending);
   const serverErrors = problem ? fieldErrors(problem) : {};
 
@@ -82,7 +84,7 @@ function SettingsForm({ saved, readOnly }: { saved: UptimeSettings; readOnly: bo
     setProblem(null);
     setPending(true);
     try {
-      await saveUptimeSettings(v);
+      await saveUptimeSettings(v, inst);
       form.reset(v);
       toast({ title: "Uptime settings saved" });
     } catch (e) {

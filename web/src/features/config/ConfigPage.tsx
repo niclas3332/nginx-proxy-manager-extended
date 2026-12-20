@@ -13,6 +13,9 @@ import { formatBytes } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { savedButNotLoaded } from "../../lib/useDryRunSave";
 import { useCan } from "../auth/useMe";
+import { InstanceProvider, useInstance } from "../fleet/instance";
+import { selectionRef, useFleetInstances, useSelection } from "../fleet/lists";
+import { RemoteOnly } from "../fleet/RunsOn";
 import { useHosts } from "../hosts/api";
 import { downloadYaml, exportConfig, importConfig, maxYamlBytes, type ConfigExport, type ConfigImportResult } from "./api";
 import { ImportPlan } from "./ImportPlan";
@@ -27,6 +30,7 @@ function today(): string {
 
 function ExportCard() {
   const can = useCan();
+  const inst = useInstance();
   const hosts = useHosts();
   const scopeId = useId();
   const secretsId = useId();
@@ -44,7 +48,7 @@ function ExportCard() {
     setProblem(null);
     setDone(null);
     try {
-      const out = await exportConfig({ hostId: scope === "host" ? hostId : undefined, secrets: canSecrets && secrets });
+      const out = await exportConfig({ hostId: scope === "host" ? hostId : undefined, secrets: canSecrets && secrets }, inst);
       downloadYaml(out.yaml, `npme-config-${today()}.yaml`);
       setDone(out);
     } catch (e) {
@@ -237,15 +241,26 @@ function ImportCard() {
 
 /** /config: YAML export of the instance (or one host) and a checked import of such a file. */
 export function ConfigPage() {
+  const sel = useSelection();
+  const fleet = useFleetInstances();
+  const ref = selectionRef(sel.value) ?? null;
   return (
     <>
       <PageHeader
         title="Export and import"
         description="Move hosts with their certificates, access lists, networks and profiles, plus sites, apps, git sources, notifications, uptime and settings between instances, or keep them in version control."
       />
+      {fleet.isController && sel.value === "all" && (
+        <p role="status" className="mb-4 rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
+          The export is that of {fleet.localName}. Pick another instance in the selector to export its configuration.
+        </p>
+      )}
       <div className="space-y-6">
-        <ExportCard />
-        <ImportCard />
+        <InstanceProvider value={ref}>
+          <ExportCard />
+        </InstanceProvider>
+        <RemoteOnly instance={ref} page="Importing a configuration" />
+        {ref === null && <ImportCard />}
       </div>
     </>
   );
