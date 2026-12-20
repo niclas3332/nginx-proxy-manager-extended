@@ -266,7 +266,7 @@ Open **Sites**, the site, the **Versions** tab. Drop the build folder (for examp
 
 ### REST
 
-Send the archive as the body. Needs a session or a token with `sites:deploy` on the site; `activate` (default `true`), `label` and `dry_run` are query parameters. `{site}` is the site ID or name.
+Send the archive as the body. Needs a session or a token with `sites:deploy` on the site; `activate` (default `true`), `label`, `dry_run` and `source` (`upload` default, or `push`: the version shows the source of a deploy through a deploy endpoint; a fleet controller sets it for `npme deploy --instance`) are query parameters. `{site}` is the site ID or name.
 
 ```sh
 zip -r site.zip dist   # or: tar -czf site.tar.gz -C dist .
@@ -298,6 +298,7 @@ npme deploy --site <name|id> --list | --rollback | --activate-version <version>
 | `--site` | Site name or ID (required). |
 | `--url` | Address of the admin UI, for example `https://npme.example.com` (or `NPME_URL`). |
 | `--deploy-url` | `https://<domain>/api/deploy` of a host with the [deploy endpoint](#github-actions-push) instead of `--url` (upload only). |
+| `--instance` | Name or ID of a fleet instance: deploy to it through the controller that `--url` or `--deploy-url` points at (see [Deploy to instances](#deploy-to-instances)). |
 | `--token-file` | Read the token from this file. Otherwise the token comes from `NPME_TOKEN`. There is no `--token` flag, so the token does not land in process lists or shell history. |
 | `--label` | Label of the version. |
 | `--no-activate` | Store the version but do not make it live. |
@@ -558,7 +559,7 @@ Every upload is a new **version** with a number, an optional label, the source (
 All deploys end in the same version list, and every upload is in the audit log.
 
 - **Web UI**: the app's **Versions** tab. Drop the app folder (packed in your browser) or an archive. "Make live when ready" is on by default.
-- **REST**: `POST /api/v1/apps/{app}/versions` with the archive as body (`activate` default `true`, `label`, `dry_run`):
+- **REST**: `POST /api/v1/apps/{app}/versions` with the archive as body (`activate` default `true`, `label`, `dry_run`, `source` `upload|push` as for sites, `wait`):
 
   ```sh
   tar -czf /tmp/app.tar.gz --exclude=node_modules --exclude=.git .
@@ -566,7 +567,7 @@ All deploys end in the same version list, and every upload is in the audit log.
     -H 'Authorization: Bearer npme_...' -H 'Content-Type: application/octet-stream' --data-binary @/tmp/app.tar.gz
   ```
 
-  The answer comes after the upload (201, status `building` or `ready`); the build and the switch continue in the background. `deploy` in `GET /api/v1/apps/{app}` shows the progress: `stage` is `queued`, `building`, `starting`, `health`, `switching`, `done` or `failed`.
+  The answer comes after the upload (201, status `building` or `ready`, and `deploy` with the deploy of the new version, null in a dry run); the build and the switch continue in the background. `deploy` in `GET /api/v1/apps/{app}` shows the progress: `stage` is `queued`, `building`, `starting`, `health`, `switching`, `done` or `failed`. With `wait=true` the answer comes like on the deploy endpoint: 201 when the deploy is done, 422 problem+json `app_deploy_failed` (with `version` and `deploy`) when it failed, 202 after 540 seconds while it still runs.
 - **`npme deploy --app`**: uploads a folder or archive, waits for the build and the switch and prints `Deployed version 7 ("v1.4.0") of app shop: built in 42s, live on port 20003.` A failed build prints the last lines of the build log and exits with an error. When the app was stopped while the new version started, it prints `active, but stopped` instead of the port. When a newer deploy replaced the version before the CLI saw the end, it reports the real result of that version's deploy (`deploy` in `GET /api/v1/apps/{app}/versions`).
 
   ```
@@ -1149,7 +1150,7 @@ Several npme instances (for example one at home and one on a rented server) can 
 - **Managed instance:** shows the controller (name, key fingerprint, paired since, last contact), the rights of the controller, the other instances it sees, and **Remove controller**. Every page shows a thin banner "Managed by <controller>".
 - **Settings** (both roles): the name of this instance in the fleet and the offline alert delay (1 to 60 minutes, default 3).
 
-An instance has one controller; a controller is never managed itself. This preview covers watching, shared notifications, [shared objects](#shared-objects) (certificates, DNS credentials, access lists) and one dashboard for all instances (see [One dashboard](#one-dashboard)). Uploads and deploys through the controller are planned for later.
+An instance has one controller; a controller is never managed itself. This preview covers watching, shared notifications, [shared objects](#shared-objects) (certificates, DNS credentials, access lists), one dashboard for all instances (see [One dashboard](#one-dashboard)) and uploads and deploys through the controller (see [Deploy to instances](#deploy-to-instances)).
 
 ### Pair an instance
 
@@ -1181,7 +1182,8 @@ On the controller the web UI shows the data of all instances. A selector in the 
 - **Live data:** the Dashboard, Analytics (summary, charts, top lists, requests), the Audit log, Notifications → History, uptime incidents and overview, Errors (groups, raw errors, chart) and security findings ask every selected instance at once (5 seconds per instance, analytics and the error chart 15 seconds) and merge the answers. An instance that does not answer in time is named above the data ("<name> did not answer in time."); the others still show. The paged ones (audit log, notification history, analytics requests, raw errors, uptime incidents) load more rows on every instance at once, merged by time. The Dashboard starts with an **Instances** card (state and health problems of every instance).
 - **Live analytics:** **Live** with All opens one request stream per instance (this instance and every online instance with the same version, at most 10) and merges the rows by time. CSV export works only with one instance selected.
 - **Settings and per-instance pages:** with one other instance selected, Settings shows that instance's feature cards (analytics, notifications, uptime, errors, scanner, CrowdSec, apps, builds, security, nginx) and saves them there; with All it shows this instance. Tokens and the YAML export also work on the selected instance.
-- **Local only:** Backups, the config import, **Import** (NPM), Account, the Fleet page, the OAuth consent and on Settings the admin port, OIDC and OAuth cards. With another instance selected these pages say "<page> of <name> is only available in its own UI" and link to it. Uploads to other instances (the upload zone of sites and apps, `npme deploy`, **Get workflow**) come later; a site or app page of another instance shows a note instead.
+- **Uploads and imports:** with another instance selected, the upload zone of sites and apps, the **Deploy** tab, **Backups** (list, create, download, upload, delete, settings, remote copy, moved app folders), the config import and **Import** (NPM, history import) work on that instance. See [Deploy to instances](#deploy-to-instances).
+- **Local only:** Account (passkeys), the Fleet page, the OAuth consent, the restore of a backup, trusting a git host key and on Settings the admin port, OIDC and OAuth cards. With another instance selected these pages say "<page> of <name> is only available in its own UI" and link to it (the Backups page of another instance hides **Restore** and says "Restoring needs a login on the instance itself.").
 
 **Proxy and rights.** Every action on another instance goes through the controller: `/api/v1/fleet/instances/{id}/api/v1/…` forwards the request over the fleet connection. The instance runs it with its fleet token cut down to your scopes on all resources on the controller, so your rights there = your global scopes ∩ the instance's preset. The audit log of the instance shows the actor kind `fleet` and "<controller> (<user>)". The controller drops the browser's cookies, `Authorization`, every `X-NPME-*` header (so forged fleet headers never arrive) and the forwarding headers before it forwards. Of the instance's answer it passes only an allow-list of headers (Content-Type for the API's own types, `Content-Disposition: attachment`, Content-Length, ETag, Last-Modified, Retry-After, Allow; any other content type becomes a download) and sets `Content-Security-Policy: default-src 'none'; sandbox`, `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`, so an instance that was taken over cannot run script on the controller's address. A 401 from an instance never signs you out of the controller; the page says that the instance refused the controller's access and points to the Fleet page. Operations that need a login session (passkeys, restore, trusting a git host key) are not possible through the controller: use the instance's own UI.
 
@@ -1194,8 +1196,44 @@ On the controller the web UI shows the data of all instances. A selector in the 
 - Top lists with All are the sum of each instance's top list, not an exact top list over all instances.
 - Unique visitors with All are the sum of each instance's visitors: one person who visits several instances counts once per instance.
 - Live streams through the controller (Live analytics, app logs, build logs) count on the instance against its limit of 3 live streams per principal. All users of the controller act through the same fleet token, so they share these 3 streams per instance; a fourth is refused with `too_many_live_streams` (Live analytics names the instance and offers **Try again**).
-- Request bodies through the controller are limited to 1 MiB (uploads come later).
+- Request bodies through the controller are limited to 1 MiB, except the uploads listed in [Deploy to instances](#deploy-to-instances).
 - The MCP server stays local: its tools act on the instance they are called on.
+
+### Deploy to instances
+
+Sites, apps, backups and imports of an instance can be uploaded on the controller. The controller streams the body through the fleet connection to the instance (npme never holds the whole body; nginx passes archives, backups and deploys without buffering), and the instance stores it with its own upload operation and checks its own limits again.
+
+**Web UI.** Select the instance (or open the site or app from **All**). The **Versions** tab of a site or app has the upload zone, the **Deploy** tab the `npme deploy` command and the GitHub Actions workflows, **Backups** has upload and download, and the config import and **Import** (NPM) take their files. The proxied upload paths and their limits are the same as on the instance itself:
+
+| Upload (on the instance, below `/api/v1/fleet/instances/{id}`) | Body | Time |
+|---|---|---|
+| `POST /api/v1/sites/{site}/versions`, `/api/v1/site-uploads`, `/api/v1/apps/{app}/versions`, `/api/v1/app-uploads`, `/api/v1/import/npm/upload` | 256 MiB | 10 minutes |
+| `POST /api/v1/backups/upload` | 8 GiB | 60 minutes |
+| `POST /api/v1/config/import` | 4 MiB YAML document (5 MiB JSON body) | 10 minutes |
+| any other request | 1 MiB | |
+
+A larger body is refused with 413 `body_too_large` before anything is sent to the instance. When the instance goes offline during an upload, the upload ends with 502 `fleet_unreachable`; upload it again when the instance is back. The restore of a backup needs a login on the instance itself (see below).
+
+**GitHub Actions.** The workflow generator of a site or app on another instance offers that instance's hosts with the [deploy endpoint](#github-actions-push), and the workflow sends the archive straight to `https://<instance domain>/api/deploy`, never through the controller. **Create deploy token** creates the token on the instance (preset "Deploy one site" or "Deploy one app", expires after 365 days).
+
+**`npme deploy --instance`.** The CLI deploys to an instance through its controller; `--site` / `--app` name the site or app on the instance.
+
+```sh
+export NPME_TOKEN=npme_...   # a token of the controller
+docker run --rm -e NPME_TOKEN -v "$PWD/dist:/dist:ro" ghcr.io/niclas3332/nginx-proxy-manager-extended \
+  deploy --url https://npme.example.com --instance edge --site shop /dist
+```
+
+- With `--url` (or `NPME_URL`) the address is the controller's admin UI. The CLI looks up the instance (name or ID) in `GET /api/v1/fleet/instances` and then sends everything through the controller's proxy: the upload, `--list`, `--rollback`, `--activate-version` and the build wait of an app.
+- With `--deploy-url https://<controller domain>/api/deploy` (a host of the controller with the deploy endpoint) the CLI sends `POST /api/deploy?instance=<name or ID>&site=…|app=…` (upload only; an app waits on the server with `wait=true`, as on the instance). The controller forwards the archive to the instance's `upload-site-version` / `upload-app-version` with `source=push` and passes the instance's answer on (its JSON carries the instance's `$schema` field, whose host is `fleet`). An empty `instance=` is 422 `invalid_input`, so an empty CI variable never deploys to the controller's own site.
+- Errors of this path: 409 `fleet_wrong_role` (not a controller), 403 `missing_scope`, 404 `not_found` (no such instance), 502 `fleet_unreachable` (offline, gone during the upload, or an answer that is not JSON), 409 `fleet_version_mismatch`, 413 `body_too_large`; the instance's own errors (for example 404 `site_not_found`) pass through.
+
+**Tokens.**
+
+- The token for `--instance` is a token of the controller with `sites:deploy` (apps: `apps:deploy`) on **all resources**; add `sites:read` / `apps:read` on all resources for `--list` and the build wait. The presets "Deploy one site" and "Deploy one app" are limited to one site or app and are refused (403 `missing_scope`), like every resource-limited grant on another instance. The instance's own preset for the controller must allow the scope too (Full admin or AI agent; Analytics read-only cannot deploy).
+- Tokens created on an instance through the controller (Tokens page or **Create deploy token** with the instance selected) are created by the controller's fleet token, so they must expire. The web UI sets 365 days for the deploy presets and says "Tokens created through the controller must expire.". **Remove controller** on the instance (or `npme fleet-reset`) revokes them together with the fleet token: renew the CI secrets after that.
+
+**Only in the instance's own UI:** the restore of a backup, Account (password, TOTP, passkeys), OAuth for MCP (settings and consent), OIDC, the admin port, the setup wizard and trusting a git host key. These need a login session on the instance; a controller can never call them.
 
 ### Alerts
 
