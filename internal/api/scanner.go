@@ -92,9 +92,15 @@ type unblockIPInput struct {
 
 type unblockIPOutput struct {
 	Body struct {
-		Block  scannerBlockBody `json:"block"`
-		DryRun bool             `json:"dry_run" doc:"true when the block was only checked and not released"`
+		Block    scannerBlockBody     `json:"block"`
+		CrowdSec *unblockCrowdSecBody `json:"crowdsec,omitempty" doc:"Present while CrowdSec is on (not on a dry run): the CrowdSec decisions of exactly this address or range that npme removed"`
+		DryRun   bool                 `json:"dry_run" doc:"true when the block was only checked and not released"`
 	}
+}
+
+type unblockCrowdSecBody struct {
+	Deleted int    `json:"deleted" doc:"Decisions the CrowdSec Local API deleted"`
+	Error   string `json:"error" doc:"Why CrowdSec may still block the address (no machine login, or the Local API failed); empty on success"`
 }
 
 // ScannerSettingsBody are the scanner blocker settings.
@@ -152,6 +158,28 @@ func scannerError(ctx context.Context, d Deps, err error) error {
 		d.Log.Error("scanner service", "error", err)
 	}
 	return internalError()
+}
+
+// unblockCrowdSec removes the CrowdSec decisions of exactly the unblocked address or range (crowdsec.Unblocked); nil
+// while CrowdSec is off. It runs after the scanner released the block, so a client that hangs up does not stop it.
+func (d Deps) unblockCrowdSec(ctx context.Context, b scanner.Block) *unblockCrowdSecBody {
+	if d.CrowdSec == nil {
+		return nil
+	}
+	target := b.Net
+	if !target.IsValid() {
+		target = netip.PrefixFrom(b.IP, b.IP.BitLen())
+	}
+	n, err := d.CrowdSec.Unblocked(context.WithoutCancel(ctx), target)
+	switch {
+	case errors.Is(err, crowdsec.ErrDisabled):
+		return nil
+	case errors.Is(err, crowdsec.ErrMachineRequired):
+		return &unblockCrowdSecBody{Error: "CrowdSec still blocks this address: enter the machine login in Settings → CrowdSec."}
+	case err != nil:
+		return &unblockCrowdSecBody{Error: "CrowdSec may still block this address: removing its decisions failed (" + crowdsec.ErrorClass(err) + ")."}
+	}
+	return &unblockCrowdSecBody{Deleted: n}
 }
 
 func blockResponse(b scanner.Block, now time.Time) scannerBlockBody {
@@ -258,18 +286,27 @@ func registerScanner(h huma.API, d Deps) {
 		OperationID: "unblock-ip", Method: http.MethodDelete, Path: "/api/v1/scanner/blocks/{id}",
 		Summary: "Unblock an IP address", Tags: []string{tag},
 		Description: "Releases an active block at once and clears the address's score. 404 not_found for an unknown or already released block. " +
-			"Recorded in the audit log as scanner.ip_unblocked. Needs scanner:write on all resources.",
+			"While CrowdSec is on, npme also deletes the CrowdSec decisions whose value is exactly this address or range at the Local API " +
+			"with the machine login and drops a queued alert push of it; the result is in crowdsec (the unblock succeeds also when that fails). " +
+			"Recorded in the audit log as scanner.ip_unblocked (with crowdsec_deleted). Needs scanner:write on all resources.",
 	}, OpMeta{Scope: write}, func(ctx context.Context, in *unblockIPInput) (*unblockIPOutput, error) {
 		if err := requireGlobal(ctx, write); err != nil {
 			return nil, err
 		}
 		p, _ := authz.FromContext(ctx)
-		b, err := d.Scanner.Unblock(ctx, p, in.ip, in.ID, in.DryRun)
+		var cs *unblockCrowdSecBody
+		b, err := d.Scanner.UnblockWith(ctx, p, in.ip, in.ID, in.DryRun, func(b scanner.Block) map[string]any {
+			cs = d.unblockCrowdSec(ctx, b)
+			if cs == nil {
+				return nil
+			}
+			return map[string]any{"crowdsec_deleted": cs.Deleted}
+		})
 		if err != nil {
 			return nil, scannerError(ctx, d, err)
 		}
 		out := &unblockIPOutput{}
-		out.Body.Block, out.Body.DryRun = blockResponse(b, d.Now()), in.DryRun
+		out.Body.Block, out.Body.CrowdSec, out.Body.DryRun = blockResponse(b, d.Now()), cs, in.DryRun
 		return out, nil
 	})
 

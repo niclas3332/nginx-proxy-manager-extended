@@ -3839,6 +3839,26 @@ components:
         - backup
         - dry_run
       type: object
+    DeleteCrowdSecDecisionOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/DeleteCrowdSecDecisionOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        decision:
+          $ref: "#/components/schemas/CrowdsecDecisionBody"
+          description: The decision as it was listed
+        dry_run:
+          description: true when the decision was only checked and not deleted
+          type: boolean
+      required:
+        - decision
+        - dry_run
+      type: object
     DeleteOAuthClientOutputBody:
       additionalProperties: false
       properties:
@@ -11626,6 +11646,20 @@ components:
         - host_key
         - dry_run
       type: object
+    UnblockCrowdSecBody:
+      additionalProperties: false
+      properties:
+        deleted:
+          description: Decisions the CrowdSec Local API deleted
+          format: int64
+          type: integer
+        error:
+          description: Why CrowdSec may still block the address (no machine login, or the Local API failed); empty on success
+          type: string
+      required:
+        - deleted
+        - error
+      type: object
     UnblockIPOutputBody:
       additionalProperties: false
       properties:
@@ -11638,6 +11672,9 @@ components:
           type: string
         block:
           $ref: "#/components/schemas/ScannerBlockBody"
+        crowdsec:
+          $ref: "#/components/schemas/UnblockCrowdSecBody"
+          description: "Present while CrowdSec is on (not on a dry run): the CrowdSec decisions of exactly this address or range that npme removed"
         dry_run:
           description: true when the block was only checked and not released
           type: boolean
@@ -17795,6 +17832,46 @@ paths:
       summary: List the current CrowdSec decisions, newest first
       tags:
         - crowdsec
+  /api/v1/crowdsec/decisions/{id}:
+    delete:
+      description: Deletes the decision at the CrowdSec Local API with the machine login (DELETE /v1/decisions/{id}, like cscli decisions delete --id), so every bouncer of that Local API lets the address through again; npme drops its block at once. 409 crowdsec_disabled while CrowdSec is off, 409 crowdsec_machine_required without machine_id and machine_password, 404 not_found for a decision that is not in the current list or that the Local API does not know, 502 crowdsec_unreachable when the Local API fails or rejects the machine login. Recorded in the audit log as crowdsec.decision_deleted. Needs scanner:write on all resources.
+      operationId: delete-crowdsec-decision
+      parameters:
+        - description: Decision ID (id of list-crowdsec-decisions)
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Decision ID (id of list-crowdsec-decisions)
+            format: int64
+            minimum: 1
+            type: integer
+        - description: Check that the decision is listed and that the machine login is set, without deleting it
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Check that the decision is listed and that the machine login is set, without deleting it
+            type: boolean
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeleteCrowdSecDecisionOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Remove a CrowdSec block
+      tags:
+        - crowdsec
   /api/v1/crowdsec/status:
     get:
       description: State of the decision sync, current decisions, blocked addresses and the decisions that block nothing by reason. Needs logs:read on all resources.
@@ -21498,7 +21575,7 @@ paths:
         - scanner
   /api/v1/scanner/blocks/{id}:
     delete:
-      description: Releases an active block at once and clears the address's score. 404 not_found for an unknown or already released block. Recorded in the audit log as scanner.ip_unblocked. Needs scanner:write on all resources.
+      description: Releases an active block at once and clears the address's score. 404 not_found for an unknown or already released block. While CrowdSec is on, npme also deletes the CrowdSec decisions whose value is exactly this address or range at the Local API with the machine login and drops a queued alert push of it; the result is in crowdsec (the unblock succeeds also when that fails). Recorded in the audit log as scanner.ip_unblocked (with crowdsec_deleted). Needs scanner:write on all resources.
       operationId: unblock-ip
       parameters:
         - in: path

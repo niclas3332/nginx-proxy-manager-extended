@@ -128,6 +128,19 @@ type listCrowdSecDecisionsOutput struct {
 	}
 }
 
+type deleteCrowdSecDecisionInput struct {
+	clientInfo
+	ID     int64 `path:"id" minimum:"1" doc:"Decision ID (id of list-crowdsec-decisions)"`
+	DryRun bool  `query:"dry_run" doc:"Check that the decision is listed and that the machine login is set, without deleting it"`
+}
+
+type deleteCrowdSecDecisionOutput struct {
+	Body struct {
+		Decision crowdsecDecisionBody `json:"decision" doc:"The decision as it was listed"`
+		DryRun   bool                 `json:"dry_run" doc:"true when the decision was only checked and not deleted"`
+	}
+}
+
 func noCrowdSec() error {
 	return Err(http.StatusServiceUnavailable, "internal_error", "CrowdSec is not set up on this instance.",
 		"Restart npme; if it persists, check the server logs.")
@@ -136,6 +149,21 @@ func noCrowdSec() error {
 func crowdsecDisabled() error {
 	return Err(http.StatusConflict, "crowdsec_disabled", "CrowdSec is off.",
 		"Turn it on in Settings → CrowdSec (update-crowdsec-settings with enabled=true).")
+}
+
+func crowdsecMachineRequired() error {
+	return Err(http.StatusConflict, "crowdsec_machine_required", "Removing a CrowdSec block needs the machine login.",
+		"Enter Machine ID and Machine password in Settings → CrowdSec.")
+}
+
+// crowdsecLAPIError is the 502 of a failed delete at the LAPI; class is a fixed ErrorClass text.
+func crowdsecLAPIError(err error) error {
+	class := crowdsec.ErrorClass(err)
+	hint := "Check that npme reaches the CrowdSec Local API (Settings → CrowdSec shows the sync state) and try again."
+	if errors.Is(err, crowdsec.ErrMachineRejected) {
+		hint = "Check Machine ID and Machine password in Settings → CrowdSec (cscli machines list)."
+	}
+	return Err(http.StatusBadGateway, "crowdsec_unreachable", "The CrowdSec Local API did not delete the decision ("+class+").", hint)
 }
 
 func crowdsecDecisionOf(x crowdsec.DecisionView) crowdsecDecisionBody {
@@ -319,6 +347,44 @@ func registerCrowdSec(h huma.API, d Deps) {
 		}
 		out := &syncCrowdSecOutput{}
 		out.Body.CrowdSecStatusBody, out.Body.DryRun = crowdsecStatusOf(d.CrowdSec.Status()), in.DryRun
+		return out, nil
+	})
+
+	Register(h, huma.Operation{
+		OperationID: "delete-crowdsec-decision", Method: http.MethodDelete, Path: "/api/v1/crowdsec/decisions/{id}",
+		Summary: "Remove a CrowdSec block", Tags: []string{tag},
+		Description: "Deletes the decision at the CrowdSec Local API with the machine login (DELETE /v1/decisions/{id}, like cscli decisions " +
+			"delete --id), so every bouncer of that Local API lets the address through again; npme drops its block at once. " +
+			"409 crowdsec_disabled while CrowdSec is off, 409 crowdsec_machine_required without machine_id and machine_password, " +
+			"404 not_found for a decision that is not in the current list or that the Local API does not know, 502 crowdsec_unreachable " +
+			"when the Local API fails or rejects the machine login. Recorded in the audit log as crowdsec.decision_deleted. " +
+			"Needs scanner:write on all resources.",
+	}, OpMeta{Scope: authz.ScopeScannerWrite}, func(ctx context.Context, in *deleteCrowdSecDecisionInput) (*deleteCrowdSecDecisionOutput, error) {
+		if err := requireGlobal(ctx, authz.ScopeScannerWrite); err != nil {
+			return nil, err
+		}
+		if d.CrowdSec == nil {
+			return nil, noCrowdSec()
+		}
+		x, err := d.CrowdSec.DeleteDecision(ctx, in.ID, in.DryRun)
+		switch {
+		case errors.Is(err, crowdsec.ErrDisabled):
+			return nil, crowdsecDisabled()
+		case errors.Is(err, crowdsec.ErrMachineRequired):
+			return nil, crowdsecMachineRequired()
+		case errors.Is(err, crowdsec.ErrDecisionNotFound):
+			return nil, Err(http.StatusNotFound, "not_found", "The decision is not in the current CrowdSec list.",
+				"List the current decisions with list-crowdsec-decisions to find the ID.")
+		case err != nil:
+			return nil, crowdsecLAPIError(err)
+		}
+		if !in.DryRun {
+			p, _ := authz.FromContext(ctx)
+			d.record(ctx, p, in.ip, "crowdsec.decision_deleted", "crowdsec_decision", strconv.FormatInt(x.ID, 10),
+				map[string]any{"id": x.ID, "value": x.Value, "scope": x.Scope, "scenario": x.Scenario, "origin": x.Origin})
+		}
+		out := &deleteCrowdSecDecisionOutput{}
+		out.Body.Decision, out.Body.DryRun = crowdsecDecisionOf(x), in.DryRun
 		return out, nil
 	})
 

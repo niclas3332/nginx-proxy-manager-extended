@@ -66,8 +66,9 @@ var (
 	errConnect  = classError("connection failed")
 )
 
-// ErrorClass returns the fixed class of an error of Stream or Check: timeout, connection failed, TLS error, redirect
-// not followed, HTTP <status>, invalid response, bouncer key rejected or response too large. nil gives "".
+// ErrorClass returns the fixed class of an error of a LAPI call: timeout, connection failed, TLS error, redirect
+// not followed, HTTP <status>, invalid response, bouncer key rejected, machine credentials rejected or response too
+// large. nil gives "".
 func ErrorClass(err error) string {
 	if err == nil {
 		return ""
@@ -78,6 +79,10 @@ func ErrorClass(err error) string {
 	var ce classError
 	if errors.As(err, &ce) {
 		return string(ce)
+	}
+	var se *statusError
+	if errors.As(err, &se) {
+		return se.Error()
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return string(errTimeout)

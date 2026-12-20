@@ -11,8 +11,10 @@ import { SkeletonRows } from "../../components/ui/skeleton";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
+import { useCan } from "../auth/useMe";
 import { useListPath } from "../fleet/instance";
 import { skipText, useCrowdSecDecisions, type DecisionScope, type DecisionType } from "../settings/crowdsec";
+import { machineHint, RemoveDecisionButton, useMachineLogin } from "./RemoveDecision";
 
 const scopes = [
   { value: "all", label: "All scopes" },
@@ -40,6 +42,8 @@ export function CrowdSecTab({ on }: { on: boolean }) {
   const cursor = cursors[cursors.length - 1];
   const q = useCrowdSecDecisions(ip, scope, type, cursor, on);
   const reset = () => setCursors([""]);
+  const canWrite = useCan()("scanner:write", "*");
+  const machine = useMachineLogin();
 
   if (!on) {
     return (
@@ -99,6 +103,14 @@ export function CrowdSecTab({ on }: { on: boolean }) {
           className="w-40"
         />
       </form>
+      {canWrite && machine === false && (
+        <p role="note" className="text-[13px] text-muted">
+          Removing a CrowdSec block needs the machine login.{" "}
+          <Link to={listPath("/settings#crowdsec")} className="font-medium text-accent hover:underline">
+            {machineHint}
+          </Link>
+        </p>
+      )}
       {q.isPending ? (
         <SkeletonRows rows={4} />
       ) : q.isError ? (
@@ -122,6 +134,11 @@ export function CrowdSecTab({ on }: { on: boolean }) {
               <TH className="hidden lg:table-cell">Scenario</TH>
               <TH>Expires</TH>
               <TH>Applied</TH>
+              {canWrite && (
+                <TH>
+                  <span className="sr-only">Actions</span>
+                </TH>
+              )}
             </tr>
           </THead>
           <TBody>
@@ -146,6 +163,11 @@ export function CrowdSecTab({ on }: { on: boolean }) {
                   {formatRelative(d.until)}
                 </TD>
                 <TD className="text-[13px]">{d.applied ? "yes" : d.skip_reason ? `no: ${skipText[d.skip_reason] ?? d.skip_reason}` : "no"}</TD>
+                {canWrite && (
+                  <TD className="text-right">
+                    <RemoveDecisionButton id={d.id} value={d.value} />
+                  </TD>
+                )}
               </TR>
             ))}
           </TBody>

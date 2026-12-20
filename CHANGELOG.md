@@ -38,6 +38,11 @@ Only in the image `:fleet-test` (branch `fleet-test`); see [Fleet](README.md#fle
 - `npme deploy --instance <name|id>`: with `--url` the CLI resolves the instance on the controller and sends the upload, `--list`, `--rollback`, `--activate-version` and the app build wait through the proxy; with `--deploy-url` it adds `instance=` to the controller's deploy endpoint.
 - REST: `upload-site-version` and `upload-app-version` take `source` (`upload` default, or `push` like a deploy through a deploy endpoint). `upload-app-version` takes `wait` (201 done, 422 `app_deploy_failed` with `version` and `deploy`, 202 after 540 s; documented in the OpenAPI file) and its answer, like `upload-app-version-with-url`, now carries `deploy`.
 
+### CrowdSec
+
+- Remove CrowdSec blocks from npme: **Remove** on the CrowdSec tab of Blocked IPs and in **Check an address** deletes the decision at the Local API with the machine login (new operation `delete-crowdsec-decision` `DELETE /api/v1/crowdsec/decisions/{id}`, `scanner:write`, MCP tool `delete_crowdsec_decision`, audit `crowdsec.decision_deleted`), so every bouncer of that Local API lets the address through again; npme drops its own block at once. Without the machine login 409 `crowdsec_machine_required`; a Local API error is 502 `crowdsec_unreachable`.
+- **Unblock** (`unblock-ip`) now also deletes the CrowdSec decisions whose value is exactly the unblocked address or range (with the machine login) and drops a queued alert push of it. The answer carries `crowdsec {deleted, error}`, the toast says how many CrowdSec blocks were removed or why CrowdSec may still block the address, and the audit entry `scanner.ip_unblocked` gets `crowdsec_deleted`.
+
 ## [1.2.0] - 2026-12-19
 
 ### Analytics

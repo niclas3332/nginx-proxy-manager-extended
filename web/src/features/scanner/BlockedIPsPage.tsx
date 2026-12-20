@@ -136,11 +136,17 @@ function UnblockButton({ b, crowdsec }: { b: ScannerBlock; crowdsec: boolean | n
       title={`Unblock ${b.ip}?`}
       description={
         crowdsec !== false
-          ? "The scanner blocker releases this address from its next request on, and its scanner score starts from zero. If CrowdSec also bans it, it stays blocked; check the CrowdSec tab."
+          ? "The scanner blocker releases this address from its next request on, and its scanner score starts from zero. With the CrowdSec machine login, npme also removes the CrowdSec decisions of exactly this address; other CrowdSec bans stay, check the CrowdSec tab."
           : "nginx answers this address again from its next request on, and its scanner score starts from zero."
       }
       confirmLabel="Unblock"
-      onConfirm={() => unblock.mutateAsync(b.id).then(() => toast({ title: "Address unblocked", description: b.ip }))}
+      onConfirm={() =>
+        unblock.mutateAsync(b.id).then((r) => {
+          if (r.crowdsec?.error) toast({ title: "Address unblocked", description: `${b.ip}. ${r.crowdsec.error}`, tone: "warn" });
+          else if (r.crowdsec) toast({ title: `Unblocked. CrowdSec blocks removed: ${r.crowdsec.deleted}.`, description: b.ip });
+          else toast({ title: "Address unblocked", description: b.ip });
+        })
+      }
       pending={unblock.isPending}
       problem={unblock.error ? toProblem(unblock.error) : null}
     />

@@ -251,6 +251,7 @@ var catalog = []catalogEntry{
 	{op: "update-crowdsec-settings", notes: []string{noteReplace}},
 	{op: "sync-crowdsec"},
 	{op: "list-crowdsec-decisions", notes: []string{noteDecisions}},
+	{op: "delete-crowdsec-decision", notes: []string{noteDelete}},
 
 	{op: "list-audit"},
 	{op: "nginx-status"},
@@ -281,6 +282,8 @@ var openWorld = map[string]bool{
 	"scan-security":             true,
 	"update-crowdsec-settings":  true,
 	"sync-crowdsec":             true,
+	"delete-crowdsec-decision":  true,
+	"unblock-ip":                true, // deletes the CrowdSec decisions of the address while CrowdSec is on
 	"import-config":             true, // crowdsec and oidc settings, git sources with apply_start_command
 }
 

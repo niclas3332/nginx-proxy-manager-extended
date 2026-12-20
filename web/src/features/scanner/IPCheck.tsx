@@ -6,19 +6,21 @@ import { Input } from "../../components/ui/input";
 import { formatDateTime } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCheckIPBlock, type IPBlockCheck } from "./api";
+import { RemoveDecisionButton } from "./RemoveDecision";
 
 function Result({ r }: { r: IPBlockCheck }) {
   const scanner = r.scanner ?? [];
   const crowdsec = (r.crowdsec ?? []).filter((d) => d.applied);
-  const lines: string[] = [];
+  const lines: { key: string; text: string; decision?: { id: number; value: string } }[] = [];
   for (const b of scanner) {
     const what = b.ip.includes("/") ? `range ${b.ip}` : "its address";
-    lines.push(`Blocked by the scanner blocker (${b.reason === "auto" ? "automatic" : "manual"} block of ${what}${b.expires_at ? `, until ${formatDateTime(b.expires_at)}` : ""}).`);
+    const text = `Blocked by the scanner blocker (${b.reason === "auto" ? "automatic" : "manual"} block of ${what}${b.expires_at ? `, until ${formatDateTime(b.expires_at)}` : ""}).`;
+    lines.push({ key: `s:${b.id}`, text });
   }
   for (const d of crowdsec) {
     const what = d.scope.toLowerCase() === "range" ? `range ${d.value}` : "its address";
     const verb = d.type === "captcha" ? "Gets the captcha page" : "Blocked by CrowdSec";
-    lines.push(`${verb} (${d.scenario || d.origin}, ${what}, until ${formatDateTime(d.until)}).`);
+    lines.push({ key: `c:${d.id}`, text: `${verb} (${d.scenario || d.origin}, ${what}, until ${formatDateTime(d.until)}).`, decision: { id: d.id, value: d.value } });
   }
   const tone = r.blocked ? "danger" : r.captcha ? "warn" : "ok";
   const label = r.blocked ? "blocked" : r.captcha ? "captcha" : "not blocked";
@@ -32,8 +34,9 @@ function Result({ r }: { r: IPBlockCheck }) {
         {r.never_blocked && <span className="text-[13px] text-muted">This address is never blocked (loopback, trusted proxy, allow list or private network).</span>}
       </p>
       {lines.map((l) => (
-        <p key={l} className="text-[13px]">
-          {l}
+        <p key={l.key} className="flex flex-wrap items-center gap-2 text-[13px]">
+          <span>{l.text}</span>
+          {l.decision && <RemoveDecisionButton id={l.decision.id} value={l.decision.value} />}
         </p>
       ))}
     </div>

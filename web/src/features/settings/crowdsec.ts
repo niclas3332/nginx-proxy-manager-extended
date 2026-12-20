@@ -55,6 +55,15 @@ export function useSyncCrowdSec() {
   });
 }
 
+/** Deletes a CrowdSec decision at the Local API (machine login needed); the lists and the address check refetch. */
+export function useDeleteCrowdSecDecision() {
+  const inst = useInstance();
+  return useMutation({
+    mutationFn: async (id: number) => unwrap(await clientFor(inst).DELETE("/api/v1/crowdsec/decisions/{id}", { params: { path: { id } } })),
+    onSettled: () => Promise.all([invalidateFor(inst, ["crowdsec"]), invalidateFor(inst, qk.scanner)]),
+  });
+}
+
 export type DecisionScope = "" | "ip" | "range" | "other";
 export type DecisionType = "" | "ban" | "captcha" | "other";
 

@@ -246,6 +246,8 @@ type Service struct {
 
 	alerts alertState
 
+	removed map[int64]struct{} // under mu: decisions deleted from npme, hidden from List, dropped from tab by the next step
+
 	lastErrLog atomic.Int64
 }
 
@@ -849,6 +851,9 @@ func (s *Service) List(f DecisionFilter) (list []DecisionView, truncated bool) {
 		if f.Before > 0 && id >= f.Before {
 			return false
 		}
+		if _, gone := s.removed[id]; gone {
+			return false
+		}
 		if f.IP != "" && !((x.prefix.IsValid() && x.prefix.Contains(addr)) || (!x.prefix.IsValid() && x.d.Value == f.IP)) {
 			return false
 		}
@@ -970,6 +975,7 @@ func (s *Service) step(ctx context.Context) time.Duration {
 	if !set.Enabled {
 		resolve := s.published
 		s.tab, s.synced, s.lastFull, s.needFull, s.keyRejected, s.failures, s.failSince, s.published = newTable(), false, time.Time{}, true, false, 0, time.Time{}, false
+		s.removed = nil
 		s.st = Status{State: "off", Skipped: map[string]int{}, Alerts: "off"}
 		s.scopes = map[string]int{}
 		s.grace = map[netip.Addr]time.Time{}
@@ -1076,6 +1082,12 @@ func (s *Service) step(ctx context.Context) time.Duration {
 		s.st.LastSyncAt, s.st.LastSuccessAt, s.st.State, s.st.LastError = now.UnixMilli(), now.UnixMilli(), "ok", ""
 		s.m.CrowdSecSync("ok")
 	}
+	// decisions deleted from npme (DeleteDecision, Unblocked) leave the table now, also when the answer of this step
+	// was read before the delete; the Run goroutine is the only writer of the table
+	for id := range s.removed {
+		delete(s.tab.byID, id)
+	}
+	s.removed = nil
 	apply := s.synced // before the first successful full sync the files of the last run stay (fail closed)
 	fullFiles := full && ask && err == nil
 	tab := s.tab

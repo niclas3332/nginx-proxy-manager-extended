@@ -1,8 +1,8 @@
-import { CircleAlert, CircleCheck, X } from "lucide-react";
+import { CircleAlert, CircleCheck, TriangleAlert, X } from "lucide-react";
 import { Toast as T } from "radix-ui";
 import { useSyncExternalStore } from "react";
 
-type ToastItem = { id: number; title: string; description?: string; tone: "ok" | "danger" };
+type ToastItem = { id: number; title: string; description?: string; tone: "ok" | "warn" | "danger" };
 
 let items: ToastItem[] = [];
 let nextId = 1;
@@ -13,7 +13,7 @@ function emit() {
 }
 
 /** Shows a short confirmation after an action: toast({ title: "Host saved" }). Errors stay in the page (ProblemAlert). */
-export function toast(t: { title: string; description?: string; tone?: "ok" | "danger" }): void {
+export function toast(t: { title: string; description?: string; tone?: "ok" | "warn" | "danger" }): void {
   items = [...items, { id: nextId++, tone: "ok", ...t }];
   emit();
 }
@@ -41,6 +41,8 @@ export function Toaster() {
         >
           {t.tone === "ok" ? (
             <CircleCheck className="mt-0.5 size-4 shrink-0 text-ok" aria-hidden />
+          ) : t.tone === "warn" ? (
+            <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
           ) : (
             <CircleAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden />
           )}

@@ -934,6 +934,12 @@ func (s *Service) Block(ctx context.Context, actor authz.Principal, ip string, i
 // Unblock releases an active block; hosts.ErrNotFound for an unknown or released block. With dryRun it only
 // returns the block. ip is the address of the requester (audit).
 func (s *Service) Unblock(ctx context.Context, actor authz.Principal, ip, id string, dryRun bool) (Block, error) {
+	return s.UnblockWith(ctx, actor, ip, id, dryRun, nil)
+}
+
+// UnblockWith is Unblock; after (nil = none) runs once the block is released, outside the scanner locks, and its
+// result is added to the details of the audit entry scanner.ip_unblocked. It never runs on a dry run or an error.
+func (s *Service) UnblockWith(ctx context.Context, actor authz.Principal, ip, id string, dryRun bool, after func(Block) map[string]any) (Block, error) {
 	if s.repo == nil {
 		return Block{}, errors.New("scanner: no config store")
 	}
@@ -973,7 +979,13 @@ func (s *Service) Unblock(ctx context.Context, actor authz.Principal, ip, id str
 	}
 	s.opMu.Unlock()
 	s.changed()
-	s.audit(ctx, actor, ip, "scanner.ip_unblocked", b.ID, map[string]any{"ip": b.Target(), "reason": b.Reason})
+	details := map[string]any{"ip": b.Target(), "reason": b.Reason}
+	if after != nil {
+		for k, v := range after(b) {
+			details[k] = v
+		}
+	}
+	s.audit(ctx, actor, ip, "scanner.ip_unblocked", b.ID, details)
 	return b, nil
 }
 

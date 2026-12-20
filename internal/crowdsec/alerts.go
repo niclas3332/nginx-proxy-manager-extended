@@ -50,6 +50,8 @@ type alertState struct {
 	state     string // ok | failing ("" before the first push)
 	lastError string
 	resetGen  uint64
+	// cancelled: targets npme unblocked, with the time; alerts of such a target queued until then are not sent
+	cancelled map[netip.Prefix]time.Time
 }
 
 func newAlertState() alertState { return alertState{queue: make(chan pendingAlert, alertQueueSize)} }
@@ -69,6 +71,30 @@ func (a *alertState) status() (string, string) {
 		return "ok", ""
 	}
 	return a.state, a.lastError
+}
+
+// cancel makes RunAlerts drop the alerts of target queued until now (npme unblocked it). Entries older than an hour
+// are pruned: by then every alert queued before them was sent or dropped.
+func (a *alertState) cancel(target netip.Prefix, now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cancelled == nil {
+		a.cancelled = map[netip.Prefix]time.Time{}
+	}
+	for p, t := range a.cancelled {
+		if now.Sub(t) > time.Hour {
+			delete(a.cancelled, p)
+		}
+	}
+	a.cancelled[target] = now
+}
+
+// isCancelled reports whether target was unblocked at or after the alert was queued at at.
+func (a *alertState) isCancelled(target netip.Prefix, at time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	t, ok := a.cancelled[target]
+	return ok && !at.After(t)
 }
 
 // PushBlock queues an alert for a scanner auto block of target until until. It never blocks: without machine
@@ -166,7 +192,8 @@ func (s *Service) RunAlerts(ctx context.Context) {
 	}
 }
 
-// dropStale drops alerts whose block ended or that failed too often, and every alert while the push is off.
+// dropStale drops alerts whose block ended, was unblocked or that failed too often, and every alert while the push is
+// off.
 func (s *Service) dropStale(l []pendingAlert, now time.Time) []pendingAlert {
 	s.mu.Lock()
 	on := s.set.Enabled && s.set.MachineID != "" && s.sec.machinePassword != ""
@@ -174,7 +201,7 @@ func (s *Service) dropStale(l []pendingAlert, now time.Time) []pendingAlert {
 	out := l[:0]
 	dropped := 0
 	for _, a := range l {
-		if !on || a.tries >= alertMaxTries || (!a.until.IsZero() && !now.Before(a.until)) {
+		if !on || a.tries >= alertMaxTries || (!a.until.IsZero() && !now.Before(a.until)) || s.alerts.isCancelled(a.target, a.at) {
 			dropped++
 			continue
 		}
@@ -184,43 +211,67 @@ func (s *Service) dropStale(l []pendingAlert, now time.Time) []pendingAlert {
 	return out
 }
 
-// sendAlerts logs in when needed and posts the batch. A 401 forgets the token, so the next try logs in again.
+// sendAlerts posts the batch with the machine token (withMachine: logs in when needed, a 401 forgets the token).
 func (s *Service) sendAlerts(ctx context.Context, batch []pendingAlert, now time.Time) error {
+	return s.withMachine(ctx, func(c *Client, token string) error {
+		return c.PostAlerts(ctx, token, buildAlerts(batch, now))
+	})
+}
+
+// withMachine runs fn with a machine token: the cached token of the alert push, else a new login at
+// /v1/watchers/login. A 401/403 answer of fn forgets the token; a cached token is then replaced by one new login and
+// fn runs once more. A rejected login or a second rejection is ErrMachineRejected.
+func (s *Service) withMachine(ctx context.Context, fn func(c *Client, token string) error) error {
 	s.mu.Lock()
 	set, password := s.set, s.sec.machinePassword
 	s.mu.Unlock()
 	c := &Client{BaseURL: set.LAPIURL, Version: s.o.Version, HTTP: s.o.HTTP}
-	s.alerts.mu.Lock()
-	token, expires, gen := s.alerts.token, s.alerts.expires, s.alerts.resetGen
-	s.alerts.mu.Unlock()
-	if token == "" || !now.Add(loginMargin).Before(expires) {
-		t, exp, err := c.Login(ctx, set.MachineID, password)
+	for retried := false; ; retried = true {
+		token, gen, cached, err := s.machineToken(ctx, c, set.MachineID, password)
 		if err != nil {
-			if errors.Is(err, ErrKeyRejected) {
-				return ErrMachineRejected
-			}
 			return err
 		}
-		if exp.IsZero() {
-			exp = now.Add(time.Hour)
+		err = fn(c, token)
+		if !errors.Is(err, ErrKeyRejected) {
+			return err
 		}
 		s.alerts.mu.Lock()
-		if s.alerts.resetGen == gen {
-			s.alerts.token, s.alerts.expires = t, exp
-		}
-		s.alerts.mu.Unlock()
-		token = t
-	}
-	err := c.PostAlerts(ctx, token, buildAlerts(batch, now))
-	if errors.Is(err, ErrKeyRejected) {
-		s.alerts.mu.Lock()
-		if s.alerts.resetGen == gen {
+		if s.alerts.resetGen == gen && s.alerts.token == token {
 			s.alerts.token = ""
 		}
 		s.alerts.mu.Unlock()
-		return ErrMachineRejected
+		if !cached || retried {
+			return ErrMachineRejected
+		}
 	}
-	return err
+}
+
+// machineToken returns the cached token while it is valid for at least loginMargin, else logs in and caches the new
+// token (unless the machine settings changed meanwhile). cached reports a token from the cache.
+func (s *Service) machineToken(ctx context.Context, c *Client, machineID, password string) (token string, gen uint64, cached bool, err error) {
+	now := s.now()
+	s.alerts.mu.Lock()
+	token, expires, gen := s.alerts.token, s.alerts.expires, s.alerts.resetGen
+	s.alerts.mu.Unlock()
+	if token != "" && now.Add(loginMargin).Before(expires) {
+		return token, gen, true, nil
+	}
+	t, exp, err := c.Login(ctx, machineID, password)
+	if err != nil {
+		if errors.Is(err, ErrKeyRejected) {
+			return "", gen, false, ErrMachineRejected
+		}
+		return "", gen, false, err
+	}
+	if exp.IsZero() {
+		exp = now.Add(time.Hour)
+	}
+	s.alerts.mu.Lock()
+	if s.alerts.resetGen == gen {
+		s.alerts.token, s.alerts.expires = t, exp
+	}
+	s.alerts.mu.Unlock()
+	return t, gen, false, nil
 }
 
 // alert is one alert of POST /v1/alerts (the required fields of the LAPI's Alert model).
@@ -317,11 +368,32 @@ func (c *Client) PostAlerts(ctx context.Context, token string, alerts []alert) e
 
 // post sends a JSON body; token "" = no Authorization. A 2xx answer is decoded into out (an empty body is fine).
 func (c *Client) post(ctx context.Context, path, token string, body []byte, limit int64, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+path, bytes.NewReader(body))
+	return c.send(ctx, http.MethodPost, path, token, body, limit, out)
+}
+
+// statusError is a non-2xx answer besides 401/403 and redirects; its text is the fixed class "HTTP <status>". message
+// is the "message" field of the LAPI's error answer: matched only, never shown or logged.
+type statusError struct {
+	code    int
+	message string
+}
+
+func (e *statusError) Error() string { return "HTTP " + strconv.Itoa(e.code) }
+
+// send sends a request (body nil = none) with the JWT; token "" = no Authorization. 401/403 → ErrKeyRejected. A 2xx
+// answer is decoded into out (an empty body is fine).
+func (c *Client) send(ctx context.Context, method, path, token string, body []byte, limit int64, out any) error {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.BaseURL, "/")+path, rd)
 	if err != nil {
 		return errConnect
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "npme-bouncer/"+c.Version)
 	if token != "" {
@@ -338,7 +410,14 @@ func (c *Client) post(ctx context.Context, path, token string, body []byte, limi
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
 		return errRedirect
 	case resp.StatusCode < 200 || resp.StatusCode > 299:
-		return classError("HTTP " + strconv.Itoa(resp.StatusCode))
+		se := &statusError{code: resp.StatusCode}
+		var msg struct {
+			Message string `json:"message"`
+		}
+		if b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<10)); err == nil && json.Unmarshal(b, &msg) == nil {
+			se.message = msg.Message
+		}
+		return se
 	}
 	b, err := io.ReadAll(&capReader{r: resp.Body, left: limit})
 	if err != nil {
