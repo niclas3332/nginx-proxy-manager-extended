@@ -64,12 +64,13 @@ func fleetReset(ctx context.Context, getenv func(string) string, args []string, 
 	if err != nil {
 		return fmt.Errorf("revoke the fleet tokens: %w", err)
 	}
-	allow, err := fleet.AllowAtStart(ctx, repo)
-	if err != nil {
-		return fmt.Errorf("read the fleet allow list (%d fleet token(s) were revoked): %w", revoked, err)
+	// fleet-reset is the way out: a fleet allow list that cannot be read is reported and the reset goes on
+	var dropped []string
+	var res mergeResult
+	allow, allowErr := fleet.AllowAtStart(ctx, repo)
+	if allowErr == nil {
+		dropped, allowErr = fleet.KeepAllow(ctx, allow, mergeAllowDirect(st, &res), slog.New(slog.DiscardHandler))
 	}
-	kept := 0
-	dropped, allowErr := fleet.KeepAllow(ctx, allow, mergeAllowDirect(st, &kept), slog.New(slog.DiscardHandler))
 	if err := repo.Reset(ctx, running); err != nil {
 		return fmt.Errorf("reset the fleet (%d fleet token(s) were revoked): %w", revoked, err)
 	}
@@ -88,13 +89,17 @@ func fleetReset(ctx context.Context, getenv func(string) string, args []string, 
 	lines = append(lines, fmt.Sprintf("Revoked %d fleet token(s) and the tokens created through them.", revoked))
 	switch {
 	case allowErr != nil:
-		lines = append(lines, fmt.Sprintf("The fleet allow list (%d entries) could not be moved into this instance's scanner allow list (%v); its entries no longer apply.",
-			len(allow), allowErr))
+		lines = append(lines, fmt.Sprintf("The fleet allow list could not be moved into this instance's scanner allow list (%v); its entries no longer apply.",
+			allowErr))
 	case len(allow) > 0:
-		lines = append(lines, fmt.Sprintf("Moved %d entries of the fleet allow list into this instance's scanner allow list.", kept))
+		lines = append(lines, fmt.Sprintf("Kept %d entries of the fleet allow list in this instance's scanner allow list (%d new, %d were there already).",
+			res.added+res.present, res.added, res.present))
 		if len(dropped) > 0 {
 			lines = append(lines, fmt.Sprintf("Dropped %d entries (the allow list holds at most %d): %s.", len(dropped), scanner.MaxAllowCIDRs,
 				strings.Join(dropped, ", ")))
+		}
+		if running && res.added > 0 {
+			lines = append(lines, "Do not change the scanner allow list or settings before the restart: the running npme would overwrite the kept entries.")
 		}
 	}
 	switch role {
@@ -112,17 +117,20 @@ func fleetReset(ctx context.Context, getenv func(string) string, args []string, 
 	actor := authz.Principal{Kind: authz.PrincipalSystem, Label: "npme fleet-reset"}
 	if err := audit.NewLogger(st, time.Now).Record(ctx, actor, "local", "fleet.reset", "fleet", "", map[string]any{
 		"role": role, "tables_dropped": tables, "revoked_tokens": revoked, "identity_kept": running,
-		"allow_kept": kept, "allow_dropped": len(dropped),
+		"allow_kept": res.added + res.present, "allow_dropped": len(dropped),
 	}); err != nil {
 		return fmt.Errorf("the reset is done, but the audit entry could not be stored: %w", err)
 	}
 	return nil
 }
 
+// mergeResult counts what mergeAllowDirect did: entries added and entries that were already in allow_cidrs.
+type mergeResult struct{ added, present int }
+
 // mergeAllowDirect is fleet.KeepAllow's merge without a running scanner: it adds the entries to the stored allow_cidrs
-// (scanner.LoadSettings/SaveSettings) up to 100 and returns the rest; *added counts the new entries. Unreadable stored
-// settings are an error (saving would replace them with the defaults).
-func mergeAllowDirect(st *store.Store, added *int) func(ctx context.Context, cidrs []string) ([]string, error) {
+// (scanner.LoadSettings/SaveSettings) up to 100 and returns the rest; *res counts them. Unreadable stored settings are
+// an error (saving would replace them with the defaults).
+func mergeAllowDirect(st *store.Store, res *mergeResult) func(ctx context.Context, cidrs []string) ([]string, error) {
 	return func(ctx context.Context, cidrs []string) ([]string, error) {
 		set, invalid, err := scanner.LoadSettings(ctx, st)
 		if err != nil {
@@ -132,10 +140,11 @@ func mergeAllowDirect(st *store.Store, added *int) func(ctx context.Context, cid
 			return nil, errors.New("the stored scanner settings cannot be read")
 		}
 		var dropped []string
-		n := 0
+		n, present := 0, 0
 		for _, c := range cidrs {
 			switch {
 			case slices.Contains(set.AllowCIDRs, c):
+				present++
 			case len(set.AllowCIDRs) >= scanner.MaxAllowCIDRs:
 				dropped = append(dropped, c)
 			default:
@@ -148,7 +157,7 @@ func mergeAllowDirect(st *store.Store, added *int) func(ctx context.Context, cid
 				return nil, err
 			}
 		}
-		*added = n
+		*res = mergeResult{added: n, present: present}
 		return dropped, nil
 	}
 }

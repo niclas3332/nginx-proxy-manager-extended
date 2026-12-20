@@ -418,12 +418,17 @@ func fleetAllowWrongRole() error {
 }
 
 // addFleetAllow is add-scanner-allow-entry with fleet=true: the entry goes into the fleet allow list of this controller.
-// While CrowdSec is on, its decisions of exactly the entry are removed like for a local entry (not on a dry run).
+// While CrowdSec is on, its decisions of exactly the entry are removed like for a local entry (not on a dry run), and
+// the result is part of the audit entry scanner.allow_added.
 func addFleetAllow(ctx context.Context, d Deps, p authz.Principal, in *addScannerAllowEntryInput) (*addScannerAllowEntryOutput, error) {
 	if d.Fleet == nil {
 		return nil, fleetAllowWrongRole()
 	}
-	cidr, added, err := d.Fleet.AddFleetAllow(fleet.WithAuditIP(ctx, in.ip), p, in.Body.CIDR, in.DryRun)
+	var cs *unblockCrowdSecBody
+	cidr, added, err := d.Fleet.AddFleetAllow(fleet.WithAuditIP(ctx, in.ip), p, in.Body.CIDR, in.DryRun, func(target netip.Prefix, added bool) map[string]any {
+		cs = d.unblockCrowdSecTarget(ctx, target)
+		return crowdSecAllowDetails(cs, added)
+	})
 	if errors.Is(err, fleet.ErrWrongRole) {
 		return nil, fleetAllowWrongRole()
 	}
@@ -432,13 +437,21 @@ func addFleetAllow(ctx context.Context, d Deps, p authz.Principal, in *addScanne
 	}
 	out := &addScannerAllowEntryOutput{}
 	b := &out.Body
-	b.Entry, b.Added, b.DryRun = scannerAllowEntryBody{CIDR: cidr, Source: "fleet"}, added, in.DryRun
-	if !in.DryRun {
-		if target, perr := netip.ParsePrefix(cidr); perr == nil {
-			b.CrowdSec = d.unblockCrowdSecTarget(ctx, target)
-		}
-	}
+	b.Entry, b.Added, b.CrowdSec, b.DryRun = scannerAllowEntryBody{CIDR: cidr, Source: "fleet"}, added, cs, in.DryRun
 	return out, nil
+}
+
+// crowdSecAllowDetails are the audit details of the CrowdSec delete after an allow-list add: nil when nothing changed
+// at CrowdSec for an entry that was already in the list (or CrowdSec is off).
+func crowdSecAllowDetails(cs *unblockCrowdSecBody, added bool) map[string]any {
+	if cs == nil || (!added && cs.Deleted == 0 && cs.Error == "") {
+		return nil
+	}
+	details := map[string]any{"crowdsec_deleted": cs.Deleted}
+	if cs.Error != "" {
+		details["crowdsec_error"] = cs.Error
+	}
+	return details
 }
 
 // allowListError maps an error of an allow-list change; unknown errors are logged and become a 500.
@@ -513,14 +526,7 @@ func registerScannerAllow(h huma.API, d Deps) {
 		var cs *unblockCrowdSecBody
 		cidr, added, released, err := d.Scanner.AddAllowWith(ctx, p, in.ip, in.Body.CIDR, in.DryRun, func(target netip.Prefix, added bool) map[string]any {
 			cs = d.unblockCrowdSecTarget(ctx, target)
-			if cs == nil || (!added && cs.Deleted == 0 && cs.Error == "") {
-				return nil // nothing changed at CrowdSec
-			}
-			details := map[string]any{"crowdsec_deleted": cs.Deleted}
-			if cs.Error != "" {
-				details["crowdsec_error"] = cs.Error
-			}
-			return details
+			return crowdSecAllowDetails(cs, added)
 		})
 		if err != nil {
 			return nil, allowListError(ctx, d, err)
@@ -559,8 +565,13 @@ func registerScannerAllow(h huma.API, d Deps) {
 			return nil, fleetAllowWrongRole()
 		}
 		if errors.Is(err, hosts.ErrNotFound) && !in.Fleet && d.AllowSources != nil {
-			if _, shared, _ := d.AllowSources(ctx); slices.Contains(shared, target.String()) {
+			fleetList, shared, _ := d.AllowSources(ctx)
+			if slices.Contains(shared, target.String()) {
 				return nil, fleetManagedProblem()
+			}
+			if slices.Contains(fleetList, target.String()) {
+				return nil, Err(http.StatusNotFound, "not_found", "The allow list of this instance has no such entry; it is in the fleet allow list.",
+					"Remove it from the fleet allow list with fleet=true.")
 			}
 		}
 		if err != nil {

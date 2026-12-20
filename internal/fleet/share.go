@@ -952,7 +952,7 @@ type local struct {
 	chans, rules map[string]bool
 	subs         map[string]string
 	certs        map[string]string
-	dns, acls    map[string]string // ID → name
+	dns, acls    map[string]string              // ID → name
 	usedBy       map[string]map[string][]string // kind → local ID → domains
 }
 

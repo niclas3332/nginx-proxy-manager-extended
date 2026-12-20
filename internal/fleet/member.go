@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
@@ -559,10 +560,11 @@ func (m *Member) removeController(ctx context.Context, actor authz.Principal) ([
 			}
 		}
 	}
+	var keep map[string]any
 	for _, step := range []func() error{
 		func() error { _, err := m.o.Tokens.RevokeAllFleet(ctx); return err },
 		// the allow list copy becomes local entries (up to 100) before Reset deletes it
-		func() error { return m.keepAllow(ctx) },
+		func() error { var err error; keep, err = m.keepAllow(ctx); return err },
 		// drops the tables first (copies become normal objects), then deletes membership, peers, role (= off) and
 		// settings in one statement, so a failed step leaves the membership for a retry
 		func() error { return m.o.Repo.Reset(ctx, true) },
@@ -576,7 +578,9 @@ func (m *Member) removeController(ctx context.Context, actor authz.Principal) ([
 		m.o.Shares.setAllowMem(nil) // the copy is gone: the scanner drops its entries (they are local now)
 	}
 	m.SetOfflineDelay(DefaultOfflineDelay) // the settings are gone
-	m.audit(ctx, actor, "fleet.controller_removed", map[string]any{"controller": mem.ControllerName})
+	details := map[string]any{"controller": mem.ControllerName}
+	maps.Copy(details, keep)
+	m.audit(ctx, actor, "fleet.controller_removed", details)
 	m.o.Log.Info("fleet: controller removed; this instance is no longer managed", "controller", mem.ControllerName)
 	return conns, nil
 }

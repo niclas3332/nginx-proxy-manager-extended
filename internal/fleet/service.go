@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -182,13 +183,16 @@ func (s *Service) SetRole(ctx context.Context, actor authz.Principal, role strin
 	if dry {
 		return nil
 	}
+	details := map[string]any{} // the role change audit entry (plus how the fleet allow list was kept)
 	if role == RoleOff {
 		// Back to off: move the fleet allow list into the local one, then drop the fleet tables and the fleet.* kv keys
 		// (the identity stays), so an older npme can back up and restore this database again.
-		err = s.keepAllowLocked(ctx, cur)
+		keep, kerr := s.keepAllowLocked(ctx, cur)
+		err = kerr
 		if err == nil {
 			err = s.o.Repo.ResetIf(ctx, cur)
 		}
+		maps.Copy(details, keep)
 		if err == nil {
 			s.resetDelay()
 			s.allowReset(cur)
@@ -211,7 +215,8 @@ func (s *Service) SetRole(ctx context.Context, actor authz.Principal, role strin
 		}
 		return err
 	}
-	s.audit(ctx, actor, "fleet.role_changed", map[string]any{"from": cur, "to": role})
+	details["from"], details["to"] = cur, role
+	s.audit(ctx, actor, "fleet.role_changed", details)
 	return nil
 }
 

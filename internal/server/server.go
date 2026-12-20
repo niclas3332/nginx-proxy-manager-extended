@@ -405,7 +405,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	// so Load releases the blocks inside it. This runs on this goroutine before SetOnSettingsSaved below and before
 	// anything else uses the scanner (onSettings is still nil here); the fleet's own hooks are set in newFleet, after it.
 	if list, err := fleet.AllowAtStart(ctx, fleetstore.NewRepo(st, now)); err != nil {
-		log.Error("fleet: the shared scanner allow list cannot be read; it applies after the next sync", "error", err)
+		log.Error("fleet: the fleet scanner allow list cannot be read; it applies after its next change (controller) or the next sync (managed instance)", "error", err)
 	} else if len(list) > 0 {
 		scan.SetSharedAllow(list)
 	}

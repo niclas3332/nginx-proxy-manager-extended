@@ -2,8 +2,10 @@ package fleet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"slices"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
@@ -53,20 +55,30 @@ func readAllowList(ctx context.Context, repo *fleetstore.Repo) ([]string, error)
 	return d.CIDRs, nil
 }
 
+// errAllowUndecodable: the stored fleet allow list or its copy is not valid JSON.
+var errAllowUndecodable = errors.New("fleet: the stored allow list cannot be decoded")
+
 // allowFor returns the allow-list entries that apply in role: the fleet list on a controller, the copy on a managed
-// instance, none otherwise.
+// instance, none otherwise. A stored value that cannot be decoded is errAllowUndecodable.
 func allowFor(ctx context.Context, repo *fleetstore.Repo, role string) ([]string, error) {
+	key := ""
 	switch role {
 	case RoleController:
-		return readAllowList(ctx, repo)
+		key = allowListKey
 	case RoleManaged:
-		var d allowCopyDoc
-		if _, err := repo.GetJSON(ctx, allowCopyKey, &d); err != nil {
-			return nil, err
-		}
-		return d.CIDRs, nil
+		key = allowCopyKey
+	default:
+		return nil, nil
 	}
-	return nil, nil
+	var d allowCopyDoc // also decodes allowDoc
+	ok, err := repo.GetJSON(ctx, key, &d)
+	if ok && err != nil {
+		return nil, fmt.Errorf("%w: %w", errAllowUndecodable, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return d.CIDRs, nil
 }
 
 // AllowAtStart returns the fleet entries of the scanner allow list for the start (before scanner.Load): the fleet list
@@ -147,39 +159,70 @@ func (s *Service) FleetAllowList(ctx context.Context) ([]string, error) {
 
 // AddFleetAllow adds an address or CIDR to the fleet allow list (controller role only, else ErrWrongRole; at most 100
 // entries). added is false when the entry is already in the list. Errors of the entry are *hosts.ValidationError.
-// Audited as scanner.allow_added {cidr, fleet: true}; after a change the list applies here at once (OnAllowChanged)
-// and the instances it is shared with get it at the next sync.
-func (s *Service) AddFleetAllow(ctx context.Context, actor authz.Principal, cidr string, dry bool) (canonical string, added bool, err error) {
+// After a change the list applies here at once (OnAllowChanged) and the instances it is shared with get it at the next
+// sync. after (nil = none) runs once the entry is in the list, also when it was already there (added tells which),
+// outside the fleet lock, never on a dry run or an error (the API removes the CrowdSec decisions of the entry there); its
+// result is added to the audit entry scanner.allow_added {cidr, fleet: true}. Like scanner.AddAllowWith, that entry is
+// recorded when the entry was added, and for an entry already in the list (with added false) only when after returned
+// details.
+func (s *Service) AddFleetAllow(ctx context.Context, actor authz.Principal, cidr string, dry bool,
+	after func(target netip.Prefix, added bool) map[string]any) (canonical string, added bool, err error) {
 	p, err := scanner.AllowEntry(cidr)
 	if err != nil {
 		return "", false, err
 	}
 	canonical = p.String()
-	s.mu.Lock() // a role change (Reset) must not run between the check and the write
+	added, err = s.addFleetAllowLocked(ctx, canonical, dry)
+	if err != nil || dry {
+		if err != nil {
+			return "", false, err
+		}
+		return canonical, added, nil
+	}
+	details := map[string]any{"cidr": canonical, "fleet": true}
+	var extra map[string]any
+	if after != nil {
+		extra = after(p, added)
+	}
+	for k, v := range extra {
+		details[k] = v
+	}
+	if !added {
+		details["added"] = false
+	}
+	if added || len(extra) > 0 {
+		s.allowAudit(ctx, actor, "scanner.allow_added", details)
+	}
+	return canonical, added, nil
+}
+
+// addFleetAllowLocked checks the role and writes the entry under s.mu (a role change must not run between the check and
+// the write). added is false when the entry is already in the list.
+func (s *Service) addFleetAllowLocked(ctx context.Context, canonical string, dry bool) (bool, error) {
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, err := s.needController(ctx); err != nil {
-		return "", false, err
+		return false, err
 	}
 	list, err := readAllowList(ctx, s.o.Repo)
 	if err != nil {
-		return "", false, err
+		return false, err
 	}
 	if slices.Contains(list, canonical) {
-		return canonical, false, nil
+		return false, nil
 	}
 	if len(list) >= scanner.MaxAllowCIDRs {
-		return "", false, &hosts.ValidationError{Field: "cidr", Reason: fmt.Sprintf("the fleet allow list holds at most %d entries", scanner.MaxAllowCIDRs)}
+		return false, &hosts.ValidationError{Field: "cidr", Reason: fmt.Sprintf("the fleet allow list holds at most %d entries", scanner.MaxAllowCIDRs)}
 	}
 	if dry {
-		return canonical, true, nil
+		return true, nil
 	}
 	list = append(slices.Clone(list), canonical)
 	if err := s.o.Repo.PutJSON(ctx, allowListKey, allowDoc{CIDRs: list}); err != nil {
-		return "", false, err
+		return false, err
 	}
-	s.allowAudit(ctx, actor, "scanner.allow_added", canonical)
 	s.allowChanged(list)
-	return canonical, true, nil
+	return true, nil
 }
 
 // RemoveFleetAllow removes an entry from the fleet allow list (controller role only, else ErrWrongRole);
@@ -210,16 +253,16 @@ func (s *Service) RemoveFleetAllow(ctx context.Context, actor authz.Principal, c
 	if err := s.o.Repo.PutJSON(ctx, allowListKey, allowDoc{CIDRs: list}); err != nil {
 		return err
 	}
-	s.allowAudit(ctx, actor, "scanner.allow_removed", canonical)
+	s.allowAudit(ctx, actor, "scanner.allow_removed", map[string]any{"cidr": canonical, "fleet": true})
 	s.allowChanged(list)
 	return nil
 }
 
-func (s *Service) allowAudit(ctx context.Context, actor authz.Principal, action, cidr string) {
+func (s *Service) allowAudit(ctx context.Context, actor authz.Principal, action string, details map[string]any) {
 	if s.o.Audit == nil {
 		return
 	}
-	if err := s.o.Audit.Record(ctx, actor, auditIP(ctx), action, "scanner_settings", "", map[string]any{"cidr": cidr, "fleet": true}); err != nil {
+	if err := s.o.Audit.Record(ctx, actor, auditIP(ctx), action, "scanner_settings", "", details); err != nil {
 		s.o.Log.Error("fleet: audit", "action", action, "error", err)
 	}
 }
@@ -232,14 +275,33 @@ func (s *Service) allowChanged(list []string) {
 	s.SharesChanged()
 }
 
-// keepAllowLocked moves the fleet entries of role into the local allow list before a Reset (see KeepAllow).
-func (s *Service) keepAllowLocked(ctx context.Context, role string) error {
+// keepAllowLocked moves the fleet entries of role into the local allow list before a Reset (see KeepAllow) and returns
+// the audit details of that (nil without entries). A stored list that cannot be decoded is logged and dropped; only a
+// read error stops the reset.
+func (s *Service) keepAllowLocked(ctx context.Context, role string) (map[string]any, error) {
 	list, err := allowFor(ctx, s.o.Repo, role)
-	if err != nil {
-		return err
+	if err != nil && !errors.Is(err, errAllowUndecodable) {
+		return nil, err
 	}
-	_, _ = KeepAllow(ctx, list, s.o.MergeAllow, s.o.Log)
-	return nil
+	return keepDetails(ctx, list, err, s.o.MergeAllow, s.o.Log), nil
+}
+
+// keepDetails runs KeepAllow for list (readErr: the stored list could not be decoded) and returns the audit details
+// allow_entries, allow_dropped and allow_error (nil when there was nothing to keep).
+func keepDetails(ctx context.Context, list []string, readErr error, merge func(ctx context.Context, cidrs []string) ([]string, error), log *slog.Logger) map[string]any {
+	if readErr != nil {
+		log.Error("fleet: the stored fleet allow list cannot be read; its entries no longer apply", "error", readErr)
+		return map[string]any{"allow_error": "the stored fleet allow list cannot be read"}
+	}
+	if len(list) == 0 {
+		return nil
+	}
+	dropped, err := KeepAllow(ctx, list, merge, log)
+	d := map[string]any{"allow_entries": len(list), "allow_dropped": len(dropped)}
+	if err != nil {
+		d["allow_error"] = cut(err.Error(), 200)
+	}
+	return d
 }
 
 // allowReset drops the fleet entries from the scanner after a Reset from role.
@@ -373,7 +435,11 @@ func (m *Member) AllowCopy() (cidrs []string, controller string) {
 		return nil, ""
 	}
 	m.ensureLoaded()
-	return m.o.Shares.allowMem()
+	cidrs, controller = m.o.Shares.allowMem()
+	if live := m.controllerName(); live != "" && cidrs != nil {
+		controller = live // the controller may have been renamed since the copy was stored
+	}
+	return cidrs, controller
 }
 
 // controllerName is the name of the controller (empty while not managed).
@@ -386,13 +452,13 @@ func (m *Member) controllerName() string {
 	return m.mem.ControllerName
 }
 
-// keepAllow moves the allow list copy into the local allow list before the removal resets the fleet state. Only a read
-// error of the copy stops the removal (a retry runs it again; MergeAllow skips entries already there).
-func (m *Member) keepAllow(ctx context.Context) error {
-	var d allowCopyDoc
-	if _, err := m.o.Repo.GetJSON(ctx, allowCopyKey, &d); err != nil {
-		return err
+// keepAllow moves the allow list copy into the local allow list before the removal resets the fleet state and returns
+// the audit details (see keepDetails). Only a read error of the copy stops the removal (a retry runs it again;
+// MergeAllow skips entries already there); a copy that cannot be decoded is logged and dropped.
+func (m *Member) keepAllow(ctx context.Context) (map[string]any, error) {
+	list, err := allowFor(ctx, m.o.Repo, RoleManaged)
+	if err != nil && !errors.Is(err, errAllowUndecodable) {
+		return nil, err
 	}
-	_, _ = KeepAllow(ctx, d.CIDRs, m.o.MergeAllow, m.o.Log)
-	return nil
+	return keepDetails(ctx, list, err, m.o.MergeAllow, m.o.Log), nil
 }

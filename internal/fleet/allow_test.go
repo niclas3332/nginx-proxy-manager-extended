@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
@@ -106,7 +107,7 @@ func TestAllowListShare(t *testing.T) {
 	svc := fleet.NewService(fleet.ServiceOptions{Repo: crepo, Identity: ctrlKey, Controller: ctrl, Log: quiet(),
 		OnAllowChanged: func(c []string) { ctrlList = c }})
 	for _, c := range []string{"198.51.100.7", "203.0.113.0/24"} {
-		if _, added, err := svc.AddFleetAllow(ctx, userActor.Principal, c, false); err != nil || !added {
+		if _, added, err := svc.AddFleetAllow(ctx, userActor.Principal, c, false, nil); err != nil || !added {
 			t.Fatalf("add %s: %v %v", c, added, err)
 		}
 	}
@@ -227,5 +228,68 @@ func TestKeepAllowMergesUpToCap(t *testing.T) {
 	}
 	if !slices.Equal(dropped, []string{"198.51.100.5/32", "198.51.100.6/32", "198.51.100.7/32", "198.51.100.8/32", "198.51.100.9/32"}) {
 		t.Fatalf("dropped %v", dropped)
+	}
+}
+
+// A fleet add writes one scanner.allow_added entry after the after hook (the CrowdSec delete) with its details; a re-add
+// is recorded only when the hook changed something, a dry run never calls the hook.
+func TestAddFleetAllowAudit(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	if err := fleetstore.Migrate(ctx, s.DB, s.Dialect); err != nil {
+		t.Fatal(err)
+	}
+	repo := fleetstore.NewRepo(s, nil)
+	if err := repo.SetRole(ctx, fleet.RoleController); err != nil {
+		t.Fatal(err)
+	}
+	key := testKey(t)
+	al := audit.NewLogger(s, time.Now)
+	svc := fleet.NewService(fleet.ServiceOptions{Repo: repo, Identity: key, Audit: al, Log: quiet(),
+		Controller: fleet.NewController(fleet.ControllerOptions{Repo: repo, Identity: key, Log: quiet()})})
+	entries := func() []audit.Entry {
+		t.Helper()
+		l, err := al.Find(ctx, audit.ListOptions{ActionPrefix: "scanner.allow_added", Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	deleted := 0
+	after := func(target netip.Prefix, added bool) map[string]any {
+		if target.String() != "203.0.113.0/24" {
+			t.Errorf("target %v", target)
+		}
+		if deleted == 0 {
+			return nil
+		}
+		return map[string]any{"crowdsec_deleted": deleted}
+	}
+	if _, _, err := svc.AddFleetAllow(ctx, userActor.Principal, "203.0.113.0/24", true, func(netip.Prefix, bool) map[string]any {
+		t.Error("after ran on a dry run")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deleted = 2
+	if _, added, err := svc.AddFleetAllow(ctx, userActor.Principal, "203.0.113.0/24", false, after); err != nil || !added {
+		t.Fatalf("add: %v %v", added, err)
+	}
+	if l := entries(); len(l) != 1 || l[0].Details["fleet"] != true || l[0].Details["crowdsec_deleted"] != float64(2) {
+		t.Fatalf("audit after add: %+v", l)
+	}
+	deleted = 0 // re-add, nothing at CrowdSec: no entry
+	if _, added, err := svc.AddFleetAllow(ctx, userActor.Principal, "203.0.113.0/24", false, after); err != nil || added {
+		t.Fatalf("re-add: %v %v", added, err)
+	}
+	if l := entries(); len(l) != 1 {
+		t.Fatalf("re-add without a CrowdSec change was audited: %+v", l)
+	}
+	deleted = 1 // re-add that deleted a decision: recorded with added false
+	if _, _, err := svc.AddFleetAllow(ctx, userActor.Principal, "203.0.113.0/24", false, after); err != nil {
+		t.Fatal(err)
+	}
+	if l := entries(); len(l) != 2 || l[0].Details["added"] != false || l[0].Details["crowdsec_deleted"] != float64(1) {
+		t.Fatalf("re-add with a CrowdSec delete: %+v", l)
 	}
 }
