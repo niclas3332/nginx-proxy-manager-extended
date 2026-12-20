@@ -1,4 +1,4 @@
-import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { ApiError } from "../../api/client";
 import { qk } from "../../api/keys";
@@ -10,7 +10,7 @@ import { useFleetInstances, useLiveFleet, useLivePages, useMergedList, useSelect
 import { sumSeries, sumSummary, sumTop } from "../fleet/merge";
 import { analyticsSettingsQuery, hostsQuery, type Host } from "../hosts/api";
 import { DEFAULT_SERVER } from "./labels";
-import { apiParams, filterSelection, parseScopedId, type AnalyticsState } from "./state";
+import { apiParams, DAY_MS, filterSelection, parseScopedId, resolveRange, type AnalyticsState } from "./state";
 
 export type Summary = components["schemas"]["AnalyticsSummaryBody"];
 export type Totals = components["schemas"]["AnalyticsTotalsBody"];
@@ -182,6 +182,32 @@ export function useRawDays(s: AnalyticsState): number | undefined {
   const one = ref !== "all";
   const q = useQuery(analyticsSettingsQuery(one ? ref : null, one));
   return one ? q.data?.raw_retention_days : undefined;
+}
+
+/** An instance the fleet CSV export leaves out because its raw retention starts after the range start. */
+export type RetentionLeftOut = { name: string; days: number };
+
+/**
+ * The fleet CSV export under All: the instances that answer (this one and every instance that is not offline), and
+ * those of them whose raw retention (their analytics settings, cached per instance) starts after the range start of
+ * s; the export leaves those out. enabled false asks nothing.
+ */
+export function useRetentionLeftOut(s: AnalyticsState, now: number, enabled: boolean): { sources: number; leftOut: RetentionLeftOut[] } {
+  const fleet = useFleetInstances();
+  const sources: { ref: InstanceRef; name: string }[] = enabled
+    ? [
+        { ref: null, name: fleet.localName },
+        ...fleet.instances.filter((i) => i.state !== "offline" && i.state !== "connecting").map((i) => ({ ref: i.id as InstanceRef, name: i.name })),
+      ]
+    : [];
+  const results = useQueries({ queries: sources.map((src) => analyticsSettingsQuery(src.ref, enabled)) });
+  const { from } = resolveRange(s, now);
+  const leftOut: RetentionLeftOut[] = [];
+  sources.forEach((src, i) => {
+    const days = results[i]?.data?.raw_retention_days;
+    if (days !== undefined && from < now - days * DAY_MS) leftOut.push({ name: src.name, days });
+  });
+  return { sources: sources.length, leftOut };
 }
 
 /** Most rows one CSV export contains (the API stops there). */

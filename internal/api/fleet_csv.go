@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -37,7 +38,7 @@ var problemCodePattern = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 
 type fleetCSVInput struct {
 	AnalyticsFilterParams
-	Instance string `query:"instance" maxLength:"100" doc:"all (default), local or an instance ID"`
+	Instance string `query:"instance" maxLength:"100" doc:"all (default), local, or the ID or name of an instance"`
 }
 
 // csvSource is one instance of a fleet CSV export: its buffered rows (newest first) and the cursor of its next page
@@ -204,14 +205,7 @@ func localCSVSource(ctx context.Context, d Deps, f analytics.Filter, explicit bo
 // exports the same range. With an explicit range the instance's raw retention is checked first (its request list
 // does not check it): a range that starts before it leaves the instance out, as the local export refuses it.
 func remoteCSVSource(d Deps, id, name string, caller fleet.Caller, in AnalyticsFilterParams, f analytics.Filter, explicit bool) *csvSource {
-	q := url.Values{}
-	for k, v := range map[string]string{"host": in.Host, "domain": in.Domain, "country": in.Country, "status_class": in.StatusClass,
-		"bots": in.Bots, "path": in.Path, "referrer_domain": in.ReferrerDomain, "browser": in.Browser, "os": in.OS, "device": in.Device,
-		"asn": in.ASN, "ip": in.IP, "status": in.Status} {
-		if v != "" {
-			q.Set(k, v)
-		}
-	}
+	q := filterQuery(in)
 	q.Set("from", strconv.FormatInt(f.From.UnixMilli(), 10))
 	q.Set("to", strconv.FormatInt(f.To.UnixMilli(), 10))
 	checked := !explicit
@@ -225,10 +219,14 @@ func remoteCSVSource(d Deps, id, name string, caller fleet.Caller, in AnalyticsF
 				return analytics.Page{}, err
 			}
 			if f.From.UnixMilli() < d.Now().UnixMilli()-int64(st.RawRetentionDays)*24*int64(time.Hour/time.Millisecond) {
+				hint := fmt.Sprintf("Raw request rows are kept %d days (raw_retention_days) on %s. The CSV export contains raw rows only: choose a range that starts within the last %d days.",
+					st.RawRetentionDays, name, st.RawRetentionDays)
+				if st.RawRetentionDays <= 0 {
+					// 0 is no valid setting: the instance's stored analytics settings are unreadable
+					hint = name + " stores no raw rows: its analytics settings are unreadable. Open its Settings → Analytics and save them again."
+				}
 				return analytics.Page{}, &remoteProblem{status: http.StatusUnprocessableEntity, code: "range_outside_raw_retention",
-					detail: "The range starts before the raw retention.",
-					hint: fmt.Sprintf("Raw request rows are kept %d days (raw_retention_days) on %s. The CSV export contains raw rows only: choose a range that starts within the last %d days.",
-						st.RawRetentionDays, name, st.RawRetentionDays)}
+					detail: "The range starts before the raw retention.", hint: hint}
 			}
 			checked = true
 		}
@@ -254,6 +252,20 @@ func remoteCSVSource(d Deps, id, name string, caller fleet.Caller, in AnalyticsF
 		return page, nil
 	}
 	return s
+}
+
+// filterQuery returns the filter parameters of in that are set, under their query names (the query tags of
+// AnalyticsFilterParams, so a new filter is forwarded without a change here).
+func filterQuery(in AnalyticsFilterParams) url.Values {
+	q := url.Values{}
+	v := reflect.ValueOf(in)
+	for i := range v.NumField() {
+		name := v.Type().Field(i).Tag.Get("query")
+		if s := v.Field(i).String(); name != "" && s != "" {
+			q.Set(name, s)
+		}
+	}
+	return q
 }
 
 // fleetGetJSON runs a GET of target (path and query below /api/v1/) on the instance id and decodes its JSON answer
@@ -309,7 +321,7 @@ func csvSourceProblem(ctx context.Context, d Deps, s *csvSource) error {
 		}
 		return Err(status, rp.code, clip(s.name+": "+rp.detail, 500), clip(rp.hint, 500))
 	case errors.Is(s.err, errPageTimeout):
-		return Err(http.StatusBadGateway, "fleet_unreachable", s.name+" did not answer within 15 seconds.",
+		return Err(http.StatusBadGateway, "fleet_unreachable", fmt.Sprintf("%s did not answer within %s.", s.name, fleetCSVPageTimeout),
 			"Choose a shorter range or add filters, then try again.")
 	case errors.Is(s.err, fleet.ErrInstanceOffline):
 		return Err(http.StatusBadGateway, "fleet_unreachable", s.name+" is offline.", "Wait until it is online again.")

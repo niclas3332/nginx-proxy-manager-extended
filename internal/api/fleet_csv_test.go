@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -228,4 +229,25 @@ func TestFleetRequestsCSVOffline(t *testing.T) {
 func TestFleetRequestsCSVRole(t *testing.T) {
 	f := newFixture(t)
 	wantProblem(t, "not a controller", f.do("GET", "/api/v1/fleet/analytics/requests.csv", "", nil, f.sessionCookie(t)), 409, "fleet_wrong_role")
+}
+
+// TestFilterQueryForwardsEveryFilter: every field of AnalyticsFilterParams reaches the other instances.
+func TestFilterQueryForwardsEveryFilter(t *testing.T) {
+	var in AnalyticsFilterParams
+	v := reflect.ValueOf(&in).Elem()
+	for i := range v.NumField() {
+		if v.Field(i).Kind() != reflect.String || v.Type().Field(i).Tag.Get("query") == "" {
+			t.Fatalf("field %s: filterQuery handles string query parameters only", v.Type().Field(i).Name)
+		}
+		v.Field(i).SetString("v" + strconv.Itoa(i))
+	}
+	q := filterQuery(in)
+	for i := range v.NumField() {
+		if name := v.Type().Field(i).Tag.Get("query"); q.Get(name) != "v"+strconv.Itoa(i) {
+			t.Fatalf("filter %s is not forwarded: %v", name, q)
+		}
+	}
+	if len(q) != v.NumField() {
+		t.Fatalf("forwarded %d parameters, want %d", len(q), v.NumField())
+	}
 }

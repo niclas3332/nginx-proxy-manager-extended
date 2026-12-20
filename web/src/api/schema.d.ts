@@ -15739,7 +15739,7 @@ export interface operations {
                 ip?: string;
                 /** @description Only this status code (100..599). Raw-only filter: needs a range inside the raw retention. */
                 status?: string;
-                /** @description all (default), local or an instance ID */
+                /** @description all (default), local, or the ID or name of an instance */
                 instance?: string;
             };
             header?: never;

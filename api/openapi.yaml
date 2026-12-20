@@ -18886,12 +18886,12 @@ paths:
             examples:
               - "404"
             type: string
-        - description: all (default), local or an instance ID
+        - description: all (default), local, or the ID or name of an instance
           explode: false
           in: query
           name: instance
           schema:
-            description: all (default), local or an instance ID
+            description: all (default), local, or the ID or name of an instance
             maxLength: 100
             type: string
       responses:

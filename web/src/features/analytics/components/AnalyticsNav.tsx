@@ -6,7 +6,7 @@ import { Tooltip } from "../../../components/ui/tooltip";
 import { cn } from "../../../lib/cn";
 import { formatNumber } from "../../../lib/format";
 import { useFleetInstances } from "../../fleet/lists";
-import { CSV_MAX_ROWS, requestsCsvUrl, useExportInstance, useRawDays } from "../api";
+import { CSV_MAX_ROWS, requestsCsvUrl, useExportInstance, useRawDays, useRetentionLeftOut } from "../api";
 import { DAY_MS, resolveRange, toSearch, type AnalyticsState, type Bots } from "../state";
 
 const views = [
@@ -70,21 +70,26 @@ export function CsvLink({ state, now }: { state: AnalyticsState; now: number }) 
   const blocked = useCsvBlocked(state, now);
   const instance = useExportInstance(state);
   const fleet = useFleetInstances();
+  const all = instance === "all";
+  const retention = useRetentionLeftOut(state, now, all);
   const note = "text-xs text-muted";
-  if (blocked) {
+  const everyLeftOut = all && retention.sources > 0 && retention.leftOut.length === retention.sources;
+  if (blocked || everyLeftOut) {
+    const reason = blocked
+      ? blocked.reason
+      : "Every instance keeps single requests for a shorter time than this range, and the export lists single requests. Choose a later start.";
     return (
       <span className="inline-flex items-center gap-2">
-        <Tooltip content={blocked.reason}>
+        <Tooltip content={reason}>
           <Button variant="secondary" size="sm" aria-disabled className="cursor-not-allowed opacity-50" onClick={(e) => e.preventDefault()}>
             <Download aria-hidden />
             Download CSV
           </Button>
         </Tooltip>
-        <span className={note}>Only for the last {blocked.days} days</span>
+        <span className={note}>{blocked ? `Only for the last ${blocked.days} days` : "Range too old for every instance"}</span>
       </span>
     );
   }
-  const all = instance === "all";
   // All instances: one file from the fleet export; instances that cannot answer now are named before the download.
   const offline = all ? fleet.instances.filter((i) => i.state === "offline" || i.state === "connecting").map((i) => i.name) : [];
   const otherVersion = all ? fleet.instances.filter((i) => i.state === "version_mismatch").map((i) => i.name) : [];
@@ -100,6 +105,11 @@ export function CsvLink({ state, now }: { state: AnalyticsState; now: number }) 
       </Tooltip>
       <span className={note}>{all ? `All instances, up to ${formatNumber(CSV_MAX_ROWS)} rows` : `Up to ${formatNumber(CSV_MAX_ROWS)} rows`}</span>
       {offline.length > 0 && <span className={note}>Offline, left out: {offline.join(", ")}</span>}
+      {retention.leftOut.map((r) => (
+        <span key={r.name} className={note}>
+          {r.name} left out: {r.days > 0 ? `keeps raw rows ${r.days} days` : "stores no raw rows"}
+        </span>
+      ))}
       {otherVersion.length > 0 && <span className={note}>Other npme version, left out if it does not answer: {otherVersion.join(", ")}</span>}
     </span>
   );
