@@ -17,6 +17,7 @@ import { cn } from "../../lib/cn";
 import { formatBytes, formatDateTime } from "../../lib/format";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
+import { useInstance } from "../fleet/instance";
 import { saveBackupSettings, testRemote, useFetchRemote, useRemoteBackups, type BackupSettingsOutput, type RemoteIn, type RemoteTestResult } from "./api";
 
 type Remote = BackupSettingsOutput["settings"]["remote"];
@@ -100,6 +101,7 @@ const storedHint = (set: boolean) => (set ? "A value is stored. Leave empty to k
 
 /** Where every successful manual or scheduled backup is copied to. */
 function RemoteForm({ saved }: { saved: BackupSettingsOutput }) {
+  const inst = useInstance();
   const r = saved.settings.remote;
   const form = useForm<Values>({ defaultValues: toValues(r) });
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -123,7 +125,7 @@ function RemoteForm({ saved }: { saved: BackupSettingsOutput }) {
         keep: s.keep,
         include_analytics: s.include_analytics,
         remote: toRemote(v),
-      });
+      }, inst);
       form.reset({ ...v, secret_key: "", password: "", private_key: "" });
       toast({ title: "Remote target saved" });
     } catch (e) {
@@ -138,7 +140,7 @@ function RemoteForm({ saved }: { saved: BackupSettingsOutput }) {
     setTest(null);
     setTesting(true);
     try {
-      setTest(await testRemote(toRemote(form.getValues())));
+      setTest(await testRemote(toRemote(form.getValues()), inst));
     } catch (e) {
       setProblem(toProblem(e));
     } finally {

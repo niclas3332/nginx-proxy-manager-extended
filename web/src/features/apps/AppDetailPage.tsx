@@ -6,9 +6,8 @@ import { PageHeader } from "../../components/PageHeader";
 import { QueryState } from "../../components/QueryState";
 import { Button } from "../../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
-import { useInstance, useInstancePath, useListPath } from "../fleet/instance";
+import { useInstancePath, useListPath } from "../fleet/instance";
 import { GitTab } from "../git/GitTab";
-import { UploadsLaterNote } from "../fleet/listUtil";
 import { SecurityBadge } from "../security/SecurityBadge";
 import { useApp, useAppsSystem, type App } from "./api";
 import { StateBadge } from "./AppsPage";
@@ -64,7 +63,6 @@ function Unavailable() {
 function Details({ app }: { app: App }) {
   const { pathname } = useLocation();
   const path = useInstancePath();
-  const remote = useInstance() !== null;
   const current: Tab = tabs.find((t) => t.path !== "" && pathname.endsWith(t.path))?.value ?? "overview";
   return (
     <>
@@ -96,7 +94,7 @@ function Details({ app }: { app: App }) {
       ) : current === "versions" ? (
         <div className="space-y-5">
           <VersionsTab app={app} />
-          {remote ? <UploadsLaterNote what="Workflows" /> : <AppWorkflowCard key={app.id} app={app} />}
+          <AppWorkflowCard key={app.id} app={app} />
         </div>
       ) : current === "env" ? (
         <EnvTab key={app.id} app={app} />

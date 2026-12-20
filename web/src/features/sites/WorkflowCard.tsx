@@ -14,6 +14,7 @@ import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { useInstance, useListPath } from "../fleet/instance";
 import { useHosts } from "../hosts/api";
 import { createToken, type CreatedToken } from "../tokens/api";
 import { TokenCreatedDialog } from "../tokens/TokenCreatedDialog";
@@ -44,6 +45,7 @@ function useDebounced<T>(value: T, ms: number): T {
 
 /** "Create deploy token": a token of the preset "Deploy one site" for this site, shown once. */
 function DeployTokenButton({ site }: { site: Site }) {
+  const inst = useInstance();
   const [pending, setPending] = useState(false);
   const [created, setCreated] = useState<CreatedToken | null>(null);
   const create = async () => {
@@ -54,7 +56,7 @@ function DeployTokenButton({ site }: { site: Site }) {
           preset: "deploy-site",
           preset_resource_id: site.id,
           expires_at: new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString(),
-        }));
+        }, inst));
     } catch (e) {
       const p = toProblem(e);
       toast({ tone: "danger", title: p.detail ?? "Could not create the token", description: p.hint });
@@ -126,6 +128,7 @@ export function WorkflowCard({ site }: { site: Site }) {
   const [inputs, setInputs] = useState<Inputs>({ branch: "", packageManager: "npm", nodeVersion: "", buildCommand: "", outputDir: "", hostId: "" });
   const set = <K extends keyof Inputs>(k: K, v: Inputs[K]) => setInputs((cur) => ({ ...cur, [k]: v }));
   const hosts = useHosts();
+  const listPath = useListPath();
   const endpointHosts = useMemo(
     () => (hosts.data ?? []).filter((h) => h.enabled && h.deploy_endpoint && h.certificate_id && endpointKinds.has(h.kind)).sort((a, b) => a.name.localeCompare(b.name)),
     [hosts.data],
@@ -186,7 +189,7 @@ export function WorkflowCard({ site }: { site: Site }) {
                 ) : endpointHosts.length === 0 && !hosts.isPending ? (
                   <>
                     No host accepts deploys yet. Turn on Deploy endpoint on a host with a certificate.{" "}
-                    <Link to="/hosts" className="text-accent hover:underline">
+                    <Link to={listPath("/hosts")} className="text-accent hover:underline">
                       Open hosts
                     </Link>
                   </>

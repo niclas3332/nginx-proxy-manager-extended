@@ -95,6 +95,7 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
   const [now] = useState(() => Date.now());
   const [name, setName] = useState("");
   const [expiry, setExpiry] = useState<Expiry>("90");
+  const [expiryTouched, setExpiryTouched] = useState(false);
   const [date, setDate] = useState("");
   const [mode, setMode] = useState<"preset" | "custom">("preset");
   const [preset, setPreset] = useState<string>("");
@@ -171,7 +172,10 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
           >
             <Select
               value={expiry}
-              onValueChange={(v) => setExpiry(v as Expiry)}
+              onValueChange={(v) => {
+                setExpiry(v as Expiry);
+                setExpiryTouched(true);
+              }}
               options={expiryOptions.map((o) => ({ ...o, disabled: o.value === "never" && viaToken }))}
             />
           </FormField>
@@ -201,6 +205,8 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
                     onValueChange={(v) => {
                       setPreset(v);
                       setResourceId("");
+                      // Deploy tokens live in CI secrets: through the controller a year is the default (they must expire).
+                      if (remote && v.startsWith("deploy-") && !expiryTouched) setExpiry("365");
                     }}
                     options={list.map((p) => {
                       const grants = p.grants ?? [];
@@ -227,6 +233,11 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
                     })}
                   />
                   {picked?.grants?.some((g) => g.sensitive) && <SensitiveNote />}
+                  {remote && picked?.id.startsWith("deploy-") && (
+                    <p role="status" className="text-[13px] text-muted">
+                      Tokens created through the controller must expire.
+                    </p>
+                  )}
                   {picked && <PresetScopes preset={picked} />}
                   {picked && resourceKind && (
                     <FormField

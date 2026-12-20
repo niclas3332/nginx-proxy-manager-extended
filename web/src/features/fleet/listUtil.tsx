@@ -102,23 +102,3 @@ export function RunsOnBody({ create, children }: { create: boolean; children: Re
     </InstanceProvider>
   );
 }
-
-/** Note that replaces uploads, upload URLs and workflow generators on another instance (they come with F4). */
-export function UploadsLaterNote({ what = "Uploads" }: { what?: string }) {
-  const inst = useInstance();
-  const fleet = useFleetInstances();
-  const ui = inst === null ? undefined : fleet.find(inst)?.ui_url;
-  return (
-    <p role="status" className="rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
-      {what} to other instances come later; use the instance’s own UI.
-      {ui && (
-        <>
-          {" "}
-          <a href={ui} target="_blank" rel="noreferrer noopener" className="font-medium underline underline-offset-2">
-            Open it<span className="sr-only"> (opens in a new tab)</span>
-          </a>
-        </>
-      )}
-    </p>
-  );
-}

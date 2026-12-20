@@ -13,6 +13,7 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { useInstance, useListPath } from "../fleet/instance";
 import { useHosts } from "../hosts/api";
 import { createToken, type CreatedToken } from "../tokens/api";
 import { TokenCreatedDialog } from "../tokens/TokenCreatedDialog";
@@ -35,6 +36,7 @@ function useDebounced<T>(value: T, ms: number): T {
 
 /** "Create deploy token": a token of the preset "Deploy one app" for this app, shown once. */
 function DeployTokenButton({ app }: { app: App }) {
+  const inst = useInstance();
   const [pending, setPending] = useState(false);
   const [created, setCreated] = useState<CreatedToken | null>(null);
   const create = async () => {
@@ -46,7 +48,7 @@ function DeployTokenButton({ app }: { app: App }) {
           preset: "deploy-app",
           preset_resource_id: app.id,
           expires_at: new Date(Date.now() + 365 * 24 * 3600 * 1000).toISOString(),
-        }),
+        }, inst),
       );
     } catch (e) {
       const p = toProblem(e);
@@ -73,6 +75,7 @@ export function AppWorkflowCard({ app }: { app: App }) {
   const [inputs, setInputs] = useState({ branch: "", appDir: "", hostId: "" });
   const set = (k: keyof typeof inputs, v: string) => setInputs((cur) => ({ ...cur, [k]: v }));
   const hosts = useHosts();
+  const listPath = useListPath();
   const endpointHosts = useMemo(
     () => (hosts.data ?? []).filter((h) => h.enabled && h.deploy_endpoint && h.certificate_id && endpointKinds.has(h.kind)).sort((a, b) => a.name.localeCompare(b.name)),
     [hosts.data],
@@ -108,7 +111,7 @@ export function AppWorkflowCard({ app }: { app: App }) {
               ) : endpointHosts.length === 0 && !hosts.isPending ? (
                 <>
                   No host accepts deploys yet. Turn on Deploy endpoint on a host with a certificate.{" "}
-                  <Link to="/hosts" className="text-accent hover:underline">
+                  <Link to={listPath("/hosts")} className="text-accent hover:underline">
                     Open hosts
                   </Link>
                 </>

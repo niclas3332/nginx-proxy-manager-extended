@@ -5,6 +5,7 @@ import { ProblemAlert } from "../../components/ProblemAlert";
 import { Button } from "../../components/ui/button";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Input } from "../../components/ui/input";
+import { useInstance } from "../fleet/instance";
 import { openNPMImportApi } from "./api";
 
 /**
@@ -20,6 +21,7 @@ export function NPMApiSource({
   onOpen: (fn: () => Promise<unknown>) => Promise<void>;
   problem: Problem | null;
 }) {
+  const inst = useInstance();
   const [v, setV] = useState({ url: "", email: "", password: "", totp: "" });
   const [needs2fa, setNeeds2fa] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,7 +44,7 @@ export function NPMApiSource({
     const body = { url: v.url.trim(), email: v.email.trim(), password: v.password, ...(needs2fa && v.totp.trim() ? { totp_code: v.totp.trim() } : {}) };
     // Clear before the request: the closure holds the only copy until it is sent.
     setV((o) => ({ ...o, password: "", totp: "" }));
-    await onOpen(() => openNPMImportApi(body));
+    await onOpen(() => openNPMImportApi(body, inst));
   };
 
   const is2fa = problem?.code === "npm_api_2fa_required";

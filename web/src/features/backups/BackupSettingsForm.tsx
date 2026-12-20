@@ -11,6 +11,7 @@ import { toast } from "../../components/ui/toast";
 import { formatBytes, formatDateTime } from "../../lib/format";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
+import { useInstance } from "../fleet/instance";
 import { saveBackupSettings, type BackupSettingsOutput } from "./api";
 
 type Values = { schedule: string; time: string; weekday: string; keep: string; include_analytics: boolean; include_apps: boolean };
@@ -36,6 +37,7 @@ const real = (iso: string) => (iso && !iso.startsWith("0001") ? formatDateTime(i
 
 /** Schedule, retention and what scheduled backups include; plus the state of the last backup and restore. */
 export function BackupSettingsForm({ saved }: { saved: BackupSettingsOutput }) {
+  const inst = useInstance();
   const form = useForm<Values>({ defaultValues: toValues(saved.settings) });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
@@ -54,7 +56,7 @@ export function BackupSettingsForm({ saved }: { saved: BackupSettingsOutput }) {
         keep: Number(v.keep),
         include_analytics: v.include_analytics,
         include_apps: v.include_apps,
-      });
+      }, inst);
       form.reset(v);
       toast({ title: "Backup settings saved" });
     } catch (e) {

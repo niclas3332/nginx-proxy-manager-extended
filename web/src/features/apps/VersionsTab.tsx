@@ -15,7 +15,6 @@ import { formatDateTime, formatNumber, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { useInstance } from "../fleet/instance";
-import { UploadsLaterNote } from "../fleet/listUtil";
 import { UploadDropZone, type UploadFn } from "../sites/UploadDropZone";
 import {
   uploadAppVersion,
@@ -266,17 +265,17 @@ function RollbackButton({ app, versions }: { app: App; versions: AppVersion[] })
 /** Upload drop zone and the stored versions, newest first, with build status and log. */
 export function VersionsTab({ app }: { app: App }) {
   const can = useCan();
-  const remote = useInstance() !== null;
+  const inst = useInstance();
   const versions = useAppVersions(app.id);
   const deploy = can("apps:deploy", "app", app.id);
   const upload: UploadFn = async (archive, opts, onProgress, signal) => {
-    const res = await uploadAppVersion(app.id, archive, opts, onProgress, signal);
+    const res = await uploadAppVersion(app.id, archive, opts, onProgress, signal, inst);
     const v = res.version;
     return { number: v.number, activated: opts.activate, files: v.files, sizeBytes: v.size_bytes, building: v.status === "building" };
   };
   return (
     <div className="space-y-6">
-      {deploy && (remote ? <UploadsLaterNote /> : <UploadDropZone kind="app" name={app.name} upload={upload} />)}
+      {deploy && <UploadDropZone kind="app" name={app.name} upload={upload} />}
       <section className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div className="min-w-0">

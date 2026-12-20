@@ -3,7 +3,7 @@ import { CodeBlock } from "../../components/CodeBlock";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { useCan } from "../auth/useMe";
 import { useInstance } from "../fleet/instance";
-import { UploadsLaterNote } from "../fleet/listUtil";
+import { useFleetInstances } from "../fleet/lists";
 import type { Site } from "./api";
 import { WorkflowCard } from "./WorkflowCard";
 
@@ -12,10 +12,14 @@ const image = "ghcr.io/niclas3332/nginx-proxy-manager-extended";
 /** "From your computer": the npme deploy command (run from the npme image) for this site. */
 function CommandCard({ site }: { site: Site }) {
   const can = useCan();
+  const inst = useInstance();
+  const fleet = useFleetInstances();
+  // On another instance the command goes through this controller (--instance); its token needs the deploy scope on all sites.
+  const instName = inst === null ? null : (fleet.find(inst)?.name ?? inst);
   const command = [
     "export NPME_TOKEN=<deploy token>",
     `docker run --rm -e NPME_TOKEN -v "$PWD/dist:/dist:ro" ${image} \\`,
-    `  deploy --url ${window.location.origin} --site ${site.name} /dist`,
+    `  deploy --url ${window.location.origin}${instName === null ? "" : ` --instance ${instName}`} --site ${site.name} /dist`,
   ].join("\n");
   return (
     <Card>
@@ -24,8 +28,16 @@ function CommandCard({ site }: { site: Site }) {
         <CodeBlock text={command} copy />
         <ul className="list-disc space-y-1 pl-5 text-[13px] text-muted">
           <li>
-            The token needs the preset <span className="text-ink">Deploy one site</span> for {site.name}.{" "}
-            {can("tokens:write", "*") && (
+            {instName === null ? (
+              <>
+                The token needs the preset <span className="text-ink">Deploy one site</span> for {site.name}.{" "}
+              </>
+            ) : (
+              <>
+                The token belongs to this controller and needs <span className="font-mono">sites:deploy</span> on all resources; a token limited to one site cannot deploy to {instName}.{" "}
+              </>
+            )}
+            {can("tokens:write", "*") && instName === null && (
               <Link to="/tokens" className="text-accent hover:underline">
                 Create a token
               </Link>
@@ -41,8 +53,6 @@ function CommandCard({ site }: { site: Site }) {
 
 /** Deploy tab: the CLI command and the GitHub Actions workflow (push or pull). */
 export function DeployTab({ site }: { site: Site }) {
-  // The command and the workflow are written for this instance (F4).
-  if (useInstance() !== null) return <UploadsLaterNote what="Deploy commands and workflows" />;
   return (
     <div className="space-y-6">
       <CommandCard site={site} />

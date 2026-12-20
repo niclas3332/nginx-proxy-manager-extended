@@ -1,8 +1,8 @@
-import { api, clientFor, unwrap } from "../../api/client";
+import { clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
-import type { InstanceRef } from "../fleet/instance";
+import { ikey, type InstanceRef } from "../fleet/instance";
 
 export type ConfigExport = components["schemas"]["ExportConfigOutputBody"];
 export type ConfigImportResult = components["schemas"]["ImportConfigOutputBody"];
@@ -24,14 +24,15 @@ export async function exportConfig(opts: { hostId?: string; secrets?: boolean },
  * Plans (dryRun) or applies a YAML document. After a real run every list of the imported kinds is invalidated, also
  * after nginx_reload_failed and config_import_partial (objects are saved then).
  */
-export async function importConfig(yaml: string, dryRun: boolean): Promise<ConfigImportResult> {
+export async function importConfig(yaml: string, dryRun: boolean, instance: InstanceRef = null): Promise<ConfigImportResult> {
   try {
-    return unwrap(await api.POST("/api/v1/config/import", { params: { query: { dry_run: dryRun } }, body: { yaml } }));
+    return unwrap(await clientFor(instance).POST("/api/v1/config/import", { params: { query: { dry_run: dryRun } }, body: { yaml } }));
   } finally {
     if (!dryRun) {
       const keys = [qk.hosts, qk.accessLists, qk.networks, qk.proxyProfiles, qk.certificates, qk.dnsCredentials, qk.audit];
       for (const queryKey of [...keys, qk.sites, qk.apps, qk.git, qk.notifyChannels, qk.notifyRules, qk.uptime, qk.statusPages, ["settings"]]) {
-        void queryClient.invalidateQueries({ queryKey });
+        void queryClient.invalidateQueries({ queryKey: ikey(instance, queryKey) });
+        if (instance !== null) void queryClient.invalidateQueries({ queryKey });
       }
     }
   }

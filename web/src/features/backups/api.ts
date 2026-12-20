@@ -1,8 +1,9 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, unwrap } from "../../api/client";
+import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
+import { ikey, instanceUrl, useInstance, type InstanceRef } from "../fleet/instance";
 import { postArchive } from "../sites/api";
 
 export type BackupList = components["schemas"]["ListBackupsOutputBody"];
@@ -19,61 +20,65 @@ export type RestoreStatus = components["schemas"]["RestoreStatusBody"];
 export type RestoreSummary = components["schemas"]["RestoreSummaryBody"];
 
 export const backupUploadPath = "/api/v1/backups/upload";
-export const backupDownloadPath = (name: string) => `/api/v1/backups/${encodeURIComponent(name)}/download`;
+export const backupDownloadPath = (name: string, instance: InstanceRef = null) => instanceUrl(instance, `/api/v1/backups/${encodeURIComponent(name)}/download`);
 
-function refreshBackups() {
+function refreshBackups(instance: InstanceRef = null) {
   return Promise.all([
-    queryClient.invalidateQueries({ queryKey: qk.backups }),
-    queryClient.invalidateQueries({ queryKey: qk.backupSettings }),
+    queryClient.invalidateQueries({ queryKey: ikey(instance, qk.backups) }),
+    queryClient.invalidateQueries({ queryKey: ikey(instance, qk.backupSettings) }),
   ]);
 }
 
 /** Backups of the instance; refetches every 2 s while a backup is being written. */
 export function useBackups() {
+  const inst = useInstance();
   return useQuery({
-    queryKey: [...qk.backups, "list"],
-    queryFn: async ({ signal }): Promise<BackupList> => unwrap(await api.GET("/api/v1/backups", { signal })),
+    queryKey: ikey(inst, [...qk.backups, "list"]),
+    queryFn: async ({ signal }): Promise<BackupList> => unwrap(await clientFor(inst).GET("/api/v1/backups", { signal })),
     refetchInterval: (q) => (q.state.data?.running ? 2000 : false),
   });
 }
 
 /** Starts a backup in the background (202); the list shows it as running until it is done. */
 export function useCreateBackup() {
+  const inst = useInstance();
   return useMutation({
     mutationFn: async (o: { includeAnalytics: boolean; includeApps: boolean }) =>
-      unwrap(await api.POST("/api/v1/backups", { body: { include_analytics: o.includeAnalytics, include_apps: o.includeApps } })),
-    onSettled: refreshBackups,
+      unwrap(await clientFor(inst).POST("/api/v1/backups", { body: { include_analytics: o.includeAnalytics, include_apps: o.includeApps } })),
+    onSettled: () => refreshBackups(inst),
   });
 }
 
 export function useDeleteBackup() {
+  const inst = useInstance();
   return useMutation({
     // The generated schema of delete-backup lacks the path parameter (huma does not list it for the embedded input
     // struct); openapi-fetch fills {name} from params.path all the same.
-    mutationFn: async (name: string) => unwrap(await api.DELETE("/api/v1/backups/{name}", { params: { path: { name } } })),
-    onSettled: refreshBackups,
+    mutationFn: async (name: string) => unwrap(await clientFor(inst).DELETE("/api/v1/backups/{name}", { params: { path: { name } } })),
+    onSettled: () => refreshBackups(inst),
   });
 }
 
 /** Uploads a .npmebak file as the raw request body; the server checks it and lists it as kind "uploaded". */
-export function uploadBackup(file: Blob, onProgress: (loaded: number, total: number) => void, signal: AbortSignal): Promise<Backup> {
-  return postArchive<Backup>(backupUploadPath, file, onProgress, signal, refreshBackups);
+export function uploadBackup(file: Blob, onProgress: (loaded: number, total: number) => void, signal: AbortSignal, instance: InstanceRef = null): Promise<Backup> {
+  return postArchive<Backup>(instanceUrl(instance, backupUploadPath), file, onProgress, signal, () => refreshBackups(instance));
 }
 
 export function useBackupSettings() {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.backupSettings,
-    queryFn: async (): Promise<BackupSettingsOutput> => unwrap(await api.GET("/api/v1/settings/backups")),
+    queryKey: ikey(inst, qk.backupSettings),
+    queryFn: async (): Promise<BackupSettingsOutput> => unwrap(await clientFor(inst).GET("/api/v1/settings/backups")),
     // next_run_at and the last results change without a user action
     refetchInterval: 60_000,
   });
 }
 
-export async function saveBackupSettings(settings: BackupSettingsIn): Promise<BackupSettingsOutput> {
+export async function saveBackupSettings(settings: BackupSettingsIn, instance: InstanceRef = null): Promise<BackupSettingsOutput> {
   try {
-    return unwrap(await api.PUT("/api/v1/settings/backups", { body: { settings } }));
+    return unwrap(await clientFor(instance).PUT("/api/v1/settings/backups", { body: { settings } }));
   } finally {
-    void refreshBackups();
+    void refreshBackups(instance);
   }
 }
 
@@ -101,16 +106,17 @@ export async function confirmRestore(name: string, includeAnalytics: boolean): P
 }
 
 /** Connects to a remote target without saving it; secrets left out come from the stored settings. */
-export async function testRemote(remote: RemoteIn): Promise<RemoteTestResult> {
-  return unwrap(await api.POST("/api/v1/settings/backups/remote-test", { body: { remote } }));
+export async function testRemote(remote: RemoteIn, instance: InstanceRef = null): Promise<RemoteTestResult> {
+  return unwrap(await clientFor(instance).POST("/api/v1/settings/backups/remote-test", { body: { remote } }));
 }
 
 /** Backups on the remote target; refetches every 2 s while one is downloaded. */
 export function useRemoteBackups(enabled: boolean) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: [...qk.backups, "remote"],
+    queryKey: ikey(inst, [...qk.backups, "remote"]),
     enabled,
-    queryFn: async ({ signal }): Promise<RemoteList> => unwrap(await api.GET("/api/v1/backups/remote", { signal })),
+    queryFn: async ({ signal }): Promise<RemoteList> => unwrap(await clientFor(inst).GET("/api/v1/backups/remote", { signal })),
     refetchInterval: (q) => (q.state.data?.fetch.state === "running" ? 2000 : false),
     retry: false,
   });
@@ -118,24 +124,27 @@ export function useRemoteBackups(enabled: boolean) {
 
 /** Starts the download of a remote backup into the local backup folder (202). */
 export function useFetchRemote() {
+  const inst = useInstance();
   return useMutation({
-    mutationFn: async (name: string) => unwrap(await api.POST("/api/v1/backups/remote/{name}/fetch", { params: { path: { name } } })),
-    onSettled: refreshBackups,
+    mutationFn: async (name: string) => unwrap(await clientFor(inst).POST("/api/v1/backups/remote/{name}/fetch", { params: { path: { name } } })),
+    onSettled: () => refreshBackups(inst),
   });
 }
 
 /** Folders of app data a restore moved aside. */
 export function useOrphanedApps() {
+  const inst = useInstance();
   return useQuery({
-    queryKey: [...qk.backups, "orphaned-apps"],
-    queryFn: async ({ signal }) => unwrap(await api.GET("/api/v1/backups/orphaned-apps", { signal })),
+    queryKey: ikey(inst, [...qk.backups, "orphaned-apps"]),
+    queryFn: async ({ signal }) => unwrap(await clientFor(inst).GET("/api/v1/backups/orphaned-apps", { signal })),
   });
 }
 
 export function useDeleteOrphaned() {
+  const inst = useInstance();
   return useMutation({
-    mutationFn: async (name: string) => unwrap(await api.DELETE("/api/v1/backups/orphaned-apps/{name}", { params: { path: { name } } })),
-    onSettled: refreshBackups,
+    mutationFn: async (name: string) => unwrap(await clientFor(inst).DELETE("/api/v1/backups/orphaned-apps/{name}", { params: { path: { name } } })),
+    onSettled: () => refreshBackups(inst),
   });
 }
 

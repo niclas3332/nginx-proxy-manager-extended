@@ -13,6 +13,7 @@ import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { formatDateTime, formatNumber } from "../../lib/format";
 import { problemCode, toProblem } from "../../lib/problem";
+import { useInstance } from "../fleet/instance";
 import { useHosts } from "../hosts/api";
 import {
   cancelAccesslogImport,
@@ -32,6 +33,7 @@ const endOfDay = (d: string) => new Date(Date.parse(`${d}T00:00:00Z`) + 24 * 360
 // ---------------------------------------------------------------- Step 1: URL
 
 function UrlStep() {
+  const inst = useInstance();
   const [url, setUrl] = useState("");
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -40,7 +42,7 @@ function UrlStep() {
     setPending(true);
     setProblem(null);
     try {
-      await openAccesslogImport(url.trim());
+      await openAccesslogImport(url.trim(), inst);
     } catch (err) {
       setProblem(toProblem(err));
     } finally {
@@ -71,6 +73,7 @@ function UrlStep() {
 // ---------------------------------------------------------------- Step 2: mapping and range
 
 function MappingStep({ session }: { session: AccesslogSession }) {
+  const inst = useInstance();
   const hosts = useHosts();
   const hostOptions = useMemo(
     () => [{ value: skip, label: "Skip" }, ...(hosts.data ?? []).filter((h) => h.kind !== "stream").map((h) => ({ value: h.id, label: h.name }))],
@@ -95,11 +98,11 @@ function MappingStep({ session }: { session: AccesslogSession }) {
     setPending(true);
     setProblem(null);
     try {
-      await runAccesslogImport({ session_id: session.id, mappings, from: `${from}T00:00:00Z`, to: endOfDay(to) });
+      await runAccesslogImport({ session_id: session.id, mappings, from: `${from}T00:00:00Z`, to: endOfDay(to) }, inst);
     } catch (e) {
       if (problemCode(e) === "import_session_missing") {
         toast({ tone: "danger", title: "The session has ended", description: "Sessions end after one hour. Read the collector again." });
-        void cancelAccesslogImport().catch(() => undefined);
+        void cancelAccesslogImport(inst).catch(() => undefined);
       } else {
         setProblem(toProblem(e));
       }
@@ -184,7 +187,7 @@ function MappingStep({ session }: { session: AccesslogSession }) {
             <Button onClick={start} pending={pending} disabled={mappings.length === 0 || rangeError !== undefined}>
               Start import
             </Button>
-            <Button variant="ghost" onClick={() => void cancelAccesslogImport()} disabled={pending}>
+            <Button variant="ghost" onClick={() => void cancelAccesslogImport(inst)} disabled={pending}>
               Discard
             </Button>
           </div>
@@ -205,6 +208,7 @@ const stateLabel: Record<AccesslogJob["state"], { label: string; tone: "accent" 
 };
 
 function JobStep({ job, onNew }: { job: AccesslogJob; onNew: () => void }) {
+  const inst = useInstance();
   const [cancelling, setCancelling] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const pct = job.windows_total > 0 ? Math.round((job.windows_done / job.windows_total) * 100) : 0;
@@ -212,7 +216,7 @@ function JobStep({ job, onNew }: { job: AccesslogJob; onNew: () => void }) {
   const cancel = async () => {
     setCancelling(true);
     try {
-      await cancelAccesslogImport();
+      await cancelAccesslogImport(inst);
     } catch (e) {
       setProblem(toProblem(e));
     } finally {

@@ -34,7 +34,8 @@ import { canDownload } from "./model";
 import { OrphanedAppsCard } from "./OrphanedAppsCard";
 import { RemoteCard } from "./RemoteCard";
 import { RestoreDialog } from "./RestoreDialog";
-import { RemoteOnly, useSelectedRemote } from "../fleet/RunsOn";
+import { InstanceProvider, useInstance } from "../fleet/instance";
+import { useSelectedRemote } from "../fleet/RunsOn";
 
 const kindMeta: Record<Backup["kind"], { label: string; tone: BadgeTone }> = {
   manual: { label: "Manual", tone: "accent" },
@@ -95,6 +96,7 @@ function CreateCard({ running, appsMode }: { running: BackupList["running"]; app
 }
 
 function UploadCard() {
+  const inst = useInstance();
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -107,7 +109,7 @@ function UploadCard() {
     setProblem(null);
     setProgress({ loaded: 0, total: file.size });
     try {
-      const b = await uploadBackup(file, (loaded, total) => setProgress({ loaded, total }), new AbortController().signal);
+      const b = await uploadBackup(file, (loaded, total) => setProgress({ loaded, total }), new AbortController().signal, inst);
       toast({ title: "Backup uploaded", description: b.name });
       setFile(null);
       if (input.current) input.current.value = "";
@@ -156,6 +158,7 @@ function UploadCard() {
 }
 
 function BackupsTable({ list, onRestore, download }: { list: BackupList; onRestore: (name: string) => void; download: boolean }) {
+  const inst = useInstance();
   const del = useDeleteBackup();
   const backups = list.backups ?? [];
   if (backups.length === 0) return <EmptyState title="No backups yet" description="Create one above, or set a schedule." />;
@@ -210,16 +213,18 @@ function BackupsTable({ list, onRestore, download }: { list: BackupList; onResto
                   <div className="flex justify-end gap-1.5">
                     {download && (
                       <Button asChild variant="secondary" size="sm">
-                        <a href={backupDownloadPath(b.name)} download aria-label={`Download ${b.name}`}>
+                        <a href={backupDownloadPath(b.name, inst)} download aria-label={`Download ${b.name}`}>
                           <Download aria-hidden />
                           Download
                         </a>
                       </Button>
                     )}
-                    <Button variant="secondary" size="sm" disabled={!b.valid} onClick={() => onRestore(b.name)} aria-label={`Restore ${b.name}`}>
-                      <RotateCcw aria-hidden />
-                      Restore
-                    </Button>
+                    {inst === null && (
+                      <Button variant="secondary" size="sm" disabled={!b.valid} onClick={() => onRestore(b.name)} aria-label={`Restore ${b.name}`}>
+                        <RotateCcw aria-hidden />
+                        Restore
+                      </Button>
+                    )}
                     <ConfirmDialog
                       trigger={
                         <Button variant="ghost" size="sm" aria-label={`Delete ${b.name}`}>
@@ -313,6 +318,15 @@ function LastRestoreNotice({ lr }: { lr: LastRestore }) {
 /** /backups: create, schedule, download, upload, delete and restore backups of the whole instance. */
 export function BackupsPage() {
   const remote = useSelectedRemote();
+  return (
+    <InstanceProvider value={remote}>
+      <BackupsContent />
+    </InstanceProvider>
+  );
+}
+
+function BackupsContent() {
+  const remote = useInstance();
   const backups = useBackups();
   const settings = useBackupSettings();
   const me = useMe();
@@ -320,7 +334,11 @@ export function BackupsPage() {
   return (
     <>
       <PageHeader title="Backups" description="Copies of the whole instance: configuration, users, tokens, secrets, site files and optionally analytics." />
-      <RemoteOnly instance={remote} page="Backups" />
+      {remote !== null && (
+        <p role="status" className="mb-4 rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
+          Restoring needs a login on the instance itself.
+        </p>
+      )}
       <div className="space-y-6">
         {settings.data?.last_restore && <LastRestoreNotice lr={settings.data.last_restore} />}
         <QueryState query={backups} loading={<Skeleton className="h-40" />}>

@@ -3,7 +3,7 @@ import { api, ApiError, clientFor, fleetForwardedHeader, unwrap, type Problem } 
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components, operations } from "../../api/schema";
-import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
+import { ikey, instanceUrl, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 
 export type Site = components["schemas"]["SiteBody"];
 export type SiteVersion = components["schemas"]["VersionBody"];
@@ -102,10 +102,11 @@ export async function saveSitesSettings(quotaMB: number, instance: InstanceRef =
 export function useSiteWorkflow(id: string, params: WorkflowParams, enabled: boolean) {
   // Empty inputs are left out: the server fills in its defaults.
   const query = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== "")) as WorkflowParams;
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.siteWorkflow(id, query as Record<string, string>),
+    queryKey: ikey(inst, qk.siteWorkflow(id, query as Record<string, string>)),
     enabled,
-    queryFn: async () => unwrap(await api.GET("/api/v1/sites/{id}/workflow", { params: { path: { id }, query } })),
+    queryFn: async () => unwrap(await clientFor(inst).GET("/api/v1/sites/{id}/workflow", { params: { path: { id }, query } })),
     placeholderData: keepPreviousData,
     staleTime: 5 * 60_000,
   });
@@ -231,15 +232,17 @@ export function uploadQuery(opts: { activate: boolean; label: string }): URLSear
   return q;
 }
 
-/** Uploads an archive as a new version of a site (postArchive). */
+/** Uploads an archive as a new version of a site (postArchive); on another instance through the fleet proxy. */
 export function uploadSiteVersion(
   siteId: string,
   archive: Blob,
   opts: { activate: boolean; label: string },
   onProgress: (loaded: number, total: number) => void,
   signal: AbortSignal,
+  instance: InstanceRef = null,
 ): Promise<UploadResult> {
-  return postArchive<UploadResult>(`/api/v1/sites/${encodeURIComponent(siteId)}/versions?${uploadQuery(opts)}`, archive, onProgress, signal, () => invalidateSites(null));
+  const url = instanceUrl(instance, `/api/v1/sites/${encodeURIComponent(siteId)}/versions?${uploadQuery(opts)}`);
+  return postArchive<UploadResult>(url, archive, onProgress, signal, () => invalidateSites(instance));
 }
 
 /**

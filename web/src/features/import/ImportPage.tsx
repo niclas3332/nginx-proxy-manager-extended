@@ -39,7 +39,8 @@ import {
 import { HistoryImport } from "./HistoryImport";
 import { ImportItems, kinds } from "./ImportItems";
 import { NPMApiSource } from "./NPMApiSource";
-import { RemoteOnly, useSelectedRemote } from "../fleet/RunsOn";
+import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
+import { useSelectedRemote } from "../fleet/RunsOn";
 
 const maxUpload = 256 * 1024 * 1024;
 const exportCommand = "tar czf npm-export.tar.gz --exclude=data/logs data letsencrypt";
@@ -53,9 +54,9 @@ function importProblem(e: unknown): Problem {
 }
 
 /** The session ended on the server (one hour, or another tab imported or discarded it): back to the Source step. */
-function sessionEnded() {
+function sessionEnded(instance: InstanceRef) {
   toast({ tone: "danger", title: "The import session has ended", description: "Sessions end after one hour. Open the NPM data again." });
-  setImportSession(null);
+  setImportSession(null, instance);
 }
 
 /** check.problem as the client's Problem type (the schema has status and errors optional). */
@@ -99,6 +100,7 @@ type SourceKind = "upload" | "path" | "database" | "api";
 // ---------------------------------------------------------------- Source
 
 function UploadCard({ busy, onOpen, problem }: { busy: SourceKind | null; onOpen: (fn: () => Promise<unknown>) => void; problem: Problem | null }) {
+  const inst = useInstance();
   const id = useId();
   const [file, setFile] = useState<File | null>(null);
   const [tooBig, setTooBig] = useState(false);
@@ -121,7 +123,7 @@ function UploadCard({ busy, onOpen, problem }: { busy: SourceKind | null; onOpen
               setTooBig(true);
               return;
             }
-            onOpen(() => uploadNPMImport(file));
+            onOpen(() => uploadNPMImport(file, inst));
           }}
         >
           <div>
@@ -166,6 +168,7 @@ function UploadCard({ busy, onOpen, problem }: { busy: SourceKind | null; onOpen
 }
 
 function FolderCard({ root, busy, onOpen, problem }: { root: string; busy: SourceKind | null; onOpen: (fn: () => Promise<unknown>) => void; problem: Problem | null }) {
+  const inst = useInstance();
   const [sub, setSub] = useState("");
   return (
     <Card>
@@ -175,7 +178,7 @@ function FolderCard({ root, busy, onOpen, problem }: { root: string; busy: Sourc
           className="space-y-3"
           onSubmit={(e) => {
             e.preventDefault();
-            onOpen(() => openNPMImportPath(sub.trim()));
+            onOpen(() => openNPMImportPath(sub.trim(), inst));
           }}
         >
           <p className="text-sm">
@@ -221,6 +224,7 @@ function DatabaseCard({
   onOpen: (fn: () => Promise<unknown>) => void;
   problem: Problem | null;
 }) {
+  const inst = useInstance();
   // The password lives only in this state; it is sent once and never cached.
   const [v, setV] = useState({ engine: "mysql" as NPMDatabaseInput["engine"], host: "", port: "3306", user: "", password: "", name: "", tls: "auto", ca: "" });
   const [errors, setErrors] = useState<{ host?: string; port?: string; ca?: string }>({});
@@ -254,7 +258,7 @@ function DatabaseCard({
         name: v.name.trim(),
         tls,
         ca_pem: v.tls === "ca" ? v.ca : undefined,
-      }),
+      }, inst),
     );
   };
 
@@ -446,6 +450,7 @@ function CheckCard({ check }: { check: ImportSession["check"] }) {
 type Preview = { result: ImportRunResult; selection: string[] };
 
 function ReviewStep({ session, onDone }: { session: ImportSession; onDone: (d: Done) => void }) {
+  const inst = useInstance();
   const items = useMemo(() => session.items ?? [], [session.items]);
   const names = useMemo(() => new Map(items.map((i) => [i.key, i.name])), [items]);
   const [selected, setSelected] = useState(() => new Set(session.default_selection ?? []));
@@ -471,7 +476,7 @@ function ReviewStep({ session, onDone }: { session: ImportSession; onDone: (d: D
     });
 
   const fail = (e: unknown) => {
-    if (problemCode(e) === "import_session_missing") sessionEnded();
+    if (problemCode(e) === "import_session_missing") sessionEnded(inst);
     else setProblem(importProblem(e));
   };
 
@@ -479,7 +484,7 @@ function ReviewStep({ session, onDone }: { session: ImportSession; onDone: (d: D
     setPending(true);
     setProblem(null);
     try {
-      const result = await runNPMImport({ session_id: session.id, selection }, true);
+      const result = await runNPMImport({ session_id: session.id, selection }, true, inst);
       setPreview({ result, selection });
     } catch (e) {
       fail(e);
@@ -492,7 +497,7 @@ function ReviewStep({ session, onDone }: { session: ImportSession; onDone: (d: D
     if (!preview) return;
     setPending(true);
     try {
-      const result = await runNPMImport({ session_id: session.id, selection: preview.selection }, false);
+      const result = await runNPMImport({ session_id: session.id, selection: preview.selection }, false, inst);
       toast({ title: "Import finished", description: countsText(result.counts).replace(/^Creates/, "Created") });
       onDone({ result });
     } catch (e) {
@@ -652,6 +657,14 @@ function Wizard({ data, onDone }: { data: NPMImport; onDone: (d: Done) => void }
  */
 export function ImportPage() {
   const remote = useSelectedRemote();
+  return (
+    <InstanceProvider value={remote}>
+      <ImportContent />
+    </InstanceProvider>
+  );
+}
+
+function ImportContent() {
   const imp = useNPMImport();
   const [done, setDone] = useState<Done | null>(null);
   const [tab, setTab] = useState("npm");
@@ -661,7 +674,6 @@ export function ImportPage() {
         title="Import"
         description="Copies the configuration of Nginx Proxy Manager into npme, or the request history of an accesslog-collector into the analytics. The sources are not changed."
       />
-      <RemoteOnly instance={remote} page="Import" />
       <Tabs value={tab} onValueChange={setTab} className="space-y-6">
         <TabsList aria-label="Import source">
           <TabsTrigger value="npm">Nginx Proxy Manager</TabsTrigger>

@@ -16,7 +16,6 @@ import { savedButNotLoaded } from "../../lib/useDryRunSave";
 import { useCan } from "../auth/useMe";
 import { InstanceProvider, useInstance } from "../fleet/instance";
 import { selectionRef, useFleetInstances, useSelection } from "../fleet/lists";
-import { RemoteOnly } from "../fleet/RunsOn";
 import { useHosts } from "../hosts/api";
 import { downloadYaml, exportConfig, importConfig, maxYamlBytes, type ConfigExport, type ConfigImportResult } from "./api";
 import { ImportPlan } from "./ImportPlan";
@@ -138,6 +137,7 @@ function ExportCard() {
 }
 
 function ImportCard() {
+  const inst = useInstance();
   const fileId = useId();
   const [text, setText] = useState("");
   const [plan, setPlan] = useState<ConfigImportResult | null>(null);
@@ -167,7 +167,7 @@ function ImportCard() {
     setPending("check");
     setProblem(null);
     try {
-      setPlan(await importConfig(text, true));
+      setPlan(await importConfig(text, true, inst));
       setChecked(text);
     } catch (e) {
       setPlan(null);
@@ -181,7 +181,7 @@ function ImportCard() {
     setPending("apply");
     setProblem(null);
     try {
-      const r = await importConfig(text, false);
+      const r = await importConfig(text, false, inst);
       toast({ title: "Import finished", description: `${r.counts.new} created, ${r.counts.update} updated, ${r.counts.unchanged} unchanged.` });
       setPlan(null);
       setText("");
@@ -274,8 +274,9 @@ function ConfigContent() {
         <InstanceProvider value={ref}>
           <ExportCard />
         </InstanceProvider>
-        <RemoteOnly instance={ref} page="Importing a configuration" />
-        {ref === null && <ImportCard />}
+        <InstanceProvider value={ref}>
+          <ImportCard />
+        </InstanceProvider>
       </div>
     </>
   );

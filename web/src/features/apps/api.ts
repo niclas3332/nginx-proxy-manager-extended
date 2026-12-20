@@ -3,7 +3,7 @@ import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components, operations } from "../../api/schema";
-import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
+import { ikey, instanceUrl, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 import { postArchive, uploadQuery } from "../sites/api";
 import type { EnvRow } from "./model";
 import { envBody } from "./model";
@@ -279,6 +279,8 @@ export function uploadAppVersion(
   opts: { activate: boolean; label: string },
   onProgress: (loaded: number, total: number) => void,
   signal: AbortSignal,
+  instance: InstanceRef = null,
 ): Promise<AppUpload> {
-  return postArchive<AppUpload>(`/api/v1/apps/${encodeURIComponent(appId)}/versions?${uploadQuery(opts)}`, archive, onProgress, signal, () => invalidateApps(null), "Leave node_modules, build output and large media out of the archive; the build command installs and builds.");
+  const url = instanceUrl(instance, `/api/v1/apps/${encodeURIComponent(appId)}/versions?${uploadQuery(opts)}`);
+  return postArchive<AppUpload>(url, archive, onProgress, signal, () => invalidateApps(instance), "Leave node_modules, build output and large media out of the archive; the build command installs and builds.");
 }
