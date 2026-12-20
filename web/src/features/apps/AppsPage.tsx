@@ -14,14 +14,14 @@ import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, instancePath } from "../fleet/instance";
 import { InstanceGroupSelect, InstanceRows, useGroupedByInstance } from "../fleet/listUtil";
-import { rowKey, selectionRef, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
+import { rowKey, selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { SecurityBadge } from "../security/SecurityBadge";
-import { appsQuery, useAppsSystem, type App } from "./api";
+import { appsQuery, appsSystemLiveKey, useAppsSystem, type App, type AppsSystem } from "./api";
 import { AppsDisabled } from "./AppsDisabled";
 import { badgeTone, formatBytes, runtimeLabel, stateLabel, stateTone } from "./model";
 import { NewAppDialog } from "./NewAppDialog";
-import { ProtectionsTab } from "./ProtectionsTab";
-import { RuntimesTab } from "./RuntimesTab";
+import { AllProtectionsTab, ProtectionsTab } from "./ProtectionsTab";
+import { AllRuntimesTab, RuntimesTab } from "./RuntimesTab";
 
 const tabs = [
   { value: "apps", label: "Apps", to: "/apps" },
@@ -128,7 +128,7 @@ function AppsTable({ apps, showInstance, grouped }: { apps: Tagged<App>[]; showI
  * reason and the steps to turn them on; stored apps stay listed below.
  */
 export function AppsPage() {
-  // One selected instance (A19): the system status, tabs and "New app" work on it; with All the tabs are this instance's.
+  // One selected instance (A19): the system status, tabs and "New app" work on it; with All the tabs show every instance.
   const selection = useSelection();
   return (
     <InstanceProvider value={selectionRef(selection.value) ?? null}>
@@ -139,6 +139,8 @@ export function AppsPage() {
 
 const pollMs = 10_000;
 
+const pickSystem = (b: unknown) => [b as AppsSystem];
+
 function AppsPageBody() {
   const can = useCan();
   const fleet = useFleetInstances();
@@ -148,7 +150,13 @@ function AppsPageBody() {
   const grouped = useGroupedByInstance();
   const current = pathname.endsWith("/runtimes") ? "runtimes" : pathname.endsWith("/protections") ? "protections" : "apps";
   // A token with grants for some apps only cannot read the system status; the list still works.
-  const system = useAppsSystem();
+  const system = useAppsSystem(!showInstance);
+  // All: the system status of every instance (the Protections sections).
+  const allSystem = useLiveFleet<AppsSystem>("get-apps-system", {}, pickSystem, {
+    key: appsSystemLiveKey,
+    refetchInterval: 60_000,
+    enabled: showInstance && current === "protections",
+  });
   // With All, apps can be off on one instance and on on another: the steps show for one selected instance only.
   const unavailable = !showInstance && system.data && !system.data.available ? system.data : null;
   const { query: apps, instances } = useMergedList({
@@ -189,9 +197,6 @@ function AppsPageBody() {
         </TabsList>
       </Tabs>
       <div className="space-y-6">
-        {showInstance && current !== "apps" && (
-          <p className="text-[13px] text-muted">This is {fleet.localName}. Pick an instance in the selector to see the {current} of another one.</p>
-        )}
         {unavailable && <AppsDisabled system={unavailable} />}
         {current === "apps" && (
           <QueryState
@@ -214,9 +219,15 @@ function AppsPageBody() {
           </QueryState>
         )}
         {/* list-runtimes answers 409 apps_disabled while apps cannot run: the steps above say why. */}
-        {current === "runtimes" && system.isPending && <SkeletonRows rows={4} />}
-        {current === "runtimes" && (system.data?.available || system.isError) && <RuntimesTab />}
-        {current === "protections" && <ProtectionsTab />}
+        {current === "runtimes" && showInstance && <AllRuntimesTab />}
+        {current === "runtimes" && !showInstance && system.isPending && <SkeletonRows rows={4} />}
+        {current === "runtimes" && !showInstance && (system.data?.available || system.isError) && <RuntimesTab />}
+        {current === "protections" &&
+          (showInstance ? (
+            <AllProtectionsTab systems={allSystem.query.data} instances={allSystem.instances} pending={allSystem.query.isPending} error={allSystem.query.error} />
+          ) : (
+            <ProtectionsTab />
+          ))}
       </div>
       <NewAppDialog open={creating} onOpenChange={setCreating} />
     </>

@@ -40,7 +40,8 @@ import { HistoryImport } from "./HistoryImport";
 import { ImportItems, kinds } from "./ImportItems";
 import { NPMApiSource } from "./NPMApiSource";
 import { InstanceProvider, useInstance, useListPath, type InstanceRef } from "../fleet/instance";
-import { useSelectedRemote } from "../fleet/RunsOn";
+import { useFleetInstances, useSelection } from "../fleet/lists";
+import { RunsOnField, useSelectedRemote } from "../fleet/RunsOn";
 
 const maxUpload = 256 * 1024 * 1024;
 const exportCommand = "tar czf npm-export.tar.gz --exclude=data/logs data letsencrypt";
@@ -658,14 +659,19 @@ function Wizard({ data, onDone }: { data: NPMImport; onDone: (d: Done) => void }
  */
 export function ImportPage() {
   const remote = useSelectedRemote();
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  // Under All on a controller the import runs on the instance picked under "Runs on" (its session lives there).
+  const [picked, setPicked] = useState<InstanceRef>(null);
+  const target = fleet.isController && sel.value === "all" ? picked : remote;
   return (
-    <InstanceProvider value={remote}>
-      <ImportContent />
+    <InstanceProvider value={target}>
+      <ImportContent key={target ?? "local"} runsOn={<RunsOnField value={picked} onChange={setPicked} />} />
     </InstanceProvider>
   );
 }
 
-function ImportContent() {
+function ImportContent({ runsOn }: { runsOn: ReactNode }) {
   const imp = useNPMImport();
   const [done, setDone] = useState<Done | null>(null);
   const [tab, setTab] = useState("npm");
@@ -675,6 +681,8 @@ function ImportContent() {
         title="Import"
         description="Copies the configuration of Nginx Proxy Manager into npme, or the request history of an accesslog-collector into the analytics. The sources are not changed."
       />
+      {/* RunsOnField renders only under All on a controller. */}
+      <div className="mb-6 max-w-sm empty:hidden">{runsOn}</div>
       <Tabs value={tab} onValueChange={setTab} className="space-y-6">
         <TabsList aria-label="Import source">
           <TabsTrigger value="npm">Nginx Proxy Manager</TabsTrigger>

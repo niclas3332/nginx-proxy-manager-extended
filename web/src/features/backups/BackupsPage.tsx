@@ -1,5 +1,5 @@
 import { Download, LoaderCircle, RotateCcw, Trash2, Upload } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import type { Problem } from "../../api/client";
 import { CodeBlock } from "../../components/CodeBlock";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -20,6 +20,7 @@ import { useCan, useMe } from "../auth/useMe";
 import { useAnalyticsSettings } from "../hosts/api";
 import {
   backupDownloadPath,
+  backupsLiveKey,
   uploadBackup,
   useBackups,
   useBackupSettings,
@@ -34,8 +35,11 @@ import { canDownload } from "./model";
 import { OrphanedAppsCard } from "./OrphanedAppsCard";
 import { RemoteCard } from "./RemoteCard";
 import { RestoreDialog } from "./RestoreDialog";
-import { InstanceProvider, useInstance } from "../fleet/instance";
-import { useSelectedRemote } from "../fleet/RunsOn";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
+import { useReadOnlyInstances } from "../fleet/listUtil";
+import { useFleetInstances, useLiveFleet, useSelection, type Tagged } from "../fleet/lists";
+import { RunsOnField, useSelectedRemote } from "../fleet/RunsOn";
 
 const kindMeta: Record<Backup["kind"], { label: string; tone: BadgeTone }> = {
   manual: { label: "Manual", tone: "accent" },
@@ -57,7 +61,7 @@ function CreateCard({ running, appsMode }: { running: BackupList["running"]; app
   const busy = create.isPending || running !== null;
   return (
     <Card>
-      <CardHeader title="Create a backup" description="A backup holds the whole configuration, all secrets and the site files. The file is encrypted with the master key of this instance." />
+      <CardHeader title="Create a backup" description="A backup holds the whole configuration, all secrets and the site files. The file is encrypted with the master key of the instance that makes it." />
       <CardContent className="space-y-3">
         <div className="flex items-center gap-2">
           <Checkbox id={id} checked={withAnalytics} onCheckedChange={(c) => setWithAnalytics(c === true)} disabled={busy || analyticsOff} />
@@ -157,17 +161,35 @@ function UploadCard() {
   );
 }
 
-function BackupsTable({ list, onRestore, download }: { list: BackupList; onRestore: (name: string) => void; download: boolean }) {
-  const inst = useInstance();
+type Row = Tagged<Backup>;
+
+/**
+ * The backups. showInstance: rows of every instance with an Instance column; download and delete act on the row's
+ * instance (rows of an instance in readOnly keep only the download). onRestore absent: no Restore buttons (restore
+ * needs a login session on the instance itself, so it is offered only for this instance alone).
+ */
+function BackupsTable({
+  rows,
+  showInstance,
+  readOnly,
+  onRestore,
+  download,
+}: {
+  rows: Row[];
+  showInstance: boolean;
+  readOnly: Set<string>;
+  onRestore?: (name: string) => void;
+  download: boolean;
+}) {
   const del = useDeleteBackup();
-  const backups = list.backups ?? [];
-  if (backups.length === 0) return <EmptyState title="No backups yet" description="Create one above, or set a schedule." />;
+  if (rows.length === 0) return <EmptyState title="No backups yet" description="Create one above, or set a schedule." />;
   return (
     <div className="overflow-x-auto">
       <Table>
         <THead>
           <TR>
             <TH>Name</TH>
+            {showInstance && <TH>Instance</TH>}
             <TH>Kind</TH>
             <TH>Created</TH>
             <TH className="text-right">Size</TH>
@@ -181,10 +203,11 @@ function BackupsTable({ list, onRestore, download }: { list: BackupList; onResto
           </TR>
         </THead>
         <TBody>
-          {backups.map((b) => {
+          {rows.map((b) => {
             const k = kindMeta[b.kind];
+            const where = showInstance ? ` on ${b._instanceName}` : "";
             return (
-              <TR key={b.name}>
+              <TR key={`${b._instance ?? "local"}:${b.name}`}>
                 <TD className="font-mono text-xs break-all">
                   {b.name}
                   {!b.valid && (
@@ -193,6 +216,11 @@ function BackupsTable({ list, onRestore, download }: { list: BackupList; onResto
                     </Badge>
                   )}
                 </TD>
+                {showInstance && (
+                  <TD className="max-w-28 sm:max-w-40">
+                    <span className="block truncate text-[13px]">{b._instanceName}</span>
+                  </TD>
+                )}
                 <TD>
                   <Badge tone={k.tone}>{k.label}</Badge>
                 </TD>
@@ -213,33 +241,35 @@ function BackupsTable({ list, onRestore, download }: { list: BackupList; onResto
                   <div className="flex justify-end gap-1.5">
                     {download && (
                       <Button asChild variant="secondary" size="sm">
-                        <a href={backupDownloadPath(b.name, inst)} download aria-label={`Download ${b.name}`}>
+                        <a href={backupDownloadPath(b.name, b._instance)} download aria-label={`Download ${b.name}${where}`}>
                           <Download aria-hidden />
                           Download
                         </a>
                       </Button>
                     )}
-                    {inst === null && (
+                    {onRestore && b._instance === null && (
                       <Button variant="secondary" size="sm" disabled={!b.valid} onClick={() => onRestore(b.name)} aria-label={`Restore ${b.name}`}>
                         <RotateCcw aria-hidden />
                         Restore
                       </Button>
                     )}
-                    <ConfirmDialog
-                      trigger={
-                        <Button variant="ghost" size="sm" aria-label={`Delete ${b.name}`}>
-                          <Trash2 aria-hidden />
-                          Delete
-                        </Button>
-                      }
-                      title="Delete this backup?"
-                      description={<span className="font-mono text-xs break-all">{b.name}</span>}
-                      confirmLabel="Delete backup"
-                      destructive
-                      pending={del.isPending}
-                      problem={del.error ? toProblem(del.error) : null}
-                      onConfirm={() => del.mutateAsync(b.name)}
-                    />
+                    {!readOnly.has(b._instance ?? "local") && (
+                      <ConfirmDialog
+                        trigger={
+                          <Button variant="ghost" size="sm" aria-label={`Delete ${b.name}${where}`}>
+                            <Trash2 aria-hidden />
+                            Delete
+                          </Button>
+                        }
+                        title={`Delete this backup${where}?`}
+                        description={<span className="font-mono text-xs break-all">{b.name}</span>}
+                        confirmLabel="Delete backup"
+                        destructive
+                        pending={del.isPending}
+                        problem={del.error ? toProblem(del.error) : null}
+                        onConfirm={() => del.mutateAsync({ name: b.name, instance: b._instance })}
+                      />
+                    )}
                   </div>
                 </TD>
               </TR>
@@ -315,14 +345,19 @@ function LastRestoreNotice({ lr }: { lr: LastRestore }) {
   );
 }
 
-/** /backups: create, schedule, download, upload, delete and restore backups of the whole instance. */
+const noReadOnly = new Set<string>();
+
+/**
+ * /backups: create, schedule, download, upload, delete and restore backups of the whole instance. Under All on a
+ * controller: the backups of every instance in one list (create and upload ask on which instance); the schedule, the
+ * remote copy, moved app folders and restore need one selected instance.
+ */
 export function BackupsPage() {
+  const fleet = useFleetInstances();
+  const sel = useSelection();
   const remote = useSelectedRemote();
-  return (
-    <InstanceProvider value={remote}>
-      <BackupsContent />
-    </InstanceProvider>
-  );
+  const all = fleet.isController && sel.value === "all";
+  return <InstanceProvider value={remote}>{all ? <AllBackups /> : <BackupsContent />}</InstanceProvider>;
 }
 
 function BackupsContent() {
@@ -354,7 +389,13 @@ function BackupsContent() {
                   description={`${formatBytes(list.total_bytes)} used, ${formatBytes(list.free_bytes)} free in ${list.directory}`}
                 />
                 <CardContent>
-                  <BackupsTable list={list} onRestore={setRestoring} download={canDownload(me.data?.grants)} />
+                  <BackupsTable
+                    rows={(list.backups ?? []).map((b) => ({ ...b, _instance: remote, _instanceName: "" }))}
+                    showInstance={false}
+                    readOnly={noReadOnly}
+                    onRestore={remote === null ? setRestoring : undefined}
+                    download={canDownload(me.data?.grants)}
+                  />
                 </CardContent>
               </Card>
             </>
@@ -372,6 +413,82 @@ function BackupsContent() {
         <OrphanedAppsCard />
       </div>
       {restoring && <RestoreDialog key={restoring} name={restoring} onClose={() => setRestoring(null)} />}
+    </>
+  );
+}
+
+/** Create and upload on the instance picked under "Runs on" (one per page visit; this instance first). */
+function PickedCards({ running }: { running: BackupList["running"] }) {
+  const settings = useBackupSettings();
+  return (
+    <div className="grid gap-6 lg:grid-cols-2">
+      <CreateCard running={running} appsMode={settings.data?.apps_mode ?? false} />
+      <UploadCard />
+    </div>
+  );
+}
+
+const pickList = (b: unknown) => [b as BackupList];
+
+/** Backups under All on a controller: the list of every instance (live), create and upload with "Runs on". */
+function AllBackups() {
+  const me = useMe();
+  const [running, setRunning] = useState(false);
+  const live = useLiveFleet<BackupList>("list-backups", {}, pickList, { key: backupsLiveKey, refetchInterval: running ? 2_000 : 30_000 });
+  const lists = live.query.data;
+  const anyRunning = lists?.some((l) => l.running !== null) ?? false;
+  if (anyRunning !== running) setRunning(anyRunning);
+  const rows = useMemo(
+    () =>
+      (lists ?? [])
+        .flatMap((l) => (l.backups ?? []).map((b) => ({ ...b, _instance: l._instance, _instanceName: l._instanceName })))
+        .sort((a, b) => b.created_at.localeCompare(a.created_at)),
+    [lists],
+  );
+  const readOnly = useReadOnlyInstances(live.instances);
+  const [picked, setPicked] = useState<InstanceRef>(null);
+  const pickedRunning = lists?.find((l) => l._instance === picked)?.running ?? null;
+  return (
+    <>
+      <PageHeader title="Backups" description="Copies of the whole instance: configuration, users, tokens, secrets, site files and optionally analytics." />
+      <p role="status" className="mb-4 rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
+        The schedule, the remote copy, moved app folders and restoring belong to one instance: pick it in the selector. Restoring another instance
+        needs a login on that instance itself.
+      </p>
+      <InstanceBanners instances={live.instances} what="backups" />
+      <div className="space-y-6">
+        <div className="space-y-3">
+          <div className="max-w-sm">
+            <RunsOnField value={picked} onChange={setPicked} />
+          </div>
+          <InstanceProvider value={picked}>
+            <PickedCards key={picked ?? "local"} running={pickedRunning} />
+          </InstanceProvider>
+        </div>
+        <Card>
+          <CardHeader title="Backups" description="The backups of every instance, newest first." />
+          <CardContent className="space-y-3">
+            {lists && lists.length > 0 && (
+              <ul className="space-y-0.5 text-[13px] text-muted">
+                {lists.map((l) => (
+                  <li key={l._instance ?? "local"}>
+                    <span className="font-medium text-ink">{l._instanceName}</span>: {formatBytes(l.total_bytes)} used, {formatBytes(l.free_bytes)} free in{" "}
+                    {l.directory}
+                    {l.running && <span> (writing {l.running.name}…)</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {live.query.isPending ? (
+              <Skeleton className="h-40" />
+            ) : live.query.isError ? (
+              <ProblemAlert problem={toProblem(live.query.error)} />
+            ) : (
+              <BackupsTable rows={rows} showInstance readOnly={readOnly} download={canDownload(me.data?.grants)} />
+            )}
+          </CardContent>
+        </Card>
+      </div>
     </>
   );
 }

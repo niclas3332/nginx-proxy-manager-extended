@@ -3,7 +3,7 @@ import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
-import { ikey, instanceUrl, useInstance, type InstanceRef } from "../fleet/instance";
+import { ikey, instanceUrl, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 import { postArchive } from "../sites/api";
 
 export type BackupList = components["schemas"]["ListBackupsOutputBody"];
@@ -22,12 +22,16 @@ export type RestoreSummary = components["schemas"]["RestoreSummaryBody"];
 export const backupUploadPath = "/api/v1/backups/upload";
 export const backupDownloadPath = (name: string, instance: InstanceRef = null) => instanceUrl(instance, `/api/v1/backups/${encodeURIComponent(name)}/download`);
 
+/**
+ * Refetches the backups and backup settings of an instance; invalidateFor also refreshes the backups of every
+ * instance (backupsLiveKey under qk.backups).
+ */
 function refreshBackups(instance: InstanceRef = null) {
-  return Promise.all([
-    queryClient.invalidateQueries({ queryKey: ikey(instance, qk.backups) }),
-    queryClient.invalidateQueries({ queryKey: ikey(instance, qk.backupSettings) }),
-  ]);
+  return Promise.all([invalidateFor(instance, qk.backups), invalidateFor(instance, qk.backupSettings)]);
 }
+
+/** Key of the backups of every instance (get-fleet-live list-backups under All on a controller). */
+export const backupsLiveKey = [...qk.backups, "live"] as const;
 
 /** Backups of the instance; refetches every 2 s while a backup is being written. */
 export function useBackups() {
@@ -49,13 +53,16 @@ export function useCreateBackup() {
   });
 }
 
+/** Deletes a backup on instance (absent: the current instance). */
 export function useDeleteBackup() {
   const inst = useInstance();
+  const target = (v: { instance?: InstanceRef }) => (v.instance === undefined ? inst : v.instance);
   return useMutation({
     // The generated schema of delete-backup lacks the path parameter (huma does not list it for the embedded input
     // struct); openapi-fetch fills {name} from params.path all the same.
-    mutationFn: async (name: string) => unwrap(await clientFor(inst).DELETE("/api/v1/backups/{name}", { params: { path: { name } } })),
-    onSettled: () => refreshBackups(inst),
+    mutationFn: async (v: { name: string; instance?: InstanceRef }) =>
+      unwrap(await clientFor(target(v)).DELETE("/api/v1/backups/{name}", { params: { path: { name: v.name } } })),
+    onSettled: (_d, _e, v) => refreshBackups(target(v)),
   });
 }
 

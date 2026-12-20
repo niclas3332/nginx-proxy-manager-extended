@@ -64,6 +64,11 @@ const livePaths = {
   "list-tokens": "/api/v1/tokens",
   "list-builds": "/api/v1/builds",
   "list-error-incidents": "/api/v1/errors/incidents",
+  "get-apps-system": "/api/v1/system/apps",
+  "list-runtimes": "/api/v1/runtimes",
+  "get-sites-settings": "/api/v1/settings/sites",
+  "get-uptime-settings": "/api/v1/settings/uptime",
+  "list-backups": "/api/v1/backups",
 } as const;
 
 export type LiveOpId = keyof typeof livePaths;

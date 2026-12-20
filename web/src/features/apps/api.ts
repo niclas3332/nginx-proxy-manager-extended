@@ -35,10 +35,11 @@ export const invalidateApps = (instance: InstanceRef = null) => invalidateFor(in
 export const deployRunning = (a: App | undefined) => !!a?.deploy && !a.deploy.finished_at;
 
 /** Whether apps are enabled and can run, the protections and the ranges (needs apps:read on all apps). */
-export function useAppsSystem() {
+export function useAppsSystem(enabled = true) {
   const inst = useInstance();
   return useQuery({
     queryKey: ikey(inst, qk.appsSystem),
+    enabled,
     queryFn: async (): Promise<AppsSystem> => unwrap(await clientFor(inst).GET("/api/v1/system/apps")),
     refetchInterval: 60_000,
   });
@@ -110,12 +111,25 @@ export function useRuntimes(enabled = true) {
 
 const invalidateRuntimes = (instance: InstanceRef = null) => invalidateFor(instance, qk.runtimes);
 
+/** A runtime of one instance: instance absent = the current instance (InstanceProvider). */
+type RuntimeRef = { kind: "node" | "php"; version: string; instance?: InstanceRef };
+
+/**
+ * Key of the runtimes of every instance (get-fleet-live list-runtimes under All on a controller). Under qk.runtimes,
+ * so every install or delete (invalidateFor) refreshes it as well.
+ */
+export const runtimesLiveKey = [...qk.runtimes, "live"] as const;
+
+/** Key of the apps system status of every instance (get-fleet-live get-apps-system under All on a controller). */
+export const appsSystemLiveKey = [...qk.appsSystem, "live"] as const;
+
 /** Starts an install in the background (202, status installing); 409 runtime_busy, 404 runtime_not_found. */
 export function useInstallRuntime() {
   const inst = useInstance();
   return useMutation({
-    mutationFn: async (body: { kind: "node" | "php"; version: string }) => unwrap(await clientFor(inst).POST("/api/v1/runtimes", { body })).runtime,
-    onSettled: () => invalidateRuntimes(inst),
+    mutationFn: async ({ instance, ...body }: RuntimeRef) =>
+      unwrap(await clientFor(instance === undefined ? inst : instance).POST("/api/v1/runtimes", { body })).runtime,
+    onSettled: (_d, _e, v) => invalidateRuntimes(v.instance === undefined ? inst : v.instance),
   });
 }
 
@@ -123,9 +137,9 @@ export function useInstallRuntime() {
 export function useDeleteRuntime() {
   const inst = useInstance();
   return useMutation({
-    mutationFn: async ({ kind, version }: { kind: "node" | "php"; version: string }) =>
-      unwrap(await clientFor(inst).DELETE("/api/v1/runtimes/{kind}/{version}", { params: { path: { kind, version } } })),
-    onSettled: () => invalidateRuntimes(inst),
+    mutationFn: async ({ kind, version, instance }: RuntimeRef) =>
+      unwrap(await clientFor(instance === undefined ? inst : instance).DELETE("/api/v1/runtimes/{kind}/{version}", { params: { path: { kind, version } } })),
+    onSettled: (_d, _e, v) => invalidateRuntimes(v.instance === undefined ? inst : v.instance),
   });
 }
 

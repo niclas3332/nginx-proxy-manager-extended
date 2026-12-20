@@ -17,11 +17,12 @@ import { formatDateTime, formatMs, formatRelative } from "../../lib/format";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, instancePath } from "../fleet/instance";
-import { rowKey, selectionRef, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
+import { rowKey, selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { NewOnInstanceButton } from "../fleet/RunsOn";
 import { hostsQuery, type Host } from "../hosts/api";
-import { monitorsQuery, useUptimeSettings } from "./api";
-import { formatUptime, icmpNote, isPaused, monitorTypes, targetOf, typeLabels, type Monitor, type MonitorType } from "./model";
+import { qk } from "../../api/keys";
+import { monitorsQuery, useUptimeSettings, type UptimeSettings } from "./api";
+import { formatUptime, icmpNote, icmpNoteFor, isPaused, monitorTypes, targetOf, typeLabels, type Monitor, type MonitorType } from "./model";
 import { StateBadge } from "./StateBadge";
 import { UptimeBars } from "./UptimeBars";
 
@@ -39,12 +40,12 @@ function isMonitorType(v: string | null): v is MonitorType {
   return monitorTypes.includes(v as MonitorType);
 }
 
-/** The ICMP note of Ruling 9, shown on pages with ping monitors while ping cannot run. */
-export function IcmpBanner({ className }: { className?: string }) {
+/** The ICMP note of Ruling 9, shown on pages with ping monitors while ping cannot run. on: the instances it names (under All). */
+export function IcmpBanner({ className, on }: { className?: string; on?: string[] }) {
   return (
     <div role="status" className={cn("flex gap-3 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[13px]", className)}>
       <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
-      <p className="min-w-0 break-words">{icmpNote}</p>
+      <p className="min-w-0 break-words">{on ? icmpNoteFor(on) : icmpNote}</p>
     </div>
   );
 }
@@ -61,6 +62,20 @@ function IcmpNotice() {
   const can = useCan();
   const settings = useUptimeSettings(can("uptime:read", "*"));
   return settings.data?.icmp_available === false ? <IcmpBanner /> : null;
+}
+
+const pickUptimeSettings = (b: unknown) => [b as UptimeSettings];
+const uptimeSettingsLiveKey = [...qk.uptimeSettings, "live"] as const;
+
+/** Under All on a controller: the ICMP note naming every instance that has ping monitors and cannot ping. */
+function AllIcmpNotice({ pingInstances }: { pingInstances: Set<string> }) {
+  const can = useCan();
+  const live = useLiveFleet<UptimeSettings>("get-uptime-settings", {}, pickUptimeSettings, {
+    key: uptimeSettingsLiveKey,
+    enabled: can("uptime:read", "*") && pingInstances.size > 0,
+  });
+  const names = (live.query.data ?? []).filter((s) => s.icmp_available === false && pingInstances.has(s._instance ?? "local")).map((s) => s._instanceName);
+  return names.length > 0 ? <IcmpBanner on={names} /> : null;
 }
 
 function matches(m: Row, needle: string, hostName: string | undefined): boolean {
@@ -240,7 +255,7 @@ export function MonitorsTab() {
     local: monitorsQuery,
     pick: (b) => (b as { monitors?: Monitor[] | null }).monitors ?? [],
   });
-  // The ICMP note is a setting of one instance: the selected one, with All this one.
+  // The ICMP note is a setting of each instance: the selected one, with All every instance with ping monitors.
   const settingsOf = selectionRef(selection.value) ?? null;
   const { query: hosts } = useMergedList({
     op: "list-hosts",
@@ -304,9 +319,11 @@ export function MonitorsTab() {
               matches(m, needle, m.host_id ? hostNames?.get(scoped(m, m.host_id)) : undefined),
           )
           .sort((a, b) => a.name.localeCompare(b.name) || a._instanceName.localeCompare(b._instanceName));
-        const hasPing = list.some((m) => m.type === "ping" && m._instance === settingsOf);
+        const hasPing = !showInstance && list.some((m) => m.type === "ping" && m._instance === settingsOf);
+        const pingInstances = new Set(showInstance ? list.filter((m) => m.type === "ping").map((m) => m._instance ?? "local") : []);
         return (
           <div className="space-y-4">
+            {pingInstances.size > 0 && <AllIcmpNotice pingInstances={pingInstances} />}
             {hasPing && (
               <InstanceProvider value={settingsOf}>
                 <IcmpNotice />

@@ -1,7 +1,8 @@
 import { FolderUp, HardDrive, Plus } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router";
 import type { Problem } from "../../api/client";
+import { qk } from "../../api/keys";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
 import { ProblemAlert } from "../../components/ProblemAlert";
@@ -16,8 +17,8 @@ import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, instancePath, useInstance } from "../fleet/instance";
 import { InstanceGroupSelect, InstanceRows, useGroupedByInstance } from "../fleet/listUtil";
-import { rowKey, selectionRef, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
-import { saveSitesSettings, sitesQuery, useSitesSettings, type Site } from "./api";
+import { rowKey, selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, type ListInstance, type Tagged } from "../fleet/lists";
+import { saveSitesSettings, sitesQuery, useSitesSettings, type Site, type SitesSettings } from "./api";
 import { NewSiteDialog } from "./NewSiteDialog";
 import { SecurityBadge } from "../security/SecurityBadge";
 import { ReleaseBadge } from "./ReleaseSourceCard";
@@ -142,9 +143,89 @@ function SitesStorage() {
   );
 }
 
+/** One line per instance: the storage of its site versions against its quota. */
+type StorageLine = { key: string; name: string; used: number; quotaMB: number | null; change: string | null };
+
+/**
+ * Storage under All on a controller: one line per instance with its sites. used = the instance's own count from
+ * get-sites-settings (the number the quota check uses); without that answer (offline, no right) the sum of the cached
+ * storage_bytes of its sites, without a quota. "Change" opens the instance, where the quota can be changed.
+ */
+function AllSitesStorage({ sites, sitesInstances }: { sites: Tagged<Site>[] | undefined; sitesInstances: ListInstance[] | null }) {
+  const can = useCan();
+  const allowed = can("sites:read", "site", "*");
+  const live = useLiveFleet<SitesSettings>("get-sites-settings", {}, pickSettings, { key: sitesSettingsLiveKey, refetchInterval: 30_000, enabled: allowed });
+  const settings = live.query.data;
+  const lines = useMemo(() => {
+    const byInstance = new Map((settings ?? []).map((x) => [x._instance ?? "local", x]));
+    const sums = new Map<string, number>();
+    for (const x of sites ?? []) sums.set(x._instance ?? "local", (sums.get(x._instance ?? "local") ?? 0) + x.storage_bytes);
+    const out: StorageLine[] = [];
+    for (const i of sitesInstances ?? []) {
+      const st = byInstance.get(i.id);
+      const sum = sums.get(i.id);
+      if (!st && sum === undefined) continue;
+      const readOnly = i.state === "offline" || i.state === "version_mismatch";
+      out.push({
+        key: i.id,
+        name: i.name,
+        used: st ? st.used_bytes : (sum ?? 0),
+        quotaMB: st ? st.sites_quota_mb : null,
+        change: st && !readOnly ? `/sites?instance=${encodeURIComponent(i.id)}` : null,
+      });
+    }
+    return out;
+  }, [settings, sites, sitesInstances]);
+  if (!allowed || lines.length === 0) return null;
+  const canChange = can("settings:write", "*");
+  return (
+    <div className="mb-4 rounded-lg border border-line bg-surface px-4 py-3">
+      <p className="mb-2 flex items-center gap-2 text-[13px] font-medium">
+        <HardDrive aria-hidden className="size-4 text-muted" />
+        Storage of all site versions
+      </p>
+      <ul className="space-y-2.5">
+        {lines.map((l) => {
+          const quota = (l.quotaMB ?? 0) * 1024 * 1024;
+          const percent = quota > 0 ? Math.min(100, Math.round((l.used / quota) * 100)) : 0;
+          return (
+            <li key={l.key}>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
+                <span className="min-w-0 truncate font-medium">{l.name}</span>
+                <span className="text-muted">
+                  {quota > 0
+                    ? `${formatBytes(l.used)} of ${formatBytes(quota)} (${percent}%)`
+                    : l.quotaMB === null
+                      ? `${formatBytes(l.used)}, quota unknown`
+                      : `${formatBytes(l.used)}, no quota`}
+                </span>
+                {canChange && l.change && (
+                  <Button asChild variant="ghost" size="sm" className="ml-auto">
+                    <Link to={l.change} aria-label={`Change the quota of ${l.name}`}>
+                      Change
+                    </Link>
+                  </Button>
+                )}
+              </div>
+              {quota > 0 && (
+                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-line" role="presentation">
+                  <div className={percent >= 90 ? "h-full bg-danger" : "h-full bg-accent"} style={{ width: `${percent}%` }} />
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+const pickSettings = (b: unknown) => [b as SitesSettings];
+const sitesSettingsLiveKey = [...qk.sitesSettings, "live"] as const;
+
 /** /sites: every static site with its live version, domains, last change and GitHub release source. */
 export function SitesPage() {
-  // One selected instance (A19): its storage and quota show; with All the quota card is left out (it is per instance).
+  // One selected instance (A19): its storage and quota show; with All one storage line per instance.
   const selection = useSelection();
   return (
     <InstanceProvider value={selectionRef(selection.value) ?? null}>
@@ -178,7 +259,7 @@ function SitesPageBody() {
         description="Static websites, for example a React or Vite build, that npme stores and serves itself. Upload a build or deploy it from GitHub; a host of kind Static site makes it reachable under a domain."
         actions={addButton}
       />
-      {!showInstance && <SitesStorage />}
+      {showInstance ? <AllSitesStorage sites={sites.data} sitesInstances={instances} /> : <SitesStorage />}
       <InstanceBanners instances={instances} what="sites" />
       {fleet.isController && (
         <div className="mb-4 flex justify-end">

@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { Link } from "react-router";
 import { QueryState } from "../../components/QueryState";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
@@ -5,9 +6,9 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { cn } from "../../lib/cn";
 import { formatNumber, formatPercent } from "../../lib/format";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { InstanceProvider, listPath } from "../fleet/instance";
-import { selectionRef, useFleetInstances, useMergedList, useSelection } from "../fleet/lists";
-import { appsQuery, useAppsSystem, type App, type AppsSystem } from "./api";
+import { InstanceProvider, listPath, useInstance } from "../fleet/instance";
+import { selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, type Tagged } from "../fleet/lists";
+import { appsQuery, appsSystemLiveKey, useAppsSystem, type App, type AppsSystem } from "./api";
 import { formatBytes } from "./model";
 
 function Count({ label, n, tone, to }: { label: string; n: number; tone: string; to: string }) {
@@ -19,13 +20,17 @@ function Count({ label, n, tone, to }: { label: string; n: number; tone: string;
   );
 }
 
-/** Memory of the whole container (npme, nginx and all apps) against its limit. */
-export function ContainerMemory({ c }: { c: AppsSystem["container"] }) {
-  if (!c.cgroup_v2) return <p className="text-[13px] text-muted">The container memory cannot be read (needs cgroup v2).</p>;
+/**
+ * Memory of the whole container (npme, nginx and all apps) against its limit. name: the instance it belongs to (the
+ * dashboard under All shows one line per instance).
+ */
+export function ContainerMemory({ c, name }: { c: AppsSystem["container"]; name?: string }) {
+  const the = name ? `${name}: the` : "The";
+  if (!c.cgroup_v2) return <p className="text-[13px] text-muted">{the} container memory cannot be read (needs cgroup v2).</p>;
   if (c.limit <= 0) {
     return (
       <p className="text-[13px] text-muted">
-        The container uses {formatBytes(c.working_set)} and has no memory limit, so the memory guard is off (docker run --memory sets one).
+        {the} container uses {formatBytes(c.working_set)} and has no memory limit, so the memory guard is off (docker run --memory sets one).
       </p>
     );
   }
@@ -33,7 +38,7 @@ export function ContainerMemory({ c }: { c: AppsSystem["container"] }) {
   return (
     <div className="space-y-1.5">
       <p className="flex justify-between gap-3 text-[13px]">
-        <span className="text-muted">Container memory (npme, nginx and all apps)</span>
+        <span className="min-w-0 truncate text-muted">{name ?? "Container memory (npme, nginx and all apps)"}</span>
         <span className="whitespace-nowrap tabular-nums">
           {formatBytes(c.working_set)} of {formatBytes(c.limit)}
         </span>
@@ -41,7 +46,7 @@ export function ContainerMemory({ c }: { c: AppsSystem["container"] }) {
       <div
         className="h-2 overflow-hidden rounded-full bg-raised"
         role="meter"
-        aria-label="Container memory"
+        aria-label={name ? `Container memory of ${name}` : "Container memory"}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(ratio * 100)}
@@ -53,7 +58,10 @@ export function ContainerMemory({ c }: { c: AppsSystem["container"] }) {
   );
 }
 
-function Overview({ apps, system, to }: { apps: App[]; system: AppsSystem | undefined; to: string }) {
+/** The container memory of every instance with apps on that can run them (named when there are several instances). */
+type Memory = { key: string; name?: string; c: AppsSystem["container"] };
+
+function Overview({ apps, memory, named, to }: { apps: App[]; memory: Memory[]; named: boolean; to: string }) {
   const n = (...states: string[]) => apps.filter((a) => states.includes(a.state)).length;
   const stopped = n("stopped", "stopping");
   const starting = n("starting");
@@ -69,40 +77,55 @@ function Overview({ apps, system, to }: { apps: App[]; system: AppsSystem | unde
           {[starting > 0 && `${formatNumber(starting)} starting`, stopped > 0 && `${formatNumber(stopped)} stopped`].filter(Boolean).join(", ")}.
         </p>
       )}
-      {system && (
-        <div className="border-t border-line pt-3">
-          <ContainerMemory c={system.container} />
+      {memory.length > 0 && (
+        <div className="space-y-3 border-t border-line pt-3">
+          {named && <p className="text-[13px] font-medium">Container memory (npme, nginx and all apps)</p>}
+          {memory.map((m) => (
+            <ContainerMemory key={m.key} c={m.c} name={m.name} />
+          ))}
         </div>
       )}
     </div>
   );
 }
 
+const pickSystem = (b: unknown) => [b as AppsSystem];
+
 /**
- * Dashboard card: apps per state (of every selected instance) and the container memory of this instance, or of the one
- * selected instance; hidden while apps are not enabled anywhere.
+ * Dashboard card: apps per state (of every selected instance) and the container memory of the one selected instance,
+ * or under All on a controller one memory line per instance with apps on; hidden while apps are not enabled anywhere.
  */
 export function AppsCard() {
   const fleet = useFleetInstances();
   const sel = useSelection();
-  // The memory belongs to one instance: the selected one, with All this instance.
+  // One selected instance (or no controller): the system status is that instance's.
   const ref = selectionRef(sel.value) ?? null;
+  const all = fleet.isController && sel.value === "all";
   return (
     <InstanceProvider value={ref}>
-      <AppsCardBody remote={fleet.isController} />
+      <AppsCardBody remote={fleet.isController} all={all} />
     </InstanceProvider>
   );
 }
 
-function AppsCardBody({ remote }: { remote: boolean }) {
+function AppsCardBody({ remote, all }: { remote: boolean; all: boolean }) {
   const sel = useSelection();
-  const system = useAppsSystem();
-  const enabled = system.data?.enabled ?? false;
+  const inst = useInstance();
+  const one = useAppsSystem(!all);
+  const many = useLiveFleet<AppsSystem>("get-apps-system", {}, pickSystem, { key: appsSystemLiveKey, refetchInterval: 60_000, enabled: all });
+  const systems: Tagged<AppsSystem>[] = useMemo(
+    () => (all ? (many.query.data ?? []) : one.data ? [{ ...one.data, _instance: inst, _instanceName: "" }] : []),
+    [all, many.query.data, one.data, inst],
+  );
+  const on = systems.filter((s) => s.enabled);
+  const enabled = on.length > 0;
   const { query: apps, instances } = useMergedList({ op: "list-apps", local: { ...appsQuery, refetchInterval: 10_000 }, pick: (b) => (b as { apps?: App[] | null }).apps ?? [], enabled: enabled || remote });
   // Other instances have apps without this instance having them: the card shows when any app exists.
-  if (!remote && (!system.data || !enabled)) return null;
+  if (!remote && (!one.data || !enabled)) return null;
   if (remote && !enabled && (apps.data ?? []).length === 0) return null;
   const to = listPath(selectionRef(sel.value) ?? null, "/apps");
+  const blocked = on.filter((s) => !s.available);
+  const memory: Memory[] = on.filter((s) => s.available).map((s) => ({ key: s._instance ?? "local", name: all ? s._instanceName : undefined, c: s.container }));
   return (
     <Card>
       <CardHeader
@@ -115,12 +138,20 @@ function AppsCardBody({ remote }: { remote: boolean }) {
       />
       <CardContent>
         <InstanceBanners instances={instances} what="apps" />
-        {system.data && enabled && !system.data.available ? (
-          <p className="text-[13px] text-warn">Apps cannot run on this instance: {system.data.reason}</p>
+        {all && <InstanceBanners instances={many.instances} what="the container memory" />}
+        {!all && blocked.length > 0 ? (
+          <p className="text-[13px] text-warn">Apps cannot run on this instance: {blocked[0].reason}</p>
         ) : (
-          <QueryState query={apps} loading={<Skeleton className="h-24 w-full" />}>
-            {(list) => <Overview apps={list} system={enabled ? system.data : undefined} to={to} />}
-          </QueryState>
+          <>
+            {blocked.map((s) => (
+              <p key={s._instance ?? "local"} className="mb-3 text-[13px] text-warn">
+                Apps cannot run on {s._instanceName}: {s.reason}
+              </p>
+            ))}
+            <QueryState query={apps} loading={<Skeleton className="h-24 w-full" />}>
+              {(list) => <Overview apps={list} memory={memory} named={all} to={to} />}
+            </QueryState>
+          </>
         )}
       </CardContent>
     </Card>

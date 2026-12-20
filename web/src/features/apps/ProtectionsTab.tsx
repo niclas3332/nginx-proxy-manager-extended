@@ -1,10 +1,14 @@
 import { Info, ShieldCheck, ShieldOff } from "lucide-react";
 import type { ReactNode } from "react";
+import { ProblemAlert } from "../../components/ProblemAlert";
 import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { SkeletonRows } from "../../components/ui/skeleton";
 import { formatNumber } from "../../lib/format";
+import { toProblem } from "../../lib/problem";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import type { ListInstance, Tagged } from "../fleet/lists";
 import { useAppsSystem, type AppsSystem } from "./api";
 
 type Protection = NonNullable<AppsSystem["protections"]>[number];
@@ -119,5 +123,35 @@ export function ProtectionsTab() {
     <QueryState query={system} loading={<SkeletonRows rows={6} />}>
       {(s) => <Protections s={s} />}
     </QueryState>
+  );
+}
+
+/**
+ * Protections tab under All on a controller: one section per instance (the sandbox probe, the known limits, users
+ * and ports of each), from get-apps-system of every instance.
+ */
+export function AllProtectionsTab({
+  systems,
+  instances,
+  pending,
+  error,
+}: {
+  systems: Tagged<AppsSystem>[] | undefined;
+  instances: ListInstance[] | null;
+  pending: boolean;
+  error: Error | null;
+}) {
+  if (pending) return <SkeletonRows rows={6} />;
+  if (error) return <ProblemAlert problem={toProblem(error)} />;
+  return (
+    <div className="space-y-8">
+      <InstanceBanners instances={instances} what="the protections" />
+      {(systems ?? []).map((s) => (
+        <section key={s._instance ?? "local"} aria-label={s._instanceName} className="space-y-3">
+          <h2 className="text-base font-semibold">{s._instanceName}</h2>
+          <Protections s={s} />
+        </section>
+      ))}
+    </div>
   );
 }

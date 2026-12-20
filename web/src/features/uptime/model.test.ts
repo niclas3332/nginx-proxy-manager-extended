@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultValues, expectedStatusError, formatUptime, monitorInput, worstState } from "./model";
+import { defaultValues, expectedStatusError, formatUptime, icmpNoteFor, icmpSysctl, monitorInput, worstState } from "./model";
 
 describe("expectedStatusError", () => {
   it("accepts codes and ranges", () => {
@@ -39,5 +39,12 @@ describe("monitorInput", () => {
     const body = monitorInput(v);
     expect(body.tcp).toEqual({ host: "192.0.2.10", port: 5432 });
     expect(body.http).toBeUndefined();
+  });
+});
+
+describe("icmpNoteFor", () => {
+  it("names every instance that cannot ping", () => {
+    expect(icmpNoteFor(["edge"])).toBe(`Ping is not available on edge: start its container with ${icmpSysctl}`);
+    expect(icmpNoteFor(["edge", "home"])).toBe(`Ping is not available on edge, home: start their containers with ${icmpSysctl}`);
   });
 });
