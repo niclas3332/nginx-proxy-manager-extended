@@ -11840,7 +11840,7 @@ export interface components {
             /** @description Where the checks run (fleet controller only). Omitted: this instance. Not for passive, traffic and default checks. */
             check_from?: components["schemas"]["UptimeCheckFromInput"];
             /**
-             * @description With several locations: down when any, a majority or all (default) of the locations with a result are down. Locations that are offline or have no recent result are ignored; when none is left the state is unknown (a down monitor stays down until a location reports up).
+             * @description With several locations: down when any, a majority or all (default) of the locations with a result are down. Locations that are offline or have no recent result are ignored; when none is left the state is unknown (an open incident stays open until a location reports again).
              * @enum {string}
              */
             down_rule?: "any" | "majority" | "all";

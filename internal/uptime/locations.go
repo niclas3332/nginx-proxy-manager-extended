@@ -13,8 +13,10 @@ import (
 // location in memory (locState, stepped with the monitor's failure threshold). The overall state comes from combine
 // over the location states and the down rule, stepped with threshold 1 through the normal apply path (incident,
 // events, stored result, hourly stats). It is evaluated at every interval tick of the monitor and at once when a
-// location change flips the combined outcome. The location table is memory only: after a restart it is empty until
-// results arrive, and a stored down stays down (no up event) while every location is unknown.
+// location change flips the combined outcome. The location table is memory only: after a restart every location is
+// unknown until results arrive, and a stored down stays down (no up event) for the stale window, then it is unknown.
+// When every location becomes unknown the monitor is unknown, also when it was down (its incident stays open until
+// a known result closes it).
 
 const (
 	maxRemoteError  = 300 // bytes of a remote error text and of the combine text
@@ -59,7 +61,7 @@ type locState struct {
 	last Result       // the last applied result (Time = when the probe ran)
 	at   time.Time    // when the controller got it (staleness)
 	cert time.Time    // CertNotAfter of the last result
-	seen bool         // a result was applied since the entry was created or loaded
+	seen bool         // the location was up or down since the entry was created, loaded, paused or resumed
 }
 
 func newLocState(st State, now time.Time) *locState {
@@ -151,7 +153,7 @@ func (e *entry) multi() bool { return e.m.CheckFrom.Multi() }
 // hasLocal reports whether this instance is a location of e (it probes at the ticks).
 func (e *entry) hasLocal() bool { return e.locs[LocalLocation] != nil }
 
-// anySeen reports whether a location of e has a result since the entry was created or loaded.
+// anySeen reports whether a location of e was up or down since the table was (re)built.
 func (e *entry) anySeen() bool {
 	for _, l := range e.locs {
 		if l.seen {
@@ -243,7 +245,8 @@ func (s *scheduler) stepLoc(e *entry, l *locState, o Outcome, ran, at time.Time)
 	st.IncidentID, st.Notified = "", false
 	l.st = st
 	l.last = Result{MonitorID: e.m.ID, Time: ran, OK: o.OK, State: st.State, MS: o.MS, StatusCode: o.StatusCode, Error: o.Error}
-	l.at, l.cert, l.seen = at, o.CertNotAfter, true
+	l.at, l.cert = at, o.CertNotAfter
+	l.seen = l.seen || st.State == StateUp || st.State == StateDown
 }
 
 // locationViews returns the locations of e in order. s.mu is held.
@@ -288,10 +291,44 @@ func (s *scheduler) evalIfFlip(e *entry, now time.Time, allowUnknown bool) {
 	if o.Unknown && !allowUnknown {
 		return
 	}
-	if st, _ := step(e.st, o, 1, now); st.State == e.st.State {
+	if st, _ := stepMulti(e.st, o, now); st.State == e.st.State {
 		return
 	}
 	s.apply(e, o, now)
+}
+
+// stepMulti is the overall state machine of a monitor with several locations (threshold 1). Unlike step, an
+// unknown outcome also moves a down monitor to unknown (it must not stay down on data that is gone); the open
+// incident stays open without an up event. From unknown with an open incident, OK closes it (wentUp) and a failure
+// is down again in the same incident.
+func stepMulti(s monitorState, o Outcome, now time.Time) (monitorState, transition) {
+	if s.IncidentID == "" || (s.State == StateDown && !o.Unknown) {
+		return step(s, o, 1, now)
+	}
+	set := func(st State) {
+		if s.State != st {
+			s.State, s.Since = st, now
+		}
+	}
+	switch {
+	case o.Unknown:
+		set(StateUnknown)
+		s.Failures = 0
+		return s, none
+	case o.OK:
+		set(StateUp)
+		s.Failures, s.IncidentID, s.Notified = 0, "", false
+		return s, wentUp
+	}
+	set(StateDown)
+	s.Failures = 1
+	return s, none
+}
+
+// unknownHeld reports whether an unknown outcome of e is held back: no location was up or down since the table was
+// (re)built and the stale window has not passed yet (after a start, a change or a resume). s.mu is held.
+func (e *entry) unknownHeld(o Outcome, now time.Time) bool {
+	return o.Unknown && !e.anySeen() && now.Sub(e.locsSince) <= staleAfter(e.m)
 }
 
 // setLocations stores fn and reads it at once.

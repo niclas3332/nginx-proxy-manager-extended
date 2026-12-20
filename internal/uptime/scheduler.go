@@ -419,11 +419,11 @@ func (s *scheduler) check(ctx context.Context, e *entry, m Monitor) {
 
 // tickRemote is the interval tick of a monitor that checks from other instances only: one evaluation of the
 // location states. While no location has a result yet (after a start, a change or a resume), the state stays for
-// the stale window (2 × interval + timeout + 30 s); after it the monitor is unknown (a down monitor stays down).
+// the stale window (2 × interval + timeout + 30 s); after it the monitor is unknown (also a down monitor; its incident stays open).
 // s.mu is held.
 func (s *scheduler) tickRemote(e *entry, now time.Time) {
 	o := s.evaluate(e)
-	if o.Unknown && !e.anySeen() && now.Sub(e.locsSince) <= staleAfter(e.m) {
+	if e.unknownHeld(o, now) {
 		return
 	}
 	s.apply(e, o, now)
@@ -435,7 +435,16 @@ func (s *scheduler) applyLocal(e *entry, o Outcome, at time.Time) Result {
 	if l := e.locs[LocalLocation]; l != nil {
 		s.stepLoc(e, l, o, at, at)
 	}
-	return s.apply(e, s.evaluate(e), at)
+	c := s.evaluate(e)
+	if e.unknownHeld(c, at) { // no location result yet: the state stays (a stored down stays down)
+		res := Result{MonitorID: e.m.ID, Time: at, State: StateUp, MS: -1, Error: c.Error}
+		if e.st.State == StateDown {
+			res.State = StateDown
+		}
+		e.applied, e.lastRes, e.lastOut = e.applied+1, res, c
+		return res
+	}
+	return s.apply(e, c, at)
 }
 
 // endRun marks the end of a check of e. s.mu is held.
@@ -530,11 +539,10 @@ func (s *scheduler) checkNow(ctx context.Context, id string) (Result, Outcome, e
 // s.mu is held.
 func (s *scheduler) apply(e *entry, o Outcome, at time.Time) Result {
 	old := e.st
-	threshold := e.m.FailureThreshold
+	st, tr := step(old, o, e.m.FailureThreshold, at)
 	if e.multi() {
-		threshold = 1 // the locations count their failures themselves
+		st, tr = stepMulti(old, o, at) // the locations count their failures themselves
 	}
-	st, tr := step(old, o, threshold, at)
 	id := e.m.ID
 	r := record{}
 	switch tr {

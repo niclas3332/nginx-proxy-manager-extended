@@ -260,6 +260,16 @@ func TestMultiLocationPauseAndGrace(t *testing.T) {
 		if m := e.stored(p.ID); m.State != StateDown || len(e.incidents(p.ID)) != 2 {
 			t.Fatalf("new result after the resume: %+v", m)
 		}
+		// every location unknown: the monitor is unknown, not down; the incident stays open, no up event
+		pub.take()
+		s.remoteGone(b)
+		e.flush(w)
+		if m, incs := e.stored(p.ID), e.incidents(p.ID); m.State != StateUnknown || !incs[0].EndedAt.IsZero() {
+			t.Fatalf("all locations unknown: %+v %+v", m, incs)
+		}
+		if _, evs := pub.take(); len(evs) != 0 {
+			t.Fatalf("events when all locations are unknown: %+v", evs)
+		}
 
 		// restart with a stored up and no result from B: up within the stale window, unknown after it
 		g := remote("grace")

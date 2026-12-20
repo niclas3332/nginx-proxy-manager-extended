@@ -184,7 +184,7 @@ type uptimeMonitorInputBody struct {
 	Passive          *uptimePassiveInputBody `json:"passive,omitempty" doc:"Type passive only; omitted: the defaults"`
 	Traffic          *uptimeTrafficBody      `json:"traffic,omitempty" doc:"Type traffic only; omitted: the defaults"`
 	CheckFrom        *uptimeCheckFromInput   `json:"check_from,omitempty" doc:"Where the checks run (fleet controller only). Omitted: this instance. Not for passive, traffic and default checks."`
-	DownRule         string                  `json:"down_rule,omitempty" enum:"any,majority,all" doc:"With several locations: down when any, a majority or all (default) of the locations with a result are down. Locations that are offline or have no recent result are ignored; when none is left the state is unknown (a down monitor stays down until a location reports up)."`
+	DownRule         string                  `json:"down_rule,omitempty" enum:"any,majority,all" doc:"With several locations: down when any, a majority or all (default) of the locations with a result are down. Locations that are offline or have no recent result are ignored; when none is left the state is unknown (an open incident stays open until a location reports again)."`
 }
 
 type uptimeCheckFromInput struct {
