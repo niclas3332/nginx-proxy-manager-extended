@@ -327,3 +327,66 @@ func TestMultiLocationPauseAndGrace(t *testing.T) {
 		}
 	})
 }
+
+// TestMultiLocationUnknownIncident: a monitor that is unknown with an open incident keeps it across a restart, and
+// after an edit back to local an OK check closes it with an up event that counts from the real start of the outage.
+func TestMultiLocationUnknownIncident(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+		clock := &fakeClock{t: t0}
+		e := &schedEnv{t: t, ctx: context.Background(), st: st, repo: NewRepo(st, clock.now), clock: clock, sc: &script{t: t, q: map[string][]Outcome{}}}
+		const b = "inst-b"
+		instances := func() []LocationInstance { return []LocationInstance{{ID: b, Name: "B", Ready: true}} }
+		m := schedMonitor("outage", "", 1)
+		m.CheckFrom = CheckFrom{Mode: CheckSelected, Instances: []string{b}}
+		m = e.monitor(m)
+
+		pub := &recPub{}
+		s, w := e.newScheduler(pub, nil)
+		s.setLocations(instances)
+		if err := s.load(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+		s.reportRemote(b, []RemoteResult{{MonitorID: m.ID, At: t0, MS: -1, Error: "timeout"}})
+		e.flush(w)
+		clock.set(t0.Add(50 * time.Minute))
+		s.remoteGone(b)
+		e.flush(w)
+		if got := e.stored(m.ID); got.State != StateUnknown {
+			t.Fatalf("after RemoteGone: %+v", got)
+		}
+		if _, evs := pub.take(); len(evs) != 1 || evs[0].Type != events.MonitorDown {
+			t.Fatalf("events before the restart: %+v", evs)
+		}
+
+		// restart while unknown: the incident stays open and attached
+		clock.set(t0.Add(55 * time.Minute))
+		pub2 := &recPub{}
+		s2, w2 := e.newScheduler(pub2, nil)
+		s2.setLocations(instances)
+		if err := s2.load(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+		incs := e.incidents(m.ID)
+		if len(incs) != 1 || !incs[0].EndedAt.IsZero() || s2.states[m.ID].st.IncidentID != incs[0].ID {
+			t.Fatalf("incident after the restart: %+v %+v", incs, s2.states[m.ID].st)
+		}
+		if calls, _ := pub2.take(); len(calls) != 0 {
+			t.Fatalf("resolves at load: %v", calls)
+		}
+
+		// edit back to local; the OK check closes the incident with the real outage start
+		local := m
+		local.CheckFrom = CheckFrom{Mode: CheckLocal}
+		s2.upsert(local)
+		e.checkAt(s2, w2, t0.Add(time.Hour), m.ID, Outcome{OK: true, MS: 5, StatusCode: 200})
+		if incs := e.incidents(m.ID); !incs[0].EndedAt.Equal(t0.Add(time.Hour)) {
+			t.Fatalf("incident not closed: %+v", incs)
+		}
+		_, evs := pub2.take()
+		if len(evs) != 1 || evs[0].Type != events.MonitorUp || evs[0].Fields["started_at"] != t0.Format(time.RFC3339) ||
+			evs[0].Fields["duration"] != "1h0m0s" {
+			t.Fatalf("up event: %+v", evs)
+		}
+	})
+}

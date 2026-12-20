@@ -46,6 +46,16 @@ type entry struct {
 	locs      map[string]*locState
 	locOrder  []string
 	locsSince time.Time // when the location table was (re)built: load, first sync, pause, resume
+
+	incStart time.Time // start of the open incident (down and up events, reminders); zero without one
+}
+
+// outageStart is the start of the open incident of e, or the state's Since when it is not known.
+func (e *entry) outageStart() time.Time {
+	if !e.incStart.IsZero() {
+		return e.incStart
+	}
+	return e.st.Since
 }
 
 func (e *entry) paused() bool { return !e.m.Enabled || e.hostDisabled }
@@ -181,7 +191,8 @@ func (s *scheduler) load(ctx context.Context) error {
 	attached := map[string]Incident{}
 	for _, m := range list {
 		incs := open[m.ID]
-		if m.State == StateDown && len(incs) > 0 {
+		// a multi-location monitor keeps its incident open while it is unknown (all locations unknown)
+		if (m.State == StateDown || (m.State == StateUnknown && m.CheckFrom.Multi())) && len(incs) > 0 {
 			attached[m.ID], incs = incs[0], incs[1:]
 		}
 		for _, inc := range incs {
@@ -208,7 +219,7 @@ func (s *scheduler) load(ctx context.Context) error {
 		}
 		e := &entry{m: m, st: monitorState{State: m.State, Since: m.StateSince, Failures: m.Failures}, next: s.firstRun(now, m.Interval), lastReminder: now}
 		if inc, ok := attached[m.ID]; ok {
-			e.st.IncidentID, e.st.Notified, e.cause = inc.ID, inc.Notified, inc.Cause
+			e.st.IncidentID, e.st.Notified, e.cause, e.incStart = inc.ID, inc.Notified, inc.Cause, inc.StartedAt
 		}
 		s.syncLocs(e, StateUnknown, now) // memory only: unknown until results arrive (a stored down stays down)
 		s.states[m.ID] = e
@@ -280,7 +291,7 @@ func (s *scheduler) applyPause(e *entry, now time.Time) {
 			r.CloseID = e.st.IncidentID
 			r.Resolve = [][2]string{{downType(e.m), e.m.ID}}
 		}
-		e.st, e.cause = monitorState{State: StatePaused, Since: now}, ""
+		e.st, e.cause, e.incStart = monitorState{State: StatePaused, Since: now}, "", time.Time{}
 		e.syncState()
 		s.resetLocs(e, now)
 		r.Monitor = e.m
@@ -437,14 +448,15 @@ func (s *scheduler) applyLocal(e *entry, o Outcome, at time.Time) Result {
 	}
 	c := s.evaluate(e)
 	if e.unknownHeld(c, at) { // no location result yet: the state stays (a stored down stays down)
-		res := Result{MonitorID: e.m.ID, Time: at, State: StateUp, MS: -1, Error: c.Error}
-		if e.st.State == StateDown {
-			res.State = StateDown
-		}
+		res := heldResult(e, c, at)
 		e.applied, e.lastRes, e.lastOut = e.applied+1, res, c
 		return res
 	}
-	return s.apply(e, c, at)
+	res := s.apply(e, c, at)
+	if c.Unknown {
+		res.State = e.st.State
+	}
+	return res
 }
 
 // endRun marks the end of a check of e. s.mu is held.
@@ -481,7 +493,13 @@ func (s *scheduler) checkNow(ctx context.Context, id string) (Result, Outcome, e
 			if e.paused() {
 				return Result{MonitorID: id, Time: now, OK: o.OK, State: StatePaused, MS: o.MS, StatusCode: o.StatusCode, Error: o.Error}, o, nil
 			}
+			if e.unknownHeld(o, now) { // no location result yet: like the tick, the state stays
+				return heldResult(e, o, now), o, nil
+			}
 			res := s.apply(e, o, now)
+			if o.Unknown {
+				res.State = e.st.State
+			}
 			s.signal()
 			return res, o, nil
 		}
@@ -540,8 +558,10 @@ func (s *scheduler) checkNow(ctx context.Context, id string) (Result, Outcome, e
 func (s *scheduler) apply(e *entry, o Outcome, at time.Time) Result {
 	old := e.st
 	st, tr := step(old, o, e.m.FailureThreshold, at)
-	if e.multi() {
-		st, tr = stepMulti(old, o, at) // the locations count their failures themselves
+	// multi-location monitors (the locations count their failures themselves), and a monitor that is unknown with an
+	// open incident (it was edited back to local meanwhile): the incident is closed or continued, never lost
+	if e.multi() || (old.IncidentID != "" && old.State != StateDown) {
+		st, tr = stepMulti(old, o, e.incStart, at)
 	}
 	id := e.m.ID
 	r := record{}
@@ -554,14 +574,14 @@ func (s *scheduler) apply(e *entry, o Outcome, at time.Time) Result {
 			r.Resolve = [][2]string{{events.MonitorUp, id}}
 			r.Publish = []events.Event{downEvent(e.m, at, o.Error, at)}
 		}
-		r.Open, e.cause = inc, o.Error
+		r.Open, e.cause, e.incStart = inc, o.Error, at
 	case wentUp:
 		r.CloseID = old.IncidentID
 		r.Resolve = [][2]string{{downType(e.m), id}}
 		if old.Notified && e.m.Type != TypeTraffic { // Ruling P18-2: a traffic check only resolves traffic_low
-			r.Publish = []events.Event{upEvent(e.m, old.Since, at)}
+			r.Publish = []events.Event{upEvent(e.m, e.outageStart(), at)}
 		}
-		e.cause = ""
+		e.cause, e.incStart = "", time.Time{}
 	}
 	e.st = st
 	e.syncState()
@@ -620,7 +640,7 @@ func (s *scheduler) flapTick(_ context.Context) {
 		if e.st.Notified {
 			if now.Sub(e.lastReminder) >= reminderEvery {
 				e.lastReminder = now
-				s.queue(record{Monitor: e.m, Publish: []events.Event{reminderEvent(e.m, e.st.Since, e.cause, now)}})
+				s.queue(record{Monitor: e.m, Publish: []events.Event{reminderEvent(e.m, e.outageStart(), e.cause, now)}})
 			}
 			continue
 		}
@@ -631,7 +651,7 @@ func (s *scheduler) flapTick(_ context.Context) {
 		s.queue(record{
 			Monitor: e.m, NotifyID: e.st.IncidentID,
 			Resolve: [][2]string{{events.MonitorUp, e.m.ID}},
-			Publish: []events.Event{downEvent(e.m, e.st.Since, e.cause, now)},
+			Publish: []events.Event{downEvent(e.m, e.outageStart(), e.cause, now)},
 		})
 	}
 }

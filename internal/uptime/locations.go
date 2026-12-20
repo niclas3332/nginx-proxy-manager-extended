@@ -291,7 +291,7 @@ func (s *scheduler) evalIfFlip(e *entry, now time.Time, allowUnknown bool) {
 	if o.Unknown && !allowUnknown {
 		return
 	}
-	if st, _ := stepMulti(e.st, o, now); st.State == e.st.State {
+	if st, _ := stepMulti(e.st, o, e.incStart, now); st.State == e.st.State {
 		return
 	}
 	s.apply(e, o, now)
@@ -300,8 +300,8 @@ func (s *scheduler) evalIfFlip(e *entry, now time.Time, allowUnknown bool) {
 // stepMulti is the overall state machine of a monitor with several locations (threshold 1). Unlike step, an
 // unknown outcome also moves a down monitor to unknown (it must not stay down on data that is gone); the open
 // incident stays open without an up event. From unknown with an open incident, OK closes it (wentUp) and a failure
-// is down again in the same incident.
-func stepMulti(s monitorState, o Outcome, now time.Time) (monitorState, transition) {
+// is down again in the same incident, with Since = incStart (the incident's start; now when it is not known).
+func stepMulti(s monitorState, o Outcome, incStart, now time.Time) (monitorState, transition) {
 	if s.IncidentID == "" || (s.State == StateDown && !o.Unknown) {
 		return step(s, o, 1, now)
 	}
@@ -320,9 +320,16 @@ func stepMulti(s monitorState, o Outcome, now time.Time) (monitorState, transiti
 		s.Failures, s.IncidentID, s.Notified = 0, "", false
 		return s, wentUp
 	}
-	set(StateDown)
-	s.Failures = 1
+	s.State, s.Since, s.Failures = StateDown, now, 1
+	if !incStart.IsZero() {
+		s.Since = incStart
+	}
 	return s, none
+}
+
+// heldResult is the answer of a check whose unknown outcome is held back: the monitor's current state.
+func heldResult(e *entry, o Outcome, at time.Time) Result {
+	return Result{MonitorID: e.m.ID, Time: at, State: e.st.State, MS: -1, Error: o.Error}
 }
 
 // unknownHeld reports whether an unknown outcome of e is held back: no location was up or down since the table was
