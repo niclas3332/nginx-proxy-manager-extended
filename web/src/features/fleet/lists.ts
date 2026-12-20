@@ -14,7 +14,8 @@ import { useSearchParams } from "react-router";
 import { api, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import type { components } from "../../api/schema";
-import type { InstanceRef } from "./instance";
+import { useMe } from "../auth/useMe";
+import type { InstanceRef } from "./context";
 import { mergeTagged, nextCursors, pageSources, refOf, visibleMerged, type ListInstance, type PageEntry, type Tagged } from "./merge";
 
 export { rowKey, type ListInstance, type Tagged } from "./merge";
@@ -63,14 +64,19 @@ type FleetEntry = components["schemas"]["FleetEntryBody"];
 
 /**
  * The instances of the selector (list-fleet-instances). isController = role controller with at least one instance
- * the caller may see; without it the pages show only this instance, as without a fleet. Refetched every 30 s on a
- * controller with instances (state dots), every 60 s on one without, never otherwise (fleet changes refresh it
- * through the fleet key prefix).
+ * the caller may see; without it the pages show only this instance, as without a fleet. Asked only by users with a
+ * grant on all resources (the API answers everyone else with no instances), at most once a minute (no refetch on
+ * window focus); on a controller with instances every 30 s for the state dots, on one without every 60 s, never
+ * otherwise (fleet changes refresh it through the fleet key prefix). loading = asked and not answered yet.
  */
 export function useFleetInstances() {
+  const enabled = useMe().data?.grants?.some((g) => g.kind === "*") ?? false;
   const query = useQuery({
     queryKey: qk.fleetInstances,
     queryFn: async () => unwrap(await api.GET("/api/v1/fleet/instances")),
+    enabled,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
     refetchInterval: (q) => {
       const d = q.state.data;
       if (d?.role !== "controller") return false;
@@ -84,6 +90,7 @@ export function useFleetInstances() {
     const localName = data?.local.name || "This instance";
     return {
       query,
+      loading: enabled && query.isPending,
       isController: data?.role === "controller" && instances.length > 0,
       localName,
       instances,
@@ -94,7 +101,7 @@ export function useFleetInstances() {
     };
     // query is a new object on every render; data and status are what the result depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data, query.status]);
+  }, [data, query.status, enabled]);
 }
 
 /** Value of the instance selector: all, local (this instance) or an instance ID. */
@@ -102,16 +109,16 @@ export type Selection = "all" | "local" | (string & {});
 
 /**
  * The selection of the instance selector, kept in the URL (?instance=, never in storage). Absent or unknown = all;
- * without a controller role always all. pending = the URL names an instance, but the instance list is still loading
- * (pages wait instead of showing the wrong instance). set writes the URL with replace.
+ * without a controller role always all. pending = the instance list is still loading (the list hooks wait instead of
+ * fetching this instance first and the merged list right after). set writes the URL with replace.
  */
 export function useSelection(): { value: Selection; pending: boolean; set: (v: Selection) => void } {
   const [params, setParams] = useSearchParams();
   const fleet = useFleetInstances();
   const raw = params.get("instance") ?? "";
-  const pending = raw !== "" && fleet.query.isPending;
+  const pending = fleet.loading;
   let value: Selection = "all";
-  if (pending) value = raw;
+  if (pending && raw !== "") value = raw;
   else if (fleet.isController && (raw === "local" || fleet.find(raw))) value = raw;
   const set = useCallback(
     (v: Selection) =>
@@ -197,6 +204,7 @@ export function useMergedList<T, K extends QueryKey = QueryKey>(o: {
     ? { queryKey: fleetKey, queryFn: fleetFn, select: selectItems<T>, refetchInterval: 10_000, enabled }
     : { ...o.local, select: tagLocal, enabled };
   const query = useQuery(options as unknown as UseQueryOptions<unknown, Error, Tagged<T>[], QueryKey>);
+  // Second observer of the same query (same key and function, so one fetch): it selects the instance states.
   const states = useQuery({
     queryKey: fleetKey,
     queryFn: fleetFn,
@@ -262,6 +270,7 @@ export function useLiveFleet<T>(
         enabled,
       };
   const result = useQuery(options as unknown as UseQueryOptions<unknown, Error, Tagged<T>[], QueryKey>);
+  // Second observer of the same query (same key and function, so one fetch): it selects the instance states.
   const states = useQuery({
     queryKey: fleetKey,
     queryFn: fleetFn,

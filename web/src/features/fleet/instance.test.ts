@@ -60,3 +60,8 @@ describe("bannerLines", () => {
     ).toEqual(["alpha: data from 3 minutes ago."]);
   });
 });
+
+test("pathInstance ignores a malformed escape", () => {
+  expect(pathInstance("/i/%zz/hosts/1")).toBeNull();
+  expect(pathInstance("/i/a%2Fb/hosts/1")).toBe("a/b");
+});

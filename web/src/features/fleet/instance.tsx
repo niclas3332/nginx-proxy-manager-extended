@@ -2,7 +2,7 @@
 // fleet proxy of this controller. Detail pages of another instance live under /i/<id>/…; list pages read the
 // selector (?instance=).
 import type { Client } from "openapi-fetch";
-import { createContext, useCallback, useContext, type ReactNode } from "react";
+import { useCallback, type ReactNode } from "react";
 import { Outlet, useParams } from "react-router";
 import { clientFor, instanceBase } from "../../api/client";
 import { queryClient } from "../../api/queryClient";
@@ -10,24 +10,17 @@ import type { paths } from "../../api/schema";
 import { NotFoundPage } from "../../components/RouteError";
 import { Badge } from "../../components/ui/badge";
 import { Skeleton } from "../../components/ui/skeleton";
+import { InstanceContext, useInstance, type InstanceRef } from "./context";
 import { useFleetInstances, type SelectorInstance } from "./lists";
 import { stateLabel, stateTone } from "./model";
 
 export { selectionRef, useSelection, type Selection } from "./lists";
 
-/** null = this instance, else the ID of another fleet instance. */
-export type InstanceRef = string | null;
-
-const InstanceContext = createContext<InstanceRef>(null);
+export { useInstance, type InstanceRef } from "./context";
 
 /** Gives its children an instance: hooks below it (useApi, useInstance, useCan, useInstancePath) work on it. */
 export function InstanceProvider({ value, children }: { value: InstanceRef; children: ReactNode }) {
   return <InstanceContext.Provider value={value}>{children}</InstanceContext.Provider>;
-}
-
-/** The instance of the surrounding InstanceProvider; null (this instance) outside of one. */
-export function useInstance(): InstanceRef {
-  return useContext(InstanceContext);
 }
 
 /** The API client of the current instance (the global api for this instance). */
@@ -70,7 +63,13 @@ export function instanceUrl(instance: InstanceRef, apiPath: string): string {
 /** The instance of a /i/<id>/… page path, null on other paths. */
 export function pathInstance(pathname: string): string | null {
   const m = /^\/i\/([^/]+)\//.exec(pathname);
-  return m ? decodeURIComponent(m[1]) : null;
+  if (!m) return null;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    // A malformed escape (/i/%zz/…) names no instance; the route then answers "page not found".
+    return null;
+  }
 }
 
 function InstanceHeader({ inst, uiURL }: { inst: SelectorInstance; uiURL: string }) {
@@ -111,7 +110,7 @@ function InstanceHeader({ inst, uiURL }: { inst: SelectorInstance; uiURL: string
 export function InstanceScope() {
   const { instance = "" } = useParams();
   const fleet = useFleetInstances();
-  if (fleet.query.isPending) {
+  if (fleet.loading) {
     return (
       <div role="status" aria-label="Loading">
         <Skeleton className="h-4 w-48" />

@@ -1,5 +1,5 @@
 import createClient, { type Client, type Middleware } from "openapi-fetch";
-import type { InstanceRef } from "../features/fleet/instance";
+import type { InstanceRef } from "../features/fleet/context";
 import type { paths } from "./schema";
 
 /** RFC 9457 problem details as the API sends them (application/problem+json). */

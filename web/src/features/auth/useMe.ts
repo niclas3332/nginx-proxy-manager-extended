@@ -5,7 +5,7 @@ import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
 import { can, type ResourceKind } from "../../lib/grants";
-import { useInstance } from "../fleet/instance";
+import { useInstance } from "../fleet/context";
 
 export type Me = components["schemas"]["MeOutputBody"];
 
