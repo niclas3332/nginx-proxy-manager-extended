@@ -15,13 +15,17 @@ import { cn } from "../../lib/cn";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useInstance } from "../fleet/instance";
+import { useFleetInstances } from "../fleet/lists";
 import type { Host } from "../hosts/api";
 import { saveMonitor } from "./api";
+import { CheckFromField, DownRuleField } from "./CheckFromField";
 import {
+  canCheckFrom,
   defaultValues,
   expectedStatusError,
   headersError,
   icmpNote,
+  maxLocations,
   monitorInput,
   toForm,
   typeDefaults,
@@ -65,6 +69,7 @@ const apiFields: Record<string, FieldPath<V>> = {
   "passive.error_rate_percent": "passive.errorRatePercent",
   "passive.min_requests": "passive.minRequests",
   "passive.window_minutes": "passive.windowMinutes",
+  down_rule: "downRule",
 };
 
 function mapProblem(p: Problem): { fields: { name: FieldPath<V>; message: string }[]; alert: Problem | null } {
@@ -72,8 +77,8 @@ function mapProblem(p: Problem): { fields: { name: FieldPath<V>; message: string
   const fields: { name: FieldPath<V>; message: string }[] = [];
   let other = false;
   for (const [k, message] of Object.entries(fieldErrors(p))) {
-    // http.headers[2].value → the header list
-    const name = apiFields[k.startsWith("http.headers[") ? "http.headers" : k];
+    // http.headers[2].value → the header list; check_from.instances[1] → Check from
+    const name = k.startsWith("check_from") ? "checkFrom" : apiFields[k.startsWith("http.headers[") ? "http.headers" : k];
     if (name) fields.push({ name, message });
     else other = true;
   }
@@ -174,6 +179,7 @@ export function MonitorForm({
   onSaved: (m: Monitor) => void;
 }) {
   const inst = useInstance();
+  const fleet = useFleetInstances();
   const form = useForm<V>({ defaultValues: monitor ? toForm(monitor) : defaultValues(), shouldFocusError: false });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
@@ -185,10 +191,14 @@ export function MonitorForm({
   const err = (name: FieldPath<V>) => form.getFieldState(name, form.formState).error?.message;
   const managed = Boolean(monitor?.managed);
   const follows = `Follows the host ${hostName ?? ""}`.trim() + ".";
-  const [type, method, keyword, basicUser, basicStored] = useWatch({
+  const [type, method, keyword, basicUser, basicStored, checkFromMode] = useWatch({
     control: form.control,
-    name: ["type", "http.method", "http.keyword", "http.basicUser", "http.basicStored"],
+    name: ["type", "http.method", "http.keyword", "http.basicUser", "http.basicStored", "checkFrom.mode"],
   });
+  // Checks from several instances: monitors of this controller (also one that already has them while the fleet list
+  // is not loaded), never of another instance, never default checks, passive or traffic checks.
+  const showLocations =
+    inst === null && !managed && canCheckFrom(type) && (fleet.isController || (monitor?.check_from?.mode ?? "local") !== "local");
   const headers = useFieldArray({ control: form.control, name: "http.headers" });
   const headerRows = useWatch({ control: form.control, name: "http.headers" });
 
@@ -686,6 +696,30 @@ export function MonitorForm({
               />
             </FormField>
           </div>
+        </Section>
+      )}
+
+      {showLocations && (
+        <Section title="Locations" description="Where the check runs. Checks from several instances tell an outage of the target from a problem of one network.">
+          <Controller
+            control={form.control}
+            name="checkFrom"
+            rules={{
+              validate: (v, all) => {
+                if (!canCheckFrom(all.type) || v.mode !== "selected") return true;
+                if (v.instances.length === 0) return "Tick at least one instance.";
+                return v.instances.length <= maxLocations || `Tick at most ${maxLocations} instances.`;
+              },
+            }}
+            render={({ field }) => <CheckFromField value={field.value} onChange={field.onChange} error={err("checkFrom")} />}
+          />
+          {checkFromMode !== "local" && (
+            <Controller
+              control={form.control}
+              name="downRule"
+              render={({ field }) => <DownRuleField value={field.value} onChange={field.onChange} />}
+            />
+          )}
         </Section>
       )}
 

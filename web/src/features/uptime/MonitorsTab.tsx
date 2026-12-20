@@ -22,7 +22,7 @@ import { NewOnInstanceButton } from "../fleet/RunsOn";
 import { hostsQuery, type Host } from "../hosts/api";
 import { qk } from "../../api/keys";
 import { monitorsQuery, useUptimeSettings, type UptimeSettings } from "./api";
-import { formatUptime, icmpNote, icmpNoteFor, isPaused, monitorTypes, targetOf, typeLabels, type Monitor, type MonitorType } from "./model";
+import { formatUptime, icmpNote, icmpNoteFor, isPaused, locationCount, monitorTypes, targetOf, typeLabels, type Monitor, type MonitorType } from "./model";
 import { StateBadge } from "./StateBadge";
 import { UptimeBars } from "./UptimeBars";
 
@@ -153,6 +153,7 @@ function MonitorsTable({
             ) : (
               <span className="truncate font-mono text-[11.5px]">{targetOf(m)}</span>
             )}
+            {(m.locations ?? []).length > 0 && <span className="whitespace-nowrap">{locationCount((m.locations ?? []).length)}</span>}
           </span>
         </TD>
         {showInstance && (

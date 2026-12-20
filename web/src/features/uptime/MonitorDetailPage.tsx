@@ -34,6 +34,7 @@ import {
   type UptimeResult,
 } from "./api";
 import { IncidentList } from "./IncidentsTab";
+import { LocationsCard } from "./LocationsCard";
 import { formatUptime, targetOf, typeLabels, type Monitor } from "./model";
 import { IcmpBanner } from "./MonitorsTab";
 import { StateBadge, stateLabel } from "./StateBadge";
@@ -504,6 +505,7 @@ function Details({ m }: { m: Monitor }) {
         <ResponseChart m={m} />
         <DetailsCard m={m} hostName={hostName} />
       </div>
+      <LocationsCard m={m} />
       <RecentResults id={m.id} />
       <section className="space-y-3">
         <h2 className="text-[15px] font-semibold">Incidents</h2>

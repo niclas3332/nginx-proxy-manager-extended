@@ -1,4 +1,4 @@
-import { ExternalLink, Gauge, Lock } from "lucide-react";
+import { CloudOff, ExternalLink, Gauge, Lock } from "lucide-react";
 import { useState } from "react";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryState } from "../../components/QueryState";
@@ -40,6 +40,27 @@ function HostCell({ page, hosts }: { page: Tagged<StatusPage>; hosts: Map<string
       <ExternalLink className="size-3.5 shrink-0" aria-hidden />
       <span className="sr-only"> (opens in a new tab)</span>
     </a>
+  );
+}
+
+/** Count of the page's monitors; remote entries the fleet controller has a problem with are counted apart. */
+function MonitorsCell({ page }: { page: StatusPage }) {
+  const list = page.monitors ?? [];
+  const remote = list.filter((m) => m.instance || m.instance_name).length;
+  const problems = list.filter((m) => m.error).length;
+  return (
+    <span className="flex flex-col gap-0.5">
+      <span className="tabular-nums">
+        {list.length}
+        {remote > 0 && <span className="text-muted"> · {remote} from other instances</span>}
+      </span>
+      {problems > 0 && (
+        <span className="inline-flex items-center gap-1 text-xs text-warn">
+          <CloudOff className="size-3.5 shrink-0" aria-hidden />
+          {problems === 1 ? "1 cannot be updated" : `${problems} cannot be updated`}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -126,7 +147,9 @@ export function StatusPagesTab({ adding, onAddingChange }: { adding: boolean; on
                     <TD className="max-w-40 sm:max-w-72">
                       <HostCell page={p} hosts={hostMap} />
                     </TD>
-                    <TD className="hidden text-[13px] tabular-nums sm:table-cell">{(p.monitors ?? []).length}</TD>
+                    <TD className="hidden text-[13px] sm:table-cell">
+                      <MonitorsCell page={p} />
+                    </TD>
                     <TD className="hidden text-[13px] whitespace-nowrap md:table-cell">
                       <span title={formatDateTime(p.updated_at)}>{formatRelative(p.updated_at)}</span>
                     </TD>

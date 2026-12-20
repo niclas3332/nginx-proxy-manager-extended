@@ -191,13 +191,15 @@ type ListResult<T> = { query: UseQueryResult<Tagged<T>[]>; instances: ListInstan
  * A list of every instance. Not a controller: the local query exactly as before (same key and cache, rows tagged
  * with this instance), instances null. Controller: get-fleet-list of the selection under key
  * [...local.queryKey, "fleet", selection], refetched every 10 s; items of every entry with a body, instances = the
- * state of every entry (for InstanceBanners). local must not set enabled or select (pass enabled here).
+ * state of every entry (for InstanceBanners). local must not set enabled or select (pass enabled here). selection
+ * replaces the page's selection (a picker that lists every instance).
  */
 export function useMergedList<T, K extends QueryKey = QueryKey>(o: {
   op: CachedOpId;
   local: UseQueryOptions<T[], Error, T[], K>;
   pick: (body: unknown) => T[];
   enabled?: boolean;
+  selection?: Selection;
 }): ListResult<T> {
   const fleet = useFleetInstances();
   const sel = useSelection();
@@ -208,10 +210,11 @@ export function useMergedList<T, K extends QueryKey = QueryKey>(o: {
     (items: T[]) => items.map((x) => ({ ...x, _instance: null, _instanceName: localName })),
     [localName],
   );
-  const fleetKey = [...o.local.queryKey, "fleet", sel.value];
+  const selected = o.selection ?? sel.value;
+  const fleetKey = [...o.local.queryKey, "fleet", selected];
   const { op, pick } = o;
   const fleetFn = async ({ signal }: { signal: AbortSignal }): Promise<Merged<T>> => {
-    const query = sel.value === "all" ? {} : { instance: sel.value };
+    const query = selected === "all" ? {} : { instance: selected };
     const body = unwrap(await api.GET("/api/v1/fleet/lists/{operation}", { params: { path: { operation: op }, query }, signal }));
     return toMerged(body, pick);
   };

@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, CloudOff, Trash2, X } from "lucide-react";
 import { useId, useMemo, useState } from "react";
 import { Controller, useFieldArray, useForm, useWatch, type UseFormReturn } from "react-hook-form";
 import { Link } from "react-router";
@@ -22,11 +22,20 @@ import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import type { Host } from "../hosts/api";
 import { useCan } from "../auth/useMe";
-import { useInstance, useInstancePath } from "../fleet/instance";
-import type { Tagged } from "../fleet/lists";
+import { useInstance, useInstancePath, type InstanceRef } from "../fleet/instance";
+import { useFleetInstances, useMergedList, type ListInstance, type Tagged } from "../fleet/lists";
 import { RunsOnBody } from "../fleet/listUtil";
-import { saveStatusPage, useDeleteStatusPage, useMonitors, useStatusPage, type PublicPage, type StatusPage, type StatusPageInput } from "./api";
-import { formatDuration, formatUptime, isPaused, type Monitor } from "./model";
+import { monitorsQuery, saveStatusPage, useDeleteStatusPage, useStatusPage, type PublicPage, type StatusPage, type StatusPageInput } from "./api";
+import { entryInstance, entryMonitorInstance, formatDuration, formatUptime, isPaused, remoteEntryNote, type Monitor } from "./model";
+
+/**
+ * One monitor of the page. instance and the names are empty for a monitor of the page's own instance; a remote entry
+ * names its instance relative to the page (an instance ID, or controller) or, before the fleet controller resolved
+ * it, by names only.
+ */
+type Entry = { monitorId: string; label: string; instance: string; instanceName: string; monitorName: string };
+
+type StoredEntry = NonNullable<StatusPage["monitors"]>[number];
 
 type Values = {
   name: string;
@@ -36,7 +45,7 @@ type Values = {
   description: string;
   historyDays: "30" | "60" | "90";
   hidePaused: boolean;
-  monitors: { monitorId: string; label: string }[];
+  monitors: Entry[];
 };
 
 const draft = "draft";
@@ -55,8 +64,29 @@ const toValues = (p?: StatusPage): Values => ({
   description: p?.description ?? "",
   historyDays: String(p?.history_days ?? 90) as Values["historyDays"],
   hidePaused: p?.hide_paused ?? false,
-  monitors: (p?.monitors ?? []).map((m) => ({ monitorId: m.monitor_id, label: m.label })),
+  monitors: (p?.monitors ?? []).map((m) => ({
+    monitorId: m.monitor_id,
+    label: m.label,
+    instance: m.instance ?? "",
+    instanceName: m.instance_name ?? "",
+    monitorName: m.monitor_name ?? "",
+  })),
 });
+
+const isRemote = (e: Entry) => e.instance !== "" || e.instanceName !== "";
+
+/** Body of one entry: a local entry by its ID; a remote one with every identity field it has. */
+function entryBody(e: Entry): NonNullable<StatusPageInput["monitors"]>[number] {
+  const label = e.label.trim();
+  if (!isRemote(e)) return { monitor_id: e.monitorId, label };
+  return {
+    ...(e.instance && { instance: e.instance }),
+    ...(e.instanceName && { instance_name: e.instanceName }),
+    ...(e.monitorId && { monitor_id: e.monitorId }),
+    ...(e.monitorName && { monitor_name: e.monitorName }),
+    label,
+  };
+}
 
 const toBody = (v: Values): StatusPageInput => ({
   name: v.name.trim(),
@@ -65,7 +95,7 @@ const toBody = (v: Values): StatusPageInput => ({
   description: v.description,
   history_days: Number(v.historyDays) as StatusPageInput["history_days"],
   hide_paused: v.hidePaused,
-  monitors: v.monitors.map((m) => ({ monitor_id: m.monitorId, label: m.label.trim() })),
+  monitors: v.monitors.map(entryBody),
 });
 
 type Placed = { fields: Partial<Record<"name" | "hostId" | "title" | "description" | "historyDays" | "monitors", string>>; alert: Problem | null };
@@ -88,7 +118,7 @@ function placeErrors(p: Problem, v: Values, names: Map<string, string>): Placed 
     if (apiFields[k]) fields[apiFields[k]] ??= msg;
     else if (m) {
       const row = m[1] !== undefined ? v.monitors[Number(m[1])] : undefined;
-      fields.monitors ??= row ? `${row.label || names.get(row.monitorId) || row.monitorId}: ${msg}` : msg;
+      fields.monitors ??= row ? `${row.label || names.get(row.monitorId) || row.monitorName || row.monitorId}: ${msg}` : msg;
     } else other = true;
   }
   const placed = Object.keys(fields).length > 0;
@@ -101,30 +131,89 @@ function placeErrors(p: Problem, v: Values, names: Map<string, string>): Placed 
 const required = (what: string) => (v: string) => v.trim() !== "" || `Enter ${what}.`;
 const max = (n: number) => (v: string) => [...v].length <= n || `Use at most ${n} characters.`;
 
-/** Monitors in display order with their public labels; up/down buttons change the order. */
+/** Key of a monitor over all instances (refs as on the controller). */
+const monitorKey = (ref: InstanceRef, id: string) => `${ref ?? "local"}:${id}`;
+
+/** The stored copy of an entry (fetched_at, error of the fleet controller), matched by its IDs or its names. */
+function storedEntry(stored: StoredEntry[], e: Entry): StoredEntry | undefined {
+  return stored.find(
+    (s) =>
+      (e.instance !== "" && e.monitorId !== "" && s.instance === e.instance && s.monitor_id === e.monitorId) ||
+      (e.instanceName !== "" && e.monitorName !== "" && s.instance_name === e.instanceName && s.monitor_name === e.monitorName),
+  );
+}
+
+const instanceStateNote: Partial<Record<ListInstance["state"], string>> = {
+  offline: " (offline)",
+  version_mismatch: " (other npme version)",
+};
+
+/**
+ * Monitors in display order with their public labels; up/down buttons change the order. On a fleet controller the
+ * picker lists the monitors of every instance, grouped by instance; a monitor of another instance than the page's
+ * becomes a remote entry that the fleet controller feeds.
+ */
 function MonitorPicker({
   form,
   monitors,
+  instances,
+  stored,
   error,
 }: {
   form: UseFormReturn<Values>;
-  monitors: Monitor[] | undefined;
+  /** Monitors of every instance (on a controller), else of this instance. */
+  monitors: Tagged<Monitor>[] | undefined;
+  /** State of every instance of the merged list; null outside a controller. */
+  instances: ListInstance[] | null;
+  /** Entries of the saved page, for the state of remote entries. */
+  stored: StoredEntry[];
   error: string | undefined;
 }) {
   const addId = useId();
+  const inst = useInstance();
+  const fleet = useFleetInstances();
   const [showPaused, setShowPaused] = useState(false);
   const { fields, append, remove, move } = useFieldArray({
     control: form.control,
     name: "monitors",
     rules: { validate: (v) => v.length > 0 || "Add at least one monitor." },
   });
-  const byId = useMemo(() => new Map((monitors ?? []).map((m) => [m.id, m])), [monitors]);
-  const chosen = new Set(fields.map((f) => f.monitorId));
-  // Paused monitors are offered only on request; chosen ones stay in the list above, marked paused.
+  const byKey = useMemo(() => new Map((monitors ?? []).map((m) => [monitorKey(m._instance, m.id), m])), [monitors]);
+  const states = useMemo(() => new Map((instances ?? []).map((i) => [i.ref ?? "local", i.state])), [instances]);
+  /** The instance holding an entry's monitor; undefined = not in the lists here (names only, or no controller). */
+  const refOf = (e: Entry): InstanceRef | undefined => {
+    if (!isRemote(e)) return inst;
+    if (!fleet.isController || e.instance === "") return undefined;
+    return entryMonitorInstance(inst, e.instance);
+  };
+  const chosen = new Set(
+    fields.flatMap((f) => {
+      const ref = refOf(f);
+      return ref === undefined ? [] : [monitorKey(ref, f.monitorId)];
+    }),
+  );
+  const own = (m: Tagged<Monitor>) => m._instance === inst;
+  const groupOf = (m: Tagged<Monitor>) => `${m._instanceName}${instanceStateNote[states.get(m._instance ?? "local") ?? "online"] ?? ""}`;
+  // Paused monitors are offered only on request; chosen ones stay in the list above, marked paused. The page's own
+  // instance comes first.
   const options = (monitors ?? [])
-    .filter((m) => !chosen.has(m.id) && (showPaused || !isPaused(m)))
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((m) => ({ value: m.id, label: isPaused(m) ? `${m.name} (paused)` : m.name }));
+    .filter((m) => !chosen.has(monitorKey(m._instance, m.id)) && (showPaused || !isPaused(m)))
+    .sort((a, b) => Number(own(b)) - Number(own(a)) || a._instanceName.localeCompare(b._instanceName) || a.name.localeCompare(b.name))
+    .map((m) => ({
+      value: monitorKey(m._instance, m.id),
+      label: isPaused(m) ? `${m.name} (paused)` : m.name,
+      group: fleet.isController ? groupOf(m) : undefined,
+    }));
+  const add = (key: string) => {
+    const m = byKey.get(key);
+    if (!m) return;
+    const instance = entryInstance(inst, m._instance);
+    append(
+      instance === undefined
+        ? { monitorId: m.id, label: m.name, instance: "", instanceName: "", monitorName: "" }
+        : { monitorId: m.id, label: m.name, instance, instanceName: m._instanceName, monitorName: m.name },
+    );
+  };
   return (
     <fieldset className="min-w-0" aria-describedby={`${addId}-help`}>
       <legend className="mb-1.5 text-sm font-medium">
@@ -136,8 +225,14 @@ function MonitorPicker({
       {fields.length > 0 && (
         <ol className="mb-2 divide-y divide-line rounded-lg border border-line">
           {fields.map((f, i) => {
-            const m = byId.get(f.monitorId);
-            const name = m?.name ?? f.monitorId;
+            const ref = refOf(f);
+            const m = ref === undefined ? undefined : byKey.get(monitorKey(ref, f.monitorId));
+            const remote = isRemote(f);
+            const name = m?.name ?? (f.monitorName || f.monitorId);
+            // The instance name: the entry's own for remote entries (kept up to date by the fleet controller).
+            const instName = remote ? f.instanceName || (ref !== undefined ? fleet.nameOf(ref) : f.instance) : fleet.nameOf(inst);
+            const note = remote ? remoteEntryNote(storedEntry(stored, f) ?? {}, instName) : null;
+            const where = fleet.isController || remote ? ` on ${instName}` : "";
             return (
               <li key={f.id} className="flex items-center gap-2 px-2.5 py-2">
                 <span className="w-5 shrink-0 text-right text-xs text-muted tabular-nums">{i + 1}</span>
@@ -150,8 +245,14 @@ function MonitorPicker({
                     {...form.register(`monitors.${i}.label`, { validate: max(100) })}
                   />
                   <p className="mt-0.5 truncate text-xs text-muted">
-                    {m ? `Monitor: ${m.name}${isPaused(m) ? " · paused" : ""}` : "Monitor not found"}
+                    {m || remote ? `Monitor: ${name}${where}${m && isPaused(m) ? " · paused" : ""}` : "Monitor not found"}
                   </p>
+                  {note && (
+                    <p className={cn("mt-0.5 flex items-start gap-1 text-xs break-words", note.problem ? "text-warn" : "text-muted")}>
+                      {note.problem && <CloudOff className="mt-px size-3.5 shrink-0" aria-hidden />}
+                      <span className="min-w-0">{note.text}</span>
+                    </p>
+                  )}
                 </div>
                 <Button variant="ghost" size="icon" className="size-8" aria-label={`Move ${name} up`} disabled={i === 0} onClick={() => move(i, i - 1)}>
                   <ArrowUp aria-hidden />
@@ -183,7 +284,7 @@ function MonitorPicker({
           <Select
             key={fields.length}
             value={undefined}
-            onValueChange={(id) => append({ monitorId: id, label: byId.get(id)?.name ?? "" })}
+            onValueChange={add}
             options={options}
             placeholder={options.length === 0 ? (showPaused ? "No more monitors" : "No more active monitors") : "Add a monitor…"}
             disabled={options.length === 0}
@@ -200,7 +301,8 @@ function MonitorPicker({
       )}
       {error && <p className="mt-1.5 text-[13px] text-danger">{error}</p>}
       <p id={`${addId}-help`} className="mt-1.5 text-[13px] text-muted">
-        Visitors see only the label, the state and the uptime, never targets or errors. 1 to 50 monitors.
+        Visitors see only the label, the state and the uptime, never targets, instances or errors. 1 to 50 monitors.
+        {fleet.isController && " The fleet controller fetches the data of monitors on other instances every minute."}
       </p>
     </fieldset>
   );
@@ -330,7 +432,13 @@ function StatusPageForm({
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
   const guard = useStaleGuard(form, page?.updated_at, () => toValues(page), pending);
-  const monitors = useMonitors();
+  // The monitors of every instance (not only the selected one): a page can list monitors of other instances.
+  const { query: monitors, instances } = useMergedList({
+    op: "list-uptime-monitors",
+    local: monitorsQuery,
+    pick: (b) => (b as { monitors?: Monitor[] | null }).monitors ?? [],
+    selection: "all",
+  });
   const del = useDeleteStatusPage();
   const hostId = useWatch({ control: form.control, name: "hostId" });
   const names = useMemo(() => new Map((monitors.data ?? []).map((m) => [m.id, m.name])), [monitors.data]);
@@ -421,7 +529,13 @@ function StatusPageForm({
           name="hidePaused"
           render={({ field }) => <HidePausedRow checked={field.value} onChange={field.onChange} />}
         />
-        <MonitorPicker form={form} monitors={monitors.data} error={form.formState.errors.monitors?.root?.message ?? form.formState.errors.monitors?.message ?? err("monitors")} />
+        <MonitorPicker
+          form={form}
+          monitors={monitors.data}
+          instances={instances}
+          stored={page?.monitors ?? []}
+          error={form.formState.errors.monitors?.root?.message ?? form.formState.errors.monitors?.message ?? err("monitors")}
+        />
       </fieldset>
       {id && <Preview id={id} />}
       <ProblemAlert problem={placed?.alert ?? null} fields={[]} />

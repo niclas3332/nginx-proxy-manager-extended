@@ -1,4 +1,6 @@
 import type { components } from "../../api/schema";
+import { formatDateTime, formatRelative } from "../../lib/format";
+import type { InstanceRef } from "../fleet/context";
 
 export type Monitor = components["schemas"]["UptimeMonitorBody"];
 export type MonitorInput = components["schemas"]["UptimeMonitorInputBody"];
@@ -6,6 +8,18 @@ export type MonitorType = Monitor["type"];
 export type UptimeState = "pending" | "up" | "down" | "unknown" | "paused";
 
 export const monitorTypes: MonitorType[] = ["http", "tcp", "ping", "cert", "passive", "traffic"];
+
+export type CheckFromMode = "local" | "selected" | "all";
+export type DownRule = Monitor["down_rule"];
+export type MonitorLocation = components["schemas"]["UptimeLocationBody"];
+
+/** Types that can check from other instances of the fleet (never passive, traffic or default checks). */
+export function canCheckFrom(t: MonitorType): boolean {
+  return t === "http" || t === "tcp" || t === "ping" || t === "cert";
+}
+
+/** At most 20 instances plus this one (local). */
+export const maxLocations = 21;
 
 /**
  * One request header row of an HTTP monitor. For a stored secret header `value` is empty and `stored` is true: an
@@ -45,6 +59,9 @@ export type MonitorFormValues = {
   cert: { host: string; port: number; serverName: string; days: number; verify: boolean };
   passive: { errorRatePercent: number; minRequests: number; windowMinutes: number };
   traffic: { minPercent: number; minBaseline: number };
+  /** Where the checks run; instances (with selected) are instance IDs, local = this instance (the controller). */
+  checkFrom: { mode: CheckFromMode; instances: string[] };
+  downRule: DownRule;
 };
 
 /** Interval, timeout and failure threshold the server uses for a type when they are left out (Ruling 3). */
@@ -118,6 +135,8 @@ export function defaultValues(t: MonitorType = "http"): MonitorFormValues {
     cert: { host: "", port: 443, serverName: "", days: 14, verify: true },
     passive: { errorRatePercent: 50, minRequests: 10, windowMinutes: 5 },
     traffic: { minPercent: 20, minBaseline: 100 },
+    checkFrom: { mode: "local", instances: [] },
+    downRule: "all",
   };
 }
 
@@ -155,7 +174,16 @@ export function toForm(m: Monitor): MonitorFormValues {
     v.passive = { errorRatePercent: m.passive.error_rate_percent, minRequests: m.passive.min_requests, windowMinutes: m.passive.window_minutes };
   }
   if (m.traffic) v.traffic = { minPercent: m.traffic.min_percent ?? 20, minBaseline: m.traffic.min_baseline ?? 100 };
+  v.checkFrom = { mode: m.check_from?.mode ?? "local", instances: m.check_from?.instances ?? [] };
+  v.downRule = m.down_rule ?? "all";
   return v;
+}
+
+/** check_from and down_rule of the body: only for types that can check from other instances and not this instance only. */
+function locationsInput(v: MonitorFormValues): Pick<MonitorInput, "check_from" | "down_rule"> {
+  if (!canCheckFrom(v.type) || v.checkFrom.mode === "local") return {};
+  const { mode, instances } = v.checkFrom;
+  return { check_from: mode === "selected" ? { mode, instances } : { mode }, down_rule: v.downRule };
 }
 
 /**
@@ -172,6 +200,7 @@ export function monitorInput(v: MonitorFormValues): MonitorInput {
     failure_threshold: v.threshold,
     severity: v.severity,
     enabled: v.enabled,
+    ...locationsInput(v),
   };
   switch (v.type) {
     case "http": {
@@ -315,4 +344,113 @@ export function formatDuration(seconds: number): string {
   if (h < 24) return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
   const d = Math.floor(h / 24);
   return h % 24 ? `${d} d ${h % 24} h` : `${d} d`;
+}
+
+/** Down rule choices of a monitor that checks from several locations. */
+export const downRules: { value: DownRule; title: string; description: string }[] = [
+  { value: "all", title: "All locations fail", description: "Down only when every location fails." },
+  { value: "majority", title: "Most locations fail", description: "Down when more than half of the locations fail." },
+  { value: "any", title: "Any location fails", description: "Down as soon as one location fails." },
+];
+
+/** One sentence for a down rule, for the Locations card. */
+export function downRuleText(r: DownRule): string {
+  return downRules.find((d) => d.value === r)?.description ?? downRules[0].description;
+}
+
+/** "3 locations", "1 location". */
+export function locationCount(n: number): string {
+  return n === 1 ? "1 location" : `${n} locations`;
+}
+
+/**
+ * Why an instance does not run a check (the server's skip texts, internal/fleet/probes.go) in short plain words; other
+ * errors (timeout, HTTP 503, …) stay as they are.
+ */
+const locationReasons: Record<string, string> = {
+  "The controller's rights on this instance do not include uptime:write.":
+    "Not checked here: the controller's rights on this instance do not include uptime:write.",
+  "This instance runs an npme version that does not check for other instances.":
+    "Not checked here: this instance runs an older npme version.",
+  "The controller's rights on this instance could not be read; trying again at the next sync.":
+    "Not checked yet: the controller could not read its rights on this instance and tries again at the next sync.",
+  "This instance has not taken the check yet.": "Not checked yet: the instance has not taken the check.",
+};
+
+/** The error text of a location; an unknown location without one gets the reason in words. */
+export function locationError(l: Pick<MonitorLocation, "state" | "last_error">): string {
+  if (l.last_error) return locationReasons[l.last_error] ?? l.last_error;
+  if (l.state === "unknown") return "No recent result: the instance is offline, runs another version or has not reported yet.";
+  return "";
+}
+
+/**
+ * The instance value of a status page entry: relative to the page's instance (refs as on the controller: null = the
+ * controller). A monitor of the page's own instance is a local entry (undefined); the controller's monitor on a page of
+ * another instance is "controller"; any other instance is its ID.
+ */
+export function entryInstance(page: InstanceRef, monitor: InstanceRef): string | undefined {
+  if (page === monitor) return undefined;
+  return monitor === null ? "controller" : monitor;
+}
+
+/** The reverse of entryInstance: the controller's ref of the instance that holds an entry's monitor. */
+export function entryMonitorInstance(page: InstanceRef, instance: string | undefined): InstanceRef {
+  if (!instance) return page;
+  return instance === "controller" ? null : instance;
+}
+
+const clockFmt = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
+
+/** "12:03" on the same local day as now, else "16 Dec 2026, 12:03". */
+function clock(iso: string, now: number): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "–";
+  return d.toDateString() === new Date(now).toDateString() ? clockFmt.format(d) : formatDateTime(d.getTime());
+}
+
+/**
+ * State of a remote status page entry in plain words: the fleet controller's last problem with it (error codes of
+ * internal/fleet/statusfeed.go) and how old its data is. problem false = fed fine (or not fed yet).
+ */
+export function remoteEntryNote(
+  e: { error?: string; fetched_at?: string },
+  instanceName: string,
+  now: number = Date.now(),
+): { text: string; problem: boolean } {
+  const name = instanceName || "the instance";
+  const from = e.fetched_at ? `data from ${clock(e.fetched_at, now)}` : "";
+  let text: string;
+  switch (e.error ?? "") {
+    case "":
+      return e.fetched_at
+        ? { text: `Data from ${formatRelative(e.fetched_at, now)}`, problem: false }
+        : { text: "Waiting for the fleet controller to fetch its data", problem: false };
+    case "instance_offline":
+      return { text: `Instance offline: ${from || "no data yet"}`, problem: true };
+    case "instance_outdated":
+      text = `${name} runs an older npme version that cannot send status data`;
+      break;
+    case "instance_not_found":
+      text = `${name} is not an instance of the fleet`;
+      break;
+    case "missing_scope":
+      text = `The controller's rights on ${name} do not include uptime:read`;
+      break;
+    case "monitor_not_found":
+      text = `Monitor not found on ${name}`;
+      break;
+    case "ambiguous_name":
+      text = "Several instances or monitors have this name: rename one, or pick the monitor again";
+      break;
+    case "same_instance":
+      text = "This monitor is on the page's own instance: remove it and add it again from that instance's list";
+      break;
+    case "snapshot_failed":
+      text = `${name} could not send the monitor's data`;
+      break;
+    default:
+      text = `The controller could not fetch this monitor (${e.error})`;
+  }
+  return { text: from ? `${text} · ${from}` : text, problem: true };
 }
