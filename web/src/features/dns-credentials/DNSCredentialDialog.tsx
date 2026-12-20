@@ -14,6 +14,7 @@ import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useInstance } from "../fleet/instance";
 import { RunsOnBody } from "../fleet/listUtil";
+import { ShareCard } from "../fleet/ShareCard";
 import { saveDNSCredential, useDNSProviders, type DNSCredential, type DNSField, type DNSProvider } from "./api";
 import { ProviderPicker } from "./ProviderPicker";
 
@@ -307,15 +308,18 @@ function DialogForm({
   if (providers.isPending) return <SkeletonRows />;
   if (providers.isError) return <ProblemAlert problem={toProblem(providers.error)} />;
   return (
-    <CredentialForm
-      credential={credential}
-      provider={provider}
-      providers={providers.data}
-      onDone={(c) => {
-        onSaved?.(c);
-        onOpenChange(false);
-      }}
-    />
+    <>
+      <CredentialForm
+        credential={credential}
+        provider={provider}
+        providers={providers.data}
+        onDone={(c) => {
+          onSaved?.(c);
+          onOpenChange(false);
+        }}
+      />
+      {credential && !credential.fleet_managed && <ShareCard kind="dns_credential" id={credential.id} />}
+    </>
   );
 }
 

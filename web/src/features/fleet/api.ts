@@ -95,3 +95,36 @@ export async function createConnectionText(preset: string): Promise<FleetConnTex
   void invalidateFleet();
   return res;
 }
+
+export type FleetShare = components["schemas"]["FleetShareBody"];
+export type ShareKind = FleetShare["kind"];
+export type ShareMode = FleetShare["mode"];
+
+/** Share settings of every object the caller can read (the Fleet page summary). */
+export function useFleetShares(enabled: boolean) {
+  return useQuery({
+    queryKey: qk.fleetShares,
+    enabled,
+    queryFn: async (): Promise<FleetShare[]> => (unwrap(await api.GET("/api/v1/fleet/shares")).shares ?? []),
+    refetchInterval: 15_000,
+  });
+}
+
+/** The share settings and per-instance state of one controller object. */
+export function useFleetShare(kind: ShareKind, id: string, enabled: boolean) {
+  return useQuery({
+    queryKey: qk.fleetShare(kind, id),
+    enabled,
+    queryFn: async (): Promise<FleetShare> =>
+      unwrap(await api.GET("/api/v1/fleet/shares/{kind}/{id}", { params: { path: { kind, id } } })).share,
+    refetchInterval: 10_000,
+  });
+}
+
+export function useUpdateFleetShare(kind: ShareKind, id: string) {
+  return useMutation({
+    mutationFn: async (body: { mode: ShareMode; instances?: string[] }) =>
+      unwrap(await api.PUT("/api/v1/fleet/shares/{kind}/{id}", { params: { path: { kind, id } }, body })).share,
+    onSettled: invalidateFleet,
+  });
+}

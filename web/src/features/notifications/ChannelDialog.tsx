@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { ShareCard } from "../fleet/ShareCard";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import type { Problem } from "../../api/client";
 import { FormField } from "../../components/FormField";
@@ -392,12 +393,17 @@ export function ChannelDialog({
           ) : types.isError ? (
             <ProblemAlert problem={toProblem(types.error)} />
           ) : (
-            <ChannelForm
-              key={channel?.id ?? "new"}
-              channel={channel}
-              types={types.data}
-              onDone={() => onOpenChange(false)}
-            />
+            <>
+              <ChannelForm
+                key={channel?.id ?? "new"}
+                channel={channel}
+                types={types.data}
+                onDone={() => onOpenChange(false)}
+              />
+              {channel && !channel.fleet_managed && (
+                <ShareCard kind="notify_channel" id={channel.id} />
+              )}
+            </>
           ))}
       </DialogContent>
     </Dialog>

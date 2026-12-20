@@ -22,6 +22,7 @@ import { fieldErrors } from "../../lib/problem";
 import { savedButNotLoaded, useDryRunSave } from "../../lib/useDryRunSave";
 import { useCan } from "../auth/useMe";
 import { useInstance, useListPath } from "../fleet/instance";
+import { ShareCard, SharedBadge, SharedNote } from "../fleet/ShareCard";
 import { saveAccessList, useAccessList, type AccessList, type AccessListInput } from "./api";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 
@@ -453,8 +454,14 @@ function EditAccessList({ id }: { id: string }) {
       <QueryState query={list}>
         {(a) => (
           <>
-            <PageHeader title={a.name} description={description} />
-            <AccessListForm key={a.id} list={a} readOnly={!can("hosts:write")} />
+            <PageHeader title={a.name} description={description} actions={a.fleet_managed && <SharedBadge />} />
+            {a.fleet_managed && <SharedNote className="mb-4 text-[13px] text-muted" />}
+            <AccessListForm key={a.id} list={a} readOnly={!can("hosts:write") || Boolean(a.fleet_managed)} />
+            {!a.fleet_managed && (
+              <div className="mt-5">
+                <ShareCard kind="access_list" id={a.id} />
+              </div>
+            )}
           </>
         )}
       </QueryState>

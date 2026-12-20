@@ -33,6 +33,9 @@ export const qk = {
   fleet: ["fleet"] as const,
   /** Under the fleet prefix, so every fleet change (role, instances) refreshes the instance selector too. */
   fleetInstances: ["fleet", "instances"] as const,
+  /** Share settings of controller objects (under the fleet prefix: a share change refreshes the Fleet page too). */
+  fleetShares: ["fleet", "shares"] as const,
+  fleetShare: (kind: string, id: string) => ["fleet", "shares", kind, id] as const,
   notifyChannels: ["notifications", "channels"] as const,
   notifyChannel: (id: string) => ["notifications", "channels", id] as const,
   notifyRules: ["notifications", "rules"] as const,

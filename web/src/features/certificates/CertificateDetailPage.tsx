@@ -16,6 +16,7 @@ import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { useInstancePath, useListPath } from "../fleet/instance";
+import { SharedBadge, SharedNote, ShareCard } from "../fleet/ShareCard";
 import { useDNSCredentials } from "../dns-credentials/api";
 import { CheckBadge } from "../dns-credentials/CredentialCheck";
 import { useHosts, type Host } from "../hosts/api";
@@ -151,10 +152,11 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
   const usersText = users && users.length > 0 ? users.map((h) => h.name).join(", ") : null;
   const cred = creds.data?.find((c) => c.id === cert.dns_credential_id);
   const acme = cert.source === "acme";
+  const copy = Boolean(cert.fleet_managed);
 
   const actions = (
     <>
-      {acme && can("certs:write") && (
+      {acme && !copy && can("certs:write") && (
         <ConfirmDialog
           trigger={
             <Button variant="secondary" disabled={cert.status === "pending"}>
@@ -180,7 +182,7 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
           }}
         />
       )}
-      {can("certs:delete") && (
+      {!copy && can("certs:delete") && (
         <ConfirmDialog
           trigger={
             <Button variant="secondary" className="text-danger" disabled={adminLocked}>
@@ -218,6 +220,7 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
         description={
           <span className="flex flex-wrap items-center gap-2">
             <CertStateBadge cert={cert} now={now} />
+            {copy && <SharedBadge />}
             <span className="font-mono text-[13px]">{(cert.domains ?? []).join(", ") || "No domains yet"}</span>
           </span>
         }
@@ -297,7 +300,8 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
         </Card>
       </div>
 
-      {can("certs:write") && (
+      {copy && <SharedNote />}
+      {!copy && can("certs:write") && (
         <section className="space-y-3 pt-2">
           <div>
             <h2 className="text-[15px] font-semibold">Edit</h2>
@@ -321,6 +325,8 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
           />
         </section>
       )}
+
+      {!copy && <ShareCard kind="certificate" id={cert.id} />}
     </div>
   );
 }

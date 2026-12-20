@@ -15,6 +15,7 @@ import { certificatesQuery, type Certificate } from "../certificates/api";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, instancePath } from "../fleet/instance";
 import { InstanceGroupSelect, InstanceRows, useGroupedByInstance, useReadOnlyInstances } from "../fleet/listUtil";
+import { SharedBadge } from "../fleet/ShareCard";
 import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { dnsCredentialsQuery, useDeleteDNSCredential, useDNSProviders, type DNSCredential } from "./api";
 import { CheckBadge, CheckSummary, TestCredentialDialog } from "./CredentialCheck";
@@ -70,8 +71,8 @@ function RowActions({
   onDelete: () => void;
 }) {
   const can = useCan();
-  const write = !readOnly && can("certs:write", "*");
-  const remove = !readOnly && can("certs:delete", "*");
+  const write = !readOnly && !credential.fleet_managed && can("certs:write", "*");
+  const remove = !readOnly && !credential.fleet_managed && can("certs:delete", "*");
   if (!write && !remove) return null;
   return (
     <DropdownMenu>
@@ -116,7 +117,7 @@ function RowActions({
 /** The name; a button that opens the edit dialog when the caller may write on the row's instance. */
 function NameCell({ credential, readOnly, onEdit }: { credential: DNSCredential; readOnly: boolean; onEdit: () => void }) {
   const can = useCan();
-  if (!readOnly && can("certs:write", "*")) {
+  if (!readOnly && !credential.fleet_managed && can("certs:write", "*")) {
     return (
       <button type="button" onClick={onEdit} className="block max-w-full truncate text-left font-medium after:absolute after:inset-0 hover:underline">
         {credential.name}
@@ -221,6 +222,7 @@ export function DNSCredentialsPage() {
                         <TD className="max-w-48 sm:max-w-60">
                           <NameCell credential={c} readOnly={readOnly} onEdit={() => setEditing(c)} />
                           <span className="mt-0.5 block truncate text-xs text-muted sm:hidden">{providerName(c.provider)}</span>
+                          {c.fleet_managed && <SharedBadge className="mt-1" />}
                         </TD>
                         {showInstance && (
                           <TD className="max-w-28 sm:max-w-40">

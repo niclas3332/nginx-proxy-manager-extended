@@ -16,6 +16,7 @@ import { InstanceProvider, instancePath, useInstancePath } from "../fleet/instan
 import { InstanceGroupSelect, InstanceRows, useGroupedByInstance, useReadOnlyInstances } from "../fleet/listUtil";
 import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { NewOnInstanceButton } from "../fleet/RunsOn";
+import { SharedBadge } from "../fleet/ShareCard";
 import { hostsQuery, type Host } from "../hosts/api";
 import { accessListsQuery, useDeleteAccessList, type AccessList } from "./api";
 
@@ -52,8 +53,8 @@ function RowMenu({ list, readOnly, onDelete }: { list: AccessList; readOnly: boo
   const can = useCan();
   const navigate = useNavigate();
   const path = useInstancePath();
-  const write = !readOnly && can("hosts:write");
-  const remove = !readOnly && can("hosts:delete");
+  const write = !readOnly && !list.fleet_managed && can("hosts:write");
+  const remove = !readOnly && !list.fleet_managed && can("hosts:delete");
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -161,6 +162,11 @@ export function AccessListsPage() {
                         >
                           {a.name}
                         </Link>
+                        {a.fleet_managed && (
+                          <InstanceProvider value={a._instance}>
+                            <SharedBadge className="mt-1" />
+                          </InstanceProvider>
+                        )}
                         <span className="mt-1 block text-xs text-muted">
                           {summary(a)}
                           <span className="sm:hidden">

@@ -21,6 +21,7 @@ import { InstanceProvider, instancePath, useSelection } from "../fleet/instance"
 import { InstanceGroupSelect, InstanceRows, useGroupedByInstance, useReadOnlyInstances } from "../fleet/listUtil";
 import { rowKey, useFleetInstances, useMergedList, type Tagged } from "../fleet/lists";
 import { NewOnInstanceButton } from "../fleet/RunsOn";
+import { SharedBadge } from "../fleet/ShareCard";
 import { hostsQuery, type Host } from "../hosts/api";
 import { certificatesQuery, useDeleteCertificate } from "./api";
 import { CertStateBadge, SourceLabel } from "./parts";
@@ -56,7 +57,7 @@ function Expires({ cert, now }: { cert: Certificate; now: number }) {
 /** Delete menu of a row; reads the rights of the row's instance (it sits inside its InstanceProvider). */
 function RowMenu({ cert, readOnly, deletable, onDelete }: { cert: Certificate; readOnly: boolean; deletable: boolean; onDelete: () => void }) {
   const can = useCan();
-  if (readOnly || !deletable || !can("certs:delete")) return null;
+  if (readOnly || !deletable || cert.fleet_managed || !can("certs:delete")) return null;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -166,6 +167,11 @@ export function CertificatesPage() {
                         {c.name}
                       </Link>
                       <Domains domains={c.domains ?? []} />
+                      {c.fleet_managed && (
+                        <InstanceProvider value={c._instance}>
+                          <SharedBadge className="mt-1" />
+                        </InstanceProvider>
+                      )}
                       {c.last_error && (
                         <span className="mt-0.5 block truncate text-xs text-danger xl:hidden" title={c.last_error}>
                           {c.last_error}

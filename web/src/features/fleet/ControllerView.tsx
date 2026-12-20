@@ -22,6 +22,7 @@ import { formatBytes, formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { AddInstanceDialog } from "./AddInstanceDialog";
 import {
+  useFleetShares,
   useReconnectInstance,
   useRemoveInstance,
   useSetFleetRole,
@@ -123,6 +124,54 @@ function SkippedCard({ instances }: { instances: FleetInstance[] }) {
             </ul>
           </div>
         ))}
+      </CardContent>
+    </Card>
+  );
+}
+
+const sharedKinds: { kind: string; one: string; many: string }[] = [
+  { kind: "certificate", one: "certificate", many: "certificates" },
+  { kind: "dns_credential", one: "DNS credential", many: "DNS credentials" },
+  { kind: "access_list", one: "access list", many: "access lists" },
+];
+
+// SharedObjectsCard: one line per instance with the certificates, DNS credentials and access lists it holds as
+// read-only copies (state of the last sync). Notification channels are listed in the card above.
+function SharedObjectsCard({ instances }: { instances: FleetInstance[] }) {
+  const shares = useFleetShares(true);
+  const list = (shares.data ?? []).filter((s) => sharedKinds.some((k) => k.kind === s.kind) && s.mode !== "none");
+  if (list.length === 0) return null;
+  return (
+    <Card>
+      <CardHeader
+        title="Shared objects"
+        description="Certificates, DNS credentials and access lists copied to each instance. Change what is shared on the object's own page."
+      />
+      <CardContent className="space-y-2">
+        {instances.map((i) => {
+          const parts = sharedKinds.flatMap((k) => {
+            const n = list.filter((s) => s.kind === k.kind && s.status?.some((st) => st.instance_id === i.id && st.status === "copied")).length;
+            return n > 0 ? [`${n} ${n === 1 ? k.one : k.many}`] : [];
+          });
+          const pending = list.filter((s) => s.status?.some((st) => st.instance_id === i.id && st.status === "pending")).length;
+          const skipped = list.flatMap((s) =>
+            (s.status ?? []).filter((st) => st.instance_id === i.id && st.status === "skipped").map((st) => `${s.name}: ${st.reason ?? "skipped"}`),
+          );
+          return (
+            <div key={i.id} className="text-sm">
+              <span className="font-medium">{i.name}</span>
+              <span className="text-muted">: {parts.length > 0 ? parts.join(", ") : "nothing copied yet"}</span>
+              {pending > 0 && <span className="text-muted"> ({pending} waiting for the next sync)</span>}
+              {skipped.length > 0 && (
+                <ul className="mt-0.5 list-disc pl-5 text-warn">
+                  {skipped.map((t, n) => (
+                    <li key={n}>{t}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          );
+        })}
       </CardContent>
     </Card>
   );
@@ -254,6 +303,7 @@ export function ControllerView({ fleet }: { fleet: Fleet }) {
             </TBody>
           </Table>
           <SkippedCard instances={instances} />
+          <SharedObjectsCard instances={instances} />
         </>
       )}
 
