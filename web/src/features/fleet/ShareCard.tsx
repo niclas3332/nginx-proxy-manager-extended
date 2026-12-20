@@ -109,9 +109,9 @@ function ShareForm({ share }: { share: FleetShare }) {
   const toggle = (instanceId: string, on: boolean) =>
     setDraft({ mode: value.mode, instances: on ? [...value.instances, instanceId] : value.instances.filter((x) => x !== instanceId) });
 
-  const save = () => {
+  const save = (mode: ShareMode = value.mode) => {
     update.mutate(
-      { mode: value.mode, ...(value.mode === "selected" ? { instances: value.instances } : {}) },
+      { mode, ...(mode === "selected" ? { instances: value.instances } : {}) },
       {
         onSuccess: () => {
           setDraft(null);
@@ -186,6 +186,13 @@ function ShareForm({ share }: { share: FleetShare }) {
         {status.length > 0 && <p className="text-[13px] text-muted">The state is from the last sync with each instance.</p>}
 
         <ProblemAlert problem={update.error ? toProblem(update.error) : null} />
+        {!share.shareable && saved.mode !== "none" && (
+          <div className="flex justify-end">
+            <Button variant="secondary" onClick={() => save("none")} pending={update.isPending}>
+              Stop sharing
+            </Button>
+          </div>
+        )}
         {share.shareable && (
           <div className="flex justify-end gap-2">
             {dirty && (
@@ -193,7 +200,7 @@ function ShareForm({ share }: { share: FleetShare }) {
                 Reset
               </Button>
             )}
-            <Button onClick={save} disabled={!dirty} pending={update.isPending}>
+            <Button onClick={() => save()} disabled={!dirty} pending={update.isPending}>
               Save sharing
             </Button>
           </div>

@@ -336,3 +336,62 @@ func TestShareCertRenewalNotBlockedByLocalName(t *testing.T) {
 		t.Fatalf("certificates %d, want 3", len(ic))
 	}
 }
+
+// TestShareRenameToLocalNameStillUpdatesContent: a controller rename to a name a local object uses must not stop
+// content updates of DNS credential and access list copies; the copy keeps its name.
+func TestShareRenameToLocalNameStillUpdatesContent(t *testing.T) {
+	ctx := context.Background()
+	ctrl, inst := newSide(t), newSide(t)
+	cred, err := ctrl.certs.CreateDNSCredential(ctx, userActor, certs.DNSCredential{Name: "cf", Provider: "cloudflare",
+		Values: map[string]string{"CF_DNS_API_TOKEN": "tok-1"}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := ctrl.proxy.CreateAccessList(ctx, userActor, hosts.AccessList{Name: "team", Satisfy: "all",
+		Users: []hosts.BasicUser{{Username: "bob", Password: "secret-1"}, {Username: "eve", Password: "secret-2"}}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shareAll(t, ctrl.repo, fleet.KindDNSCredential, cred.ID, fleet.ShareAll)
+	shareAll(t, ctrl.repo, fleet.KindAccessList, list.Item.ID, fleet.ShareAll)
+	src := fleet.NewShareSource(fleet.ShareSourceOptions{Notify: ctrl.notify, Certs: ctrl.certs, Proxy: ctrl.proxy, Repo: ctrl.repo,
+		HostKeys: fleet.HostKeysFunc(ctrl.proxy), Identity: testKey(t), Log: quiet()})
+	syncShares(t, src, "i1", inst.applier)
+
+	if _, err := inst.certs.CreateDNSCredential(ctx, userActor, certs.DNSCredential{Name: "dns2", Provider: "cloudflare",
+		Values: map[string]string{"CF_DNS_API_TOKEN": "mine"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := inst.proxy.CreateAccessList(ctx, userActor, hosts.AccessList{Name: "staff", Satisfy: "all"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.certs.UpdateDNSCredential(ctx, userActor, cred.ID, certs.DNSCredential{Name: "dns2", Provider: "cloudflare",
+		Values: map[string]string{"CF_DNS_API_TOKEN": "tok-2"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ctrl.proxy.UpdateAccessList(ctx, userActor, list.Item.ID, hosts.AccessList{Name: "staff", Satisfy: "all",
+		Users: []hosts.BasicUser{{Username: "bob", Password: "secret-1"}}}, false); err != nil {
+		t.Fatal(err)
+	}
+	skipped := syncShares(t, src, "i1", inst.applier)
+	if len(skipped) != 2 {
+		t.Fatalf("skipped %q", skipped)
+	}
+	for _, want := range []string{`DNS credential "dns2": keeps the name "cf"`, `Access list "staff": keeps the name "team"`} {
+		if !slices.ContainsFunc(skipped, func(s string) bool { return strings.Contains(s, want) }) {
+			t.Fatalf("missing %q in %q", want, skipped)
+		}
+	}
+	for _, c := range func() []certs.DNSCredential { l, _ := inst.certs.ListDNSCredentials(ctx); return l }() {
+		if c.Name == "cf" {
+			if v, _ := inst.certs.DNSCredentialValues(ctx, c.ID); v["CF_DNS_API_TOKEN"] != "tok-2" {
+				t.Fatalf("DNS values %v", v)
+			}
+		}
+	}
+	for _, a := range func() []hosts.AccessList { l, _ := inst.proxy.ListAccessLists(ctx); return l }() {
+		if a.Name == "team" && len(a.Users) != 1 {
+			t.Fatalf("access list users %+v", a.Users)
+		}
+	}
+}

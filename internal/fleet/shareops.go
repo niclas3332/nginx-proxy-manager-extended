@@ -166,6 +166,9 @@ func (s *Service) views(ctx context.Context, c *Controller, objs []ShareObject, 
 				is.Status = ShareOffline
 			case !o.Shareable:
 				is.Status, is.Reason = ShareSkipped, "Only DNS-01 or uploaded certificates can be shared."
+			case have && reason != "" && !appliedWithNote(reason):
+				// the instance listed the item as skipped (an update failed): the copy is outdated
+				is.Status, is.Reason = ShareSkipped, reason
 			case have:
 				is.Status, is.Reason = ShareCopied, reason
 			case reason != "":
@@ -178,6 +181,13 @@ func (s *Service) views(ctx context.Context, c *Controller, objs []ShareObject, 
 		out = append(out, v)
 	}
 	return out, nil
+}
+
+// appliedWithNote reports whether a skip text only notes a deviation of an applied copy (kept name, missing hosts or
+// channels, nginx not reloaded); the copy itself is current.
+func appliedWithNote(reason string) bool {
+	return strings.HasPrefix(reason, "keeps the name ") || strings.HasPrefix(reason, "applied without ") ||
+		strings.HasPrefix(reason, "saved, but ")
 }
 
 func shareView(o ShareObject, row *fleetstore.Share) ShareView {

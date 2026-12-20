@@ -935,13 +935,13 @@ type local struct {
 	chans, rules map[string]bool
 	subs         map[string]string
 	certs        map[string]string
-	dns, acls    map[string]bool
+	dns, acls    map[string]string // ID → name
 	usedBy       map[string]map[string][]string // kind → local ID → domains
 }
 
 func (a *ShareApplier) loadLocal(ctx context.Context) (local, error) {
 	l := local{chans: map[string]bool{}, rules: map[string]bool{}, subs: map[string]string{}, certs: map[string]string{},
-		dns: map[string]bool{}, acls: map[string]bool{}, usedBy: map[string]map[string][]string{KindCertificate: {}, KindAccessList: {}}}
+		dns: map[string]string{}, acls: map[string]string{}, usedBy: map[string]map[string][]string{KindCertificate: {}, KindAccessList: {}}}
 	if err := a.loadOthers(ctx, &l); err != nil {
 		return local{}, err
 	}
@@ -987,7 +987,7 @@ func (a *ShareApplier) loadOthers(ctx context.Context, l *local) error {
 			return err
 		}
 		for _, d := range dl {
-			l.dns[d.ID] = true
+			l.dns[d.ID] = d.Name
 		}
 	}
 	if a.o.Proxy == nil {
@@ -998,7 +998,7 @@ func (a *ShareApplier) loadOthers(ctx context.Context, l *local) error {
 		return err
 	}
 	for _, x := range al {
-		l.acls[x.ID] = true
+		l.acls[x.ID] = x.Name
 	}
 	hs, err := a.o.Proxy.ListHosts(ctx)
 	if err != nil {
@@ -1032,9 +1032,11 @@ func (l local) exists(kind, id string) bool {
 		_, ok := l.certs[id]
 		return ok
 	case KindDNSCredential:
-		return l.dns[id]
+		_, ok := l.dns[id]
+		return ok
 	case KindAccessList:
-		return l.acls[id]
+		_, ok := l.acls[id]
+		return ok
 	}
 	return false
 }
@@ -1370,16 +1372,30 @@ func (r *applyRun) dns(ctx context.Context, sd SharedDNS) error {
 	if r.done[ref] || r.a.o.Certs == nil {
 		return nil
 	}
-	in := certs.DNSCredential{Name: sd.Name, Provider: sd.Provider, Values: maps.Clone(sd.Values)}
+	what := fmt.Sprintf("DNS credential %q", sd.Name)
+	cp, had := r.copies[ref.Kind][ref.OriginID]
+	name, hash := sd.Name, sd.Hash
+	if had {
+		// like certificates: a rename to a name used locally must not stop content updates
+		if cur := r.a.keepName(r.l.dns, cp.LocalID, sd.Name); cur != "" {
+			name, hash = cur, sd.Hash+"~kept-name"
+			r.skipped = append(r.skipped, fmt.Sprintf("%s: keeps the name %q here (the name is used by a local object)", what, cur))
+			if cp.Hash == hash {
+				r.done[ref] = true
+				return nil
+			}
+		}
+	}
+	in := certs.DNSCredential{Name: name, Provider: sd.Provider, Values: maps.Clone(sd.Values)}
 	var localID string
-	cctx := r.rowCommit(ctx, ref, sd.Hash, &localID)
+	cctx := r.rowCommit(ctx, ref, hash, &localID)
 	var err error
-	if cp, ok := r.copies[ref.Kind][ref.OriginID]; ok {
+	if had {
 		_, err = r.a.o.Certs.UpdateDNSCredential(cctx, fleetActor, cp.LocalID, in, false)
 	} else {
 		_, err = r.a.o.Certs.CreateDNSCredential(cctx, fleetActor, in, false)
 	}
-	return r.stored(ref, localID, sd.Hash, fmt.Sprintf("DNS credential %q", sd.Name), err)
+	return r.stored(ref, localID, hash, what, err)
 }
 
 func (r *applyRun) cert(ctx context.Context, sc SharedCert) error {
@@ -1420,6 +1436,21 @@ func (r *applyRun) cert(ctx context.Context, sc SharedCert) error {
 	return r.stored(ref, localID, hash, what, err)
 }
 
+// keepName returns the current local name of the copy localID when its new name is used by another local object
+// (empty when the name is free or unchanged).
+func (a *ShareApplier) keepName(names map[string]string, localID, name string) string {
+	cur := names[localID]
+	if cur == name {
+		return ""
+	}
+	for id, n := range names {
+		if id != localID && n == name {
+			return cur
+		}
+	}
+	return ""
+}
+
 // localCertNamed reports whether a certificate named name exists that is not a certificate copy.
 func (r *applyRun) localCertNamed(name string) bool {
 	copied := map[string]bool{}
@@ -1439,7 +1470,20 @@ func (r *applyRun) acl(ctx context.Context, sa SharedACL) error {
 	if r.done[ref] || r.a.o.Proxy == nil {
 		return nil
 	}
-	al := hosts.AccessList{Name: sa.Name, Satisfy: sa.Satisfy, PassAuth: sa.PassAuth}
+	what := fmt.Sprintf("Access list %q", sa.Name)
+	cp, had := r.copies[ref.Kind][ref.OriginID]
+	name, hash := sa.Name, sa.Hash
+	if had {
+		if cur := r.a.keepName(r.l.acls, cp.LocalID, sa.Name); cur != "" {
+			name, hash = cur, sa.Hash+"~kept-name"
+			r.skipped = append(r.skipped, fmt.Sprintf("%s: keeps the name %q here (the name is used by a local object)", what, cur))
+			if cp.Hash == hash {
+				r.done[ref] = true
+				return nil
+			}
+		}
+	}
+	al := hosts.AccessList{Name: name, Satisfy: sa.Satisfy, PassAuth: sa.PassAuth}
 	for _, u := range sa.Users {
 		al.Users = append(al.Users, hosts.BasicUser{Username: u.Username, PasswordHash: u.PasswordHash})
 	}
@@ -1448,7 +1492,7 @@ func (r *applyRun) acl(ctx context.Context, sa SharedACL) error {
 	}
 	// The import path keeps the bcrypt hashes (KeepHashes); its Pre step stores the copy row in the same transaction.
 	b := proxy.Batch{KeepHashes: true}
-	if cp, ok := r.copies[ref.Kind][ref.OriginID]; ok {
+	if had {
 		al.ID = cp.LocalID
 		b.Update.AccessLists = []hosts.AccessList{al}
 	} else {
@@ -1460,10 +1504,10 @@ func (r *applyRun) acl(ctx context.Context, sa SharedACL) error {
 		b.AccessLists = []hosts.AccessList{al}
 	}
 	b.Pre = func(ctx context.Context, tx *sql.Tx) error {
-		return r.a.o.Repo.PutCopy(ctx, tx, fleetstore.Copy{Kind: ref.Kind, LocalID: al.ID, OriginID: ref.OriginID, Hash: sa.Hash})
+		return r.a.o.Repo.PutCopy(ctx, tx, fleetstore.Copy{Kind: ref.Kind, LocalID: al.ID, OriginID: ref.OriginID, Hash: hash})
 	}
 	_, err := r.a.o.Proxy.ImportBatch(fleetapply.WithApply(ctx), fleetActor, b, false)
-	return r.stored(ref, al.ID, sa.Hash, fmt.Sprintf("Access list %q", sa.Name), err)
+	return r.stored(ref, al.ID, hash, what, err)
 }
 
 func (r *applyRun) upserts(ctx context.Context) error {
