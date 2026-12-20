@@ -25,6 +25,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/transport"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 )
 
 const (
@@ -79,6 +80,9 @@ type MemberOptions struct {
 	// MergeAllow adds entries to the local allow list and returns those that did not fit (scanner.MergeAllow); the
 	// controller removal keeps the allow list copy with it. nil = the copy's entries are dropped.
 	MergeAllow func(ctx context.Context, cidrs []string) (dropped []string, err error)
+	// Probes runs the checks of the controller's monitors (the uptime remote runner, also Shares' ProbeTarget): it runs
+	// while a controller connection is up, its results go out on the notice channel. nil = none.
+	Probes ProbeRunner
 
 	OfflineDelay   time.Duration // before fleet.controller_offline; default 3 min
 	HeartbeatEvery time.Duration // peer heartbeats; default 15 s
@@ -185,6 +189,11 @@ func NewMember(o MemberOptions) *Member {
 		o.Shares.setController(m.controllerName)
 		m.mux.HandleFunc("GET /fleet/shares", m.getShares)
 		m.mux.HandleFunc("PUT /fleet/shares", m.putShares)
+		// probes are applied only while the fleet token holds uptime:write on all resources
+		o.Shares.setCanProbe(func(ctx context.Context) bool { return m.holdsGlobal(ctx, authz.ScopeUptimeWrite) })
+	}
+	if o.Probes != nil {
+		m.mux.HandleFunc("POST /fleet/probes/check", m.probeCheck)
 	}
 	return m
 }
@@ -534,6 +543,9 @@ func (m *Member) removeController(ctx context.Context, actor authz.Principal) ([
 	pubOffline, pubPeers := m.pubOffline, m.pubPeers
 	m.pubOffline, m.pubPeers = false, map[string]bool{}
 	m.mu.Unlock()
+	if m.o.Shares != nil {
+		m.o.Shares.dropProbes() // no checks for a controller that is gone
+	}
 	m.signal()
 	if pubOffline {
 		m.o.Events.Resolve(events.FleetControllerOffline, "controller")
@@ -595,6 +607,7 @@ func (m *Member) ServeController(conn *transport.Conn) {
 	}
 	m.ctrlConns[conn] = struct{}{}
 	m.ctrlSeen = m.o.Now()
+	m.setProbesRunningLocked()
 	name := m.mem.ControllerName
 	m.mu.Unlock()
 	m.o.Log.Info("fleet: controller connected", "controller", name)
@@ -602,6 +615,7 @@ func (m *Member) ServeController(conn *transport.Conn) {
 		m.mu.Lock()
 		delete(m.ctrlConns, conn)
 		m.ctrlSeen = m.o.Now()
+		m.setProbesRunningLocked()
 		m.mu.Unlock()
 		m.o.Log.Info("fleet: controller disconnected", "controller", name)
 	}()
@@ -708,6 +722,10 @@ func (m *Member) sendHealth(ctx context.Context, conn *transport.Conn) {
 	if m.o.Notices != nil {
 		notices = m.o.Notices.C()
 	}
+	var results <-chan []uptime.RemoteResult
+	if m.o.Probes != nil {
+		results = m.o.Probes.Results()
+	}
 	last := m.health(ctx)
 	if err := send(last); err != nil {
 		_ = conn.Close()
@@ -733,6 +751,17 @@ func (m *Member) sendHealth(ctx context.Context, conn *transport.Conn) {
 					_ = conn.Close()
 				}
 				return
+			}
+			continue
+		case rs := <-results:
+			for _, part := range splitResults(rs) {
+				if err := write(Notice{Type: NoticeProbeResults, Results: part}); err != nil {
+					if ctx.Err() == nil {
+						m.o.Log.Warn("fleet: check results to the controller failed", "error", err)
+						_ = conn.Close()
+					}
+					return
+				}
 			}
 			continue
 		case <-t.C:
@@ -1116,6 +1145,9 @@ func (m *Member) SetPreset(ctx context.Context, actor authz.Principal, preset st
 		if err := m.o.Tokens.RevokeFleet(context.WithoutCancel(ctx), old); err != nil {
 			m.o.Log.Error("fleet: revoke the old fleet token", "error", err)
 		}
+	}
+	if m.o.Shares != nil {
+		m.o.Shares.recheckProbes(ctx) // the new rights may not include uptime:write
 	}
 	m.audit(ctx, actor, "fleet.controller_rights_updated", map[string]any{"controller": mem.ControllerName, "from": oldPreset, "preset": preset})
 	return nil

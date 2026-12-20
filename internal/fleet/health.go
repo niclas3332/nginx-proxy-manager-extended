@@ -1,5 +1,7 @@
 package fleet
 
+import "github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
+
 // Health is the report a managed instance sends to the controller over its notice channel every 30 s and on
 // change (§8.3). The controller keeps the last one in memory.
 type Health struct {
@@ -18,6 +20,8 @@ const (
 	NoticeHealth = "health"
 	// NoticeChanged names the cached lists (operation IDs) that changed on the instance.
 	NoticeChanged = "changed"
+	// NoticeProbeResults carries results of the checks the instance runs for the controller's monitors.
+	NoticeProbeResults = "probe_results"
 )
 
 // Notice is one JSON line on the notice channel (transport.ChanNotice) that a managed instance opens to the
@@ -26,4 +30,6 @@ type Notice struct {
 	Type       string   `json:"type"`
 	Health     *Health  `json:"health,omitempty"`
 	Operations []string `json:"operations,omitempty"`
+	// Results of NoticeProbeResults (at most 100; a line stays within 64 KiB).
+	Results []uptime.RemoteResult `json:"results,omitempty"`
 }

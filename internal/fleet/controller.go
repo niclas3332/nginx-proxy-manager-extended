@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -31,6 +32,7 @@ import (
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/transport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 )
 
 // Instance states in InstanceStatus.State.
@@ -103,6 +105,9 @@ type ControllerOptions struct {
 	Cache *Cache
 	// HTTPClient is used for pairing and the WebSocket dial; nil = TLS verified, env proxies.
 	HTTPClient *http.Client
+	// Probes takes the results of the checks the instances run for this controller's monitors (the uptime service);
+	// nil = results are dropped.
+	Probes ProbeSink
 
 	OfflineDelay time.Duration // before fleet.instance_offline; default 3 min
 	BackoffMin   time.Duration // first reconnect delay; default 1 s
@@ -123,6 +128,8 @@ type InstanceStatus struct {
 	Health *Health
 	// Skipped lists the shared objects the instance could not take at the last reconcile (text).
 	Skipped []string
+	// ProbeSkips names, per monitor ID, why the instance does not run a check it was sent (last reconcile).
+	ProbeSkips map[string]string
 }
 
 // Controller keeps one connection per paired instance, tracks online/offline, reads health reports and
@@ -160,6 +167,7 @@ type worker struct {
 	skipped     []string          // of the last reconcile
 	copies      []CopyState       // the instance's copies at the last reconcile
 	copiesKnown bool              // copies holds a reported state
+	probeSkips  map[string]string // monitor ID → why the instance does not run the check (last reconcile)
 	syncedAt    time.Time         // start of the last after-connect sync
 	syncFailed  bool              // the last sync failed (reconcile error or first peers push)
 }
@@ -387,12 +395,16 @@ func (c *Controller) serve(ctx context.Context, w *worker, conn *transport.Conn)
 	cctx, ccancel := context.WithCancel(ctx)
 	var cwg sync.WaitGroup
 	healthCh := make(chan Health)
+	probeCh := make(chan []uptime.RemoteResult, probeQueue)
 	id := c.instance(w).ID
 	cwg.Add(1)
 	go func() {
 		defer cwg.Done()
-		c.acceptNotices(cctx, conn, id, healthCh, &cwg)
+		c.acceptNotices(cctx, conn, id, healthCh, probeCh, &cwg)
 	}()
+	if c.o.Probes != nil {
+		cwg.Go(func() { c.reportProbes(cctx, id, probeCh) })
+	}
 	rt := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return conn.Open(ctx, transport.ChanHTTP)
@@ -417,6 +429,7 @@ func (c *Controller) serve(ctx context.Context, w *worker, conn *transport.Conn)
 		w.state, w.since = StateOffline, downAt
 		name := w.inst.Name
 		c.mu.Unlock()
+		c.probesGone(id) // after the last reported batch (cwg) and with the state offline
 		c.o.Log.Info("fleet: instance disconnected", "instance", name)
 	}()
 
@@ -504,11 +517,12 @@ func (c *Controller) setVersion(ctx context.Context, w *worker, version string) 
 	} else {
 		w.state = StateVersionMismatch
 	}
-	name := w.inst.Name
+	name, id := w.inst.Name, w.inst.ID
 	c.mu.Unlock()
 	if !ok {
 		c.o.Log.Warn("fleet: instance runs another npme version; no pushes until it is updated",
 			"instance", name, "instance_version", version, "version", c.o.Version)
+		c.probesGone(id)
 	}
 	c.touch(ctx, w, version)
 	return due
@@ -558,10 +572,12 @@ func (c *Controller) touch(ctx context.Context, w *worker, version string) {
 	c.mu.Unlock()
 }
 
-// acceptNotices accepts the notice channels the instance opens, forwards their health reports and starts a refresh
-// of the lists a changed notice names (unknown operations are dropped). Every other channel type is refused. It
-// returns when the connection ends.
-func (c *Controller) acceptNotices(ctx context.Context, conn *transport.Conn, id string, healthCh chan<- Health, wg *sync.WaitGroup) {
+// acceptNotices accepts the notice channels the instance opens, forwards their health reports and check results and
+// starts a refresh of the lists a changed notice names (unknown operations are dropped). Check results go to probeCh
+// without waiting (a full queue drops the batch: the uptime service is busy and newer results follow). Every other
+// channel type is refused. It returns when the connection ends.
+func (c *Controller) acceptNotices(ctx context.Context, conn *transport.Conn, id string, healthCh chan<- Health,
+	probeCh chan<- []uptime.RemoteResult, wg *sync.WaitGroup) {
 	for nc := range conn.Channels() {
 		if nc.ChannelType() != transport.ChanNotice {
 			_ = nc.Reject(ssh.Prohibited, "channel type not allowed")
@@ -585,6 +601,17 @@ func (c *Controller) acceptNotices(ctx context.Context, conn *transport.Conn, id
 				}
 				if n.Type == NoticeChanged && len(n.Operations) > 0 {
 					c.refreshLists(id, n.Operations)
+					continue
+				}
+				if n.Type == NoticeProbeResults && len(n.Results) > 0 {
+					if c.o.Probes == nil {
+						continue
+					}
+					select {
+					case probeCh <- n.Results:
+					default:
+						c.o.Log.Debug("fleet: check results of an instance dropped (the uptime service is busy)", "instance", id)
+					}
 					continue
 				}
 				if n.Type != NoticeHealth || n.Health == nil {
@@ -706,6 +733,7 @@ func statusLocked(w *worker) InstanceStatus {
 		st.Health = &h
 	}
 	st.Skipped = slices.Clone(w.skipped)
+	st.ProbeSkips = maps.Clone(w.probeSkips)
 	return st
 }
 

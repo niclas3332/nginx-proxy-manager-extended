@@ -86,6 +86,7 @@ type Service struct {
 	tracker *Tracker
 	w       *writer
 	sched   *scheduler
+	remote  *RemoteRunner // probes for the fleet controller (managed instance)
 
 	mu sync.Mutex
 
@@ -123,6 +124,7 @@ func New(o Options) *Service {
 	return &Service{
 		st: o.Store, repo: repo, audit: o.Audit, hosts: o.Hosts, now: o.Now, log: o.Log,
 		tracker: tracker, w: w, sched: newScheduler(p, w, o.Metrics, o.Now, o.Log),
+		remote:      newRemoteRunner(p.Check, o.Now, o.Log),
 		hostsSignal: make(chan struct{}, 1), retryDelay: retryAfterErr,
 	}
 }
@@ -159,6 +161,7 @@ func (s *Service) Run(ctx context.Context) {
 	wg.Go(func() { s.sched.run(ctx) })
 	wg.Go(func() { s.reconcileLoop(ctx) })
 	wg.Go(func() { s.pruneLoop(ctx) })
+	wg.Go(func() { s.remote.Run(ctx) })
 	wg.Wait()
 	wcancel()
 	writer.Wait()

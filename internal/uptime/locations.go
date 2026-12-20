@@ -2,6 +2,7 @@ package uptime
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -28,9 +29,12 @@ const (
 
 // LocationInstance is an instance of the fleet that can be a location. Ready is false while it is not connected or
 // runs an incompatible version (its location counts unknown). An entry with ID "local" only names this instance.
+// Skipped holds, per monitor ID, why the instance does not run the check (shown as the location's error while it has
+// no result).
 type LocationInstance struct {
 	ID, Name string
 	Ready    bool
+	Skipped  map[string]string
 }
 
 // RemoteResult is one check result of an instance for a monitor of this controller.
@@ -264,8 +268,12 @@ func (s *scheduler) locationViews(e *entry) []LocationView {
 		if name == "" {
 			name = id
 		}
-		out = append(out, LocationView{ID: id, Name: name, State: l.st.State, LastCheckAt: l.last.Time, LastMS: l.last.MS,
-			LastError: l.last.Error, StatusCode: l.last.StatusCode})
+		v := LocationView{ID: id, Name: name, State: l.st.State, LastCheckAt: l.last.Time, LastMS: l.last.MS,
+			LastError: l.last.Error, StatusCode: l.last.StatusCode}
+		if why := s.locByID[id].Skipped[e.m.ID]; why != "" && v.State != StateUp && v.State != StateDown {
+			v.LastError = why // the instance does not run this check
+		}
+		out = append(out, v)
 	}
 	return out
 }
@@ -374,6 +382,9 @@ func (s *scheduler) refreshLocations() {
 		}
 		remote = append(remote, li)
 		fmt.Fprintf(&key, "%s\x00%s\x00%t\x00", li.ID, li.Name, li.Ready)
+		for _, mid := range slices.Sorted(maps.Keys(li.Skipped)) {
+			fmt.Fprintf(&key, "%s\x01%s\x00", mid, li.Skipped[mid])
+		}
 		if li.Ready {
 			readyKey.WriteString(li.ID + "\x00")
 		}

@@ -33,6 +33,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/uptime"
 )
 
 // Kinds of shared objects (fleet_copies.kind).
@@ -159,7 +160,8 @@ type SharedACL struct {
 // ShareSet is what the controller shares. It holds secrets (channel secrets, push keys, private keys, DNS values,
 // password hashes) and travels only inside the fleet SSH connection. VAPIDPrivate is the controller's VAPID private
 // key (base64url raw); webpush channel copies sign with it. Allow is the fleet allow list of the scanner (nil = not
-// shared with this instance, or unchanged in an update).
+// shared with this instance, or unchanged in an update). Probes are the monitors the instance checks for the
+// controller (with their secrets; see probes.go).
 type ShareSet struct {
 	Channels     []SharedChannel `json:"channels"`
 	Rules        []SharedRule    `json:"rules"`
@@ -169,6 +171,7 @@ type ShareSet struct {
 	Certs        []SharedCert    `json:"certs"`
 	ACLs         []SharedACL     `json:"acls"`
 	Allow        *SharedAllow    `json:"allow,omitempty"`
+	Probes       []SharedProbe   `json:"probes,omitempty"`
 }
 
 // CopyState is one copy an instance holds: kind, controller ID and the hash of the copied content. UsedBy lists the
@@ -401,6 +404,7 @@ type ShareSourceOptions struct {
 	Notify *notify.Service // required
 	Certs  *certs.Service  // nil: no certificates or DNS credentials are shared
 	Proxy  *proxy.Service  // nil: no access lists are shared
+	Uptime *uptime.Service // nil: no monitor is checked from the instances
 	// Repo holds the share choices (nil: every notification channel to every instance, nothing else).
 	Repo *fleetstore.Repo
 	// HostKeys turns host IDs into host keys (see HostKeysFunc); required.
@@ -413,6 +417,7 @@ type shareSource struct {
 	notify notifySource
 	certs  *certs.Service
 	proxy  *proxy.Service
+	uptime *uptime.Service
 	log    *slog.Logger
 
 	mu          sync.Mutex
@@ -428,7 +433,7 @@ func NewShareSource(o ShareSourceOptions) ShareSource {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	return &shareSource{notify: n, certs: o.Certs, proxy: o.Proxy, log: o.Log, unshareable: map[string]bool{}}
+	return &shareSource{notify: n, certs: o.Certs, proxy: o.Proxy, uptime: o.Uptime, log: o.Log, unshareable: map[string]bool{}}
 }
 
 // CertShareable reports whether the certificate may be shared: uploaded (custom), or ACME with the DNS-01 challenge.
@@ -460,6 +465,9 @@ func (s *shareSource) Snapshot(ctx context.Context, instanceID string) (ShareSet
 		}
 	}
 	if set.Allow, err = s.allow(ctx, instanceID, rows[KindAllowList]); err != nil {
+		return ShareSet{}, err
+	}
+	if set.Probes, err = s.probes(ctx, instanceID); err != nil {
 		return ShareSet{}, err
 	}
 	s.pruneRows(ctx, rows)
@@ -679,6 +687,11 @@ func diffShares(set ShareSet, state []CopyState) (ShareSet, []CopyRef) {
 	if set.Allow != nil && differs(KindAllowList, AllowListObject, set.Allow.Hash) {
 		out.Allow = set.Allow
 	}
+	for _, p := range set.Probes {
+		if differs(KindProbe, p.OriginID, p.Hash) {
+			out.Probes = append(out.Probes, p)
+		}
+	}
 	var del []CopyRef
 	for _, c := range state {
 		if ref := (CopyRef{Kind: c.Kind, OriginID: c.OriginID}); !want[ref] {
@@ -746,8 +759,8 @@ func (c *Controller) Reconcile(ctx context.Context, instanceID string) error {
 		return err
 	}
 	changed, del := diffShares(set, state.Copies)
-	if len(changed.Channels)+len(changed.Subs)+len(changed.Rules)+len(changed.DNS)+len(changed.Certs)+len(changed.ACLs)+len(del) > 0 ||
-		changed.Allow != nil {
+	if len(changed.Channels)+len(changed.Subs)+len(changed.Rules)+len(changed.DNS)+len(changed.Certs)+len(changed.ACLs)+
+		len(changed.Probes)+len(del) > 0 || changed.Allow != nil {
 		body, err := json.Marshal(sharesUpdate{Set: changed, Delete: del})
 		if err != nil {
 			return err
@@ -763,6 +776,7 @@ func (c *Controller) Reconcile(ctx context.Context, instanceID string) error {
 	w.skipped = slices.Clone(state.Skipped)
 	w.copies = cloneCopies(state.Copies)
 	w.copiesKnown = true
+	w.probeSkips = probeSkips(set, state)
 	c.mu.Unlock()
 	return nil
 }
@@ -835,7 +849,12 @@ type ShareApplierOptions struct {
 	// Allow gets the entries of the allow list copy after every change (nil when the copy is gone); the server sets
 	// scanner.SetSharedAllow. nil = none.
 	Allow func(cidrs []string)
-	Log   *slog.Logger
+	// Probes gets the monitor definitions the instance checks for the controller (the uptime remote runner); nil = the
+	// instance checks nothing for the controller.
+	Probes ProbeTarget
+	// CanProbe reports whether the fleet token holds uptime:write on all resources; nil = NewMember sets it.
+	CanProbe func(ctx context.Context) bool
+	Log      *slog.Logger
 }
 
 // ShareApplier keeps the copies of the controller's notification channels, rules, push subscriptions,
@@ -853,6 +872,10 @@ type ShareApplier struct {
 
 	allowMu   sync.Mutex
 	allowCopy *allowCopyDoc // the allow list copy in memory (Member.Load reads it); nil = none
+
+	probeMu  sync.Mutex
+	probes   map[string]probeCopy // monitor ID → the probe definition (memory only: it holds secrets)
+	canProbe func(ctx context.Context) bool
 }
 
 var fleetActor = proxy.Actor{Principal: systemActor, IP: "fleet"}
@@ -862,7 +885,7 @@ func NewShareApplier(o ShareApplierOptions) *ShareApplier {
 	if o.Log == nil {
 		o.Log = slog.Default()
 	}
-	a := &ShareApplier{o: o}
+	a := &ShareApplier{o: o, probes: map[string]probeCopy{}, canProbe: o.CanProbe}
 	if o.Notify != nil {
 		o.Notify.SetFleetPushPath(a.pushPath)
 	}
@@ -1114,6 +1137,7 @@ func (a *ShareApplier) State(ctx context.Context) ([]CopyState, []string, error)
 	} else if ok {
 		out = append(out, CopyState{Kind: KindAllowList, OriginID: AllowListObject, Hash: cp.Hash})
 	}
+	out = append(out, a.probeStates()...)
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Kind != out[j].Kind {
 			return out[i].Kind < out[j].Kind
@@ -1672,6 +1696,7 @@ func (a *ShareApplier) Apply(ctx context.Context, set ShareSet, del []CopyRef) e
 		return err
 	}
 	r := &applyRun{a: a, set: set, l: l, copies: cps, subChan: l.subs, done: map[CopyRef]bool{}}
+	a.deleteProbes(del) // probes go first and come last: they never use the other objects
 	if err := r.upserts(ctx); err != nil {
 		return err
 	}
@@ -1706,6 +1731,7 @@ func (a *ShareApplier) Apply(ctx context.Context, set ShareSet, del []CopyRef) e
 			r.skipped = append(r.skipped, skip)
 		}
 	}
+	r.skipped = append(r.skipped, a.applyProbes(ctx, set.Probes)...)
 	a.stateMu.Lock()
 	a.skipped = r.skipped
 	a.stateMu.Unlock()

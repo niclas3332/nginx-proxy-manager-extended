@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -39,6 +40,7 @@ type fleetDeps struct {
 	proxy     *proxy.Service
 	certs     *certs.Service
 	scanner   *scanner.Service
+	uptime    *uptime.Service
 	adminHost func(ctx context.Context) (string, bool, error)
 	health    func(ctx context.Context) fleet.Health
 	now       func() time.Time
@@ -68,11 +70,21 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 			return ctrl.Do(ctx, id, req)
 		},
 	})
+	// Uptime checks from several locations: the controller sends the definitions as shares and takes the results
+	// (ProbeSink); a managed instance runs them with the uptime remote runner.
+	var (
+		probeSink   fleet.ProbeSink
+		probeRunner fleet.ProbeRunner
+		probeTarget fleet.ProbeTarget
+	)
+	if d.uptime != nil {
+		probeSink, probeRunner, probeTarget = d.uptime, d.uptime.RemoteRunner(), d.uptime.RemoteRunner()
+	}
 	ctrl = fleet.NewController(fleet.ControllerOptions{
 		Repo: repo, Identity: d.identity, Events: d.notify, Audit: d.audit, Now: d.now, Log: d.log,
-		Version: version.Version, Name: name, OfflineDelay: delay, Cache: cache,
+		Version: version.Version, Name: name, OfflineDelay: delay, Cache: cache, Probes: probeSink,
 		Shares: fleet.NewShareSource(fleet.ShareSourceOptions{
-			Notify: d.notify, Certs: d.certs, Proxy: d.proxy, Repo: repo,
+			Notify: d.notify, Certs: d.certs, Proxy: d.proxy, Uptime: d.uptime, Repo: repo,
 			HostKeys: fleet.HostKeysFunc(d.proxy), Identity: d.identity, Log: d.log,
 		}),
 	})
@@ -84,7 +96,7 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	}
 	applier := fleet.NewShareApplier(fleet.ShareApplierOptions{
 		Repo: repo, Notify: d.notify, Certs: d.certs, Proxy: d.proxy, HostIDs: fleet.HostIDsFunc(d.proxy),
-		Allow: d.scanner.SetSharedAllow, Log: d.log,
+		Allow: d.scanner.SetSharedAllow, Probes: probeTarget, Log: d.log,
 	})
 	notices := fleet.NewNotices(0)
 	member := fleet.NewMember(fleet.MemberOptions{
@@ -92,6 +104,7 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 		Events: d.notify, Audit: d.audit, Now: d.now, Log: d.log, Version: version.Version, Name: name,
 		AdminUserID: func(ctx context.Context) (string, error) { return adminUserID(ctx, d.store) },
 		Health:      d.health, Shares: applier, OfflineDelay: delay, Notices: notices, MergeAllow: mergeAllow,
+		Probes: probeRunner,
 	})
 	// The fleet socket may get a connection before Run has loaded the membership.
 	if err := member.Load(ctx); err != nil {
@@ -119,6 +132,9 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	// taking their mutex or opening a transaction, so its calls to the instances hold no service lock.
 	d.certs.SetDeleteGuard(svc.ShareDeleteGuard)
 	d.proxy.SetDeleteGuard(svc.ShareDeleteGuard)
+	if d.uptime != nil {
+		wireUptimeLocations(d.uptime, ctrl, svc)
+	}
 
 	role, err := repo.Role(ctx)
 	if err != nil {
@@ -136,6 +152,40 @@ func fleetChangeHooks(n *fleet.Notices, up *uptime.Service, c *certs.Service, b 
 	b.SetOnChange(func() { n.Mark("list-builds") })
 	sc.SetOnChange(func() { n.Mark("list-scanner-blocks") })
 	errs.SetOnChange(func() { n.Mark("list-error-incidents") })
+}
+
+// wireUptimeLocations connects the uptime checks from several locations to the fleet controller: the instances are
+// the locations (ready = connected with a compatible version, with the reasons of checks they do not run), a change of
+// a monitor that checks from other instances reconciles the shares, and a manual check asks its instances to probe at
+// once. The location list is read by the uptime scheduler without its locks; the local name is cached for a minute.
+func wireUptimeLocations(up *uptime.Service, ctrl *fleet.Controller, svc *fleet.Service) {
+	var (
+		nameMu   sync.Mutex
+		name     string
+		nameRead time.Time
+	)
+	localName := func() string {
+		nameMu.Lock()
+		defer nameMu.Unlock()
+		if name == "" || time.Since(nameRead) > time.Minute {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			name, nameRead = svc.Name(ctx), time.Now()
+			cancel()
+		}
+		return name
+	}
+	up.SetOnProbesChanged(svc.SharesChanged)
+	up.SetOnCheckNow(func(id string) { ctrl.ProbeNow(id, up.ProbeInstances(id)) })
+	up.SetLocations(func() []uptime.LocationInstance {
+		list := ctrl.Status()
+		out := make([]uptime.LocationInstance, 0, len(list)+1)
+		out = append(out, uptime.LocationInstance{ID: uptime.LocalLocation, Name: localName()})
+		for _, st := range list {
+			out = append(out, uptime.LocationInstance{ID: st.ID, Name: st.Name, Ready: st.State == fleet.StateOnline,
+				Skipped: st.ProbeSkips})
+		}
+		return out
+	})
 }
 
 // adminUserID returns the ID of the admin user (the first user, like npme reset-admin).
