@@ -196,7 +196,7 @@ func TestRemoveControllerKeepsCopies(t *testing.T) {
 	}
 	ctrl := fleet.NewController(fleet.ControllerOptions{
 		Repo: fleetstore.NewRepo(cs, nil), Identity: ctrlKey, Version: "dev", HTTPClient: srv.Client(), Log: quiet(),
-		Name: func(context.Context) string { return "home" }, Shares: fleet.NewNotifyShareSource(cn, fleet.HostKeysFunc(hostList(nil)), ctrlKey),
+		Name: func(context.Context) string { return "home" }, Shares: fleet.NewNotifyShareSource(cn, fleet.HostKeysFunc(hostList(nil)), ctrlKey, nil),
 	})
 	cn.SetOnChange(ctrl.SharesChanged)
 	cctx, cstop := context.WithCancel(ctx)
@@ -362,7 +362,7 @@ func TestShareHashKeyed(t *testing.T) {
 	}
 	a, b := testKey(t), testKey(t)
 	snap := func(id ssh.Signer) string {
-		set, err := fleet.NewNotifyShareSource(n, fleet.HostKeysFunc(hostList(nil)), id).Snapshot(ctx)
+		set, err := fleet.NewNotifyShareSource(n, fleet.HostKeysFunc(hostList(nil)), id, nil).Snapshot(ctx, "x")
 		if err != nil || len(set.Channels) != 1 {
 			t.Fatalf("snapshot: %v %+v", err, set)
 		}
@@ -374,5 +374,61 @@ func TestShareHashKeyed(t *testing.T) {
 	}
 	if h1 == h3 {
 		t.Fatal("another identity gives the same hash")
+	}
+}
+
+func TestSharedWithDefaults(t *testing.T) {
+	row := func(mode string, inst ...string) *fleetstore.Share {
+		return &fleetstore.Share{Mode: mode, Instances: inst}
+	}
+	for _, c := range []struct {
+		name string
+		s    *fleetstore.Share
+		kind string
+		want bool
+	}{
+		{"channel no row", nil, fleet.KindChannel, true},
+		{"cert no row", nil, fleet.KindCertificate, false},
+		{"access list no row", nil, fleet.KindAccessList, false},
+		{"dns no row", nil, fleet.KindDNSCredential, false},
+		{"all", row("all"), fleet.KindCertificate, true},
+		{"none channel", row("none"), fleet.KindChannel, false},
+		{"selected in", row("selected", "B"), fleet.KindChannel, true},
+		{"selected out", row("selected", "A"), fleet.KindChannel, false},
+	} {
+		if got := fleet.SharedWith(c.s, c.kind, "B"); got != c.want {
+			t.Errorf("%s: got %v", c.name, got)
+		}
+	}
+}
+
+func TestSnapshotExcludesChannel(t *testing.T) {
+	ctx := context.Background()
+	n, _, repo := notifyOn(t, open(t), nil)
+	ch, err := n.CreateChannel(ctx, userActor, notify.Channel{Name: "Hook", Type: "webhook", Enabled: true,
+		Config: map[string]string{"format": "json"}, Secrets: map[string]string{"url": "https://hooks.example.test/a"}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.CreateRule(ctx, userActor, notify.Rule{Name: "R", Enabled: true, EventTypes: []string{"*"}, ChannelIDs: []string{ch.ID}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.PutShare(ctx, fleetstore.Share{Kind: fleet.KindChannel, ObjectID: ch.ID, Mode: "selected", Instances: []string{"B"}}); err != nil {
+		t.Fatal(err)
+	}
+	src := fleet.NewNotifyShareSource(n, fleet.HostKeysFunc(hostList(nil)), testKey(t), repo)
+	b, err := src.Snapshot(ctx, "B")
+	if err != nil || len(b.Channels) != 1 || len(b.Rules) != 1 {
+		t.Fatalf("B: %v %+v", err, b)
+	}
+	a, err := src.Snapshot(ctx, "A")
+	if err != nil || len(a.Channels) != 0 || len(a.Rules) != 0 || len(a.Subs) != 0 {
+		t.Fatalf("A: %v %+v", err, a)
+	}
+	if err := repo.DropShareInstance(ctx, "B"); err != nil {
+		t.Fatal(err)
+	}
+	if sh, ok, _ := repo.GetShare(ctx, fleet.KindChannel, ch.ID); !ok || len(sh.Instances) != 0 {
+		t.Fatalf("after drop: %+v %v", sh, ok)
 	}
 }

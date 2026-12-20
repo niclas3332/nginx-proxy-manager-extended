@@ -1109,6 +1109,9 @@ func (c *Controller) Remove(ctx context.Context, actor authz.Principal, id strin
 	if c.o.Cache != nil {
 		c.o.Cache.Forget(ctx, id)
 	}
+	if err := c.o.Repo.DropShareInstance(ctx, id); err != nil {
+		c.o.Log.Warn("fleet: drop a removed instance from the share choices", "instance", inst.Name, "error", err)
+	}
 	c.o.Events.Resolve(events.FleetInstanceOffline, id)
 	for _, check := range checkOrder {
 		c.o.Events.Resolve(events.FleetInstanceUnhealthy, id+":"+check)

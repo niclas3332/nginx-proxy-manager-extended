@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"sync"
 	"time"
 
@@ -32,7 +33,7 @@ const gooseTable = "fleet_goose_db_version"
 var ErrNotFound = errors.New("not found")
 
 // Tables are the fleet tables, children first (DropTables drops them in this order).
-var Tables = []string{"fleet_cache", "fleet_copies", "fleet_instances", gooseTable}
+var Tables = []string{"fleet_shares", "fleet_cache", "fleet_copies", "fleet_instances", gooseTable}
 
 // Migrate applies the fleet migrations (creates the tables). It is safe to call again.
 func Migrate(ctx context.Context, db *sql.DB, d config.DBDriver) error {
@@ -499,4 +500,107 @@ func (r *Repo) PutJSON(ctx context.Context, key string, v any) error {
 func (r *Repo) DeleteKey(ctx context.Context, key string) error {
 	_, err := r.s.DB.ExecContext(ctx, r.s.Rebind("DELETE FROM kv WHERE key = ?"), key)
 	return err
+}
+
+// Share is the share choice of one object of the controller: mode none|all|selected, Instances only with selected.
+type Share struct {
+	Kind      string
+	ObjectID  string
+	Mode      string
+	Instances []string
+	UpdatedAt int64
+}
+
+func scanShare(sc interface{ Scan(...any) error }) (Share, error) {
+	var s Share
+	var inst string
+	if err := sc.Scan(&s.Kind, &s.ObjectID, &s.Mode, &inst, &s.UpdatedAt); err != nil {
+		return Share{}, err
+	}
+	if err := json.Unmarshal([]byte(inst), &s.Instances); err != nil {
+		return Share{}, fmt.Errorf("decode share instances: %w", err)
+	}
+	return s, nil
+}
+
+const shareCols = "kind, object_id, mode, instances, updated_at"
+
+// GetShare returns the share row of (kind, id); the bool is false without a row (or without the tables).
+func (r *Repo) GetShare(ctx context.Context, kind, id string) (Share, bool, error) {
+	s, err := scanShare(r.s.DB.QueryRowContext(ctx, r.s.Rebind("SELECT "+shareCols+" FROM fleet_shares WHERE kind = ? AND object_id = ?"), kind, id))
+	if errors.Is(err, sql.ErrNoRows) || r.missing(ctx, err) {
+		return Share{}, false, nil
+	}
+	if err != nil {
+		return Share{}, false, err
+	}
+	return s, true, nil
+}
+
+// PutShare inserts or replaces the row; a zero UpdatedAt becomes now.
+func (r *Repo) PutShare(ctx context.Context, s Share) error {
+	if s.UpdatedAt == 0 {
+		s.UpdatedAt = r.now().UnixMilli()
+	}
+	inst := s.Instances
+	if inst == nil {
+		inst = []string{}
+	}
+	b, err := json.Marshal(inst)
+	if err != nil {
+		return err
+	}
+	_, err = r.s.DB.ExecContext(ctx, r.s.Rebind(`INSERT INTO fleet_shares (kind, object_id, mode, instances, updated_at) VALUES (?, ?, ?, ?, ?)
+ON CONFLICT (kind, object_id) DO UPDATE SET mode = excluded.mode, instances = excluded.instances, updated_at = excluded.updated_at`),
+		s.Kind, s.ObjectID, s.Mode, string(b), s.UpdatedAt)
+	return err
+}
+
+// DeleteShare removes the row; a missing row is not an error.
+func (r *Repo) DeleteShare(ctx context.Context, kind, id string) error {
+	_, err := r.s.DB.ExecContext(ctx, r.s.Rebind("DELETE FROM fleet_shares WHERE kind = ? AND object_id = ?"), kind, id)
+	if r.missing(ctx, err) {
+		return nil
+	}
+	return err
+}
+
+// ListShares returns every share row ordered by kind and object (none without the tables).
+func (r *Repo) ListShares(ctx context.Context) ([]Share, error) {
+	rows, err := r.s.DB.QueryContext(ctx, "SELECT "+shareCols+" FROM fleet_shares ORDER BY kind, object_id")
+	if r.missing(ctx, err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Share
+	for rows.Next() {
+		s, err := scanShare(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+// DropShareInstance removes instanceID from the instance list of every row. A row whose mode is selected and
+// whose list becomes empty stays (it then shares with nobody).
+func (r *Repo) DropShareInstance(ctx context.Context, instanceID string) error {
+	list, err := r.ListShares(ctx)
+	if err != nil {
+		return err
+	}
+	for _, s := range list {
+		if s.Mode != "selected" || !slices.Contains(s.Instances, instanceID) {
+			continue
+		}
+		s.Instances = slices.DeleteFunc(slices.Clone(s.Instances), func(v string) bool { return v == instanceID })
+		if err := r.PutShare(ctx, s); err != nil {
+			return err
+		}
+	}
+	return nil
 }

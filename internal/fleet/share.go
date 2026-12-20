@@ -26,6 +26,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/configdoc"
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleetapply"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
@@ -36,7 +37,34 @@ const (
 	KindChannel      = notify.FleetKindChannel
 	KindRule         = notify.FleetKindRule
 	KindSubscription = notify.FleetKindSubscription
+
+	KindCertificate   = fleetapply.KindCertificate
+	KindDNSCredential = fleetapply.KindDNSCredential
+	KindAccessList    = fleetapply.KindAccessList
 )
+
+// Share modes (fleet_shares.mode).
+const (
+	ShareNone     = "none"
+	ShareAll      = "all"
+	ShareSelected = "selected"
+)
+
+// SharedWith reports whether the object of kind is shared with the instance. Without a row notification channels
+// are shared with every instance and everything else with none; none shares with nobody, all with every instance,
+// selected with the listed ones.
+func SharedWith(s *fleetstore.Share, kind, instanceID string) bool {
+	if s == nil {
+		return kind == KindChannel
+	}
+	switch s.Mode {
+	case ShareAll:
+		return true
+	case ShareSelected:
+		return slices.Contains(s.Instances, instanceID)
+	}
+	return false
+}
 
 const (
 	shareDebounce  = time.Second
@@ -200,20 +228,23 @@ func HostIDsFunc(l HostLister) func(ctx context.Context) (map[string]string, err
 
 // ShareSource provides the objects the controller shares with its instances.
 type ShareSource interface {
-	Snapshot(ctx context.Context) (ShareSet, error)
+	// Snapshot returns what is shared with the instance.
+	Snapshot(ctx context.Context, instanceID string) (ShareSet, error)
 }
 
 type notifySource struct {
 	n        *notify.Service
 	hostKeys func(ctx context.Context, ids []string) ([]string, error)
 	hashKey  []byte
+	shares   *fleetstore.Repo
 }
 
 // NewNotifyShareSource shares every notification channel (with secrets), rule and push subscription of n and its
 // VAPID key. hostKeys turns host IDs into host keys (see HostKeysFunc). It panics when n or hostKeys is nil: a
 // missing host lookup would drop every rule with a host filter without a trace, so it is a wiring error. The item
-// hashes are keyed with a key derived from identity.
-func NewNotifyShareSource(n *notify.Service, hostKeys func(ctx context.Context, ids []string) ([]string, error), identity ssh.Signer) ShareSource {
+// hashes are keyed with a key derived from identity. shares holds the share choice per channel (nil = every channel
+// goes to every instance).
+func NewNotifyShareSource(n *notify.Service, hostKeys func(ctx context.Context, ids []string) ([]string, error), identity ssh.Signer, shares *fleetstore.Repo) ShareSource {
 	if n == nil || hostKeys == nil || identity == nil {
 		panic("fleet: NewNotifyShareSource needs a notify service, a host key function and the identity")
 	}
@@ -221,17 +252,32 @@ func NewNotifyShareSource(n *notify.Service, hostKeys func(ctx context.Context, 
 	if err != nil {
 		panic("fleet: derive the share hash key: " + err.Error())
 	}
-	return notifySource{n: n, hostKeys: hostKeys, hashKey: key}
+	return notifySource{n: n, hostKeys: hostKeys, hashKey: key, shares: shares}
 }
 
-func (s notifySource) Snapshot(ctx context.Context) (ShareSet, error) {
+func (s notifySource) Snapshot(ctx context.Context, instanceID string) (ShareSet, error) {
 	fs, err := s.n.FleetShare(ctx)
 	if err != nil {
 		return ShareSet{}, err
 	}
+	rows := map[string]*fleetstore.Share{}
+	if s.shares != nil {
+		list, err := s.shares.ListShares(ctx)
+		if err != nil {
+			return ShareSet{}, err
+		}
+		for i := range list {
+			if list[i].Kind == KindChannel {
+				rows[list[i].ObjectID] = &list[i]
+			}
+		}
+	}
 	set := ShareSet{VAPIDPrivate: fs.VAPIDPrivate}
 	shared := map[string]bool{}
 	for _, c := range fs.Channels {
+		if !SharedWith(rows[c.ID], KindChannel, instanceID) {
+			continue
+		}
 		sc := SharedChannel{OriginID: c.ID, Name: c.Name, Type: c.Type, Enabled: c.Enabled,
 			Config: maps.Clone(c.Config), Secrets: maps.Clone(c.Secrets)}
 		sc.Hash = sc.hash(s.hashKey)
@@ -239,6 +285,9 @@ func (s notifySource) Snapshot(ctx context.Context) (ShareSet, error) {
 		shared[c.ID] = true
 	}
 	for _, sub := range fs.Subscriptions {
+		if !shared[sub.ChannelID] {
+			continue
+		}
 		ss := SharedSub{OriginID: sub.ID, ChannelOriginID: sub.ChannelID, Label: sub.Label, Endpoint: sub.Endpoint,
 			P256dh: sub.P256DH, Auth: sub.Auth}
 		ss.Hash = ss.hash(s.hashKey)
@@ -366,7 +415,7 @@ func (c *Controller) Reconcile(ctx context.Context, instanceID string) error {
 	w.shareMu.Lock()
 	defer w.shareMu.Unlock()
 
-	set, err := c.o.Shares.Snapshot(ctx)
+	set, err := c.o.Shares.Snapshot(ctx, instanceID)
 	if err != nil {
 		return fmt.Errorf("read shared objects: %w", err)
 	}

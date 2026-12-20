@@ -30,7 +30,7 @@ func TestMigrateTwice(t *testing.T) {
 			t.Fatalf("migrate %d: %v", i, err)
 		}
 	}
-	for _, n := range []string{"fleet_instances", "fleet_copies", "fleet_cache", "fleet_goose_db_version"} {
+	for _, n := range []string{"fleet_instances", "fleet_copies", "fleet_cache", "fleet_shares", "fleet_goose_db_version"} {
 		var c int
 		if err := s.DB.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?`, n).Scan(&c); err != nil || c != 1 {
 			t.Fatalf("table %s missing (n=%d err=%v)", n, c, err)
