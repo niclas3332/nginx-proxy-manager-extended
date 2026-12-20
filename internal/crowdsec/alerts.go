@@ -52,7 +52,14 @@ type alertState struct {
 	resetGen  uint64
 	// cancelled: targets npme unblocked, with the time; alerts of such a target queued until then are not sent
 	cancelled map[netip.Prefix]time.Time
+	// sending: the targets of the batch RunAlerts is pushing now; sendDone is closed when that push ends
+	sending  map[netip.Prefix]struct{}
+	sendDone chan struct{}
 }
+
+// maxCancelled bounds cancelled; entries are never pruned by age, because an alert can wait in the queue for hours
+// while the LAPI fails. Only manual unblocks add entries.
+const maxCancelled = 4096
 
 func newAlertState() alertState { return alertState{queue: make(chan pendingAlert, alertQueueSize)} }
 
@@ -73,20 +80,48 @@ func (a *alertState) status() (string, string) {
 	return a.state, a.lastError
 }
 
-// cancel makes RunAlerts drop the alerts of target queued until now (npme unblocked it). Entries older than an hour
-// are pruned: by then every alert queued before them was sent or dropped.
-func (a *alertState) cancel(target netip.Prefix, now time.Time) {
+// cancel makes RunAlerts drop the alerts of target queued until now (npme unblocked it). When an alert of target is
+// being pushed right now, it returns a channel that is closed when that push ends (else nil). Above maxCancelled
+// entries the oldest is dropped.
+func (a *alertState) cancel(target netip.Prefix, now time.Time) <-chan struct{} {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.cancelled == nil {
 		a.cancelled = map[netip.Prefix]time.Time{}
 	}
-	for p, t := range a.cancelled {
-		if now.Sub(t) > time.Hour {
-			delete(a.cancelled, p)
+	if _, ok := a.cancelled[target]; !ok && len(a.cancelled) >= maxCancelled {
+		var oldest netip.Prefix
+		var at time.Time
+		for p, t := range a.cancelled {
+			if at.IsZero() || t.Before(at) {
+				oldest, at = p, t
+			}
 		}
+		delete(a.cancelled, oldest)
 	}
 	a.cancelled[target] = now
+	if _, ok := a.sending[target]; ok {
+		return a.sendDone
+	}
+	return nil
+}
+
+// startSend records the targets of a batch that is pushed now; endSend ends it.
+func (a *alertState) startSend(batch []pendingAlert) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.sending = make(map[netip.Prefix]struct{}, len(batch))
+	for _, x := range batch {
+		a.sending[x.target] = struct{}{}
+	}
+	a.sendDone = make(chan struct{})
+}
+
+func (a *alertState) endSend() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	close(a.sendDone)
+	a.sending, a.sendDone = nil, nil
 }
 
 // isCancelled reports whether target was unblocked at or after the alert was queued at at.
@@ -162,7 +197,9 @@ func (s *Service) RunAlerts(ctx context.Context) {
 			continue
 		}
 		batch := pending[:min(alertBatch, len(pending))]
+		s.alerts.startSend(batch)
 		err := s.sendAlerts(ctx, batch, now)
+		s.alerts.endSend()
 		if ctx.Err() != nil {
 			s.m.CrowdSecAlert("dropped", len(pending))
 			return

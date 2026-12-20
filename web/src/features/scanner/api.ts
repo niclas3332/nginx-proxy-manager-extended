@@ -64,12 +64,12 @@ export function useBlockIP() {
   });
 }
 
-/** Releases an active block on the current instance. */
+/** Releases an active block on the current instance (also its CrowdSec decisions, so the CrowdSec lists refetch too). */
 export function useUnblockIP() {
   const inst = useInstance();
   return useMutation({
     mutationFn: async (id: string) => unwrap(await clientFor(inst).DELETE("/api/v1/scanner/blocks/{id}", { params: { path: { id } } })),
-    onSettled: () => invalidateScanner(inst),
+    onSettled: () => Promise.all([invalidateScanner(inst), invalidateFor(inst, ["crowdsec"])]),
   });
 }
 

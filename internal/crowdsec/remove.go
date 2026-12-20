@@ -20,8 +20,12 @@ import (
 // ErrMachineRequired: removing a decision needs machine_id and machine_password.
 var ErrMachineRequired = errors.New("crowdsec: removing a decision needs the machine login")
 
-// ErrDecisionNotFound: the decision is not in the current list or the LAPI does not know it.
+// ErrDecisionNotFound: the decision is not in npme's current list.
 var ErrDecisionNotFound = errors.New("crowdsec: decision not found")
+
+// ErrDecisionUnknown: the LAPI deleted nothing for the ID (nbDeleted 0, 404, or its 500 "decision with id … doesn't
+// exist", which it also answers when its database query fails). npme keeps the decision and reloads the full list.
+var ErrDecisionUnknown = errors.New("crowdsec: the Local API does not know the decision")
 
 const (
 	deleteTimeout  = 15 * time.Second
@@ -43,8 +47,8 @@ func (s *Service) markRemovedLocked(id int64) {
 
 // DeleteDecision deletes the current decision id at the LAPI with the machine login and returns it as it was listed.
 // ErrDisabled while CrowdSec is off, ErrMachineRequired without machine credentials, ErrDecisionNotFound when the
-// decision is not listed or the LAPI does not know it; other errors are LAPI errors (see ErrorClass). dryRun runs the
-// checks without a request.
+// decision is not listed, ErrDecisionUnknown when the LAPI deleted nothing; other errors are LAPI errors (see
+// ErrorClass). dryRun runs the checks without a request.
 func (s *Service) DeleteDecision(ctx context.Context, id int64, dryRun bool) (DecisionView, error) {
 	s.mu.Lock()
 	enabled, machine := s.set.Enabled, s.machineOnLocked()
@@ -75,17 +79,25 @@ func (s *Service) DeleteDecision(ctx context.Context, id int64, dryRun bool) (De
 		return err
 	})
 	if err == nil && n == 0 {
-		err = ErrDecisionNotFound
+		err = ErrDecisionUnknown
 	}
-	if err != nil && !errors.Is(err, ErrDecisionNotFound) {
+	if errors.Is(err, ErrDecisionUnknown) {
+		// The LAPI's answer cannot tell an unknown ID from a failed database query, so the decision is not dropped
+		// here (that would end a block the LAPI may still have); a full sync makes the LAPI's list the truth.
+		s.mu.Lock()
+		s.force = true
+		s.mu.Unlock()
+		s.signal()
 		return DecisionView{}, err
 	}
-	// deleted, or the LAPI does not know it any more: either way it is gone there
+	if err != nil {
+		return DecisionView{}, err
+	}
 	s.mu.Lock()
 	s.markRemovedLocked(id)
 	s.mu.Unlock()
 	s.signal()
-	return view, err
+	return view, nil
 }
 
 // Unblocked frees target after npme unblocked it: queued alert pushes of target are dropped and, with the machine
@@ -97,7 +109,7 @@ func (s *Service) Unblocked(ctx context.Context, target netip.Prefix) (int, erro
 	if !target.IsValid() {
 		return 0, nil
 	}
-	s.alerts.cancel(target, s.now())
+	inflight := s.alerts.cancel(target, s.now())
 	value := target.String()
 	if target.Bits() == target.Addr().BitLen() {
 		value = target.Addr().String()
@@ -123,13 +135,27 @@ func (s *Service) Unblocked(ctx context.Context, target netip.Prefix) (int, erro
 	ctx, cancel := context.WithTimeout(ctx, deleteTimeout)
 	defer cancel()
 	n := 0
-	err := s.withMachine(ctx, func(c *Client, token string) error {
-		var err error
-		n, err = c.DeleteDecisions(ctx, token, value)
-		return err
-	})
-	if err != nil {
+	del := func() error {
+		return s.withMachine(ctx, func(c *Client, token string) error {
+			m, err := c.DeleteDecisions(ctx, token, value)
+			n += m
+			return err
+		})
+	}
+	if err := del(); err != nil {
 		return 0, err
+	}
+	if inflight != nil {
+		// an alert of target was being pushed: its decision may reach the LAPI after the delete, so delete once more
+		// when that push has ended
+		select {
+		case <-inflight:
+			if err := del(); err != nil {
+				return 0, err
+			}
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
 	}
 	s.mu.Lock()
 	for id, x := range s.tab.byID {
@@ -156,14 +182,13 @@ func (a deleteAnswer) count() (int, error) {
 }
 
 // DeleteDecision calls DELETE /v1/decisions/{id} with the machine JWT and returns the number of deleted decisions.
-// 401/403 → ErrKeyRejected; 404, or the 500 "decision with id … doesn't exist" of current LAPI versions →
-// ErrDecisionNotFound.
+// 401/403 → ErrKeyRejected; 404, or the 500 "decision with id …" of current LAPI versions → ErrDecisionUnknown.
 func (c *Client) DeleteDecision(ctx context.Context, token string, id int64) (int, error) {
 	var out deleteAnswer
 	err := c.send(ctx, http.MethodDelete, "/v1/decisions/"+strconv.FormatInt(id, 10), token, nil, maxDeleteBytes, &out)
 	var se *statusError
-	if errors.As(err, &se) && (se.code == http.StatusNotFound || (se.code == http.StatusInternalServerError && strings.Contains(se.message, "doesn't exist"))) {
-		return 0, ErrDecisionNotFound
+	if errors.As(err, &se) && (se.code == http.StatusNotFound || (se.code == http.StatusInternalServerError && strings.HasPrefix(se.message, "decision with id "))) {
+		return 0, ErrDecisionUnknown
 	}
 	if err != nil {
 		return 0, err

@@ -356,7 +356,7 @@ func registerCrowdSec(h huma.API, d Deps) {
 		Description: "Deletes the decision at the CrowdSec Local API with the machine login (DELETE /v1/decisions/{id}, like cscli decisions " +
 			"delete --id), so every bouncer of that Local API lets the address through again; npme drops its block at once. " +
 			"409 crowdsec_disabled while CrowdSec is off, 409 crowdsec_machine_required without machine_id and machine_password, " +
-			"404 not_found for a decision that is not in the current list or that the Local API does not know, 502 crowdsec_unreachable " +
+			"404 not_found for a decision that is not in the current list or that the Local API does not know (npme then reloads the full list), 502 crowdsec_unreachable " +
 			"when the Local API fails or rejects the machine login. Recorded in the audit log as crowdsec.decision_deleted. " +
 			"Needs scanner:write on all resources.",
 	}, OpMeta{Scope: authz.ScopeScannerWrite}, func(ctx context.Context, in *deleteCrowdSecDecisionInput) (*deleteCrowdSecDecisionOutput, error) {
@@ -375,6 +375,9 @@ func registerCrowdSec(h huma.API, d Deps) {
 		case errors.Is(err, crowdsec.ErrDecisionNotFound):
 			return nil, Err(http.StatusNotFound, "not_found", "The decision is not in the current CrowdSec list.",
 				"List the current decisions with list-crowdsec-decisions to find the ID.")
+		case errors.Is(err, crowdsec.ErrDecisionUnknown):
+			return nil, Err(http.StatusNotFound, "not_found", "CrowdSec does not know this decision (any more). npme reloads the list.",
+				"List the decisions again in a few seconds; if it is still listed, check the Local API (cscli decisions list).")
 		case err != nil:
 			return nil, crowdsecLAPIError(err)
 		}

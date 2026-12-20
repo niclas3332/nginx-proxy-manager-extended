@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -94,17 +95,22 @@ func TestCrowdSecRemove(t *testing.T) {
 	}
 	const key, password = "fake-bouncer-key-for-tests-0002", "fake-machine-password-0002"
 	var (
-		mu      sync.Mutex
-		deletes []string // DELETE requests the LAPI got: path?query
+		mu         sync.Mutex
+		deletes    []string // DELETE requests the LAPI got: path?query
+		logins     int      // the token of login n is jwt-<n>
+		startups   int      // full syncs (startup=true)
+		rejectOnce bool     // the next DELETE answers 401 (an expired token)
 	)
 	lapi := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
 		case r.Method == "POST" && r.URL.Path == "/v1/watchers/login":
-			fmt.Fprintf(w, `{"code":200,"token":"jwt-1","expire":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+			logins++
+			fmt.Fprintf(w, `{"code":200,"token":"jwt-%d","expire":%q}`, logins, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 		case r.Method == "DELETE":
-			if r.Header.Get("Authorization") != "Bearer jwt-1" {
+			if r.Header.Get("Authorization") != fmt.Sprintf("Bearer jwt-%d", logins) || rejectOnce {
+				rejectOnce = false
 				w.WriteHeader(401)
 				return
 			}
@@ -118,10 +124,15 @@ func TestCrowdSecRemove(t *testing.T) {
 		case r.Header.Get("X-Api-Key") != key:
 			w.WriteHeader(403)
 		case r.URL.Path == "/v1/decisions/stream" && r.URL.Query().Get("startup") == "true":
-			io.WriteString(w, `{"new":[`+
-				`{"id":7,"origin":"cscli","scenario":"manual","scope":"Ip","type":"ban","value":"203.0.113.7","duration":"4h"},`+
-				`{"id":8,"origin":"crowdsec","scenario":"npme/scanner","scope":"Ip","type":"ban","value":"203.0.113.8","duration":"4h"},`+
-				`{"id":99,"origin":"CAPI","scenario":"x","scope":"Ip","type":"ban","value":"203.0.113.99","duration":"4h"}],"deleted":null}`)
+			startups++
+			list := []string{ // 99 stays: its delete fails at the LAPI
+				`{"id":8,"origin":"crowdsec","scenario":"npme/scanner","scope":"Ip","type":"ban","value":"203.0.113.8","duration":"4h"}`,
+				`{"id":99,"origin":"CAPI","scenario":"x","scope":"Ip","type":"ban","value":"203.0.113.99","duration":"4h"}`,
+			}
+			if !slices.Contains(deletes, "/v1/decisions/7?") { // the LAPI forgets a deleted decision
+				list = append(list, `{"id":7,"origin":"cscli","scenario":"manual","scope":"Ip","type":"ban","value":"203.0.113.7","duration":"4h"}`)
+			}
+			io.WriteString(w, `{"new":[`+strings.Join(list, ",")+`],"deleted":null}`)
 		case r.URL.Path == "/v1/decisions/stream":
 			io.WriteString(w, `{}`)
 		default:
@@ -170,23 +181,48 @@ func TestCrowdSecRemove(t *testing.T) {
 		t.Fatalf("listed after delete %v", ids)
 	}
 	do("DELETE", "/api/v1/crowdsec/decisions/7", "", 404)
-	do("DELETE", "/api/v1/crowdsec/decisions/99", "", 404) // the LAPI does not know it
+	mu.Lock()
+	before := startups
+	mu.Unlock()
+	// the LAPI's 500 "decision with id … doesn't exist" (also its answer to a failed database query): npme keeps the
+	// decision and reloads the full list
+	if m := do("DELETE", "/api/v1/crowdsec/decisions/99", "", 404); !strings.Contains(fmt.Sprint(m["detail"]), "reloads the list") {
+		t.Fatalf("unknown at the LAPI %v", m)
+	}
+	if ids := listed(); strings.Join(ids, ",") != "99,8" {
+		t.Fatalf("listed after the LAPI's not found %v", ids)
+	}
+	for i := 0; ; i++ {
+		mu.Lock()
+		n := startups
+		mu.Unlock()
+		if n > before {
+			break
+		}
+		if i == 100 {
+			t.Fatal("no full sync after the LAPI's not found")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mu.Lock()
+	rejectOnce = true // the cached token is rejected: npme logs in once more and repeats the delete
+	mu.Unlock()
 	m := do("DELETE", "/api/v1/scanner/blocks/"+block("203.0.113.8"), "", 200)
 	if cs := m["crowdsec"].(map[string]any); cs["deleted"] != float64(1) || cs["error"] != "" {
 		t.Fatalf("unblock %v", m)
 	}
 	mu.Lock()
-	got := strings.Join(deletes, " ")
+	got, nLogins := strings.Join(deletes, " "), logins
 	mu.Unlock()
-	if got != "/v1/decisions/7? /v1/decisions/99? /v1/decisions?value=203.0.113.8" {
-		t.Fatalf("LAPI deletes %q", got)
+	if got != "/v1/decisions/7? /v1/decisions/99? /v1/decisions?value=203.0.113.8" || nLogins != 3 {
+		t.Fatalf("LAPI deletes %q, logins %d", got, nLogins)
 	}
 	audit := f.do("GET", "/api/v1/audit?limit=50", "", nil, cookie).Body.String()
 	if !strings.Contains(audit, "crowdsec.decision_deleted") || !strings.Contains(audit, `"crowdsec_deleted":1`) {
 		t.Fatalf("audit %s", audit)
 	}
 	for _, b := range append(bodies, audit, f.logs.String()) {
-		if strings.Contains(b, key) || strings.Contains(b, password) || strings.Contains(b, "jwt-1") {
+		if strings.Contains(b, key) || strings.Contains(b, password) || strings.Contains(b, "jwt-") {
 			t.Fatalf("a secret leaked: %s", b)
 		}
 	}

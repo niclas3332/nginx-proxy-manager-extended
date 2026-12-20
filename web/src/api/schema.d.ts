@@ -1391,7 +1391,7 @@ export interface paths {
         post?: never;
         /**
          * Remove a CrowdSec block
-         * @description Deletes the decision at the CrowdSec Local API with the machine login (DELETE /v1/decisions/{id}, like cscli decisions delete --id), so every bouncer of that Local API lets the address through again; npme drops its block at once. 409 crowdsec_disabled while CrowdSec is off, 409 crowdsec_machine_required without machine_id and machine_password, 404 not_found for a decision that is not in the current list or that the Local API does not know, 502 crowdsec_unreachable when the Local API fails or rejects the machine login. Recorded in the audit log as crowdsec.decision_deleted. Needs scanner:write on all resources.
+         * @description Deletes the decision at the CrowdSec Local API with the machine login (DELETE /v1/decisions/{id}, like cscli decisions delete --id), so every bouncer of that Local API lets the address through again; npme drops its block at once. 409 crowdsec_disabled while CrowdSec is off, 409 crowdsec_machine_required without machine_id and machine_password, 404 not_found for a decision that is not in the current list or that the Local API does not know (npme then reloads the full list), 502 crowdsec_unreachable when the Local API fails or rejects the machine login. Recorded in the audit log as crowdsec.decision_deleted. Needs scanner:write on all resources.
          */
         delete: operations["delete-crowdsec-decision"];
         options?: never;
