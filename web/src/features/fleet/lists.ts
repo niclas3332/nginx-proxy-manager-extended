@@ -1,0 +1,354 @@
+// Fleet data hooks of the list pages: the instance list of the selector, the selection (?instance=) and the merged
+// lists of every instance (get-fleet-list, get-fleet-live). Without a controller role every hook behaves like the
+// plain local query.
+import {
+  useInfiniteQuery,
+  useQuery,
+  type QueryKey,
+  type UseInfiniteQueryResult,
+  type UseQueryOptions,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import { useCallback, useMemo } from "react";
+import { useSearchParams } from "react-router";
+import { api, unwrap } from "../../api/client";
+import { qk } from "../../api/keys";
+import type { components } from "../../api/schema";
+import type { InstanceRef } from "./instance";
+import { mergeTagged, nextCursors, pageSources, refOf, visibleMerged, type ListInstance, type PageEntry, type Tagged } from "./merge";
+
+export { rowKey, type ListInstance, type Tagged } from "./merge";
+
+/** The cached list operations of get-fleet-list (internal/fleet/cache.go CachedOps). */
+export type CachedOpId =
+  | "list-hosts"
+  | "list-certificates"
+  | "list-dns-credentials"
+  | "list-access-lists"
+  | "list-networks"
+  | "list-proxy-profiles"
+  | "list-sites"
+  | "list-apps"
+  | "list-git-sources"
+  | "list-builds"
+  | "list-uptime-monitors"
+  | "list-status-pages"
+  | "list-notification-channels"
+  | "list-notification-rules"
+  | "list-scanner-blocks"
+  | "list-error-incidents"
+  | "get-security-overview";
+
+/** The live operations of get-fleet-live (internal/fleet/live.go LiveOps) and their paths on one instance. */
+const livePaths = {
+  "get-analytics-summary": "/api/v1/analytics/summary",
+  "get-analytics-timeseries": "/api/v1/analytics/timeseries",
+  "get-analytics-top": "/api/v1/analytics/top/{dimension}",
+  "list-analytics-requests": "/api/v1/analytics/requests",
+  "list-audit": "/api/v1/audit",
+  "list-errors": "/api/v1/errors",
+  "list-error-groups": "/api/v1/errors/groups",
+  "get-error-timeseries": "/api/v1/errors/timeseries",
+  "list-notification-events": "/api/v1/notifications/events",
+  "list-security-findings": "/api/v1/security/findings",
+  "list-uptime-incidents": "/api/v1/uptime/incidents",
+  "get-uptime-overview": "/api/v1/uptime/overview",
+} as const;
+
+export type LiveOpId = keyof typeof livePaths;
+
+export type SelectorInstance = components["schemas"]["FleetSelectorInstance"];
+type FleetEntries = components["schemas"]["FleetEntriesOutputBody"];
+type FleetEntry = components["schemas"]["FleetEntryBody"];
+
+/**
+ * The instances of the selector (list-fleet-instances). isController = role controller with at least one instance
+ * the caller may see; without it the pages show only this instance, as without a fleet. Refetched every 30 s on a
+ * controller with instances (state dots), every 60 s on one without, never otherwise (fleet changes refresh it
+ * through the fleet key prefix).
+ */
+export function useFleetInstances() {
+  const query = useQuery({
+    queryKey: qk.fleetInstances,
+    queryFn: async () => unwrap(await api.GET("/api/v1/fleet/instances")),
+    refetchInterval: (q) => {
+      const d = q.state.data;
+      if (d?.role !== "controller") return false;
+      return d.instances?.length ? 30_000 : 60_000;
+    },
+  });
+  const data = query.data;
+  return useMemo(() => {
+    const instances = data?.instances ?? [];
+    const byId = new Map(instances.map((i) => [i.id, i]));
+    const localName = data?.local.name || "This instance";
+    return {
+      query,
+      isController: data?.role === "controller" && instances.length > 0,
+      localName,
+      instances,
+      /** The instance with this ID, undefined when unknown. */
+      find: (id: string) => byId.get(id),
+      /** Display name of an instance reference (null = this instance). */
+      nameOf: (ref: InstanceRef) => (ref === null ? localName : (byId.get(ref)?.name ?? ref)),
+    };
+    // query is a new object on every render; data and status are what the result depends on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, query.status]);
+}
+
+/** Value of the instance selector: all, local (this instance) or an instance ID. */
+export type Selection = "all" | "local" | (string & {});
+
+/**
+ * The selection of the instance selector, kept in the URL (?instance=, never in storage). Absent or unknown = all;
+ * without a controller role always all. pending = the URL names an instance, but the instance list is still loading
+ * (pages wait instead of showing the wrong instance). set writes the URL with replace.
+ */
+export function useSelection(): { value: Selection; pending: boolean; set: (v: Selection) => void } {
+  const [params, setParams] = useSearchParams();
+  const fleet = useFleetInstances();
+  const raw = params.get("instance") ?? "";
+  const pending = raw !== "" && fleet.query.isPending;
+  let value: Selection = "all";
+  if (pending) value = raw;
+  else if (fleet.isController && (raw === "local" || fleet.find(raw))) value = raw;
+  const set = useCallback(
+    (v: Selection) =>
+      setParams(
+        (p) => {
+          const n = new URLSearchParams(p);
+          if (v === "all") n.delete("instance");
+          else n.set("instance", v);
+          return n;
+        },
+        { replace: true },
+      ),
+    [setParams],
+  );
+  return { value, pending, set };
+}
+
+/** The instance of a selection: local → null, an ID → the ID, all → undefined (no single instance). */
+export function selectionRef(v: Selection): InstanceRef | undefined {
+  if (v === "all") return undefined;
+  return v === "local" ? null : v;
+}
+
+function listInstance(e: FleetEntry, error?: string): ListInstance {
+  return { ref: refOf(e.id), id: e.id, name: e.name, state: e.state, fetchedAt: e.fetched_at, error: error ?? e.error };
+}
+
+type Merged<T> = { items: Tagged<T>[]; instances: ListInstance[] };
+
+/** Items of every entry with a body (tagged with its instance) and the state of every entry. */
+function toMerged<T>(body: FleetEntries, pick: (body: unknown) => T[]): Merged<T> {
+  const instances: ListInstance[] = [];
+  const parts: { ref: InstanceRef; name: string; items: T[] }[] = [];
+  for (const e of body.instances ?? []) {
+    let error: string | undefined;
+    if (e.body !== undefined && e.body !== null) {
+      try {
+        parts.push({ ref: refOf(e.id), name: e.name, items: pick(e.body) ?? [] });
+      } catch {
+        // An instance of another version may answer in another shape.
+        error = "invalid_answer";
+      }
+    }
+    instances.push(listInstance(e, error));
+  }
+  return { items: mergeTagged(parts), instances };
+}
+
+const selectItems = <T>(d: Merged<T>) => d.items;
+const selectInstances = <T>(d: Merged<T>) => d.instances;
+
+type ListResult<T> = { query: UseQueryResult<Tagged<T>[]>; instances: ListInstance[] | null };
+
+/**
+ * A list of every instance. Not a controller: the local query exactly as before (same key and cache, rows tagged
+ * with this instance), instances null. Controller: get-fleet-list of the selection under key
+ * [...local.queryKey, "fleet", selection], refetched every 10 s; items of every entry with a body, instances = the
+ * state of every entry (for InstanceBanners). local must not set enabled or select (pass enabled here).
+ */
+export function useMergedList<T, K extends QueryKey = QueryKey>(o: {
+  op: CachedOpId;
+  local: UseQueryOptions<T[], Error, T[], K>;
+  pick: (body: unknown) => T[];
+  enabled?: boolean;
+}): ListResult<T> {
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  const remote = fleet.isController;
+  const enabled = o.enabled !== false && !sel.pending;
+  const { localName } = fleet;
+  const tagLocal = useCallback(
+    (items: T[]) => items.map((x) => ({ ...x, _instance: null, _instanceName: localName })),
+    [localName],
+  );
+  const fleetKey = [...o.local.queryKey, "fleet", sel.value];
+  const { op, pick } = o;
+  const fleetFn = async ({ signal }: { signal: AbortSignal }): Promise<Merged<T>> => {
+    const query = sel.value === "all" ? {} : { instance: sel.value };
+    const body = unwrap(await api.GET("/api/v1/fleet/lists/{operation}", { params: { path: { operation: op }, query }, signal }));
+    return toMerged(body, pick);
+  };
+  const options = remote
+    ? { queryKey: fleetKey, queryFn: fleetFn, select: selectItems<T>, refetchInterval: 10_000, enabled }
+    : { ...o.local, select: tagLocal, enabled };
+  const query = useQuery(options as unknown as UseQueryOptions<unknown, Error, Tagged<T>[], QueryKey>);
+  const states = useQuery({
+    queryKey: fleetKey,
+    queryFn: fleetFn,
+    select: selectInstances<T>,
+    refetchInterval: 10_000,
+    enabled: remote && enabled,
+  });
+  return { query, instances: remote ? (states.data ?? null) : null };
+}
+
+type GetFn = (
+  path: string,
+  init: { params: { query: Record<string, string>; path?: Record<string, string> }; signal?: AbortSignal },
+) => Promise<{ data?: unknown; error?: unknown; response: Response }>;
+
+/** GET of a live operation on this instance (the path the page would call without a fleet). */
+async function getLocal(op: LiveOpId, query: Record<string, string>, signal: AbortSignal): Promise<unknown> {
+  const { dimension, ...rest } = query;
+  const get = api.GET as unknown as GetFn;
+  const params = op === "get-analytics-top" ? { query: rest, path: { dimension: dimension ?? "" } } : { query };
+  return unwrap(await get(livePaths[op], { params, signal }));
+}
+
+async function getLive(op: LiveOpId, sel: Selection, query: Record<string, string>, signal: AbortSignal, cursors?: Record<string, string>) {
+  const q: Record<string, string> = { ...query };
+  if (sel !== "all") q.instance = sel;
+  if (cursors) q.cursors = JSON.stringify(cursors);
+  const get = api.GET as unknown as GetFn;
+  return unwrap(await get("/api/v1/fleet/live/{operation}", { params: { path: { operation: op }, query: q }, signal })) as FleetEntries;
+}
+
+/**
+ * A live read of every instance, one page (summary, timeseries, top lists, overviews, findings). pick turns one
+ * instance's answer into items (for a summary: [body]). Not a controller: the operation's own path on this instance
+ * under key opts.key (default ["fleet-live", op, query]), so a page keeps its cache key; controller: get-fleet-live of
+ * the selection under [...key, "fleet", selection]. get-analytics-top takes its dimension as query.dimension.
+ */
+export function useLiveFleet<T>(
+  op: LiveOpId,
+  query: Record<string, string>,
+  pick: (body: unknown) => T[],
+  opts: { key?: readonly unknown[]; enabled?: boolean; refetchInterval?: number | false } = {},
+): ListResult<T> {
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  const remote = fleet.isController;
+  const enabled = opts.enabled !== false && !sel.pending;
+  const base = opts.key ?? ["fleet-live", op, query];
+  const fleetKey = [...base, "fleet", sel.value];
+  const { localName } = fleet;
+  const selectLocal = useCallback(
+    (body: unknown) => (pick(body) ?? []).map((x) => ({ ...x, _instance: null, _instanceName: localName })),
+    [pick, localName],
+  );
+  const fleetFn = async ({ signal }: { signal: AbortSignal }): Promise<Merged<T>> => toMerged(await getLive(op, sel.value, query, signal), pick);
+  const options = remote
+    ? { queryKey: fleetKey, queryFn: fleetFn, select: selectItems<T>, refetchInterval: opts.refetchInterval, enabled }
+    : {
+        queryKey: base,
+        queryFn: ({ signal }: { signal: AbortSignal }) => getLocal(op, query, signal),
+        select: selectLocal,
+        refetchInterval: opts.refetchInterval,
+        enabled,
+      };
+  const result = useQuery(options as unknown as UseQueryOptions<unknown, Error, Tagged<T>[], QueryKey>);
+  const states = useQuery({
+    queryKey: fleetKey,
+    queryFn: fleetFn,
+    select: selectInstances<T>,
+    refetchInterval: opts.refetchInterval,
+    enabled: remote && enabled,
+  });
+  return { query: result, instances: remote ? (states.data ?? null) : null };
+}
+
+type LivePage<T> = { entries: PageEntry<T>[] };
+
+/**
+ * A paged live list of every instance (audit, notification history, error rows, uptime incidents, requests), newest
+ * first. The first page asks every selected instance; "Load more" (loadMore) asks only the instances whose rows are
+ * all shown and that have more (cursors map of get-fleet-live), so rows appear in time order (visibleMerged). Not a
+ * controller: the operation's own path with cursor= on this instance. Key [...opts.key, "fleet-pages", selection].
+ */
+export function useLivePages<T>(
+  op: LiveOpId,
+  query: Record<string, string>,
+  pick: (body: unknown) => T[],
+  time: (x: T) => number,
+  opts: { key?: readonly unknown[]; enabled?: boolean; refetchInterval?: number | false } = {},
+): {
+  query: UseInfiniteQueryResult<{ pages: LivePage<T>[] }>;
+  items: Tagged<T>[];
+  instances: ListInstance[] | null;
+  hasMore: boolean;
+  loadMore: () => void;
+  loadingMore: boolean;
+} {
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  const remote = fleet.isController;
+  const selection: Selection = remote ? sel.value : "local";
+  const { localName } = fleet;
+  const result = useInfiniteQuery({
+    queryKey: [...(opts.key ?? ["fleet-live", op, query]), "fleet-pages", selection],
+    initialPageParam: null as Record<string, string> | null,
+    queryFn: async ({ pageParam, signal }): Promise<LivePage<T>> => {
+      if (!remote) {
+        const cursor = pageParam?.local;
+        const body = await getLocal(op, cursor ? { ...query, cursor } : query, signal);
+        const next = (body as { next_cursor?: string } | null)?.next_cursor ?? "";
+        return { entries: [{ id: "local", name: localName, state: "online", ok: true, items: pick(body) ?? [], next }] };
+      }
+      const body = await getLive(op, selection, query, signal, pageParam ?? undefined);
+      return {
+        entries: (body.instances ?? []).map((e) => {
+          const ok = e.body !== undefined && e.body !== null;
+          let items: T[] = [];
+          let error = e.error;
+          if (ok) {
+            try {
+              items = pick(e.body) ?? [];
+            } catch {
+              error = "invalid_answer";
+            }
+          }
+          const next = ok ? ((e.body as { next_cursor?: string }).next_cursor ?? "") : "";
+          return { id: e.id, name: e.name, state: e.state, error, ok: ok && error === e.error, items, next };
+        }),
+      };
+    },
+    getNextPageParam: (_last, all) => nextCursors(pageSources(all.map((p) => p.entries)), time),
+    refetchInterval: opts.refetchInterval,
+    enabled: opts.enabled !== false && !sel.pending,
+  });
+  const pages = result.data?.pages;
+  const merged = useMemo(() => {
+    const sources = pageSources((pages ?? []).map((p) => p.entries));
+    return {
+      items: visibleMerged(sources, time),
+      instances: sources.map((s) => ({ ref: s.ref, id: s.id, name: s.name, state: s.state, error: s.error })),
+    };
+    // time is a pure accessor; a new function per render must not recompute the merge.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pages]);
+  const { fetchNextPage } = result;
+  const loadMore = useCallback(() => void fetchNextPage(), [fetchNextPage]);
+  return {
+    query: result,
+    items: merged.items,
+    instances: remote ? merged.instances : null,
+    hasMore: result.hasNextPage,
+    loadMore,
+    loadingMore: result.isFetchingNextPage,
+  };
+}

@@ -35,12 +35,12 @@ import { certState, type Certificate } from "../../lib/certs";
 import { cn } from "../../lib/cn";
 import {
   domainGroup,
-  groupByOptions,
+  groupOptions,
   groupItems,
   isGroupBy,
   otherGroup,
+  splitGroupBy,
   streamsGroup,
-  type GroupBy,
 } from "../../lib/domainGroup";
 import { toProblem } from "../../lib/problem";
 import { useApps } from "../apps/api";
@@ -248,7 +248,7 @@ function HostsTable({
   appNames,
 }: {
   hosts: Host[];
-  group: GroupBy;
+  group: "none" | "domain" | "parent";
   certs: Map<string, Certificate> | null;
   /** Default checks by host ID; null without uptime:read (no status column). */
   monitors: Map<string, Monitor[]> | null;
@@ -448,7 +448,8 @@ export function HostsPage() {
   const st = params.get("state");
   const state: StateFilter = st === "all" || st === "disabled" ? st : "enabled";
   const g = params.get("group");
-  const group: GroupBy = isGroupBy(g) ? g : "none";
+  // Instance groupings exist only with the fleet columns; until then they fall back to their domain part.
+  const group = splitGroupBy(isGroupBy(g) ? g : "none").domain ?? "none";
   const certMap = useMemo(
     () => (certs.data ? new Map(certs.data.map((c) => [c.id, c])) : null),
     [certs.data],
@@ -594,7 +595,7 @@ export function HostsPage() {
                       onValueChange={(v) =>
                         setParam("group", v === "none" ? "" : v)
                       }
-                      options={groupByOptions}
+                      options={groupOptions({ domain: true, instance: false })}
                     />
                   </FormField>
                   <div className="relative sm:w-64">

@@ -1,13 +1,14 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 
-/** Header row of a group inside a table body (hosts and monitors grouped by domain); a click folds the group. */
+/** Header row of a group inside a table body (rows grouped by domain or instance); a click folds the group. */
 export function GroupRow({
   name,
   count,
   colSpan,
   open,
   onToggle,
+  depth = 0,
   children,
 }: {
   name: string;
@@ -15,13 +16,15 @@ export function GroupRow({
   colSpan: number;
   open: boolean;
   onToggle: () => void;
+  /** 1 = a group inside a group (instance, then domain): indented one level. */
+  depth?: 0 | 1;
   /** Extra text after the count, for example the number of down monitors. */
   children?: ReactNode;
 }) {
   const Icon = open ? ChevronDown : ChevronRight;
   return (
     <tr className="bg-raised/50">
-      <td colSpan={colSpan} className="px-3 py-1.5">
+      <td colSpan={colSpan} className={depth === 1 ? "py-1.5 pr-3 pl-8" : "px-3 py-1.5"}>
         <button
           type="button"
           onClick={onToggle}

@@ -32,12 +32,14 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, NavLink, useLocation, useNavigate } from "react-router";
+import { Link, NavLink, useLocation, useNavigate, useSearchParams } from "react-router";
 import { api } from "../api/client";
 import { queryClient } from "../api/queryClient";
 import type { Me } from "../features/auth/useMe";
 import { useCan } from "../features/auth/useMe";
 import { useFleet } from "../features/fleet/api";
+import { pathInstance } from "../features/fleet/instance";
+import { InstanceSelector } from "../features/fleet/InstanceSelector";
 import { cn } from "../lib/cn";
 import { setTheme, themeOptions, useTheme, type Theme } from "./ThemeToggle";
 import { Button } from "./ui/button";
@@ -138,6 +140,11 @@ function Brand() {
 }
 
 function Nav({ onNavigate }: { onNavigate?: () => void }) {
+  // The selected fleet instance stays selected across pages (on a /i/<id>/… page: that instance).
+  const [params] = useSearchParams();
+  const { pathname } = useLocation();
+  const instance = pathInstance(pathname) ?? params.get("instance");
+  const withInstance = (to: string) => (instance ? `${to}?instance=${encodeURIComponent(instance)}` : to);
   return (
     <nav aria-label="Main" className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
       {nav.map(({ group, items }) => (
@@ -153,7 +160,7 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
                     <span className="sr-only"> (opens in a new tab)</span>
                   </a>
                 ) : (
-                  <NavLink to={to} end={to === "/"} className={itemClass} onClick={onNavigate}>
+                  <NavLink to={withInstance(to)} end={to === "/"} className={itemClass} onClick={onNavigate}>
                     <Icon aria-hidden />
                     {label}
                   </NavLink>
@@ -285,6 +292,7 @@ export function AppShell({ me, children }: { me: Me; children: ReactNode }) {
         <div className="px-3 pt-4">
           <Brand />
         </div>
+        <InstanceSelector className="px-3 pt-3" />
         <Nav />
         <div className="border-t border-line p-2">
           <UserMenu me={me} />
@@ -305,9 +313,10 @@ export function AppShell({ me, children }: { me: Me; children: ReactNode }) {
             <Nav onNavigate={() => setMenuOpen(false)} />
           </SheetContent>
         </Sheet>
-        <div className="flex-1">
+        <div className="min-w-0 flex-1">
           <Brand />
         </div>
+        <InstanceSelector className="w-36 shrink-0" />
         <UserMenu me={me} compact />
       </header>
 

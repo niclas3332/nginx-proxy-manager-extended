@@ -1,4 +1,5 @@
 import createClient, { type Client, type Middleware } from "openapi-fetch";
+import type { InstanceRef } from "../features/fleet/instance";
 import type { paths } from "./schema";
 
 /** RFC 9457 problem details as the API sends them (application/problem+json). */
@@ -52,6 +53,28 @@ const middleware: Middleware = {
 
 export const api: Client<paths> = createClient<paths>({ baseUrl: "", credentials: "same-origin" });
 api.use(middleware);
+
+/** Path prefix of the fleet proxy to another instance: its API paths (/api/v1/…) follow it. */
+export function instanceBase(id: string): string {
+  return `/api/v1/fleet/instances/${encodeURIComponent(id)}`;
+}
+
+const instanceClients = new Map<string, Client<paths>>();
+
+/**
+ * The API client of an instance: null = this instance (api), else a client whose requests go through the fleet proxy
+ * of this controller (same typed paths, same CSRF header and 401 handling). One client per instance ID.
+ */
+export function clientFor(instance: InstanceRef): Client<paths> {
+  if (instance === null) return api;
+  let c = instanceClients.get(instance);
+  if (!c) {
+    c = createClient<paths>({ baseUrl: instanceBase(instance), credentials: "same-origin" });
+    c.use(middleware);
+    instanceClients.set(instance, c);
+  }
+  return c;
+}
 
 function isProblem(v: unknown): v is Problem {
   return typeof v === "object" && v !== null && typeof (v as { code?: unknown }).code === "string";

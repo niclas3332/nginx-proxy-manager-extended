@@ -12,7 +12,7 @@ import { Select } from "../../components/ui/select";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { cn } from "../../lib/cn";
-import { domainGroup, groupByOptions, groupItems, isGroupBy, otherGroup, type GroupBy } from "../../lib/domainGroup";
+import { domainGroup, groupItems, groupOptions, isGroupBy, otherGroup, splitGroupBy } from "../../lib/domainGroup";
 import { formatDateTime, formatMs, formatRelative } from "../../lib/format";
 import { useCan } from "../auth/useMe";
 import { useHostDomains, useHostNames, useMonitors, useUptimeSettings } from "./api";
@@ -80,7 +80,7 @@ function MonitorsTable({
   monitors: Monitor[];
   hostNames: Map<string, string> | null;
   hostDomains: Map<string, string[]> | null;
-  group: GroupBy;
+  group: "none" | "domain" | "parent";
 }) {
   // Folded groups by name.
   const [folded, setFolded] = useState<Set<string>>(() => new Set());
@@ -185,7 +185,8 @@ export function MonitorsTab() {
   const s = params.get("state");
   const filter: Filter = s === "all" || s === "down" || s === "paused" ? s : "active";
   const g = params.get("group");
-  const group: GroupBy = isGroupBy(g) ? g : "none";
+  // Instance groupings exist only with the fleet columns; until then they fall back to their domain part.
+  const group = splitGroupBy(isGroupBy(g) ? g : "none").domain ?? "none";
   const t = params.get("type");
   const type = isMonitorType(t) ? t : null;
 
@@ -250,7 +251,7 @@ export function MonitorsTab() {
               </Tabs>
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
                 <FormField label={<span className="sr-only">Grouping</span>} className="sm:w-52">
-                  <Select value={group} onValueChange={(v) => setParam("group", v === "none" ? "" : v)} options={groupByOptions} />
+                  <Select value={group} onValueChange={(v) => setParam("group", v === "none" ? "" : v)} options={groupOptions({ domain: true, instance: false })} />
                 </FormField>
                 <FormField label={<span className="sr-only">Type</span>} className="sm:w-44">
                   <Select

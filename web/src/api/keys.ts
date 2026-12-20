@@ -31,6 +31,8 @@ export const qk = {
   notifyEventTypes: ["notifications", "event-types"] as const,
   notifyChannelTypes: ["notifications", "channel-types"] as const,
   fleet: ["fleet"] as const,
+  /** Under the fleet prefix, so every fleet change (role, instances) refreshes the instance selector too. */
+  fleetInstances: ["fleet", "instances"] as const,
   notifyChannels: ["notifications", "channels"] as const,
   notifyChannel: (id: string) => ["notifications", "channels", id] as const,
   notifyRules: ["notifications", "rules"] as const,

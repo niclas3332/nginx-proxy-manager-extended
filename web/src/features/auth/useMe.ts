@@ -5,6 +5,7 @@ import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
 import { can, type ResourceKind } from "../../lib/grants";
+import { useInstance } from "../fleet/instance";
 
 export type Me = components["schemas"]["MeOutputBody"];
 
@@ -25,8 +26,14 @@ export function useMe(): UseQueryResult<Me> {
 /**
  * Permission check for hiding actions the user may not use (the API checks again).
  * const allowed = useCan(); allowed("hosts:snippets", "host", id); allowed("uptime:read", "*") = on all resources
+ * Inside an InstanceProvider of another fleet instance only grants on all resources count (kind "*"): the controller
+ * gives an instance the caller's scopes on all resources, never resource-limited ones.
  */
 export function useCan(): (scope: string, kind?: ResourceKind | "*" | "any", id?: string) => boolean {
   const grants = useMe().data?.grants;
-  return useCallback((scope, kind, id) => can(grants ?? [], scope, kind, id), [grants]);
+  const remote = useInstance() !== null;
+  return useCallback(
+    (scope, kind, id) => (remote ? can(grants ?? [], scope, "*") : can(grants ?? [], scope, kind, id)),
+    [grants, remote],
+  );
 }

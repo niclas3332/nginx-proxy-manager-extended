@@ -1,9 +1,11 @@
 import { Check, ChevronDown } from "lucide-react";
+import type { ReactNode } from "react";
 import { Select as S } from "radix-ui";
 import { cn } from "../../lib/cn";
 import { fieldClass } from "./input";
 
-export type SelectOption = { value: string; label: string; description?: string; disabled?: boolean };
+/** icon is shown before the label, in the list and in the closed select (for example a state dot). */
+export type SelectOption = { value: string; label: string; description?: string; disabled?: boolean; icon?: ReactNode };
 
 type SelectProps = {
   value: string | undefined;
@@ -51,7 +53,16 @@ export function Select({ value, onValueChange, options, placeholder = "Choose…
                 disabled={o.disabled}
                 className="relative flex cursor-default flex-col rounded-md py-1.5 pr-8 pl-2.5 text-sm outline-none select-none data-disabled:opacity-50 data-highlighted:bg-raised"
               >
-                <S.ItemText>{o.label}</S.ItemText>
+                <S.ItemText>
+                  {o.icon ? (
+                    <span className="inline-flex items-center gap-2">
+                      {o.icon}
+                      {o.label}
+                    </span>
+                  ) : (
+                    o.label
+                  )}
+                </S.ItemText>
                 {o.description && <span className="text-xs text-muted">{o.description}</span>}
                 <S.ItemIndicator className="absolute top-2 right-2">
                   <Check className="size-4 text-accent" aria-hidden />

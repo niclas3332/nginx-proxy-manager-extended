@@ -6,6 +6,7 @@ import { NotFoundPage, RouteError } from "./components/RouteError";
 import { AppLoading, RequireAuth } from "./features/auth/guards";
 import { LoginPage } from "./features/auth/LoginPage";
 import { SetupPage } from "./features/auth/SetupPage";
+import { InstanceScope } from "./features/fleet/instance";
 
 /**
  * Lazy route for a feature page: each page is its own chunk, loaded on first visit.
@@ -39,6 +40,35 @@ function withErrors(routes: RouteObject[]): RouteObject[] {
   return routes.map((r) => ({ ...r, errorElement, children: r.children && withErrors(r.children) }) as RouteObject);
 }
 
+/**
+ * Detail pages of one object. They exist at the root (this instance) and under i/:instance (another fleet instance,
+ * through the proxy; InstanceScope gives them the instance). List pages and their tabs (apps/runtimes,
+ * apps/protections) read the selector (?instance=) instead.
+ */
+const detailRoutes: RouteObject[] = [
+  { path: "hosts/new", lazy: page(() => import("./features/hosts/HostEditPage"), (m) => m.HostEditPage) },
+  { path: "hosts/:id", lazy: page(() => import("./features/hosts/HostEditPage"), (m) => m.HostEditPage) },
+  { path: "access-lists/new", lazy: page(() => import("./features/access-lists/AccessListEditPage"), (m) => m.AccessListEditPage) },
+  { path: "access-lists/:id", lazy: page(() => import("./features/access-lists/AccessListEditPage"), (m) => m.AccessListEditPage) },
+  { path: "sites/:id", lazy: page(() => import("./features/sites/SiteDetailPage"), (m) => m.SiteDetailPage) },
+  { path: "sites/:id/deploy", lazy: page(() => import("./features/sites/SiteDetailPage"), (m) => m.SiteDetailPage) },
+  { path: "sites/:id/git", lazy: page(() => import("./features/sites/SiteDetailPage"), (m) => m.SiteDetailPage) },
+  { path: "sites/:id/settings", lazy: page(() => import("./features/sites/SiteDetailPage"), (m) => m.SiteDetailPage) },
+  { path: "apps/:id", lazy: page(() => import("./features/apps/AppDetailPage"), (m) => m.AppDetailPage) },
+  { path: "apps/:id/logs", lazy: page(() => import("./features/apps/AppDetailPage"), (m) => m.AppDetailPage) },
+  { path: "apps/:id/versions", lazy: page(() => import("./features/apps/AppDetailPage"), (m) => m.AppDetailPage) },
+  { path: "apps/:id/env", lazy: page(() => import("./features/apps/AppDetailPage"), (m) => m.AppDetailPage) },
+  { path: "apps/:id/resources", lazy: page(() => import("./features/apps/AppDetailPage"), (m) => m.AppDetailPage) },
+  { path: "apps/:id/git", lazy: page(() => import("./features/apps/AppDetailPage"), (m) => m.AppDetailPage) },
+  { path: "apps/:id/settings", lazy: page(() => import("./features/apps/AppDetailPage"), (m) => m.AppDetailPage) },
+  { path: "builds/:id", lazy: page(() => import("./features/builds/BuildDetailPage"), (m) => m.BuildDetailPage) },
+  { path: "certificates/new", lazy: page(() => import("./features/certificates/CertificateNewPage"), (m) => m.CertificateNewPage) },
+  { path: "certificates/:id", lazy: page(() => import("./features/certificates/CertificateDetailPage"), (m) => m.CertificateDetailPage) },
+  { path: "uptime/monitors/new", lazy: page(() => import("./features/uptime/MonitorEditPage"), (m) => m.MonitorEditPage) },
+  { path: "uptime/monitors/:id", lazy: page(() => import("./features/uptime/MonitorDetailPage"), (m) => m.MonitorDetailPage) },
+  { path: "uptime/monitors/:id/edit", lazy: page(() => import("./features/uptime/MonitorEditPage"), (m) => m.MonitorEditPage) },
+];
+
 export const router = createBrowserRouter(
   withErrors([
     { path: "/setup", Component: SetupPage },
@@ -50,36 +80,20 @@ export const router = createBrowserRouter(
       children: [
         { path: "oauth/consent", lazy: page(() => import("./features/oauth/ConsentPage"), (m) => m.ConsentPage) },
         { index: true, lazy: page(() => import("./features/dashboard/DashboardPage"), (m) => m.DashboardPage) },
+        ...detailRoutes,
+        { path: "i/:instance", Component: InstanceScope, children: detailRoutes },
         { path: "hosts", lazy: page(() => import("./features/hosts/HostsPage"), (m) => m.HostsPage) },
-        { path: "hosts/new", lazy: page(() => import("./features/hosts/HostEditPage"), (m) => m.HostEditPage) },
-        { path: "hosts/:id", lazy: page(() => import("./features/hosts/HostEditPage"), (m) => m.HostEditPage) },
         { path: "access-lists", lazy: page(() => import("./features/access-lists/AccessListsPage"), (m) => m.AccessListsPage) },
-        { path: "access-lists/new", lazy: page(() => import("./features/access-lists/AccessListEditPage"), (m) => m.AccessListEditPage) },
-        { path: "access-lists/:id", lazy: page(() => import("./features/access-lists/AccessListEditPage"), (m) => m.AccessListEditPage) },
         { path: "networks", lazy: page(() => import("./features/networks/NetworksPage"), (m) => m.NetworksPage) },
         { path: "proxy-profiles", lazy: page(() => import("./features/proxy-profiles/ProxyProfilesPage"), (m) => m.ProxyProfilesPage) },
         { path: "blocked-ips", lazy: page(() => import("./features/scanner/BlockedIPsPage"), (m) => m.BlockedIPsPage) },
         { path: "sites", lazy: page(() => import("./features/sites/SitesPage"), (m) => m.SitesPage) },
-        { path: "sites/:id", lazy: page(() => import("./features/sites/SiteDetailPage"), (m) => m.SiteDetailPage) },
-        { path: "sites/:id/deploy", lazy: page(() => import("./features/sites/SiteDetailPage"), (m) => m.SiteDetailPage) },
-        { path: "sites/:id/git", lazy: page(() => import("./features/sites/SiteDetailPage"), (m) => m.SiteDetailPage) },
-        { path: "sites/:id/settings", lazy: page(() => import("./features/sites/SiteDetailPage"), (m) => m.SiteDetailPage) },
         { path: "builds", lazy: page(() => import("./features/builds/BuildsPage"), (m) => m.BuildsPage) },
-        { path: "builds/:id", lazy: page(() => import("./features/builds/BuildDetailPage"), (m) => m.BuildDetailPage) },
         { path: "security", lazy: page(() => import("./features/security/SecurityPage"), (m) => m.SecurityPage) },
         { path: "apps", lazy: page(() => import("./features/apps/AppsPage"), (m) => m.AppsPage) },
         { path: "apps/runtimes", lazy: page(() => import("./features/apps/AppsPage"), (m) => m.AppsPage) },
         { path: "apps/protections", lazy: page(() => import("./features/apps/AppsPage"), (m) => m.AppsPage) },
-        { path: "apps/:id", lazy: page(() => import("./features/apps/AppDetailPage"), (m) => m.AppDetailPage) },
-        { path: "apps/:id/logs", lazy: page(() => import("./features/apps/AppDetailPage"), (m) => m.AppDetailPage) },
-        { path: "apps/:id/versions", lazy: page(() => import("./features/apps/AppDetailPage"), (m) => m.AppDetailPage) },
-        { path: "apps/:id/env", lazy: page(() => import("./features/apps/AppDetailPage"), (m) => m.AppDetailPage) },
-        { path: "apps/:id/resources", lazy: page(() => import("./features/apps/AppDetailPage"), (m) => m.AppDetailPage) },
-        { path: "apps/:id/git", lazy: page(() => import("./features/apps/AppDetailPage"), (m) => m.AppDetailPage) },
-        { path: "apps/:id/settings", lazy: page(() => import("./features/apps/AppDetailPage"), (m) => m.AppDetailPage) },
         { path: "certificates", lazy: page(() => import("./features/certificates/CertificatesPage"), (m) => m.CertificatesPage) },
-        { path: "certificates/new", lazy: page(() => import("./features/certificates/CertificateNewPage"), (m) => m.CertificateNewPage) },
-        { path: "certificates/:id", lazy: page(() => import("./features/certificates/CertificateDetailPage"), (m) => m.CertificateDetailPage) },
         { path: "dns-credentials", lazy: page(() => import("./features/dns-credentials/DNSCredentialsPage"), (m) => m.DNSCredentialsPage) },
         { path: "analytics", lazy: page(() => import("./features/analytics/AnalyticsPage"), (m) => m.AnalyticsPage) },
         { path: "analytics/requests", lazy: page(() => import("./features/analytics/ExplorerPage"), (m) => m.ExplorerPage) },
@@ -87,9 +101,6 @@ export const router = createBrowserRouter(
         { path: "uptime", lazy: page(() => import("./features/uptime/UptimePage"), (m) => m.UptimePage) },
         { path: "uptime/incidents", lazy: page(() => import("./features/uptime/UptimePage"), (m) => m.UptimePage) },
         { path: "uptime/status-pages", lazy: page(() => import("./features/uptime/UptimePage"), (m) => m.UptimePage) },
-        { path: "uptime/monitors/new", lazy: page(() => import("./features/uptime/MonitorEditPage"), (m) => m.MonitorEditPage) },
-        { path: "uptime/monitors/:id", lazy: page(() => import("./features/uptime/MonitorDetailPage"), (m) => m.MonitorDetailPage) },
-        { path: "uptime/monitors/:id/edit", lazy: page(() => import("./features/uptime/MonitorEditPage"), (m) => m.MonitorEditPage) },
         { path: "errors", lazy: page(() => import("./features/errors/ErrorsPage"), (m) => m.ErrorsPage) },
         { path: "errors/raw", lazy: page(() => import("./features/errors/ErrorsPage"), (m) => m.ErrorsPage) },
         { path: "errors/incidents", lazy: page(() => import("./features/errors/ErrorsPage"), (m) => m.ErrorsPage) },
