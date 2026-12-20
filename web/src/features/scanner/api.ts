@@ -27,11 +27,20 @@ export function useScannerStatus(enabled = true) {
 
 export const blocksPageSize = 100;
 
+/** The first page of active blocks of one instance: its newest 500 and where "Load more" continues (empty = no more). */
+export type BlocksPage = { blocks: ScannerBlock[]; next_cursor: string };
+
+/** Picks the first page of one instance's list-scanner-blocks answer (one item per instance). */
+export const pickBlocksPage = (b: unknown): BlocksPage[] => {
+  const body = b as { blocks?: ScannerBlock[] | null; next_cursor?: string };
+  return [{ blocks: body.blocks ?? [], next_cursor: body.next_cursor ?? "" }];
+};
+
 /** The newest 500 active blocks of this instance, as the fleet cache holds them (the local part of a merged list). */
-export const scannerBlocksQuery = queryOptions({
+export const scannerBlocksPageQuery = queryOptions({
   queryKey: qk.scannerBlocks({ state: "active", limit: "500" }),
-  queryFn: async ({ signal }): Promise<ScannerBlock[]> =>
-    unwrap(await api.GET("/api/v1/scanner/blocks", { params: { query: { state: "active", limit: 500 } }, signal })).blocks ?? [],
+  queryFn: async ({ signal }): Promise<BlocksPage[]> =>
+    pickBlocksPage(unwrap(await api.GET("/api/v1/scanner/blocks", { params: { query: { state: "active", limit: 500 } }, signal }))),
   refetchInterval,
 });
 
@@ -104,4 +113,45 @@ export async function saveScannerSettings(body: ScannerSettingsInput, instance: 
   } finally {
     await Promise.all([invalidateFor(instance, qk.scannerSettings), invalidateFor(instance, qk.scannerStatus)]);
   }
+}
+
+/** Forgets a watched address on the current instance: its score starts at zero with its next hit. */
+export function useForgetSuspect() {
+  const inst = useInstance();
+  return useMutation({
+    mutationFn: async (ip: string) => unwrap(await clientFor(inst).DELETE("/api/v1/scanner/suspects/{ip}", { params: { path: { ip } } })),
+    onSettled: () => invalidateScanner(inst),
+  });
+}
+
+export type AllowEntry = components["schemas"]["ScannerAllowEntryBody"];
+export type AllowAdded = components["schemas"]["AddScannerAllowEntryOutputBody"];
+
+/** Key of the allow lists (under the scanner prefix, so every scanner refresh and change refetches it). */
+export const allowListKey = [...qk.scanner, "allow-list"] as const;
+
+/** What an allow-list change refetches on an instance: the scanner lists, its settings (allow_cidrs) and CrowdSec. */
+const invalidateAllow = (inst: InstanceRef) =>
+  Promise.all([invalidateScanner(inst), invalidateFor(inst, qk.scannerSettings), invalidateFor(inst, ["crowdsec"])]);
+
+/**
+ * Adds an address or range to an allow list: fleet true = the fleet allow list of this controller (always this
+ * instance), else the local list of instance.
+ */
+export function useAddAllowEntry() {
+  return useMutation({
+    mutationFn: async ({ cidr, fleet, instance }: { cidr: string; fleet: boolean; instance: InstanceRef }) =>
+      unwrap(await clientFor(fleet ? null : instance).POST("/api/v1/scanner/allow-list", { body: fleet ? { cidr, fleet } : { cidr } })),
+    onSettled: (_d, _e, v) => invalidateAllow(v.fleet ? null : v.instance),
+  });
+}
+
+/** Removes an entry of the current instance's allow list (fleet true: of the fleet allow list of this controller). */
+export function useRemoveAllowEntry() {
+  const inst = useInstance();
+  return useMutation({
+    mutationFn: async ({ cidr, fleet }: { cidr: string; fleet: boolean }) =>
+      unwrap(await clientFor(inst).DELETE("/api/v1/scanner/allow-list", { params: { query: fleet ? { cidr, fleet } : { cidr } } })),
+    onSettled: () => invalidateAllow(inst),
+  });
 }

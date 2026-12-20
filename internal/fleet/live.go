@@ -38,6 +38,11 @@ var LiveOps = []LiveOp{
 	{"list-security-findings", "/api/v1/security/findings", liveTimeout},
 	{"list-uptime-incidents", "/api/v1/uptime/incidents", liveTimeout},
 	{"get-uptime-overview", "/api/v1/uptime/overview", liveTimeout},
+	{"get-scanner-status", "/api/v1/scanner/status", liveTimeout},
+	{"list-scanner-blocks", "/api/v1/scanner/blocks", liveTimeout},
+	{"check-ip-block", "/api/v1/scanner/check", liveTimeout},
+	{"list-crowdsec-decisions", "/api/v1/crowdsec/decisions", liveTimeout},
+	{"list-scanner-allow-list", "/api/v1/scanner/allow-list", liveTimeout},
 }
 
 // LiveOpByID returns the live operation with this ID.

@@ -19,17 +19,35 @@ import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, ikey, invalidateFor, useInstance, useListPath, type InstanceRef } from "../fleet/instance";
-import { selectionRef, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
+import { listPath as listPathOf } from "../fleet/instance";
+import { selectionRef, useFleetInstances, useLiveFleet, useLivePages, useLoadMore, useMergedList, useSelection, type ListInstance, type Tagged } from "../fleet/lists";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { hostsQuery, type Host } from "../hosts/api";
 import { useCrowdSecStatus } from "../settings/crowdsec";
-import { scannerBlocksQuery, useScannerBlocks, useScannerSettings, useScannerStatus, useUnblockIP, type ScannerBlock, type ScannerStatus, type ScannerSuspect } from "./api";
+import {
+  blocksPageSize,
+  pickBlocksPage,
+  scannerBlocksPageQuery,
+  useForgetSuspect,
+  useScannerBlocks,
+  useScannerSettings,
+  useScannerStatus,
+  useUnblockIP,
+  type ScannerBlock,
+  type ScannerStatus,
+  type ScannerSuspect,
+} from "./api";
+import { AllowButton } from "./AllowDialog";
+import { AllowListTab } from "./AllowListTab";
 import { BlockDialog } from "./BlockDialog";
 import { CrowdSecTab } from "./CrowdSecTab";
 import { IPCheck } from "./IPCheck";
 
 type State = "active" | "released";
-type Tab = State | "crowdsec";
+type Tab = State | "crowdsec" | "allow";
+
+const pickBlocks = (b: unknown) => (b as { blocks?: ScannerBlock[] | null }).blocks ?? [];
+const blockTime = (b: ScannerBlock) => Date.parse(b.created_at);
 
 function Tile({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -40,7 +58,9 @@ function Tile({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function Tiles({ status }: { status: ScannerStatus | undefined }) {
+type Counts = Pick<ScannerStatus, "active_blocks" | "blocks_24h" | "tracked_ips">;
+
+function Tiles({ status }: { status: Counts | undefined }) {
   const value = (n: number | undefined) => (n === undefined ? <Skeleton className="h-8 w-12" /> : formatNumber(n));
   return (
     <Card aria-label="Scanner blocker" className="overflow-hidden">
@@ -53,9 +73,33 @@ function Tiles({ status }: { status: ScannerStatus | undefined }) {
   );
 }
 
-/** Shown while the blocker does not block automatically (turned off, or stored settings unreadable). */
-function OffBanner({ storedInvalid }: { storedInvalid: boolean }) {
+/**
+ * Shown while the blocker does not block automatically (turned off, or stored settings unreadable). off = the
+ * instances whose blocker is off (a controller with All selected); absent = the current instance.
+ */
+function OffBanner({ storedInvalid, off }: { storedInvalid: boolean; off?: { ref: InstanceRef; name: string }[] }) {
   const listPath = useListPath();
+  if (off) {
+    return (
+      <div role="status" className="flex gap-3 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-3 text-sm">
+        <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
+        <div className="min-w-0">
+          <p className="font-medium">Scanner blocker is off on {off.map((i) => i.name).join(", ")}</p>
+          <p className="mt-0.5 text-[13px] text-muted">
+            No address is blocked automatically there. Blocks you add by hand still work.{" "}
+            {off.map((i, n) => (
+              <span key={i.ref ?? "local"}>
+                {n > 0 && " · "}
+                <Link to={listPathOf(i.ref, "/settings")} className="font-medium text-accent hover:underline">
+                  {off.length > 1 ? `Settings of ${i.name}` : "Open Settings"}
+                </Link>
+              </span>
+            ))}
+          </p>
+        </div>
+      </div>
+    );
+  }
   return (
     <div role="status" className="flex gap-3 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-3 text-sm">
       <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
@@ -155,11 +199,16 @@ function UnblockButton({ b, crowdsec }: { b: ScannerBlock; crowdsec: boolean | n
 
 type BlockRow = ScannerBlock & { _instance: InstanceRef; _instanceName?: string };
 
-/** Unblock of one row: rights and the request follow the row's instance (InstanceProvider of the row). */
+/** Unblock and Allow of one row: rights and the request follow the row's instance (InstanceProvider of the row). */
 function BlockActions({ b, crowdsec, readOnly }: { b: BlockRow; crowdsec: boolean | null; readOnly: boolean }) {
   const can = useCan();
-  if (readOnly || !can("scanner:write", "*")) return null;
-  return <UnblockButton b={b} crowdsec={crowdsec} />;
+  if (readOnly) return null;
+  return (
+    <span className="inline-flex gap-2">
+      {can("scanner:write", "*") && <UnblockButton b={b} crowdsec={crowdsec} />}
+      {can("settings:write", "*") && <AllowButton cidr={b.ip} />}
+    </span>
+  );
 }
 
 function BlocksTable({
@@ -181,7 +230,8 @@ function BlocksTable({
   /** Instances that cannot take a change now (offline, other version). */
   readOnlyInstances: Set<string>;
 }) {
-  const actions = state === "active" && canWrite;
+  const can = useCan();
+  const actions = state === "active" && (canWrite || can("settings:write", "*"));
   return (
     <Table>
       <THead>
@@ -241,7 +291,7 @@ function BlocksTable({
               )}
             </TD>
             {actions && (
-              <TD className="text-right">
+              <TD className="text-right whitespace-nowrap">
                 <InstanceProvider value={b._instance}>
                   <BlockActions b={b} crowdsec={crowdsec} readOnly={readOnlyInstances.has(b._instance ?? "local")} />
                 </InstanceProvider>
@@ -311,69 +361,175 @@ function BlockList({ state, canWrite, hostNames, crowdsec }: { state: State; can
   );
 }
 
-/** Active blocks of every instance: the newest 500 of each from the fleet cache. */
+function Retry({ error, retry, pending }: { error: Error; retry: () => void; pending: boolean }) {
+  return (
+    <div className="space-y-3">
+      <ProblemAlert problem={toProblem(error)} />
+      <Button variant="secondary" size="sm" onClick={retry} pending={pending}>
+        <RotateCw aria-hidden />
+        Try again
+      </Button>
+    </div>
+  );
+}
+
+/** Instances of loaded pages that failed (the banner of the first page names offline ones already). */
+const failed = (instances: ListInstance[] | null) => (instances ? instances.filter((i) => i.error) : null);
+
+/**
+ * Active blocks of every instance: the newest 500 of each from the fleet cache, then "Load more" asks the instances
+ * that have more (live, from each one's next_cursor of the cached page). Rows are newest first over all instances.
+ */
 function AllInstancesBlocks({ canWrite, hostNames }: { canWrite: boolean; hostNames: Map<string, string> | null }) {
-  const { query, instances } = useMergedList({
-    op: "list-scanner-blocks",
-    local: scannerBlocksQuery,
-    pick: (b) => (b as { blocks?: ScannerBlock[] | null }).blocks ?? [],
-  });
+  const { query, instances } = useMergedList({ op: "list-scanner-blocks", local: scannerBlocksPageQuery, pick: pickBlocksPage });
   const readOnlyInstances = useReadOnlyInstances(instances);
-  const list: Tagged<ScannerBlock>[] = useMemo(() => [...(query.data ?? [])].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)), [query.data]);
+  const pages = query.data;
+  const first = useMemo(
+    () => (pages ?? []).flatMap((p) => p.blocks.map((b) => ({ ...b, _instance: p._instance, _instanceName: p._instanceName }))),
+    [pages],
+  );
+  const start = useMemo(() => Object.fromEntries((pages ?? []).filter((p) => p.next_cursor).map((p) => [p._instance ?? "local", p.next_cursor])), [pages]);
+  const more = useLoadMore<ScannerBlock>("list-scanner-blocks", start, { state: "active", limit: String(blocksPageSize) }, pickBlocks, blockTime, {
+    key: qk.scannerBlocks({ state: "active", more: "1" }),
+  });
+  const list: Tagged<ScannerBlock>[] = useMemo(() => {
+    // A block can be in both while the cached page moves (a new block pushes its last row into the next page).
+    const seen = new Set<string>();
+    return [...first, ...more.items]
+      .filter((b) => {
+        const k = scoped(b._instance, b.id);
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      })
+      .sort((a, b) => blockTime(b) - blockTime(a));
+  }, [first, more.items]);
   if (query.isPending) return <SkeletonRows rows={4} />;
-  if (query.isError && !query.data) {
-    return (
-      <div className="space-y-3">
-        <ProblemAlert problem={toProblem(query.error)} />
-        <Button variant="secondary" size="sm" onClick={() => query.refetch()} pending={query.isFetching}>
-          <RotateCw aria-hidden />
-          Try again
-        </Button>
-      </div>
-    );
-  }
+  if (query.isError && !query.data) return <Retry error={query.error} retry={() => query.refetch()} pending={query.isFetching} />;
   return (
     <>
       <InstanceBanners instances={instances} what="blocked addresses" />
+      <InstanceBanners instances={failed(more.instances)} what="older blocks" />
       {list.length === 0 ? (
         noBlocks("active")
       ) : (
         <>
-          <BlocksTable
-            blocks={list}
-            state="active"
-            canWrite={canWrite}
-            hostNames={hostNames}
-            crowdsec={null}
-            showInstance
-            readOnlyInstances={readOnlyInstances}
-          />
-          <p className="mt-4 text-[13px] text-muted">
-            {formatNumber(list.length)} {list.length === 1 ? "block" : "blocks"}. Newest 500 active blocks per instance; pick one instance to see older ones.
-          </p>
+          <BlocksTable blocks={list} state="active" canWrite={canWrite} hostNames={hostNames} crowdsec={null} showInstance readOnlyInstances={readOnlyInstances} />
+          <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
+            <span>
+              {formatNumber(list.length)} {list.length === 1 ? "block" : "blocks"}
+            </span>
+            {more.hasMore ? (
+              <Button variant="secondary" size="sm" onClick={more.loadMore} pending={more.pending}>
+                Load more
+              </Button>
+            ) : (
+              list.length > 1 && <span>No older blocks.</span>
+            )}
+          </div>
+          {more.error && <ProblemAlert className="mt-3" problem={toProblem(more.error)} />}
         </>
       )}
     </>
   );
 }
 
-/** Addresses scored below the threshold: how close each is, and "Block now". */
+/** Released blocks of every instance (live), newest first, with "Load more". */
+function AllInstancesHistory({ hostNames }: { hostNames: Map<string, string> | null }) {
+  const live = useLivePages<ScannerBlock>("list-scanner-blocks", { state: "released", limit: String(blocksPageSize) }, pickBlocks, blockTime, {
+    key: qk.scannerBlocks({ state: "released" }),
+    // After "Load more" the list stays as loaded (no refetch of every page every 30 s).
+    refetchInterval: (n) => (n > 1 ? false : 30_000),
+  });
+  const q = live.query;
+  if (q.isPending) return <SkeletonRows rows={4} />;
+  if (q.isError && !q.data) return <Retry error={q.error} retry={() => q.refetch()} pending={q.isFetching} />;
+  const list = live.items;
+  return (
+    <>
+      <InstanceBanners instances={live.instances} what="released blocks" />
+      {list.length === 0 ? (
+        noBlocks("released")
+      ) : (
+        <>
+          <BlocksTable blocks={list} state="released" canWrite={false} hostNames={hostNames} crowdsec={null} showInstance readOnlyInstances={new Set()} />
+          <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
+            <span>
+              {formatNumber(list.length)} {list.length === 1 ? "block" : "blocks"}
+            </span>
+            {live.hasMore ? (
+              <Button variant="secondary" size="sm" onClick={live.loadMore} pending={live.loadingMore}>
+                Load more
+              </Button>
+            ) : (
+              list.length > 1 && <span>No older blocks.</span>
+            )}
+          </div>
+          {q.isFetchNextPageError && <ProblemAlert className="mt-3" problem={toProblem(q.error)} />}
+        </>
+      )}
+    </>
+  );
+}
+
+/** Hits of a watched address against the threshold of its instance (surrounding provider). */
+function SuspectHits({ s }: { s: ScannerSuspect }) {
+  const settings = useScannerSettings();
+  const threshold = settings.data?.threshold;
+  const notFoundThreshold = settings.data?.not_found_threshold ?? 0;
+  return (
+    <>
+      {formatNumber(s.hits)}
+      {threshold !== undefined && <span className="text-muted"> of {formatNumber(threshold)}</span>}
+      {notFoundThreshold > 0 && s.not_found > 0 && (
+        <span className="block text-xs text-muted">
+          {formatNumber(s.not_found)} of {formatNumber(notFoundThreshold)} not found
+        </span>
+      )}
+    </>
+  );
+}
+
+/** "Remove" of a watched address on its instance (surrounding provider): its score starts at zero again. */
+function ForgetButton({ ip }: { ip: string }) {
+  const forget = useForgetSuspect();
+  return (
+    <Button
+      variant="secondary"
+      size="sm"
+      aria-label={`Remove ${ip} from the watch list`}
+      title="Forget the address's score; it starts at zero with its next hit. It is not allowed."
+      pending={forget.isPending}
+      onClick={() =>
+        forget.mutate(ip, {
+          onSuccess: () => toast({ title: "Removed from the watch list", description: ip }),
+          onError: (e) => toast({ title: "Could not remove the address", description: toProblem(e).detail, tone: "danger" }),
+        })
+      }
+    >
+      Remove
+    </Button>
+  );
+}
+
+type SuspectRow = Tagged<ScannerSuspect>;
+
+/** Addresses scored below the threshold: how close each is, "Block now" and "Remove" (on the row's instance). */
 function Watching({
   suspects,
-  threshold,
-  notFoundThreshold,
   canWrite,
   hostNames,
+  showInstance,
+  readOnlyInstances,
   onBlock,
 }: {
-  suspects: ScannerSuspect[];
-  threshold: number | undefined;
-  notFoundThreshold: number;
+  suspects: SuspectRow[];
   canWrite: boolean;
   hostNames: Map<string, string> | null;
-  onBlock: (ip: string) => void;
+  showInstance: boolean;
+  readOnlyInstances: Set<string>;
+  onBlock: (ip: string, instance: InstanceRef) => void;
 }) {
-  const instance = useInstance();
   return (
     <section aria-labelledby="watching-title">
       <h2 id="watching-title" className="text-[15px] font-semibold">
@@ -389,6 +545,7 @@ function Watching({
           <THead>
             <tr>
               <TH>IP address</TH>
+              {showInstance && <TH>Instance</TH>}
               <TH>Hits</TH>
               <TH className="hidden md:table-cell">Patterns</TH>
               <TH className="hidden lg:table-cell">Hosts</TH>
@@ -402,35 +559,43 @@ function Watching({
           </THead>
           <TBody>
             {suspects.map((s) => (
-              <TR key={s.ip}>
+              <TR key={scoped(s._instance, s.ip)}>
                 <TD className="max-w-48 font-mono text-[13px] sm:max-w-64">
                   <span className="block truncate" title={s.ip}>
                     {s.ip}
                   </span>
                 </TD>
+                {showInstance && (
+                  <TD className="max-w-32">
+                    <span className="block truncate text-[13px]">{s._instanceName}</span>
+                  </TD>
+                )}
                 <TD className="text-[13px] whitespace-nowrap tabular-nums">
-                  {formatNumber(s.hits)}
-                  {threshold !== undefined && <span className="text-muted"> of {formatNumber(threshold)}</span>}
-                  {notFoundThreshold > 0 && s.not_found > 0 && (
-                    <span className="block text-xs text-muted">
-                      {formatNumber(s.not_found)} of {formatNumber(notFoundThreshold)} not found
-                    </span>
-                  )}
+                  <InstanceProvider value={s._instance}>
+                    <SuspectHits s={s} />
+                  </InstanceProvider>
                 </TD>
                 <TD className="hidden max-w-56 font-mono text-[13px] md:table-cell">
                   <Patterns patterns={s.patterns} />
                 </TD>
                 <TD className="hidden max-w-48 text-[13px] lg:table-cell">
-                  <Hosts ids={s.host_ids} hostNames={hostNames} instance={instance} />
+                  <Hosts ids={s.host_ids} hostNames={hostNames} instance={s._instance} />
                 </TD>
                 <TD className="hidden text-[13px] whitespace-nowrap sm:table-cell" title={formatDateTime(s.last_hit)}>
                   {formatRelative(s.last_hit)}
                 </TD>
                 {canWrite && (
-                  <TD className="text-right">
-                    <Button variant="secondary" size="sm" aria-label={`Block ${s.ip} now`} onClick={() => onBlock(s.ip)}>
-                      Block now
-                    </Button>
+                  <TD className="text-right whitespace-nowrap">
+                    {!readOnlyInstances.has(s._instance ?? "local") && (
+                      <span className="inline-flex gap-2">
+                        <Button variant="secondary" size="sm" aria-label={`Block ${s.ip} now`} onClick={() => onBlock(s.ip, s._instance)}>
+                          Block now
+                        </Button>
+                        <InstanceProvider value={s._instance}>
+                          <ForgetButton ip={s.ip} />
+                        </InstanceProvider>
+                      </span>
+                    )}
                   </TD>
                 )}
               </TR>
@@ -446,32 +611,63 @@ const tabs: { value: Tab; label: string }[] = [
   { value: "active", label: "Active" },
   { value: "released", label: "History" },
   { value: "crowdsec", label: "CrowdSec" },
+  { value: "allow", label: "Allow list" },
 ];
 
-/** /blocked-ips: blocks of the scanner blocker and by hand, the addresses close to a block, and manual blocks. */
+const tabValues = new Set<string>(tabs.map((t) => t.value));
+
+const pickStatus = (b: unknown) => [b as ScannerStatus];
+
+/** /blocked-ips: blocks of the scanner blocker and by hand, the addresses close to a block, CrowdSec and the allow list. */
 export function BlockedIPsPage() {
   const fleet = useFleetInstances();
   const selection = useSelection();
-  // Status, watch list, address check and CrowdSec belong to one instance: the selected one, with All this one.
+  // One instance selected: everything works on it. All on a controller: every list and count covers every instance.
   const ref = selectionRef(selection.value);
   return (
     <InstanceProvider value={ref ?? null}>
-      <BlockedIPs all={fleet.isController && ref === undefined} localName={fleet.localName} />
+      <BlockedIPs all={fleet.isController && ref === undefined} />
     </InstanceProvider>
   );
 }
 
-function BlockedIPs({ all, localName }: { all: boolean; localName: string }) {
+function BlockedIPs({ all }: { all: boolean }) {
   const can = useCan();
   const panel = useInstance();
   const allowed = can("logs:read", "*");
   const canWrite = can("scanner:write", "*");
   const [sp, setSp] = useSearchParams();
-  const tab: Tab = sp.get("state") === "released" ? "released" : sp.get("state") === "crowdsec" ? "crowdsec" : "active";
-  const status = useScannerStatus(allowed);
-  const settings = useScannerSettings(allowed);
-  const crowdsec = useCrowdSecStatus(allowed);
+  const raw = sp.get("state") ?? "";
+  const tab: Tab = tabValues.has(raw) ? (raw as Tab) : "active";
+  // One instance: its own status and settings. All: the status of every instance (live), summed.
+  const status = useScannerStatus(allowed && !all);
+  const settings = useScannerSettings(allowed && !all);
+  const crowdsec = useCrowdSecStatus(allowed && !all);
+  const allStatus = useLiveFleet<ScannerStatus>("get-scanner-status", {}, pickStatus, { key: qk.scannerStatus, refetchInterval: 30_000, enabled: allowed && all });
   const crowdsecOn = crowdsec.data !== undefined && crowdsec.data.state !== "off";
+  const allData = allStatus.query.data;
+  const statuses: Tagged<ScannerStatus>[] | undefined = useMemo(
+    () => (all ? allData : status.data && [{ ...status.data, _instance: panel, _instanceName: "" }]),
+    [all, allData, status.data, panel],
+  );
+  const statusError = all ? allStatus.query.error : status.error;
+  const counts: Counts | undefined = useMemo(
+    () =>
+      statuses && {
+        active_blocks: statuses.reduce((n, x) => n + x.active_blocks, 0),
+        blocks_24h: statuses.reduce((n, x) => n + x.blocks_24h, 0),
+        tracked_ips: statuses.reduce((n, x) => n + x.tracked_ips, 0),
+      },
+    [statuses],
+  );
+  const suspects: SuspectRow[] = useMemo(
+    () =>
+      (statuses ?? [])
+        .flatMap((x) => (x.suspects ?? []).map((sus) => ({ ...sus, _instance: x._instance, _instanceName: x._instanceName })))
+        .sort((a, b) => b.hits - a.hits),
+    [statuses],
+  );
+  const readOnlyInstances = useReadOnlyInstances(all ? allStatus.instances : null);
   // Host names of every instance by instance and ID (the rows of every instance look them up).
   const { query: hostList } = useMergedList({
     op: "list-hosts",
@@ -480,7 +676,7 @@ function BlockedIPs({ all, localName }: { all: boolean; localName: string }) {
     enabled: can("hosts:read"),
   });
   const hostNames = useMemo(() => (hostList.data ? new Map(hostList.data.map((h) => [scoped(h._instance, h.id), h.name])) : null), [hostList.data]);
-  const [blocking, setBlocking] = useState<{ ip: string } | null>(null);
+  const [blocking, setBlocking] = useState<{ ip: string; instance: InstanceRef } | null>(null);
   const qc = useQueryClient();
   const fetchingPanel = useIsFetching({ queryKey: ikey(panel, qk.scanner) });
   const fetchingMerged = useIsFetching({ queryKey: qk.scanner });
@@ -493,7 +689,7 @@ function BlockedIPs({ all, localName }: { all: boolean; localName: string }) {
       actions={
         allowed &&
         canWrite && (
-          <Button onClick={() => setBlocking({ ip: "" })}>
+          <Button onClick={() => setBlocking({ ip: "", instance: panel })}>
             <Plus aria-hidden />
             Block IP
           </Button>
@@ -510,25 +706,22 @@ function BlockedIPs({ all, localName }: { all: boolean; localName: string }) {
     );
   }
 
+  const off = all ? (statuses ?? []).filter((x) => !x.enabled).map((x) => ({ ref: x._instance, name: x._instanceName })) : [];
   return (
     <>
       {header}
       <div className="space-y-6">
-        {all && (
-          <p role="note" className="text-[13px] text-muted">
-            The blocks below are of every instance. The counts, the watch list, “Check an address” and the CrowdSec tab show {localName}; pick an instance to see its own.
-          </p>
-        )}
-        {status.isError && !status.data ? (
-          <ProblemAlert problem={toProblem(status.error)} />
+        {all && <InstanceBanners instances={allStatus.instances} what="the scanner status" />}
+        {statusError && !statuses ? (
+          <ProblemAlert problem={toProblem(statusError)} />
         ) : (
           <>
-            {status.data && !status.data.enabled && <OffBanner storedInvalid={settings.data?.stored_invalid ?? false} />}
-            <Tiles status={status.data} />
+            {all ? off.length > 0 && <OffBanner storedInvalid={false} off={off} /> : status.data && !status.data.enabled && <OffBanner storedInvalid={settings.data?.stored_invalid ?? false} />}
+            <Tiles status={counts} />
           </>
         )}
-        {crowdsecOn && <CrowdSecNote addresses={crowdsec.data?.addresses ?? 0} />}
-        <IPCheck />
+        {!all && crowdsecOn && <CrowdSecNote addresses={crowdsec.data?.addresses ?? 0} />}
+        <IPCheck all={all} />
         <section aria-label="Blocks">
           <div className="mb-4 flex items-center gap-2">
             <Tabs value={tab} onValueChange={(v) => setSp((p) => { const n = new URLSearchParams(p); if (v === "active") n.delete("state"); else n.set("state", v); return n; }, { replace: true })}>
@@ -556,27 +749,31 @@ function BlockedIPs({ all, localName }: { all: boolean; localName: string }) {
             </Button>
           </div>
           {tab === "crowdsec" ? (
-            <CrowdSecTab on={crowdsecOn} />
+            <CrowdSecTab on={crowdsecOn} all={all} />
+          ) : tab === "allow" ? (
+            <AllowListTab />
           ) : all && tab === "active" ? (
             <AllInstancesBlocks canWrite={canWrite} hostNames={hostNames} />
           ) : all ? (
-            <EmptyState icon={<ShieldBan />} title="History is per instance" description="Released blocks are not collected from all instances. Pick one instance above to see its history." />
+            <AllInstancesHistory hostNames={hostNames} />
           ) : (
             <BlockList key={tab} state={tab} canWrite={canWrite} hostNames={hostNames} crowdsec={crowdsecOn} />
           )}
         </section>
-        {status.data && (
+        {statuses && (
           <Watching
-            suspects={status.data.suspects ?? []}
-            threshold={settings.data?.threshold}
-            notFoundThreshold={settings.data?.not_found_threshold ?? 0}
+            suspects={suspects}
             canWrite={canWrite}
             hostNames={hostNames}
-            onBlock={(ip) => setBlocking({ ip })}
+            showInstance={all}
+            readOnlyInstances={readOnlyInstances}
+            onBlock={(ip, instance) => setBlocking({ ip, instance })}
           />
         )}
       </div>
-      <BlockDialog open={blocking !== null} onOpenChange={(o) => !o && setBlocking(null)} ip={blocking?.ip ?? ""} />
+      <InstanceProvider value={blocking?.instance ?? panel}>
+        <BlockDialog open={blocking !== null} onOpenChange={(o) => !o && setBlocking(null)} ip={blocking?.ip ?? ""} />
+      </InstanceProvider>
     </>
   );
 }

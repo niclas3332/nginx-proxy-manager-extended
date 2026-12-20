@@ -10,14 +10,14 @@ import {
   type UseQueryOptions,
   type UseQueryResult,
 } from "@tanstack/react-query";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { api, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import type { components } from "../../api/schema";
 import { useMe } from "../auth/useMe";
 import type { InstanceRef } from "./context";
-import { mergeTagged, nextCursors, pageSources, refOf, visibleMerged, type ListInstance, type PageEntry, type Tagged } from "./merge";
+import { loadMoreState, mergeTagged, nextCursors, pageSources, refOf, visibleMerged, type ListInstance, type PageEntry, type Tagged } from "./merge";
 
 export { rowKey, type ListInstance, type Tagged } from "./merge";
 
@@ -55,6 +55,11 @@ const livePaths = {
   "list-security-findings": "/api/v1/security/findings",
   "list-uptime-incidents": "/api/v1/uptime/incidents",
   "get-uptime-overview": "/api/v1/uptime/overview",
+  "get-scanner-status": "/api/v1/scanner/status",
+  "list-scanner-blocks": "/api/v1/scanner/blocks",
+  "check-ip-block": "/api/v1/scanner/check",
+  "list-crowdsec-decisions": "/api/v1/crowdsec/decisions",
+  "list-scanner-allow-list": "/api/v1/scanner/allow-list",
 } as const;
 
 export type LiveOpId = keyof typeof livePaths;
@@ -291,6 +296,45 @@ export function useLiveFleet<T>(
 type LivePage<T> = { entries: PageEntry<T>[] };
 
 /**
+ * One page of a paged live list. selection null = not a controller: the operation's own path on this instance with
+ * cursor= (cursors.local). cursors null = the first page; otherwise only the instances with a key are asked.
+ */
+async function fetchLivePage<T>(
+  op: LiveOpId,
+  selection: Selection | null,
+  query: Record<string, string>,
+  cursors: Record<string, string> | null,
+  signal: AbortSignal,
+  pick: (body: unknown) => T[],
+  localName: string,
+): Promise<LivePage<T>> {
+  if (selection === null) {
+    const cursor = cursors?.local;
+    if (cursors && !cursor) return { entries: [] };
+    const body = await getLocal(op, cursor ? { ...query, cursor } : query, signal);
+    const next = (body as { next_cursor?: string } | null)?.next_cursor ?? "";
+    return { entries: [{ id: "local", name: localName, state: "online", ok: true, items: pick(body) ?? [], next }] };
+  }
+  const body = await getLive(op, selection, query, signal, cursors ?? undefined);
+  return {
+    entries: (body.instances ?? []).map((e) => {
+      const ok = e.body !== undefined && e.body !== null;
+      let items: T[] = [];
+      let error = e.error;
+      if (ok) {
+        try {
+          items = pick(e.body) ?? [];
+        } catch {
+          error = "invalid_answer";
+        }
+      }
+      const next = ok ? ((e.body as { next_cursor?: string }).next_cursor ?? "") : "";
+      return { id: e.id, name: e.name, state: e.state, error, ok: ok && error === e.error, items, next };
+    }),
+  };
+}
+
+/**
  * A paged live list of every instance (audit, notification history, error rows, uptime incidents, requests), newest
  * first. The first page asks every selected instance; "Load more" (loadMore) asks only the instances whose rows are
  * all shown and that have more (cursors map of get-fleet-live), so rows appear in time order (visibleMerged). Not a
@@ -326,31 +370,7 @@ export function useLivePages<T>(
   const result = useInfiniteQuery({
     queryKey: [...(opts.key ?? ["fleet-live", op, query]), "fleet-pages", selection],
     initialPageParam: null as Record<string, string> | null,
-    queryFn: async ({ pageParam, signal }): Promise<LivePage<T>> => {
-      if (!remote) {
-        const cursor = pageParam?.local;
-        const body = await getLocal(op, cursor ? { ...query, cursor } : query, signal);
-        const next = (body as { next_cursor?: string } | null)?.next_cursor ?? "";
-        return { entries: [{ id: "local", name: localName, state: "online", ok: true, items: pick(body) ?? [], next }] };
-      }
-      const body = await getLive(op, selection, query, signal, pageParam ?? undefined);
-      return {
-        entries: (body.instances ?? []).map((e) => {
-          const ok = e.body !== undefined && e.body !== null;
-          let items: T[] = [];
-          let error = e.error;
-          if (ok) {
-            try {
-              items = pick(e.body) ?? [];
-            } catch {
-              error = "invalid_answer";
-            }
-          }
-          const next = ok ? ((e.body as { next_cursor?: string }).next_cursor ?? "") : "";
-          return { id: e.id, name: e.name, state: e.state, error, ok: ok && error === e.error, items, next };
-        }),
-      };
-    },
+    queryFn: ({ pageParam, signal }) => fetchLivePage(op, remote ? selection : null, query, pageParam, signal, pick, localName),
     getNextPageParam: (_last, all) => nextCursors(pageSources(all.map((p) => p.entries)), time),
     refetchInterval: typeof ri === "function" ? (q) => ri(q.state.data?.pages.length ?? 0) : ri,
     retry: opts.retry,
@@ -376,6 +396,66 @@ export function useLivePages<T>(
     hasMore: result.hasNextPage,
     loadMore,
     loadingMore: result.isFetchingNextPage,
+  };
+}
+
+/**
+ * "Load more" after a first page that the page shows from elsewhere (a cached list of every instance). start = each
+ * instance's next_cursor of that first page ("local" for this instance; empty or absent = it has no more). The first
+ * loadMore takes a snapshot of start (a refetched first page moves its cursors; the loaded pages keep theirs) and
+ * asks those instances; later calls ask only the instances whose loaded rows are all shown (loadMoreState). items =
+ * the loaded rows that can be shown now, newest first; the page adds them to its first page. Loaded pages are not
+ * refetched on a timer; an invalidation of opts.key refetches them. Key [...opts.key, "more", selection, snapshot].
+ */
+export function useLoadMore<T>(
+  op: LiveOpId,
+  start: Record<string, string>,
+  query: Record<string, string>,
+  pick: (body: unknown) => T[],
+  time: (x: T) => number,
+  opts: { key?: readonly unknown[] } = {},
+): { items: Tagged<T>[]; loadMore: () => void; hasMore: boolean; pending: boolean; instances: ListInstance[] | null; error: Error | null } {
+  const fleet = useFleetInstances();
+  const sel = useSelection();
+  const remote = fleet.isController;
+  const selection: Selection = remote ? sel.value : "local";
+  const { localName } = fleet;
+  const [from, setFrom] = useState<Record<string, string> | null>(null);
+  const result = useInfiniteQuery({
+    queryKey: [...(opts.key ?? ["fleet-live", op, query]), "more", selection, from],
+    initialPageParam: from ?? {},
+    queryFn: ({ pageParam, signal }) => fetchLivePage(op, remote ? selection : null, query, pageParam, signal, pick, localName),
+    getNextPageParam: (_last, all) => loadMoreState(from ?? {}, all.map((p) => p.entries), time).next,
+    enabled: from !== null && !sel.pending,
+    refetchOnWindowFocus: false,
+    staleTime: Infinity,
+  });
+  const pages = result.data?.pages;
+  const merged = useMemo(() => {
+    const { sources } = loadMoreState(from ?? {}, (pages ?? []).map((p) => p.entries), time);
+    return {
+      items: from === null ? [] : visibleMerged(sources, time),
+      instances: sources.filter((s) => s.name !== "").map((s) => ({ ref: s.ref, id: s.id, name: s.name, state: s.state, error: s.error })),
+    };
+    // time is a pure accessor; a new function per render must not recompute the merge.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pages, from]);
+  const { data, isError, fetchNextPage, refetch } = result;
+  const loadMore = useCallback(() => {
+    if (from === null) setFrom({ ...start });
+    else if (!data) void refetch();
+    else void fetchNextPage();
+  }, [from, start, data, refetch, fetchNextPage]);
+  let hasMore: boolean;
+  if (from === null) hasMore = Object.values(start).some((c) => c !== "");
+  else hasMore = data ? result.hasNextPage : isError;
+  return {
+    items: merged.items,
+    loadMore,
+    hasMore,
+    pending: from !== null && result.isFetching,
+    instances: remote ? merged.instances : null,
+    error: result.error,
   };
 }
 

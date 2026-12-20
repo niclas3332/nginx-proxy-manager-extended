@@ -242,3 +242,40 @@ export function nextCursors<T>(sources: PageSource<T>[], time: (x: T) => number)
   }
   return Object.keys(out).length ? out : undefined;
 }
+
+/**
+ * State of the "Load more" pages of useLoadMore: the first page of every instance is shown elsewhere (a cached list)
+ * and start holds each instance's next_cursor of it. sources = the rows loaded so far per instance; an instance that
+ * has not answered a page yet keeps its start cursor (a failed page is asked again). next = the cursors map of the
+ * next page (only instances with more whose loaded rows are all shown, see nextCursors; instances without loaded rows
+ * always), undefined = nothing more to load.
+ */
+export function loadMoreState<T>(
+  start: Record<string, string>,
+  pages: PageEntry<T>[][],
+  time: (x: T) => number,
+): { sources: PageSource<T>[]; next: Record<string, string> | undefined } {
+  const sources = pageSources(pages);
+  const answered = new Set(pages.flatMap((entries) => entries.filter((e) => e.ok).map((e) => e.id)));
+  const byId = new Map(sources.map((s) => [s.id, s]));
+  for (const [id, cursor] of Object.entries(start)) {
+    if (cursor === "" || answered.has(id)) continue;
+    let s = byId.get(id);
+    if (!s) {
+      s = { ref: refOf(id), id, name: "", state: "online", items: [], hasMore: true, cursor };
+      sources.push(s);
+      byId.set(id, s);
+    }
+    s.hasMore = true;
+    s.cursor = cursor;
+  }
+  let cut = -Infinity;
+  for (const s of sources) {
+    if (s.hasMore && s.items.length > 0) cut = Math.max(cut, time(s.items[s.items.length - 1]));
+  }
+  const next: Record<string, string> = {};
+  for (const s of sources) {
+    if (s.hasMore && (s.items.length === 0 || time(s.items[s.items.length - 1]) >= cut)) next[s.id] = s.cursor;
+  }
+  return { sources, next: Object.keys(next).length ? next : undefined };
+}
