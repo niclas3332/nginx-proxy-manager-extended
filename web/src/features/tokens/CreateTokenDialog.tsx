@@ -19,6 +19,7 @@ import { useMe } from "../auth/useMe";
 import { useHosts } from "../hosts/api";
 import { useSites } from "../sites/api";
 import { useInstance } from "../fleet/instance";
+import { RunsOnBody } from "../fleet/listUtil";
 import { createToken, useTokenPresets, useTokenScopes, type CreatedToken, type Preset, type TokenInput } from "./api";
 import { choicesProblem, choicesToGrants, GrantEditor, SensitiveNote, type GrantChoices } from "./GrantEditor";
 
@@ -51,6 +52,9 @@ const expiryErrors: Record<string, string> = {
   expiry_exceeds_parent: "Pick an expiry no later than the expiry of the token you are logged in with.",
   expiry_in_past: "Pick a date in the future.",
 };
+
+/** Expiry note of a token created on another instance (the creator there is the controller's fleet token). */
+const controllerNote = "Tokens created through the controller must expire.";
 
 /** "3 scopes on one site", "4 scopes on all resources" — what a preset gives, in one line. */
 function presetSummary(p: Preset): string {
@@ -162,9 +166,9 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
             error={errors.expiry}
             help={
               until
-                ? `Stops working on ${formatDateTime(until.getTime())}.`
+                ? `Stops working on ${formatDateTime(until.getTime())}.${remote ? ` ${controllerNote}` : ""}`
                 : remote
-                  ? "Tokens on another instance need an expiry."
+                  ? controllerNote
                   : viaToken
                   ? "You are logged in with a token, so the new token must expire, no later than your own."
                   : "The token works until you revoke it. An expiry limits the damage if it leaks."
@@ -205,8 +209,8 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
                     onValueChange={(v) => {
                       setPreset(v);
                       setResourceId("");
-                      // Deploy tokens live in CI secrets: through the controller a year is the default (they must expire).
-                      if (remote && v.startsWith("deploy-") && !expiryTouched) setExpiry("365");
+                      // Deploy tokens live in CI secrets: through the controller a year is the default, else 90 days (they must expire).
+                      if (remote && !expiryTouched) setExpiry(v.startsWith("deploy-") ? "365" : "90");
                     }}
                     options={list.map((p) => {
                       const grants = p.grants ?? [];
@@ -233,11 +237,6 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
                     })}
                   />
                   {picked?.grants?.some((g) => g.sensitive) && <SensitiveNote />}
-                  {remote && picked?.id.startsWith("deploy-") && (
-                    <p role="status" className="text-[13px] text-muted">
-                      Tokens created through the controller must expire.
-                    </p>
-                  )}
                   {picked && <PresetScopes preset={picked} />}
                   {picked && resourceKind && (
                     <FormField
@@ -302,7 +301,12 @@ export function CreateTokenDialog({ open, onOpenChange, onCreated }: { open: boo
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent wide className="min-w-0" title="New API token" description="A token lets a script or another program use the npme API without your password.">
-        {open && <CreateTokenForm onCreated={onCreated} />}
+        {/* Runs on (All on a controller): the form works on the picked instance and starts fresh for each one. */}
+        {open && (
+          <RunsOnBody create>
+            <CreateTokenForm onCreated={onCreated} />
+          </RunsOnBody>
+        )}
       </DialogContent>
     </Dialog>
   );

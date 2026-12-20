@@ -113,10 +113,19 @@ export async function saveBuildSettings(
   }
 }
 
+/** The first page of one instance's builds: its newest 200 and where "Load more" continues (empty = no more). */
+export type BuildsPage = { builds: Build[]; next_cursor: string };
+
+/** Picks the first page of one instance's list-builds answer (one item per instance). */
+export const pickBuildsPage = (b: unknown): BuildsPage[] => {
+  const body = b as { builds?: Build[] | null; next_cursor?: string };
+  return [{ builds: body.builds ?? [], next_cursor: body.next_cursor ?? "" }];
+};
+
 /** The newest 200 builds of this instance: the local part of the merged builds list (the cached list-builds). */
 export const buildsMergedQuery = queryOptions({
   queryKey: qk.builds({ limit: "200" }),
-  queryFn: async (): Promise<Build[]> =>
-    unwrap(await clientFor(null).GET("/api/v1/builds", { params: { query: { limit: 200 } } })).builds ?? [],
+  queryFn: async (): Promise<BuildsPage[]> =>
+    pickBuildsPage(unwrap(await clientFor(null).GET("/api/v1/builds", { params: { query: { limit: 200 } } }))),
   refetchInterval: 30_000,
 });

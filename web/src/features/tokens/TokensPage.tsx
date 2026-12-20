@@ -1,5 +1,5 @@
 import { ChevronRight, KeyRound, Plus, ShieldAlert } from "lucide-react";
-import { Fragment, useState } from "react";
+import { Fragment, useCallback, useMemo, useState } from "react";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
@@ -13,13 +13,15 @@ import { cn } from "../../lib/cn";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import type { Grant } from "../../lib/grants";
 import { toProblem } from "../../lib/problem";
-import { useCan } from "../auth/useMe";
-import { InstanceProvider } from "../fleet/instance";
-import { selectionRef, useFleetInstances, useSelection } from "../fleet/lists";
-import { useApps, type App } from "../apps/api";
-import { useHosts, type Host } from "../hosts/api";
-import { useSites, type Site } from "../sites/api";
-import { hostScopes, useRevokeToken, useTokens, useTokenScopes, type CreatedToken, type ScopeInfo, type Token } from "./api";
+import { useCan, useMe } from "../auth/useMe";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
+import { InstanceGroupSelect, InstanceRows, useGroupedByInstance, useReadOnlyInstances } from "../fleet/listUtil";
+import { rowKey, selectionRef, useFleetInstances, useLiveFleet, useMergedList, useSelection, withData, type Tagged } from "../fleet/lists";
+import { appsQuery, type App } from "../apps/api";
+import { hostsQuery, type Host } from "../hosts/api";
+import { sitesQuery, type Site } from "../sites/api";
+import { hostScopes, tokensLiveKey, useRevokeToken, useTokens, useTokenScopes, type CreatedToken, type ScopeInfo, type Token } from "./api";
 import { CreateTokenDialog } from "./CreateTokenDialog";
 import { TokenCreatedDialog } from "./TokenCreatedDialog";
 
@@ -77,30 +79,20 @@ function LastUsed({ token, now }: { token: Token; now: number }) {
   );
 }
 
+/** Display name of a host, site or app of one instance; undefined when unknown (or the list is not readable). */
+type NameOf = (kind: string, id: string) => string | undefined;
+
 /** Every grant of a token, grouped by where it applies (host names instead of IDs); sensitive scopes marked. */
-function GrantList({
-  grants,
-  scopes,
-  hosts,
-  sites,
-  apps,
-}: {
-  grants: Grant[];
-  scopes: ScopeInfo[] | undefined;
-  hosts: Host[] | undefined;
-  sites: Site[] | undefined;
-  apps: App[] | undefined;
-}) {
+function GrantList({ grants, scopes, nameOf }: { grants: Grant[]; scopes: ScopeInfo[] | undefined; nameOf: NameOf }) {
   const sensitive = new Set(scopes?.filter((s) => s.sensitive).map((s) => s.scope));
   const where = (g: Grant) => {
     if (g.kind === "*") return "All resources";
     if (g.kind === "host") {
       if (g.id === "*") return "All hosts";
-      return `Host ${hosts?.find((h) => h.id === g.id)?.name ?? g.id}`;
+      return `Host ${nameOf("host", g.id) ?? g.id}`;
     }
     if (g.id === "*") return `All ${g.kind}s`;
-    const list: { id: string; name: string }[] | undefined = g.kind === "site" ? sites : g.kind === "app" ? apps : undefined;
-    return `${g.kind[0].toUpperCase()}${g.kind.slice(1)} ${list?.find((r) => r.id === g.id)?.name ?? g.id.slice(0, 8)}`;
+    return `${g.kind[0].toUpperCase()}${g.kind.slice(1)} ${nameOf(g.kind, g.id) ?? g.id.slice(0, 8)}`;
   };
   const groups = new Map<string, string[]>();
   for (const g of grants) groups.set(where(g), [...(groups.get(where(g)) ?? []), g.scope]);
@@ -126,25 +118,69 @@ function GrantList({
   );
 }
 
+type Row = Tagged<Token>;
+
+const scoped = (instance: InstanceRef, id: string) => `${instance ?? "local"}:${id}`;
+const pickTokens = (b: unknown) => (b as { tokens?: Token[] | null }).tokens ?? [];
+
+/** Names of the hosts, sites and apps of every listed instance, keyed by instance and ID. */
+function useResourceNames(): (instance: InstanceRef) => NameOf {
+  // The lists answer 403 without any read grant on them; the grant list then shows IDs.
+  const grants = useMe().data?.grants;
+  const has = (scope: string) => grants?.some((g) => g.scope === scope) ?? false;
+  const { query: hosts } = useMergedList({ op: "list-hosts", local: hostsQuery, pick: (b) => (b as { hosts?: Host[] | null }).hosts ?? [], enabled: has("hosts:read") });
+  const { query: sites } = useMergedList({ op: "list-sites", local: sitesQuery, pick: (b) => (b as { sites?: Site[] | null }).sites ?? [], enabled: has("sites:read") });
+  const { query: apps } = useMergedList({ op: "list-apps", local: appsQuery, pick: (b) => (b as { apps?: App[] | null }).apps ?? [], enabled: has("apps:read") });
+  const names = useMemo(() => {
+    const m = new Map<string, string>();
+    const add = (kind: string, list: Tagged<{ id: string; name: string }>[] | undefined) => {
+      for (const x of list ?? []) m.set(`${kind}/${scoped(x._instance, x.id)}`, x.name);
+    };
+    add("host", hosts.data);
+    add("site", sites.data);
+    add("app", apps.data);
+    return m;
+  }, [hosts.data, sites.data, apps.data]);
+  return useCallback((instance: InstanceRef) => (kind: string, id: string) => names.get(`${kind}/${scoped(instance, id)}`), [names]);
+}
+
+/** Revoke button of a row; it reads the rights of the row's instance (inside its InstanceProvider). */
+function RevokeButton({ token, readOnly, onRevoke }: { token: Token; readOnly: boolean; onRevoke: () => void }) {
+  const can = useCan();
+  if (readOnly || !can("tokens:write")) return null;
+  return (
+    <Button variant="ghost" size="sm" onClick={onRevoke} aria-label={`Revoke ${token.name}`}>
+      Revoke
+    </Button>
+  );
+}
+
 function TokensView() {
   const can = useCan();
   const fleet = useFleetInstances();
   const sel = useSelection();
-  const tokens = useTokens();
+  const ctx = useInstance();
+  // All on a controller: the tokens of every instance in one list (live); else the tokens of the page's instance.
+  const merged = fleet.isController && sel.value === "all";
+  const one = useTokens(!merged);
+  const all = useLiveFleet<Token>("list-tokens", {}, pickTokens, { key: tokensLiveKey, enabled: merged });
+  const oneRows = useMemo(() => one.data?.map((t) => ({ ...t, _instance: ctx, _instanceName: "" })), [one.data, ctx]);
+  const tokens = merged ? all.query : withData(one, oneRows);
+  const readOnlyInstances = useReadOnlyInstances(merged ? all.instances : null);
+  const grouped = useGroupedByInstance();
   const scopes = useTokenScopes();
-  const hosts = useHosts();
-  const sites = useSites(can("sites:read", "any"));
-  const apps = useApps(can("apps:read", "any"));
-  const revoke = useRevokeToken();
+  const namesOf = useResourceNames();
   const [creating, setCreating] = useState(false);
   // The new token with its plaintext; only while the "created" dialog is open.
   const [created, setCreated] = useState<CreatedToken | null>(null);
   // The token stays set after closing, so the dialog keeps its name during the close animation.
-  const [revoking, setRevoking] = useState<Token | null>(null);
+  const [revoking, setRevoking] = useState<Row | null>(null);
   const [revokeOpen, setRevokeOpen] = useState(false);
+  const revoke = useRevokeToken(revoking ? revoking._instance : ctx);
   const [open, setOpen] = useState<string | null>(null);
   const write = can("tokens:write");
   const now = tokens.dataUpdatedAt;
+  const columns = 5 + (merged ? 1 : 0);
 
   const addButton = write && (
     <Button onClick={() => setCreating(true)}>
@@ -160,10 +196,13 @@ function TokensView() {
         description="Tokens let scripts, CI jobs and other programs use the npme API. Each token has only the scopes you give it, and you can revoke it at any time."
         actions={addButton}
       />
-      {fleet.isController && sel.value === "all" && (
-        <p role="status" className="mb-4 rounded-lg border border-line bg-raised px-3.5 py-2.5 text-[13px]">
-          These are the tokens of {fleet.localName}. Pick another instance in the selector to see its tokens.
-        </p>
+      {merged && (
+        <>
+          <InstanceBanners instances={all.instances} what="tokens" />
+          <div className="mb-4 flex justify-end">
+            <InstanceGroupSelect />
+          </div>
+        </>
       )}
       <QueryState
         query={tokens}
@@ -181,6 +220,7 @@ function TokensView() {
             <THead>
               <tr>
                 <TH>Name</TH>
+                {merged && <TH>Instance</TH>}
                 <TH className="hidden md:table-cell">Created</TH>
                 <TH className="hidden sm:table-cell">Expires</TH>
                 <TH className="hidden lg:table-cell">Last used</TH>
@@ -190,21 +230,25 @@ function TokensView() {
               </tr>
             </THead>
             <TBody>
-              {[...list]
-                .sort((a, b) => b.created_at.localeCompare(a.created_at))
-                .map((t) => {
+              <InstanceRows
+                items={[...list].sort((a, b) => b.created_at.localeCompare(a.created_at))}
+                grouped={merged && grouped}
+                colSpan={columns}
+                row={(t) => {
                   const grants = t.grants ?? [];
-                  const expanded = open === t.id;
+                  const key = rowKey(t);
+                  const expanded = open === key;
                   const sensitive = grants.some((g) => scopes.data?.some((s) => s.scope === g.scope && s.sensitive));
+                  const domId = `grants-${key.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
                   return (
-                    <Fragment key={t.id}>
+                    <Fragment key={key}>
                       <TR className={cn(expanded && "bg-raised/40")}>
                         <TD className="max-w-56 sm:max-w-80">
                           <button
                             type="button"
-                            onClick={() => setOpen(expanded ? null : t.id)}
+                            onClick={() => setOpen(expanded ? null : key)}
                             aria-expanded={expanded}
-                            aria-controls={`grants-${t.id}`}
+                            aria-controls={domId}
                             className="flex max-w-full items-start gap-1.5 rounded text-left"
                           >
                             <ChevronRight className={cn("mt-0.5 size-4 shrink-0 text-muted transition-transform", expanded && "rotate-90")} aria-hidden />
@@ -243,6 +287,11 @@ function TokensView() {
                             {t.expires_at ? `Expires ${formatRelative(t.expires_at, now)}` : "Never expires"}
                           </span>
                         </TD>
+                        {merged && (
+                          <TD className="max-w-28 sm:max-w-40">
+                            <span className="block truncate text-[13px]">{t._instanceName}</span>
+                          </TD>
+                        )}
                         <TD className="hidden md:table-cell">
                           <span className="text-[13px]" title={formatDateTime(t.created_at)}>
                             {formatRelative(t.created_at, now)}
@@ -255,19 +304,21 @@ function TokensView() {
                           <LastUsed token={t} now={now} />
                         </TD>
                         <TD className="w-10 pr-2 text-right">
-                          {write && (
-                            <Button variant="ghost" size="sm" onClick={() => {
+                          <InstanceProvider value={t._instance}>
+                            <RevokeButton
+                              token={t}
+                              readOnly={readOnlyInstances.has(t._instance ?? "local")}
+                              onRevoke={() => {
                                 setRevoking(t);
                                 setRevokeOpen(true);
-                              }} aria-label={`Revoke ${t.name}`}>
-                              Revoke
-                            </Button>
-                          )}
+                              }}
+                            />
+                          </InstanceProvider>
                         </TD>
                       </TR>
                       {expanded && (
-                        <tr id={`grants-${t.id}`} className="bg-raised/40">
-                          <td colSpan={5} className="px-3 pt-1 pb-3 pl-9">
+                        <tr id={domId} className="bg-raised/40">
+                          <td colSpan={columns} className="px-3 pt-1 pb-3 pl-9">
                             <dl className="mb-3 flex flex-wrap gap-x-6 gap-y-1 text-[13px] lg:hidden">
                               <div className="md:hidden">
                                 <dt className="inline text-muted">Created </dt>
@@ -280,13 +331,14 @@ function TokensView() {
                                 </dd>
                               </div>
                             </dl>
-                            <GrantList grants={grants} scopes={scopes.data} hosts={hosts.data} sites={sites.data} apps={apps.data} />
+                            <GrantList grants={grants} scopes={scopes.data} nameOf={namesOf(t._instance)} />
                           </td>
                         </tr>
                       )}
                     </Fragment>
                   );
-                })}
+                }}
+              />
             </TBody>
           </Table>
         )}
@@ -315,7 +367,7 @@ function TokensView() {
             revoke.reset();
           }
         }}
-        title={`Revoke token "${revoking?.name ?? ""}"?`}
+        title={`Revoke token "${revoking?.name ?? ""}"${merged && revoking ? ` on ${revoking._instanceName}` : ""}?`}
         description={
           revoking?.last_used_at
             ? `It was last used ${formatRelative(revoking.last_used_at, now)}. Programs using it get "unauthorized" from now on. This cannot be undone.`
@@ -335,7 +387,7 @@ function TokensView() {
   );
 }
 
-/** Tokens of one instance: the selected one, with All this instance (through the fleet proxy for another one). */
+/** Tokens of the selected instance; with All on a controller the tokens of every instance (through the fleet proxy for another one). */
 export function TokensPage() {
   const sel = useSelection();
   // A picked instance is not validated until the instance list is loaded: show no actions before that.

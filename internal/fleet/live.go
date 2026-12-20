@@ -44,6 +44,9 @@ var LiveOps = []LiveOp{
 	{"list-crowdsec-decisions", "/api/v1/crowdsec/decisions", liveTimeout},
 	{"get-crowdsec-status", "/api/v1/crowdsec/status", liveTimeout},
 	{"list-scanner-allow-list", "/api/v1/scanner/allow-list", liveTimeout},
+	{"list-tokens", "/api/v1/tokens", liveTimeout},
+	{"list-builds", "/api/v1/builds", liveTimeout},
+	{"list-error-incidents", "/api/v1/errors/incidents", liveTimeout},
 }
 
 // LiveOpByID returns the live operation with this ID.

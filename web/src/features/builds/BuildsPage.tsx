@@ -1,17 +1,21 @@
 import { GitBranch, Hammer } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router";
+import { qk } from "../../api/keys";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
+import { ProblemAlert } from "../../components/ProblemAlert";
 import { QueryState } from "../../components/QueryState";
+import { Button } from "../../components/ui/button";
 import { Select } from "../../components/ui/select";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
-import { formatRelative } from "../../lib/format";
+import { formatNumber, formatRelative } from "../../lib/format";
+import { toProblem } from "../../lib/problem";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, instancePath, useInstance } from "../fleet/instance";
 import { InstanceGroupSelect, InstanceRows, useGroupedByInstance } from "../fleet/listUtil";
-import { rowKey, selectionRef, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
-import { buildsMergedQuery, useBuilds, type Build } from "./api";
+import { rowKey, selectionRef, useFleetInstances, useLoadMore, useMergedList, useSelection, withData, type ListInstance, type Tagged } from "../fleet/lists";
+import { buildsMergedQuery, pickBuildsPage, useBuilds, type Build } from "./api";
 import { BuildStatusBadge } from "./BuildStatusBadge";
 
 const statusOptions = [
@@ -36,7 +40,7 @@ export const targetPath = (b: Build) =>
 /**
  * All builds of all git sources, newest first. With one instance selected the page reads that instance's builds
  * (through the proxy for another one, filters on the server, newest 100); with All on a controller it shows the cached
- * newest 200 builds of every instance, filtered here.
+ * newest 200 builds of every instance, filtered here, and "Load more" asks the instances that have older builds.
  */
 export function BuildsPage() {
   const selection = useSelection();
@@ -48,33 +52,24 @@ export function BuildsPage() {
 }
 
 const time = (b: Build) => b.queued_at ?? b.started_at ?? "";
+const buildTime = (b: Build) => Date.parse(time(b)) || 0;
+const pickBuilds = (b: unknown) => (b as { builds?: Build[] | null }).builds ?? [];
+const morePageSize = 100;
+
+const emptyBuilds = (
+  <EmptyState
+    icon={<Hammer />}
+    title="No builds"
+    description="Connect a site or app to a Git repository on its Git tab. Every new commit then builds here."
+  />
+);
 
 function BuildsPageBody() {
   const fleet = useFleetInstances();
   const selection = useSelection();
   const merged = fleet.isController && selection.value === "all";
-  const grouped = useGroupedByInstance();
   const [status, setStatus] = useState("all");
   const [kind, setKind] = useState("all");
-  const one = useBuilds({
-    status: status === "all" ? undefined : status,
-    target_kind: kind === "all" ? undefined : kind,
-  });
-  const { query: all, instances } = useMergedList({
-    op: "list-builds",
-    local: buildsMergedQuery,
-    pick: (b) => (b as { builds?: Build[] | null }).builds ?? [],
-    enabled: merged,
-  });
-  const ctx = useInstance();
-  const builds = merged ? all : one;
-  // One instance: the answer is already filtered and ordered by the server; its rows get the instance of the page.
-  const rowsOf = (list: Tagged<Build>[] | Build[]): Tagged<Build>[] =>
-    merged ? filtered(list as Tagged<Build>[]) : (list as Build[]).map((b) => ({ ...b, _instance: ctx, _instanceName: "" }));
-  const filtered = (list: Tagged<Build>[]) =>
-    list
-      .filter((b) => (status === "all" || b.status === status) && (kind === "all" || b.target.kind === kind))
-      .sort((a, b) => time(b).localeCompare(time(a)));
   return (
     <>
       <PageHeader
@@ -97,107 +92,160 @@ function BuildsPageBody() {
           className="w-44"
         />
       </div>
-      {merged && (
-        <>
-          <InstanceBanners instances={instances} what="builds" />
-          <p className="mb-4 text-[13px] text-muted">Newest 200 builds per instance. Pick one instance to see older builds.</p>
-          <div className="mb-4 flex justify-end">
-            <InstanceGroupSelect />
-          </div>
-        </>
-      )}
-      <QueryState
-        query={builds as typeof all}
-        empty={
-          <EmptyState
-            icon={<Hammer />}
-            title="No builds"
-            description="Connect a site or app to a Git repository on its Git tab. Every new commit then builds here."
-          />
-        }
-      >
-        {(list) => (
-          <Table>
-            <THead>
-              <TR>
-                <TH>#</TH>
-                {merged && <TH>Instance</TH>}
-                <TH>Target</TH>
-                <TH>Branch</TH>
-                <TH>Commit</TH>
-                <TH>Status</TH>
-                <TH>Queued</TH>
-              </TR>
-            </THead>
-            <TBody>
-              <InstanceRows
-                items={rowsOf(list)}
-                grouped={merged && grouped}
-                colSpan={6 + (merged ? 1 : 0)}
-                row={(b) => (
-                <TR key={rowKey(b)}>
-                  <TD>
-                    <Link
-                      to={instancePath(b._instance, `/builds/${b.id}`)}
-                      className="font-medium text-accent hover:underline"
-                      aria-label={`Open build ${b.number} of ${b.target.name || "a deleted target"}`}
-                    >
-                      {b.number}
-                    </Link>
-                  </TD>
-                  {merged && (
-                    <TD className="max-w-28 sm:max-w-40">
-                      <span className="block truncate text-[13px]">{b._instanceName}</span>
-                    </TD>
-                  )}
-                  <TD>
-                    {b.target.name ? (
-                      <Link to={instancePath(b._instance, targetPath(b))} className="hover:underline">
-                        {b.target.name}
-                      </Link>
-                    ) : (
-                      <span className="text-muted">deleted</span>
-                    )}{" "}
-                    <span className="text-[13px] text-muted">
-                      {b.target.kind}
-                    </span>
-                  </TD>
-                  <TD>
-                    <span className="inline-flex items-center gap-1 font-mono text-[13px] break-all">
-                      <GitBranch
-                        className="size-3.5 shrink-0 text-muted"
-                        aria-hidden
-                      />
-                      {b.branch}
-                    </span>
-                    {b.preview_slug && (
-                      <span className="ml-1.5 text-[13px] text-muted">
-                        preview
-                      </span>
-                    )}
-                  </TD>
-                  <TD>
-                    <span className="font-mono text-[13px]">
-                      {b.commit.sha.slice(0, 7)}
-                    </span>{" "}
-                    <span className="text-muted">{b.commit.subject}</span>
-                  </TD>
-                  <TD>
-                    <BuildStatusBadge status={b.status} stage={b.stage} />
-                    {b.status === "queued" && b.queue_position ? (
-                      <span className="ml-1.5 text-[13px] text-muted">
-                        position {b.queue_position}
-                      </span>
-                    ) : null}
-                  </TD>
-                  <TD>{b.queued_at ? formatRelative(b.queued_at) : "–"}</TD>
-                </TR>
-                )}
-              />
-            </TBody>
-          </Table>
+      {merged ? <AllInstancesBuilds status={status} kind={kind} /> : <OneInstanceBuilds status={status} kind={kind} />}
+    </>
+  );
+}
+
+/** Builds of one instance: the answer is already filtered and ordered by the server; its rows get the instance of the page. */
+function OneInstanceBuilds({ status, kind }: { status: string; kind: string }) {
+  const ctx = useInstance();
+  const builds = useBuilds({
+    status: status === "all" ? undefined : status,
+    target_kind: kind === "all" ? undefined : kind,
+  });
+  return (
+    <QueryState query={builds} empty={emptyBuilds}>
+      {(list) => <BuildsTable list={list.map((b) => ({ ...b, _instance: ctx, _instanceName: "" }))} merged={false} grouped={false} />}
+    </QueryState>
+  );
+}
+
+/**
+ * Builds of every instance: the newest 200 of each from the fleet cache, then "Load more" asks the instances that have
+ * more (live, from each one's next_cursor of the cached page, with the filters). Rows are newest first over all instances.
+ */
+function AllInstancesBuilds({ status, kind }: { status: string; kind: string }) {
+  const grouped = useGroupedByInstance();
+  const { query: all, instances } = useMergedList({ op: "list-builds", local: buildsMergedQuery, pick: pickBuildsPage });
+  const pages = all.data;
+  const first = useMemo(
+    () => (pages ?? []).flatMap((p) => p.builds.map((b) => ({ ...b, _instance: p._instance, _instanceName: p._instanceName }))),
+    [pages],
+  );
+  const start = useMemo(() => Object.fromEntries((pages ?? []).filter((p) => p.next_cursor).map((p) => [p._instance ?? "local", p.next_cursor])), [pages]);
+  const moreQuery = useMemo(
+    () => ({
+      limit: String(morePageSize),
+      ...(status === "all" ? {} : { status }),
+      ...(kind === "all" ? {} : { target_kind: kind }),
+    }),
+    [status, kind],
+  );
+  const more = useLoadMore<Build>("list-builds", start, moreQuery, pickBuilds, buildTime, { key: qk.builds({ more: "1", status, kind }) });
+  const list: Tagged<Build>[] = useMemo(() => {
+    // A build can be in both while the cached page moves (a new build pushes its last row into the next page).
+    const seen = new Set<string>();
+    return [...first, ...more.items]
+      .filter((b) => {
+        const k = rowKey(b);
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return (status === "all" || b.status === status) && (kind === "all" || b.target.kind === kind);
+      })
+      .sort((a, b) => time(b).localeCompare(time(a)));
+  }, [first, more.items, status, kind]);
+  return (
+    <>
+      <InstanceBanners instances={instances} what="builds" />
+      <InstanceBanners instances={failed(more.instances)} what="older builds" />
+      <div className="mb-4 flex justify-end">
+        <InstanceGroupSelect />
+      </div>
+      <QueryState query={withData(all, list)} empty={more.hasMore ? undefined : emptyBuilds}>
+        {(rows) => (
+          <>
+            <BuildsTable list={rows} merged grouped={grouped} />
+            <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
+              <span>
+                {formatNumber(rows.length)} {rows.length === 1 ? "build" : "builds"}
+              </span>
+              {more.hasMore ? (
+                <Button variant="secondary" size="sm" onClick={more.loadMore} pending={more.pending}>
+                  Load more
+                </Button>
+              ) : (
+                rows.length > 1 && <span>No older builds.</span>
+              )}
+            </div>
+            {more.error && <ProblemAlert className="mt-3" problem={toProblem(more.error)} />}
+          </>
         )}
       </QueryState>
     </>
+  );
+}
+
+/** Instances of loaded pages that failed (the banner of the first page names offline ones already). */
+const failed = (instances: ListInstance[] | null) => (instances ? instances.filter((i) => i.error) : null);
+
+function BuildsTable({ list, merged, grouped }: { list: Tagged<Build>[]; merged: boolean; grouped: boolean }) {
+  return (
+    <Table>
+      <THead>
+        <TR>
+          <TH>#</TH>
+          {merged && <TH>Instance</TH>}
+          <TH>Target</TH>
+          <TH>Branch</TH>
+          <TH>Commit</TH>
+          <TH>Status</TH>
+          <TH>Queued</TH>
+        </TR>
+      </THead>
+      <TBody>
+        <InstanceRows
+          items={list}
+          grouped={merged && grouped}
+          colSpan={6 + (merged ? 1 : 0)}
+          row={(b) => (
+            <TR key={rowKey(b)}>
+              <TD>
+                <Link
+                  to={instancePath(b._instance, `/builds/${b.id}`)}
+                  className="font-medium text-accent hover:underline"
+                  aria-label={`Open build ${b.number} of ${b.target.name || "a deleted target"}`}
+                >
+                  {b.number}
+                </Link>
+              </TD>
+              {merged && (
+                <TD className="max-w-28 sm:max-w-40">
+                  <span className="block truncate text-[13px]">{b._instanceName}</span>
+                </TD>
+              )}
+              <TD>
+                {b.target.name ? (
+                  <Link to={instancePath(b._instance, targetPath(b))} className="hover:underline">
+                    {b.target.name}
+                  </Link>
+                ) : (
+                  <span className="text-muted">deleted</span>
+                )}{" "}
+                <span className="text-[13px] text-muted">{b.target.kind}</span>
+              </TD>
+              <TD>
+                <span className="inline-flex items-center gap-1 font-mono text-[13px] break-all">
+                  <GitBranch className="size-3.5 shrink-0 text-muted" aria-hidden />
+                  {b.branch}
+                </span>
+                {b.preview_slug && <span className="ml-1.5 text-[13px] text-muted">preview</span>}
+              </TD>
+              <TD>
+                <span className="font-mono text-[13px]">{b.commit.sha.slice(0, 7)}</span>{" "}
+                <span className="text-muted">{b.commit.subject}</span>
+              </TD>
+              <TD>
+                <BuildStatusBadge status={b.status} stage={b.stage} />
+                {b.status === "queued" && b.queue_position ? (
+                  <span className="ml-1.5 text-[13px] text-muted">position {b.queue_position}</span>
+                ) : null}
+              </TD>
+              <TD>{b.queued_at ? formatRelative(b.queued_at) : "–"}</TD>
+            </TR>
+          )}
+        />
+      </TBody>
+    </Table>
   );
 }

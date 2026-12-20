@@ -12,8 +12,9 @@ import { toProblem } from "../../lib/problem";
 import { formatDuration } from "../uptime/model";
 import { InstanceBanners } from "../fleet/InstanceBanners";
 import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
-import { selectionRef, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
-import { errorIncidentsQuery, useErrorIncidents } from "./api";
+import { qk } from "../../api/keys";
+import { rowKey, selectionRef, useFleetInstances, useLoadMore, useMergedList, useSelection, type ListInstance, type Tagged } from "../fleet/lists";
+import { errorIncidentsQuery, incidentsPageSize, pickIncidentsPage, useErrorIncidents } from "./api";
 import { formatRate, hostKey, parseHostFilter, type ErrorIncident } from "./model";
 
 type Row = ErrorIncident & { _instance?: InstanceRef; _instanceName?: string };
@@ -146,17 +147,40 @@ function OneInstanceIncidents({ open, host, hostNames }: { open: boolean; host: 
   );
 }
 
-/** Incidents of every instance: the newest 200 of each from the fleet cache, filtered here. */
+const incidentTime = (i: ErrorIncident) => Date.parse(i.started_at) || 0;
+const pickIncidents = (b: unknown) => ((b as { incidents?: ErrorIncident[] | null }).incidents ?? []) as ErrorIncident[];
+
+/** Instances of loaded pages that failed (the banner of the first page names offline ones already). */
+const failed = (instances: ListInstance[] | null) => (instances ? instances.filter((i) => i.error) : null);
+
+/**
+ * Incidents of every instance: the newest 200 of each from the fleet cache, filtered here, then "Load more" asks the
+ * instances that have more (live, from each one's next_cursor of the cached page). Rows are newest first over all instances.
+ */
 function AllInstancesIncidents({ open, hostNames }: { open: boolean; hostNames: Map<string, string> | null }) {
-  const { query, instances } = useMergedList({
-    op: "list-error-incidents",
-    local: errorIncidentsQuery,
-    pick: (b) => ((b as { incidents?: ErrorIncident[] | null }).incidents ?? []) as ErrorIncident[],
-  });
-  const list: Tagged<ErrorIncident>[] = useMemo(
-    () => (query.data ?? []).filter((i) => !open || !i.ended_at).sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at)),
-    [query.data, open],
+  const { query, instances } = useMergedList({ op: "list-error-incidents", local: errorIncidentsQuery, pick: pickIncidentsPage });
+  const pages = query.data;
+  const first = useMemo(
+    () => (pages ?? []).flatMap((p) => p.incidents.map((i) => ({ ...i, _instance: p._instance, _instanceName: p._instanceName }))),
+    [pages],
   );
+  const start = useMemo(() => Object.fromEntries((pages ?? []).filter((p) => p.next_cursor).map((p) => [p._instance ?? "local", p.next_cursor])), [pages]);
+  const moreQuery = useMemo(() => ({ limit: String(incidentsPageSize), ...(open ? { open: "true" } : {}) }), [open]);
+  const more = useLoadMore<ErrorIncident>("list-error-incidents", start, moreQuery, pickIncidents, incidentTime, {
+    key: qk.errorIncidents({ open: String(open), more: "1" }),
+  });
+  const list: Tagged<ErrorIncident>[] = useMemo(() => {
+    // An incident can be in both while the cached page moves (a new incident pushes its last row into the next page).
+    const seen = new Set<string>();
+    return [...first, ...more.items]
+      .filter((i) => {
+        const k = rowKey(i);
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return !open || !i.ended_at;
+      })
+      .sort((a, b) => incidentTime(b) - incidentTime(a));
+  }, [first, more.items, open]);
   if (query.isPending) return <SkeletonRows rows={4} />;
   if (query.isError && !query.data) {
     return (
@@ -172,15 +196,28 @@ function AllInstancesIncidents({ open, hostNames }: { open: boolean; hostNames: 
   return (
     <>
       <InstanceBanners instances={instances} what="error incidents" />
+      <InstanceBanners instances={failed(more.instances)} what="older incidents" />
       <IncidentTable
         list={list}
         open={open}
         hostNames={hostNames}
         showInstance
         footer={
-          <p className="mt-4 text-[13px] text-muted">
-            {list.length} {list.length === 1 ? "incident" : "incidents"}. Newest 200 per instance; pick one instance to see older incidents.
-          </p>
+          <>
+            <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
+              <span>
+                {formatNumber(list.length)} {list.length === 1 ? "incident" : "incidents"}
+              </span>
+              {more.hasMore ? (
+                <Button variant="secondary" size="sm" onClick={more.loadMore} pending={more.pending}>
+                  Load more
+                </Button>
+              ) : (
+                <span>No older incidents.</span>
+              )}
+            </div>
+            {more.error && <ProblemAlert className="mt-3" problem={toProblem(more.error)} />}
+          </>
         }
       />
     </>

@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery } from "@tanstack/react-query";
 import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
@@ -23,10 +23,12 @@ export type NotifySettingsInput =
   components["schemas"]["NotificationSettingsInputBody"];
 export type UpdateStatus = components["schemas"]["UpdateStatusOutputBody"];
 
-const invalidateChannels = () =>
-  queryClient.invalidateQueries({ queryKey: qk.notifyChannels });
-const invalidateRules = () =>
-  queryClient.invalidateQueries({ queryKey: qk.notifyRules });
+// Channels and rules work on an instance (null = this one); invalidateFor also refreshes the merged lists of every
+// instance, which live under the plain keys.
+const invalidateChannels = (instance: InstanceRef = null) =>
+  invalidateFor(instance, qk.notifyChannels);
+const invalidateRules = (instance: InstanceRef = null) =>
+  invalidateFor(instance, qk.notifyRules);
 
 /** The event types are part of the binary: loaded once per session. */
 export function useEventTypes() {
@@ -50,31 +52,45 @@ export function useChannelTypes() {
   });
 }
 
+export const pickChannels = (b: unknown) =>
+  (b as { channels?: NotifyChannel[] | null }).channels ?? [];
+
+/** The channels of this instance: the local part of the merged channel list (the cached list-notification-channels). */
+export const channelsQuery = queryOptions({
+  queryKey: qk.notifyChannels,
+  queryFn: async (): Promise<NotifyChannel[]> =>
+    pickChannels(unwrap(await api.GET("/api/v1/notifications/channels"))),
+});
+
+/** The channels of the current instance (InstanceProvider; this instance without one). */
 export function useChannels() {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.notifyChannels,
+    queryKey: ikey(inst, qk.notifyChannels),
     queryFn: async (): Promise<NotifyChannel[]> =>
-      unwrap(await api.GET("/api/v1/notifications/channels")).channels ?? [],
+      pickChannels(unwrap(await clientFor(inst).GET("/api/v1/notifications/channels"))),
   });
 }
 
-/** Creates (id undefined) or updates a channel. Secrets are never cached and never come back from the API. */
+/** Creates (id undefined) or updates a channel on instance. Secrets are never cached and never come back from the API. */
 export async function saveChannel(
   body: NotifyChannelInput,
   id: string | undefined,
+  instance: InstanceRef = null,
 ): Promise<NotifyChannel> {
+  const client = clientFor(instance);
   try {
     const res = id
       ? unwrap(
-          await api.PUT("/api/v1/notifications/channels/{id}", {
+          await client.PUT("/api/v1/notifications/channels/{id}", {
             params: { path: { id } },
             body,
           }),
         )
-      : unwrap(await api.POST("/api/v1/notifications/channels", { body }));
+      : unwrap(await client.POST("/api/v1/notifications/channels", { body }));
     return res.channel;
   } finally {
-    await invalidateChannels();
+    await invalidateChannels(instance);
   }
 }
 
@@ -84,9 +100,11 @@ export function useToggleChannel() {
     mutationFn: async ({
       channel,
       enabled,
+      instance = null,
     }: {
       channel: NotifyChannel;
       enabled: boolean;
+      instance?: InstanceRef;
     }) =>
       saveChannel(
         {
@@ -96,68 +114,84 @@ export function useToggleChannel() {
           config: channel.config,
         },
         channel.id,
+        instance,
       ),
   });
 }
 
-/** DELETE; answers 409 in_use while a rule sends to the channel. */
-export function useDeleteChannel() {
+/** DELETE on instance; answers 409 in_use while a rule sends to the channel. */
+export function useDeleteChannel(instance: InstanceRef = null) {
   return useMutation({
     mutationFn: async (id: string) =>
       unwrap(
-        await api.DELETE("/api/v1/notifications/channels/{id}", {
+        await clientFor(instance).DELETE("/api/v1/notifications/channels/{id}", {
           params: { path: { id } },
         }),
       ),
     onSettled: async () => {
-      await Promise.all([invalidateChannels(), invalidateRules()]);
+      await Promise.all([invalidateChannels(instance), invalidateRules(instance)]);
     },
   });
 }
 
-/** Sends a test message; a failed send is a normal answer (ok false, detail = the error without secrets). */
-export function useTestChannel() {
+/** Sends a test message on instance; a failed send is a normal answer (ok false, detail = the error without secrets). */
+export function useTestChannel(instance: InstanceRef = null) {
   return useMutation({
     mutationFn: async (id: string) =>
       unwrap(
-        await api.POST("/api/v1/notifications/channels/{id}/test", {
+        await clientFor(instance).POST("/api/v1/notifications/channels/{id}/test", {
           params: { path: { id } },
         }),
       ),
     // The test is written to the history and sets last_success / last_error of the channel.
     onSettled: async () => {
       await Promise.all([
-        invalidateChannels(),
+        invalidateChannels(instance),
         queryClient.invalidateQueries({ queryKey: qk.notifyEvents }),
       ]);
     },
   });
 }
 
+export const pickRules = (b: unknown) =>
+  (b as { rules?: NotifyRule[] | null }).rules ?? [];
+
+/** The rules of this instance: the local part of the merged rule list (the cached list-notification-rules). */
+export const rulesQuery = queryOptions({
+  queryKey: qk.notifyRules,
+  queryFn: async (): Promise<NotifyRule[]> =>
+    pickRules(unwrap(await api.GET("/api/v1/notifications/rules"))),
+});
+
+/** The rules of the current instance (InstanceProvider; this instance without one). */
 export function useRules() {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.notifyRules,
+    queryKey: ikey(inst, qk.notifyRules),
     queryFn: async (): Promise<NotifyRule[]> =>
-      unwrap(await api.GET("/api/v1/notifications/rules")).rules ?? [],
+      pickRules(unwrap(await clientFor(inst).GET("/api/v1/notifications/rules"))),
   });
 }
 
+/** Creates (id undefined) or updates a rule on instance. */
 export async function saveRule(
   body: NotifyRuleInput,
   id: string | undefined,
+  instance: InstanceRef = null,
 ): Promise<NotifyRule> {
+  const client = clientFor(instance);
   try {
     const res = id
       ? unwrap(
-          await api.PUT("/api/v1/notifications/rules/{id}", {
+          await client.PUT("/api/v1/notifications/rules/{id}", {
             params: { path: { id } },
             body,
           }),
         )
-      : unwrap(await api.POST("/api/v1/notifications/rules", { body }));
+      : unwrap(await client.POST("/api/v1/notifications/rules", { body }));
     return res.rule;
   } finally {
-    await invalidateRules();
+    await invalidateRules(instance);
   }
 }
 
@@ -184,22 +218,25 @@ export function useToggleRule() {
     mutationFn: async ({
       rule,
       enabled,
+      instance = null,
     }: {
       rule: NotifyRule;
       enabled: boolean;
-    }) => saveRule(ruleToInput(rule, { enabled }), rule.id),
+      instance?: InstanceRef;
+    }) => saveRule(ruleToInput(rule, { enabled }), rule.id, instance),
   });
 }
 
-export function useDeleteRule() {
+/** DELETE of a rule on instance. */
+export function useDeleteRule(instance: InstanceRef = null) {
   return useMutation({
     mutationFn: async (id: string) =>
       unwrap(
-        await api.DELETE("/api/v1/notifications/rules/{id}", {
+        await clientFor(instance).DELETE("/api/v1/notifications/rules/{id}", {
           params: { path: { id } },
         }),
       ),
-    onSettled: invalidateRules,
+    onSettled: () => invalidateRules(instance),
   });
 }
 

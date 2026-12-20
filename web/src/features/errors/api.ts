@@ -86,11 +86,20 @@ export function useErrorTimeseries(params: Record<string, string>, enabled = tru
 
 export const incidentsPageSize = 50;
 
+/** The first page of one instance's incidents: its newest 200 and where "Load more" continues (empty = no more). */
+export type IncidentsPage = { incidents: ErrorIncident[]; next_cursor: string };
+
+/** Picks the first page of one instance's list-error-incidents answer (one item per instance). */
+export const pickIncidentsPage = (b: unknown): IncidentsPage[] => {
+  const body = b as { incidents?: ErrorIncident[] | null; next_cursor?: string };
+  return [{ incidents: body.incidents ?? [], next_cursor: body.next_cursor ?? "" }];
+};
+
 /** The newest 200 incidents of this instance, as the fleet cache holds them (the local part of a merged list). */
 export const errorIncidentsQuery = queryOptions({
   queryKey: qk.errorIncidents({ open: "false", host: "", limit: "200" }),
-  queryFn: async ({ signal }): Promise<ErrorIncident[]> =>
-    (unwrap(await api.GET("/api/v1/errors/incidents", { params: { query: { limit: 200 } }, signal })).incidents ?? []) as ErrorIncident[],
+  queryFn: async ({ signal }): Promise<IncidentsPage[]> =>
+    pickIncidentsPage(unwrap(await api.GET("/api/v1/errors/incidents", { params: { query: { limit: 200 } }, signal }))),
   refetchInterval,
 });
 

@@ -18,6 +18,8 @@ import { toast } from "../../components/ui/toast";
 import { toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
+import { RunsOnBody } from "../fleet/listUtil";
 import { useHosts, type Host } from "../hosts/api";
 import {
   saveRule,
@@ -130,6 +132,7 @@ function RuleForm({
   hosts: Host[] | undefined;
   onDone: () => void;
 }) {
+  const inst = useInstance();
   const form = useForm<Values>({ defaultValues: toValues(rule) });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
@@ -180,6 +183,7 @@ function RuleForm({
           enabled: rule?.enabled ?? true,
         },
         rule?.id,
+        inst,
       );
       toast({
         title: rule ? "Rule saved" : "Rule added",
@@ -414,16 +418,8 @@ function RuleForm({
   );
 }
 
-/** Add (rule undefined) or edit a notification rule. */
-export function RuleDialog({
-  open,
-  onOpenChange,
-  rule,
-}: {
-  open: boolean;
-  onOpenChange: (o: boolean) => void;
-  rule?: NotifyRule;
-}) {
+/** The channels and hosts of the dialog's instance (InstanceProvider), then the form. */
+function RuleDialogBody({ rule, onDone }: { rule?: NotifyRule; onDone: () => void }) {
   const can = useCan();
   const events = useEventTypes();
   const channels = useChannels();
@@ -433,6 +429,33 @@ export function RuleDialog({
     channels.isPending ||
     (can("hosts:read") && hosts.isPending);
   const failed = events.error ?? channels.error;
+  if (failed) return <ProblemAlert problem={toProblem(failed)} />;
+  if (loading || !events.data || !channels.data) return <SkeletonRows />;
+  return (
+    <RuleForm
+      key={rule?.id ?? "new"}
+      rule={rule}
+      events={events.data}
+      channels={channels.data}
+      hosts={hosts.data}
+      onDone={onDone}
+    />
+  );
+}
+
+/**
+ * Add (rule undefined) or edit a notification rule. Add asks "Runs on" under All on a controller; edit works on the
+ * instance of the surrounding provider. Channels and hosts are those of that instance.
+ */
+export function RuleDialog({
+  open,
+  onOpenChange,
+  rule,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  rule?: NotifyRule;
+}) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -440,21 +463,11 @@ export function RuleDialog({
         description="A rule sends the events you choose to the channels you choose."
         className="max-w-lg"
       >
-        {open &&
-          (failed ? (
-            <ProblemAlert problem={toProblem(failed)} />
-          ) : loading || !events.data || !channels.data ? (
-            <SkeletonRows />
-          ) : (
-            <RuleForm
-              key={rule?.id ?? "new"}
-              rule={rule}
-              events={events.data}
-              channels={channels.data}
-              hosts={hosts.data}
-              onDone={() => onOpenChange(false)}
-            />
-          ))}
+        {open && (
+          <RunsOnBody create={!rule}>
+            <RuleDialogBody rule={rule} onDone={() => onOpenChange(false)} />
+          </RunsOnBody>
+        )}
       </DialogContent>
     </Dialog>
   );

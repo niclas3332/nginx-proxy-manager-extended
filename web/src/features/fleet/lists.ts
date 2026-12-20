@@ -61,6 +61,9 @@ const livePaths = {
   "list-crowdsec-decisions": "/api/v1/crowdsec/decisions",
   "get-crowdsec-status": "/api/v1/crowdsec/status",
   "list-scanner-allow-list": "/api/v1/scanner/allow-list",
+  "list-tokens": "/api/v1/tokens",
+  "list-builds": "/api/v1/builds",
+  "list-error-incidents": "/api/v1/errors/incidents",
 } as const;
 
 export type LiveOpId = keyof typeof livePaths;

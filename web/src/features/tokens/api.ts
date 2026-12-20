@@ -40,13 +40,20 @@ export const siteScopes = new Set(["sites:read", "sites:deploy", "sites:write", 
 export const appScopes = new Set(["apps:read", "apps:deploy", "apps:write", "apps:delete", "analytics:read"]);
 
 // The token hooks work on the current instance (InstanceProvider; this instance without one).
-export function useTokens() {
+export function useTokens(enabled = true) {
   const inst = useInstance();
   return useQuery({
     queryKey: ikey(inst, qk.tokens),
     queryFn: async (): Promise<Token[]> => unwrap(await clientFor(inst).GET("/api/v1/tokens")).tokens ?? [],
+    enabled,
   });
 }
+
+/**
+ * Key of the tokens of every instance (get-fleet-live list-tokens under All on a controller). Under qk.tokens, so
+ * every token change (invalidateFor) refreshes it as well.
+ */
+export const tokensLiveKey = [...qk.tokens, "live"] as const;
 
 export function useTokenPresets() {
   const inst = useInstance();
@@ -80,8 +87,10 @@ export async function createToken(body: TokenInput, instance: InstanceRef = null
   return res;
 }
 
-export function useRevokeToken() {
-  const inst = useInstance();
+/** Revokes a token on instance (default: the current instance). */
+export function useRevokeToken(instance?: InstanceRef) {
+  const ctx = useInstance();
+  const inst = instance === undefined ? ctx : instance;
   return useMutation({
     mutationFn: async (id: string) => unwrap(await clientFor(inst).DELETE("/api/v1/tokens/{id}", { params: { path: { id } } })),
     onSettled: () => invalidateTokens(inst),

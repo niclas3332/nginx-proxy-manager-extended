@@ -1,4 +1,6 @@
 import { useMemo, useState } from "react";
+import { useInstance } from "../fleet/instance";
+import { RunsOnBody } from "../fleet/listUtil";
 import { ShareCard } from "../fleet/ShareCard";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import type { Problem } from "../../api/client";
@@ -190,6 +192,7 @@ function ChannelForm({
   types: NotifyChannelType[];
   onDone: () => void;
 }) {
+  const inst = useInstance();
   const events = useEventTypes();
   const [typeId, setTypeId] = useState(channel?.type ?? "");
   const type = types.find((t) => t.id === typeId);
@@ -265,6 +268,7 @@ function ChannelForm({
       const saved = await saveChannel(
         channelInput(type.id, visible, v) as NotifyChannelInput,
         channel?.id,
+        inst,
       );
       toast({
         title: editing ? "Channel saved" : "Channel added",
@@ -394,12 +398,15 @@ export function ChannelDialog({
             <ProblemAlert problem={toProblem(types.error)} />
           ) : (
             <>
-              <ChannelForm
-                key={channel?.id ?? "new"}
-                channel={channel}
-                types={types.data}
-                onDone={() => onOpenChange(false)}
-              />
+              {/* Add asks "Runs on" under All on a controller; edit works on the instance of the surrounding provider. */}
+              <RunsOnBody create={!channel}>
+                <ChannelForm
+                  key={channel?.id ?? "new"}
+                  channel={channel}
+                  types={types.data}
+                  onDone={() => onOpenChange(false)}
+                />
+              </RunsOnBody>
               {channel && !channel.fleet_managed && (
                 <ShareCard kind="notify_channel" id={channel.id} />
               )}
