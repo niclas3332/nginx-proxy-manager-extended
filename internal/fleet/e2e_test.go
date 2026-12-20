@@ -3,6 +3,7 @@ package fleet_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,9 +17,11 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/auth"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
 // TestFleetEndToEnd runs one controller and two managed instances in process, each instance on its own TLS
@@ -402,5 +405,169 @@ func TestFleetDashboardEndToEnd(t *testing.T) {
 	e, names := cachedHosts(t, svc, inst.ID)
 	if !slices.Equal(names, []string{"a.example.com", "b.example.com", "c.example.com"}) || e.FetchedAt.IsZero() {
 		t.Fatalf("offline entry %+v names %v", e, names)
+	}
+}
+
+// TestFleetSharedCertEndToEnd runs a controller and one managed instance in process over a real fleet connection,
+// both with real certs and proxy services. The controller shares an uploaded certificate with the instance; the copy
+// arrives, follows a new PEM on the controller in place, cannot be unshared (or deleted) while a host on the
+// instance uses it, and is deleted on the instance once the host is gone and the share is set to none.
+func TestFleetSharedCertEndToEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	// the managed instance "edge"
+	inst := newSide(t)
+	host := testKey(t)
+	m := fleet.NewMember(fleet.MemberOptions{
+		Repo: inst.repo, Identity: host, Tokens: authz.NewTokens(inst.store, time.Now), Version: "dev",
+		Shares: inst.applier, Log: quiet(), Events: events.Nop{},
+		Health: func(context.Context) fleet.Health { return fleet.Health{NginxRunning: true, DataFreeBytes: 5 << 30} },
+	})
+	sock := fleet.NewSocket(fleet.SocketOptions{Repo: inst.repo, Identity: host, Limiter: auth.NewLoginLimiter(time.Now), Pair: m.Pair, Member: m})
+	srv := httptest.NewTLSServer(sock.Handler())
+	defer srv.Close()
+	mctx, mstop := context.WithCancel(ctx)
+	mran := make(chan struct{})
+	go func() { m.Run(mctx); close(mran) }()
+	defer func() { mstop(); <-mran }()
+
+	// the controller "home", wired like the server: share source, change hooks and delete guard
+	home := newSide(t)
+	if err := home.repo.SetRole(ctx, fleet.RoleController); err != nil {
+		t.Fatal(err)
+	}
+	ctrlKey := testKey(t)
+	ctrl := fleet.NewController(fleet.ControllerOptions{
+		Repo: home.repo, Identity: ctrlKey, Version: "dev", HTTPClient: srv.Client(), Events: events.Nop{}, Log: quiet(),
+		Name:       func(context.Context) string { return "home" },
+		BackoffMin: 50 * time.Millisecond, BackoffMax: 200 * time.Millisecond,
+		Shares: fleet.NewShareSource(fleet.ShareSourceOptions{Notify: home.notify, Certs: home.certs, Proxy: home.proxy, Repo: home.repo,
+			HostKeys: fleet.HostKeysFunc(home.proxy), Identity: ctrlKey, Log: quiet()}),
+	})
+	svc := fleet.NewService(fleet.ServiceOptions{Repo: home.repo, Identity: ctrlKey, Controller: ctrl})
+	home.certs.SetOnShareChange(svc.SharesChanged)
+	home.proxy.SetOnShareChange(svc.SharesChanged)
+	home.certs.SetDeleteGuard(svc.ShareDeleteGuard)
+	home.proxy.SetDeleteGuard(svc.ShareDeleteGuard)
+	cctx, cstop := context.WithCancel(ctx)
+	cran := make(chan struct{})
+	go func() { ctrl.Run(cctx); close(cran) }()
+	defer func() { cstop(); <-cran }()
+
+	cp, kp := certPair(t, "shop.example.com")
+	cert, err := home.certs.CreateCertificate(ctx, userActor, certs.Certificate{Name: "shop", Source: certs.SourceCustom, CertPEM: cp, KeyPEM: kp}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	secret, _, err := fleet.NewPairing(ctx, inst.repo, time.Now(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := ctrl.Add(ctx, userActor.Principal, fleet.ConnText{URL: srv.URL + "/api/fleet/connect",
+		HostKeyFP: fleet.Fingerprint(host.PublicKey()), Secret: secret}.Encode(), "edge")
+	if err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	waitFor(t, ctx, "instance online", func() bool {
+		st, compatible, connected, ok := ctrl.Lookup(in.ID)
+		return ok && connected && compatible && st.State == fleet.StateOnline
+	})
+	// not shared by default: the after-connect reconcile sends nothing
+	waitFor(t, ctx, "first reconcile", func() bool { _, ok := ctrl.CopyStates(in.ID); return ok })
+	if l, _ := inst.certs.ListCertificates(ctx); len(l) != 0 {
+		t.Fatalf("certificates on the instance before the share: %+v", l)
+	}
+
+	// timed waits: target within 5 s (debounce 1 s + one reconcile); fail only above 20 s, for a slow runner under -race
+	timed := func(what string, cond func() bool) {
+		t.Helper()
+		start := time.Now()
+		waitFor(t, ctx, what, cond)
+		took := time.Since(start)
+		if took > 20*time.Second {
+			t.Fatalf("%s after %v", what, took)
+		}
+		t.Logf("%s after %v", what, took.Round(time.Millisecond))
+	}
+	copyOf := func() (certs.Certificate, bool) {
+		l, _ := inst.certs.ListCertificates(ctx)
+		if len(l) != 1 {
+			return certs.Certificate{}, false
+		}
+		return l[0], true
+	}
+	obj := fleet.ShareObject{Kind: fleet.KindCertificate, ID: cert.ID, Name: "shop", Shareable: true}
+	admin := userActor.Principal
+
+	// 1. share with every instance: the copy arrives as an uploaded certificate with the same PEM and key
+	if _, err := svc.UpdateShare(ctx, admin, obj, fleet.ShareAll, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	timed("certificate copy on the instance", func() bool {
+		c, ok := copyOf()
+		return ok && c.CertPEM == cp
+	})
+	cpy, _ := copyOf()
+	if cpy.Name != "shop" || cpy.Source != certs.SourceCustom || !inst.certs.FleetManaged(ctx, fleet.KindCertificate, cpy.ID) {
+		t.Fatalf("copy %+v", cpy)
+	}
+	if key, err := inst.certs.CertificateKeyPEM(ctx, cpy.ID); err != nil || key != kp {
+		t.Fatalf("copied key: %v", err)
+	}
+
+	// 2. a new PEM on the controller (like a renewal): the copy follows in place
+	cp2, kp2 := certPair(t, "shop.example.com")
+	if _, err := home.certs.UpdateCertificate(ctx, userActor, cert.ID, certs.Certificate{Name: "shop", Source: certs.SourceCustom, CertPEM: cp2, KeyPEM: kp2}, false); err != nil {
+		t.Fatal(err)
+	}
+	timed("new PEM on the instance", func() bool {
+		c, ok := copyOf()
+		return ok && c.CertPEM == cp2
+	})
+	if c, _ := copyOf(); c.ID != cpy.ID {
+		t.Fatalf("copy replaced (%s → %s), want an update in place", cpy.ID, c.ID)
+	}
+	if key, _ := inst.certs.CertificateKeyPEM(ctx, cpy.ID); key != kp2 {
+		t.Fatal("copy keeps the old key")
+	}
+
+	// 3. a host on the instance uses the copy: narrowing to none and deleting on the controller are 409 in_use
+	h := hosts.Host{Name: "shop", Kind: hosts.KindProxy, Enabled: true, Domains: []string{"shop.example.com"},
+		Proxy: &hosts.ProxyConfig{Scheme: "http", Host: "app", Port: 8080}, Network: hosts.NetworkPolicy{Mode: "everyone"},
+		CertificateID: cpy.ID}
+	created, err := inst.proxy.CreateHost(ctx, userActor, h, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const inUse = `Used by host "shop.example.com" on instance "edge".`
+	var iu *fleet.ShareInUseError
+	if _, err := svc.UpdateShare(ctx, admin, obj, fleet.ShareNone, nil, false); !errors.As(err, &iu) || err.Error() != inUse {
+		t.Fatalf("narrowing while in use: %v", err)
+	}
+	if _, err := home.certs.DeleteCertificate(ctx, userActor, cert.ID, true); !errors.As(err, &iu) || err.Error() != inUse {
+		t.Fatalf("delete while in use: %v", err)
+	}
+	if row, _, _ := home.repo.GetShare(ctx, fleet.KindCertificate, cert.ID); row.Mode != fleet.ShareAll {
+		t.Fatalf("share changed by a refused narrowing: %+v", row)
+	}
+	if c, ok := copyOf(); !ok || c.ID != cpy.ID {
+		t.Fatal("copy gone after a refused narrowing")
+	}
+
+	// 4. the host is removed: unsharing works and the copy is deleted on the instance
+	if _, err := inst.proxy.DeleteHost(ctx, userActor, created.Item.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UpdateShare(ctx, admin, obj, fleet.ShareNone, nil, false); err != nil {
+		t.Fatalf("unshare: %v", err)
+	}
+	timed("copy deleted on the instance", func() bool {
+		l, _ := inst.certs.ListCertificates(ctx)
+		return len(l) == 0
+	})
+	if rows, _ := inst.repo.ListCopies(ctx, fleet.KindCertificate); len(rows) != 0 {
+		t.Fatalf("copy rows left: %+v", rows)
 	}
 }

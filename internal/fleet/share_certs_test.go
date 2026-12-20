@@ -26,6 +26,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/secretbox"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
 type okApplier struct{}
@@ -48,6 +49,7 @@ type side struct {
 	proxy   *proxy.Service
 	applier *fleet.ShareApplier
 	repo    *fleetstore.Repo
+	store   *store.Store
 }
 
 func newSide(t *testing.T) side {
@@ -69,7 +71,7 @@ func newSide(t *testing.T) side {
 	n.SetManagedCheck(a.IsManaged)
 	cs.SetManagedCheck(a.IsManaged)
 	px.SetManagedCheck(a.IsManaged)
-	return side{notify: n, certs: cs, proxy: px, applier: a, repo: repo}
+	return side{notify: n, certs: cs, proxy: px, applier: a, repo: repo, store: s}
 }
 
 // syncShares sends the whole snapshot for instanceID to a and deletes the copies the snapshot no longer has (like a
