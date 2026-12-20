@@ -1,5 +1,6 @@
 import { Link } from "react-router";
 import { CodeBlock } from "../../components/CodeBlock";
+import { shellQuote } from "../../lib/shell";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { useCan } from "../auth/useMe";
 import { useInstance } from "../fleet/instance";
@@ -19,7 +20,7 @@ function CommandCard({ site }: { site: Site }) {
   const command = [
     "export NPME_TOKEN=<deploy token>",
     `docker run --rm -e NPME_TOKEN -v "$PWD/dist:/dist:ro" ${image} \\`,
-    `  deploy --url ${window.location.origin}${instName === null ? "" : ` --instance ${instName}`} --site ${site.name} /dist`,
+    `  deploy --url ${shellQuote(window.location.origin)}${instName === null ? "" : ` --instance ${shellQuote(instName)}`} --site ${shellQuote(site.name)} /dist`,
   ].join("\n");
   return (
     <Card>
