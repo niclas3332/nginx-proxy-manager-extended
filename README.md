@@ -95,7 +95,7 @@ The web UI is part of the admin server: open `https://<host>:8081/` (or your [ad
 - **Uptime**: monitors, incidents and status pages (see [Uptime monitoring](#uptime-monitoring)). The hosts list shows a status dot per host and the dashboard an uptime card. The monitor list shows the active monitors (all but the paused ones) by default and can group them by the domain or parent domain of their host or target.
 - **Errors**: groups, raw errors and spike incidents (see [Error reporting](#error-reporting)).
 - **Blocked IPs**: blocked addresses and ranges, manual block and unblock, a check field for one address, and the CrowdSec decisions on the **CrowdSec** tab (see [Scanner blocker](#scanner-blocker) and [CrowdSec](#crowdsec)).
-- **Fleet**: npme instances that watch each other and share notification channels and rules (preview, see [Fleet](#fleet-multiple-instances)).
+- **Fleet**: npme instances that watch each other and share notification channels and rules, certificates, DNS credentials and access lists (preview, see [Fleet](#fleet-multiple-instances)).
 - **Tokens**: API tokens with scopes and resource grants, and the grants of MCP clients that connected with OAuth (marked "OAuth"; revoke them here, see [Connect with OAuth](#connect-with-oauth)).
 - **Audit log**: who changed what and when.
 - **Settings**: analytics privacy and retention, notification settings (history, certificate expiry warning, update check, browser push contact), uptime settings (default checks, result retention, ping state), error reporting (spike detection) and scanner blocker settings, security scanning, single sign-on (OIDC), MCP clients (OAuth), CrowdSec, apps (memory guard, build timeout), git builds (timeout, disk and cache limits), the admin port, nginx status and the active nginx config, the setup wizard, version and update status.
@@ -1143,13 +1143,13 @@ The MCP tools `export_config` and `import_config` do the same (see [MCP server](
 
 **Preview:** Fleet exists only in the image `ghcr.io/niclas3332/nginx-proxy-manager-extended:fleet-test` (built from the branch `fleet-test`), not in a release. Make a backup before you try it. To go back to `:latest`, first turn the fleet off on every instance (see [Turn the fleet off](#turn-the-fleet-off)) or run `npme fleet-reset`. The fleet tables exist only while an instance is a controller or managed; `:latest` cannot restore a backup that contains them. Shared copies stay as normal objects, with two exceptions on `:latest`: a copied Web Push channel cannot be edited or tested and its pushes fail (it holds the controller's Web Push key; delete it and subscribe the browsers again), and a rule that names `fleet.*` event types cannot be saved until you remove them. The revoked fleet token stays on the Tokens page of `:latest` as a normal revoked token.
 
-Several npme instances (for example one at home and one on a rented server) can watch each other, share their notification setup and be managed from one web UI. One instance is the **Controller**, the others are **Managed instances**. Open **Fleet** (Administration) in the web UI.
+Several npme instances (for example one at home and one on a rented server) can watch each other, share their notification setup, certificates, DNS credentials and access lists, and be managed from one web UI. One instance is the **Controller**, the others are **Managed instances**. Open **Fleet** (Administration) in the web UI.
 
 - **Controller:** lists its instances with state (Online, Offline, Connecting, Version mismatch), npme version, last contact, round trip and health (nginx running, last reload, free disk space, certificates expiring within 14 days). Per instance: **Rename**, **Move up** / **Move down** (the order is the alert priority, see below), **Reconnect now** and **Remove** (asks the instance to leave when it is online). **Stop being the controller** works only without instances.
 - **Managed instance:** shows the controller (name, key fingerprint, paired since, last contact), the rights of the controller, the other instances it sees, and **Remove controller**. Every page shows a thin banner "Managed by <controller>".
 - **Settings** (both roles): the name of this instance in the fleet and the offline alert delay (1 to 60 minutes, default 3).
 
-An instance has one controller; a controller is never managed itself. This preview covers watching, shared notifications and one dashboard for all instances (see [One dashboard](#one-dashboard)). Shared certificates, uploads and deploys through the controller are planned for later.
+An instance has one controller; a controller is never managed itself. This preview covers watching, shared notifications, [shared objects](#shared-objects) (certificates, DNS credentials, access lists) and one dashboard for all instances (see [One dashboard](#one-dashboard)). Uploads and deploys through the controller are planned for later.
 
 ### Pair an instance
 
@@ -1218,7 +1218,7 @@ The instances send their alerts through the shared channels and rules (below), s
 
 ### Shared notifications
 
-The controller copies every notification channel (with its secrets), every rule and every browser push subscription to every instance, together with its Web Push key. So an instance routes its own events (certificate expiring, monitor down, …) like the controller does, and a browser subscribed on the controller also gets the pushes of the instances. Subscribe browsers on the controller. Changes reach the instances within a few seconds and at every reconnect.
+By default the controller copies every notification channel (with its secrets), every rule and every browser push subscription to every instance, together with its Web Push key. A channel can be kept from single instances (see [Shared objects](#shared-objects)). So an instance routes its own events (certificate expiring, monitor down, …) like the controller does, and a browser subscribed on the controller also gets the pushes of the instances. Subscribe browsers on the controller. Changes reach the instances within a few seconds and at every reconnect.
 
 - Copies are read-only on the instance (409 `fleet_managed`, badge **Shared by controller**). Change them on the controller.
 - A rule with a host filter keeps only the hosts that exist on the instance (same kind and domains). A rule whose hosts do not exist there is skipped; `GET /api/v1/fleet` on the controller lists it in the field `skipped` of that instance.
@@ -1228,12 +1228,33 @@ Backups never contain the fleet tables or the `fleet.*` settings, and a restore 
 
 The Fleet page of the controller lists, per instance, the shared objects the instance could not take at the last sync (**Shared notifications not taken**), for example a channel whose name the instance already uses for its own channel, or a rule whose hosts do not exist there. Such an instance may send some of its own alerts nowhere until you fix the cause.
 
+### Shared objects
+
+The controller can also share certificates, DNS credentials and access lists. The choice is per object: the card **Share with instances** on the object's page (certificate page, DNS credential dialog, access list page, notification channel dialog) offers **None**, **All instances** or **Selected instances** and shows per instance whether the copy is there (**Copied**, **Waiting for the next sync**, **Skipped** with the reason, **Not shared**, **Offline**) and which hosts there use it. The card shows only on a controller with at least one instance, for users with `settings:write` and the kind's write scope on all resources.
+
+| Kind | Default | What the instance gets |
+|---|---|---|
+| Notification channel | shared with all instances | the channel with its secrets, its browser push subscriptions; rules keep only the shared channels |
+| Certificate | not shared | an uploaded (`custom`) certificate with the same certificate chain and private key |
+| DNS credential | not shared | the credential with its values (usable for the instance's own DNS-01 certificates) |
+| Access list | not shared | the rules, satisfy mode and users with the controller's password hashes (the same passwords work) |
+
+- **Which certificates:** only uploaded certificates and Let's Encrypt certificates with the DNS challenge (else 422 `invalid_input`). The controller keeps renewing the certificate and the instances only get the result. An HTTP-01 renewal needs the domain to point to the controller; a domain served by another instance points there, so the renewal on the controller would fail.
+- **Renewals:** a renewal or a new upload on the controller reaches every instance that has the copy within a few seconds (and at every reconnect and every 10 minutes). The instance stores it through its normal upload path: nginx is tested when a host uses the certificate, then reloaded. The copy keeps its ID, so hosts that use it keep working. The instance never renews a copy itself.
+- **Read-only copies:** on the instance a copy shows the badge **Shared by <controller name>**; editing, renewing or deleting it through the web UI, a token, MCP or the REST API is 409 `fleet_managed` ("Shared by the fleet controller.", hint "Change it on the controller."). A YAML config import that would change a copy blocks that item with the code `fleet_managed`. Hosts on the instance may use a copy (choose it like any certificate or access list), and certificates of the instance may use a DNS credential copy.
+- **Name conflicts:** a local object with the same name is never overwritten. The copy is skipped ("the name is used by a local object") and listed on the Fleet page of the controller (card **Shared objects**, which also counts the copies per instance). Rename one of the two to fix it. When a certificate is renamed on the controller to a name the instance already uses, the copy keeps its old name and still gets every renewal.
+- **Excluding a channel:** with **Selected instances** (or **None**) on a notification channel, an instance that is left out loses its copy and the copied push subscriptions of that channel; a rule there that used only that channel is skipped ("none of its channels exists on this instance"). The other instances keep it.
+- **In use:** narrowing a share (for example **All instances** → **Selected instances**, or → **None**) or deleting a shared certificate or access list on the controller while a host on an affected instance uses the copy is refused with 409 `in_use` and the detail `Used by host "shop.example.com" on instance "edge".` Remove the copy from that host on the instance first, or keep sharing it with that instance. The controller asks each affected online instance at that moment (10 seconds); for an offline instance its last reported state counts, and an instance whose state the controller does not know does not block. If such an instance still uses the copy when the share ends, it keeps the object as a normal local object. A DNS credential copy that a local certificate uses stays local in the same way.
+- **Controller removed, role off:** after **Remove controller** on the instance (its role goes back to off), after the controller removed the instance while it was online, and after `npme fleet-reset` every copy stays as a normal local object (editable, deletable), so nothing on the instance stops working. A certificate copy stays an uploaded certificate: renew it there by hand or replace it by an own Let's Encrypt certificate.
+- **Secrets:** private keys, DNS credential values and password hashes travel only inside the fleet connection (SSH in the WebSocket). The instance stores them like its own objects of that kind. They never appear in an answer, the audit log (`fleet.share_updated` records kind, name, mode and instance names), the logs or the cached lists.
+- **Size:** one sync sends at most 16 MiB. After the first sync only the changed objects are sent. A Let's Encrypt certificate needs about 5 to 10 KiB, so about 1,500 shared certificates fit into the first sync; an uploaded certificate can need up to about 130 KiB (64 KiB chain and 64 KiB key), so about 125 such certificates already fill a sync. Above the limit the sync fails with "the shared objects are too large to send" in the controller log and nothing is sent to that instance; share fewer objects with it.
+
 ### Turn the fleet off
 
 - **Controller:** remove every instance, then **Stop being the controller**.
 - **Managed instance:** **Remove controller**. An instance the controller removed while it was offline keeps its membership (and may report the controller as offline): press **Remove controller** on it too.
 
-Back to off, npme revokes the fleet token (and every token created through it), drops every fleet table (`fleet_instances`, `fleet_copies`, `fleet_cache`, `fleet_goose_db_version`) and deletes the `fleet.*` settings (the fleet name and the offline delay too). Only the instance's SSH key (`fleet.identity`) stays, so its fingerprint does not change.
+Back to off, npme revokes the fleet token (and every token created through it), drops every fleet table (`fleet_instances`, `fleet_copies`, `fleet_shares`, `fleet_cache`, `fleet_goose_db_version`) and deletes the `fleet.*` settings (the fleet name and the offline delay too). Only the instance's SSH key (`fleet.identity`) stays, so its fingerprint does not change.
 
 Without the web UI, run `npme fleet-reset` (it does the same and deletes the SSH key too when npme is stopped):
 
@@ -1247,7 +1268,7 @@ While npme runs, the command keeps the SSH key and asks for a restart, so the ru
 ### Limits
 
 - The controller must reach the instance's admin domain. Two instances that cannot reach each other count as unreachable for each other (each decides about the controller alone), and an instance the controller cannot reach cannot be paired.
-- Whoever takes over the controller can act on every instance with the rights of its fleet token and reads the shared notification secrets. Protect the controller like the most important instance, and give instances a smaller preset when the controller does not need full admin.
+- Whoever takes over the controller can act on every instance with the rights of its fleet token and reads the shared secrets (notification channels, certificate keys, DNS credential values, access list password hashes). Protect the controller like the most important instance, and give instances a smaller preset when the controller does not need full admin.
 - The controller stores the cached lists of every instance in its database (`fleet_cache`, never in backups). They contain what the lists show (host names, certificate names, blocked addresses, …), never secrets the API does not return.
 - See [One dashboard](#one-dashboard) for the limits of the merged lists and live streams.
 
