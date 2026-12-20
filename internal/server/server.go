@@ -1789,6 +1789,7 @@ func (noTest) Test(context.Context, string) error { return nil }
 // bodyLimit rejects request bodies over 1 MiB on /api/ routes with 413 and
 // marks all /api/ responses as not cacheable. The uploads (api.IsUploadPath) have their own limit, set by their
 // handlers: archives (NPM import, site and app versions, upload URLs) 256 MiB, backups 8 GiB, the config import 4 MiB.
+// Their fleet proxy form (/api/v1/fleet/instances/<id>/api/v1/<upload path>) gets the same limit from the proxy.
 func bodyLimit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {

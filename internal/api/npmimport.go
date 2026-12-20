@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"path"
 	"reflect"
 	"regexp"
 	"slices"
@@ -22,6 +23,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/npmimport"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/sites"
 )
 
 // NPMImportUploadPath is the upload operation. The admin server's 1 MiB body limit does not apply to it.
@@ -45,16 +47,73 @@ const ConfigImportPath = "/api/v1/config/import"
 // versionsPath matches the site and app upload paths (upload-site-version, upload-app-version).
 var versionsPath = regexp.MustCompile(`^/api/v1/(?:sites|apps)/[^/]+/versions$`)
 
+// proxiedUploadPath matches the fleet proxy form of a path (/api/v1/fleet/instances/<id>/api/v1/...) literally: one
+// ID segment, no escapes (an escaped slash could make the proxy forward to another path than the one matched).
+var proxiedUploadPath = regexp.MustCompile(`^/api/v1/fleet/instances/[^/%]+(/api/v1/[^%]+)$`)
+
+// uploadLimit is the body limit and the read/write deadline of an upload, with the 413 texts of its handler.
+type uploadLimit struct {
+	maxBytes     int64
+	deadline     time.Duration
+	detail, hint string
+}
+
+// localUpload returns the limit of a local upload path (POST only).
+func localUpload(p string) (uploadLimit, bool) {
+	const archive = "The archive is larger than 256 MiB."
+	switch {
+	case p == NPMImportUploadPath:
+		return uploadLimit{npmimport.MaxUploadBytes, uploadDeadline, archive,
+			"Leave out data/logs: tar czf npm-export.tar.gz --exclude=data/logs data letsencrypt"}, true
+	case p == SiteUploadsPath || (versionsPath.MatchString(p) && strings.HasPrefix(p, "/api/v1/sites/")):
+		return uploadLimit{sites.MaxUploadBytes, uploadDeadline, archive,
+			"Leave large media and source maps out of the build, or serve them from another host."}, true
+	case p == AppUploadsPath || (versionsPath.MatchString(p) && strings.HasPrefix(p, "/api/v1/apps/")):
+		return uploadLimit{sites.MaxUploadBytes, uploadDeadline, archive,
+			"Leave node_modules, build output and large media out of the archive; the build command installs and builds."}, true
+	case p == BackupUploadPath || p == SetupRestorePath:
+		return uploadLimit{maxBackupUpload, backupTransferDeadline, "The backup is larger than 8 GiB.",
+			"Copy the file into the backup folder on the server instead."}, true
+	case p == ConfigImportPath:
+		// the body limit of import-config (JSON escaping makes a 4 MiB document larger); the instance checks the 4 MiB
+		// of the document itself. The deadline covers the upload and the import (openDeadline) on the instance.
+		return uploadLimit{maxConfigImportBody, uploadDeadline, "The YAML document is larger than 4 MiB.",
+			"Split the document, for example export and import one host at a time (export-config with host_id)."}, true
+	}
+	return uploadLimit{}, false
+}
+
+// uploadOf returns the limit of a local upload path or of its fleet proxy form (never setup/restore: a pre-claim
+// restore is never useful through a controller).
+func uploadOf(p string) (uploadLimit, bool) {
+	if m := proxiedUploadPath.FindStringSubmatch(p); m != nil {
+		if m[1] == SetupRestorePath || path.Clean(p) != p {
+			return uploadLimit{}, false
+		}
+		return localUpload(m[1])
+	}
+	return localUpload(p)
+}
+
 // IsUploadPath reports whether a request is one of the uploads (NPM import, site or app version, upload URL, backup,
 // config import), to which the admin server's 1 MiB body limit does not apply: their handlers set their own limit.
-// The admin host's nginx config has an upload location for the archives and the backup; the config import fits its
-// default location (16 MiB).
+// The same holds for the fleet proxy form of each (/api/v1/fleet/instances/<id>/api/v1/<upload path>, setup/restore
+// excluded): the proxy sets the same limit before it streams the body to the instance, which checks it again.
+// The admin host's nginx config has an upload location for the archives and the backup (also in proxy form); the
+// config import fits its default location (16 MiB).
 func IsUploadPath(method, path string) bool {
 	if method != http.MethodPost {
 		return false
 	}
-	return path == NPMImportUploadPath || path == SiteUploadsPath || path == AppUploadsPath || versionsPath.MatchString(path) ||
-		path == BackupUploadPath || path == ConfigImportPath || path == SetupRestorePath
+	_, ok := uploadOf(path)
+	return ok
+}
+
+// UploadLimitOf returns the body limit and the read/write deadline of the upload at path (a local upload path or its
+// fleet proxy form, as IsUploadPath); ok is false for any other path.
+func UploadLimitOf(path string) (maxBytes int64, deadline time.Duration, ok bool) {
+	l, ok := uploadOf(path)
+	return l.maxBytes, l.deadline, ok
 }
 
 const (

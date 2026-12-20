@@ -119,3 +119,45 @@ func TestRenderedFleetExemptionPasses(t *testing.T) {
 		t.Fatalf("nginx -t: %v", err)
 	}
 }
+
+// Uploads through the fleet proxy get locations with exactly the body of the local upload locations (body size,
+// no request buffering, read timeout, headers, ClearAuth), matching only the literal proxy form.
+func TestRenderAdminProxiedUploads(t *testing.T) {
+	admin := hosts.Host{
+		ID: idA, Name: "admin", Kind: hosts.KindAdmin, Enabled: true, Domains: []string{"npme.example.com"}, CertificateID: "cert-1",
+		Network: hosts.NetworkPolicy{Mode: "everyone"},
+	}
+	st := hosts.State{Hosts: []hosts.Host{admin}, ReadyCerts: map[string]bool{"cert-1": true}}
+	o := opts()
+	o.AdminSocket = "/tmp/npme/admin.sock"
+	o.FleetSocket = "/tmp/npme/fleet.sock"
+	text := string(mustRender(t, st, o)["http/"+idA+".conf"])
+	block := func(head string) string {
+		t.Helper()
+		_, rest, ok := strings.Cut(text, "\n    "+head+"\n")
+		if !ok {
+			t.Fatalf("no %q in:\n%s", head, text)
+		}
+		body, _, _ := strings.Cut(rest, "\n    }\n")
+		return body
+	}
+	pairs := [][2]string{
+		{"location ~ ^/api/v1/(?:import/npm/upload|sites/[^/]+/versions|site-uploads|apps/[^/]+/versions|app-uploads)$ {",
+			"location ~ ^/api/v1/fleet/instances/[^/]+/api/v1/(?:import/npm/upload|sites/[^/]+/versions|site-uploads|apps/[^/]+/versions|app-uploads)$ {"},
+		{"location = /api/v1/backups/upload {", "location ~ ^/api/v1/fleet/instances/[^/]+/api/v1/backups/upload$ {"},
+	}
+	for _, p := range pairs {
+		local, proxied := block(p[0]), block(p[1])
+		if local != proxied {
+			t.Errorf("%s differs from the local upload location:\n%s\n--- local:\n%s", p[1], proxied, local)
+		}
+	}
+	mustContain(t, "admin host", block(pairs[0][1]), "client_max_body_size 256m;", "proxy_request_buffering off;", "proxy_read_timeout 600s;")
+	mustContain(t, "admin host", block(pairs[1][1]), "client_max_body_size 8g;", "proxy_request_buffering off;", "proxy_read_timeout 3600s;")
+
+	// without the fleet socket there is no proxied upload location
+	o.FleetSocket = ""
+	if text := string(mustRender(t, st, o)["http/"+idA+".conf"]); strings.Contains(text, "fleet/instances") {
+		t.Errorf("proxied upload location without FleetSocket:\n%s", text)
+	}
+}

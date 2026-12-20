@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"mime"
 	"net/http"
 	"path"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
@@ -73,6 +75,10 @@ func copyAnswerHeaders(dst, src http.Header) (sse bool) {
 // in the controller's origin, and X-NPME-Fleet-Forwarded: 1 (the proxy's own errors never carry it). A redirect passes its status without Location (the API never redirects). An event stream is checked
 // every 15 s: when the caller's session or token is gone it ends. A 2xx answer to a write first refreshes the
 // cached lists of the instance it changed (at most 3 s). Headers and bodies are never logged.
+//
+// The request body is streamed into the tunnel, never buffered: an upload (proxyBodyLimit) gets the body limit and
+// the read/write deadlines of its local handler (archives 256 MiB and 10 min, backups 8 GiB and 60 min, the config
+// import 5 MiB and 10 min), every other request 1 MiB; over the limit is 413 body_too_large with the local texts.
 func fleetProxy(d Deps) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// an instance answer must never run as a page of the controller's origin
@@ -130,15 +136,31 @@ func fleetProxy(d Deps) http.Handler {
 			return
 		}
 
+		lim := proxyBodyLimit(r.Method, escRest)
+		if r.ContentLength > lim.maxBytes {
+			WriteProblem(w, Err(http.StatusRequestEntityTooLarge, "body_too_large", lim.detail, lim.hint))
+			return
+		}
+		if lim.deadline > 0 {
+			// the upload deadlines of the local handler replace the server's read and write timeouts
+			rc := http.NewResponseController(w)
+			dl := time.Now().Add(lim.deadline)
+			_ = rc.SetReadDeadline(dl) // not supported by every writer (tests)
+			_ = rc.SetWriteDeadline(dl)
+		}
+
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		target := "http://fleet/api/v1/" + escRest
 		if r.URL.RawQuery != "" {
 			target += "?" + r.URL.RawQuery
 		}
-		body := r.Body
-		if r.ContentLength == 0 {
-			body = http.NoBody
+		var body io.ReadCloser = http.NoBody
+		var limited *limitedBody
+		if r.ContentLength != 0 {
+			// streamed: the transport reads the caller's body while it writes it into the tunnel
+			limited = &limitedBody{r: http.MaxBytesReader(w, r.Body, lim.maxBytes)}
+			body = limited
 		}
 		out, err := http.NewRequestWithContext(ctx, r.Method, target, body)
 		if err != nil {
@@ -152,6 +174,10 @@ func fleetProxy(d Deps) http.Handler {
 		out.Header = r.Header.Clone()
 		resp, err := d.Fleet.Forward(ctx, id, fleet.Caller{Actor: p.Label, Scopes: scopes}, out)
 		if err != nil {
+			if limited != nil && limited.tooBig.Load() { // a body without Content-Length went over the limit
+				WriteProblem(w, Err(http.StatusRequestEntityTooLarge, "body_too_large", lim.detail, lim.hint))
+				return
+			}
 			WriteProblem(w, fleetError(ctx, d, err))
 			return
 		}
@@ -188,6 +214,40 @@ func fleetProxy(d Deps) http.Handler {
 		copyFlushing(w, resp)
 	})
 }
+
+// proxyMaxBody is the body limit of a proxied request that is not an upload (the admin server's limit).
+const proxyMaxBody = 1 << 20
+
+// proxyBodyLimit returns the body limit of a proxied request to the instance path /api/v1/<escRest>: an upload
+// (IsUploadPath, setup/restore excluded) gets the limit and deadlines of its local handler, anything else the 1 MiB
+// limit without a deadline. The escaped path decides, as it is what the instance gets: an escape in it is never an
+// upload.
+func proxyBodyLimit(method, escRest string) uploadLimit {
+	p := "/api/v1/" + escRest
+	if method == http.MethodPost && !strings.Contains(escRest, "%") && p != SetupRestorePath && path.Clean(p) == p {
+		if l, ok := localUpload(p); ok {
+			return l
+		}
+	}
+	return uploadLimit{maxBytes: proxyMaxBody, detail: "The request body is larger than 1 MiB.", hint: "Send a smaller request body."}
+}
+
+// limitedBody is the caller's body under http.MaxBytesReader; tooBig records that the limit was hit, because the
+// transport's error does not carry the cause.
+type limitedBody struct {
+	r      io.ReadCloser
+	tooBig atomic.Bool
+}
+
+func (b *limitedBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if mbe := (*http.MaxBytesError)(nil); err != nil && errors.As(err, &mbe) {
+		b.tooBig.Store(true)
+	}
+	return n, err
+}
+
+func (b *limitedBody) Close() error { return b.r.Close() }
 
 // proxyRest returns the escaped instance path below /api/v1/ of an escaped proxy path (no decoding, so an
 // escaped slash stays escaped); ok is false when the path does not have the proxy form literally.
