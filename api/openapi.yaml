@@ -4980,6 +4980,86 @@ components:
         - settings
         - dry_run
       type: object
+    FleetShareBody:
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        instances:
+          description: Instance IDs; only with mode selected
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        kind:
+          enum:
+            - certificate
+            - dns_credential
+            - access_list
+            - notify_channel
+          type: string
+        mode:
+          description: "none: shared with no instance; all: with every instance (also instances added later); selected: with the instances listed"
+          enum:
+            - none
+            - all
+            - selected
+          type: string
+        name:
+          type: string
+        shareable:
+          description: "false for a certificate that is neither uploaded nor DNS-01: it can only have mode none"
+          type: boolean
+        status:
+          description: State on every instance
+          items:
+            $ref: "#/components/schemas/FleetShareStatusBody"
+          type:
+            - array
+            - "null"
+      required:
+        - kind
+        - id
+        - name
+        - mode
+        - instances
+        - shareable
+        - status
+      type: object
+    FleetShareStatusBody:
+      additionalProperties: false
+      properties:
+        instance_id:
+          type: string
+        name:
+          description: Name of the instance
+          type: string
+        reason:
+          description: Why the instance skipped the object (also set on copied when the copy keeps an older name)
+          type: string
+        status:
+          description: "copied: the instance holds the copy; pending: shared, not copied yet; skipped: the instance could not take it (reason); not_shared: not shared with this instance; offline: shared, the instance is not connected or runs another npme version (no sync)"
+          enum:
+            - copied
+            - pending
+            - skipped
+            - not_shared
+            - offline
+          type: string
+        used_by:
+          description: Domains of the hosts on the instance that use the copy (certificates and access lists, state of the last sync)
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+      required:
+        - instance_id
+        - name
+        - status
+        - used_by
+      type: object
     GetAccessListOutputBody:
       additionalProperties: false
       properties:
@@ -5117,6 +5197,21 @@ components:
       required:
         - step
         - series
+      type: object
+    GetFleetShareOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/GetFleetShareOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        share:
+          $ref: "#/components/schemas/FleetShareBody"
+      required:
+        - share
       type: object
     GetGitSourceOutputBody:
       additionalProperties: false
@@ -6852,6 +6947,25 @@ components:
       required:
         - errors
         - next_cursor
+      type: object
+    ListFleetSharesOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/ListFleetSharesOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        shares:
+          items:
+            $ref: "#/components/schemas/FleetShareBody"
+          type:
+            - array
+            - "null"
+      required:
+        - shares
       type: object
     ListGitSourcesOutputBody:
       additionalProperties: false
@@ -12006,6 +12120,51 @@ components:
           type: integer
       required:
         - offline_delay_minutes
+      type: object
+    UpdateFleetShareInputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateFleetShareInputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        instances:
+          description: Instance IDs; only with mode selected
+          items:
+            type: string
+          maxItems: 1000
+          type:
+            - array
+            - "null"
+        mode:
+          enum:
+            - none
+            - all
+            - selected
+          type: string
+      required:
+        - mode
+      type: object
+    UpdateFleetShareOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/UpdateFleetShareOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        dry_run:
+          type: boolean
+        share:
+          $ref: "#/components/schemas/FleetShareBody"
+      required:
+        - share
+        - dry_run
       type: object
     UpdateGitSourceBody:
       additionalProperties: false
@@ -18724,6 +18883,119 @@ paths:
         - bearer: []
         - session: []
       summary: Change the fleet settings
+      tags:
+        - fleet
+  /api/v1/fleet/shares:
+    get:
+      description: Every certificate, DNS credential, access list and notification channel of this controller with its share choice and its state on every instance (state of the last sync). Kinds whose read scope the caller lacks are left out. Controller only (409 fleet_wrong_role).
+      operationId: list-fleet-shares
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListFleetSharesOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: List the share choices
+      tags:
+        - fleet
+  /api/v1/fleet/shares/{kind}/{id}:
+    get:
+      description: Needs the read scope of the kind too (certs:read, hosts:read for access lists, notifications:read). Controller only.
+      operationId: get-fleet-share
+      parameters:
+        - in: path
+          name: kind
+          required: true
+          schema:
+            enum:
+              - certificate
+              - dns_credential
+              - access_list
+              - notify_channel
+            type: string
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetFleetShareOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the share choice of an object
+      tags:
+        - fleet
+    put:
+      description: Shares the object with no instance, every instance or the selected ones; instances run their copies read-only. Needs the write scope of the kind too (certs:write, hosts:write for access lists, notifications:write). Only uploaded or DNS-01 certificates can be shared (else 422 invalid_input). Removing an instance whose copy a host there uses is 409 in_use (the instance is asked when it is online, else its last reported state counts). Controller only. Recorded in the audit log as fleet.share_updated.
+      operationId: update-fleet-share
+      parameters:
+        - in: path
+          name: kind
+          required: true
+          schema:
+            enum:
+              - certificate
+              - dns_credential
+              - access_list
+              - notify_channel
+            type: string
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+        - description: Validate (including the in-use check) without saving
+          explode: false
+          in: query
+          name: dry_run
+          schema:
+            description: Validate (including the in-use check) without saving
+            type: boolean
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateFleetShareInputBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UpdateFleetShareOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Change the share choice of an object
       tags:
         - fleet
   /api/v1/git-sources:

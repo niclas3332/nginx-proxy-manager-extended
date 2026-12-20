@@ -456,7 +456,65 @@ func (s *shareSource) Snapshot(ctx context.Context, instanceID string) (ShareSet
 			return ShareSet{}, err
 		}
 	}
+	s.pruneRows(ctx, rows)
 	return set, nil
+}
+
+// pruneRows deletes the share rows whose object is gone. The REST delete removes the row with its object; this
+// catches the rest. rows were read before the objects are listed here, so an object created meanwhile has no row in
+// rows and is never pruned. Errors are only logged.
+func (s *shareSource) pruneRows(ctx context.Context, rows map[string]map[string]*fleetstore.Share) {
+	for kind, m := range rows {
+		if len(m) == 0 {
+			continue
+		}
+		ids := map[string]bool{}
+		var err error
+		switch {
+		case kind == KindChannel:
+			var list []notify.Channel
+			if list, err = s.notify.n.ListChannels(ctx); err == nil {
+				for _, c := range list {
+					ids[c.ID] = true
+				}
+			}
+		case kind == KindDNSCredential && s.certs != nil:
+			var list []certs.DNSCredential
+			if list, err = s.certs.ListDNSCredentials(ctx); err == nil {
+				for _, d := range list {
+					ids[d.ID] = true
+				}
+			}
+		case kind == KindCertificate && s.certs != nil:
+			var list []certs.Certificate
+			if list, err = s.certs.ListCertificates(ctx); err == nil {
+				for _, c := range list {
+					ids[c.ID] = true
+				}
+			}
+		case kind == KindAccessList && s.proxy != nil:
+			var list []hosts.AccessList
+			if list, err = s.proxy.ListAccessLists(ctx); err == nil {
+				for _, a := range list {
+					ids[a.ID] = true
+				}
+			}
+		default:
+			continue // kind not shared by this source
+		}
+		if err != nil {
+			s.log.Warn("fleet: list objects to prune share choices", "kind", kind, "error", err)
+			continue
+		}
+		for id := range m {
+			if ids[id] {
+				continue
+			}
+			if err := s.notify.shares.DeleteShare(ctx, kind, id); err != nil {
+				s.log.Warn("fleet: remove the share choice of a deleted object", "kind", kind, "error", err)
+			}
+		}
+	}
 }
 
 func (s *shareSource) dns(ctx context.Context, instanceID string, rows map[string]*fleetstore.Share) ([]SharedDNS, error) {

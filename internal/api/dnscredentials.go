@@ -32,6 +32,9 @@ func requireGlobal(ctx context.Context, scope authz.Scope) error {
 // certsError maps an error of the certs service to an API problem. Unknown errors are logged and become a 500.
 func certsError(ctx context.Context, log *slog.Logger, err error) error {
 	var verr *hosts.ValidationError
+	if p, ok := shareInUseProblem(err); ok {
+		return p
+	}
 	switch {
 	case errors.Is(err, fleetapply.ErrManaged):
 		return fleetManagedProblem()
@@ -282,6 +285,7 @@ func registerDNSCredentials(h huma.API, d Deps) {
 			return nil, err
 		}
 		c, err := d.Certs.DeleteDNSCredential(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
+		forgetShare(ctx, d, fleetapply.KindDNSCredential, in.ID, in.DryRun, err)
 		if err != nil {
 			return nil, certsError(ctx, d.Log, err)
 		}

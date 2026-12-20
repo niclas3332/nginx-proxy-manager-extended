@@ -1808,6 +1808,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/fleet/shares": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the share choices
+         * @description Every certificate, DNS credential, access list and notification channel of this controller with its share choice and its state on every instance (state of the last sync). Kinds whose read scope the caller lacks are left out. Controller only (409 fleet_wrong_role).
+         */
+        get: operations["list-fleet-shares"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/fleet/shares/{kind}/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the share choice of an object
+         * @description Needs the read scope of the kind too (certs:read, hosts:read for access lists, notifications:read). Controller only.
+         */
+        get: operations["get-fleet-share"];
+        /**
+         * Change the share choice of an object
+         * @description Shares the object with no instance, every instance or the selected ones; instances run their copies read-only. Needs the write scope of the kind too (certs:write, hosts:write for access lists, notifications:write). Only uploaded or DNS-01 certificates can be shared (else 422 invalid_input). Removing an instance whose copy a host there uses is 409 in_use (the instance is asked when it is online, else its last reported state counts). Controller only. Recorded in the audit log as fleet.share_updated.
+         */
+        put: operations["update-fleet-share"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/git-sources": {
         parameters: {
             query?: never;
@@ -7013,6 +7057,37 @@ export interface components {
             dry_run: boolean;
             settings: components["schemas"]["FleetSettingsBody"];
         };
+        FleetShareBody: {
+            id: string;
+            /** @description Instance IDs; only with mode selected */
+            instances: string[] | null;
+            /** @enum {string} */
+            kind: "certificate" | "dns_credential" | "access_list" | "notify_channel";
+            /**
+             * @description none: shared with no instance; all: with every instance (also instances added later); selected: with the instances listed
+             * @enum {string}
+             */
+            mode: "none" | "all" | "selected";
+            name: string;
+            /** @description false for a certificate that is neither uploaded nor DNS-01: it can only have mode none */
+            shareable: boolean;
+            /** @description State on every instance */
+            status: components["schemas"]["FleetShareStatusBody"][] | null;
+        };
+        FleetShareStatusBody: {
+            instance_id: string;
+            /** @description Name of the instance */
+            name: string;
+            /** @description Why the instance skipped the object (also set on copied when the copy keeps an older name) */
+            reason?: string;
+            /**
+             * @description copied: the instance holds the copy; pending: shared, not copied yet; skipped: the instance could not take it (reason); not_shared: not shared with this instance; offline: shared, the instance is not connected or runs another npme version (no sync)
+             * @enum {string}
+             */
+            status: "copied" | "pending" | "skipped" | "not_shared" | "offline";
+            /** @description Domains of the hosts on the instance that use the copy (certificates and access lists, state of the last sync) */
+            used_by: string[] | null;
+        };
         GetAccessListOutputBody: {
             /**
              * Format: uri
@@ -7090,6 +7165,15 @@ export interface components {
             series: components["schemas"]["ErrorSeriesBody"][] | null;
             /** @description minute (range up to 6 h), hour (up to 14 days) or day */
             step: string;
+        };
+        GetFleetShareOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/GetFleetShareOutputBody.json
+             */
+            readonly $schema?: string;
+            share: components["schemas"]["FleetShareBody"];
         };
         GetGitSourceOutputBody: {
             /**
@@ -7965,6 +8049,15 @@ export interface components {
             errors: components["schemas"]["ErrorRowBody"][] | null;
             /** @description Pass as cursor to get the next page; empty on the last page */
             next_cursor: string;
+        };
+        ListFleetSharesOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/ListFleetSharesOutputBody.json
+             */
+            readonly $schema?: string;
+            shares: components["schemas"]["FleetShareBody"][] | null;
         };
         ListGitSourcesOutputBody: {
             /**
@@ -10736,6 +10829,28 @@ export interface components {
             name?: string;
             /** Format: int64 */
             offline_delay_minutes: number;
+        };
+        UpdateFleetShareInputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateFleetShareInputBody.json
+             */
+            readonly $schema?: string;
+            /** @description Instance IDs; only with mode selected */
+            instances?: string[] | null;
+            /** @enum {string} */
+            mode: "none" | "all" | "selected";
+        };
+        UpdateFleetShareOutputBody: {
+            /**
+             * Format: uri
+             * @description A URL to the JSON Schema for this object.
+             * @example https://example.com/api/v1/schemas/UpdateFleetShareOutputBody.json
+             */
+            readonly $schema?: string;
+            dry_run: boolean;
+            share: components["schemas"]["FleetShareBody"];
         };
         UpdateGitSourceBody: {
             /**
@@ -15719,6 +15834,106 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FleetSettingsOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "list-fleet-shares": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListFleetSharesOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "get-fleet-share": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                kind: "certificate" | "dns_credential" | "access_list" | "notify_channel";
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GetFleetShareOutputBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    "update-fleet-share": {
+        parameters: {
+            query?: {
+                /** @description Validate (including the in-use check) without saving */
+                dry_run?: boolean;
+            };
+            header?: never;
+            path: {
+                kind: "certificate" | "dns_credential" | "access_list" | "notify_channel";
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateFleetShareInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateFleetShareOutputBody"];
                 };
             };
             /** @description Error */

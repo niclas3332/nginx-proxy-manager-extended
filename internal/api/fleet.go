@@ -173,7 +173,15 @@ func fleetUnavailable() error {
 // fleetError maps an error of the fleet service to a problem.
 func fleetError(ctx context.Context, d Deps, err error) error {
 	var vm *fleet.VersionMismatchError
+	if p, ok := shareInUseProblem(err); ok {
+		return p
+	}
 	switch {
+	case errors.Is(err, fleet.ErrNotShareable):
+		return Err(http.StatusUnprocessableEntity, "invalid_input", "This certificate cannot be shared.",
+			"Only DNS-01 or uploaded certificates can be shared: HTTP-01 renewal on the controller fails for domains that point to another instance.")
+	case errors.Is(err, fleet.ErrShareInvalid):
+		return Err(http.StatusUnprocessableEntity, "invalid_input", err.Error(), "Check the values and try again.")
 	case errors.As(err, &vm):
 		return Err(http.StatusConflict, "fleet_version_mismatch",
 			fmt.Sprintf("%s runs npme %s; this controller runs %s. It is read-only from here until both run the same version.",
@@ -215,6 +223,16 @@ func fleetError(ctx context.Context, d Deps, err error) error {
 	}
 	d.Log.Error("fleet", "error", err)
 	return internalError()
+}
+
+// shareInUseProblem maps a *fleet.ShareInUseError (a host on an instance uses the copy) to 409 in_use.
+func shareInUseProblem(err error) (error, bool) {
+	var iu *fleet.ShareInUseError
+	if !errors.As(err, &iu) {
+		return nil, false
+	}
+	return Err(http.StatusConflict, "in_use", iu.Error(),
+		"Remove it from that host on the instance first, or keep sharing it with that instance."), true
 }
 
 func fleetInstance(st fleet.InstanceStatus) fleetInstanceBody {
@@ -461,4 +479,6 @@ func registerFleet(h huma.API, d Deps) {
 		out.Body.DryRun = in.DryRun
 		return out, nil
 	})
+
+	registerFleetShares(h, d, begin)
 }

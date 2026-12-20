@@ -67,6 +67,8 @@ type Service struct {
 	o ServiceOptions
 	// mu serializes role changes and connection text creation.
 	mu sync.Mutex
+	// shareMu serializes share choice updates (check and write).
+	shareMu sync.Mutex
 }
 
 // NewService returns a Service.

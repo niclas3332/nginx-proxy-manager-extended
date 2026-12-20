@@ -105,6 +105,11 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	// IsManaged reads only fleet_copies: it may run under the certs mutex (configdoc import) and once per listed row
 	d.certs.SetManagedCheck(svc.IsManaged)
 	d.proxy.SetManagedCheck(svc.IsManaged)
+	// Deleting a shared certificate or access list while a host on an instance uses its copy: 409 in_use. The guard
+	// acts only while this instance is a controller and never for the fleet apply; the services call it before
+	// taking their mutex or opening a transaction, so its calls to the instances hold no service lock.
+	d.certs.SetDeleteGuard(svc.ShareDeleteGuard)
+	d.proxy.SetDeleteGuard(svc.ShareDeleteGuard)
 
 	role, err := repo.Role(ctx)
 	if err != nil {

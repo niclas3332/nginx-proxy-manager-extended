@@ -213,6 +213,7 @@ func registerAccessLists(h huma.API, d Deps) {
 			return nil, err
 		}
 		res, err := d.Proxy.DeleteAccessList(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
+		forgetShare(ctx, d, fleetapply.KindAccessList, in.ID, in.DryRun, err)
 		if err != nil {
 			return nil, proxyError(ctx, d.Log, err, nf)
 		}

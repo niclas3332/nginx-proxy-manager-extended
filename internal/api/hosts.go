@@ -409,6 +409,9 @@ func proxyError(ctx context.Context, log *slog.Logger, err error, notFoundCode s
 	var domainTaken *hosts.DomainTakenError
 	var portTaken *hosts.PortTakenError
 	var portUnavailable *proxy.PortUnavailableError
+	if p, ok := shareInUseProblem(err); ok {
+		return p
+	}
 	switch {
 	case errors.Is(err, fleetapply.ErrManaged):
 		return fleetManagedProblem()

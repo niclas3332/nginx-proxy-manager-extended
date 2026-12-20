@@ -589,6 +589,7 @@ func registerNotifications(h huma.API, d Deps) {
 			return nil, err
 		}
 		c, err := d.Notify.DeleteChannel(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
+		forgetShare(ctx, d, notify.FleetKindChannel, in.ID, in.DryRun, err)
 		if err != nil {
 			return nil, notifyError(ctx, d.Log, err)
 		}

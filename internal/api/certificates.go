@@ -241,6 +241,7 @@ func registerCertificates(h huma.API, d Deps) {
 			return nil, err
 		}
 		c, err := d.Certs.DeleteCertificate(ctx, actorOf(ctx, in.ip), in.ID, in.DryRun)
+		forgetShare(ctx, d, fleetapply.KindCertificate, in.ID, in.DryRun, err)
 		if err != nil {
 			return nil, certsError(ctx, d.Log, err)
 		}
