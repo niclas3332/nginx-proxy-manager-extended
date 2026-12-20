@@ -38,6 +38,7 @@ type fleetDeps struct {
 	notify    *notify.Service
 	proxy     *proxy.Service
 	certs     *certs.Service
+	scanner   *scanner.Service
 	adminHost func(ctx context.Context) (string, bool, error)
 	health    func(ctx context.Context) fleet.Health
 	now       func() time.Time
@@ -75,15 +76,22 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 			HostKeys: fleet.HostKeysFunc(d.proxy), Identity: d.identity, Log: d.log,
 		}),
 	})
+	// The fleet allow list (controller) or its copy (managed instance) joins the scanner's never-block set. The server
+	// applied the start list before scanner.Load (fleet.AllowAtStart); these hooks follow the changes. When the fleet
+	// ends, the entries move into the local allow_cidrs (scanner.MergeAllow, up to 100).
+	mergeAllow := func(ctx context.Context, cidrs []string) ([]string, error) {
+		return d.scanner.MergeAllow(ctx, authz.Principal{Kind: authz.PrincipalSystem, Label: "fleet"}, "fleet", cidrs)
+	}
 	applier := fleet.NewShareApplier(fleet.ShareApplierOptions{
-		Repo: repo, Notify: d.notify, Certs: d.certs, Proxy: d.proxy, HostIDs: fleet.HostIDsFunc(d.proxy), Log: d.log,
+		Repo: repo, Notify: d.notify, Certs: d.certs, Proxy: d.proxy, HostIDs: fleet.HostIDsFunc(d.proxy),
+		Allow: d.scanner.SetSharedAllow, Log: d.log,
 	})
 	notices := fleet.NewNotices(0)
 	member := fleet.NewMember(fleet.MemberOptions{
 		Repo: repo, Identity: d.identity, Tokens: d.tokens, WithPrincipal: api.WithInProcessPrincipal,
 		Events: d.notify, Audit: d.audit, Now: d.now, Log: d.log, Version: version.Version, Name: name,
 		AdminUserID: func(ctx context.Context) (string, error) { return adminUserID(ctx, d.store) },
-		Health:      d.health, Shares: applier, OfflineDelay: delay, Notices: notices,
+		Health:      d.health, Shares: applier, OfflineDelay: delay, Notices: notices, MergeAllow: mergeAllow,
 	})
 	// The fleet socket may get a connection before Run has loaded the membership.
 	if err := member.Load(ctx); err != nil {
@@ -96,6 +104,7 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	svc = fleet.NewService(fleet.ServiceOptions{
 		Repo: repo, Identity: d.identity, Controller: ctrl, Member: member, Socket: sock, Shares: applier, Notices: notices,
 		Audit: d.audit, Now: d.now, AdminHost: d.adminHost,
+		OnAllowChanged: d.scanner.SetSharedAllow, MergeAllow: mergeAllow, Log: d.log,
 	})
 	d.notify.SetOnChange(svc.SharesChanged)
 	d.notify.SetManagedCheck(svc.IsManaged)

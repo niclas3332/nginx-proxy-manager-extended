@@ -75,6 +75,9 @@ type MemberOptions struct {
 	Shares *ShareApplier
 	// Notices collects the cached lists that changed here; the notice channel sends them as changed lines. nil = none.
 	Notices *Notices
+	// MergeAllow adds entries to the local allow list and returns those that did not fit (scanner.MergeAllow); the
+	// controller removal keeps the allow list copy with it. nil = the copy's entries are dropped.
+	MergeAllow func(ctx context.Context, cidrs []string) (dropped []string, err error)
 
 	OfflineDelay   time.Duration // before fleet.controller_offline; default 3 min
 	HeartbeatEvery time.Duration // peer heartbeats; default 15 s
@@ -178,6 +181,7 @@ func NewMember(o MemberOptions) *Member {
 	m.mux.HandleFunc("POST /fleet/leave", m.leave)
 	if o.Shares != nil {
 		o.Shares.setSelf(m.selfName, m.SelfID)
+		o.Shares.setController(m.controllerName)
 		m.mux.HandleFunc("GET /fleet/shares", m.getShares)
 		m.mux.HandleFunc("PUT /fleet/shares", m.putShares)
 	}
@@ -258,6 +262,11 @@ func (m *Member) Load(ctx context.Context) error {
 	var peers []Peer
 	if _, err := m.o.Repo.GetJSON(ctx, peersKey, &peers); err != nil {
 		return err
+	}
+	if m.o.Shares != nil {
+		if err := m.o.Shares.loadAllow(ctx); err != nil {
+			return err
+		}
 	}
 	m.mu.Lock()
 	if ok {
@@ -552,6 +561,8 @@ func (m *Member) removeController(ctx context.Context, actor authz.Principal) ([
 	}
 	for _, step := range []func() error{
 		func() error { _, err := m.o.Tokens.RevokeAllFleet(ctx); return err },
+		// the allow list copy becomes local entries (up to 100) before Reset deletes it
+		func() error { return m.keepAllow(ctx) },
 		// drops the tables first (copies become normal objects), then deletes membership, peers, role (= off) and
 		// settings in one statement, so a failed step leaves the membership for a retry
 		func() error { return m.o.Repo.Reset(ctx, true) },
@@ -560,6 +571,9 @@ func (m *Member) removeController(ctx context.Context, actor authz.Principal) ([
 			m.o.Log.Error("fleet: controller removal did not finish; remove the controller again", "error", err)
 			return conns, err
 		}
+	}
+	if m.o.Shares != nil {
+		m.o.Shares.setAllowMem(nil) // the copy is gone: the scanner drops its entries (they are local now)
 	}
 	m.SetOfflineDelay(DefaultOfflineDelay) // the settings are gone
 	m.audit(ctx, actor, "fleet.controller_removed", map[string]any{"controller": mem.ControllerName})

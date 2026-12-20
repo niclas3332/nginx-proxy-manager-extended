@@ -14,6 +14,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/crowdsec"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
 )
@@ -377,7 +378,7 @@ type addScannerAllowEntryOutput struct {
 	Body struct {
 		Entry          scannerAllowEntryBody `json:"entry"`
 		Added          bool                  `json:"added" doc:"false when the entry was already in the list (nothing changed)"`
-		ReleasedBlocks int                   `json:"released_blocks" doc:"Scanner blocks released because the entry is now never blocked (dry run: active blocks inside the entry)"`
+		ReleasedBlocks int                   `json:"released_blocks" doc:"Scanner blocks released because the entry is now never blocked (dry run: active blocks inside the entry). Always 0 with fleet: the blocks are released in the background within seconds."`
 		CrowdSec       *unblockCrowdSecBody  `json:"crowdsec,omitempty" doc:"Present while CrowdSec is on (not on a dry run): the CrowdSec decisions of exactly this address or range that npme removed"`
 		DryRun         bool                  `json:"dry_run" doc:"true when the entry was only validated and not saved"`
 	}
@@ -414,6 +415,30 @@ type forgetScannerSuspectOutput struct {
 func fleetAllowWrongRole() error {
 	return Err(http.StatusConflict, "fleet_wrong_role", "The fleet allow list is kept on the fleet controller.",
 		"Change it on the fleet controller, or leave fleet off to change this instance's allow list.")
+}
+
+// addFleetAllow is add-scanner-allow-entry with fleet=true: the entry goes into the fleet allow list of this controller.
+// While CrowdSec is on, its decisions of exactly the entry are removed like for a local entry (not on a dry run).
+func addFleetAllow(ctx context.Context, d Deps, p authz.Principal, in *addScannerAllowEntryInput) (*addScannerAllowEntryOutput, error) {
+	if d.Fleet == nil {
+		return nil, fleetAllowWrongRole()
+	}
+	cidr, added, err := d.Fleet.AddFleetAllow(fleet.WithAuditIP(ctx, in.ip), p, in.Body.CIDR, in.DryRun)
+	if errors.Is(err, fleet.ErrWrongRole) {
+		return nil, fleetAllowWrongRole()
+	}
+	if err != nil {
+		return nil, allowListError(ctx, d, err)
+	}
+	out := &addScannerAllowEntryOutput{}
+	b := &out.Body
+	b.Entry, b.Added, b.DryRun = scannerAllowEntryBody{CIDR: cidr, Source: "fleet"}, added, in.DryRun
+	if !in.DryRun {
+		if target, perr := netip.ParsePrefix(cidr); perr == nil {
+			b.CrowdSec = d.unblockCrowdSecTarget(ctx, target)
+		}
+	}
+	return out, nil
 }
 
 // allowListError maps an error of an allow-list change; unknown errors are logged and become a 500.
@@ -473,17 +498,18 @@ func registerScannerAllow(h huma.API, d Deps) {
 			"npme releases the scanner blocks inside it at once (released_blocks; a range block within about 10 seconds) and never blocks it again. " +
 			"While CrowdSec is on, npme also deletes the CrowdSec decisions whose value is exactly this address or range at the Local API with the machine login; " +
 			"the result is in crowdsec (also when the entry was already in the list; the entry is saved also when that fails). " +
-			"An entry already in the list changes nothing (added false). fleet=true adds it to the fleet allow list (fleet controller only, else 409 fleet_wrong_role). " +
+			"An entry already in the list changes nothing (added false). fleet=true adds it to the fleet allow list (fleet controller only, else 409 fleet_wrong_role; " +
+			"at most 100 entries): it applies on this controller at once and on the instances it is shared with (update-fleet-share kind allow_list) at their next sync. " +
 			"Recorded in the audit log as scanner.allow_added (with crowdsec_deleted and crowdsec_error; for an entry already in the list with added false, " +
 			"and only when CrowdSec deleted decisions or failed). Needs settings:write on all resources.",
 	}, OpMeta{Scope: settings}, func(ctx context.Context, in *addScannerAllowEntryInput) (*addScannerAllowEntryOutput, error) {
 		if err := requireGlobal(ctx, settings); err != nil {
 			return nil, err
 		}
-		if in.Body.Fleet {
-			return nil, fleetAllowWrongRole()
-		}
 		p, _ := authz.FromContext(ctx)
+		if in.Body.Fleet {
+			return addFleetAllow(ctx, d, p, in)
+		}
 		var cs *unblockCrowdSecBody
 		cidr, added, released, err := d.Scanner.AddAllowWith(ctx, p, in.ip, in.Body.CIDR, in.DryRun, func(target netip.Prefix, added bool) map[string]any {
 			cs = d.unblockCrowdSecTarget(ctx, target)
@@ -516,16 +542,23 @@ func registerScannerAllow(h huma.API, d Deps) {
 		if err := requireGlobal(ctx, settings); err != nil {
 			return nil, err
 		}
-		if in.Fleet {
-			return nil, fleetAllowWrongRole()
-		}
 		target, err := scanner.AllowEntry(in.CIDR)
 		if err != nil {
 			return nil, allowListError(ctx, d, err)
 		}
 		p, _ := authz.FromContext(ctx)
-		err = d.Scanner.RemoveAllow(ctx, p, in.ip, in.CIDR, in.DryRun)
-		if errors.Is(err, hosts.ErrNotFound) && d.AllowSources != nil {
+		if in.Fleet {
+			if d.Fleet == nil {
+				return nil, fleetAllowWrongRole()
+			}
+			err = d.Fleet.RemoveFleetAllow(fleet.WithAuditIP(ctx, in.ip), p, in.CIDR, in.DryRun)
+		} else {
+			err = d.Scanner.RemoveAllow(ctx, p, in.ip, in.CIDR, in.DryRun)
+		}
+		if errors.Is(err, fleet.ErrWrongRole) {
+			return nil, fleetAllowWrongRole()
+		}
+		if errors.Is(err, hosts.ErrNotFound) && !in.Fleet && d.AllowSources != nil {
 			if _, shared, _ := d.AllowSources(ctx); slices.Contains(shared, target.String()) {
 				return nil, fleetManagedProblem()
 			}

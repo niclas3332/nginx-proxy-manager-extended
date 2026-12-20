@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -60,6 +61,13 @@ type ServiceOptions struct {
 	Now     func() time.Time
 	// AdminHost returns the first domain of the enabled admin host with a valid, unexpired certificate.
 	AdminHost func(ctx context.Context) (domain string, ok bool, err error)
+	// OnAllowChanged gets the fleet allow list after every change on this controller (nil after the role went back to
+	// off); the server sets scanner.SetSharedAllow. nil = none.
+	OnAllowChanged func(cidrs []string)
+	// MergeAllow adds entries to the local allow list and returns those that did not fit (scanner.MergeAllow); it keeps
+	// the fleet allow list when the role goes back to off. nil = the entries are dropped.
+	MergeAllow func(ctx context.Context, cidrs []string) (dropped []string, err error)
+	Log        *slog.Logger
 }
 
 // Service is the facade the REST operations and the server use.
@@ -75,6 +83,9 @@ type Service struct {
 func NewService(o ServiceOptions) *Service {
 	if o.Now == nil {
 		o.Now = time.Now
+	}
+	if o.Log == nil {
+		o.Log = slog.Default()
 	}
 	return &Service{o: o}
 }
@@ -172,11 +183,15 @@ func (s *Service) SetRole(ctx context.Context, actor authz.Principal, role strin
 		return nil
 	}
 	if role == RoleOff {
-		// Back to off: drop the fleet tables and the fleet.* kv keys (the identity stays), so an older npme can
-		// back up and restore this database again.
-		err = s.o.Repo.ResetIf(ctx, cur)
+		// Back to off: move the fleet allow list into the local one, then drop the fleet tables and the fleet.* kv keys
+		// (the identity stays), so an older npme can back up and restore this database again.
+		err = s.keepAllowLocked(ctx, cur)
+		if err == nil {
+			err = s.o.Repo.ResetIf(ctx, cur)
+		}
 		if err == nil {
 			s.resetDelay()
+			s.allowReset(cur)
 		}
 	} else {
 		// The fleet tables exist only while the role is not off.

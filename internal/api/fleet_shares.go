@@ -13,7 +13,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 )
 
-const shareKinds = "certificate,dns_credential,access_list,notify_channel"
+const shareKinds = "certificate,dns_credential,access_list,notify_channel,allow_list"
 
 type fleetShareStatusBody struct {
 	InstanceID string   `json:"instance_id"`
@@ -24,10 +24,10 @@ type fleetShareStatusBody struct {
 }
 
 type fleetShareBody struct {
-	Kind      string                 `json:"kind" enum:"certificate,dns_credential,access_list,notify_channel"`
-	ID        string                 `json:"id"`
+	Kind      string                 `json:"kind" enum:"certificate,dns_credential,access_list,notify_channel,allow_list"`
+	ID        string                 `json:"id" doc:"Object ID; always allow_list for the scanner allow list"`
 	Name      string                 `json:"name"`
-	Mode      string                 `json:"mode" enum:"none,all,selected" doc:"none: shared with no instance; all: with every instance (also instances added later); selected: with the instances listed"`
+	Mode      string                 `json:"mode" enum:"none,all,selected" doc:"none: shared with no instance; all: with every instance (also instances added later); selected: with the instances listed. Notification channels and the scanner allow list default to all, the others to none."`
 	Instances []string               `json:"instances" doc:"Instance IDs; only with mode selected"`
 	Shareable bool                   `json:"shareable" doc:"false for a certificate that is neither uploaded nor DNS-01: it can only have mode none"`
 	Status    []fleetShareStatusBody `json:"status" doc:"State on every instance"`
@@ -40,7 +40,7 @@ type listFleetSharesOutput struct {
 }
 
 type fleetShareRefInput struct {
-	Kind string `path:"kind" enum:"certificate,dns_credential,access_list,notify_channel"`
+	Kind string `path:"kind" enum:"certificate,dns_credential,access_list,notify_channel,allow_list"`
 	ID   string `path:"id"`
 }
 
@@ -52,7 +52,7 @@ type getFleetShareOutput struct {
 
 type updateFleetShareInput struct {
 	clientInfo
-	Kind   string `path:"kind" enum:"certificate,dns_credential,access_list,notify_channel"`
+	Kind   string `path:"kind" enum:"certificate,dns_credential,access_list,notify_channel,allow_list"`
 	ID     string `path:"id"`
 	DryRun bool   `query:"dry_run" doc:"Validate (including the in-use check) without saving"`
 	Body   struct {
@@ -75,6 +75,8 @@ func shareScopes(kind string) (read, write authz.Scope) {
 		return authz.ScopeHostsRead, authz.ScopeHostsWrite
 	case fleet.KindChannel:
 		return authz.ScopeNotificationsRead, authz.ScopeNotificationsWrite
+	case fleet.KindAllowList:
+		return authz.ScopeLogsRead, authz.ScopeSettingsWrite
 	}
 	return authz.ScopeCertsRead, authz.ScopeCertsWrite
 }
@@ -125,12 +127,21 @@ func shareObject(ctx context.Context, d Deps, kind, id string) (fleet.ShareObjec
 			return fleet.ShareObject{}, notifyError(ctx, d.Log, err)
 		}
 		return fleet.ShareObject{Kind: kind, ID: c.ID, Name: c.Name, Shareable: true}, nil
+	case fleet.KindAllowList:
+		if id != fleet.AllowListObject {
+			return fleet.ShareObject{}, Err(http.StatusNotFound, "not_found", "Not found.", "The scanner allow list has the ID allow_list.")
+		}
+		return allowListShareObject(), nil
 	}
 	return fleet.ShareObject{}, Err(http.StatusNotFound, "not_found", "Not found.", "Kinds: "+shareKinds+".")
 }
 
+func allowListShareObject() fleet.ShareObject {
+	return fleet.ShareObject{Kind: fleet.KindAllowList, ID: fleet.AllowListObject, Name: fleet.AllowListName, Shareable: true}
+}
+
 // shareObjects lists every object of the kinds p may read, in the order certificates, DNS credentials, access lists,
-// notification channels.
+// notification channels, the scanner allow list.
 func shareObjects(ctx context.Context, d Deps, p authz.Principal) ([]fleet.ShareObject, error) {
 	var out []fleet.ShareObject
 	if canShareKind(p, fleet.KindCertificate, authz.ScopeCertsRead) {
@@ -167,6 +178,9 @@ func shareObjects(ctx context.Context, d Deps, p authz.Principal) ([]fleet.Share
 			out = append(out, fleet.ShareObject{Kind: fleet.KindChannel, ID: c.ID, Name: c.Name, Shareable: true})
 		}
 	}
+	if canShareKind(p, fleet.KindAllowList, authz.ScopeLogsRead) {
+		out = append(out, allowListShareObject())
+	}
 	return out, nil
 }
 
@@ -189,7 +203,7 @@ func registerFleetShares(h huma.API, d Deps, begin func(ctx context.Context, ip 
 	Register(h, huma.Operation{
 		OperationID: "list-fleet-shares", Method: http.MethodGet, Path: "/api/v1/fleet/shares",
 		Summary: "List the share choices", Tags: []string{"fleet"},
-		Description: "Every certificate, DNS credential, access list and notification channel of this controller with its share choice " +
+		Description: "Every certificate, DNS credential, access list and notification channel of this controller and its scanner allow list (kind allow_list, ID allow_list) with its share choice " +
 			"and its state on every instance (state of the last sync). Kinds whose read scope the caller lacks are left out. Controller only (409 fleet_wrong_role).",
 	}, meta, func(ctx context.Context, _ *struct{}) (*listFleetSharesOutput, error) {
 		s, p, ctx, err := begin(ctx, "")
@@ -218,7 +232,7 @@ func registerFleetShares(h huma.API, d Deps, begin func(ctx context.Context, ip 
 	Register(h, huma.Operation{
 		OperationID: "get-fleet-share", Method: http.MethodGet, Path: "/api/v1/fleet/shares/{kind}/{id}",
 		Summary: "Get the share choice of an object", Tags: []string{"fleet"},
-		Description: "Needs the read scope of the kind too (certs:read, hosts:read for access lists, notifications:read). Controller only.",
+		Description: "Needs the read scope of the kind too (certs:read, hosts:read for access lists, notifications:read, logs:read for the allow list). Controller only.",
 	}, meta, func(ctx context.Context, in *fleetShareRefInput) (*getFleetShareOutput, error) {
 		s, p, ctx, err := begin(ctx, "")
 		if err != nil {
@@ -248,7 +262,8 @@ func registerFleetShares(h huma.API, d Deps, begin func(ctx context.Context, ip 
 		OperationID: "update-fleet-share", Method: http.MethodPut, Path: "/api/v1/fleet/shares/{kind}/{id}",
 		Summary: "Change the share choice of an object", Tags: []string{"fleet"},
 		Description: "Shares the object with no instance, every instance or the selected ones; instances run their copies read-only. " +
-			"Needs the write scope of the kind too (certs:write, hosts:write for access lists, notifications:write). " +
+			"Needs the write scope of the kind too (certs:write, hosts:write for access lists, notifications:write; the allow list needs only settings:write). " +
+			"The scanner allow list (kind allow_list, ID allow_list) is the fleet allow list; it always applies on the controller, the choice picks the instances. " +
 			"Only uploaded or DNS-01 certificates can be shared (else 422 invalid_input). Removing an instance whose copy a host there uses is 409 in_use " +
 			"(the instance is asked when it is online, else its last reported state counts). Controller only. Recorded in the audit log as fleet.share_updated.",
 	}, meta, func(ctx context.Context, in *updateFleetShareInput) (*updateFleetShareOutput, error) {

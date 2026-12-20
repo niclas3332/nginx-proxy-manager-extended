@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,7 +14,10 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/backup"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/config"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet"
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/scanner"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
 )
 
 // fleetReset is "npme fleet-reset": it returns the instance to "no fleet" (role off), so an npme version without the
@@ -20,7 +25,8 @@ import (
 // them, drops every fleet_* table (fleet_goose_db_version included) and deletes the fleet.* kv keys. It works while
 // npme runs (a second process, like reset-admin) and while it is stopped. While npme runs it keeps the SSH identity
 // (fleet.identity, held in memory by the running npme) and asks for a restart; when stopped it deletes the identity
-// too (the next start of a fleet build creates a new one).
+// too (the next start of a fleet build creates a new one). The fleet allow list (controller) or its copy (managed
+// instance) moves into the local scanner allow list first (up to 100 entries, the rest is dropped and listed).
 func fleetReset(ctx context.Context, getenv func(string) string, args []string, out io.Writer) error {
 	if len(args) > 0 {
 		return fmt.Errorf("unknown argument %q (usage: npme fleet-reset)", args[0])
@@ -58,6 +64,12 @@ func fleetReset(ctx context.Context, getenv func(string) string, args []string, 
 	if err != nil {
 		return fmt.Errorf("revoke the fleet tokens: %w", err)
 	}
+	allow, err := fleet.AllowAtStart(ctx, repo)
+	if err != nil {
+		return fmt.Errorf("read the fleet allow list (%d fleet token(s) were revoked): %w", revoked, err)
+	}
+	kept := 0
+	dropped, allowErr := fleet.KeepAllow(ctx, allow, mergeAllowDirect(st, &kept), slog.New(slog.DiscardHandler))
 	if err := repo.Reset(ctx, running); err != nil {
 		return fmt.Errorf("reset the fleet (%d fleet token(s) were revoked): %w", revoked, err)
 	}
@@ -74,6 +86,17 @@ func fleetReset(ctx context.Context, getenv func(string) string, args []string, 
 		lines = append(lines, "Deleted the fleet settings and the SSH identity (kv keys fleet.*).")
 	}
 	lines = append(lines, fmt.Sprintf("Revoked %d fleet token(s) and the tokens created through them.", revoked))
+	switch {
+	case allowErr != nil:
+		lines = append(lines, fmt.Sprintf("The fleet allow list (%d entries) could not be moved into this instance's scanner allow list (%v); its entries no longer apply.",
+			len(allow), allowErr))
+	case len(allow) > 0:
+		lines = append(lines, fmt.Sprintf("Moved %d entries of the fleet allow list into this instance's scanner allow list.", kept))
+		if len(dropped) > 0 {
+			lines = append(lines, fmt.Sprintf("Dropped %d entries (the allow list holds at most %d): %s.", len(dropped), scanner.MaxAllowCIDRs,
+				strings.Join(dropped, ", ")))
+		}
+	}
 	switch role {
 	case "controller":
 		lines = append(lines, "The managed instances still list this controller: press Remove controller on each of them.")
@@ -89,8 +112,43 @@ func fleetReset(ctx context.Context, getenv func(string) string, args []string, 
 	actor := authz.Principal{Kind: authz.PrincipalSystem, Label: "npme fleet-reset"}
 	if err := audit.NewLogger(st, time.Now).Record(ctx, actor, "local", "fleet.reset", "fleet", "", map[string]any{
 		"role": role, "tables_dropped": tables, "revoked_tokens": revoked, "identity_kept": running,
+		"allow_kept": kept, "allow_dropped": len(dropped),
 	}); err != nil {
 		return fmt.Errorf("the reset is done, but the audit entry could not be stored: %w", err)
 	}
 	return nil
+}
+
+// mergeAllowDirect is fleet.KeepAllow's merge without a running scanner: it adds the entries to the stored allow_cidrs
+// (scanner.LoadSettings/SaveSettings) up to 100 and returns the rest; *added counts the new entries. Unreadable stored
+// settings are an error (saving would replace them with the defaults).
+func mergeAllowDirect(st *store.Store, added *int) func(ctx context.Context, cidrs []string) ([]string, error) {
+	return func(ctx context.Context, cidrs []string) ([]string, error) {
+		set, invalid, err := scanner.LoadSettings(ctx, st)
+		if err != nil {
+			return nil, err
+		}
+		if invalid {
+			return nil, errors.New("the stored scanner settings cannot be read")
+		}
+		var dropped []string
+		n := 0
+		for _, c := range cidrs {
+			switch {
+			case slices.Contains(set.AllowCIDRs, c):
+			case len(set.AllowCIDRs) >= scanner.MaxAllowCIDRs:
+				dropped = append(dropped, c)
+			default:
+				set.AllowCIDRs = append(set.AllowCIDRs, c)
+				n++
+			}
+		}
+		if n > 0 {
+			if err := scanner.SaveSettings(ctx, st, set); err != nil {
+				return nil, err
+			}
+		}
+		*added = n
+		return dropped, nil
+	}
 }

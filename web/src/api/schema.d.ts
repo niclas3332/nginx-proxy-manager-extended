@@ -1837,7 +1837,7 @@ export interface paths {
         };
         /**
          * List the share choices
-         * @description Every certificate, DNS credential, access list and notification channel of this controller with its share choice and its state on every instance (state of the last sync). Kinds whose read scope the caller lacks are left out. Controller only (409 fleet_wrong_role).
+         * @description Every certificate, DNS credential, access list and notification channel of this controller and its scanner allow list (kind allow_list, ID allow_list) with its share choice and its state on every instance (state of the last sync). Kinds whose read scope the caller lacks are left out. Controller only (409 fleet_wrong_role).
          */
         get: operations["list-fleet-shares"];
         put?: never;
@@ -1857,12 +1857,12 @@ export interface paths {
         };
         /**
          * Get the share choice of an object
-         * @description Needs the read scope of the kind too (certs:read, hosts:read for access lists, notifications:read). Controller only.
+         * @description Needs the read scope of the kind too (certs:read, hosts:read for access lists, notifications:read, logs:read for the allow list). Controller only.
          */
         get: operations["get-fleet-share"];
         /**
          * Change the share choice of an object
-         * @description Shares the object with no instance, every instance or the selected ones; instances run their copies read-only. Needs the write scope of the kind too (certs:write, hosts:write for access lists, notifications:write). Only uploaded or DNS-01 certificates can be shared (else 422 invalid_input). Removing an instance whose copy a host there uses is 409 in_use (the instance is asked when it is online, else its last reported state counts). Controller only. Recorded in the audit log as fleet.share_updated.
+         * @description Shares the object with no instance, every instance or the selected ones; instances run their copies read-only. Needs the write scope of the kind too (certs:write, hosts:write for access lists, notifications:write; the allow list needs only settings:write). The scanner allow list (kind allow_list, ID allow_list) is the fleet allow list; it always applies on the controller, the choice picks the instances. Only uploaded or DNS-01 certificates can be shared (else 422 invalid_input). Removing an instance whose copy a host there uses is 409 in_use (the instance is asked when it is online, else its last reported state counts). Controller only. Recorded in the audit log as fleet.share_updated.
          */
         put: operations["update-fleet-share"];
         post?: never;
@@ -2894,7 +2894,7 @@ export interface paths {
         put?: never;
         /**
          * Allow an address (never block it)
-         * @description Adds an address or CIDR to this instance's allow list (allow_cidrs, at most 100 entries; 422 invalid_input above). npme releases the scanner blocks inside it at once (released_blocks; a range block within about 10 seconds) and never blocks it again. While CrowdSec is on, npme also deletes the CrowdSec decisions whose value is exactly this address or range at the Local API with the machine login; the result is in crowdsec (also when the entry was already in the list; the entry is saved also when that fails). An entry already in the list changes nothing (added false). fleet=true adds it to the fleet allow list (fleet controller only, else 409 fleet_wrong_role). Recorded in the audit log as scanner.allow_added (with crowdsec_deleted and crowdsec_error; for an entry already in the list with added false, and only when CrowdSec deleted decisions or failed). Needs settings:write on all resources.
+         * @description Adds an address or CIDR to this instance's allow list (allow_cidrs, at most 100 entries; 422 invalid_input above). npme releases the scanner blocks inside it at once (released_blocks; a range block within about 10 seconds) and never blocks it again. While CrowdSec is on, npme also deletes the CrowdSec decisions whose value is exactly this address or range at the Local API with the machine login; the result is in crowdsec (also when the entry was already in the list; the entry is saved also when that fails). An entry already in the list changes nothing (added false). fleet=true adds it to the fleet allow list (fleet controller only, else 409 fleet_wrong_role; at most 100 entries): it applies on this controller at once and on the instances it is shared with (update-fleet-share kind allow_list) at their next sync. Recorded in the audit log as scanner.allow_added (with crowdsec_deleted and crowdsec_error; for an entry already in the list with added false, and only when CrowdSec deleted decisions or failed). Needs settings:write on all resources.
          */
         post: operations["add-scanner-allow-entry"];
         /**
@@ -4438,7 +4438,7 @@ export interface components {
             entry: components["schemas"]["ScannerAllowEntryBody"];
             /**
              * Format: int64
-             * @description Scanner blocks released because the entry is now never blocked (dry run: active blocks inside the entry)
+             * @description Scanner blocks released because the entry is now never blocked (dry run: active blocks inside the entry). Always 0 with fleet: the blocks are released in the background within seconds.
              */
             released_blocks: number;
         };
@@ -7196,13 +7196,14 @@ export interface components {
             settings: components["schemas"]["FleetSettingsBody"];
         };
         FleetShareBody: {
+            /** @description Object ID; always allow_list for the scanner allow list */
             id: string;
             /** @description Instance IDs; only with mode selected */
             instances: string[] | null;
             /** @enum {string} */
-            kind: "certificate" | "dns_credential" | "access_list" | "notify_channel";
+            kind: "certificate" | "dns_credential" | "access_list" | "notify_channel" | "allow_list";
             /**
-             * @description none: shared with no instance; all: with every instance (also instances added later); selected: with the instances listed
+             * @description none: shared with no instance; all: with every instance (also instances added later); selected: with the instances listed. Notification channels and the scanner allow list default to all, the others to none.
              * @enum {string}
              */
             mode: "none" | "all" | "selected";
@@ -16140,7 +16141,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                kind: "certificate" | "dns_credential" | "access_list" | "notify_channel";
+                kind: "certificate" | "dns_credential" | "access_list" | "notify_channel" | "allow_list";
                 id: string;
             };
             cookie?: never;
@@ -16175,7 +16176,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                kind: "certificate" | "dns_credential" | "access_list" | "notify_channel";
+                kind: "certificate" | "dns_credential" | "access_list" | "notify_channel" | "allow_list";
                 id: string;
             };
             cookie?: never;

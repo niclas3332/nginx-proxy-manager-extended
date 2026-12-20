@@ -401,6 +401,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		errs.SetHosts(startState)
 		scan.SetHosts(startState) // the never-block set must be there before the first access log line
 	}
+	// The fleet allow list (controller) or its copy (managed instance) is part of the never-block set from the start,
+	// so Load releases the blocks inside it. This runs on this goroutine before SetOnSettingsSaved below and before
+	// anything else uses the scanner (onSettings is still nil here); the fleet's own hooks are set in newFleet, after it.
+	if list, err := fleet.AllowAtStart(ctx, fleetstore.NewRepo(st, now)); err != nil {
+		log.Error("fleet: the shared scanner allow list cannot be read; it applies after the next sync", "error", err)
+	} else if len(list) > 0 {
+		scan.SetSharedAllow(list)
+	}
 	if err := scan.Load(ctx); errors.Is(err, scanner.ErrBlockDir) {
 		log.Error("scanner: blocks are not applied (check NPME_RUN_DIR)", "dir", blockDir, "error", err)
 	} else if err != nil {
@@ -434,6 +442,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 	})
 	fleetSvc := newFleet(ctx, fleetDeps{
 		store: st, identity: fleetIdentity, tokens: tokens, audit: auditLog, notify: notifySvc, proxy: svc, certs: certsSvc,
+		scanner:   scan,
 		adminHost: api.Deps{Proxy: svc, Certs: certsSvc, Now: now}.AdminHostDomain,
 		health:    newFleetHealth(dataDir, cfg.Apps, ctl, certsSvc, up, now, log).Report,
 		now:       now, log: log,
@@ -753,9 +762,11 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		Backups:  backupSvc,
 		History:  histSvc,
 		Fleet:    fleetSvc,
-		LoginIPs: loginIPs,
-		Now:      now,
-		Log:      log,
+		// the fleet entries of the scanner allow list (fleet list on a controller, the copy on a managed instance)
+		AllowSources: fleetSvc.AllowSources,
+		LoginIPs:     loginIPs,
+		Now:          now,
+		Log:          log,
 
 		ProxyHints: proxyHints,
 

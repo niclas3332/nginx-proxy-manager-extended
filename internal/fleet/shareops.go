@@ -69,7 +69,7 @@ type ShareView struct {
 
 // defaultMode is the mode of an object without a share row.
 func defaultMode(kind string) string {
-	if kind == KindChannel {
+	if kind == KindChannel || kind == KindAllowList {
 		return ShareAll
 	}
 	return ShareNone
@@ -86,6 +86,8 @@ func skipLabel(kind string) string {
 		return "Access list"
 	case KindChannel:
 		return "Channel"
+	case KindAllowList:
+		return "Allow list"
 	}
 	return ""
 }

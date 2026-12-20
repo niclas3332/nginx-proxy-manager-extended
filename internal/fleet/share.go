@@ -44,6 +44,7 @@ const (
 	KindCertificate   = fleetapply.KindCertificate
 	KindDNSCredential = fleetapply.KindDNSCredential
 	KindAccessList    = fleetapply.KindAccessList
+	KindAllowList     = fleetapply.KindAllowList
 )
 
 // Share modes (fleet_shares.mode).
@@ -54,11 +55,11 @@ const (
 )
 
 // SharedWith reports whether the object of kind is shared with the instance. Without a row notification channels
-// are shared with every instance and everything else with none; none shares with nobody, all with every instance,
-// selected with the listed ones.
+// and the scanner allow list are shared with every instance and everything else with none; none shares with nobody,
+// all with every instance, selected with the listed ones.
 func SharedWith(s *fleetstore.Share, kind, instanceID string) bool {
 	if s == nil {
-		return kind == KindChannel
+		return kind == KindChannel || kind == KindAllowList
 	}
 	switch s.Mode {
 	case ShareAll:
@@ -157,7 +158,8 @@ type SharedACL struct {
 
 // ShareSet is what the controller shares. It holds secrets (channel secrets, push keys, private keys, DNS values,
 // password hashes) and travels only inside the fleet SSH connection. VAPIDPrivate is the controller's VAPID private
-// key (base64url raw); webpush channel copies sign with it.
+// key (base64url raw); webpush channel copies sign with it. Allow is the fleet allow list of the scanner (nil = not
+// shared with this instance, or unchanged in an update).
 type ShareSet struct {
 	Channels     []SharedChannel `json:"channels"`
 	Rules        []SharedRule    `json:"rules"`
@@ -166,6 +168,7 @@ type ShareSet struct {
 	DNS          []SharedDNS     `json:"dns"`
 	Certs        []SharedCert    `json:"certs"`
 	ACLs         []SharedACL     `json:"acls"`
+	Allow        *SharedAllow    `json:"allow,omitempty"`
 }
 
 // CopyState is one copy an instance holds: kind, controller ID and the hash of the copied content. UsedBy lists the
@@ -456,6 +459,9 @@ func (s *shareSource) Snapshot(ctx context.Context, instanceID string) (ShareSet
 			return ShareSet{}, err
 		}
 	}
+	if set.Allow, err = s.allow(ctx, instanceID, rows[KindAllowList]); err != nil {
+		return ShareSet{}, err
+	}
 	s.pruneRows(ctx, rows)
 	return set, nil
 }
@@ -670,6 +676,9 @@ func diffShares(set ShareSet, state []CopyState) (ShareSet, []CopyRef) {
 			out.ACLs = append(out.ACLs, a)
 		}
 	}
+	if set.Allow != nil && differs(KindAllowList, AllowListObject, set.Allow.Hash) {
+		out.Allow = set.Allow
+	}
 	var del []CopyRef
 	for _, c := range state {
 		if ref := (CopyRef{Kind: c.Kind, OriginID: c.OriginID}); !want[ref] {
@@ -737,7 +746,8 @@ func (c *Controller) Reconcile(ctx context.Context, instanceID string) error {
 		return err
 	}
 	changed, del := diffShares(set, state.Copies)
-	if len(changed.Channels)+len(changed.Subs)+len(changed.Rules)+len(changed.DNS)+len(changed.Certs)+len(changed.ACLs)+len(del) > 0 {
+	if len(changed.Channels)+len(changed.Subs)+len(changed.Rules)+len(changed.DNS)+len(changed.Certs)+len(changed.ACLs)+len(del) > 0 ||
+		changed.Allow != nil {
 		body, err := json.Marshal(sharesUpdate{Set: changed, Delete: del})
 		if err != nil {
 			return err
@@ -822,7 +832,10 @@ type ShareApplierOptions struct {
 	Proxy  *proxy.Service // nil: access list copies are not handled (and no host uses a copy)
 	// HostIDs maps host keys (HostKeyOf) to the IDs of the local hosts (see HostIDsFunc); nil = no hosts.
 	HostIDs func(ctx context.Context) (map[string]string, error)
-	Log     *slog.Logger
+	// Allow gets the entries of the allow list copy after every change (nil when the copy is gone); the server sets
+	// scanner.SetSharedAllow. nil = none.
+	Allow func(cidrs []string)
+	Log   *slog.Logger
 }
 
 // ShareApplier keeps the copies of the controller's notification channels, rules, push subscriptions,
@@ -835,7 +848,11 @@ type ShareApplier struct {
 	stateMu  sync.Mutex
 	selfName func(ctx context.Context) string
 	selfID   func() string
+	ctrlName func() string
 	skipped  []string // of the last Apply
+
+	allowMu   sync.Mutex
+	allowCopy *allowCopyDoc // the allow list copy in memory (Member.Load reads it); nil = none
 }
 
 var fleetActor = proxy.Actor{Principal: systemActor, IP: "fleet"}
@@ -1091,6 +1108,11 @@ func (a *ShareApplier) State(ctx context.Context) ([]CopyState, []string, error)
 		for _, c := range m[kind] {
 			out = append(out, CopyState{Kind: kind, OriginID: c.OriginID, Hash: c.Hash, UsedBy: l.used(kind, c.LocalID)})
 		}
+	}
+	if cp, ok, err := a.readAllowCopy(ctx); err != nil {
+		return nil, nil, err
+	} else if ok {
+		out = append(out, CopyState{Kind: KindAllowList, OriginID: AllowListObject, Hash: cp.Hash})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Kind != out[j].Kind {
@@ -1636,7 +1658,8 @@ func (r *applyRun) deleteOther(ctx context.Context, ref CopyRef, cp fleetstore.C
 // subscriptions, channels, access lists, certificates, DNS credentials); items that hit a name conflict are tried
 // once more after the deletes. An item the instance cannot take (validation, name conflict, nginx rejecting it, rule
 // hosts or channels missing) is skipped and listed by State. A retry after an error converges: committed items are
-// not sent again.
+// not sent again. The allow list copy has no fleet_copies row: it is stored in kv fleet.allow_list_copy (an invalid
+// list is skipped and the old copy stays) and handed to ShareApplierOptions.Allow.
 func (a *ShareApplier) Apply(ctx context.Context, set ShareSet, del []CopyRef) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -1652,6 +1675,13 @@ func (a *ShareApplier) Apply(ctx context.Context, set ShareSet, del []CopyRef) e
 	if err := r.upserts(ctx); err != nil {
 		return err
 	}
+	for _, ref := range del {
+		if ref.Kind == KindAllowList {
+			if err := a.deleteAllow(ctx); err != nil {
+				return fmt.Errorf("delete the allow list copy: %w", err)
+			}
+		}
+	}
 	for _, kind := range []string{KindRule, KindSubscription, KindChannel, KindAccessList, KindCertificate, KindDNSCredential} {
 		for _, ref := range del {
 			if ref.Kind != kind {
@@ -1665,6 +1695,15 @@ func (a *ShareApplier) Apply(ctx context.Context, set ShareSet, del []CopyRef) e
 	if r.retry {
 		if err := r.upserts(ctx); err != nil {
 			return err
+		}
+	}
+	if set.Allow != nil {
+		skip, err := a.applyAllow(ctx, *set.Allow)
+		if err != nil {
+			return fmt.Errorf("store the allow list copy: %w", err)
+		}
+		if skip != "" {
+			r.skipped = append(r.skipped, skip)
 		}
 	}
 	a.stateMu.Lock()
