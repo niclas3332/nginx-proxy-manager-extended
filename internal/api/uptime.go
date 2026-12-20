@@ -184,7 +184,7 @@ type uptimeMonitorInputBody struct {
 	Passive          *uptimePassiveInputBody `json:"passive,omitempty" doc:"Type passive only; omitted: the defaults"`
 	Traffic          *uptimeTrafficBody      `json:"traffic,omitempty" doc:"Type traffic only; omitted: the defaults"`
 	CheckFrom        *uptimeCheckFromInput   `json:"check_from,omitempty" doc:"Where the checks run (fleet controller only). Omitted: this instance. Not for passive, traffic and default checks."`
-	DownRule         string                  `json:"down_rule,omitempty" enum:"any,majority,all" doc:"With several locations: down when any, a majority or all (default) of the locations with a result are down. Locations that are offline or have no recent result are ignored; when none is left the state is unknown."`
+	DownRule         string                  `json:"down_rule,omitempty" enum:"any,majority,all" doc:"With several locations: down when any, a majority or all (default) of the locations with a result are down. Locations that are offline or have no recent result are ignored; when none is left the state is unknown (a down monitor stays down until a location reports up)."`
 }
 
 type uptimeCheckFromInput struct {
@@ -257,7 +257,7 @@ type uptimeMonitorBody struct {
 	PassiveWindow  *uptimePassiveWindowBody `json:"passive_window,omitempty" doc:"Traffic in the current window (passive monitors only)"`
 	CheckFrom      uptimeCheckFromBody      `json:"check_from"`
 	DownRule       string                   `json:"down_rule" enum:"any,majority,all"`
-	Locations      []uptimeLocationBody     `json:"locations" doc:"State per location while check_from is not local (held in memory: empty after a restart until results arrive); empty otherwise"`
+	Locations      []uptimeLocationBody     `json:"locations" doc:"State per location while check_from is not local (held in memory: unknown after a restart and pending after a resume until results arrive); empty otherwise"`
 	CreatedAt      time.Time                `json:"created_at"`
 	UpdatedAt      time.Time                `json:"updated_at"`
 }
@@ -623,6 +623,9 @@ func monitorResponse(v uptime.MonitorView, names fleetNames) uptimeMonitorBody {
 			b.CheckFrom.Instances = append(b.CheckFrom.Instances, id)
 			b.CheckFrom.InstanceNames = append(b.CheckFrom.InstanceNames, name)
 		}
+	}
+	if b.CheckFrom.Mode == uptime.CheckSelected && len(b.CheckFrom.Instances) == 0 {
+		b.CheckFrom.Mode = uptime.CheckLocal // no listed instance exists any more: this instance checks
 	}
 	b.Locations = make([]uptimeLocationBody, 0, len(v.Locations))
 	for _, l := range v.Locations {

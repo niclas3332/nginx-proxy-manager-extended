@@ -13570,7 +13570,7 @@ components:
           format: int64
           type: integer
         locations:
-          description: "State per location while check_from is not local (held in memory: empty after a restart until results arrive); empty otherwise"
+          description: "State per location while check_from is not local (held in memory: unknown after a restart and pending after a resume until results arrive); empty otherwise"
           items:
             $ref: "#/components/schemas/UptimeLocationBody"
           type:
@@ -13692,7 +13692,7 @@ components:
           $ref: "#/components/schemas/UptimeCheckFromInput"
           description: "Where the checks run (fleet controller only). Omitted: this instance. Not for passive, traffic and default checks."
         down_rule:
-          description: "With several locations: down when any, a majority or all (default) of the locations with a result are down. Locations that are offline or have no recent result are ignored; when none is left the state is unknown."
+          description: "With several locations: down when any, a majority or all (default) of the locations with a result are down. Locations that are offline or have no recent result are ignored; when none is left the state is unknown (a down monitor stays down until a location reports up)."
           enum:
             - any
             - majority

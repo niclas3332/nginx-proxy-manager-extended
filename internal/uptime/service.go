@@ -369,9 +369,6 @@ func (m Monitor) clone() Monitor {
 		v := *m.HTTP
 		v.Headers = slices.Clone(v.Headers)
 		c.HTTP = &v
-	}
-	c.CheckFrom.Instances = slices.Clone(m.CheckFrom.Instances)
-	switch {
 	case m.TCP != nil:
 		v := *m.TCP
 		c.TCP = &v
@@ -388,6 +385,7 @@ func (m Monitor) clone() Monitor {
 		v := *m.Traffic
 		c.Traffic = &v
 	}
+	c.CheckFrom.Instances = slices.Clone(m.CheckFrom.Instances)
 	return c
 }
 

@@ -11789,7 +11789,7 @@ export interface components {
              * @description Response time of the last check in ms; -1 without one
              */
             last_ms: number;
-            /** @description State per location while check_from is not local (held in memory: empty after a restart until results arrive); empty otherwise */
+            /** @description State per location while check_from is not local (held in memory: unknown after a restart and pending after a resume until results arrive); empty otherwise */
             locations: components["schemas"]["UptimeLocationBody"][] | null;
             /** @description Empty for your own monitors; http, tcp or passive for the default checks of a host, which cannot be deleted (pause them to opt out). Their name, type, host_id, http.url, http.host_header, http.verify_tls, http.follow_redirects and tcp follow the host and cannot be changed. */
             managed: string;
@@ -11840,7 +11840,7 @@ export interface components {
             /** @description Where the checks run (fleet controller only). Omitted: this instance. Not for passive, traffic and default checks. */
             check_from?: components["schemas"]["UptimeCheckFromInput"];
             /**
-             * @description With several locations: down when any, a majority or all (default) of the locations with a result are down. Locations that are offline or have no recent result are ignored; when none is left the state is unknown.
+             * @description With several locations: down when any, a majority or all (default) of the locations with a result are down. Locations that are offline or have no recent result are ignored; when none is left the state is unknown (a down monitor stays down until a location reports up).
              * @enum {string}
              */
             down_rule?: "any" | "majority" | "all";

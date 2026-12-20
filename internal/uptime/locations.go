@@ -194,7 +194,7 @@ func (s *scheduler) syncLocs(e *entry, fresh State, now time.Time) (lost bool) {
 	}
 	ids := s.locIDs(e.m)
 	if e.locs == nil {
-		e.locs = map[string]*locState{}
+		e.locs, e.locsSince = map[string]*locState{}, now
 	}
 	for id, l := range e.locs {
 		if !slices.Contains(ids, id) {
@@ -214,6 +214,18 @@ func (s *scheduler) syncLocs(e *entry, fresh State, now time.Time) (lost bool) {
 	}
 	e.locOrder = ids
 	return lost
+}
+
+// resetLocs sets every location of e pending without a result (pause and resume): nothing from before is
+// evaluated. s.mu is held.
+func (s *scheduler) resetLocs(e *entry, now time.Time) {
+	if e.locs == nil {
+		return
+	}
+	for id := range e.locs {
+		e.locs[id] = newLocState(StatePending, now)
+	}
+	e.locsSince = now
 }
 
 // setUnknown sets a location unknown (offline, stale or gone); it reports whether it was up or down.
@@ -296,6 +308,9 @@ func (s *scheduler) setLocations(fn func() []LocationInstance) {
 // updates the locations of every monitor when it changed. It calls the probes hook when the set of ready instances
 // changed.
 func (s *scheduler) refreshLocations() {
+	// one refresh at a time, so an older read of the list never overwrites a newer one
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
 	var list []LocationInstance
 	if fn := s.locFn.Load(); fn != nil {
 		list = (*fn)()
@@ -389,7 +404,8 @@ func (s *scheduler) reportRemote(instanceID string, rs []RemoteResult) {
 		if at.IsZero() || at.After(now) {
 			at = now
 		}
-		if !l.last.Time.IsZero() && at.Before(l.last.Time) {
+		// a resent or older result, or one already stale when it arrives, is dropped
+		if (!l.last.Time.IsZero() && !at.After(l.last.Time)) || now.Sub(at) > staleAfter(e.m) {
 			continue
 		}
 		o := Outcome{OK: r.OK && !r.Unknown, Unknown: r.Unknown, MS: max(r.MS, -1), StatusCode: r.StatusCode,

@@ -43,8 +43,9 @@ type entry struct {
 
 	// Monitors that check from several locations (memory only): the state per location ID and the order of the
 	// locations. nil for a monitor that checks from this instance only.
-	locs     map[string]*locState
-	locOrder []string
+	locs      map[string]*locState
+	locOrder  []string
+	locsSince time.Time // when the location table was (re)built: load, first sync, pause, resume
 }
 
 func (e *entry) paused() bool { return !e.m.Enabled || e.hostDisabled }
@@ -86,6 +87,7 @@ type scheduler struct {
 
 	// Locations (checks from several instances). locFn lists the instances; it is read without s.mu by
 	// refreshLocations. The cache below is under mu.
+	refreshMu sync.Mutex // serialises refreshLocations; taken before mu, never under it
 	locFn     atomic.Pointer[func() []LocationInstance]
 	onProbes  atomic.Pointer[func()]
 	locList   []LocationInstance // remote instances in list order
@@ -280,12 +282,14 @@ func (s *scheduler) applyPause(e *entry, now time.Time) {
 		}
 		e.st, e.cause = monitorState{State: StatePaused, Since: now}, ""
 		e.syncState()
+		s.resetLocs(e, now)
 		r.Monitor = e.m
 		s.queue(r)
 	case !e.paused() && e.st.State == StatePaused:
 		e.st = monitorState{State: StatePending, Since: now}
 		e.next, e.grid = s.firstRun(now, e.m.Interval), time.Time{}
 		e.syncState()
+		s.resetLocs(e, now) // nothing from before the pause is evaluated: pending until fresh results arrive
 		s.queue(record{Monitor: e.m, Paused: true})
 	}
 }
@@ -414,10 +418,12 @@ func (s *scheduler) check(ctx context.Context, e *entry, m Monitor) {
 }
 
 // tickRemote is the interval tick of a monitor that checks from other instances only: one evaluation of the
-// location states. While no location has a result yet (after a start or a change), the state stays. s.mu is held.
+// location states. While no location has a result yet (after a start, a change or a resume), the state stays for
+// the stale window (2 × interval + timeout + 30 s); after it the monitor is unknown (a down monitor stays down).
+// s.mu is held.
 func (s *scheduler) tickRemote(e *entry, now time.Time) {
 	o := s.evaluate(e)
-	if o.Unknown && !e.anySeen() {
+	if o.Unknown && !e.anySeen() && now.Sub(e.locsSince) <= staleAfter(e.m) {
 		return
 	}
 	s.apply(e, o, now)
