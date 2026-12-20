@@ -136,6 +136,14 @@ func TestFleetProxyUploadStreams(t *testing.T) {
 // rebuilds f.handler; it returns the instance ID. Everything stops at the end of the test.
 func startProxiedInstance(ctx context.Context, t *testing.T, f *fixture, api http.Handler) string {
 	t.Helper()
+	id, _ := startStoppableInstance(ctx, t, f, api)
+	return id
+}
+
+// startStoppableInstance is startProxiedInstance that also returns stop: it stops the managed instance (its fleet
+// connections close) and its fleet socket (the controller's reconnects are refused), as when the instance goes away.
+func startStoppableInstance(ctx context.Context, t *testing.T, f *fixture, api http.Handler) (string, func()) {
+	t.Helper()
 	tmp := httptest.NewTLSServer(http.NotFoundHandler())
 	client := tmp.Client()
 	tmp.Close()
@@ -157,6 +165,7 @@ func startProxiedInstance(ctx context.Context, t *testing.T, f *fixture, api htt
 	mran := make(chan struct{})
 	go func() { m.Run(mctx); close(mran) }()
 	t.Cleanup(func() { mstop(); <-mran })
+	stop := func() { mstop(); <-mran; srv.Close() }
 
 	crepo := fleetstore.NewRepo(f.deps.Store, nil)
 	if err := crepo.SetRole(ctx, fleet.RoleController); err != nil {
@@ -180,5 +189,5 @@ func startProxiedInstance(ctx context.Context, t *testing.T, f *fixture, api htt
 	waitFor(t, "instance connected", func() bool { _, _, ok, _ := ctrl.Lookup(inst.ID); return ok })
 	f.deps.Fleet = fleet.NewService(fleet.ServiceOptions{Repo: crepo, Identity: ckey, Controller: ctrl})
 	f.handler, _ = New(f.deps)
-	return inst.ID
+	return inst.ID, stop
 }
