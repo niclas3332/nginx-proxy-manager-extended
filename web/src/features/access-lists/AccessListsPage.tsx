@@ -1,4 +1,4 @@
-import { KeyRound, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
+import { KeyRound, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -11,8 +11,15 @@ import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import { useHosts, type Host } from "../hosts/api";
-import { useAccessLists, useDeleteAccessList, type AccessList } from "./api";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { InstanceProvider, instancePath, useInstancePath } from "../fleet/instance";
+import { InstanceGroupSelect, InstanceRows, useGroupedByInstance, useReadOnlyInstances } from "../fleet/listUtil";
+import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
+import { NewOnInstanceButton } from "../fleet/RunsOn";
+import { hostsQuery, type Host } from "../hosts/api";
+import { accessListsQuery, useDeleteAccessList, type AccessList } from "./api";
+
+type Row = Tagged<AccessList>;
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -26,13 +33,13 @@ function summary(a: AccessList): string {
   return "Empty: lets everyone in";
 }
 
-function UsedBy({ hosts }: { hosts: Host[] | undefined }) {
+function UsedBy({ hosts }: { hosts: Tagged<Host>[] | undefined }) {
   if (!hosts) return <span className="text-xs text-muted">–</span>;
   if (hosts.length === 0) return <span className="text-xs text-muted">Not used</span>;
   return (
     <span className="flex flex-wrap gap-x-2 gap-y-0.5">
       {hosts.map((h) => (
-        <Link key={h.id} to={`/hosts/${h.id}`} className="relative z-10 text-[13px] text-accent underline-offset-2 hover:underline">
+        <Link key={rowKey(h)} to={instancePath(h._instance, `/hosts/${h.id}`)} className="relative z-10 text-[13px] text-accent underline-offset-2 hover:underline">
           {h.name}
         </Link>
       ))}
@@ -40,26 +47,64 @@ function UsedBy({ hosts }: { hosts: Host[] | undefined }) {
   );
 }
 
-export function AccessListsPage() {
+/** Open / delete menu of a row; reads the rights of the row's instance (it sits inside its InstanceProvider). */
+function RowMenu({ list, readOnly, onDelete }: { list: AccessList; readOnly: boolean; onDelete: () => void }) {
   const can = useCan();
   const navigate = useNavigate();
-  const lists = useAccessLists();
-  const hosts = useHosts();
-  const del = useDeleteAccessList();
-  const [deleting, setDeleting] = useState<AccessList | null>(null);
-  const write = can("hosts:write");
-  const remove = can("hosts:delete");
-  const usersOf = (id: string) => hosts.data?.filter((h) => h.access_list_id === id);
-  const deletingUsers = deleting ? usersOf(deleting.id) : undefined;
-
-  const addButton = write && (
-    <Button asChild>
-      <Link to="/access-lists/new">
-        <Plus aria-hidden />
-        Add access list
-      </Link>
-    </Button>
+  const path = useInstancePath();
+  const write = !readOnly && can("hosts:write");
+  const remove = !readOnly && can("hosts:delete");
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" className="relative z-10 size-8" aria-label={`Actions for ${list.name}`}>
+          <MoreHorizontal aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onSelect={() => navigate(path(`/access-lists/${list.id}`))}>
+          <Pencil aria-hidden />
+          {write ? "Edit" : "Open"}
+        </DropdownMenuItem>
+        {remove && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem destructive onSelect={onDelete}>
+              <Trash2 aria-hidden />
+              Delete
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
+}
+
+export function AccessListsPage() {
+  const can = useCan();
+  const fleet = useFleetInstances();
+  const selection = useSelection();
+  const { query: lists, instances } = useMergedList({
+    op: "list-access-lists",
+    local: accessListsQuery,
+    pick: (b) => (b as { access_lists?: AccessList[] | null }).access_lists ?? [],
+  });
+  const { query: hosts } = useMergedList({
+    op: "list-hosts",
+    local: hostsQuery,
+    pick: (b) => (b as { hosts?: Host[] | null }).hosts ?? [],
+  });
+  const readOnlyInstances = useReadOnlyInstances(instances);
+  const grouped = useGroupedByInstance();
+  const showInstance = fleet.isController && selection.value === "all";
+  // The dialog sits outside the row providers, so it gets the instance of the list it deletes.
+  const [deleting, setDeleting] = useState<Row | null>(null);
+  const del = useDeleteAccessList(deleting ? deleting._instance : null);
+  const usersOf = (a: Row) => hosts.data?.filter((h) => h._instance === a._instance && h.access_list_id === a.id);
+  const deletingUsers = deleting ? usersOf(deleting) : undefined;
+  const columns = 4 + (showInstance ? 1 : 0) + 1;
+
+  const addButton = can("hosts:write") && <NewOnInstanceButton to="/access-lists/new" label="Add access list" />;
 
   return (
     <>
@@ -68,6 +113,12 @@ export function AccessListsPage() {
         description="Protect hosts with a username and password, or let in only certain IP addresses. Pick a list on any host."
         actions={addButton}
       />
+      <InstanceBanners instances={instances} what="access lists" />
+      {fleet.isController && (
+        <div className="mb-4 flex justify-end">
+          <InstanceGroupSelect />
+        </div>
+      )}
       <QueryState
         query={lists}
         empty={
@@ -84,6 +135,7 @@ export function AccessListsPage() {
             <THead>
               <tr>
                 <TH>Name</TH>
+                {showInstance && <TH>Instance</TH>}
                 <TH className="hidden sm:table-cell">Logins</TH>
                 <TH className="hidden sm:table-cell">IP rules</TH>
                 <TH>Used by</TH>
@@ -93,15 +145,20 @@ export function AccessListsPage() {
               </tr>
             </THead>
             <TBody>
-              {[...list]
-                .sort((a, b) => a.name.localeCompare(b.name))
-                .map((a) => {
+              <InstanceRows
+                items={[...list].sort((a, b) => a.name.localeCompare(b.name) || a._instanceName.localeCompare(b._instanceName))}
+                grouped={grouped}
+                colSpan={columns}
+                row={(a) => {
                   const users = a.users?.length ?? 0;
                   const rules = a.rules?.length ?? 0;
                   return (
-                    <TR key={a.id} className="relative">
+                    <TR key={rowKey(a)} className="relative">
                       <TD className="max-w-40 sm:max-w-64">
-                        <Link to={`/access-lists/${a.id}`} className="block truncate font-medium text-ink after:absolute after:inset-0 hover:underline">
+                        <Link
+                          to={instancePath(a._instance, `/access-lists/${a.id}`)}
+                          className="block truncate font-medium text-ink after:absolute after:inset-0 hover:underline"
+                        >
                           {a.name}
                         </Link>
                         <span className="mt-1 block text-xs text-muted">
@@ -112,38 +169,25 @@ export function AccessListsPage() {
                           </span>
                         </span>
                       </TD>
+                      {showInstance && (
+                        <TD className="max-w-28 sm:max-w-40">
+                          <span className="block truncate text-[13px]">{a._instanceName}</span>
+                        </TD>
+                      )}
                       <TD className="hidden text-[13px] tabular-nums sm:table-cell">{users || <span className="text-muted">–</span>}</TD>
                       <TD className="hidden text-[13px] tabular-nums sm:table-cell">{rules || <span className="text-muted">–</span>}</TD>
                       <TD className="max-w-40 sm:max-w-72">
-                        <UsedBy hosts={usersOf(a.id)} />
+                        <UsedBy hosts={usersOf(a)} />
                       </TD>
                       <TD className="w-10 pr-2 text-right">
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon" className="relative z-10 size-8" aria-label={`Actions for ${a.name}`}>
-                              <MoreHorizontal aria-hidden />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            <DropdownMenuItem onSelect={() => navigate(`/access-lists/${a.id}`)}>
-                              <Pencil aria-hidden />
-                              {write ? "Edit" : "Open"}
-                            </DropdownMenuItem>
-                            {remove && (
-                              <>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem destructive onSelect={() => setDeleting(a)}>
-                                  <Trash2 aria-hidden />
-                                  Delete
-                                </DropdownMenuItem>
-                              </>
-                            )}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                        <InstanceProvider value={a._instance}>
+                          <RowMenu list={a} readOnly={readOnlyInstances.has(a._instance ?? "local")} onDelete={() => setDeleting(a)} />
+                        </InstanceProvider>
                       </TD>
                     </TR>
                   );
-                })}
+                }}
+              />
             </TBody>
           </Table>
         )}

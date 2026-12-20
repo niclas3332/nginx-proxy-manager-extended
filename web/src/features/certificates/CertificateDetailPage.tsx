@@ -15,6 +15,7 @@ import { cn } from "../../lib/cn";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { useInstancePath, useListPath } from "../fleet/instance";
 import { useDNSCredentials } from "../dns-credentials/api";
 import { CheckBadge } from "../dns-credentials/CredentialCheck";
 import { useHosts, type Host } from "../hosts/api";
@@ -115,12 +116,13 @@ function StatusNotice({ cert, now }: { cert: Certificate; now: number }) {
 }
 
 function UsedBy({ hosts }: { hosts: Host[] | undefined }) {
+  const path = useInstancePath();
   if (!hosts) return <span className="text-muted">–</span>;
   if (hosts.length === 0) return <span className="text-muted">No host uses it</span>;
   return (
     <span className="flex flex-wrap gap-x-3 gap-y-0.5">
       {hosts.map((h) => (
-        <Link key={h.id} to={`/hosts/${h.id}`} className="text-accent underline-offset-2 hover:underline">
+        <Link key={h.id} to={path(`/hosts/${h.id}`)} className="text-accent underline-offset-2 hover:underline">
           {h.name}
           {h.kind === "admin" && " (admin UI)"}
         </Link>
@@ -136,6 +138,7 @@ const challengeText: Record<string, string> = {
 
 function Details({ cert, now }: { cert: Certificate; now: number }) {
   const navigate = useNavigate();
+  const listPath = useListPath();
   const can = useCan();
   const hosts = useHosts();
   const creds = useDNSCredentials();
@@ -201,7 +204,7 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
           onConfirm={async () => {
             await del.mutateAsync(cert.id);
             toast({ title: "Certificate deleted", description: cert.name });
-            navigate("/certificates", { replace: true });
+            navigate(listPath("/certificates"), { replace: true });
           }}
         />
       )}
@@ -232,7 +235,7 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
             <p className="mt-0.5 text-[13px] text-muted">
               {cred.check.checked_at ? `Tested ${formatDateTime(cred.check.checked_at)}. ` : ""}
               Choose a working DNS credential under Edit below, or fix the values on the{" "}
-              <Link to="/dns-credentials" className="text-accent underline-offset-2 hover:underline">
+              <Link to={listPath("/dns-credentials")} className="text-accent underline-offset-2 hover:underline">
                 DNS credentials
               </Link>{" "}
               page and test it again.
@@ -271,7 +274,7 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
                 <Row label="DNS credential">
                   {cred ? (
                     <span className="inline-flex flex-wrap items-center gap-2">
-                      <Link to="/dns-credentials" className="text-accent underline-offset-2 hover:underline">
+                      <Link to={listPath("/dns-credentials")} className="text-accent underline-offset-2 hover:underline">
                         {cred.name}
                       </Link>
                       <CheckBadge check={cred.check} />
@@ -325,6 +328,7 @@ function Details({ cert, now }: { cert: Certificate; now: number }) {
 /** /certificates/:id: state, validity, details, renew, delete and the edit form. Polls while an order runs. */
 export function CertificateDetailPage() {
   const { id = "" } = useParams();
+  const listPath = useListPath();
   const cert = useCertificate(id);
   if (cert.error instanceof ApiError && cert.error.status === 404) {
     return (
@@ -336,7 +340,7 @@ export function CertificateDetailPage() {
           description="It may have been deleted. The certificates page shows all certificates."
           action={
             <Button asChild variant="secondary">
-              <Link to="/certificates">Back to certificates</Link>
+              <Link to={listPath("/certificates")}>Back to certificates</Link>
             </Button>
           }
         />

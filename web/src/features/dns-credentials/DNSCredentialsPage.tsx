@@ -11,19 +11,23 @@ import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { toast } from "../../components/ui/toast";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import { useCertificateList, type Certificate } from "../certificates/api";
-import { useDeleteDNSCredential, useDNSCredentials, useDNSProviders, type DNSCredential } from "./api";
+import { certificatesQuery, type Certificate } from "../certificates/api";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { InstanceProvider, instancePath } from "../fleet/instance";
+import { InstanceGroupSelect, InstanceRows, useGroupedByInstance, useReadOnlyInstances } from "../fleet/listUtil";
+import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
+import { dnsCredentialsQuery, useDeleteDNSCredential, useDNSProviders, type DNSCredential } from "./api";
 import { CheckBadge, CheckSummary, TestCredentialDialog } from "./CredentialCheck";
 import { DNSCredentialDialog } from "./DNSCredentialDialog";
 import { MoveCertificatesDialog } from "./MoveCertificatesDialog";
 
-function UsedBy({ certs }: { certs: Certificate[] | undefined }) {
+function UsedBy({ certs }: { certs: Tagged<Certificate>[] | undefined }) {
   if (!certs) return <span className="text-xs text-muted">–</span>;
   if (certs.length === 0) return <span className="text-xs text-muted">Not used</span>;
   return (
     <span className="flex flex-wrap gap-x-2 gap-y-0.5">
       {certs.map((c) => (
-        <Link key={c.id} to={`/certificates/${c.id}`} className="relative z-10 text-[13px] text-accent underline-offset-2 hover:underline">
+        <Link key={rowKey(c)} to={instancePath(c._instance, `/certificates/${c.id}`)} className="relative z-10 text-[13px] text-accent underline-offset-2 hover:underline">
           {c.name}
         </Link>
       ))}
@@ -45,22 +49,115 @@ function FieldList({ fields }: { fields: string[] }) {
   );
 }
 
+type Row = Tagged<DNSCredential>;
+
+/** The cells of a row that depend on the rights; rendered inside the row's InstanceProvider. */
+function RowActions({
+  credential,
+  readOnly,
+  canMove,
+  onEdit,
+  onTest,
+  onMove,
+  onDelete,
+}: {
+  credential: DNSCredential;
+  readOnly: boolean;
+  canMove: boolean;
+  onEdit: () => void;
+  onTest: () => void;
+  onMove: () => void;
+  onDelete: () => void;
+}) {
+  const can = useCan();
+  const write = !readOnly && can("certs:write", "*");
+  const remove = !readOnly && can("certs:delete", "*");
+  if (!write && !remove) return null;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" className="relative z-10 size-8" aria-label={`Actions for ${credential.name}`}>
+          <MoreHorizontal aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {write && (
+          <DropdownMenuItem onSelect={onEdit}>
+            <Pencil aria-hidden />
+            Edit
+          </DropdownMenuItem>
+        )}
+        {write && (
+          <DropdownMenuItem onSelect={onTest}>
+            <FlaskConical aria-hidden />
+            Test
+          </DropdownMenuItem>
+        )}
+        {write && canMove && (
+          <DropdownMenuItem onSelect={onMove}>
+            <ArrowRightLeft aria-hidden />
+            Move certificates…
+          </DropdownMenuItem>
+        )}
+        {remove && (
+          <>
+            {write && <DropdownMenuSeparator />}
+            <DropdownMenuItem destructive onSelect={onDelete}>
+              <Trash2 aria-hidden />
+              Delete
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** The name; a button that opens the edit dialog when the caller may write on the row's instance. */
+function NameCell({ credential, readOnly, onEdit }: { credential: DNSCredential; readOnly: boolean; onEdit: () => void }) {
+  const can = useCan();
+  if (!readOnly && can("certs:write", "*")) {
+    return (
+      <button type="button" onClick={onEdit} className="block max-w-full truncate text-left font-medium after:absolute after:inset-0 hover:underline">
+        {credential.name}
+      </button>
+    );
+  }
+  return <span className="block truncate font-medium">{credential.name}</span>;
+}
+
 export function DNSCredentialsPage() {
   const can = useCan();
-  const creds = useDNSCredentials();
+  const fleet = useFleetInstances();
+  const selection = useSelection();
+  const { query: creds, instances } = useMergedList({
+    op: "list-dns-credentials",
+    local: dnsCredentialsQuery,
+    pick: (b) => (b as { dns_credentials?: DNSCredential[] | null }).dns_credentials ?? [],
+  });
+  const { query: certs } = useMergedList({
+    op: "list-certificates",
+    local: certificatesQuery,
+    pick: (b) => (b as { certificates?: Certificate[] | null }).certificates ?? [],
+  });
   const providers = useDNSProviders();
-  const certs = useCertificateList();
-  const del = useDeleteDNSCredential();
-  const [editing, setEditing] = useState<DNSCredential | "new" | null>(null);
-  const [deleting, setDeleting] = useState<DNSCredential | null>(null);
-  const [testing, setTesting] = useState<DNSCredential | null>(null);
-  const [moving, setMoving] = useState<DNSCredential | null>(null);
+  const readOnlyInstances = useReadOnlyInstances(instances);
+  const grouped = useGroupedByInstance();
+  const showInstance = fleet.isController && selection.value === "all";
+  // The dialogs sit outside the row providers, so they get the instance of the credential they act on.
+  const [editing, setEditing] = useState<Row | "new" | null>(null);
+  const [deleting, setDeleting] = useState<Row | null>(null);
+  const [testing, setTesting] = useState<Row | null>(null);
+  const [moving, setMoving] = useState<Row | null>(null);
+  const del = useDeleteDNSCredential(deleting ? deleting._instance : null);
+  // Adding needs the right on this instance or (with another instance involved) on the fleet; the dialog asks where.
   const write = can("certs:write", "*");
-  const remove = can("certs:delete", "*");
   const providerName = (code: string) => providers.data?.find((p) => p.code === code)?.name ?? code;
-  const usersOf = (id: string) => certs.data?.filter((c) => c.dns_credential_id === id);
+  const usersOf = (c: Row) => certs.data?.filter((x) => x._instance === c._instance && x.dns_credential_id === c.id);
   // The newest stored version, so the dialog notices a change made elsewhere while it is open.
-  const editedCredential = editing === "new" || editing === null ? undefined : (creds.data?.find((c) => c.id === editing.id) ?? editing);
+  const latest = (c: Row) => creds.data?.find((x) => rowKey(x) === rowKey(c)) ?? c;
+  const editedCredential = editing === "new" || editing === null ? undefined : latest(editing);
+  const movingCredentials = moving ? (creds.data ?? []).filter((x) => x._instance === moving._instance) : [];
 
   const addButton = write && (
     <Button onClick={() => setEditing("new")}>
@@ -68,7 +165,8 @@ export function DNSCredentialsPage() {
       Add DNS credential
     </Button>
   );
-  const deletingUsers = deleting ? usersOf(deleting.id) : undefined;
+  const deletingUsers = deleting ? usersOf(deleting) : undefined;
+  const columns = 5 + (showInstance ? 1 : 0) + 1;
 
   return (
     <>
@@ -77,6 +175,12 @@ export function DNSCredentialsPage() {
         description="Logins for your DNS provider. With one, npme can get certificates through the DNS challenge: for wildcard domains (*.example.com) and for servers that are not reachable from the internet."
         actions={addButton}
       />
+      <InstanceBanners instances={instances} what="DNS credentials" />
+      {fleet.isController && (
+        <div className="mb-4 flex justify-end">
+          <InstanceGroupSelect />
+        </div>
+      )}
       <QueryState
         query={creds}
         empty={
@@ -93,6 +197,7 @@ export function DNSCredentialsPage() {
             <THead>
               <tr>
                 <TH>Name</TH>
+                {showInstance && <TH>Instance</TH>}
                 <TH className="hidden sm:table-cell">Provider</TH>
                 <TH>Status</TH>
                 <TH className="hidden md:table-cell">Settings stored</TH>
@@ -103,99 +208,76 @@ export function DNSCredentialsPage() {
               </tr>
             </THead>
             <TBody>
-              {[...list]
-                .sort((a, b) => a.name.localeCompare(b.name))
-                .map((c) => (
-                  <TR key={c.id} className="relative">
-                    <TD className="max-w-48 sm:max-w-60">
-                      {write ? (
-                        <button
-                          type="button"
-                          onClick={() => setEditing(c)}
-                          className="block max-w-full truncate text-left font-medium after:absolute after:inset-0 hover:underline"
-                        >
-                          {c.name}
-                        </button>
-                      ) : (
-                        <span className="block truncate font-medium">{c.name}</span>
-                      )}
-                      <span className="mt-0.5 block truncate text-xs text-muted sm:hidden">{providerName(c.provider)}</span>
-                    </TD>
-                    <TD className="hidden sm:table-cell">{providerName(c.provider)}</TD>
-                    <TD className="max-w-64">
-                      <span className="lg:hidden">
-                        <CheckBadge check={c.check} />
-                      </span>
-                      <span className="hidden lg:block">
-                        <CheckSummary check={c.check} />
-                      </span>
-                    </TD>
-                    <TD className="hidden md:table-cell">
-                      <FieldList fields={c.fields ?? []} />
-                    </TD>
-                    <TD className="hidden sm:table-cell">
-                      <UsedBy certs={usersOf(c.id)} />
-                    </TD>
-                    <TD className="w-10 pr-2 text-right">
-                      {(write || remove) && (
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon" className="relative z-10 size-8" aria-label={`Actions for ${c.name}`}>
-                              <MoreHorizontal aria-hidden />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end">
-                            {write && (
-                              <DropdownMenuItem onSelect={() => setEditing(c)}>
-                                <Pencil aria-hidden />
-                                Edit
-                              </DropdownMenuItem>
-                            )}
-                            {write && (
-                              <DropdownMenuItem onSelect={() => setTesting(c)}>
-                                <FlaskConical aria-hidden />
-                                Test
-                              </DropdownMenuItem>
-                            )}
-                            {write && (usersOf(c.id)?.length ?? 0) > 0 && (
-                              <DropdownMenuItem onSelect={() => setMoving(c)}>
-                                <ArrowRightLeft aria-hidden />
-                                Move certificates…
-                              </DropdownMenuItem>
-                            )}
-                            {remove && (
-                              <>
-                                {write && <DropdownMenuSeparator />}
-                                <DropdownMenuItem destructive onSelect={() => setDeleting(c)}>
-                                  <Trash2 aria-hidden />
-                                  Delete
-                                </DropdownMenuItem>
-                              </>
-                            )}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      )}
-                    </TD>
-                  </TR>
-                ))}
+              <InstanceRows
+                items={[...list].sort((a, b) => a.name.localeCompare(b.name) || a._instanceName.localeCompare(b._instanceName))}
+                grouped={grouped}
+                colSpan={columns}
+                row={(c) => {
+                  const readOnly = readOnlyInstances.has(c._instance ?? "local");
+                  const users = usersOf(c);
+                  return (
+                    <TR key={rowKey(c)} className="relative">
+                      <InstanceProvider value={c._instance}>
+                        <TD className="max-w-48 sm:max-w-60">
+                          <NameCell credential={c} readOnly={readOnly} onEdit={() => setEditing(c)} />
+                          <span className="mt-0.5 block truncate text-xs text-muted sm:hidden">{providerName(c.provider)}</span>
+                        </TD>
+                        {showInstance && (
+                          <TD className="max-w-28 sm:max-w-40">
+                            <span className="block truncate text-[13px]">{c._instanceName}</span>
+                          </TD>
+                        )}
+                        <TD className="hidden sm:table-cell">{providerName(c.provider)}</TD>
+                        <TD className="max-w-64">
+                          <span className="lg:hidden">
+                            <CheckBadge check={c.check} />
+                          </span>
+                          <span className="hidden lg:block">
+                            <CheckSummary check={c.check} />
+                          </span>
+                        </TD>
+                        <TD className="hidden md:table-cell">
+                          <FieldList fields={c.fields ?? []} />
+                        </TD>
+                        <TD className="hidden sm:table-cell">
+                          <UsedBy certs={users} />
+                        </TD>
+                        <TD className="w-10 pr-2 text-right">
+                          <RowActions
+                            credential={c}
+                            readOnly={readOnly}
+                            canMove={(users?.length ?? 0) > 0}
+                            onEdit={() => setEditing(c)}
+                            onTest={() => setTesting(c)}
+                            onMove={() => setMoving(c)}
+                            onDelete={() => setDeleting(c)}
+                          />
+                        </TD>
+                      </InstanceProvider>
+                    </TR>
+                  );
+                }}
+              />
             </TBody>
           </Table>
         )}
       </QueryState>
 
-      <DNSCredentialDialog
-        open={editing !== null}
-        onOpenChange={(o) => !o && setEditing(null)}
-        credential={editedCredential}
-      />
-      <TestCredentialDialog credential={testing} onOpenChange={(o) => !o && setTesting(null)} />
-      <MoveCertificatesDialog
-        credential={moving}
-        certs={(moving && usersOf(moving.id)) || []}
-        credentials={creds.data ?? []}
-        providerName={providerName}
-        onOpenChange={(o) => !o && setMoving(null)}
-      />
+      <InstanceProvider value={editing === null || editing === "new" ? null : editing._instance}>
+        <DNSCredentialDialog open={editing !== null} onOpenChange={(o) => !o && setEditing(null)} credential={editedCredential} pickInstance />
+      </InstanceProvider>
+      <InstanceProvider value={testing ? testing._instance : null}>
+        <TestCredentialDialog credential={testing} onOpenChange={(o) => !o && setTesting(null)} />
+      </InstanceProvider>
+      <InstanceProvider value={moving ? moving._instance : null}>
+        <MoveCertificatesDialog
+          credential={moving}
+          certs={(moving && usersOf(moving)) || []}
+          credentials={movingCredentials}
+          providerName={providerName}
+          onOpenChange={(o) => !o && setMoving(null)}
+        />
+      </InstanceProvider>
       <ConfirmDialog
         open={deleting !== null}
         onOpenChange={(o) => {
@@ -208,7 +290,7 @@ export function DNSCredentialsPage() {
         description={
           deletingUsers && deletingUsers.length > 0
             ? `Used by ${deletingUsers.map((c) => c.name).join(", ")}. Move these certificates to another credential first (Move certificates… in the menu of this row).`
-            : "No certificate uses it. The stored values are deleted; this cannot be undone."
+            : `No certificate uses it. The stored values${deleting?._instance ? ` on ${deleting._instanceName}` : ""} are deleted; this cannot be undone.`
         }
         confirmLabel="Delete DNS credential"
         destructive

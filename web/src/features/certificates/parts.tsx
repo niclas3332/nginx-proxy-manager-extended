@@ -2,6 +2,7 @@ import { ArrowLeft, LoaderCircle } from "lucide-react";
 import { Link } from "react-router";
 import { Badge, type BadgeTone } from "../../components/ui/badge";
 import { certState, type Certificate, type CertState } from "../../lib/certs";
+import { useListPath } from "../fleet/instance";
 
 export const stateMeta: Record<CertState, { tone: BadgeTone; label: string }> = {
   valid: { tone: "ok", label: "Valid" },
@@ -38,8 +39,9 @@ export function SourceLabel({ cert }: { cert: Certificate }) {
 }
 
 export function BackToCertificates() {
+  const listPath = useListPath();
   return (
-    <Link to="/certificates" className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink">
+    <Link to={listPath("/certificates")} className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink">
       <ArrowLeft className="size-4" aria-hidden />
       Certificates
     </Link>

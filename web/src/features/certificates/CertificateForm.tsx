@@ -16,6 +16,7 @@ import { cn } from "../../lib/cn";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
 import { DNSCredentialDialog } from "../dns-credentials/DNSCredentialDialog";
 import { useDNSCredentials, useDNSProviders } from "../dns-credentials/api";
 import { credentialOptions } from "../dns-credentials/options";
@@ -262,6 +263,7 @@ export function CertificateForm({
   readOnly?: boolean;
 }) {
   const can = useCan();
+  const inst = useInstance();
   const id = cert?.id;
   const form = useForm<Values>({ defaultValues: toForm(cert, source), shouldFocusError: false });
   const [domains, challenge, upload] = useWatch({ control: form.control, name: ["domains", "challenge", "upload"] });
@@ -296,7 +298,7 @@ export function CertificateForm({
         setCheckedFor(null);
         setPending(dryRun ? "check" : "save");
         try {
-          const r = await saveCertificate(toBody(v, source), id, dryRun);
+          const r = await saveCertificate(toBody(v, source), id, dryRun, inst);
           if (dryRun) setCheckedFor(fingerprint(v));
           else {
             // The saved version is the new start; the stored PEM and key are not kept in the form.

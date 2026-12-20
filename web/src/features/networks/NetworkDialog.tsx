@@ -13,6 +13,8 @@ import { describeCIDR } from "../../lib/cidr";
 import { fieldErrors } from "../../lib/problem";
 import { savedButNotLoaded, useDryRunSave } from "../../lib/useDryRunSave";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
+import { useInstance } from "../fleet/instance";
+import { RunsOnBody } from "../fleet/listUtil";
 import { saveNetwork, type Network, type NetworkInput } from "./api";
 
 type Values = { name: string; cidrs: string[] };
@@ -55,9 +57,10 @@ const toValues = (n?: Network): Values => ({ name: n?.name ?? "", cidrs: n?.cidr
 
 function NetworkForm({ network, readOnly, onDone }: { network?: Network; readOnly: boolean; onDone: () => void }) {
   const id = network?.id;
+  const inst = useInstance();
   const form = useForm<Values>({ defaultValues: toValues(network) });
   const cidrs = useWatch({ control: form.control, name: "cidrs" });
-  const send = useCallback((body: NetworkInput, dryRun: boolean) => saveNetwork(body, id, dryRun), [id]);
+  const send = useCallback((body: NetworkInput, dryRun: boolean) => saveNetwork(body, id, dryRun, inst), [id, inst]);
   const save = useDryRunSave(send);
   const guard = useStaleGuard(form, network?.updated_at, () => toValues(network), save.pending);
   const placed = useMemo(() => (save.problem ? placeErrors(save.problem, form.getValues()) : null), [save.problem, form]);
@@ -148,7 +151,11 @@ export function NetworkDialog({
         description="A named list of address ranges, like your office or home network. Hosts set to “Custom” can allow it with one tick."
       >
         {/* Remount per opened object; a background refetch of the same object does not reset the form. */}
-        {open && <NetworkForm key={network?.id ?? "new"} network={network} readOnly={readOnly} onDone={() => onOpenChange(false)} />}
+        {open && (
+          <RunsOnBody create={!network}>
+            <NetworkForm key={network?.id ?? "new"} network={network} readOnly={readOnly} onDone={() => onOpenChange(false)} />
+          </RunsOnBody>
+        )}
       </DialogContent>
     </Dialog>
   );

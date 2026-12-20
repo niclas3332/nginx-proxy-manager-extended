@@ -5,6 +5,7 @@ import { PageHeader } from "../../components/PageHeader";
 import { Button } from "../../components/ui/button";
 import { RadioCards } from "../../components/ui/radio-cards";
 import { toast } from "../../components/ui/toast";
+import { useInstancePath, useListPath } from "../fleet/instance";
 import { CertificateForm, type Source } from "./CertificateForm";
 import { BackToCertificates } from "./parts";
 
@@ -25,6 +26,8 @@ const sources = [
 
 export function CertificateNewPage() {
   const navigate = useNavigate();
+  const path = useInstancePath();
+  const listPath = useListPath();
   const [source, setSource] = useState<Source>("acme");
   return (
     <div className="max-w-3xl">
@@ -36,12 +39,12 @@ export function CertificateNewPage() {
         source={source}
         cancel={
           <Button asChild variant="secondary">
-            <Link to="/certificates">Cancel</Link>
+            <Link to={listPath("/certificates")}>Cancel</Link>
           </Button>
         }
         onSaved={(c) => {
           toast({ title: source === "acme" ? "Certificate ordered" : "Certificate uploaded", description: c.name });
-          navigate(`/certificates/${c.id}`, { replace: true });
+          navigate(path(`/certificates/${c.id}`), { replace: true });
         }}
       />
     </div>

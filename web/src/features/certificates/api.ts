@@ -13,10 +13,6 @@ export type CertificateChange = components["schemas"]["CertificateChangeOutputBo
 /** Orders run in the background: while one is pending, the lists poll until it is valid or failed. */
 const pollMs = 5000;
 
-function invalidate() {
-  return queryClient.invalidateQueries({ queryKey: qk.certificates });
-}
-
 const pendingPoll = (q: { state: { data?: Certificate[] } }) => (q.state.data?.some((c) => c.status === "pending") ? pollMs : false);
 
 /** The certificate list of this instance (the local part of a merged list). */
@@ -42,10 +38,11 @@ export function useCertificateList(enabled = true) {
 
 /** One certificate; polls every 5 s while its order is pending. */
 export function useCertificate(id: string) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.certificate(id),
+    queryKey: ikey(inst, qk.certificate(id)),
     queryFn: async (): Promise<Certificate> =>
-      unwrap(await api.GET("/api/v1/certificates/{id}", { params: { path: { id } } })).certificate,
+      unwrap(await clientFor(inst).GET("/api/v1/certificates/{id}", { params: { path: { id } } })).certificate,
     // A deleted certificate (404) stops the polling even though the last data said pending.
     refetchInterval: (q) =>
       q.state.data?.status === "pending" && !(q.state.error instanceof ApiError && q.state.error.status === 404) ? pollMs : false,
@@ -73,19 +70,22 @@ export async function saveCertificate(
 
 /** Orders the ACME certificate again now (status pending). 422 not_renewable for uploads, 503 issuance_busy. */
 export function useRenewCertificate() {
+  const inst = useInstance();
   return useMutation({
     mutationFn: async (id: string) =>
-      unwrap(await api.POST("/api/v1/certificates/{id}/renew", { params: { path: { id } } })).certificate,
-    onSettled: invalidate,
+      unwrap(await clientFor(inst).POST("/api/v1/certificates/{id}/renew", { params: { path: { id } } })).certificate,
+    onSettled: () => invalidateFor(inst, qk.certificates),
   });
 }
 
-/** DELETE; answers 409 in_use while a host uses the certificate. */
-export function useDeleteCertificate() {
+/** DELETE; answers 409 in_use while a host uses the certificate. The instance is the one of the surrounding provider unless given. */
+export function useDeleteCertificate(instance?: InstanceRef) {
+  const ctx = useInstance();
+  const inst = instance === undefined ? ctx : instance;
   return useMutation({
-    mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/certificates/{id}", { params: { path: { id } } })),
+    mutationFn: async (id: string) => unwrap(await clientFor(inst).DELETE("/api/v1/certificates/{id}", { params: { path: { id } } })),
     // The open detail page must not refetch the deleted certificate (404) before it navigates away.
-    onSuccess: (_, id) => queryClient.removeQueries({ queryKey: qk.certificate(id) }),
-    onSettled: invalidate,
+    onSuccess: (_, id) => queryClient.removeQueries({ queryKey: ikey(inst, qk.certificate(id)) }),
+    onSettled: () => invalidateFor(inst, qk.certificates),
   });
 }

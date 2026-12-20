@@ -1,4 +1,4 @@
-import { MoreHorizontal, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { MoreHorizontal, ShieldCheck, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -15,10 +15,17 @@ import { cn } from "../../lib/cn";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import { useDNSCredentials } from "../dns-credentials/api";
-import { useHosts } from "../hosts/api";
-import { useCertificateList, useDeleteCertificate } from "./api";
+import { dnsCredentialsQuery, type DNSCredential } from "../dns-credentials/api";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { InstanceProvider, instancePath, useSelection } from "../fleet/instance";
+import { InstanceGroupSelect, InstanceRows, useGroupedByInstance, useReadOnlyInstances } from "../fleet/listUtil";
+import { rowKey, useFleetInstances, useMergedList, type Tagged } from "../fleet/lists";
+import { NewOnInstanceButton } from "../fleet/RunsOn";
+import { hostsQuery, type Host } from "../hosts/api";
+import { certificatesQuery, useDeleteCertificate } from "./api";
 import { CertStateBadge, SourceLabel } from "./parts";
+
+type Row = Tagged<Certificate>;
 
 /** Problems first (failed, expired, expiring), then pending, then valid; by name within a group. */
 const order = { failed: 0, expired: 1, expiring: 2, pending: 3, valid: 4 };
@@ -46,27 +53,61 @@ function Expires({ cert, now }: { cert: Certificate; now: number }) {
   );
 }
 
+/** Delete menu of a row; reads the rights of the row's instance (it sits inside its InstanceProvider). */
+function RowMenu({ cert, readOnly, deletable, onDelete }: { cert: Certificate; readOnly: boolean; deletable: boolean; onDelete: () => void }) {
+  const can = useCan();
+  if (readOnly || !deletable || !can("certs:delete")) return null;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" className="relative z-10 size-8" aria-label={`Actions for ${cert.name}`}>
+          <MoreHorizontal aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem destructive onSelect={onDelete}>
+          <Trash2 aria-hidden />
+          Delete
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function CertificatesPage() {
   const can = useCan();
-  const certs = useCertificateList();
-  const hosts = useHosts();
-  const creds = useDNSCredentials();
-  const del = useDeleteCertificate();
-  const [deleting, setDeleting] = useState<Certificate | null>(null);
-  const remove = can("certs:delete");
+  const fleet = useFleetInstances();
+  const selection = useSelection();
+  const { query: certs, instances } = useMergedList({
+    op: "list-certificates",
+    local: certificatesQuery,
+    pick: (b) => (b as { certificates?: Certificate[] | null }).certificates ?? [],
+  });
+  const { query: hosts } = useMergedList({
+    op: "list-hosts",
+    local: hostsQuery,
+    pick: (b) => (b as { hosts?: Host[] | null }).hosts ?? [],
+  });
+  const { query: creds } = useMergedList({
+    op: "list-dns-credentials",
+    local: dnsCredentialsQuery,
+    pick: (b) => (b as { dns_credentials?: DNSCredential[] | null }).dns_credentials ?? [],
+  });
+  const readOnlyInstances = useReadOnlyInstances(instances);
+  const grouped = useGroupedByInstance();
+  const showInstance = fleet.isController && selection.value === "all";
+  // The dialog sits outside the row providers, so it gets the instance of the certificate it deletes.
+  const [deleting, setDeleting] = useState<Row | null>(null);
+  const del = useDeleteCertificate(deleting ? deleting._instance : null);
   const now = certs.dataUpdatedAt;
-  // Hints that need the host and credential lists; while they load (or without permission) nothing is shown.
-  const unused = (c: Certificate) => hosts.data !== undefined && !hosts.data.some((h) => h.certificate_id === c.id);
-  const badLogin = (c: Certificate) =>
-    c.source === "acme" && c.challenge === "dns" ? creds.data?.find((d) => d.id === c.dns_credential_id && d.check.state === "invalid") : undefined;
-  const addButton = can("certs:write") && (
-    <Button asChild>
-      <Link to="/certificates/new">
-        <Plus aria-hidden />
-        Add certificate
-      </Link>
-    </Button>
-  );
+  // Hints that need the host and credential lists (of the same instance); while they load (or without permission) nothing is shown.
+  const unused = (c: Row) => hosts.data !== undefined && !hosts.data.some((h) => h._instance === c._instance && h.certificate_id === c.id);
+  const badLogin = (c: Row) =>
+    c.source === "acme" && c.challenge === "dns"
+      ? creds.data?.find((d) => d._instance === c._instance && d.id === c.dns_credential_id && d.check.state === "invalid")
+      : undefined;
+  const addButton = can("certs:write") && <NewOnInstanceButton to="/certificates/new" label="Add certificate" />;
+  const columns = 5 + (showInstance ? 1 : 0) + 1;
 
   return (
     <>
@@ -75,6 +116,12 @@ export function CertificatesPage() {
         description="HTTPS certificates for your hosts. npme orders Let's Encrypt certificates and renews them about 30 days before they expire."
         actions={addButton}
       />
+      <InstanceBanners instances={instances} what="certificates" />
+      {fleet.isController && (
+        <div className="mb-4 flex justify-end">
+          <InstanceGroupSelect />
+        </div>
+      )}
       <QueryState
         query={certs}
         empty={
@@ -91,25 +138,31 @@ export function CertificatesPage() {
             <THead>
               <tr>
                 <TH>Name</TH>
+                {showInstance && <TH>Instance</TH>}
                 <TH>State</TH>
                 <TH className="hidden md:table-cell">Source</TH>
                 <TH className="hidden lg:table-cell">Issuer</TH>
                 <TH className="hidden sm:table-cell">Expires</TH>
                 <TH className="hidden xl:table-cell">Last error</TH>
-                {remove && (
-                  <TH>
-                    <span className="sr-only">Actions</span>
-                  </TH>
-                )}
+                <TH>
+                  <span className="sr-only">Actions</span>
+                </TH>
               </tr>
             </THead>
             <TBody>
-              {[...list]
-                .sort((a, b) => order[certState(a, now)] - order[certState(b, now)] || a.name.localeCompare(b.name))
-                .map((c) => (
-                  <TR key={c.id} className="relative">
+              <InstanceRows
+                items={[...list].sort(
+                  (a, b) =>
+                    order[certState(a, now)] - order[certState(b, now)] ||
+                    a.name.localeCompare(b.name) ||
+                    a._instanceName.localeCompare(b._instanceName),
+                )}
+                grouped={grouped}
+                colSpan={columns}
+                row={(c) => (
+                  <TR key={rowKey(c)} className="relative">
                     <TD className="max-w-44 sm:max-w-64">
-                      <Link to={`/certificates/${c.id}`} className="block truncate font-medium after:absolute after:inset-0 hover:underline">
+                      <Link to={instancePath(c._instance, `/certificates/${c.id}`)} className="block truncate font-medium after:absolute after:inset-0 hover:underline">
                         {c.name}
                       </Link>
                       <Domains domains={c.domains ?? []} />
@@ -119,6 +172,11 @@ export function CertificatesPage() {
                         </span>
                       )}
                     </TD>
+                    {showInstance && (
+                      <TD className="max-w-28 sm:max-w-40">
+                        <span className="block truncate text-[13px]">{c._instanceName}</span>
+                      </TD>
+                    )}
                     <TD>
                       <span className="flex flex-wrap items-center gap-1">
                         <CertStateBadge cert={c} now={now} />
@@ -156,27 +214,14 @@ export function CertificatesPage() {
                         <span className="text-xs text-muted">–</span>
                       )}
                     </TD>
-                    {remove && (
-                      <TD className="w-10 pr-2 text-right">
-                        {unused(c) && (
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button variant="ghost" size="icon" className="relative z-10 size-8" aria-label={`Actions for ${c.name}`}>
-                                <MoreHorizontal aria-hidden />
-                              </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
-                              <DropdownMenuItem destructive onSelect={() => setDeleting(c)}>
-                                <Trash2 aria-hidden />
-                                Delete
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        )}
-                      </TD>
-                    )}
+                    <TD className="w-10 pr-2 text-right">
+                      <InstanceProvider value={c._instance}>
+                        <RowMenu cert={c} readOnly={readOnlyInstances.has(c._instance ?? "local")} deletable={unused(c)} onDelete={() => setDeleting(c)} />
+                      </InstanceProvider>
+                    </TD>
                   </TR>
-                ))}
+                )}
+              />
             </TBody>
           </Table>
         )}
@@ -190,7 +235,7 @@ export function CertificatesPage() {
           }
         }}
         title={`Delete certificate "${deleting?.name ?? ""}"?`}
-        description="No host uses it. The certificate and its key are deleted; this cannot be undone."
+        description={`No host uses it. The certificate and its key are deleted${deleting?._instance ? ` on ${deleting._instanceName}` : ""}; this cannot be undone.`}
         confirmLabel="Delete certificate"
         destructive
         pending={del.isPending}

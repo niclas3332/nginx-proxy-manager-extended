@@ -1,19 +1,14 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery } from "@tanstack/react-query";
 import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
-import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
-import { ikey, useInstance } from "../fleet/instance";
+import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 
 export type DNSCredential = components["schemas"]["DnsCredentialBody"];
 export type DNSCredentialInput = components["schemas"]["DnsCredentialInputBody"];
 export type DNSCredentialChange = components["schemas"]["DnsCredentialChangeOutputBody"];
 export type DNSProvider = components["schemas"]["DnsProviderBody"];
 export type DNSField = components["schemas"]["DnsFieldBody"];
-
-function invalidate() {
-  return queryClient.invalidateQueries({ queryKey: qk.dnsCredentials });
-}
 
 export type DNSCredentialCheck = DNSCredential["check"];
 
@@ -22,6 +17,13 @@ function testPending(list: DNSCredential[] | undefined): boolean {
   const recent = Date.now() - 2 * 60_000;
   return (list ?? []).some((c) => c.check.state === "untested" && !c.check.error && Date.parse(c.updated_at) > recent);
 }
+
+/** The DNS credential list of this instance (the local part of a merged list). */
+export const dnsCredentialsQuery = queryOptions({
+  queryKey: qk.dnsCredentials,
+  queryFn: async (): Promise<DNSCredential[]> => unwrap(await api.GET("/api/v1/dns-credentials")).dns_credentials ?? [],
+  refetchInterval: (q) => (testPending(q.state.data) ? 5000 : false),
+});
 
 /** The DNS credentials of the current instance (InstanceProvider; this instance without one). */
 export function useDNSCredentials() {
@@ -35,15 +37,16 @@ export function useDNSCredentials() {
 
 /** Creates and removes a TXT record with the stored values (at most 10 per minute). A refused value is state invalid. */
 export function useTestDNSCredential() {
+  const inst = useInstance();
   return useMutation({
     mutationFn: async ({ id, domain }: { id: string; domain: string }): Promise<DNSCredentialCheck> =>
       unwrap(
-        await api.POST("/api/v1/dns-credentials/{id}/test", {
+        await clientFor(inst).POST("/api/v1/dns-credentials/{id}/test", {
           params: { path: { id } },
           body: domain.trim() ? { domain: domain.trim() } : {},
         }),
       ).check,
-    onSettled: invalidate,
+    onSettled: () => invalidateFor(inst, qk.dnsCredentials),
   });
 }
 
@@ -58,21 +61,29 @@ export function useDNSProviders() {
 }
 
 /**
- * Creates (id undefined) or updates a DNS credential. values replace all stored values; without values (update only)
- * the stored ones stay. The values are never cached and never come back from the API.
+ * Creates (id undefined) or updates a DNS credential on an instance (null = this one). values replace all stored
+ * values; without values (update only) the stored ones stay. The values are never cached and never come back from the API.
  */
-export async function saveDNSCredential(body: DNSCredentialInput, id: string | undefined): Promise<DNSCredentialChange> {
+export async function saveDNSCredential(
+  body: DNSCredentialInput,
+  id: string | undefined,
+  instance: InstanceRef = null,
+): Promise<DNSCredentialChange> {
+  const client = clientFor(instance);
   const res = id
-    ? unwrap(await api.PUT("/api/v1/dns-credentials/{id}", { params: { path: { id } }, body }))
-    : unwrap(await api.POST("/api/v1/dns-credentials", { body }));
-  await invalidate();
+    ? unwrap(await client.PUT("/api/v1/dns-credentials/{id}", { params: { path: { id } }, body }))
+    : unwrap(await client.POST("/api/v1/dns-credentials", { body }));
+  await invalidateFor(instance, qk.dnsCredentials);
   return res;
 }
 
-/** DELETE; answers 409 in_use while a certificate uses the credential. */
-export function useDeleteDNSCredential() {
+/** DELETE; answers 409 in_use while a certificate uses the credential. Instance as for useDeleteCertificate. */
+export function useDeleteDNSCredential(instance?: InstanceRef) {
+  const ctx = useInstance();
+  const inst = instance === undefined ? ctx : instance;
   return useMutation({
-    mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/dns-credentials/{id}", { params: { path: { id } } })),
-    onSettled: invalidate,
+    mutationFn: async (id: string) =>
+      unwrap(await clientFor(inst).DELETE("/api/v1/dns-credentials/{id}", { params: { path: { id } } })),
+    onSettled: () => invalidateFor(inst, qk.dnsCredentials),
   });
 }

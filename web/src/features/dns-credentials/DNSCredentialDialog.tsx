@@ -12,6 +12,8 @@ import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
+import { useInstance } from "../fleet/instance";
+import { RunsOnBody } from "../fleet/listUtil";
 import { saveDNSCredential, useDNSProviders, type DNSCredential, type DNSField, type DNSProvider } from "./api";
 import { ProviderPicker } from "./ProviderPicker";
 
@@ -115,6 +117,7 @@ function CredentialForm({
   onDone: (saved: DNSCredential) => void;
 }) {
   const id = credential?.id;
+  const inst = useInstance();
   const preset = !credential && providers.some((p) => p.code === presetProvider) ? presetProvider : undefined;
   const form = useForm<Values>({ defaultValues: preset ? { ...toValues(), provider: preset } : toValues(credential) });
   const [providerCode, replaceOn] = useWatch({ control: form.control, name: ["provider", "replace"] });
@@ -146,7 +149,7 @@ function CredentialForm({
     }
     setPending(true);
     try {
-      const r = await saveDNSCredential({ name: v.name.trim(), provider: v.provider, ...(replace ? { values } : {}) }, id);
+      const r = await saveDNSCredential({ name: v.name.trim(), provider: v.provider, ...(replace ? { values } : {}) }, id, inst);
       toast({ title: id ? "DNS credential saved" : "DNS credential added", description: r.dns_credential.name });
       onDone(r.dns_credential);
     } catch (e) {
@@ -289,9 +292,38 @@ function CredentialForm({
   );
 }
 
+function DialogForm({
+  credential,
+  provider,
+  onSaved,
+  onOpenChange,
+}: {
+  credential?: DNSCredential;
+  provider?: string;
+  onSaved?: (c: DNSCredential) => void;
+  onOpenChange: (o: boolean) => void;
+}) {
+  const providers = useDNSProviders();
+  if (providers.isPending) return <SkeletonRows />;
+  if (providers.isError) return <ProblemAlert problem={toProblem(providers.error)} />;
+  return (
+    <CredentialForm
+      credential={credential}
+      provider={provider}
+      providers={providers.data}
+      onDone={(c) => {
+        onSaved?.(c);
+        onOpenChange(false);
+      }}
+    />
+  );
+}
+
 /**
  * Add (credential undefined) or edit a DNS credential. onSaved gets the saved credential (the certificate form selects it).
  * provider (add only) preselects a provider code, e.g. the one the setup wizard asked for.
+ * pickInstance (list page only): a new credential asks "Runs on" on a controller with All selected; without it the
+ * dialog works on the instance of the surrounding InstanceProvider.
  * The values live only in this form; they are never cached and the API never returns them.
  */
 export function DNSCredentialDialog({
@@ -299,15 +331,16 @@ export function DNSCredentialDialog({
   onOpenChange,
   credential,
   provider,
+  pickInstance = false,
   onSaved,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   credential?: DNSCredential;
   provider?: string;
+  pickInstance?: boolean;
   onSaved?: (c: DNSCredential) => void;
 }) {
-  const providers = useDNSProviders();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
@@ -316,21 +349,12 @@ export function DNSCredentialDialog({
         className="max-w-lg"
       >
         {open &&
-          (providers.isPending ? (
-            <SkeletonRows />
-          ) : providers.isError ? (
-            <ProblemAlert problem={toProblem(providers.error)} />
+          (pickInstance && !credential ? (
+            <RunsOnBody create>
+              <DialogForm provider={provider} onSaved={onSaved} onOpenChange={onOpenChange} />
+            </RunsOnBody>
           ) : (
-            <CredentialForm
-              key={credential?.id ?? `new-${provider ?? ""}`}
-              credential={credential}
-              provider={provider}
-              providers={providers.data}
-              onDone={(c) => {
-                onSaved?.(c);
-                onOpenChange(false);
-              }}
-            />
+            <DialogForm key={credential?.id ?? `new-${provider ?? ""}`} credential={credential} provider={provider} onSaved={onSaved} onOpenChange={onOpenChange} />
           ))}
       </DialogContent>
     </Dialog>

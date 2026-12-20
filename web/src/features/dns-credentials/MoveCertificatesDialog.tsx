@@ -8,6 +8,7 @@ import { Select } from "../../components/ui/select";
 import { toast } from "../../components/ui/toast";
 import { toProblem } from "../../lib/problem";
 import { saveCertificate, type Certificate } from "../certificates/api";
+import { useInstance } from "../fleet/instance";
 import type { DNSCredential } from "./api";
 
 const stateText = { ok: "works", invalid: "does not work", untested: "not tested" } as const;
@@ -30,6 +31,7 @@ export function MoveCertificatesDialog({
   providerName: (code: string) => string;
   onOpenChange: (o: boolean) => void;
 }) {
+  const inst = useInstance();
   const [target, setTarget] = useState("");
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -66,6 +68,7 @@ export function MoveCertificatesDialog({
           },
           c.id,
           false,
+          inst,
         );
         moved++;
       }

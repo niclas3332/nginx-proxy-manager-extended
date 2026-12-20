@@ -21,6 +21,7 @@ import { cn } from "../../lib/cn";
 import { fieldErrors } from "../../lib/problem";
 import { savedButNotLoaded, useDryRunSave } from "../../lib/useDryRunSave";
 import { useCan } from "../auth/useMe";
+import { useInstance, useListPath } from "../fleet/instance";
 import { saveAccessList, useAccessList, type AccessList, type AccessListInput } from "./api";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 
@@ -134,12 +135,14 @@ const actionOptions = [
 
 function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boolean }) {
   const navigate = useNavigate();
+  const inst = useInstance();
+  const listPath = useListPath();
   const id = list?.id;
   const form = useForm<Values>({ defaultValues: toForm(list), shouldFocusError: false });
   const users = useFieldArray({ control: form.control, name: "users" });
   const rules = useFieldArray({ control: form.control, name: "rules" });
   const [userValues, ruleValues] = useWatch({ control: form.control, name: ["users", "rules"] });
-  const send = useCallback((body: AccessListInput, dryRun: boolean) => saveAccessList(body, id, dryRun), [id]);
+  const send = useCallback((body: AccessListInput, dryRun: boolean) => saveAccessList(body, id, dryRun, inst), [id, inst]);
   const save = useDryRunSave(send);
   const formRef = useRef<HTMLFormElement>(null);
   const alertRef = useRef<HTMLDivElement>(null);
@@ -380,7 +383,7 @@ function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boole
         <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center justify-end gap-2 border-t border-line bg-canvas/95 px-4 py-3 backdrop-blur sm:mx-0 sm:rounded-xl sm:border sm:bg-surface/95">
           <p className="mr-auto hidden text-[13px] text-muted sm:block">You see the nginx changes before anything is saved.</p>
           <Button asChild variant="secondary">
-            <Link to="/access-lists">Cancel</Link>
+            <Link to={listPath("/access-lists")}>Cancel</Link>
           </Button>
           <Button type="submit" pending={save.pending && save.diff === null}>
             Preview changes
@@ -399,10 +402,10 @@ function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boole
           save.confirm().then(
             (r) => {
               toast({ title: id ? "Access list saved" : "Access list created", description: r.access_list.name });
-              navigate("/access-lists");
+              navigate(listPath("/access-lists"));
             },
             (e) => {
-              if (savedButNotLoaded(e, "access list")) navigate("/access-lists");
+              if (savedButNotLoaded(e, "access list")) navigate(listPath("/access-lists"));
             },
           )
         }
@@ -412,8 +415,9 @@ function AccessListForm({ list, readOnly }: { list?: AccessList; readOnly: boole
 }
 
 function BackLink() {
+  const listPath = useListPath();
   return (
-    <Link to="/access-lists" className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink">
+    <Link to={listPath("/access-lists")} className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink">
       <ArrowLeft className="size-4" aria-hidden />
       Access lists
     </Link>
@@ -424,6 +428,7 @@ const description = "Asks visitors to log in, checks their address, or both. A h
 
 function EditAccessList({ id }: { id: string }) {
   const can = useCan();
+  const listPath = useListPath();
   const list = useAccessList(id);
   if (list.error instanceof ApiError && list.error.status === 404) {
     return (
@@ -435,7 +440,7 @@ function EditAccessList({ id }: { id: string }) {
           description="It may have been deleted. The access lists page shows all lists."
           action={
             <Button asChild variant="secondary">
-              <Link to="/access-lists">Back to access lists</Link>
+              <Link to={listPath("/access-lists")}>Back to access lists</Link>
             </Button>
           }
         />

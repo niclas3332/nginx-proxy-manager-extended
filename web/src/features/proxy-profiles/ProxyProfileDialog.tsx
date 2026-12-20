@@ -15,6 +15,8 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors } from "../../lib/problem";
 import { savedButNotLoaded, useDryRunSave } from "../../lib/useDryRunSave";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
+import { useInstance } from "../fleet/instance";
+import { RunsOnBody } from "../fleet/listUtil";
 import { saveProxyProfile, savedProfileNote, useProxyProfiles, type ProxyProfile, type ProxyProfileInput } from "./api";
 
 export const kindOptions = [
@@ -97,10 +99,11 @@ function SwitchRow({ label, help, checked, onChange }: { label: string; help: Re
 
 function ProfileForm({ profile, onDone }: { profile?: ProxyProfile; onDone: () => void }) {
   const id = profile?.id;
+  const inst = useInstance();
   const all = useProxyProfiles();
   const form = useForm<Values>({ defaultValues: toValues(profile) });
   const [kind, autoUpdate] = useWatch({ control: form.control, name: ["kind", "auto_update"] });
-  const send = useCallback((body: ProxyProfileInput, dryRun: boolean) => saveProxyProfile(body, id, dryRun), [id]);
+  const send = useCallback((body: ProxyProfileInput, dryRun: boolean) => saveProxyProfile(body, id, dryRun, inst), [id, inst]);
   const save = useDryRunSave(send);
   const guard = useStaleGuard(form, profile?.updated_at, () => toValues(profile), save.pending);
   const placed = useMemo(() => (save.problem ? placeErrors(save.problem, form.getValues()) : null), [save.problem, form]);
@@ -253,7 +256,11 @@ export function ProxyProfileDialog({
         description="Tells npme which proxy to trust for the visitor's real address."
       >
         {/* Remount per opened object; a background refetch of the same object does not reset the form. */}
-        {open && <ProfileForm key={profile?.id ?? "new"} profile={profile} onDone={() => onOpenChange(false)} />}
+        {open && (
+          <RunsOnBody create={!profile}>
+            <ProfileForm key={profile?.id ?? "new"} profile={profile} onDone={() => onOpenChange(false)} />
+          </RunsOnBody>
+        )}
       </DialogContent>
     </Dialog>
   );
