@@ -1192,6 +1192,7 @@ On the controller the web UI shows the data of all instances. A selector in the 
 - A cached list holds at most 8 MiB per instance; a larger answer is not stored (the old one stays, the line says "larger than 8 MiB").
 - Paged lists in the cache hold only the newest page per instance: Builds 200, active Blocked IPs 500, Error incidents 200. With All the page shows only these rows and says so; pick one instance to see older rows (the page then reads that instance with its own paging, the Blocked IPs history too).
 - Top lists with All are the sum of each instance's top list, not an exact top list over all instances.
+- Unique visitors with All are the sum of each instance's visitors: one person who visits several instances counts once per instance.
 - Live streams through the controller (Live analytics, app logs, build logs) count on the instance against its limit of 3 live streams per principal. All users of the controller act through the same fleet token, so they share these 3 streams per instance; a fourth is refused with `too_many_live_streams` (Live analytics names the instance and offers **Try again**).
 - Request bodies through the controller are limited to 1 MiB (uploads come later).
 - The MCP server stays local: its tools act on the instance they are called on.

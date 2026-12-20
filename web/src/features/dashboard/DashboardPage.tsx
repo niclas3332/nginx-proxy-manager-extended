@@ -608,7 +608,7 @@ function HostsCard({ canWrite }: { canWrite: boolean }) {
               action={
                 canWrite && (
                   <Button asChild size="sm">
-                    <Link to="/hosts/new">
+                    <Link to={instancePath(selectionRef(sel.value) ?? null, "/hosts/new")}>
                       <Plus aria-hidden />
                       Add host
                     </Link>

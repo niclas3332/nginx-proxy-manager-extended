@@ -337,7 +337,8 @@ function TokensView() {
 /** Tokens of one instance: the selected one, with All this instance (through the fleet proxy for another one). */
 export function TokensPage() {
   const sel = useSelection();
-  const ref = selectionRef(sel.value) ?? null;
+  // Wait for the instance list: an unchecked ?instance= must not reach the proxy.
+  const ref = sel.pending ? null : (selectionRef(sel.value) ?? null);
   return (
     <InstanceProvider value={ref}>
       <TokensView />

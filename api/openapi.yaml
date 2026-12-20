@@ -18615,6 +18615,7 @@ paths:
           schema:
             description: The {dimension} path parameter of get-analytics-top
             maxLength: 64
+            pattern: ^[a-z_]+$
             type: string
         - description: "Paging: a JSON object of instance ID (or local) to cursor; only the instances it names are asked"
           explode: false

@@ -119,9 +119,10 @@ export function useHostName(): (id: string) => string {
     return (id: string) => {
       if (id === "_") return DEFAULT_SERVER;
       const p = parseScopedId(id);
+      if (p.id === "_") return several && id.includes(":") ? `${DEFAULT_SERVER} · ${fleet.nameOf(p.instance)}` : DEFAULT_SERVER;
       return names.get(`${p.instance ?? "local"}:${p.id}`) ?? id;
     };
-  }, [hosts, several]);
+  }, [hosts, several, fleet]);
 }
 
 /** The host key of a row of a fleet: its host ID, with the instance in front for another instance. */

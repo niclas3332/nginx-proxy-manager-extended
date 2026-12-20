@@ -243,7 +243,8 @@ function ImportCard() {
 export function ConfigPage() {
   const sel = useSelection();
   const fleet = useFleetInstances();
-  const ref = selectionRef(sel.value) ?? null;
+  // Wait for the instance list: an unchecked ?instance= must not reach the proxy.
+  const ref = sel.pending ? null : (selectionRef(sel.value) ?? null);
   return (
     <>
       <PageHeader

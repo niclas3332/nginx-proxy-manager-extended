@@ -54,10 +54,10 @@ func copyAnswerHeaders(dst, src http.Header) (sse bool) {
 		}
 	}
 	dst.Set("Cache-Control", "no-store")
-	if mt == "text/event-stream" || mt == "text/csv" {
+	if err == nil && (mt == "text/event-stream" || mt == "text/csv") {
 		dst.Set("X-Accel-Buffering", "no")
 	}
-	return mt == "text/event-stream" && proxyTypes[mt]
+	return err == nil && mt == "text/event-stream" && proxyTypes[mt]
 }
 
 // fleetProxy forwards a request of a signed-in controller user to an instance of the fleet: the instance runs it

@@ -52,6 +52,23 @@ func TestFleetProxyCSRF(t *testing.T) {
 	}
 }
 
+// Path tricks must not reach the fleet settings of an instance: case, escaped slash and escaped letters.
+func TestFleetProxyPathTricks(t *testing.T) {
+	f := newFixture(t)
+	cookie := f.sessionCookie(t)
+	for _, rest := range []string{"FLEET", "Fleet/settings", "fleet%2Fsettings", "fl%65et", "fl%65et/settings", "./fleet", "x/../fleet"} {
+		p := "/api/v1/fleet/instances/i1/api/v1/" + rest
+		rec := f.do("PUT", p, `{}`, csrfHdr, cookie)
+		if rec.Code == 403 && decode(t, rec)["code"] == "fleet_chain_refused" {
+			continue
+		}
+		if rec.Code < 400 {
+			t.Fatalf("%s reached the instance: %d %s", rest, rec.Code, rec.Body)
+		}
+		t.Logf("%s: refused otherwise with %d", rest, rec.Code)
+	}
+}
+
 func TestFleetProxyRefusesFleetPrincipal(t *testing.T) {
 	f := newFixture(t)
 	p := authz.Principal{Kind: authz.PrincipalFleet, UserID: "u1", TokenID: "t1", Label: "ctl (alice)",

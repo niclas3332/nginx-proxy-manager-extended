@@ -47,7 +47,7 @@ function expiryTime(e: Expiry, date: string, now: number): Date | null | undefin
 
 // The API hints for these codes name request fields; the form says it in its own words next to the expiry field.
 const expiryErrors: Record<string, string> = {
-  expiry_required: "You are logged in with a token, so the new token needs an expiry.",
+  expiry_required: "The new token needs an expiry (tokens on another instance, or created with a token, cannot be unlimited).",
   expiry_exceeds_parent: "Pick an expiry no later than the expiry of the token you are logged in with.",
   expiry_in_past: "Pick a date in the future.",
 };
@@ -83,7 +83,9 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
   const inst = useInstance();
   const me = useMe().data;
   const own: Grant[] = me?.grants ?? [];
-  const viaToken = me?.kind === "token";
+  const remote = inst !== null;
+  // On another instance the creator is the fleet token there, so the new token needs an expiry as well.
+  const viaToken = me?.kind === "token" || remote;
   const presets = useTokenPresets();
   const scopes = useTokenScopes();
   const hosts = useHosts();
@@ -160,7 +162,9 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: CreatedToken) => void }
             help={
               until
                 ? `Stops working on ${formatDateTime(until.getTime())}.`
-                : viaToken
+                : remote
+                  ? "Tokens on another instance need an expiry."
+                  : viaToken
                   ? "You are logged in with a token, so the new token must expire, no later than your own."
                   : "The token works until you revoke it. An expiry limits the damage if it leaks."
             }

@@ -92,7 +92,7 @@ type fleetLiveInput struct {
 	query     url.Values
 	Operation string `path:"operation" maxLength:"64" doc:"A live operation, for example get-analytics-summary"`
 	Instance  string `query:"instance" maxLength:"100" doc:"all (default), local or an instance ID"`
-	Dimension string `query:"dimension" maxLength:"64" doc:"The {dimension} path parameter of get-analytics-top"`
+	Dimension string `query:"dimension" maxLength:"64" pattern:"^[a-z_]+$" doc:"The {dimension} path parameter of get-analytics-top"`
 	Cursors   string `query:"cursors" maxLength:"8192" doc:"Paging: a JSON object of instance ID (or local) to cursor; only the instances it names are asked"`
 }
 

@@ -158,7 +158,8 @@ export function SettingsPage() {
   const fleet = useFleetInstances();
   const sel = useSelection();
   // With All the settings are those of this instance; one instance selected: the cards work on it through the proxy.
-  const ref = selectionRef(sel.value) ?? null;
+  // Wait for the instance list: an unchecked ?instance= must not reach the proxy.
+  const ref = sel.pending ? null : (selectionRef(sel.value) ?? null);
   const inst = ref === null ? undefined : fleet.find(ref);
   // The wizard and the admin port need a login session (not an API token) and settings:write.
   const session = useMe().data?.kind === "session";
