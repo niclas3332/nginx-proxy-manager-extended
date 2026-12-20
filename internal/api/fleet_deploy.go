@@ -66,7 +66,10 @@ func deployToInstance(ctx context.Context, d Deps, w http.ResponseWriter, r *htt
 		writeDeployError(w, Err(http.StatusRequestEntityTooLarge, "body_too_large", lim.detail, lim.hint))
 		return
 	}
-	// the upload deadline of the local handler; an app with wait also waits for its deploy on the instance
+	// the upload deadline of the local handler. The write deadline only bounds the proxy's own answers (errors after
+	// a forward that failed late): an app with wait gets 600 s more, as the instance may answer only after its 540 s
+	// wait. copyFlushing sets its own deadline before each chunk of the instance's answer, and nothing bounds the
+	// wait for that answer here: nginx's proxy_read_timeout (600 s) and the instance's wait do.
 	rc := http.NewResponseController(w)
 	dl := time.Now().Add(lim.deadline)
 	_ = rc.SetReadDeadline(dl) // not supported by every writer (tests)
