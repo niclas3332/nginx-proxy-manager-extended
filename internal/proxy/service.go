@@ -128,9 +128,10 @@ type Service struct {
 	onApplied func(hosts.State)
 	ev        events.Publisher
 	// fleet hooks (fleet.go)
-	fleetMu     sync.RWMutex
-	managed     func(ctx context.Context, kind, id string) bool
-	deleteGuard func(ctx context.Context, kind, id string) error
+	fleetMu       sync.RWMutex
+	managed       func(ctx context.Context, kind, id string) bool
+	deleteGuard   func(ctx context.Context, kind, id string) error
+	onShareChange func()
 }
 
 // NewService: reserved are ports a stream host may not listen on, nor forward to on this machine (HTTP, HTTPS
@@ -807,6 +808,7 @@ func (s *Service) CreateAccessList(ctx context.Context, a Actor, al hosts.Access
 		}
 		return change{action: "access_list.created", kind: "access_list", id: al.ID, after: scrub(al)}, nil
 	})
+	s.shareChanged(dryRun, err)
 	return result(scrub(al), diff, dryRun, err)
 }
 
@@ -834,6 +836,7 @@ func (s *Service) UpdateAccessList(ctx context.Context, a Actor, id string, al h
 		}
 		return change{action: "access_list.updated", kind: "access_list", id: id, before: scrub(old), after: scrub(al)}, nil
 	})
+	s.shareChanged(dryRun, err)
 	return result(scrub(al), diff, dryRun, err)
 }
 
@@ -855,6 +858,7 @@ func (s *Service) DeleteAccessList(ctx context.Context, a Actor, id string, dryR
 		}
 		return change{action: "access_list.deleted", kind: "access_list", id: id, before: scrub(old)}, nil
 	})
+	s.shareChanged(dryRun, err)
 	return result(scrub(old), diff, dryRun, err)
 }
 
@@ -1357,6 +1361,9 @@ func (s *Service) ImportBatch(ctx context.Context, a Actor, b Batch, dryRun bool
 	})
 	if err != nil && !errors.Is(err, ErrActivateFailed) {
 		return BatchResult{}, err
+	}
+	if len(lists)+len(listsUp) > 0 {
+		s.shareChanged(dryRun, err)
 	}
 	lists = append(lists, listsUp...)
 	for i := range lists {

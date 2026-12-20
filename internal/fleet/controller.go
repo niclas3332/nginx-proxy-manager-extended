@@ -148,18 +148,20 @@ type worker struct {
 	shareMu sync.Mutex // one reconcile at a time
 
 	// guarded by Controller.mu
-	inst       fleetstore.Instance
-	state      string
-	since      time.Time
-	conn       *transport.Conn
-	push       *peerPush // of the current connection
-	rt         *http.Transport
-	compatible bool
-	health     *Health
-	problems   map[string]string // check → detail
-	skipped    []string          // of the last reconcile
-	syncedAt   time.Time         // start of the last after-connect sync
-	syncFailed bool              // the last sync failed (reconcile error or first peers push)
+	inst        fleetstore.Instance
+	state       string
+	since       time.Time
+	conn        *transport.Conn
+	push        *peerPush // of the current connection
+	rt          *http.Transport
+	compatible  bool
+	health      *Health
+	problems    map[string]string // check → detail
+	skipped     []string          // of the last reconcile
+	copies      []CopyState       // the instance's copies at the last reconcile
+	copiesKnown bool              // copies holds a reported state
+	syncedAt    time.Time         // start of the last after-connect sync
+	syncFailed  bool              // the last sync failed (reconcile error or first peers push)
 }
 
 // NewController returns a Controller; Run starts it.

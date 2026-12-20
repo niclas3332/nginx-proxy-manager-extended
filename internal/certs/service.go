@@ -109,6 +109,8 @@ type Service struct {
 	tests  []time.Time // manual tests of the last minute
 	// onChange is called after an order or renewal ended (SetOnChange)
 	onChange atomic.Pointer[func()]
+	// onShareChange is called after every committed write and after an order ended (SetOnShareChange)
+	onShareChange atomic.Pointer[func()]
 	// fleet hooks (fleet.go)
 	fleetMu     sync.RWMutex
 	managed     func(ctx context.Context, kind, id string) bool
@@ -387,6 +389,7 @@ func (s *Service) CreateCertificate(ctx context.Context, a proxy.Actor, in Certi
 		return withoutKey(c), nil
 	}
 	s.record(ctx, a, "certificate.created", "certificate", c.ID, map[string]any{"after": certDetails(c)})
+	defer s.shareChanged()
 	return s.after(ctx, c, reorder, newPEM)
 }
 
@@ -472,6 +475,7 @@ func (s *Service) UpdateCertificate(ctx context.Context, a proxy.Actor, id strin
 		return withoutKey(c), nil
 	}
 	s.record(ctx, a, "certificate.updated", "certificate", id, map[string]any{"before": certDetails(old), "after": certDetails(c)})
+	defer s.shareChanged()
 	// a tested upload is already loaded by nginx
 	return s.after(ctx, c, reorder, newPEM && !tested)
 }
@@ -540,6 +544,7 @@ func (s *Service) DeleteCertificate(ctx context.Context, a proxy.Actor, id strin
 		return withoutKey(old), nil
 	}
 	s.record(ctx, a, "certificate.deleted", "certificate", id, map[string]any{"before": certDetails(old)})
+	defer s.shareChanged()
 	return withoutKey(old), s.reload(ctx)
 }
 
@@ -571,6 +576,7 @@ func (s *Service) RenewCertificate(ctx context.Context, a proxy.Actor, id string
 		return withoutKey(c), nil
 	}
 	s.record(ctx, a, "certificate.updated", "certificate", id, map[string]any{"name": c.Name, "renew_requested": true})
+	s.shareChanged()
 	s.Kick()
 	return withoutKey(c), nil
 }
@@ -743,6 +749,7 @@ func (s *Service) order(ctx context.Context, c Certificate) {
 		if err == nil {
 			s.mu.Unlock()
 			s.changed()
+			s.shareChanged()
 			action := "certificate.renewed"
 			if !cur.Ready() {
 				action = "certificate.issued"
@@ -769,6 +776,7 @@ func (s *Service) order(ctx context.Context, c Certificate) {
 		s.log.Error("saving the failed order failed", "certificate", c.ID, "error", uerr)
 	} else {
 		s.changed()
+		s.shareChanged()
 	}
 	s.log.Warn("certificate order failed", "certificate", c.ID, "failures", cur.Failures, "next_attempt_at", cur.NextAttemptAt, "error", msg)
 	s.publishOrderFailed(ctx, cur, msg)
@@ -868,6 +876,7 @@ func (s *Service) CreateDNSCredential(ctx context.Context, a proxy.Actor, d DNSC
 	if !dryRun {
 		s.record(ctx, a, "dns_credential.created", "dns_credential", d.ID, credDetails(d))
 		s.QueueCheck(d.ID)
+		s.shareChanged()
 	}
 	return redact(d), nil
 }
@@ -921,6 +930,7 @@ func (s *Service) UpdateDNSCredential(ctx context.Context, a proxy.Actor, id str
 	if !dryRun {
 		s.record(ctx, a, "dns_credential.updated", "dns_credential", id, map[string]any{"before": credDetails(old), "after": credDetails(d)})
 		s.valuesChanged(cur, d)
+		s.shareChanged()
 	}
 	return redact(d), nil
 }
@@ -960,6 +970,7 @@ func (s *Service) DeleteDNSCredential(ctx context.Context, a proxy.Actor, id str
 	}
 	if !dryRun {
 		s.record(ctx, a, "dns_credential.deleted", "dns_credential", id, credDetails(old))
+		s.shareChanged()
 	}
 	return redact(old), nil
 }
@@ -1184,6 +1195,7 @@ func (s *Service) Import(ctx context.Context, a proxy.Actor, set ImportSet, dryR
 	if failed(err) {
 		return err
 	}
+	defer s.shareChanged()
 	for _, d := range creds {
 		s.record(ctx, a, "dns_credential.created", "dns_credential", d.ID, credDetails(d))
 		s.QueueCheck(d.ID)

@@ -433,7 +433,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger, ready chan<- 
 		},
 	})
 	fleetSvc := newFleet(ctx, fleetDeps{
-		store: st, identity: fleetIdentity, tokens: tokens, audit: auditLog, notify: notifySvc, proxy: svc,
+		store: st, identity: fleetIdentity, tokens: tokens, audit: auditLog, notify: notifySvc, proxy: svc, certs: certsSvc,
 		adminHost: api.Deps{Proxy: svc, Certs: certsSvc, Now: now}.AdminHostDomain,
 		health:    newFleetHealth(dataDir, cfg.Apps, ctl, certsSvc, up, now, log).Report,
 		now:       now, log: log,

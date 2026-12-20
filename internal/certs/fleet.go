@@ -59,3 +59,20 @@ func (s *Service) guardDelete(ctx context.Context, kind, id string) error {
 	}
 	return fn(ctx, kind, id)
 }
+
+// SetOnShareChange sets fn, called without a lock of the service after every committed write of a certificate or DNS
+// credential (create, update, delete, renew request, import) and after an order or renewal ended. The fleet
+// controller uses it to send shared objects again. fn must not block. nil removes it.
+func (s *Service) SetOnShareChange(fn func()) {
+	if fn == nil {
+		s.onShareChange.Store(nil)
+		return
+	}
+	s.onShareChange.Store(&fn)
+}
+
+func (s *Service) shareChanged() {
+	if fn := s.onShareChange.Load(); fn != nil {
+		(*fn)()
+	}
+}

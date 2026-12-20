@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleetapply"
 )
@@ -56,4 +57,26 @@ func (s *Service) guardDelete(ctx context.Context, kind, id string) error {
 		return nil
 	}
 	return fn(ctx, kind, id)
+}
+
+// SetOnShareChange sets fn, called without s.mu after every committed write of an access list (create, update,
+// delete, an ImportBatch with access lists). The fleet controller uses it to send shared objects again. fn must not
+// block. nil removes it.
+func (s *Service) SetOnShareChange(fn func()) {
+	s.fleetMu.Lock()
+	s.onShareChange = fn
+	s.fleetMu.Unlock()
+}
+
+// shareChanged calls the share change hook when err says the write was committed (nil or ErrActivateFailed).
+func (s *Service) shareChanged(dryRun bool, err error) {
+	if dryRun || (err != nil && !errors.Is(err, ErrActivateFailed)) {
+		return
+	}
+	s.fleetMu.RLock()
+	fn := s.onShareChange
+	s.fleetMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
 }

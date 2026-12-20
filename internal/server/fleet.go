@@ -37,14 +37,16 @@ type fleetDeps struct {
 	audit     *audit.Logger
 	notify    *notify.Service
 	proxy     *proxy.Service
+	certs     *certs.Service
 	adminHost func(ctx context.Context) (string, bool, error)
 	health    func(ctx context.Context) fleet.Health
 	now       func() time.Time
 	log       *slog.Logger
 }
 
-// newFleet builds the fleet service (controller, member, socket, shared notification copies) and connects it to
-// the notification service. Call it before the notification service runs: the hooks are plain field writes.
+// newFleet builds the fleet service (controller, member, socket, shared copies) and connects it to the notification,
+// certificate and proxy services: their changes start a reconcile of the shared objects, and their copies are
+// read-only. Call it before the notification service runs: the hooks are plain field writes.
 func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	repo := fleetstore.NewRepo(d.store, d.now)
 	var svc *fleet.Service // set below, before anything calls name
@@ -68,10 +70,13 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	ctrl = fleet.NewController(fleet.ControllerOptions{
 		Repo: repo, Identity: d.identity, Events: d.notify, Audit: d.audit, Now: d.now, Log: d.log,
 		Version: version.Version, Name: name, OfflineDelay: delay, Cache: cache,
-		Shares: fleet.NewNotifyShareSource(d.notify, fleet.HostKeysFunc(d.proxy), d.identity, repo),
+		Shares: fleet.NewShareSource(fleet.ShareSourceOptions{
+			Notify: d.notify, Certs: d.certs, Proxy: d.proxy, Repo: repo,
+			HostKeys: fleet.HostKeysFunc(d.proxy), Identity: d.identity, Log: d.log,
+		}),
 	})
 	applier := fleet.NewShareApplier(fleet.ShareApplierOptions{
-		Repo: repo, Notify: d.notify, HostIDs: fleet.HostIDsFunc(d.proxy), Log: d.log,
+		Repo: repo, Notify: d.notify, Certs: d.certs, Proxy: d.proxy, HostIDs: fleet.HostIDsFunc(d.proxy), Log: d.log,
 	})
 	notices := fleet.NewNotices(0)
 	member := fleet.NewMember(fleet.MemberOptions{
@@ -94,6 +99,12 @@ func newFleet(ctx context.Context, d fleetDeps) *fleet.Service {
 	})
 	d.notify.SetOnChange(svc.SharesChanged)
 	d.notify.SetManagedCheck(svc.IsManaged)
+	// second hooks next to the F2 change notices (fleetChangeHooks), which they do not replace
+	d.certs.SetOnShareChange(svc.SharesChanged)
+	d.proxy.SetOnShareChange(svc.SharesChanged)
+	// IsManaged reads only fleet_copies: it may run under the certs mutex (configdoc import) and once per listed row
+	d.certs.SetManagedCheck(svc.IsManaged)
+	d.proxy.SetManagedCheck(svc.IsManaged)
 
 	role, err := repo.Role(ctx)
 	if err != nil {

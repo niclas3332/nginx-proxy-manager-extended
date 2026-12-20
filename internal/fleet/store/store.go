@@ -78,7 +78,7 @@ type Instance struct {
 
 // Copy maps an object that was synchronized from another instance to its local object.
 type Copy struct {
-	Kind     string // notify_channel|notify_rule|push_subscription
+	Kind     string // notify_channel|notify_rule|push_subscription|certificate|dns_credential|access_list
 	LocalID  string
 	OriginID string
 	Hash     string

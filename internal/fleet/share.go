@@ -22,12 +22,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/configdoc"
 	fleetstore "github.com/niclas3332/nginx-proxy-manager-extended/internal/fleet/store"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleetapply"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/notify"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 )
@@ -110,20 +113,68 @@ type SharedSub struct {
 	Hash            string `json:"hash"`
 }
 
-// ShareSet is what the controller shares. It holds secrets and travels only inside the fleet SSH connection.
-// VAPIDPrivate is the controller's VAPID private key (base64url raw); webpush channel copies sign with it.
+// SharedCert is a certificate of the controller with its private key. The instance stores it as an uploaded
+// (custom) certificate, so only the controller renews it.
+type SharedCert struct {
+	OriginID string `json:"origin_id"`
+	Name     string `json:"name"`
+	CertPEM  string `json:"cert_pem"`
+	KeyPEM   string `json:"key_pem"`
+	Hash     string `json:"hash"`
+}
+
+// SharedDNS is a DNS credential of the controller with its values.
+type SharedDNS struct {
+	OriginID string            `json:"origin_id"`
+	Name     string            `json:"name"`
+	Provider string            `json:"provider"`
+	Values   map[string]string `json:"values"`
+	Hash     string            `json:"hash"`
+}
+
+// SharedACLUser is a basic auth user of a shared access list with its bcrypt hash.
+type SharedACLUser struct {
+	Username     string `json:"username"`
+	PasswordHash string `json:"password_hash"`
+}
+
+// SharedACLRule is an IP rule of a shared access list.
+type SharedACLRule struct {
+	Action string `json:"action"`
+	CIDR   string `json:"cidr"`
+}
+
+// SharedACL is an access list of the controller with the password hashes of its users.
+type SharedACL struct {
+	OriginID string          `json:"origin_id"`
+	Name     string          `json:"name"`
+	Satisfy  string          `json:"satisfy"`
+	PassAuth bool            `json:"pass_auth"`
+	Users    []SharedACLUser `json:"users"`
+	Rules    []SharedACLRule `json:"rules"`
+	Hash     string          `json:"hash"`
+}
+
+// ShareSet is what the controller shares. It holds secrets (channel secrets, push keys, private keys, DNS values,
+// password hashes) and travels only inside the fleet SSH connection. VAPIDPrivate is the controller's VAPID private
+// key (base64url raw); webpush channel copies sign with it.
 type ShareSet struct {
 	Channels     []SharedChannel `json:"channels"`
 	Rules        []SharedRule    `json:"rules"`
 	Subs         []SharedSub     `json:"subs"`
 	VAPIDPrivate string          `json:"vapid_private,omitempty"`
+	DNS          []SharedDNS     `json:"dns"`
+	Certs        []SharedCert    `json:"certs"`
+	ACLs         []SharedACL     `json:"acls"`
 }
 
-// CopyState is one copy an instance holds: kind, controller ID and the hash of the copied content.
+// CopyState is one copy an instance holds: kind, controller ID and the hash of the copied content. UsedBy lists the
+// domains of the local hosts that use a certificate or access list copy (empty for the other kinds).
 type CopyState struct {
-	Kind     string `json:"kind"`
-	OriginID string `json:"origin_id"`
-	Hash     string `json:"hash"`
+	Kind     string   `json:"kind"`
+	OriginID string   `json:"origin_id"`
+	Hash     string   `json:"hash"`
+	UsedBy   []string `json:"used_by,omitempty"`
 }
 
 // CopyRef names a copy to delete.
@@ -162,6 +213,9 @@ func hashKeyed(key []byte, v any) string {
 func (c SharedChannel) hash(key []byte) string { c.Hash = ""; return hashKeyed(key, c) }
 func (r SharedRule) hash(key []byte) string    { r.Hash = ""; return hashKeyed(key, r) }
 func (s SharedSub) hash(key []byte) string     { s.Hash = ""; return hashKeyed(key, s) }
+func (c SharedCert) hash(key []byte) string    { c.Hash = ""; return hashKeyed(key, c) }
+func (d SharedDNS) hash(key []byte) string     { d.Hash = ""; return hashKeyed(key, d) }
+func (a SharedACL) hash(key []byte) string     { a.Hash = ""; return hashKeyed(key, a) }
 
 // shareHashKey derives the key of the share hashes from the instance identity: SHA-256 of the signature over a fixed
 // text (Ed25519 signatures are deterministic, so nothing needs to be stored). Hashes of the old format (plain
@@ -256,21 +310,38 @@ func NewNotifyShareSource(n *notify.Service, hostKeys func(ctx context.Context, 
 }
 
 func (s notifySource) Snapshot(ctx context.Context, instanceID string) (ShareSet, error) {
-	fs, err := s.n.FleetShare(ctx)
+	rows, err := shareRows(ctx, s.shares)
 	if err != nil {
 		return ShareSet{}, err
 	}
-	rows := map[string]*fleetstore.Share{}
-	if s.shares != nil {
-		list, err := s.shares.ListShares(ctx)
-		if err != nil {
-			return ShareSet{}, err
+	return s.build(ctx, instanceID, rows[KindChannel])
+}
+
+// shareRows returns the share choices by kind and object ID (none without a repo).
+func shareRows(ctx context.Context, repo *fleetstore.Repo) (map[string]map[string]*fleetstore.Share, error) {
+	out := map[string]map[string]*fleetstore.Share{}
+	if repo == nil {
+		return out, nil
+	}
+	list, err := repo.ListShares(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		if out[list[i].Kind] == nil {
+			out[list[i].Kind] = map[string]*fleetstore.Share{}
 		}
-		for i := range list {
-			if list[i].Kind == KindChannel {
-				rows[list[i].ObjectID] = &list[i]
-			}
-		}
+		out[list[i].Kind][list[i].ObjectID] = &list[i]
+	}
+	return out, nil
+}
+
+// build returns the channels, subscriptions and rules shared with the instance; rows are the share choices of the
+// channels by ID.
+func (s notifySource) build(ctx context.Context, instanceID string, rows map[string]*fleetstore.Share) (ShareSet, error) {
+	fs, err := s.n.FleetShare(ctx)
+	if err != nil {
+		return ShareSet{}, err
 	}
 	set := ShareSet{VAPIDPrivate: fs.VAPIDPrivate}
 	shared := map[string]bool{}
@@ -322,6 +393,175 @@ func (s notifySource) Snapshot(ctx context.Context, instanceID string) (ShareSet
 	return set, nil
 }
 
+// ShareSourceOptions configures NewShareSource.
+type ShareSourceOptions struct {
+	Notify *notify.Service // required
+	Certs  *certs.Service  // nil: no certificates or DNS credentials are shared
+	Proxy  *proxy.Service  // nil: no access lists are shared
+	// Repo holds the share choices (nil: every notification channel to every instance, nothing else).
+	Repo *fleetstore.Repo
+	// HostKeys turns host IDs into host keys (see HostKeysFunc); required.
+	HostKeys func(ctx context.Context, ids []string) ([]string, error)
+	Identity ssh.Signer // required: the item hashes are keyed with a key derived from it
+	Log      *slog.Logger
+}
+
+type shareSource struct {
+	notify notifySource
+	certs  *certs.Service
+	proxy  *proxy.Service
+	log    *slog.Logger
+
+	mu          sync.Mutex
+	unshareable map[string]bool // certificates logged as no longer shareable
+}
+
+// NewShareSource shares the notification objects like NewNotifyShareSource plus the certificates, DNS credentials
+// and access lists whose share choice includes the instance (with their private keys, values and password hashes).
+// A certificate without a PEM yet is left out; a shared certificate that can no longer be shared (CertShareable) is
+// left out and logged once. It panics when Notify, HostKeys or Identity is nil (a wiring error).
+func NewShareSource(o ShareSourceOptions) ShareSource {
+	n, _ := NewNotifyShareSource(o.Notify, o.HostKeys, o.Identity, o.Repo).(notifySource)
+	if o.Log == nil {
+		o.Log = slog.Default()
+	}
+	return &shareSource{notify: n, certs: o.Certs, proxy: o.Proxy, log: o.Log, unshareable: map[string]bool{}}
+}
+
+// CertShareable reports whether the certificate may be shared: uploaded (custom), or ACME with the DNS-01 challenge.
+// An HTTP-01 renewal on the controller fails for domains that point to another instance.
+func CertShareable(c certs.Certificate) bool {
+	return c.Source == certs.SourceCustom || (c.Source == certs.SourceACME && c.Challenge == certs.ChallengeDNS)
+}
+
+func (s *shareSource) Snapshot(ctx context.Context, instanceID string) (ShareSet, error) {
+	rows, err := shareRows(ctx, s.notify.shares)
+	if err != nil {
+		return ShareSet{}, err
+	}
+	set, err := s.notify.build(ctx, instanceID, rows[KindChannel])
+	if err != nil {
+		return ShareSet{}, err
+	}
+	if s.certs != nil {
+		if set.DNS, err = s.dns(ctx, instanceID, rows[KindDNSCredential]); err != nil {
+			return ShareSet{}, err
+		}
+		if set.Certs, err = s.certificates(ctx, instanceID, rows[KindCertificate]); err != nil {
+			return ShareSet{}, err
+		}
+	}
+	if s.proxy != nil {
+		if set.ACLs, err = s.accessLists(ctx, instanceID, rows[KindAccessList]); err != nil {
+			return ShareSet{}, err
+		}
+	}
+	return set, nil
+}
+
+func (s *shareSource) dns(ctx context.Context, instanceID string, rows map[string]*fleetstore.Share) ([]SharedDNS, error) {
+	list, err := s.certs.ListDNSCredentials(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []SharedDNS
+	for _, d := range list {
+		if !SharedWith(rows[d.ID], KindDNSCredential, instanceID) {
+			continue
+		}
+		values, err := s.certs.DNSCredentialValues(ctx, d.ID)
+		if errors.Is(err, hosts.ErrNotFound) {
+			continue // deleted meanwhile
+		}
+		if err != nil {
+			return nil, err
+		}
+		sd := SharedDNS{OriginID: d.ID, Name: d.Name, Provider: d.Provider, Values: values}
+		sd.Hash = sd.hash(s.notify.hashKey)
+		out = append(out, sd)
+	}
+	return out, nil
+}
+
+func (s *shareSource) certificates(ctx context.Context, instanceID string, rows map[string]*fleetstore.Share) ([]SharedCert, error) {
+	list, err := s.certs.ListCertificates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []SharedCert
+	for _, c := range list {
+		if !SharedWith(rows[c.ID], KindCertificate, instanceID) {
+			continue
+		}
+		if !s.shareable(c) || !c.Ready() {
+			continue
+		}
+		key, err := s.certs.CertificateKeyPEM(ctx, c.ID)
+		if errors.Is(err, hosts.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if key == "" {
+			continue
+		}
+		sc := SharedCert{OriginID: c.ID, Name: c.Name, CertPEM: c.CertPEM, KeyPEM: key}
+		sc.Hash = sc.hash(s.notify.hashKey)
+		out = append(out, sc)
+	}
+	return out, nil
+}
+
+// shareable reports CertShareable(c) and logs a shared certificate that is not shareable once (until it is again).
+func (s *shareSource) shareable(c certs.Certificate) bool {
+	ok := CertShareable(c)
+	s.mu.Lock()
+	logged := s.unshareable[c.ID]
+	if ok {
+		delete(s.unshareable, c.ID)
+	} else {
+		s.unshareable[c.ID] = true
+	}
+	s.mu.Unlock()
+	if !ok && !logged {
+		s.log.Warn("fleet: a shared certificate can no longer be shared (only DNS-01 or uploaded certificates); its copies are removed",
+			"certificate", c.Name, "id", c.ID)
+	}
+	return ok
+}
+
+func (s *shareSource) accessLists(ctx context.Context, instanceID string, rows map[string]*fleetstore.Share) ([]SharedACL, error) {
+	list, err := s.proxy.ListAccessLists(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []SharedACL
+	for _, al := range list {
+		if !SharedWith(rows[al.ID], KindAccessList, instanceID) {
+			continue
+		}
+		hashes, err := s.proxy.AccessListHashes(ctx, al.ID)
+		if errors.Is(err, hosts.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		sa := SharedACL{OriginID: al.ID, Name: al.Name, Satisfy: al.Satisfy, PassAuth: al.PassAuth,
+			Users: []SharedACLUser{}, Rules: []SharedACLRule{}}
+		for _, u := range al.Users {
+			sa.Users = append(sa.Users, SharedACLUser{Username: u.Username, PasswordHash: hashes[u.Username]})
+		}
+		for _, r := range al.Rules {
+			sa.Rules = append(sa.Rules, SharedACLRule{Action: r.Action, CIDR: r.CIDR})
+		}
+		sa.Hash = sa.hash(s.notify.hashKey)
+		out = append(out, sa)
+	}
+	return out, nil
+}
+
 // diffShares returns the items of set the instance does not hold with the same hash, and the copies it holds
 // that set no longer has.
 func diffShares(set ShareSet, state []CopyState) (ShareSet, []CopyRef) {
@@ -356,6 +596,21 @@ func diffShares(set ShareSet, state []CopyState) (ShareSet, []CopyRef) {
 	}
 	if webpush {
 		out.VAPIDPrivate = set.VAPIDPrivate
+	}
+	for _, d := range set.DNS {
+		if differs(KindDNSCredential, d.OriginID, d.Hash) {
+			out.DNS = append(out.DNS, d)
+		}
+	}
+	for _, c := range set.Certs {
+		if differs(KindCertificate, c.OriginID, c.Hash) {
+			out.Certs = append(out.Certs, c)
+		}
+	}
+	for _, a := range set.ACLs {
+		if differs(KindAccessList, a.OriginID, a.Hash) {
+			out.ACLs = append(out.ACLs, a)
+		}
 	}
 	var del []CopyRef
 	for _, c := range state {
@@ -424,10 +679,13 @@ func (c *Controller) Reconcile(ctx context.Context, instanceID string) error {
 		return err
 	}
 	changed, del := diffShares(set, state.Copies)
-	if len(changed.Channels)+len(changed.Subs)+len(changed.Rules)+len(del) > 0 {
+	if len(changed.Channels)+len(changed.Subs)+len(changed.Rules)+len(changed.DNS)+len(changed.Certs)+len(changed.ACLs)+len(del) > 0 {
 		body, err := json.Marshal(sharesUpdate{Set: changed, Delete: del})
 		if err != nil {
 			return err
+		}
+		if len(body) > maxSharesBody {
+			return fmt.Errorf("the shared objects are too large to send (%d MiB, at most %d MiB)", len(body)>>20, maxSharesBody>>20)
 		}
 		if err := c.sharesCall(ctx, instanceID, http.MethodPut, body, &state); err != nil {
 			return err
@@ -435,8 +693,32 @@ func (c *Controller) Reconcile(ctx context.Context, instanceID string) error {
 	}
 	c.mu.Lock()
 	w.skipped = slices.Clone(state.Skipped)
+	w.copies = cloneCopies(state.Copies)
+	w.copiesKnown = true
 	c.mu.Unlock()
 	return nil
+}
+
+func cloneCopies(in []CopyState) []CopyState {
+	out := make([]CopyState, len(in))
+	for i, c := range in {
+		c.UsedBy = slices.Clone(c.UsedBy)
+		out[i] = c
+	}
+	return out
+}
+
+// CopyStates returns the copies the instance reported at its last reconcile, with the domains of the hosts that use
+// them there. ok is false when the instance is unknown or has not reported since the controller started (its state
+// is unknown). The list is kept while the instance is offline.
+func (c *Controller) CopyStates(instanceID string) ([]CopyState, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	w := c.workers[instanceID]
+	if w == nil || !w.copiesKnown {
+		return nil, false
+	}
+	return cloneCopies(w.copies), true
 }
 
 func (c *Controller) sharesCall(ctx context.Context, id, method string, body []byte, out *sharesState) error {
@@ -478,13 +760,16 @@ func (c *Controller) sharesCall(ctx context.Context, id, method string, body []b
 type ShareApplierOptions struct {
 	Repo   *fleetstore.Repo
 	Notify *notify.Service
+	Certs  *certs.Service // nil: certificate and DNS credential copies are not handled
+	Proxy  *proxy.Service // nil: access list copies are not handled (and no host uses a copy)
 	// HostIDs maps host keys (HostKeyOf) to the IDs of the local hosts (see HostIDsFunc); nil = no hosts.
 	HostIDs func(ctx context.Context) (map[string]string, error)
 	Log     *slog.Logger
 }
 
-// ShareApplier keeps the copies of the controller's notification channels, rules and push subscriptions on a
-// managed instance. Copies are normal notify objects; only fleet_copies links them to the controller.
+// ShareApplier keeps the copies of the controller's notification channels, rules, push subscriptions,
+// certificates, DNS credentials and access lists on a managed instance. Copies are normal objects of their services;
+// only fleet_copies links them to the controller.
 type ShareApplier struct {
 	o  ShareApplierOptions
 	mu sync.Mutex // one State or Apply at a time
@@ -562,8 +847,9 @@ func pushLink(id, eventPath string) string {
 	return u.String()
 }
 
-// IsManaged reports whether the notify object is a copy of the controller (notify.Service.SetManagedCheck). A
-// read error counts as managed, so a copy is never changed by mistake.
+// IsManaged reports whether the object is a copy of the controller (SetManagedCheck of the notify, certs and proxy
+// services). It reads only fleet_copies, so it may run while the certs service holds its mutex. A read error counts
+// as managed, so a copy is never changed by mistake.
 func (a *ShareApplier) IsManaged(ctx context.Context, kind, id string) bool {
 	_, ok, err := a.o.Repo.CopyByLocal(ctx, kind, id)
 	if err != nil {
@@ -573,16 +859,34 @@ func (a *ShareApplier) IsManaged(ctx context.Context, kind, id string) bool {
 	return ok
 }
 
-var shareKinds = []string{KindChannel, KindSubscription, KindRule}
+// kinds are the kinds of copies this applier handles.
+func (a *ShareApplier) kinds() []string {
+	out := []string{KindChannel, KindSubscription, KindRule}
+	if a.o.Certs != nil {
+		out = append(out, KindDNSCredential, KindCertificate)
+	}
+	if a.o.Proxy != nil {
+		out = append(out, KindAccessList)
+	}
+	return out
+}
 
-// local is what exists locally: channel IDs, rule IDs and subscription ID → channel ID.
+// local is what exists locally: channel IDs, rule IDs, subscription ID → channel ID, certificate ID → name, DNS
+// credential and access list IDs, and the hosts (by first domain) using a certificate or access list.
 type local struct {
 	chans, rules map[string]bool
 	subs         map[string]string
+	certs        map[string]string
+	dns, acls    map[string]bool
+	usedBy       map[string]map[string][]string // kind → local ID → domains
 }
 
 func (a *ShareApplier) loadLocal(ctx context.Context) (local, error) {
-	l := local{chans: map[string]bool{}, rules: map[string]bool{}, subs: map[string]string{}}
+	l := local{chans: map[string]bool{}, rules: map[string]bool{}, subs: map[string]string{}, certs: map[string]string{},
+		dns: map[string]bool{}, acls: map[string]bool{}, usedBy: map[string]map[string][]string{KindCertificate: {}, KindAccessList: {}}}
+	if err := a.loadOthers(ctx, &l); err != nil {
+		return local{}, err
+	}
 	chans, err := a.o.Notify.ListChannels(ctx)
 	if err != nil {
 		return local{}, err
@@ -610,6 +914,53 @@ func (a *ShareApplier) loadLocal(ctx context.Context) (local, error) {
 	return l, nil
 }
 
+// loadOthers reads the certificates, DNS credentials, access lists and hosts.
+func (a *ShareApplier) loadOthers(ctx context.Context, l *local) error {
+	if a.o.Certs != nil {
+		cl, err := a.o.Certs.ListCertificates(ctx)
+		if err != nil {
+			return err
+		}
+		for _, c := range cl {
+			l.certs[c.ID] = c.Name
+		}
+		dl, err := a.o.Certs.ListDNSCredentials(ctx)
+		if err != nil {
+			return err
+		}
+		for _, d := range dl {
+			l.dns[d.ID] = true
+		}
+	}
+	if a.o.Proxy == nil {
+		return nil
+	}
+	al, err := a.o.Proxy.ListAccessLists(ctx)
+	if err != nil {
+		return err
+	}
+	for _, x := range al {
+		l.acls[x.ID] = true
+	}
+	hs, err := a.o.Proxy.ListHosts(ctx)
+	if err != nil {
+		return err
+	}
+	for _, h := range hs {
+		label := h.Name
+		if len(h.Domains) > 0 {
+			label = h.Domains[0]
+		}
+		if h.CertificateID != "" {
+			l.usedBy[KindCertificate][h.CertificateID] = append(l.usedBy[KindCertificate][h.CertificateID], label)
+		}
+		if h.AccessListID != "" {
+			l.usedBy[KindAccessList][h.AccessListID] = append(l.usedBy[KindAccessList][h.AccessListID], label)
+		}
+	}
+	return nil
+}
+
 func (l local) exists(kind, id string) bool {
 	switch kind {
 	case KindChannel:
@@ -619,15 +970,29 @@ func (l local) exists(kind, id string) bool {
 	case KindSubscription:
 		_, ok := l.subs[id]
 		return ok
+	case KindCertificate:
+		_, ok := l.certs[id]
+		return ok
+	case KindDNSCredential:
+		return l.dns[id]
+	case KindAccessList:
+		return l.acls[id]
 	}
 	return false
+}
+
+// used returns the sorted domains of the hosts using the local object (nil for kinds hosts do not use).
+func (l local) used(kind, id string) []string {
+	d := slices.Clone(l.usedBy[kind][id])
+	slices.Sort(d)
+	return slices.Compact(d)
 }
 
 // copies returns the copies per kind and origin ID whose local object exists. With prune, rows whose object is
 // gone (an expired push subscription, a channel deleted with its subscriptions) are deleted.
 func (a *ShareApplier) copies(ctx context.Context, l local, prune bool) (map[string]map[string]fleetstore.Copy, error) {
 	out := map[string]map[string]fleetstore.Copy{}
-	for _, kind := range shareKinds {
+	for _, kind := range a.kinds() {
 		list, err := a.o.Repo.ListCopies(ctx, kind)
 		if err != nil {
 			return nil, err
@@ -662,9 +1027,9 @@ func (a *ShareApplier) State(ctx context.Context) ([]CopyState, []string, error)
 		return nil, nil, err
 	}
 	out := []CopyState{}
-	for _, kind := range shareKinds {
+	for _, kind := range a.kinds() {
 		for _, c := range m[kind] {
-			out = append(out, CopyState{Kind: kind, OriginID: c.OriginID, Hash: c.Hash})
+			out = append(out, CopyState{Kind: kind, OriginID: c.OriginID, Hash: c.Hash, UsedBy: l.used(kind, c.LocalID)})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -679,23 +1044,50 @@ func (a *ShareApplier) State(ctx context.Context) ([]CopyState, []string, error)
 	return out, skipped, nil
 }
 
-// skippable errors are about the item (validation, a name used by a local object), not about the instance.
+// skippable errors are about the item (validation, a name used by a local object, nginx rejecting it, a busy or
+// refused DNS provider check), not about the instance.
 func skippable(err error) bool {
 	return errors.Is(err, hosts.ErrInvalid) || errors.Is(err, hosts.ErrNameTaken) || errors.Is(err, notify.ErrInvalidTemplate) ||
-		errors.Is(err, notify.ErrInUse) || errors.Is(err, notify.ErrSubscriptionLocal)
+		errors.Is(err, notify.ErrInUse) || errors.Is(err, notify.ErrSubscriptionLocal) || nginxRejected(err) ||
+		errors.Is(err, certs.ErrCredentialsInvalid) || errors.Is(err, certs.ErrIssuanceBusy)
 }
 
+// nginxRejected: nginx on this instance did not accept the config with the item; nothing was saved.
+func nginxRejected(err error) bool {
+	_, test := errors.AsType[*nginx.TestError](err)
+	_, render := errors.AsType[*nginx.RenderError](err)
+	return errors.Is(err, certs.ErrNginxRejected) || test || render
+}
+
+// skipText is the text of a skipped item. It never holds nginx output (it can quote snippets) or a secret: DNS
+// provider errors are scrubbed of the values by the certs service.
 func skipText(err error) string {
-	if errors.Is(err, hosts.ErrNameTaken) {
+	switch {
+	case errors.Is(err, hosts.ErrNameTaken):
 		return "the name is used by a local object"
+	case nginxRejected(err):
+		return "nginx on this instance rejected it (see the instance log)"
 	}
 	return cut(err.Error(), 200)
+}
+
+// committed reports whether a write of a certificate, DNS credential or access list was saved: no error, or only the
+// nginx reload after the commit failed.
+func committed(err error) bool {
+	if err == nil {
+		return true
+	}
+	if errors.Is(err, certs.ErrNginxRejected) {
+		return false
+	}
+	return errors.Is(err, certs.ErrReloadFailed) || errors.Is(err, proxy.ErrActivateFailed)
 }
 
 // applyRun is the state of one Apply.
 type applyRun struct {
 	a       *ShareApplier
 	set     ShareSet
+	l       local
 	copies  map[string]map[string]fleetstore.Copy
 	subChan map[string]string // local subscription ID → local channel ID
 	hostIDs map[string]string // nil until loaded
@@ -736,6 +1128,9 @@ func (r *applyRun) result(ref CopyRef, what string, err error) error {
 	case skippable(err):
 		if errors.Is(err, hosts.ErrNameTaken) {
 			r.retry = true
+		}
+		if nginxRejected(err) {
+			r.a.o.Log.Warn("fleet: nginx rejected a shared object", "kind", ref.Kind, "error", err)
 		}
 		r.skipped = append(r.skipped, what+": "+skipText(err))
 		return nil
@@ -885,8 +1280,138 @@ func resolvedRuleHash(sr SharedRule, hostIDs, chans []string, partial bool) stri
 	return sr.Hash + mark + hashJSON([][]string{h, c})
 }
 
+// rowCommit returns a ctx for the certs and proxy services whose write also stores the copy row (ref, hash) in the
+// same transaction; *localID gets the ID of the written object.
+func (r *applyRun) rowCommit(ctx context.Context, ref CopyRef, hash string, localID *string) context.Context {
+	return fleetapply.WithCommit(ctx, func(ctx context.Context, tx *sql.Tx, id string) error {
+		*localID = id
+		return r.a.o.Repo.PutCopy(ctx, tx, fleetstore.Copy{Kind: ref.Kind, LocalID: id, OriginID: ref.OriginID, Hash: hash})
+	})
+}
+
+// stored handles the result of a write of a certificate, DNS credential or access list copy: a committed write (also
+// one whose nginx reload failed afterwards) records the copy; anything else goes to result.
+func (r *applyRun) stored(ref CopyRef, localID, hash, what string, err error) error {
+	if localID == "" || !committed(err) {
+		if err == nil {
+			err = errors.New("the copy was not stored")
+		}
+		return r.result(ref, what, err)
+	}
+	r.copies[ref.Kind][ref.OriginID] = fleetstore.Copy{Kind: ref.Kind, LocalID: localID, OriginID: ref.OriginID, Hash: hash}
+	r.done[ref] = true
+	if err != nil {
+		r.a.o.Log.Warn("fleet: a shared object was saved, but nginx did not load it", "kind", ref.Kind, "error", err)
+		r.skipped = append(r.skipped, what+": saved, but nginx on this instance was not reloaded (see the instance log)")
+	}
+	return nil
+}
+
+func (r *applyRun) dns(ctx context.Context, sd SharedDNS) error {
+	ref := CopyRef{Kind: KindDNSCredential, OriginID: sd.OriginID}
+	if r.done[ref] || r.a.o.Certs == nil {
+		return nil
+	}
+	in := certs.DNSCredential{Name: sd.Name, Provider: sd.Provider, Values: maps.Clone(sd.Values)}
+	var localID string
+	cctx := r.rowCommit(ctx, ref, sd.Hash, &localID)
+	var err error
+	if cp, ok := r.copies[ref.Kind][ref.OriginID]; ok {
+		_, err = r.a.o.Certs.UpdateDNSCredential(cctx, fleetActor, cp.LocalID, in, false)
+	} else {
+		_, err = r.a.o.Certs.CreateDNSCredential(cctx, fleetActor, in, false)
+	}
+	return r.stored(ref, localID, sd.Hash, fmt.Sprintf("DNS credential %q", sd.Name), err)
+}
+
+func (r *applyRun) cert(ctx context.Context, sc SharedCert) error {
+	ref := CopyRef{Kind: KindCertificate, OriginID: sc.OriginID}
+	if r.done[ref] || r.a.o.Certs == nil {
+		return nil
+	}
+	what := fmt.Sprintf("Certificate %q", sc.Name)
+	cp, had := r.copies[ref.Kind][ref.OriginID]
+	// certificate names are not unique in the database: a local certificate of the same name still wins, so the two
+	// cannot be confused on this instance
+	if r.localCertNamed(sc.Name) {
+		r.skipped = append(r.skipped, what+": "+skipText(hosts.ErrNameTaken))
+		return nil
+	}
+	in := certs.Certificate{Name: sc.Name, Source: certs.SourceCustom, CertPEM: sc.CertPEM, KeyPEM: sc.KeyPEM}
+	var localID string
+	cctx := r.rowCommit(ctx, ref, sc.Hash, &localID)
+	var err error
+	if had {
+		_, err = r.a.o.Certs.UpdateCertificate(cctx, fleetActor, cp.LocalID, in, false)
+	} else {
+		_, err = r.a.o.Certs.CreateCertificate(cctx, fleetActor, in, false)
+	}
+	return r.stored(ref, localID, sc.Hash, what, err)
+}
+
+// localCertNamed reports whether a certificate named name exists that is not a certificate copy.
+func (r *applyRun) localCertNamed(name string) bool {
+	copied := map[string]bool{}
+	for _, c := range r.copies[KindCertificate] {
+		copied[c.LocalID] = true
+	}
+	for id, n := range r.l.certs {
+		if n == name && !copied[id] {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *applyRun) acl(ctx context.Context, sa SharedACL) error {
+	ref := CopyRef{Kind: KindAccessList, OriginID: sa.OriginID}
+	if r.done[ref] || r.a.o.Proxy == nil {
+		return nil
+	}
+	al := hosts.AccessList{Name: sa.Name, Satisfy: sa.Satisfy, PassAuth: sa.PassAuth}
+	for _, u := range sa.Users {
+		al.Users = append(al.Users, hosts.BasicUser{Username: u.Username, PasswordHash: u.PasswordHash})
+	}
+	for _, x := range sa.Rules {
+		al.Rules = append(al.Rules, hosts.IPRule{Action: x.Action, CIDR: x.CIDR})
+	}
+	// The import path keeps the bcrypt hashes (KeepHashes); its Pre step stores the copy row in the same transaction.
+	b := proxy.Batch{KeepHashes: true}
+	if cp, ok := r.copies[ref.Kind][ref.OriginID]; ok {
+		al.ID = cp.LocalID
+		b.Update.AccessLists = []hosts.AccessList{al}
+	} else {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
+		al.ID = id.String()
+		b.AccessLists = []hosts.AccessList{al}
+	}
+	b.Pre = func(ctx context.Context, tx *sql.Tx) error {
+		return r.a.o.Repo.PutCopy(ctx, tx, fleetstore.Copy{Kind: ref.Kind, LocalID: al.ID, OriginID: ref.OriginID, Hash: sa.Hash})
+	}
+	_, err := r.a.o.Proxy.ImportBatch(fleetapply.WithApply(ctx), fleetActor, b, false)
+	return r.stored(ref, al.ID, sa.Hash, fmt.Sprintf("Access list %q", sa.Name), err)
+}
+
 func (r *applyRun) upserts(ctx context.Context) error {
 	r.skipped, r.retry = nil, false
+	for _, d := range r.set.DNS {
+		if err := r.dns(ctx, d); err != nil {
+			return err
+		}
+	}
+	for _, c := range r.set.Certs {
+		if err := r.cert(ctx, c); err != nil {
+			return err
+		}
+	}
+	for _, x := range r.set.ACLs {
+		if err := r.acl(ctx, x); err != nil {
+			return err
+		}
+	}
 	for _, c := range r.set.Channels {
 		if err := r.channel(ctx, c); err != nil {
 			return err
@@ -909,6 +1434,10 @@ func (r *applyRun) delete(ctx context.Context, ref CopyRef) error {
 	cp, ok := r.copies[ref.Kind][ref.OriginID]
 	if !ok {
 		return nil
+	}
+	switch ref.Kind {
+	case KindCertificate, KindDNSCredential, KindAccessList:
+		return r.deleteOther(ctx, ref, cp)
 	}
 	dctx := r.uncommit(ctx, ref.Kind, ref.OriginID)
 	var err error
@@ -935,12 +1464,59 @@ func (r *applyRun) delete(ctx context.Context, ref CopyRef) error {
 	return err
 }
 
-// Apply stores the changed items of set and deletes the copies of del, through the notify service as the system
-// actor "fleet" (validation, sealing and audit as for any change). Every item is written in its own transaction
-// together with its fleet_copies row, in the order channels, subscriptions, rules, then deletes (rules,
-// subscriptions, channels); items that hit a name conflict are tried once more after the deletes. An item the
-// instance cannot take (validation, name conflict, rule hosts or channels missing) is skipped and listed by
-// State. A retry after an error converges: committed items are not sent again.
+// deleteOther deletes a certificate, DNS credential or access list copy together with its copy row. A copy that a
+// local host (or a local certificate, for a DNS credential) uses stays as a normal local object.
+func (r *applyRun) deleteOther(ctx context.Context, ref CopyRef, cp fleetstore.Copy) error {
+	dctx := fleetapply.WithCommit(ctx, func(ctx context.Context, tx *sql.Tx, _ string) error {
+		return r.a.o.Repo.DeleteCopy(ctx, tx, ref.Kind, ref.OriginID)
+	})
+	var err error
+	switch ref.Kind {
+	case KindCertificate:
+		if r.a.o.Certs == nil {
+			return nil
+		}
+		_, err = r.a.o.Certs.DeleteCertificate(dctx, fleetActor, cp.LocalID, false)
+	case KindDNSCredential:
+		if r.a.o.Certs == nil {
+			return nil
+		}
+		_, err = r.a.o.Certs.DeleteDNSCredential(dctx, fleetActor, cp.LocalID, false)
+	case KindAccessList:
+		if r.a.o.Proxy == nil {
+			return nil
+		}
+		_, err = r.a.o.Proxy.DeleteAccessList(dctx, fleetActor, cp.LocalID, false)
+	}
+	if errors.Is(err, certs.ErrInUse) || errors.Is(err, hosts.ErrInUse) {
+		r.a.o.Log.Info("fleet: an object the controller no longer shares stays as a local object because this instance uses it",
+			"kind", ref.Kind, "id", cp.LocalID)
+		err = hosts.ErrNotFound
+	}
+	switch {
+	case errors.Is(err, hosts.ErrNotFound):
+		if err := r.a.o.Repo.DeleteCopy(ctx, r.a.o.Repo.DB(), ref.Kind, ref.OriginID); err != nil {
+			return err
+		}
+	case committed(err):
+		if err != nil {
+			r.a.o.Log.Warn("fleet: a shared object was deleted, but nginx did not reload", "kind", ref.Kind, "error", err)
+		}
+	default:
+		return err
+	}
+	delete(r.copies[ref.Kind], ref.OriginID)
+	return nil
+}
+
+// Apply stores the changed items of set and deletes the copies of del, through the notify, certs and proxy services
+// as the system actor "fleet" (validation, sealing, nginx test and audit as for any change). Every item is written in
+// its own transaction together with its fleet_copies row, in the order DNS credentials, certificates (as uploaded
+// certificates), access lists (keeping the password hashes), channels, subscriptions, rules, then deletes (rules,
+// subscriptions, channels, access lists, certificates, DNS credentials); items that hit a name conflict are tried
+// once more after the deletes. An item the instance cannot take (validation, name conflict, nginx rejecting it, rule
+// hosts or channels missing) is skipped and listed by State. A retry after an error converges: committed items are
+// not sent again.
 func (a *ShareApplier) Apply(ctx context.Context, set ShareSet, del []CopyRef) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -952,11 +1528,11 @@ func (a *ShareApplier) Apply(ctx context.Context, set ShareSet, del []CopyRef) e
 	if err != nil {
 		return err
 	}
-	r := &applyRun{a: a, set: set, copies: cps, subChan: l.subs, done: map[CopyRef]bool{}}
+	r := &applyRun{a: a, set: set, l: l, copies: cps, subChan: l.subs, done: map[CopyRef]bool{}}
 	if err := r.upserts(ctx); err != nil {
 		return err
 	}
-	for _, kind := range []string{KindRule, KindSubscription, KindChannel} {
+	for _, kind := range []string{KindRule, KindSubscription, KindChannel, KindAccessList, KindCertificate, KindDNSCredential} {
 		for _, ref := range del {
 			if ref.Kind != kind {
 				continue
