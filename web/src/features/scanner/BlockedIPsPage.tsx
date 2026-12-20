@@ -23,7 +23,7 @@ import { listPath as listPathOf } from "../fleet/instance";
 import { selectionRef, useFleetInstances, useLiveFleet, useLivePages, useLoadMore, useMergedList, useSelection, type ListInstance, type Tagged } from "../fleet/lists";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { hostsQuery, type Host } from "../hosts/api";
-import { useCrowdSecStatus } from "../settings/crowdsec";
+import { useCrowdSecStatus, type CrowdSecStatus } from "../settings/crowdsec";
 import {
   blocksPageSize,
   pickBlocksPage,
@@ -158,14 +158,22 @@ function Ends({ b, state }: { b: ScannerBlock; state: State }) {
   return b.expires_at ? <span title={formatDateTime(b.expires_at)}>{formatRelative(b.expires_at)}</span> : <span className="text-muted">until unblocked</span>;
 }
 
-/** Shown while CrowdSec is on: its blocks are separate from the scanner's list. */
-function CrowdSecNote({ addresses }: { addresses: number }) {
+/**
+ * Shown while CrowdSec is on: its blocks are separate from the scanner's list. parts = the addresses per instance with
+ * CrowdSec on (a controller with All selected, more than one instance): the text adds them up and names each.
+ */
+function CrowdSecNote({ addresses, parts }: { addresses: number; parts?: { name: string; addresses: number }[] }) {
+  const each = parts && parts.length > 1 ? ` (${parts.map((x) => `${x.name}: ${formatNumber(x.addresses)}`).join(", ")})` : "";
   return (
     <p role="note" className="text-[13px] text-muted">
-      CrowdSec blocks {formatNumber(addresses)} more {addresses === 1 ? "address" : "addresses"}, separately from the scanner blocks. See the CrowdSec tab.
+      CrowdSec blocks {formatNumber(addresses)} more {addresses === 1 ? "address" : "addresses"}
+      {each}, separately from the scanner blocks. See the CrowdSec tab.
     </p>
   );
 }
+
+/** Whether CrowdSec is on per instance ("local" or the instance ID); instances without an answer are not listed. */
+type CrowdSecOn = Map<string, boolean>;
 
 /** crowdsec null = not known (rows of several instances): the text names the case. */
 function UnblockButton({ b, crowdsec }: { b: ScannerBlock; crowdsec: boolean | null }) {
@@ -224,7 +232,8 @@ function BlocksTable({
   state: State;
   canWrite: boolean;
   hostNames: Map<string, string> | null;
-  crowdsec: boolean | null;
+  /** Whether CrowdSec is on: one value for every row, or per instance (rows of several instances; missing = not known). */
+  crowdsec: boolean | null | CrowdSecOn;
   /** The Instance column (a controller with All selected). */
   showInstance: boolean;
   /** Instances that cannot take a change now (offline, other version). */
@@ -293,7 +302,7 @@ function BlocksTable({
             {actions && (
               <TD className="text-right whitespace-nowrap">
                 <InstanceProvider value={b._instance}>
-                  <BlockActions b={b} crowdsec={crowdsec} readOnly={readOnlyInstances.has(b._instance ?? "local")} />
+                  <BlockActions b={b} crowdsec={crowdsec instanceof Map ? (crowdsec.get(b._instance ?? "local") ?? null) : crowdsec} readOnly={readOnlyInstances.has(b._instance ?? "local")} />
                 </InstanceProvider>
               </TD>
             )}
@@ -380,7 +389,7 @@ const failed = (instances: ListInstance[] | null) => (instances ? instances.filt
  * Active blocks of every instance: the newest 500 of each from the fleet cache, then "Load more" asks the instances
  * that have more (live, from each one's next_cursor of the cached page). Rows are newest first over all instances.
  */
-function AllInstancesBlocks({ canWrite, hostNames }: { canWrite: boolean; hostNames: Map<string, string> | null }) {
+function AllInstancesBlocks({ canWrite, hostNames, crowdsec }: { canWrite: boolean; hostNames: Map<string, string> | null; crowdsec: CrowdSecOn }) {
   const { query, instances } = useMergedList({ op: "list-scanner-blocks", local: scannerBlocksPageQuery, pick: pickBlocksPage });
   const readOnlyInstances = useReadOnlyInstances(instances);
   const pages = query.data;
@@ -414,7 +423,7 @@ function AllInstancesBlocks({ canWrite, hostNames }: { canWrite: boolean; hostNa
         noBlocks("active")
       ) : (
         <>
-          <BlocksTable blocks={list} state="active" canWrite={canWrite} hostNames={hostNames} crowdsec={null} showInstance readOnlyInstances={readOnlyInstances} />
+          <BlocksTable blocks={list} state="active" canWrite={canWrite} hostNames={hostNames} crowdsec={crowdsec} showInstance readOnlyInstances={readOnlyInstances} />
           <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
             <span>
               {formatNumber(list.length)} {list.length === 1 ? "block" : "blocks"}
@@ -617,6 +626,7 @@ const tabs: { value: Tab; label: string }[] = [
 const tabValues = new Set<string>(tabs.map((t) => t.value));
 
 const pickStatus = (b: unknown) => [b as ScannerStatus];
+const pickCrowdSec = (b: unknown) => [b as CrowdSecStatus];
 
 /** /blocked-ips: blocks of the scanner blocker and by hand, the addresses close to a block, CrowdSec and the allow list. */
 export function BlockedIPsPage() {
@@ -644,7 +654,24 @@ function BlockedIPs({ all }: { all: boolean }) {
   const settings = useScannerSettings(allowed && !all);
   const crowdsec = useCrowdSecStatus(allowed && !all);
   const allStatus = useLiveFleet<ScannerStatus>("get-scanner-status", {}, pickStatus, { key: qk.scannerStatus, refetchInterval: 30_000, enabled: allowed && all });
+  const allCrowdSec = useLiveFleet<CrowdSecStatus>("get-crowdsec-status", {}, pickCrowdSec, {
+    key: qk.crowdsecStatus,
+    refetchInterval: 15_000,
+    enabled: allowed && all,
+  });
   const crowdsecOn = crowdsec.data !== undefined && crowdsec.data.state !== "off";
+  const allCrowdSecData = allCrowdSec.query.data;
+  // All: CrowdSec per instance. on = the instances with CrowdSec on, off = those with it off (unknown ones in neither).
+  const cs = useMemo(() => {
+    const list = allCrowdSecData ?? [];
+    const on = list.filter((x) => x.state !== "off");
+    return {
+      byInstance: new Map(list.map((x) => [x._instance ?? "local", x.state !== "off"])) as CrowdSecOn,
+      on,
+      off: list.filter((x) => x.state === "off").map((x) => ({ ref: x._instance, name: x._instanceName })),
+      addresses: on.reduce((n, x) => n + x.addresses, 0),
+    };
+  }, [allCrowdSecData]);
   const allData = allStatus.query.data;
   const statuses: Tagged<ScannerStatus>[] | undefined = useMemo(
     () => (all ? allData : status.data && [{ ...status.data, _instance: panel, _instanceName: "" }]),
@@ -721,6 +748,7 @@ function BlockedIPs({ all }: { all: boolean }) {
           </>
         )}
         {!all && crowdsecOn && <CrowdSecNote addresses={crowdsec.data?.addresses ?? 0} />}
+        {all && cs.on.length > 0 && <CrowdSecNote addresses={cs.addresses} parts={cs.on.map((x) => ({ name: x._instanceName, addresses: x.addresses }))} />}
         <IPCheck all={all} />
         <section aria-label="Blocks">
           <div className="mb-4 flex items-center gap-2">
@@ -749,11 +777,11 @@ function BlockedIPs({ all }: { all: boolean }) {
             </Button>
           </div>
           {tab === "crowdsec" ? (
-            <CrowdSecTab on={crowdsecOn} all={all} />
+            <CrowdSecTab on={crowdsecOn} all={all} off={allCrowdSecData ? cs.off : undefined} allOff={!!allCrowdSecData && allCrowdSecData.length > 0 && cs.on.length === 0} />
           ) : tab === "allow" ? (
             <AllowListTab />
           ) : all && tab === "active" ? (
-            <AllInstancesBlocks canWrite={canWrite} hostNames={hostNames} />
+            <AllInstancesBlocks canWrite={canWrite} hostNames={hostNames} crowdsec={cs.byInstance} />
           ) : all ? (
             <AllInstancesHistory hostNames={hostNames} />
           ) : (

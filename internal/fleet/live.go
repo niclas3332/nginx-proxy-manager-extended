@@ -42,6 +42,7 @@ var LiveOps = []LiveOp{
 	{"list-scanner-blocks", "/api/v1/scanner/blocks", liveTimeout},
 	{"check-ip-block", "/api/v1/scanner/check", liveTimeout},
 	{"list-crowdsec-decisions", "/api/v1/crowdsec/decisions", liveTimeout},
+	{"get-crowdsec-status", "/api/v1/crowdsec/status", liveTimeout},
 	{"list-scanner-allow-list", "/api/v1/scanner/allow-list", liveTimeout},
 }
 

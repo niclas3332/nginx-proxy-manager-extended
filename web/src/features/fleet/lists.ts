@@ -59,6 +59,7 @@ const livePaths = {
   "list-scanner-blocks": "/api/v1/scanner/blocks",
   "check-ip-block": "/api/v1/scanner/check",
   "list-crowdsec-decisions": "/api/v1/crowdsec/decisions",
+  "get-crowdsec-status": "/api/v1/crowdsec/status",
   "list-scanner-allow-list": "/api/v1/scanner/allow-list",
 } as const;
 

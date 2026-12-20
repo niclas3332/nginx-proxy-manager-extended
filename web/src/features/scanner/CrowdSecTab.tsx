@@ -15,7 +15,7 @@ import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { InstanceProvider, useInstance, useListPath } from "../fleet/instance";
+import { InstanceProvider, listPath as listPathOf, useInstance, useListPath, type InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useLivePages, type Tagged } from "../fleet/lists";
 import { useReadOnlyInstances } from "../fleet/listUtil";
 import { skipText, useCrowdSecDecisions, type DecisionScope, type DecisionType } from "../settings/crowdsec";
@@ -134,6 +134,22 @@ function Failed({ error, retry, pending }: { error: Error; retry: () => void; pe
 
 type Filter = { ip: string; scope: DecisionScope; type: DecisionType };
 
+/** Links to Settings → CrowdSec of each instance. */
+function OffLinks({ off }: { off: { ref: InstanceRef; name: string }[] }) {
+  return (
+    <>
+      {off.map((i, n) => (
+        <span key={i.ref ?? "local"}>
+          {n > 0 && ", "}
+          <Link to={listPathOf(i.ref, "/settings#crowdsec")} className="font-medium text-accent hover:underline">
+            {i.name}
+          </Link>
+        </span>
+      ))}
+    </>
+  );
+}
+
 /** Decisions of the current instance, 200 per page with Previous / Next. */
 function InstanceDecisions({ f, footer }: { f: Filter; footer: ReactNode }) {
   const inst = useInstance();
@@ -203,8 +219,7 @@ function AllDecisions({ f }: { f: Filter }) {
           </Button>
         )}
         <span>
-          Decisions of the last sync of each instance, newest first; instances with CrowdSec off have none. Only applied decisions block or ask for a
-          captcha.
+          Decisions of the last sync of each instance, newest first. Only applied decisions block or ask for a captcha.
         </span>
       </div>
       {q.isFetchNextPageError && <ProblemAlert problem={toProblem(q.error)} />}
@@ -216,13 +231,40 @@ function AllDecisions({ f }: { f: Filter }) {
  * Tab "CrowdSec" of Blocked IPs: the decisions of the last sync, filtered by address, scope and type. One instance:
  * its decisions, 200 per page; all (a controller with All selected): the decisions of every instance merged.
  */
-export function CrowdSecTab({ on, all }: { on: boolean; all: boolean }) {
+export function CrowdSecTab({
+  on,
+  all,
+  off,
+  allOff,
+}: {
+  on: boolean;
+  all: boolean;
+  /** All: the instances with CrowdSec off (undefined = not loaded yet). */
+  off?: { ref: InstanceRef; name: string }[];
+  /** All: every instance that answered has CrowdSec off. */
+  allOff?: boolean;
+}) {
   const listPath = useListPath();
   const fleet = useFleetInstances();
   const [ipInput, setIpInput] = useState("");
   const [f, setF] = useState<Filter>({ ip: "", scope: "", type: "" });
+  const merged = all && fleet.isController;
 
-  if (!on && !all) {
+  if (merged && allOff) {
+    return (
+      <EmptyState
+        icon={<ShieldCheck />}
+        title="CrowdSec is off on every instance"
+        description={
+          <>
+            Connect an instance to a CrowdSec Local API in its Settings → CrowdSec to block the addresses it bans:{" "}
+            <OffLinks off={off ?? []} />.
+          </>
+        }
+      />
+    );
+  }
+  if (!on && !merged) {
     return (
       <EmptyState
         icon={<ShieldCheck />}
@@ -274,7 +316,13 @@ export function CrowdSecTab({ on, all }: { on: boolean; all: boolean }) {
           className="w-40"
         />
       </form>
-      {all && fleet.isController ? (
+      {merged && off && off.length > 0 && (
+        <p role="note" className="text-[13px] text-muted">
+          CrowdSec is off on {off.map((i) => i.name).join(", ")}, so {off.length === 1 ? "it has" : "they have"} no decisions. Turn it on in Settings → CrowdSec:{" "}
+          <OffLinks off={off} />.
+        </p>
+      )}
+      {merged ? (
         <AllDecisions key={listKey} f={f} />
       ) : (
         <InstanceDecisions key={listKey} f={f} footer={<span>Decisions of the last sync, newest first. Only applied decisions block or ask for a captcha.</span>} />
