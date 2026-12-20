@@ -2,6 +2,7 @@
 // lists of every instance (get-fleet-list, get-fleet-live). Without a controller role every hook behaves like the
 // plain local query.
 import {
+  keepPreviousData,
   useInfiniteQuery,
   useQuery,
   type QueryKey,
@@ -240,34 +241,39 @@ async function getLive(op: LiveOpId, sel: Selection, query: Record<string, strin
  * A live read of every instance, one page (summary, timeseries, top lists, overviews, findings). pick turns one
  * instance's answer into items (for a summary: [body]). Not a controller: the operation's own path on this instance
  * under key opts.key (default ["fleet-live", op, query]), so a page keeps its cache key; controller: get-fleet-live of
- * the selection under [...key, "fleet", selection]. get-analytics-top takes its dimension as query.dimension.
+ * the selection (opts.selection narrows it) under [...key, "fleet", selection]. get-analytics-top takes its dimension as query.dimension.
  */
 export function useLiveFleet<T>(
   op: LiveOpId,
   query: Record<string, string>,
   pick: (body: unknown) => T[],
-  opts: { key?: readonly unknown[]; enabled?: boolean; refetchInterval?: number | false } = {},
+  opts: { key?: readonly unknown[]; enabled?: boolean; refetchInterval?: number | false | (() => number | false); selection?: Selection; retry?: (failureCount: number, error: Error) => boolean; keepPrevious?: boolean } = {},
 ): ListResult<T> {
   const fleet = useFleetInstances();
   const sel = useSelection();
   const remote = fleet.isController;
   const enabled = opts.enabled !== false && !sel.pending;
   const base = opts.key ?? ["fleet-live", op, query];
-  const fleetKey = [...base, "fleet", sel.value];
+  // opts.selection narrows the page's selection (a host filter that names one instance).
+  const selected = opts.selection ?? sel.value;
+  const fleetKey = [...base, "fleet", selected];
   const { localName } = fleet;
   const selectLocal = useCallback(
     (body: unknown) => (pick(body) ?? []).map((x) => ({ ...x, _instance: null, _instanceName: localName })),
     [pick, localName],
   );
-  const fleetFn = async ({ signal }: { signal: AbortSignal }): Promise<Merged<T>> => toMerged(await getLive(op, sel.value, query, signal), pick);
+  const fleetFn = async ({ signal }: { signal: AbortSignal }): Promise<Merged<T>> => toMerged(await getLive(op, selected, query, signal), pick);
+  // retry and keepPrevious: reports that answer analytics_unavailable once and keep the old answer on screen.
+  const extra = { retry: opts.retry, placeholderData: opts.keepPrevious ? keepPreviousData : undefined };
   const options = remote
-    ? { queryKey: fleetKey, queryFn: fleetFn, select: selectItems<T>, refetchInterval: opts.refetchInterval, enabled }
+    ? { queryKey: fleetKey, queryFn: fleetFn, select: selectItems<T>, refetchInterval: opts.refetchInterval, enabled, ...extra }
     : {
         queryKey: base,
         queryFn: ({ signal }: { signal: AbortSignal }) => getLocal(op, query, signal),
         select: selectLocal,
         refetchInterval: opts.refetchInterval,
         enabled,
+        ...extra,
       };
   const result = useQuery(options as unknown as UseQueryOptions<unknown, Error, Tagged<T>[], QueryKey>);
   // Second observer of the same query (same key and function, so one fetch): it selects the instance states.
@@ -277,6 +283,7 @@ export function useLiveFleet<T>(
     select: selectInstances<T>,
     refetchInterval: opts.refetchInterval,
     enabled: remote && enabled,
+    ...extra,
   });
   return { query: result, instances: remote ? (states.data ?? null) : null };
 }
@@ -294,7 +301,14 @@ export function useLivePages<T>(
   query: Record<string, string>,
   pick: (body: unknown) => T[],
   time: (x: T) => number,
-  opts: { key?: readonly unknown[]; enabled?: boolean; refetchInterval?: number | false } = {},
+  opts: {
+    key?: readonly unknown[];
+    enabled?: boolean;
+    refetchInterval?: number | false | ((loadedPages: number) => number | false);
+    selection?: Selection;
+    retry?: (failureCount: number, error: Error) => boolean;
+    keepPrevious?: boolean;
+  } = {},
 ): {
   query: UseInfiniteQueryResult<{ pages: LivePage<T>[] }>;
   items: Tagged<T>[];
@@ -306,8 +320,9 @@ export function useLivePages<T>(
   const fleet = useFleetInstances();
   const sel = useSelection();
   const remote = fleet.isController;
-  const selection: Selection = remote ? sel.value : "local";
+  const selection: Selection = remote ? (opts.selection ?? sel.value) : "local";
   const { localName } = fleet;
+  const ri = opts.refetchInterval;
   const result = useInfiniteQuery({
     queryKey: [...(opts.key ?? ["fleet-live", op, query]), "fleet-pages", selection],
     initialPageParam: null as Record<string, string> | null,
@@ -337,7 +352,9 @@ export function useLivePages<T>(
       };
     },
     getNextPageParam: (_last, all) => nextCursors(pageSources(all.map((p) => p.entries)), time),
-    refetchInterval: opts.refetchInterval,
+    refetchInterval: typeof ri === "function" ? (q) => ri(q.state.data?.pages.length ?? 0) : ri,
+    retry: opts.retry,
+    placeholderData: opts.keepPrevious ? keepPreviousData : undefined,
     enabled: opts.enabled !== false && !sel.pending,
   });
   const pages = result.data?.pages;
@@ -360,4 +377,9 @@ export function useLivePages<T>(
     loadMore,
     loadingMore: result.isFetchingNextPage,
   };
+}
+
+/** The query result with another data (the merge of the items a page works on); status flags stay those of the query. */
+export function withData<T, D>(query: UseQueryResult<T>, data: D | undefined): UseQueryResult<D> {
+  return { ...query, data } as unknown as UseQueryResult<D>;
 }

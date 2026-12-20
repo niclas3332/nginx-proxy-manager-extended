@@ -14,6 +14,7 @@ import { Switch } from "../../components/ui/switch";
 import { cn } from "../../lib/cn";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
+import { useInstance } from "../fleet/instance";
 import type { Host } from "../hosts/api";
 import { saveMonitor } from "./api";
 import {
@@ -172,6 +173,7 @@ export function MonitorForm({
   cancelTo: string;
   onSaved: (m: Monitor) => void;
 }) {
+  const inst = useInstance();
   const form = useForm<V>({ defaultValues: monitor ? toForm(monitor) : defaultValues(), shouldFocusError: false });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
@@ -239,7 +241,7 @@ export function MonitorForm({
     }
     setPending(true);
     try {
-      const saved = await saveMonitor(monitorInput(v), monitor?.id);
+      const saved = await saveMonitor(monitorInput(v), monitor?.id, inst);
       form.reset(toForm(saved));
       onSaved(saved);
     } catch (e) {

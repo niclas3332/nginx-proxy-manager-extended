@@ -7,6 +7,7 @@ import { Input } from "../../components/ui/input";
 import { Select } from "../../components/ui/select";
 import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
+import { RunsOnBody } from "../fleet/listUtil";
 import { useBlockIP } from "./api";
 
 type Values = { ip: string; duration: string; note: string };
@@ -92,7 +93,11 @@ export function BlockDialog({ open, onOpenChange, ip = "" }: { open: boolean; on
         description="nginx closes every connection of the address without an answer, on all hosts except the admin host. Loopback, trusted proxy addresses, the allow list and (while “Never block private addresses” is on) private addresses are never blocked, nor is a range that contains one of them."
       >
         {/* Mounted per opening, so the form starts empty (or with the picked address) every time. */}
-        {open && <BlockForm key={ip} ip={ip} onDone={() => onOpenChange(false)} />}
+        {open && (
+          <RunsOnBody key={ip} create>
+            <BlockForm ip={ip} onDone={() => onOpenChange(false)} />
+          </RunsOnBody>
+        )}
       </DialogContent>
     </Dialog>
   );

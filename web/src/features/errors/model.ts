@@ -1,5 +1,9 @@
 import type { components } from "../../api/schema";
+import { DEFAULT_SERVER } from "../analytics/labels";
 import { DAY_MS, MINUTE_MS, RANGE_MS } from "../analytics/state";
+import type { InstanceRef } from "../fleet/context";
+import type { Selection } from "../fleet/lists";
+import type { Tagged } from "../fleet/merge";
 
 export type ErrorGroup = components["schemas"]["ErrorGroupBody"];
 export type ErrorRow = components["schemas"]["ErrorRowBody"];
@@ -80,9 +84,9 @@ export function errorSearch(f: ErrorFilters): URLSearchParams {
 }
 
 /** Filters for the Raw tab that show exactly the rows of one group (fields the group has). */
-export function rawFiltersForGroup(g: ErrorGroup, base: ErrorFilters): ErrorFilters {
+export function rawFiltersForGroup(g: ErrorGroup, base: ErrorFilters, instance: InstanceRef = null): ErrorFilters {
   const f: ErrorFilters = { ...base };
-  if (g.host_id) f.host = g.host_id;
+  if (g.host_id) f.host = hostKey(instance, g.host_id);
   if (g.domain) f.domain = g.domain;
   if (g.path) f.path = encodeControl(g.path);
   if (g.status) f.status = g.status;
@@ -130,11 +134,72 @@ export function timerMayMoveRange(tab: "groups" | "raw" | "incidents", rawPages:
   return tab !== "raw" || rawPages <= 1;
 }
 
+/** The URL search of the filters with the page's instance selection kept (?instance=, absent = All). */
+export function withSelection(search: URLSearchParams, selection: Selection): URLSearchParams {
+  const sp = new URLSearchParams(search);
+  if (selection === "all") sp.delete("instance");
+  else sp.set("instance", selection);
+  return sp;
+}
+
+/** Name of the host key "_": the default server, and system errors that belong to no host. */
+export const NO_HOST = `${DEFAULT_SERVER} or no host`;
+
+/**
+ * The host filter value and the key of a host in name maps: the ID on this instance (as without a fleet), else
+ * "<instance ID>:<host ID>"; "_" (no host) belongs to every instance.
+ */
+export function hostKey(instance: InstanceRef, id: string): string {
+  return instance === null || id === "_" ? id : `${instance}:${id}`;
+}
+
+/**
+ * Splits a host filter: id goes to the API, instance names the one instance the host lives on (null = this one;
+ * undefined = no single instance, ask every selected instance).
+ */
+export function parseHostFilter(host: string | undefined): { instance: InstanceRef | undefined; id: string | undefined } {
+  if (!host) return { instance: undefined, id: undefined };
+  if (host === "_") return { instance: undefined, id: "_" };
+  const i = host.indexOf(":");
+  return i < 0 ? { instance: null, id: host } : { instance: host.slice(0, i), id: host.slice(i + 1) };
+}
+
+/** The selection of live calls: a host filter narrows the page's selection to the host's instance. */
+export function hostSelection(host: string | undefined): Selection | undefined {
+  const { instance } = parseHostFilter(host);
+  if (instance === undefined) return undefined;
+  return instance === null ? "local" : instance;
+}
+
+/** Host ID → name; "_" is the default server; the ID itself for a host that is not in the list. */
+export function hostLabel(id: string, names: Map<string, string> | null): string {
+  if (id === "_") return NO_HOST;
+  return names?.get(id) ?? id;
+}
+
+/** An error group of one instance with the label of its host. */
+export type MergedGroup = Tagged<ErrorGroup> & { host_label: string };
+
+/**
+ * The groups of several instances as one list, largest first. names holds host names by hostKey; several = more than
+ * one instance answered, so the label of a host names its instance ("web · Berlin") and two hosts of the same name on
+ * two instances stay two rows.
+ */
+export function mergeGroups(groups: Tagged<ErrorGroup>[], names: Map<string, string> | null, several: boolean): MergedGroup[] {
+  return groups
+    .map((g) => {
+      const named = !g.host_id ? "" : g.host_id === "_" ? NO_HOST : (names?.get(hostKey(g._instance, g.host_id)) ?? g.host_id);
+      return { ...g, host_label: g.host_id && several ? `${named} · ${g._instanceName}` : named };
+    })
+    .sort((a, b) => b.count - a.count);
+}
+
 /** Query parameters of the error queries: from, to and the filters (never empty values). */
 export function errorParams(f: ErrorFilters, now: number, rawDays?: number): Record<string, string> {
   const { from, to } = errorRange(f, now, rawDays);
   const p: Record<string, string> = { from: String(from), to: String(to) };
-  if (f.host) p.host = f.host;
+  const host = parseHostFilter(f.host).id;
+  if (host) p.host = host;
   if (f.domain) p.domain = f.domain;
   if (f.path) p.path = encodeControl(f.path);
   if (f.status !== undefined) p.status = String(f.status);

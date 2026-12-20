@@ -7,6 +7,7 @@ import { Skeleton } from "../../components/ui/skeleton";
 import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format";
 import { OTHER, SLOTS } from "../analytics/components/TimeseriesChart";
+import type { Selection } from "../fleet/lists";
 import { useErrorTimeseries } from "./api";
 
 const STEP_MS: Record<string, number> = { minute: 60_000, hour: 3_600_000, day: 86_400_000 };
@@ -70,12 +71,15 @@ export function ErrorsChart({
   params,
   cause,
   onCause,
+  selection,
 }: {
   params: Record<string, string>;
   cause: string | undefined;
   onCause: (cause: string | undefined) => void;
+  /** A host filter narrows the page's selection to the host's instance. */
+  selection?: Selection;
 }) {
-  const query = useErrorTimeseries(params);
+  const { query } = useErrorTimeseries(params, true, selection);
   const from = Number(params.from);
   const to = Number(params.to);
 

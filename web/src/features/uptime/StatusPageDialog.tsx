@@ -21,6 +21,10 @@ import { formatDateTime } from "../../lib/format";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import type { Host } from "../hosts/api";
+import { useCan } from "../auth/useMe";
+import { useInstance, useInstancePath } from "../fleet/instance";
+import type { Tagged } from "../fleet/lists";
+import { RunsOnBody } from "../fleet/listUtil";
 import { saveStatusPage, useDeleteStatusPage, useMonitors, useStatusPage, type PublicPage, type StatusPage, type StatusPageInput } from "./api";
 import { formatDuration, formatUptime, isPaused, type Monitor } from "./model";
 
@@ -301,20 +305,27 @@ function Preview({ id }: { id: string }) {
 
 function StatusPageForm({
   page,
-  pages,
-  hosts,
-  readOnly,
-  canDelete,
+  allPages,
+  allHosts,
+  readOnlyInstance,
   onDone,
 }: {
   page?: StatusPage;
-  pages: StatusPage[];
-  hosts: Host[] | null;
-  readOnly: boolean;
-  canDelete: boolean;
+  allPages: Tagged<StatusPage>[];
+  allHosts: Tagged<Host>[] | null;
+  /** The instance is offline or runs another version. */
+  readOnlyInstance: boolean;
   onDone: () => void;
 }) {
   const id = page?.id;
+  const inst = useInstance();
+  const instancePath = useInstancePath();
+  const can = useCan();
+  const readOnly = readOnlyInstance || !can("uptime:write", "*");
+  const canDelete = !readOnlyInstance && can("uptime:delete", "*");
+  // Only the pages and hosts of the instance the form works on.
+  const pages = useMemo(() => allPages.filter((p) => p._instance === inst), [allPages, inst]);
+  const hosts = useMemo(() => (allHosts ? allHosts.filter((h) => h._instance === inst) : null), [allHosts, inst]);
   const form = useForm<Values>({ defaultValues: toValues(page) });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
@@ -350,7 +361,7 @@ function StatusPageForm({
     setProblem(null);
     setPending(true);
     try {
-      const saved = await saveStatusPage(toBody(v), id);
+      const saved = await saveStatusPage(toBody(v), id, inst);
       form.reset(toValues(saved));
       toast({ title: id ? "Status page saved" : "Status page created", description: saved.name });
       onDone();
@@ -379,7 +390,7 @@ function StatusPageForm({
                 help={
                   <>
                     A host of kind status page serves it under its domain.{" "}
-                    <Link to="/hosts/new?kind=status" className="text-accent hover:underline">
+                    <Link to={instancePath("/hosts/new?kind=status")} className="text-accent hover:underline">
                       Create a status host
                     </Link>
                   </>
@@ -460,37 +471,31 @@ export function StatusPageDialog({
   page,
   pages,
   hosts,
-  readOnly = false,
-  canDelete = false,
+  readOnlyInstance = false,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
-  page?: StatusPage;
-  /** All pages, to mark status hosts that already have one. */
-  pages: StatusPage[];
+  /** The page to edit; its instance is the surrounding InstanceProvider. */
+  page?: Tagged<StatusPage>;
+  /** All pages of every instance, to mark status hosts that already have one. */
+  pages: Tagged<StatusPage>[];
   /** Hosts for the host select; null without hosts:read. */
-  hosts: Host[] | null;
-  readOnly?: boolean;
-  canDelete?: boolean;
+  hosts: Tagged<Host>[] | null;
+  /** The page's instance cannot take a change now (offline, other version). */
+  readOnlyInstance?: boolean;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         wide
-        title={page ? (readOnly ? page.name : `Edit "${page.name}"`) : "New status page"}
+        title={page ? (readOnlyInstance ? page.name : `Edit "${page.name}"`) : "New status page"}
         description="A public page with the state and uptime of the monitors you choose, served by a status host under your domain."
       >
         {/* Remount per opened object; a background refetch of the same object does not reset the form. */}
         {open && (
-          <StatusPageForm
-            key={page?.id ?? "new"}
-            page={page}
-            pages={pages}
-            hosts={hosts}
-            readOnly={readOnly}
-            canDelete={canDelete}
-            onDone={() => onOpenChange(false)}
-          />
+          <RunsOnBody key={page ? `${page._instance ?? "local"}:${page.id}` : "new"} create={!page}>
+            <StatusPageForm page={page} allPages={pages} allHosts={hosts} readOnlyInstance={readOnlyInstance} onDone={() => onOpenChange(false)} />
+          </RunsOnBody>
         )}
       </DialogContent>
     </Dialog>

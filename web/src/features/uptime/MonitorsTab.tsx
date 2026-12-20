@@ -1,5 +1,5 @@
 import { HeartPulse, Search, TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { EmptyState } from "../../components/EmptyState";
 import { FormField } from "../../components/FormField";
@@ -12,10 +12,15 @@ import { Select } from "../../components/ui/select";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { cn } from "../../lib/cn";
-import { domainGroup, groupItems, groupOptions, isGroupBy, otherGroup, splitGroupBy } from "../../lib/domainGroup";
+import { domainGroup, groupNested, groupOptions, isGroupBy, otherGroup, splitGroupBy, type GroupBy } from "../../lib/domainGroup";
 import { formatDateTime, formatMs, formatRelative } from "../../lib/format";
 import { useCan } from "../auth/useMe";
-import { useHostDomains, useHostNames, useMonitors, useUptimeSettings } from "./api";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { InstanceProvider, instancePath } from "../fleet/instance";
+import { rowKey, selectionRef, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
+import { NewOnInstanceButton } from "../fleet/RunsOn";
+import { hostsQuery, type Host } from "../hosts/api";
+import { monitorsQuery, useUptimeSettings } from "./api";
 import { formatUptime, icmpNote, isPaused, monitorTypes, targetOf, typeLabels, type Monitor, type MonitorType } from "./model";
 import { StateBadge } from "./StateBadge";
 import { UptimeBars } from "./UptimeBars";
@@ -44,12 +49,26 @@ export function IcmpBanner({ className }: { className?: string }) {
   );
 }
 
-function matches(m: Monitor, needle: string, hostName: string | undefined): boolean {
-  if (!needle) return true;
-  return [m.name, targetOf(m), hostName ?? ""].some((s) => s.toLowerCase().includes(needle));
+type Row = Tagged<Monitor>;
+
+/** Key of an object of one instance: IDs of two instances may be equal. */
+function scoped(m: { _instance: string | null }, id: string): string {
+  return `${m._instance ?? "local"}:${id}`;
 }
 
-function stateMatches(m: Monitor, filter: Filter): boolean {
+/** The ICMP note when the instance in scope cannot ping. */
+function IcmpNotice() {
+  const can = useCan();
+  const settings = useUptimeSettings(can("uptime:read", "*"));
+  return settings.data?.icmp_available === false ? <IcmpBanner /> : null;
+}
+
+function matches(m: Row, needle: string, hostName: string | undefined): boolean {
+  if (!needle) return true;
+  return [m.name, targetOf(m), hostName ?? "", m._instanceName].some((s) => s.toLowerCase().includes(needle));
+}
+
+function stateMatches(m: Row, filter: Filter): boolean {
   switch (filter) {
     case "active":
       return !isPaused(m);
@@ -66,8 +85,8 @@ function stateMatches(m: Monitor, filter: Filter): boolean {
  * Group of a monitor: the first domain of its host; without a host the host name of its target (URL of an http
  * monitor, host of a tcp, ping or certificate monitor); Other for IP addresses, streams and the rest.
  */
-function monitorGroup(m: Monitor, hostDomains: Map<string, string[]> | null, by: "domain" | "parent"): string {
-  const name = m.host_id ? hostDomains?.get(m.host_id)?.[0] : (m.http?.url ?? m.tcp?.host ?? m.ping?.host ?? m.cert?.host);
+function monitorGroup(m: Row, hostDomains: Map<string, string[]> | null, by: "domain" | "parent"): string {
+  const name = m.host_id ? hostDomains?.get(scoped(m, m.host_id))?.[0] : (m.http?.url ?? m.tcp?.host ?? m.ping?.host ?? m.cert?.host);
   return (name && domainGroup(name, by)) || otherGroup;
 }
 
@@ -76,31 +95,36 @@ function MonitorsTable({
   hostNames,
   hostDomains,
   group,
+  showInstance,
 }: {
-  monitors: Monitor[];
+  monitors: Row[];
   hostNames: Map<string, string> | null;
   hostDomains: Map<string, string[]> | null;
-  group: "none" | "domain" | "parent";
+  group: GroupBy;
+  /** The Instance column (a controller with All selected). */
+  showInstance: boolean;
 }) {
-  // Folded groups by name.
+  // Folded groups by key (unique per instance).
   const [folded, setFolded] = useState<Set<string>>(() => new Set());
-  const toggleGroup = (name: string) =>
+  const toggleGroup = (key: string) =>
     setFolded((f) => {
       const next = new Set(f);
-      if (!next.delete(name)) next.add(name);
+      if (!next.delete(key)) next.add(key);
       return next;
     });
-  const row = (m: Monitor) => {
-    const hostName = m.host_id ? (hostNames?.get(m.host_id) ?? null) : null;
+  const columns = 7 + (showInstance ? 1 : 0);
+  const parts = splitGroupBy(group);
+  const row = (m: Row) => {
+    const hostName = m.host_id ? (hostNames?.get(scoped(m, m.host_id)) ?? null) : null;
     return (
-      <TR key={m.id} className={cn("relative", isPaused(m) && "text-muted")}>
+      <TR key={rowKey(m)} className={cn("relative", isPaused(m) && "text-muted")}>
         <TD className="w-24">
           <StateBadge state={m.state} lastError={m.last_error} />
         </TD>
         <TD className="max-w-40 sm:max-w-72">
           {/* The link covers the whole row (after:inset-0), so a click anywhere opens the monitor. */}
           <Link
-            to={`/uptime/monitors/${m.id}`}
+            to={instancePath(m._instance, `/uptime/monitors/${m.id}`)}
             className="block truncate font-medium text-ink after:absolute after:inset-0 hover:underline"
           >
             {m.name}
@@ -108,7 +132,7 @@ function MonitorsTable({
           <span className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
             {m.managed && <Badge tone="accent">Default check</Badge>}
             {m.host_id && hostName !== null ? (
-              <Link to={`/hosts/${m.host_id}`} className="relative z-10 truncate hover:text-ink hover:underline">
+              <Link to={instancePath(m._instance, `/hosts/${m.host_id}`)} className="relative z-10 truncate hover:text-ink hover:underline">
                 {hostName}
               </Link>
             ) : (
@@ -116,6 +140,11 @@ function MonitorsTable({
             )}
           </span>
         </TD>
+        {showInstance && (
+          <TD className="max-w-32">
+            <span className="block truncate text-[13px]">{m._instanceName}</span>
+          </TD>
+        )}
         <TD className="hidden text-[13px] whitespace-nowrap md:table-cell">{typeLabels[m.type]}</TD>
         <TD className="hidden sm:table-cell">
           <UptimeBars hours={m.last_24h} />
@@ -136,12 +165,59 @@ function MonitorsTable({
       </TR>
     );
   };
+  const downNote = (items: Row[]) => {
+    const down = items.filter((m) => m.state === "down").length;
+    return down > 0 ? <span className="text-xs font-normal text-danger">{down} down</span> : null;
+  };
+  const rows = () => {
+    if (!parts.instance && parts.domain === null) return monitors.map(row);
+    if (!parts.instance) {
+      const by = parts.domain!;
+      return groupNested(monitors, () => ({ key: "", name: "" }), (m) => monitorGroup(m, hostDomains, by)).flatMap((o) =>
+        o.groups.flatMap((g) => [
+          <GroupRow key={`group:${g.key}`} name={g.name} count={g.items.length} colSpan={columns} open={!folded.has(g.key)} onToggle={() => toggleGroup(g.key)}>
+            {downNote(g.items)}
+          </GroupRow>,
+          ...(folded.has(g.key) ? [] : g.items.map(row)),
+        ]),
+      );
+    }
+    const by = parts.domain;
+    return groupNested(
+      monitors,
+      (m) => ({ key: m._instance ?? "local", name: m._instanceName }),
+      by ? (m) => monitorGroup(m, hostDomains, by) : undefined,
+    ).flatMap((o) => [
+      <GroupRow key={`group:${o.key}`} name={o.name} count={o.items.length} colSpan={columns} open={!folded.has(o.key)} onToggle={() => toggleGroup(o.key)}>
+        {downNote(o.items)}
+      </GroupRow>,
+      ...(folded.has(o.key)
+        ? []
+        : by
+          ? o.groups.flatMap((g) => [
+              <GroupRow
+                key={`group:${g.key}`}
+                name={g.name}
+                count={g.items.length}
+                colSpan={columns}
+                depth={1}
+                open={!folded.has(g.key)}
+                onToggle={() => toggleGroup(g.key)}
+              >
+                {downNote(g.items)}
+              </GroupRow>,
+              ...(folded.has(g.key) ? [] : g.items.map(row)),
+            ])
+          : o.items.map(row)),
+    ]);
+  };
   return (
     <Table>
       <THead>
         <tr>
           <TH>State</TH>
           <TH>Name</TH>
+          {showInstance && <TH>Instance</TH>}
           <TH className="hidden md:table-cell">Type</TH>
           <TH className="hidden sm:table-cell">Last 24 hours</TH>
           <TH className="hidden lg:table-cell">Uptime 24 h / 30 d</TH>
@@ -149,26 +225,7 @@ function MonitorsTable({
           <TH className="hidden sm:table-cell">Last check</TH>
         </tr>
       </THead>
-      <TBody>
-        {group === "none"
-          ? monitors.map(row)
-          : groupItems(monitors, (m) => monitorGroup(m, hostDomains, group)).flatMap((g) => {
-              const down = g.items.filter((m) => m.state === "down").length;
-              return [
-                <GroupRow
-                  key={`group:${g.name}`}
-                  name={g.name}
-                  count={g.items.length}
-                  colSpan={7}
-                  open={!folded.has(g.name)}
-                  onToggle={() => toggleGroup(g.name)}
-                >
-                  {down > 0 && <span className="text-xs font-normal text-danger">{down} down</span>}
-                </GroupRow>,
-                ...(folded.has(g.name) ? [] : g.items.map(row)),
-              ];
-            })}
-      </TBody>
+      <TBody>{rows()}</TBody>
     </Table>
   );
 }
@@ -176,17 +233,32 @@ function MonitorsTable({
 /** /uptime: every monitor with its state, the last 24 hours and the uptime; refetched every 30 s. */
 export function MonitorsTab() {
   const can = useCan();
-  const monitors = useMonitors();
-  const settings = useUptimeSettings(can("uptime:read", "*"));
-  const hostNames = useHostNames();
-  const hostDomains = useHostDomains();
+  const fleet = useFleetInstances();
+  const selection = useSelection();
+  const { query: monitors, instances } = useMergedList({
+    op: "list-uptime-monitors",
+    local: monitorsQuery,
+    pick: (b) => (b as { monitors?: Monitor[] | null }).monitors ?? [],
+  });
+  // The ICMP note is a setting of one instance: the selected one, with All this one.
+  const settingsOf = selectionRef(selection.value) ?? null;
+  const { query: hosts } = useMergedList({
+    op: "list-hosts",
+    local: hostsQuery,
+    pick: (b) => (b as { hosts?: Host[] | null }).hosts ?? [],
+    enabled: can("hosts:read"),
+  });
+  const hostNames = useMemo(() => (hosts.data ? new Map(hosts.data.map((h) => [scoped(h, h.id), h.name])) : null), [hosts.data]);
+  const hostDomains = useMemo(() => (hosts.data ? new Map(hosts.data.map((h) => [scoped(h, h.id), h.domains ?? []])) : null), [hosts.data]);
   const [params, setParams] = useSearchParams();
   const q = params.get("q") ?? "";
   const s = params.get("state");
   const filter: Filter = s === "all" || s === "down" || s === "paused" ? s : "active";
   const g = params.get("group");
-  // Instance groupings exist only with the fleet columns; until then they fall back to their domain part.
-  const group = splitGroupBy(isGroupBy(g) ? g : "none").domain ?? "none";
+  // Instance groupings exist only on a controller; without one they fall back to their domain part.
+  const wanted: GroupBy = isGroupBy(g) ? g : "none";
+  const group: GroupBy = fleet.isController ? wanted : (splitGroupBy(wanted).domain ?? "none");
+  const showInstance = fleet.isController && selection.value === "all";
   const t = params.get("type");
   const type = isMonitorType(t) ? t : null;
 
@@ -201,6 +273,8 @@ export function MonitorsTab() {
     );
 
   return (
+    <>
+    <InstanceBanners instances={instances} what="monitors" />
     <QueryState
       query={monitors}
       empty={
@@ -209,11 +283,7 @@ export function MonitorsTab() {
           title="No monitors yet"
           description="npme gives every proxy host and TCP stream a default check. Add a monitor to watch any other address, port or certificate."
           action={
-            can("uptime:write", "*") && (
-              <Button asChild>
-                <Link to="/uptime/monitors/new">Add monitor</Link>
-              </Button>
-            )
+            can("uptime:write", "*") && <NewOnInstanceButton to="/uptime/monitors/new" label="Add monitor" />
           }
         />
       }
@@ -231,13 +301,17 @@ export function MonitorsTab() {
             (m) =>
               stateMatches(m, filter) &&
               (type === null || m.type === type) &&
-              matches(m, needle, m.host_id ? hostNames?.get(m.host_id) : undefined),
+              matches(m, needle, m.host_id ? hostNames?.get(scoped(m, m.host_id)) : undefined),
           )
-          .sort((a, b) => a.name.localeCompare(b.name));
-        const icmpMissing = settings.data?.icmp_available === false && list.some((m) => m.type === "ping");
+          .sort((a, b) => a.name.localeCompare(b.name) || a._instanceName.localeCompare(b._instanceName));
+        const hasPing = list.some((m) => m.type === "ping" && m._instance === settingsOf);
         return (
           <div className="space-y-4">
-            {icmpMissing && <IcmpBanner />}
+            {hasPing && (
+              <InstanceProvider value={settingsOf}>
+                <IcmpNotice />
+              </InstanceProvider>
+            )}
             <div className="flex flex-col gap-3 md:flex-row md:flex-wrap md:items-end md:justify-between">
               <Tabs value={filter} onValueChange={(v) => setParam("state", v === "active" ? "" : v)}>
                 <TabsList aria-label="Filter by state">
@@ -251,7 +325,7 @@ export function MonitorsTab() {
               </Tabs>
               <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
                 <FormField label={<span className="sr-only">Grouping</span>} className="sm:w-52">
-                  <Select value={group} onValueChange={(v) => setParam("group", v === "none" ? "" : v)} options={groupOptions({ domain: true, instance: false })} />
+                  <Select value={group} onValueChange={(v) => setParam("group", v === "none" ? "" : v)} options={groupOptions({ domain: true, instance: fleet.isController })} />
                 </FormField>
                 <FormField label={<span className="sr-only">Type</span>} className="sm:w-44">
                   <Select
@@ -274,7 +348,7 @@ export function MonitorsTab() {
               </div>
             </div>
             {shown.length > 0 ? (
-              <MonitorsTable monitors={shown} hostNames={hostNames} hostDomains={hostDomains} group={group} />
+              <MonitorsTable monitors={shown} hostNames={hostNames} hostDomains={hostDomains} group={group} showInstance={showInstance} />
             ) : (
               <EmptyState
                 icon={<Search />}
@@ -294,5 +368,6 @@ export function MonitorsTab() {
         );
       }}
     </QueryState>
+    </>
   );
 }

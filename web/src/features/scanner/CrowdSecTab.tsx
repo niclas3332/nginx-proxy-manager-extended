@@ -11,6 +11,7 @@ import { SkeletonRows } from "../../components/ui/skeleton";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
+import { useListPath } from "../fleet/instance";
 import { skipText, useCrowdSecDecisions, type DecisionScope, type DecisionType } from "../settings/crowdsec";
 
 const scopes = [
@@ -29,6 +30,7 @@ const types = [
 
 /** Tab "CrowdSec" of Blocked IPs: the decisions of the last sync, filtered by address, scope and type, 200 per page. */
 export function CrowdSecTab({ on }: { on: boolean }) {
+  const listPath = useListPath();
   const [ipInput, setIpInput] = useState("");
   const [ip, setIp] = useState("");
   const [scope, setScope] = useState<DecisionScope>("");
@@ -47,7 +49,7 @@ export function CrowdSecTab({ on }: { on: boolean }) {
         description={
           <>
             Connect npme to a CrowdSec Local API in{" "}
-            <Link to="/settings#crowdsec" className="font-medium text-accent hover:underline">
+            <Link to={listPath("/settings#crowdsec")} className="font-medium text-accent hover:underline">
               Settings → CrowdSec
             </Link>{" "}
             to block the addresses it bans.

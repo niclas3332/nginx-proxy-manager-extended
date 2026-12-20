@@ -1,3 +1,5 @@
+import type { InstanceRef } from "../fleet/context";
+
 // Pure helpers of the Security page: severity order and tones, fix hints, safe links and the ?target= parameter.
 
 export type Severity = "critical" | "high" | "medium" | "low" | "unknown";
@@ -86,13 +88,56 @@ export function targetLabel(name: string, preview: string): string {
   return preview ? `${name} · preview ${preview}` : name;
 }
 
-/** "site:<id>" → {kind, id}; invalid → null. */
-export function parseTarget(v: string | null): { kind: "site" | "app"; id: string } | null {
+/**
+ * The ?target= parameter: "site:<id>" or "app:<id>" (instance undefined: whichever instance is selected), or
+ * "<instance ID>:site:<id>" for another instance and "local:site:<id>" for this one (instance null). Invalid → null.
+ */
+export function parseTarget(v: string | null): { kind: "site" | "app"; id: string; instance?: InstanceRef } | null {
   if (!v) return null;
   const i = v.indexOf(":");
   if (i < 0) return null;
   const kind = v.slice(0, i);
   const id = v.slice(i + 1);
-  if ((kind !== "site" && kind !== "app") || id === "") return null;
-  return { kind, id };
+  if (kind === "site" || kind === "app") return id === "" ? null : { kind, id };
+  const inner = parseTarget(id);
+  if (!inner || inner.instance !== undefined || kind === "") return null;
+  return { ...inner, instance: kind === "local" ? null : kind };
+}
+
+/** The ?target= value of a target; qualified (several instances shown) names the instance, "local" for this one. */
+export function targetParam(instance: InstanceRef, kind: string, id: string, qualified: boolean): string {
+  if (instance !== null) return `${instance}:${kind}:${id}`;
+  return qualified ? `local:${kind}:${id}` : `${kind}:${id}`;
+}
+
+/** The target as the API takes it ("site:<id>"): the instance part is dropped. */
+export function apiTarget(t: { kind: string; id: string }): string {
+  return `${t.kind}:${t.id}`;
+}
+
+type Counts = Partial<Record<Severity, number>>;
+type OverviewLike = {
+  counts: Counts;
+  enabled: boolean;
+  forced_off: boolean;
+  stored_invalid: boolean;
+  stale: boolean;
+  last_success_at?: string;
+  targets: { preview: string }[] | null;
+};
+
+/**
+ * The totals of several instances' overviews: open findings added, the newest successful scan, and the flags of the
+ * instances that need attention (each overview keeps its own banner).
+ */
+export function mergeOverviews(list: OverviewLike[]): { counts: Record<Severity, number>; last_success_at: string | undefined; targets: number } {
+  const counts = Object.fromEntries(severities.map((s) => [s, 0])) as Record<Severity, number>;
+  let last: string | undefined;
+  let targets = 0;
+  for (const o of list) {
+    for (const s of severities) counts[s] += o.counts[s] ?? 0;
+    if (o.last_success_at && (!last || Date.parse(o.last_success_at) > Date.parse(last))) last = o.last_success_at;
+    targets += (o.targets ?? []).length;
+  }
+  return { counts, last_success_at: last, targets };
 }

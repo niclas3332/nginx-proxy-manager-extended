@@ -5,9 +5,11 @@ import { Badge } from "../../components/ui/badge";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { cn } from "../../lib/cn";
 import { formatDateTime, formatNumber, formatRelative } from "../../lib/format";
+import { InstanceProvider, instancePath } from "../fleet/instance";
+import type { Tagged } from "../fleet/lists";
 import type { SecurityTarget } from "./api";
 import { PackagesDialog } from "./PackagesDialog";
-import { severities, targetLabel } from "./model";
+import { parseTarget, severities, targetLabel, targetParam } from "./model";
 import { SeverityBadge } from "./SeverityBadge";
 
 const statusLabels: Record<string, string> = {
@@ -29,14 +31,29 @@ const statusTone = (status: string) => (status === "ok" ? "ok" : status === "fai
 export const targetPath = (t: { kind: string; id: string }) => `/${t.kind === "app" ? "apps" : "sites"}/${encodeURIComponent(t.id)}`;
 
 /** Every site and app with its scan state; the name button filters the findings below by that target. */
-export function TargetsTable({ targets, selected, onSelect }: { targets: SecurityTarget[]; selected: string | null; onSelect: (value: string) => void }) {
-  const [packages, setPackages] = useState<SecurityTarget | null>(null);
+export function TargetsTable({
+  targets,
+  selected,
+  onSelect,
+  showInstance,
+}: {
+  targets: Tagged<SecurityTarget>[];
+  /** The ?target= value in the URL. */
+  selected: string | null;
+  /** Gets the ?target= value of the clicked target (qualified with its instance when several are shown). */
+  onSelect: (value: string) => void;
+  /** The Instance column (a controller with All selected). */
+  showInstance: boolean;
+}) {
+  const [packages, setPackages] = useState<Tagged<SecurityTarget> | null>(null);
+  const sel = parseTarget(selected);
   return (
     <>
       <Table>
         <THead>
           <tr>
             <TH>Target</TH>
+            {showInstance && <TH>Instance</TH>}
             <TH className="hidden sm:table-cell">Live version</TH>
             <TH>Lockfiles</TH>
             <TH>Open findings</TH>
@@ -46,10 +63,10 @@ export function TargetsTable({ targets, selected, onSelect }: { targets: Securit
         <TBody>
           {targets.map((t) => {
             // A preview row selects its site or app (with "Include previews" the findings list covers the previews then).
-            const value = `${t.kind}:${t.id}`;
+            const value = targetParam(t._instance, t.kind, t.id, showInstance);
             const lockfiles = t.lockfiles ?? [];
             const label = targetLabel(t.name, t.preview);
-            const active = selected === value && !t.preview;
+            const active = sel !== null && sel.kind === t.kind && sel.id === t.id && (sel.instance === undefined || sel.instance === t._instance) && !t.preview;
             return (
               <TR key={t.preview ? `${value}:${t.preview}` : value} className={cn(active && "bg-accent-soft/40")}>
                 <TD className="max-w-48 align-top">
@@ -64,13 +81,18 @@ export function TargetsTable({ targets, selected, onSelect }: { targets: Securit
                   </button>
                   <span className="mt-0.5 flex items-center gap-2 text-xs text-muted">
                     {t.kind === "app" ? "App" : "Site"}
-                    <Link to={targetPath(t)} className="inline-flex items-center gap-0.5 text-accent hover:underline">
+                    <Link to={instancePath(t._instance, targetPath(t))} className="inline-flex items-center gap-0.5 text-accent hover:underline">
                       Open
                       <ExternalLink className="size-3" aria-hidden />
                       <span className="sr-only"> {label}</span>
                     </Link>
                   </span>
                 </TD>
+                {showInstance && (
+                  <TD className="max-w-32 align-top">
+                    <span className="block truncate text-[13px]">{t._instanceName}</span>
+                  </TD>
+                )}
                 <TD className="hidden align-top text-[13px] sm:table-cell">{t.version_label || <span className="text-muted">–</span>}</TD>
                 <TD className="max-w-80 align-top text-[13px]">
                   {lockfiles.length === 0 ? (
@@ -120,7 +142,9 @@ export function TargetsTable({ targets, selected, onSelect }: { targets: Securit
         </TBody>
       </Table>
       {packages && (
-        <PackagesDialog target={{ kind: packages.kind as "site" | "app", id: packages.id, name: packages.name, preview: packages.preview }} onClose={() => setPackages(null)} />
+        <InstanceProvider value={packages._instance}>
+          <PackagesDialog target={{ kind: packages.kind as "site" | "app", id: packages.id, name: packages.name, preview: packages.preview }} onClose={() => setPackages(null)} />
+        </InstanceProvider>
       )}
     </>
   );

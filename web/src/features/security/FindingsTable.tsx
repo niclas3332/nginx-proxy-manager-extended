@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Badge } from "../../components/ui/badge";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatDateTime, formatRelative } from "../../lib/format";
+import { InstanceProvider } from "../fleet/instance";
+import type { Tagged } from "../fleet/lists";
 import type { SecurityFinding } from "./api";
 import { FindingDialog } from "./FindingDialog";
 import { targetLabel, usageHint } from "./model";
@@ -11,8 +13,8 @@ import { SeverityBadge } from "./SeverityBadge";
 const cveAlias = (f: SecurityFinding) => (f.aliases ?? []).find((a) => a.startsWith("CVE-"));
 
 /** Findings, worst first; the vulnerability ID opens the details. */
-export function FindingsTable({ findings }: { findings: SecurityFinding[] }) {
-  const [open, setOpen] = useState<string | null>(null);
+export function FindingsTable({ findings, showInstance }: { findings: Tagged<SecurityFinding>[]; showInstance: boolean }) {
+  const [open, setOpen] = useState<{ id: string; instance: Tagged<SecurityFinding>["_instance"] } | null>(null);
   return (
     <>
       <Table>
@@ -24,13 +26,14 @@ export function FindingsTable({ findings }: { findings: SecurityFinding[] }) {
             <TH className="hidden lg:table-cell">Fixed in</TH>
             <TH className="hidden md:table-cell">First seen</TH>
             <TH className="hidden sm:table-cell">Target</TH>
+            {showInstance && <TH className="hidden sm:table-cell">Instance</TH>}
           </tr>
         </THead>
         <TBody>
           {findings.map((f) => {
             const cve = cveAlias(f);
             return (
-              <TR key={f.id} className={f.resolved_at ? "opacity-70" : undefined}>
+              <TR key={`${f._instance ?? "local"}:${f.id}`} className={f.resolved_at ? "opacity-70" : undefined}>
                 <TD className="align-top">
                   <SeverityBadge severity={f.severity} />
                 </TD>
@@ -44,7 +47,7 @@ export function FindingsTable({ findings }: { findings: SecurityFinding[] }) {
                   {usageHint(f.usage) && <span className="mt-1 block text-xs text-muted">{usageHint(f.usage)}</span>}
                 </TD>
                 <TD className="max-w-80 align-top">
-                  <button type="button" onClick={() => setOpen(f.id)} className="rounded text-left font-mono text-[13px] font-medium text-accent hover:underline">
+                  <button type="button" onClick={() => setOpen({ id: f.id, instance: f._instance })} className="rounded text-left font-mono text-[13px] font-medium text-accent hover:underline">
                     {f.vulnerability_id}
                     <span className="sr-only"> in {f.package}: show details</span>
                   </button>
@@ -64,12 +67,17 @@ export function FindingsTable({ findings }: { findings: SecurityFinding[] }) {
                   {f.target.name ? targetLabel(f.target.name, f.preview) : <span className="text-muted">deleted</span>}
                   <span className="block text-xs text-muted">{f.target.kind === "app" ? "App" : "Site"}</span>
                 </TD>
+                {showInstance && <TD className="hidden max-w-32 align-top text-[13px] sm:table-cell">{f._instanceName}</TD>}
               </TR>
             );
           })}
         </TBody>
       </Table>
-      {open && <FindingDialog id={open} onClose={() => setOpen(null)} />}
+      {open && (
+        <InstanceProvider value={open.instance}>
+          <FindingDialog id={open.id} onClose={() => setOpen(null)} />
+        </InstanceProvider>
+      )}
     </>
   );
 }

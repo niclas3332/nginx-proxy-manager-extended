@@ -7,6 +7,7 @@ import { QueryState } from "../../components/QueryState";
 import { Button } from "../../components/ui/button";
 import { toast } from "../../components/ui/toast";
 import { useCan } from "../auth/useMe";
+import { useInstancePath, useListPath } from "../fleet/instance";
 import { useHosts } from "../hosts/api";
 import { useMonitor, useUptimeSettings } from "./api";
 import type { Monitor } from "./model";
@@ -50,20 +51,22 @@ function useFormData() {
 function EditMonitor({ id }: { id: string }) {
   const navigate = useNavigate();
   const can = useCan();
+  const instancePath = useInstancePath();
+  const listPath = useListPath();
   const monitor = useMonitor(id);
   const { hosts, icmpAvailable } = useFormData();
-  const back = `/uptime/monitors/${id}`;
+  const back = instancePath(`/uptime/monitors/${id}`);
   if (monitor.error instanceof ApiError && monitor.error.status === 404) {
     return (
       <>
-        <BackLink to="/uptime" label="Uptime" />
+        <BackLink to={listPath("/uptime")} label="Uptime" />
         <EmptyState
           icon={<SearchX />}
           title="Monitor not found"
           description="It may have been deleted, or its host was deleted. The uptime page shows all monitors."
           action={
             <Button asChild variant="secondary">
-              <Link to="/uptime">Back to uptime</Link>
+              <Link to={listPath("/uptime")}>Back to uptime</Link>
             </Button>
           }
         />
@@ -90,7 +93,7 @@ function EditMonitor({ id }: { id: string }) {
                 cancelTo={back}
                 onSaved={(saved) => {
                   toast({ title: "Monitor saved", description: saved.name });
-                  navigate(`/uptime/monitors/${saved.id}`);
+                  navigate(instancePath(`/uptime/monitors/${saved.id}`));
                 }}
               />
             </>
@@ -104,24 +107,26 @@ function EditMonitor({ id }: { id: string }) {
 function NewMonitor() {
   const navigate = useNavigate();
   const can = useCan();
+  const instancePath = useInstancePath();
+  const listPath = useListPath();
   const { hosts, icmpAvailable } = useFormData();
   return (
     <>
-      <BackLink to="/uptime" label="Uptime" />
+      <BackLink to={listPath("/uptime")} label="Uptime" />
       <PageHeader title="New monitor" description={description} />
       {can("uptime:write", "*") ? (
         <MonitorForm
           hosts={hosts}
           hostName={null}
           icmpAvailable={icmpAvailable}
-          cancelTo="/uptime"
+          cancelTo={listPath("/uptime")}
           onSaved={(saved) => {
             toast({ title: "Monitor created", description: saved.name });
-            navigate(`/uptime/monitors/${saved.id}`);
+            navigate(instancePath(`/uptime/monitors/${saved.id}`));
           }}
         />
       ) : (
-        <NeedsWrite back="/uptime" />
+        <NeedsWrite back={listPath("/uptime")} />
       )}
     </>
   );

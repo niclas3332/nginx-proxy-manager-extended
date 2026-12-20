@@ -18,6 +18,7 @@ import { toast } from "../../components/ui/toast";
 import { formatDateTime, formatMs, formatNumber, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { useInstance, useInstancePath, useListPath } from "../fleet/instance";
 import {
   useCheckMonitor,
   invalidateAfterMonitorDeleted,
@@ -40,8 +41,9 @@ import { StateBadge, stateLabel } from "./StateBadge";
 const hourMs = 3600_000;
 
 function BackLink() {
+  const listPath = useListPath();
   return (
-    <Link to="/uptime" className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink">
+    <Link to={listPath("/uptime")} className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink">
       <ArrowLeft className="size-4" aria-hidden />
       Uptime
     </Link>
@@ -108,6 +110,7 @@ function intervalText(seconds: number): string {
 }
 
 function DetailsCard({ m, hostName }: { m: Monitor; hostName: string | null }) {
+  const instancePath = useInstancePath();
   return (
     <Card>
       <CardHeader title="Details" />
@@ -120,7 +123,7 @@ function DetailsCard({ m, hostName }: { m: Monitor; hostName: string | null }) {
           {m.host_id && (
             <Row label="Host">
               {hostName !== null ? (
-                <Link to={`/hosts/${m.host_id}`} className="text-accent underline-offset-2 hover:underline">
+                <Link to={instancePath(`/hosts/${m.host_id}`)} className="text-accent underline-offset-2 hover:underline">
                   {hostName}
                 </Link>
               ) : (
@@ -379,6 +382,9 @@ function stateSince(m: Monitor): string {
 
 function Details({ m }: { m: Monitor }) {
   const navigate = useNavigate();
+  const inst = useInstance();
+  const instancePath = useInstancePath();
+  const listPath = useListPath();
   const canMonitor = useCanMonitor();
   const can = useCan();
   const hostNames = useHostNames();
@@ -454,7 +460,7 @@ function Details({ m }: { m: Monitor }) {
                 {paused ? "Resume" : "Pause"}
               </Button>
               <Button asChild variant="secondary">
-                <Link to={`/uptime/monitors/${m.id}/edit`}>
+                <Link to={instancePath(`/uptime/monitors/${m.id}/edit`)}>
                   <Pencil aria-hidden />
                   Edit
                 </Link>
@@ -478,8 +484,8 @@ function Details({ m }: { m: Monitor }) {
                     await del.mutateAsync(m.id);
                     toast({ title: "Monitor deleted", description: m.name });
                     // replace: Back must not open the deleted monitor. Navigate first, then refresh the lists.
-                    navigate("/uptime", { replace: true });
-                    void invalidateAfterMonitorDeleted(m.id);
+                    navigate(listPath("/uptime"), { replace: true });
+                    void invalidateAfterMonitorDeleted(m.id, inst);
                   }}
                 />
               )}
@@ -510,6 +516,7 @@ function Details({ m }: { m: Monitor }) {
 /** /uptime/monitors/:id: state, uptime, response times, recent checks and incidents; refetched every 30 s. */
 export function MonitorDetailPage() {
   const { id = "" } = useParams();
+  const listPath = useListPath();
   const monitor = useMonitor(id);
   if (monitor.error instanceof ApiError && monitor.error.status === 404) {
     return (
@@ -521,7 +528,7 @@ export function MonitorDetailPage() {
           description="It may have been deleted, or its host was deleted. The uptime page shows all monitors."
           action={
             <Button asChild variant="secondary">
-              <Link to="/uptime">Back to uptime</Link>
+              <Link to={listPath("/uptime")}>Back to uptime</Link>
             </Button>
           }
         />

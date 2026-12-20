@@ -1,5 +1,5 @@
 import { RotateCw, ShieldCheck } from "lucide-react";
-import { useId } from "react";
+import { useId, useMemo, type ReactNode } from "react";
 import { EmptyState } from "../../components/EmptyState";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Badge } from "../../components/ui/badge";
@@ -10,24 +10,27 @@ import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatDateTime, formatNumber } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { formatDuration } from "../uptime/model";
-import { useErrorIncidents } from "./api";
-import { formatRate } from "./model";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { InstanceProvider, useInstance, type InstanceRef } from "../fleet/instance";
+import { selectionRef, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
+import { errorIncidentsQuery, useErrorIncidents } from "./api";
+import { formatRate, hostKey, parseHostFilter, type ErrorIncident } from "./model";
 
-function IncidentList({ open, host, hostNames }: { open: boolean; host: string; hostNames: Map<string, string> | null }) {
-  const incidents = useErrorIncidents({ open, host });
-  const list = incidents.data?.pages.flatMap((p) => p.incidents) ?? [];
-  if (incidents.isPending) return <SkeletonRows rows={4} />;
-  if (incidents.isError && !incidents.data) {
-    return (
-      <div className="space-y-3">
-        <ProblemAlert problem={toProblem(incidents.error)} />
-        <Button variant="secondary" size="sm" onClick={() => incidents.refetch()} pending={incidents.isFetching}>
-          <RotateCw aria-hidden />
-          Try again
-        </Button>
-      </div>
-    );
-  }
+type Row = ErrorIncident & { _instance?: InstanceRef; _instanceName?: string };
+
+function IncidentTable({
+  list,
+  open,
+  hostNames,
+  showInstance,
+  footer,
+}: {
+  list: Row[];
+  open: boolean;
+  hostNames: Map<string, string> | null;
+  showInstance: boolean;
+  footer: ReactNode;
+}) {
   if (list.length === 0) {
     return (
       <EmptyState
@@ -43,6 +46,7 @@ function IncidentList({ open, host, hostNames }: { open: boolean; host: string; 
         <THead>
           <tr>
             <TH>Host</TH>
+            {showInstance && <TH>Instance</TH>}
             <TH>Started</TH>
             <TH>Ended</TH>
             <TH className="hidden sm:table-cell">Duration</TH>
@@ -53,10 +57,17 @@ function IncidentList({ open, host, hostNames }: { open: boolean; host: string; 
         </THead>
         <TBody>
           {list.map((i) => (
-            <TR key={i.id}>
+            <TR key={`${i._instance ?? "local"}:${i.id}`}>
               <TD className="max-w-40 sm:max-w-56">
-                <span className="block truncate font-medium">{i.host_name || hostNames?.get(i.host_id) || <span className="text-muted italic">Deleted host</span>}</span>
+                <span className="block truncate font-medium">
+                  {i.host_name || hostNames?.get(hostKey(i._instance ?? null, i.host_id)) || <span className="text-muted italic">Deleted host</span>}
+                </span>
               </TD>
+              {showInstance && (
+                <TD className="max-w-32">
+                  <span className="block truncate text-[13px]">{i._instanceName}</span>
+                </TD>
+              )}
               <TD className="text-[13px] whitespace-nowrap">{formatDateTime(i.started_at)}</TD>
               <TD className="text-[13px] whitespace-nowrap">
                 {i.ended_at ? (
@@ -86,20 +97,107 @@ function IncidentList({ open, host, hostNames }: { open: boolean; host: string; 
           ))}
         </TBody>
       </Table>
-      <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
-        <span>
-          {list.length} {list.length === 1 ? "incident" : "incidents"}
-        </span>
-        {incidents.hasNextPage ? (
-          <Button variant="secondary" size="sm" onClick={() => incidents.fetchNextPage()} pending={incidents.isFetchingNextPage}>
-            Load more
-          </Button>
-        ) : (
-          <span>No older incidents.</span>
-        )}
-      </div>
-      {incidents.isFetchNextPageError && <ProblemAlert className="mt-3" problem={toProblem(incidents.error)} />}
+      {footer}
     </>
+  );
+}
+
+/** Incidents of one instance, newest first with "Load more" (the server filters by host). */
+function OneInstanceIncidents({ open, host, hostNames }: { open: boolean; host: string; hostNames: Map<string, string> | null }) {
+  const inst = useInstance();
+  const incidents = useErrorIncidents({ open, host });
+  const list = incidents.data?.pages.flatMap((p) => p.incidents) ?? [];
+  if (incidents.isPending) return <SkeletonRows rows={4} />;
+  if (incidents.isError && !incidents.data) {
+    return (
+      <div className="space-y-3">
+        <ProblemAlert problem={toProblem(incidents.error)} />
+        <Button variant="secondary" size="sm" onClick={() => incidents.refetch()} pending={incidents.isFetching}>
+          <RotateCw aria-hidden />
+          Try again
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <IncidentTable
+      list={list.map((i) => ({ ...i, _instance: inst }))}
+      open={open}
+      hostNames={hostNames}
+      showInstance={false}
+      footer={
+        <>
+          <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
+            <span>
+              {list.length} {list.length === 1 ? "incident" : "incidents"}
+            </span>
+            {incidents.hasNextPage ? (
+              <Button variant="secondary" size="sm" onClick={() => incidents.fetchNextPage()} pending={incidents.isFetchingNextPage}>
+                Load more
+              </Button>
+            ) : (
+              <span>No older incidents.</span>
+            )}
+          </div>
+          {incidents.isFetchNextPageError && <ProblemAlert className="mt-3" problem={toProblem(incidents.error)} />}
+        </>
+      }
+    />
+  );
+}
+
+/** Incidents of every instance: the newest 200 of each from the fleet cache, filtered here. */
+function AllInstancesIncidents({ open, hostNames }: { open: boolean; hostNames: Map<string, string> | null }) {
+  const { query, instances } = useMergedList({
+    op: "list-error-incidents",
+    local: errorIncidentsQuery,
+    pick: (b) => ((b as { incidents?: ErrorIncident[] | null }).incidents ?? []) as ErrorIncident[],
+  });
+  const list: Tagged<ErrorIncident>[] = useMemo(
+    () => (query.data ?? []).filter((i) => !open || !i.ended_at).sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at)),
+    [query.data, open],
+  );
+  if (query.isPending) return <SkeletonRows rows={4} />;
+  if (query.isError && !query.data) {
+    return (
+      <div className="space-y-3">
+        <ProblemAlert problem={toProblem(query.error)} />
+        <Button variant="secondary" size="sm" onClick={() => query.refetch()} pending={query.isFetching}>
+          <RotateCw aria-hidden />
+          Try again
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <>
+      <InstanceBanners instances={instances} what="error incidents" />
+      <IncidentTable
+        list={list}
+        open={open}
+        hostNames={hostNames}
+        showInstance
+        footer={
+          <p className="mt-4 text-[13px] text-muted">
+            {list.length} {list.length === 1 ? "incident" : "incidents"}. Newest 200 per instance; pick one instance to see older incidents.
+          </p>
+        }
+      />
+    </>
+  );
+}
+
+function IncidentList({ open, host, hostNames }: { open: boolean; host: string; hostNames: Map<string, string> | null }) {
+  const fleet = useFleetInstances();
+  const selection = useSelection();
+  // A host filter names its instance; else one selected instance pages through the proxy; All reads the cache.
+  const parsed = parseHostFilter(host || undefined);
+  const ref = parsed.instance !== undefined ? parsed.instance : selectionRef(selection.value);
+  if (fleet.isController && ref === undefined) return <AllInstancesIncidents open={open} hostNames={hostNames} />;
+  return (
+    <InstanceProvider value={ref ?? null}>
+      <OneInstanceIncidents open={open} host={parsed.id ?? ""} hostNames={hostNames} />
+    </InstanceProvider>
   );
 }
 

@@ -3,8 +3,7 @@ import { useId, useState } from "react";
 import { Input } from "../../components/ui/input";
 import { Select, type SelectOption } from "../../components/ui/select";
 import { cn } from "../../lib/cn";
-import { DEFAULT_SERVER } from "../analytics/labels";
-import { ERROR_RANGES, parseStatus, type ErrorCause, type ErrorFilters as Filters, type ErrorRange, type ErrorSource } from "./model";
+import { ERROR_RANGES, NO_HOST, hostLabel, parseStatus, type ErrorCause, type ErrorFilters as Filters, type ErrorRange, type ErrorSource } from "./model";
 
 const rangeNames: Record<ErrorRange, string> = { "1h": "Last hour", "24h": "Last 24 hours", "7d": "Last 7 days", "30d": "Last 30 days" };
 
@@ -17,14 +16,6 @@ const sourceOptions: SelectOption[] = [
   { value: "system", label: "System" },
 ];
 
-/** Name of the host key "_": the default server, and system errors that belong to no host. */
-export const NO_HOST = `${DEFAULT_SERVER} or no host`;
-
-/** Host ID → name; "_" is the default server; the ID itself for a host that is not in the list. */
-export function hostLabel(id: string, names: Map<string, string> | null): string {
-  if (id === "_") return NO_HOST;
-  return names?.get(id) ?? id;
-}
 
 /** Status code field: applies a full code (100..599) as soon as it is typed, and an empty field removes the filter. */
 function StatusInput({ value, onChange }: { value: number | undefined; onChange: (v: number | undefined) => void }) {
@@ -78,6 +69,7 @@ export function ErrorFilters({
 }: {
   filters: Filters;
   onChange: (next: Filters) => void;
+  /** Host choices by filter value (hostKey), labelled for the select. */
   hostNames: Map<string, string> | null;
   causes: ErrorCause[] | undefined;
   onlyHost?: boolean;

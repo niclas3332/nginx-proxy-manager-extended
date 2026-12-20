@@ -1,4 +1,5 @@
 import { CircleCheck, ListFilter } from "lucide-react";
+import { useMemo } from "react";
 import { Link } from "react-router";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryState } from "../../components/QueryState";
@@ -9,9 +10,10 @@ import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { cn } from "../../lib/cn";
 import { formatDateTime, formatNumber, formatRelative } from "../../lib/format";
 import { statusTone } from "../analytics/RequestDetail";
+import { useSelection, withData, type Selection } from "../fleet/lists";
 import { useErrorGroups } from "./api";
-import { hostLabel } from "./ErrorFilters";
-import { errorSearch, rawFiltersForGroup, type ErrorFilters, type ErrorGroup } from "./model";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { mergeGroups, errorSearch, rawFiltersForGroup, withSelection, type ErrorFilters, type MergedGroup } from "./model";
 
 /** True when a filter other than the range is set. */
 export function hasFilters(f: ErrorFilters): boolean {
@@ -43,7 +45,8 @@ export function NoErrors({ filters, onClear }: { filters: ErrorFilters; onClear:
   );
 }
 
-function GroupTable({ groups, filters, hostNames, now }: { groups: ErrorGroup[]; filters: ErrorFilters; hostNames: Map<string, string> | null; now: number }) {
+function GroupTable({ groups, filters, now }: { groups: MergedGroup[]; filters: ErrorFilters; now: number }) {
+  const sel = useSelection();
   return (
     <Table>
       <THead>
@@ -60,9 +63,9 @@ function GroupTable({ groups, filters, hostNames, now }: { groups: ErrorGroup[];
       </THead>
       <TBody>
         {groups.map((g) => {
-          const to = { pathname: "/errors/raw", search: errorSearch(rawFiltersForGroup(g, filters)).toString() };
+          const to = { pathname: "/errors/raw", search: withSelection(errorSearch(rawFiltersForGroup(g, filters, g._instance)), sel.value).toString() };
           return (
-            <TR key={`${g.host_id}\n${g.domain}\n${g.path}\n${g.status}\n${g.cause}`}>
+            <TR key={`${g._instance ?? "local"}\n${g.host_id}\n${g.domain}\n${g.path}\n${g.status}\n${g.cause}`}>
               <TD className="max-w-56">
                 {g.cause ? (
                   <Badge tone="danger" className="max-w-full" title={g.cause}>
@@ -73,7 +76,7 @@ function GroupTable({ groups, filters, hostNames, now }: { groups: ErrorGroup[];
                 )}
               </TD>
               <TD className="max-w-44 text-[13px]">
-                <span className={cn("block truncate", g.host_id === "_" && "text-muted italic")}>{g.host_id ? hostLabel(g.host_id, hostNames) : "–"}</span>
+                <span className={cn("block truncate", g.host_id === "_" && "text-muted italic")}>{g.host_id ? g.host_label : "–"}</span>
               </TD>
               <TD className="hidden max-w-52 font-mono text-[13px] md:table-cell">
                 <span className="block truncate" title={g.domain}>
@@ -125,31 +128,44 @@ export function GroupsTab({
   params,
   filters,
   hostNames,
+  selection,
+  showInstance,
   onClear,
 }: {
   params: Record<string, string>;
   filters: ErrorFilters;
+  /** Host names by hostKey. */
   hostNames: Map<string, string> | null;
+  /** A host filter narrows the page's selection to the host's instance. */
+  selection: Selection | undefined;
+  /** Hosts are labelled with their instance (a controller with All selected). */
+  showInstance: boolean;
   onClear: () => void;
 }) {
-  const query = useErrorGroups(params);
+  const result = useErrorGroups(params, selection);
+  const query = result.query;
+  const groups = useMemo(() => mergeGroups(result.groups ?? [], hostNames, showInstance), [result.groups, hostNames, showInstance]);
+  const shown = groups.slice(0, 100);
   return (
-    <QueryState
-      query={query}
-      loading={<SkeletonRows rows={6} />}
-      isEmpty={(d) => d.groups.length === 0}
-      empty={<NoErrors filters={filters} onClear={onClear} />}
-    >
-      {(d) => (
-        <div aria-busy={query.isPlaceholderData || undefined} className={cn("transition-opacity", query.isPlaceholderData && "opacity-60")}>
-          <GroupTable groups={d.groups} filters={filters} hostNames={hostNames} now={query.dataUpdatedAt} />
-          <p className="mt-3 text-[13px] text-muted">
-            {formatNumber(d.total)} {d.total === 1 ? "error" : "errors"}
-            {d.groups.length >= 100 ? ", the 100 largest groups are shown." : ` in ${d.groups.length} ${d.groups.length === 1 ? "group" : "groups"}.`} Click a count to
-            see the single errors of a group.
-          </p>
-        </div>
-      )}
-    </QueryState>
+    <>
+      <InstanceBanners instances={result.instances} what="errors" />
+      <QueryState
+        query={withData(query, result.groups && { groups: shown, total: result.total })}
+        loading={<SkeletonRows rows={6} />}
+        isEmpty={(d) => d.groups.length === 0}
+        empty={<NoErrors filters={filters} onClear={onClear} />}
+      >
+        {(d) => (
+          <div aria-busy={query.isPlaceholderData || undefined} className={cn("transition-opacity", query.isPlaceholderData && "opacity-60")}>
+            <GroupTable groups={d.groups} filters={filters} now={query.dataUpdatedAt} />
+            <p className="mt-3 text-[13px] text-muted">
+              {formatNumber(d.total)} {d.total === 1 ? "error" : "errors"}
+              {d.groups.length >= 100 ? ", the 100 largest groups are shown." : ` in ${d.groups.length} ${d.groups.length === 1 ? "group" : "groups"}.`} Click a count to
+              see the single errors of a group.
+            </p>
+          </div>
+        )}
+      </QueryState>
+    </>
   );
 }

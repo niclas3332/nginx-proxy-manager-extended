@@ -64,29 +64,34 @@ export function useHostMonitors(hostId: string) {
 }
 
 export function useMonitor(id: string) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.uptimeMonitor(id),
-    queryFn: async () => unwrap(await api.GET("/api/v1/uptime/monitors/{id}", { params: { path: { id } } })).monitor,
+    queryKey: ikey(inst, qk.uptimeMonitor(id)),
+    queryFn: async () => unwrap(await clientFor(inst).GET("/api/v1/uptime/monitors/{id}", { params: { path: { id } } })).monitor,
     refetchInterval,
   });
 }
 
 /** Creates (id undefined) or replaces a monitor; the state of an existing monitor stays. */
-export async function saveMonitor(body: MonitorInput, id: string | undefined): Promise<Monitor> {
+export async function saveMonitor(body: MonitorInput, id: string | undefined, instance: InstanceRef = null): Promise<Monitor> {
+  const client = clientFor(instance);
   try {
     const res = id
-      ? unwrap(await api.PUT("/api/v1/uptime/monitors/{id}", { params: { path: { id } }, body }))
-      : unwrap(await api.POST("/api/v1/uptime/monitors", { body }));
+      ? unwrap(await client.PUT("/api/v1/uptime/monitors/{id}", { params: { path: { id } }, body }))
+      : unwrap(await client.POST("/api/v1/uptime/monitors", { body }));
     return res.monitor;
   } finally {
-    await invalidateUptime();
+    await invalidateUptime(instance);
   }
 }
 
 /** Reports whether a query belongs to one monitor: the monitor, its results and history, or its incident list. */
-function ofMonitor(key: readonly unknown[], id: string): boolean {
-  if (key[1] === "monitors") return key[2] === id;
-  return key[1] === "incidents" && (key[2] as { monitor_id?: string } | undefined)?.monitor_id === id;
+function ofMonitor(key: readonly unknown[], id: string, instance: InstanceRef): boolean {
+  // Another instance's keys start with ["i", id]; a key of this instance never does.
+  if (instance === null ? key[0] === "i" : key[0] !== "i" || key[1] !== instance) return false;
+  const k = instance === null ? key : key.slice(2);
+  if (k[1] === "monitors") return k[2] === id;
+  return k[1] === "incidents" && (k[2] as { monitor_id?: string } | undefined)?.monitor_id === id;
 }
 
 /**
@@ -95,18 +100,21 @@ function ofMonitor(key: readonly unknown[], id: string): boolean {
  * listed it change too.
  */
 export function useDeleteMonitor() {
+  const inst = useInstance();
   return useMutation({
-    mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/uptime/monitors/{id}", { params: { path: { id } } })),
+    mutationFn: async (id: string) => unwrap(await clientFor(inst).DELETE("/api/v1/uptime/monitors/{id}", { params: { path: { id } } })),
     // After a success the caller navigates away first and then calls invalidateAfterMonitorDeleted.
-    onError: () => Promise.all([queryClient.invalidateQueries({ queryKey: qk.uptime }), queryClient.invalidateQueries({ queryKey: qk.statusPages })]),
+    onError: () => Promise.all([invalidateUptime(inst), invalidateFor(inst, qk.statusPages)]),
   });
 }
 
 /** Refreshes the lists after a monitor was deleted, but not the queries of the deleted monitor itself (they would answer 404). */
-export function invalidateAfterMonitorDeleted(id: string) {
+export function invalidateAfterMonitorDeleted(id: string, instance: InstanceRef = null) {
   return Promise.all([
-    queryClient.invalidateQueries({ queryKey: qk.uptime, predicate: (q) => !ofMonitor(q.queryKey, id) }),
-    queryClient.invalidateQueries({ queryKey: qk.statusPages }),
+    queryClient.invalidateQueries({ queryKey: ikey(instance, qk.uptime), predicate: (q) => !ofMonitor(q.queryKey, id, instance) }),
+    // The merged lists live under the plain key.
+    instance !== null && queryClient.invalidateQueries({ queryKey: qk.uptime }),
+    invalidateFor(instance, qk.statusPages),
   ]);
 }
 
@@ -129,27 +137,30 @@ export function useSetMonitorEnabled() {
 
 /** Runs the check now (at most 10 per minute, 429 rate_limited). A paused monitor answers state "paused" and stores nothing. */
 export function useCheckMonitor() {
+  const inst = useInstance();
   return useMutation({
-    mutationFn: async (id: string) => unwrap(await api.POST("/api/v1/uptime/monitors/{id}/check", { params: { path: { id } } })).result,
-    onSettled: () => invalidateAfterWriter(),
+    mutationFn: async (id: string) => unwrap(await clientFor(inst).POST("/api/v1/uptime/monitors/{id}/check", { params: { path: { id } } })).result,
+    onSettled: () => invalidateAfterWriter(inst),
   });
 }
 
 /** The newest stored results (the server's default range: the last 24 hours within the retention). */
 export function useResults(id: string, limit = 50) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.uptimeResults(id, { limit: String(limit) }),
+    queryKey: ikey(inst, qk.uptimeResults(id, { limit: String(limit) })),
     queryFn: async (): Promise<UptimeResult[]> =>
-      unwrap(await api.GET("/api/v1/uptime/monitors/{id}/results", { params: { path: { id }, query: { limit } } })).results ?? [],
+      unwrap(await clientFor(inst).GET("/api/v1/uptime/monitors/{id}/results", { params: { path: { id }, query: { limit } } })).results ?? [],
     refetchInterval,
   });
 }
 
 /** Hourly (24h, 7d, 30d) or daily (90d, 365d) summaries, oldest first; buckets without checks are left out. */
 export function useHistory(id: string, range: HistoryRange) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.uptimeHistory(id, range),
-    queryFn: async () => unwrap(await api.GET("/api/v1/uptime/monitors/{id}/history", { params: { path: { id }, query: { range } } })),
+    queryKey: ikey(inst, qk.uptimeHistory(id, range)),
+    queryFn: async () => unwrap(await clientFor(inst).GET("/api/v1/uptime/monitors/{id}/history", { params: { path: { id }, query: { range } } })),
     refetchInterval,
   });
 }
@@ -158,8 +169,9 @@ export const incidentsPageSize = 50;
 
 /** Incidents, newest first, in pages of 50; "Load more" continues with next_cursor. */
 export function useIncidents({ open = false, monitorId = "" }: { open?: boolean; monitorId?: string }) {
+  const inst = useInstance();
   return useInfiniteQuery({
-    queryKey: qk.uptimeIncidents({ open: String(open), monitor_id: monitorId }),
+    queryKey: ikey(inst, qk.uptimeIncidents({ open: String(open), monitor_id: monitorId })),
     initialPageParam: "",
     queryFn: async ({ pageParam }) => {
       const query = {
@@ -168,7 +180,7 @@ export function useIncidents({ open = false, monitorId = "" }: { open?: boolean;
         ...(monitorId ? { monitor_id: monitorId } : {}),
         ...(pageParam ? { cursor: pageParam } : {}),
       };
-      const body = unwrap(await api.GET("/api/v1/uptime/incidents", { params: { query } }));
+      const body = unwrap(await clientFor(inst).GET("/api/v1/uptime/incidents", { params: { query } }));
       return { incidents: body.incidents ?? [], next: body.next_cursor };
     },
     getNextPageParam: (last) => last.next || undefined,
@@ -188,63 +200,80 @@ export function useUptimeSettings(enabled = true) {
 }
 
 /** Replaces the settings. Turning default checks on creates the missing monitors, so all uptime data is refetched. */
-export async function saveUptimeSettings(body: UptimeSettingsInput): Promise<void> {
+export async function saveUptimeSettings(body: UptimeSettingsInput, instance: InstanceRef = null): Promise<void> {
   try {
-    unwrap(await api.PUT("/api/v1/settings/uptime", { body }));
+    unwrap(await clientFor(instance).PUT("/api/v1/settings/uptime", { body }));
   } finally {
-    await Promise.all([queryClient.invalidateQueries({ queryKey: qk.uptimeSettings }), invalidateUptime()]);
+    await Promise.all([invalidateFor(instance, qk.uptimeSettings), invalidateUptime(instance)]);
   }
 }
 
 /** Monitors per state, open incidents and the down monitors (API tokens: only the monitors they can read). */
 export function useUptimeOverview(enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.uptimeOverview,
+    queryKey: ikey(inst, qk.uptimeOverview),
     enabled,
-    queryFn: async (): Promise<UptimeOverview> => unwrap(await api.GET("/api/v1/uptime/overview")),
+    queryFn: async (): Promise<UptimeOverview> => unwrap(await clientFor(inst).GET("/api/v1/uptime/overview")),
     refetchInterval,
   });
 }
 
+/** The status page list of this instance (the local part of a merged list). */
+export const statusPagesQuery = queryOptions({
+  queryKey: qk.statusPages,
+  queryFn: async (): Promise<StatusPage[]> => unwrap(await api.GET("/api/v1/status-pages")).status_pages ?? [],
+  refetchInterval,
+});
+
 /** Status pages need uptime:read on all resources. */
 export function useStatusPages(enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.statusPages,
+    queryKey: ikey(inst, qk.statusPages),
     enabled,
-    queryFn: async (): Promise<StatusPage[]> => unwrap(await api.GET("/api/v1/status-pages")).status_pages ?? [],
+    queryFn: async (): Promise<StatusPage[]> => unwrap(await clientFor(inst).GET("/api/v1/status-pages")).status_pages ?? [],
     refetchInterval,
   });
 }
 
 /** The page and public, what its visitors see now (the public page itself may show it up to 60 s later). */
 export function useStatusPage(id: string) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.statusPage(id),
-    queryFn: async () => unwrap(await api.GET("/api/v1/status-pages/{id}", { params: { path: { id } } })),
+    queryKey: ikey(inst, qk.statusPage(id)),
+    queryFn: async () => unwrap(await clientFor(inst).GET("/api/v1/status-pages/{id}", { params: { path: { id } } })),
     refetchInterval,
   });
 }
 
-const invalidateStatusPages = () => queryClient.invalidateQueries({ queryKey: qk.statusPages });
+const invalidateStatusPages = (inst: InstanceRef = null) => invalidateFor(inst, qk.statusPages);
 
 /** Creates (id undefined) or replaces a status page. */
-export async function saveStatusPage(body: StatusPageInput, id: string | undefined): Promise<StatusPage> {
+export async function saveStatusPage(body: StatusPageInput, id: string | undefined, instance: InstanceRef = null): Promise<StatusPage> {
+  const client = clientFor(instance);
   try {
     const res = id
-      ? unwrap(await api.PUT("/api/v1/status-pages/{id}", { params: { path: { id } }, body }))
-      : unwrap(await api.POST("/api/v1/status-pages", { body }));
+      ? unwrap(await client.PUT("/api/v1/status-pages/{id}", { params: { path: { id } }, body }))
+      : unwrap(await client.POST("/api/v1/status-pages", { body }));
     return res.status_page;
   } finally {
-    await invalidateStatusPages();
+    await invalidateStatusPages(instance);
   }
 }
 
 /** DELETE; the status host stays and answers 404 until it gets another page. */
 export function useDeleteStatusPage() {
+  const inst = useInstance();
   return useMutation({
-    mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/status-pages/{id}", { params: { path: { id } } })),
-    onSettled: (_data, error, id) =>
-      queryClient.invalidateQueries({ queryKey: qk.statusPages, predicate: (q) => error !== null || q.queryKey[1] !== id }),
+    mutationFn: async (id: string) => unwrap(await clientFor(inst).DELETE("/api/v1/status-pages/{id}", { params: { path: { id } } })),
+    onSettled: (_data, error, id) => {
+      const skip = inst === null ? 1 : 3;
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: ikey(inst, qk.statusPages), predicate: (q) => error !== null || q.queryKey[skip] !== id }),
+        inst !== null && queryClient.invalidateQueries({ queryKey: qk.statusPages, predicate: (q) => q.queryKey[1] !== id }),
+      ]);
+    },
   });
 }
 

@@ -14,13 +14,14 @@ import { OFF } from "../analytics/api";
 import { DAY_MS, RANGE_MS, useAnalyticsNow } from "../analytics/state";
 import { useCan } from "../auth/useMe";
 import { useAnalyticsSettings } from "../hosts/api";
-import { useHostNames } from "../uptime/api";
+import { useFleetInstances, useMergedList, useSelection } from "../fleet/lists";
+import { hostsQuery, type Host } from "../hosts/api";
 import { useErrorSettings, useErrorTimeseries } from "./api";
 import { ErrorFilters } from "./ErrorFilters";
 import { ErrorsChart } from "./ErrorsChart";
 import { GroupsTab } from "./GroupsTab";
 import { IncidentsTab } from "./IncidentsTab";
-import { DEFAULT_RAW_DAYS, errorParams, errorRange, errorSearch, parseErrorSearch, timerMayMoveRange, type ErrorFilters as Filters } from "./model";
+import { DEFAULT_RAW_DAYS, errorParams, errorRange, errorSearch, hostKey, hostSelection, parseErrorSearch, timerMayMoveRange, withSelection, type ErrorFilters as Filters } from "./model";
 import { RawTab } from "./RawTab";
 
 type Tab = "groups" | "raw" | "incidents";
@@ -60,7 +61,23 @@ export function ErrorsPage() {
   };
 
   const allowed = can("logs:read");
-  const hostNames = useHostNames();
+  const fleet = useFleetInstances();
+  const selection = useSelection();
+  const showInstance = fleet.isController && selection.value === "all";
+  // Hosts of every selected instance: names by hostKey, and the labels of the host filter (with the instance for All).
+  const { query: hostList } = useMergedList({
+    op: "list-hosts",
+    local: hostsQuery,
+    pick: (b) => (b as { hosts?: Host[] | null }).hosts ?? [],
+    enabled: can("hosts:read"),
+  });
+  const hostNames = useMemo(() => (hostList.data ? new Map(hostList.data.map((h) => [hostKey(h._instance, h.id), h.name])) : null), [hostList.data]);
+  const hostChoices = useMemo(
+    () => (hostList.data ? new Map(hostList.data.map((h) => [hostKey(h._instance, h.id), showInstance ? `${h.name} · ${h._instanceName}` : h.name])) : null),
+    [hostList.data, showInstance],
+  );
+  // A host filter names one instance: live calls go to that instance only.
+  const liveSelection = hostSelection(filters.host);
   const settings = useErrorSettings(allowed && can("logs:read", "*"));
   // The range is clipped to the raw retention (else 422 range_outside_raw_retention). Without analytics:read it uses
   // the server default; a shorter stored retention then shows the server's error with its hint. With analytics:read
@@ -71,10 +88,10 @@ export function ErrorsPage() {
   const ready = !canAnalytics || !analytics.isPending;
   const params = errorParams(filters, now, days ?? DEFAULT_RAW_DAYS);
   // Shares the chart's query; only used to see whether error reports are available.
-  const series = useErrorTimeseries(params, allowed && ready && current !== "incidents");
+  const series = useErrorTimeseries(params, allowed && ready && current !== "incidents", liveSelection);
 
   const search = (f: Filters, open = false) => {
-    const s = errorSearch(f);
+    const s = withSelection(errorSearch(f), selection.value);
     if (open) s.set("open", "1");
     return s.toString();
   };
@@ -82,11 +99,11 @@ export function ErrorsPage() {
     (next: Filters) => {
       if (next.range !== filters.range) reset();
       else freshen();
-      const s = errorSearch(next);
+      const s = withSelection(errorSearch(next), selection.value);
       if (current === "incidents" && openOnly) s.set("open", "1");
       setSp(s);
     },
-    [filters.range, reset, freshen, setSp, current, openOnly],
+    [filters.range, reset, freshen, setSp, current, openOnly, selection.value],
   );
   const clear = () => change({ range: filters.range });
 
@@ -106,13 +123,16 @@ export function ErrorsPage() {
   }
 
   const { clipped } = errorRange(filters, now, days ?? DEFAULT_RAW_DAYS);
-  const reportsOff = problemCode(series.error) === OFF;
+  // A controller reads every instance: the reports are off when each of them answered analytics_unavailable.
+  const reportsOff = fleet.isController
+    ? (series.instances?.length ?? 0) > 0 && (series.instances ?? []).every((i) => i.error === OFF)
+    : problemCode(series.query.error) === OFF;
 
   let body;
   if (current === "incidents") {
     body = (
       <div className="space-y-4">
-        <ErrorFilters filters={filters} onChange={change} hostNames={hostNames} causes={undefined} onlyHost />
+        <ErrorFilters filters={filters} onChange={change} hostNames={hostChoices} causes={undefined} onlyHost />
         <IncidentsTab
           host={filters.host ?? ""}
           openOnly={openOnly}
@@ -140,7 +160,7 @@ export function ErrorsPage() {
         <div className="space-y-2">
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">
-              <ErrorFilters filters={filters} onChange={change} hostNames={hostNames} causes={settings.data?.causes ?? undefined} />
+              <ErrorFilters filters={filters} onChange={change} hostNames={hostChoices} causes={settings.data?.causes ?? undefined} />
             </div>
             <Button variant="ghost" size="icon" aria-label="Refresh now" title="Refresh now" onClick={refresh}>
               <RotateCw className={fetching ? "animate-spin" : undefined} aria-hidden />
@@ -156,11 +176,11 @@ export function ErrorsPage() {
           <SkeletonRows rows={8} />
         ) : (
           <>
-            <ErrorsChart params={params} cause={filters.cause} onCause={(cause) => change({ ...filters, cause })} />
+            <ErrorsChart params={params} cause={filters.cause} onCause={(cause) => change({ ...filters, cause })} selection={liveSelection} />
             {current === "raw" ? (
-              <RawTab params={params} filters={filters} hostNames={hostNames} onClear={clear} onPages={setRawPages} />
+              <RawTab params={params} filters={filters} hostNames={hostNames} selection={liveSelection} showInstance={showInstance} onClear={clear} onPages={setRawPages} />
             ) : (
-              <GroupsTab params={params} filters={filters} hostNames={hostNames} onClear={clear} />
+              <GroupsTab params={params} filters={filters} hostNames={hostNames} selection={liveSelection} showInstance={showInstance} onClear={clear} />
             )}
           </>
         )}

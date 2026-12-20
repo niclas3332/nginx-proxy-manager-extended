@@ -10,20 +10,22 @@ import { formatNumber } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { fineMs } from "../analytics/labels";
 import { requestTime, requestTimeFull, statusTone } from "../analytics/RequestDetail";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import type { Selection, Tagged } from "../fleet/lists";
 import { useErrorRows } from "./api";
-import { hostLabel } from "./ErrorFilters";
 import { NoErrors } from "./GroupsTab";
-import type { ErrorFilters, ErrorRow } from "./model";
+import { hostKey, hostLabel, type ErrorFilters, type ErrorRow } from "./model";
 
 const sourceNames: Record<string, string> = { stream: "stream", system: "system" };
 
-function Rows({ rows, hostNames, now }: { rows: ErrorRow[]; hostNames: Map<string, string> | null; now: number }) {
+function Rows({ rows, hostNames, now, showInstance }: { rows: Tagged<ErrorRow>[]; hostNames: Map<string, string> | null; now: number; showInstance: boolean }) {
   return (
     <Table>
       <THead>
         <tr>
           <TH>Time</TH>
           <TH>Host</TH>
+          {showInstance && <TH>Instance</TH>}
           <TH>Request</TH>
           <TH>Status</TH>
           <TH className="hidden sm:table-cell">Upstream status</TH>
@@ -38,15 +40,20 @@ function Rows({ rows, hostNames, now }: { rows: ErrorRow[]; hostNames: Map<strin
         {rows.map((r) => {
           const ts = Date.parse(r.time);
           return (
-            <TR key={r.id}>
+            <TR key={`${r._instance ?? "local"}:${r.id}`}>
               <TD className="text-[13px] whitespace-nowrap tabular-nums" title={requestTimeFull(ts)}>
                 {requestTime(ts, now)}
               </TD>
               <TD className="max-w-40 text-[13px]">
                 <span className={cn("block truncate", r.host_id === "_" && "text-muted italic")} title={r.domain || undefined}>
-                  {hostLabel(r.host_id, hostNames)}
+                  {hostLabel(r.host_id === "_" ? "_" : hostKey(r._instance, r.host_id), hostNames)}
                 </span>
               </TD>
+              {showInstance && (
+                <TD className="max-w-32">
+                  <span className="block truncate text-[13px]">{r._instanceName}</span>
+                </TD>
+              )}
               <TD className="max-w-64 font-mono text-[13px] sm:max-w-80">
                 {r.path || r.method ? (
                   <span className="flex min-w-0 items-baseline gap-2">
@@ -103,20 +110,28 @@ export function RawTab({
   params,
   filters,
   hostNames,
+  selection,
+  showInstance,
   onClear,
   onPages,
 }: {
   params: Record<string, string>;
   filters: ErrorFilters;
+  /** Host names by hostKey. */
   hostNames: Map<string, string> | null;
+  /** A host filter narrows the page's selection to the host's instance. */
+  selection: Selection | undefined;
+  /** The Instance column (a controller with All selected). */
+  showInstance: boolean;
   onClear: () => void;
   /** Number of loaded pages, so the page keeps the range while more than one is shown. */
   onPages: (n: number) => void;
 }) {
-  const query = useErrorRows(params);
+  const result = useErrorRows(params, selection);
+  const query = result.query;
   const pages = query.data?.pages.length ?? 0;
   useEffect(() => onPages(pages), [pages, onPages]);
-  const rows = query.data?.pages.flatMap((p) => p.errors) ?? [];
+  const rows = result.items;
   if (query.isPending) return <SkeletonRows rows={8} />;
   if (query.isError && rows.length === 0) {
     return (
@@ -129,19 +144,26 @@ export function RawTab({
       </div>
     );
   }
-  if (rows.length === 0) return <NoErrors filters={filters} onClear={onClear} />;
+  if (rows.length === 0)
+    return (
+      <>
+        <InstanceBanners instances={result.instances} what="errors" />
+        <NoErrors filters={filters} onClear={onClear} />
+      </>
+    );
   const reloading = query.isPlaceholderData;
   return (
     <>
+      <InstanceBanners instances={result.instances} what="errors" />
       <div aria-busy={reloading || undefined} className={cn("transition-opacity", reloading && "opacity-60")}>
-        <Rows rows={rows} hostNames={hostNames} now={query.dataUpdatedAt} />
+        <Rows rows={rows} hostNames={hostNames} now={query.dataUpdatedAt} showInstance={showInstance} />
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-3 text-[13px] text-muted">
         <span>
           {formatNumber(rows.length)} {rows.length === 1 ? "error" : "errors"}
         </span>
-        {query.hasNextPage ? (
-          <Button variant="secondary" size="sm" onClick={() => query.fetchNextPage()} pending={query.isFetchingNextPage}>
+        {result.hasMore ? (
+          <Button variant="secondary" size="sm" onClick={result.loadMore} pending={result.loadingMore}>
             Load more
           </Button>
         ) : (

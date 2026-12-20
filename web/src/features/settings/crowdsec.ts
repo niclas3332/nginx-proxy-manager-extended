@@ -1,8 +1,9 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, unwrap } from "../../api/client";
+import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
+import { ikey, invalidateFor, useInstance } from "../fleet/instance";
 
 export type CrowdSecSettings = components["schemas"]["CrowdSecSettingsBody"];
 export type CrowdSecSettingsInput = components["schemas"]["UpdateCrowdSecSettingsInputBody"];
@@ -37,18 +38,20 @@ export async function saveCrowdSecSettings(body: CrowdSecSettingsInput) {
 
 /** Refetched every 15 s: the sync runs in the background. */
 export function useCrowdSecStatus(enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.crowdsecStatus,
+    queryKey: ikey(inst, qk.crowdsecStatus),
     enabled,
     refetchInterval: 15_000,
-    queryFn: async (): Promise<CrowdSecStatus> => unwrap(await api.GET("/api/v1/crowdsec/status")),
+    queryFn: async (): Promise<CrowdSecStatus> => unwrap(await clientFor(inst).GET("/api/v1/crowdsec/status")),
   });
 }
 
 export function useSyncCrowdSec() {
+  const inst = useInstance();
   return useMutation({
-    mutationFn: async () => unwrap(await api.POST("/api/v1/crowdsec/sync")),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: qk.crowdsecStatus }),
+    mutationFn: async () => unwrap(await clientFor(inst).POST("/api/v1/crowdsec/sync")),
+    onSettled: () => invalidateFor(inst, qk.crowdsecStatus),
   });
 }
 
@@ -56,12 +59,13 @@ export type DecisionScope = "" | "ip" | "range" | "other";
 export type DecisionType = "" | "ban" | "captcha" | "other";
 
 export function useCrowdSecDecisions(ip: string, scope: DecisionScope = "", type: DecisionType = "", cursor = "", enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: [...qk.crowdsecDecisions(ip), scope, type, cursor],
+    queryKey: ikey(inst, [...qk.crowdsecDecisions(ip), scope, type, cursor]),
     enabled,
     queryFn: async () =>
       unwrap(
-        await api.GET("/api/v1/crowdsec/decisions", {
+        await clientFor(inst).GET("/api/v1/crowdsec/decisions", {
           params: { query: { ...(ip && { ip }), ...(scope && { scope }), ...(type && { type }), ...(cursor && { cursor }), limit: 200 } },
         }),
       ),

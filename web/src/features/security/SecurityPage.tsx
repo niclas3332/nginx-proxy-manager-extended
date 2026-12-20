@@ -1,5 +1,5 @@
 import { ScanSearch, ShieldCheck, TriangleAlert, X } from "lucide-react";
-import { useDeferredValue, useId, useState, type ReactNode } from "react";
+import { useDeferredValue, useId, useMemo, useState, type ReactNode } from "react";
 import { useSearchParams } from "react-router";
 import { EmptyState } from "../../components/EmptyState";
 import { PageHeader } from "../../components/PageHeader";
@@ -15,9 +15,13 @@ import { toast } from "../../components/ui/toast";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import { useScanSecurity, useSecurityFindings, useSecurityOverview, type FindingFilter, type SecurityOverview } from "./api";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { InstanceProvider } from "../fleet/instance";
+import { useFleetInstances, useSelection, type Tagged } from "../fleet/lists";
+import { useReadOnlyInstances } from "../fleet/listUtil";
+import { useScanSecurity, useSecurityFindings, useSecurityOverviews, type FindingFilter, type SecurityOverview } from "./api";
 import { FindingsTable } from "./FindingsTable";
-import { parseTarget, severities } from "./model";
+import { apiTarget, mergeOverviews, parseTarget, severities } from "./model";
 import { SeverityBadge } from "./SeverityBadge";
 import { TargetsTable } from "./TargetsTable";
 
@@ -50,28 +54,30 @@ function Banner({ children }: { children: ReactNode }) {
   );
 }
 
-function Banners({ o }: { o: SecurityOverview }) {
+/** The warning of one instance's overview; name (several instances shown) starts its headline. */
+function Banners({ o, name }: { o: SecurityOverview; name?: string }) {
+  const lead = name ? `${name}: ` : "";
   const date = o.last_success_at ? formatDateTime(o.last_success_at) : null;
   return (
     <>
       {o.forced_off ? (
         <Banner>
-          <p className="font-medium">Scanning is turned off by NPME_SECURITY_SCAN=off</p>
+          <p className="font-medium">{lead}Scanning is turned off by NPME_SECURITY_SCAN=off</p>
           <p className="mt-0.5 text-[13px] text-muted">Nothing is sent to OSV.dev.{date && ` These results are from ${date}.`}</p>
         </Banner>
       ) : o.stored_invalid ? (
         <Banner>
-          <p className="font-medium">Stored settings were unreadable. Scanning is off.</p>
+          <p className="font-medium">{lead}Stored settings were unreadable. Scanning is off.</p>
           <p className="mt-0.5 text-[13px] text-muted">Check the security settings on the Settings page and save them.</p>
         </Banner>
       ) : !o.enabled ? (
         <Banner>
-          <p className="font-medium">Scanning is turned off.</p>
+          <p className="font-medium">{lead}Scanning is turned off.</p>
           <p className="mt-0.5 text-[13px] text-muted">Switch it on in the security settings on the Settings page.{date && ` These results are from ${date}.`}</p>
         </Banner>
       ) : o.stale ? (
         <Banner>
-          <p className="font-medium">The last successful scan is older than 3 days.</p>
+          <p className="font-medium">{lead}The last successful scan is older than 3 days.</p>
           <p className="mt-0.5 text-[13px] text-muted">OSV.dev may be unreachable from this instance. The status of each target below shows the error.</p>
         </Banner>
       ) : null}
@@ -79,14 +85,53 @@ function Banners({ o }: { o: SecurityOverview }) {
   );
 }
 
+/** "Scan now" of one instance: rights and the request follow that instance (InstanceProvider). */
+function ScanButton({
+  label,
+  disabled,
+  onStarted,
+  onError,
+}: {
+  label: string;
+  disabled: boolean;
+  onStarted: () => void;
+  onError: (e: unknown) => void;
+}) {
+  const can = useCan();
+  const scan = useScanSecurity();
+  if (!(can("sites:deploy", "site", "*") || can("apps:deploy", "app", "*"))) return null;
+  return (
+    <Button
+      onClick={() =>
+        scan.mutate([], {
+          onSuccess: (res) => {
+            onStarted();
+            const n = (res.targets ?? []).length;
+            toast({ title: "Scan started", description: `${n} ${n === 1 ? "target" : "targets"} will be checked in a moment.` });
+          },
+          onError,
+        })
+      }
+      pending={scan.isPending}
+      disabled={disabled}
+    >
+      <ScanSearch aria-hidden />
+      {label}
+    </Button>
+  );
+}
+
 /** /security: scan state of every site and app and their known vulnerabilities (OSV.dev). */
 export function SecurityPage() {
-  const can = useCan();
+  const fleet = useFleetInstances();
+  const selection = useSelection();
   const [fastUntil, setFastUntil] = useState(0);
-  const overview = useSecurityOverview(fastUntil);
+  const { query: overview, instances } = useSecurityOverviews(fastUntil);
+  const readOnlyInstances = useReadOnlyInstances(instances);
   const [params, setParams] = useSearchParams();
-  const scan = useScanSecurity();
+  const [scanError, setScanError] = useState<unknown>(null);
   const searchId = useId();
+  const showInstance = fleet.isController && selection.value === "all";
 
   const set = (key: string, value: string | null) =>
     setParams(
@@ -100,7 +145,9 @@ export function SecurityPage() {
     );
 
   const target = parseTarget(params.get("target"));
-  const targetValue = target ? `${target.kind}:${target.id}` : null;
+  const targetValue = target ? params.get("target") : null;
+  // A target of another instance narrows the live calls to that instance.
+  const liveSelection = target?.instance === undefined ? undefined : target.instance === null ? "local" : target.instance;
   const min = (minOptions.some((o) => o.value === params.get("min")) ? params.get("min") : "any") as Min | "any";
   const status = (statusOptions.some((o) => o.value === params.get("status")) ? params.get("status") : "open") as FindingFilter["status"];
   const usage = (usageOptions.some((o) => o.value === params.get("usage")) ? params.get("usage") : "any") as NonNullable<FindingFilter["usage"]> | "any";
@@ -108,34 +155,38 @@ export function SecurityPage() {
   const includePreviews = params.get("previews") === "1";
   const pkg = params.get("q") ?? "";
   const deferredPkg = useDeferredValue(pkg.trim());
-  const findings = useSecurityFindings(
+  const { query: findings, instances: findingInstances } = useSecurityFindings(
     {
       status,
       include_dev: includeDev,
       previews: includePreviews,
-      ...(targetValue && { target: targetValue }),
+      ...(target && { target: apiTarget(target) }),
       ...(min !== "any" && { min_severity: min }),
       ...(deferredPkg && { package: deferredPkg }),
       ...(usage !== "any" && { usage }),
     },
     fastUntil,
+    liveSelection,
   );
 
-  const canScan = can("sites:deploy", "site", "*") || can("apps:deploy", "app", "*");
-  const o = overview.data;
-  const scanDisabled = !o || o.forced_off || !o.enabled || (o.targets ?? []).length === 0;
-  const hasPreviews = (o?.targets ?? []).some((t) => t.preview);
-  const onScan = () =>
-    scan.mutate([], {
-      onSuccess: (res) => {
-        setFastUntil(Date.now() + 90_000);
-        const n = (res.targets ?? []).length;
-        toast({ title: "Scan started", description: `${n} ${n === 1 ? "target" : "targets"} will be checked in a moment.` });
-      },
-    });
-
+  const overviews = overview.data;
+  const allTargets = useMemo<Tagged<NonNullable<SecurityOverview["targets"]>[number]>[]>(
+    () => (overviews ?? []).flatMap((o) => (o.targets ?? []).map((t) => ({ ...t, _instance: o._instance, _instanceName: o._instanceName }))),
+    [overviews],
+  );
+  const merged = useMemo(() => mergeOverviews(overviews ?? []), [overviews]);
+  const hasPreviews = allTargets.some((t) => t.preview);
+  // One scan button per instance (one instance: "Scan now").
+  const scanButtons = (overviews ?? []).map((o) => ({
+    ref: o._instance,
+    name: o._instanceName,
+    disabled: o.forced_off || !o.enabled || (o.targets ?? []).length === 0 || readOnlyInstances.has(o._instance ?? "local"),
+  }));
+  const o = overviews && overviews.length > 0 ? { counts: merged.counts, last_success_at: merged.last_success_at } : undefined;
   const counts = o?.counts;
-  const selectedName = targetValue ? ((o?.targets ?? []).find((t) => !t.preview && `${t.kind}:${t.id}` === targetValue)?.name ?? target?.id) : null;
+  const selectedName = target
+    ? (allTargets.find((t) => !t.preview && t.kind === target.kind && t.id === target.id && (target.instance === undefined || target.instance === t._instance))?.name ?? target.id)
+    : null;
   return (
     <>
       <PageHeader
@@ -158,28 +209,40 @@ export function SecurityPage() {
           </>
         }
         actions={
-          canScan && (
-            <Button onClick={onScan} pending={scan.isPending} disabled={scanDisabled}>
-              <ScanSearch aria-hidden />
-              Scan now
-            </Button>
-          )
+          <div className="flex flex-wrap justify-end gap-2">
+            {scanButtons.map((b) => (
+              <InstanceProvider key={b.ref ?? "local"} value={b.ref}>
+                <ScanButton
+                  label={scanButtons.length > 1 ? `Scan ${b.name}` : "Scan now"}
+                  disabled={b.disabled}
+                  onStarted={() => {
+                    setScanError(null);
+                    setFastUntil(Date.now() + 90_000);
+                  }}
+                  onError={setScanError}
+                />
+              </InstanceProvider>
+            ))}
+          </div>
         }
       />
-      {scan.error && (
+      {scanError !== null && (
         <div className="mb-5">
-          <ProblemAlert problem={toProblem(scan.error)} />
+          <ProblemAlert problem={toProblem(scanError)} />
         </div>
       )}
+      <InstanceBanners instances={instances} what="security scans" />
       <QueryState
         query={overview}
         loading={<Skeleton className="h-48 w-full" />}
-        isEmpty={(d) => (d.targets ?? []).length === 0}
+        isEmpty={(d) => d.every((x) => (x.targets ?? []).length === 0)}
         empty={<EmptyState icon={<ShieldCheck />} title="No sites or apps yet" description="Create a site or an app and deploy it with a lockfile. npme then checks it for known vulnerabilities." />}
       >
         {(d) => (
           <div className="space-y-8">
-            <Banners o={d} />
+            {d.map((x) => (
+              <Banners key={x._instance ?? "local"} o={x} name={showInstance ? x._instanceName : undefined} />
+            ))}
             <section aria-labelledby={`${searchId}-targets`} className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 id={`${searchId}-targets`} className="text-[15px] font-semibold">
@@ -192,7 +255,12 @@ export function SecurityPage() {
                   </label>
                 )}
               </div>
-              <TargetsTable targets={(d.targets ?? []).filter((t) => includePreviews || !t.preview)} selected={targetValue} onSelect={(v) => set("target", v === targetValue ? null : v)} />
+              <TargetsTable
+                targets={allTargets.filter((t) => includePreviews || !t.preview)}
+                selected={targetValue}
+                onSelect={(v) => set("target", v === targetValue ? null : v)}
+                showInstance={showInstance}
+              />
             </section>
             <section aria-labelledby={`${searchId}-findings`} className="space-y-3">
               <h2 id={`${searchId}-findings`} className="text-[15px] font-semibold">
@@ -236,7 +304,8 @@ export function SecurityPage() {
               >
                 {(r) => (
                   <>
-                    <FindingsTable findings={r.findings} />
+                    <InstanceBanners instances={findingInstances} what="findings" />
+                    <FindingsTable findings={r.findings} showInstance={showInstance} />
                     {r.truncated && <p className="mt-2 text-[13px] text-muted">More findings match. Filter by target, severity or package to see them.</p>}
                   </>
                 )}

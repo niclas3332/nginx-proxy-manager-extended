@@ -6,8 +6,12 @@ import { Button } from "../../components/ui/button";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { useCan } from "../auth/useMe";
-import { useHosts, type Host } from "../hosts/api";
-import { useStatusPages, type StatusPage } from "./api";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { InstanceProvider } from "../fleet/instance";
+import { rowKey, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
+import { useReadOnlyInstances } from "../fleet/listUtil";
+import { hostsQuery, type Host } from "../hosts/api";
+import { statusPagesQuery, type StatusPage } from "./api";
 import { StatusPageDialog } from "./StatusPageDialog";
 
 /** Public address of a status host: its first domain without wildcard; https when it has a certificate. */
@@ -17,11 +21,14 @@ function publicURL(h: Host): string | null {
   return `${h.certificate_id ? "https" : "http"}://${domain}/`;
 }
 
-function HostCell({ page, hosts }: { page: StatusPage; hosts: Map<string, Host> | null }) {
+function HostCell({ page, hosts }: { page: Tagged<StatusPage>; hosts: Map<string, Tagged<Host>> | null }) {
   if (!page.host_id) return <span className="text-[13px] text-muted">Draft — no host</span>;
-  const h = hosts?.get(page.host_id);
+  const h = hosts?.get(`${page._instance ?? "local"}:${page.host_id}`);
   const url = h ? publicURL(h) : null;
   if (!h || !url) return <span className="text-[13px] text-muted">{h?.name ?? "Status host"}</span>;
+  const text = url.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  // The public page of another instance belongs to that instance's own domain and network: shown as text only.
+  if (page._instance !== null) return <span className="block truncate font-mono text-[12.5px]">{text}</span>;
   return (
     <a
       href={url}
@@ -29,7 +36,7 @@ function HostCell({ page, hosts }: { page: StatusPage; hosts: Map<string, Host> 
       rel="noreferrer noopener"
       className="relative z-10 inline-flex max-w-full items-center gap-1 font-mono text-[12.5px] text-accent hover:underline"
     >
-      <span className="truncate">{url.replace(/^https?:\/\//, "").replace(/\/$/, "")}</span>
+      <span className="truncate">{text}</span>
       <ExternalLink className="size-3.5 shrink-0" aria-hidden />
       <span className="sr-only"> (opens in a new tab)</span>
     </a>
@@ -42,14 +49,27 @@ function HostCell({ page, hosts }: { page: StatusPage; hosts: Map<string, Host> 
  */
 export function StatusPagesTab({ adding, onAddingChange }: { adding: boolean; onAddingChange: (v: boolean) => void }) {
   const can = useCan();
+  const fleet = useFleetInstances();
+  const selection = useSelection();
   const canRead = can("uptime:read", "*");
-  const write = can("uptime:write", "*");
-  const pages = useStatusPages(canRead);
-  const hosts = useHosts(can("hosts:read"));
-  // id of the opened page; the dialog gets the latest copy from the list.
+  const { query: pages, instances } = useMergedList({
+    op: "list-status-pages",
+    local: statusPagesQuery,
+    pick: (b) => (b as { status_pages?: StatusPage[] | null }).status_pages ?? [],
+    enabled: canRead,
+  });
+  const { query: hosts } = useMergedList({
+    op: "list-hosts",
+    local: hostsQuery,
+    pick: (b) => (b as { hosts?: Host[] | null }).hosts ?? [],
+    enabled: can("hosts:read"),
+  });
+  const readOnlyInstances = useReadOnlyInstances(instances);
+  const showInstance = fleet.isController && selection.value === "all";
+  // Key of the opened page (rowKey); the dialog gets the latest copy from the list.
   const [editing, setEditing] = useState<string | null>(null);
-  const hostMap = hosts.data ? new Map(hosts.data.map((h) => [h.id, h])) : null;
-  const opened = editing ? pages.data?.find((p) => p.id === editing) : undefined;
+  const hostMap = hosts.data ? new Map(hosts.data.map((h) => [`${h._instance ?? "local"}:${h.id}`, h])) : null;
+  const opened = editing ? pages.data?.find((p) => rowKey(p) === editing) : undefined;
 
   if (!canRead) {
     return (
@@ -59,6 +79,7 @@ export function StatusPagesTab({ adding, onAddingChange }: { adding: boolean; on
 
   return (
     <>
+      <InstanceBanners instances={instances} what="status pages" />
       <QueryState
         query={pages}
         empty={
@@ -66,7 +87,7 @@ export function StatusPagesTab({ adding, onAddingChange }: { adding: boolean; on
             icon={<Gauge />}
             title="No status pages yet"
             description="A status page shows visitors whether your services are up, under your own domain. It lists only the monitors you choose, with a label you pick."
-            action={write && <Button onClick={() => onAddingChange(true)}>Add status page</Button>}
+            action={can("uptime:write", "*") && <Button onClick={() => onAddingChange(true)}>Add status page</Button>}
           />
         }
       >
@@ -75,6 +96,7 @@ export function StatusPagesTab({ adding, onAddingChange }: { adding: boolean; on
             <THead>
               <tr>
                 <TH>Name</TH>
+                {showInstance && <TH>Instance</TH>}
                 <TH>Address</TH>
                 <TH className="hidden sm:table-cell">Monitors</TH>
                 <TH className="hidden md:table-cell">Updated</TH>
@@ -82,20 +104,25 @@ export function StatusPagesTab({ adding, onAddingChange }: { adding: boolean; on
             </THead>
             <TBody>
               {[...list]
-                .sort((a, b) => a.name.localeCompare(b.name))
+                .sort((a, b) => a.name.localeCompare(b.name) || a._instanceName.localeCompare(b._instanceName))
                 .map((p) => (
-                  <TR key={p.id} className="relative">
+                  <TR key={rowKey(p)} className="relative">
                     <TD className="max-w-40 sm:max-w-64">
                       {/* Opens the dialog; read-only without uptime:write. */}
                       <button
                         type="button"
-                        onClick={() => setEditing(p.id)}
+                        onClick={() => setEditing(rowKey(p))}
                         className="block max-w-full truncate text-left font-medium after:absolute after:inset-0 hover:underline"
                       >
                         {p.name}
                       </button>
                       <span className="mt-0.5 block truncate text-xs text-muted">{p.title}</span>
                     </TD>
+                    {showInstance && (
+                      <TD className="max-w-32">
+                        <span className="block truncate text-[13px]">{p._instanceName}</span>
+                      </TD>
+                    )}
                     <TD className="max-w-40 sm:max-w-72">
                       <HostCell page={p} hosts={hostMap} />
                     </TD>
@@ -109,19 +136,21 @@ export function StatusPagesTab({ adding, onAddingChange }: { adding: boolean; on
           </Table>
         )}
       </QueryState>
-      <StatusPageDialog
-        open={adding || opened !== undefined}
-        onOpenChange={(o) => {
-          if (o) return;
-          setEditing(null);
-          onAddingChange(false);
-        }}
-        page={adding ? undefined : opened}
-        pages={pages.data ?? []}
-        hosts={hosts.data ?? null}
-        readOnly={!write}
-        canDelete={can("uptime:delete", "*")}
-      />
+      {/* Rights and requests of the dialog follow the opened page's instance; a new page picks its own (Runs on). */}
+      <InstanceProvider value={opened?._instance ?? null}>
+        <StatusPageDialog
+          open={adding || opened !== undefined}
+          onOpenChange={(o) => {
+            if (o) return;
+            setEditing(null);
+            onAddingChange(false);
+          }}
+          page={adding ? undefined : opened}
+          pages={pages.data ?? []}
+          hosts={hosts.data ?? null}
+          readOnlyInstance={opened ? readOnlyInstances.has(opened._instance ?? "local") : false}
+        />
+      </InstanceProvider>
     </>
   );
 }
