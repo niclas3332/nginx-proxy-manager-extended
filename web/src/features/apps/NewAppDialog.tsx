@@ -11,6 +11,8 @@ import { Select } from "../../components/ui/select";
 import { SkeletonRows } from "../../components/ui/skeleton";
 import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
+import { instancePath, listPath, useInstance } from "../fleet/instance";
+import { RunsOnBody } from "../fleet/listUtil";
 import { nameRules } from "../sites/NewSiteDialog";
 import { createApp, useRuntimes, type AppInput } from "./api";
 import { runtimeLabel } from "./model";
@@ -49,6 +51,7 @@ function place(p: Problem): Placed {
 
 function NewAppForm({ onDone }: { onDone: () => void }) {
   const navigate = useNavigate();
+  const inst = useInstance();
   const runtimes = useRuntimes();
   const installed = useMemo(() => (runtimes.data?.installed ?? []).filter((r) => r.status === "installed"), [runtimes.data]);
   const form = useForm<Values>({ defaultValues: { name: "", runtime: "", startCommand: "npm start", buildCommand: "", healthPath: "/" } });
@@ -63,10 +66,10 @@ function NewAppForm({ onDone }: { onDone: () => void }) {
     const body: AppInput = { name: v.name.trim(), runtime: { kind, version }, config: { build_command: v.buildCommand.trim() } };
     if (kind === "node") body.config = { ...body.config, start_command: v.startCommand.trim(), health_path: v.healthPath.trim() };
     try {
-      const app = await createApp(body);
+      const app = await createApp(body, inst);
       toast({ title: "App created", description: app.name });
       onDone();
-      navigate(`/apps/${app.id}/versions`);
+      navigate(instancePath(inst, `/apps/${app.id}/versions`));
     } catch (e) {
       setProblem(toProblem(e));
     }
@@ -83,7 +86,7 @@ function NewAppForm({ onDone }: { onDone: () => void }) {
             <Button variant="secondary">Cancel</Button>
           </DialogClose>
           <Button asChild onClick={onDone}>
-            <Link to="/apps/runtimes">Open runtimes</Link>
+            <Link to={listPath(inst, "/apps/runtimes")}>Open runtimes</Link>
           </Button>
         </DialogFooter>
       </div>
@@ -153,7 +156,11 @@ export function NewAppDialog({ open, onOpenChange }: { open: boolean; onOpenChan
         title="New app"
         description="An app runs as its own user in a sandbox. After creating it, upload its folder and add a host of kind App to serve it."
       >
-        {open && <NewAppForm onDone={() => onOpenChange(false)} />}
+        {open && (
+          <RunsOnBody create>
+            <NewAppForm onDone={() => onOpenChange(false)} />
+          </RunsOnBody>
+        )}
       </DialogContent>
     </Dialog>
   );

@@ -1,8 +1,9 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, unwrap } from "../../api/client";
+import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
+import { ikey, useInstance } from "../fleet/instance";
 
 export type SecurityOverview = components["schemas"]["GetSecurityOverviewOutputBody"];
 export type SecurityTarget = components["schemas"]["SecurityTargetBody"];
@@ -20,9 +21,10 @@ const interval = (fastUntil: number) => (Date.now() < fastUntil ? fast : slow);
 
 /** Targets of the caller with their scan state and open findings by severity. */
 export function useSecurityOverview(fastUntil = 0) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.securityOverview,
-    queryFn: async ({ signal }): Promise<SecurityOverview> => unwrap(await api.GET("/api/v1/security", { signal })),
+    queryKey: ikey(inst, qk.securityOverview),
+    queryFn: async ({ signal }): Promise<SecurityOverview> => unwrap(await clientFor(inst).GET("/api/v1/security", { signal })),
     refetchInterval: () => interval(fastUntil),
   });
 }

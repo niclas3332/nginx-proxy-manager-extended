@@ -14,6 +14,7 @@ import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
 import {
   familyOf,
   updateGitSource,
@@ -286,6 +287,7 @@ function WebhookHelp({ source }: { source: GitSource }) {
 
 /** Stores a webhook secret the git provider made (GitLab signing tokens, whsec_…) in place of npme's own. */
 function OwnWebhookSecret({ source }: { source: GitSource }) {
+  const inst = useInstance();
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState("");
   const [pending, setPending] = useState(false);
@@ -299,7 +301,7 @@ function OwnWebhookSecret({ source }: { source: GitSource }) {
     setPending(true);
     setProblem(null);
     try {
-      await updateGitSource(source.id, updateBody(source, toValues(source), { webhook_secret: value.trim() }));
+      await updateGitSource(source.id, updateBody(source, toValues(source), { webhook_secret: value.trim() }), inst);
       toast({ title: "Webhook secret saved" });
       close();
     } catch (e) {
@@ -335,6 +337,7 @@ function OwnWebhookSecret({ source }: { source: GitSource }) {
 
 /** Edit form of a stored source (branch, build plan, triggers, previews). Keyed on the source id by the caller. */
 export function SourceEditForm({ source, kind, onClose }: { source: GitSource; kind: TargetKind; onClose: () => void }) {
+  const inst = useInstance();
   const [plan, setPlan] = useState<Plan | null>(null);
   const detect = useDetectSource();
   const form = useForm<SettingsValues>({ defaultValues: toValues(source) });
@@ -353,7 +356,7 @@ export function SourceEditForm({ source, kind, onClose }: { source: GitSource; k
     setProblem(null);
     setPending(true);
     try {
-      const r = await updateGitSource(source.id, updateBody(source, v));
+      const r = await updateGitSource(source.id, updateBody(source, v), inst);
       form.reset(toValues(r.source, plan));
       toast({ title: "Settings saved" });
       if (r.webhook?.secret) setSecret({ secret: r.webhook.secret, urls: r.webhook.urls ?? [], path: r.webhook.url_path });

@@ -13,7 +13,11 @@ import { toast } from "../../components/ui/toast";
 import { formatBytes, formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
-import { saveSitesSettings, useSites, useSitesSettings, type Site } from "./api";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { InstanceProvider, instancePath, useInstance } from "../fleet/instance";
+import { InstanceGroupSelect, InstanceRows, useGroupedByInstance } from "../fleet/listUtil";
+import { rowKey, selectionRef, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
+import { saveSitesSettings, sitesQuery, useSitesSettings, type Site } from "./api";
 import { NewSiteDialog } from "./NewSiteDialog";
 import { SecurityBadge } from "../security/SecurityBadge";
 import { ReleaseBadge } from "./ReleaseSourceCard";
@@ -54,6 +58,7 @@ function Domains({ domains }: { domains: string[] }) {
 /** Storage of all site versions and the quota (sites_quota_mb, 0 = no limit); settings:write may change the quota. */
 function SitesStorage() {
   const can = useCan();
+  const inst = useInstance();
   const settings = useSitesSettings(can("sites:read", "site"));
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
@@ -67,7 +72,7 @@ function SitesStorage() {
     setSaving(true);
     setProblem(null);
     try {
-      await saveSitesSettings(Number(value) || 0);
+      await saveSitesSettings(Number(value) || 0, inst);
       toast({ title: "Sites quota saved" });
       setEditing(false);
     } catch (e) {
@@ -139,8 +144,26 @@ function SitesStorage() {
 
 /** /sites: every static site with its live version, domains, last change and GitHub release source. */
 export function SitesPage() {
+  // One selected instance (A19): its storage and quota show; with All the quota card is left out (it is per instance).
+  const selection = useSelection();
+  return (
+    <InstanceProvider value={selectionRef(selection.value) ?? null}>
+      <SitesPageBody />
+    </InstanceProvider>
+  );
+}
+
+function SitesPageBody() {
   const can = useCan();
-  const sites = useSites();
+  const fleet = useFleetInstances();
+  const selection = useSelection();
+  const showInstance = fleet.isController && selection.value === "all";
+  const grouped = useGroupedByInstance();
+  const { query: sites, instances } = useMergedList({
+    op: "list-sites",
+    local: sitesQuery,
+    pick: (b) => (b as { sites?: Site[] | null }).sites ?? [],
+  });
   const [creating, setCreating] = useState(false);
   const addButton = can("sites:write", "site") && (
     <Button onClick={() => setCreating(true)}>
@@ -155,7 +178,13 @@ export function SitesPage() {
         description="Static websites, for example a React or Vite build, that npme stores and serves itself. Upload a build or deploy it from GitHub; a host of kind Static site makes it reachable under a domain."
         actions={addButton}
       />
-      <SitesStorage />
+      {!showInstance && <SitesStorage />}
+      <InstanceBanners instances={instances} what="sites" />
+      {fleet.isController && (
+        <div className="mb-4 flex justify-end">
+          <InstanceGroupSelect />
+        </div>
+      )}
       <QueryState
         query={sites}
         empty={
@@ -167,11 +196,12 @@ export function SitesPage() {
           />
         }
       >
-        {(list) => (
+        {(list: Tagged<Site>[]) => (
           <Table>
             <THead>
               <tr>
                 <TH>Name</TH>
+                {showInstance && <TH>Instance</TH>}
                 <TH>Live version</TH>
                 <TH className="hidden md:table-cell">Domains</TH>
                 <TH className="hidden lg:table-cell">Last change</TH>
@@ -179,19 +209,28 @@ export function SitesPage() {
               </tr>
             </THead>
             <TBody>
-              {[...list]
-                .sort((a, b) => a.name.localeCompare(b.name))
-                .map((s) => (
-                  <TR key={s.id} className="relative">
+              <InstanceRows
+                items={[...list].sort((a, b) => a.name.localeCompare(b.name) || a._instanceName.localeCompare(b._instanceName))}
+                grouped={grouped}
+                colSpan={5 + (showInstance ? 1 : 0)}
+                row={(s) => (
+                  <TR key={rowKey(s)} className="relative">
                     <TD className="max-w-40 sm:max-w-56">
-                      <Link to={`/sites/${s.id}`} className="block truncate font-medium after:absolute after:inset-0 hover:underline">
+                      <Link to={instancePath(s._instance, `/sites/${s.id}`)} className="block truncate font-medium after:absolute after:inset-0 hover:underline">
                         {s.name}
                       </Link>
                       <span className="block text-xs text-muted">
                         {s.versions_count} {s.versions_count === 1 ? "version" : "versions"}, {formatBytes(s.storage_bytes)}
                       </span>
-                      <SecurityBadge kind="site" id={s.id} />
+                      <InstanceProvider value={s._instance}>
+                        <SecurityBadge kind="site" id={s.id} />
+                      </InstanceProvider>
                     </TD>
+                    {showInstance && (
+                      <TD className="max-w-28 sm:max-w-40">
+                        <span className="block truncate text-[13px]">{s._instanceName}</span>
+                      </TD>
+                    )}
                     <TD className="max-w-48">
                       <LiveVersion site={s} />
                     </TD>
@@ -205,7 +244,8 @@ export function SitesPage() {
                       {s.release ? <ReleaseBadge enabled={s.release.enabled} result={s.release.last_result} /> : <span className="text-xs text-muted">–</span>}
                     </TD>
                   </TR>
-                ))}
+                )}
+              />
             </TBody>
           </Table>
         )}

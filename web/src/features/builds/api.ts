@@ -1,8 +1,9 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, unwrap } from "../../api/client";
+import { queryOptions, useMutation, useQuery } from "@tanstack/react-query";
+import { clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
+import { ikey, instanceUrl, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 
 export type Build = components["schemas"]["BuildBody"];
 export type BuildSettings = components["schemas"]["BuildSettingsBody"];
@@ -15,15 +16,16 @@ export type BuildFilter = { status?: string; target_kind?: string };
 
 /** Newest builds; refetched every 5 s while one is queued or running, else every 30 s. */
 export function useBuilds(filter: BuildFilter) {
+  const inst = useInstance();
   const query = {
     ...(filter.status && { status: filter.status as "queued" }),
     ...(filter.target_kind && { target_kind: filter.target_kind as "site" }),
     limit: 100,
   };
   return useQuery({
-    queryKey: qk.builds({ ...filter }),
+    queryKey: ikey(inst, qk.builds({ ...filter })),
     queryFn: async (): Promise<Build[]> =>
-      unwrap(await api.GET("/api/v1/builds", { params: { query } })).builds ??
+      unwrap(await clientFor(inst).GET("/api/v1/builds", { params: { query } })).builds ??
       [],
     refetchInterval: (q) =>
       (q.state.data ?? []).some(isActive) ? 5_000 : 30_000,
@@ -31,10 +33,11 @@ export function useBuilds(filter: BuildFilter) {
 }
 
 export function useBuild(id: string) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.build(id),
+    queryKey: ikey(inst, qk.build(id)),
     queryFn: async (): Promise<Build> =>
-      unwrap(await api.GET("/api/v1/builds/{id}", { params: { path: { id } } }))
+      unwrap(await clientFor(inst).GET("/api/v1/builds/{id}", { params: { path: { id } } }))
         .build,
     refetchInterval: (q) =>
       q.state.data && isActive(q.state.data) ? 5_000 : false,
@@ -42,51 +45,78 @@ export function useBuild(id: string) {
 }
 
 export function useCancelBuild() {
+  const inst = useInstance();
   return useMutation({
     mutationFn: async (id: string) =>
       unwrap(
-        await api.POST("/api/v1/builds/{id}/cancel", {
+        await clientFor(inst).POST("/api/v1/builds/{id}/cancel", {
           params: { path: { id } },
         }),
       ).build,
-    onSettled: () => queryClient.invalidateQueries({ queryKey: qk.buildsAll }),
+    onSettled: () => invalidateFor(inst, qk.buildsAll),
   });
 }
 
-/** Whether reading the log of a build is refused (401/403): a log stream that closed is not opened again then. */
-export async function logRefused(id: string): Promise<boolean> {
-  const { response } = await api.GET("/api/v1/builds/{id}/log", {
+/**
+ * Why a log stream that closed does not open again: "refused" (401/403 on the log: not tried again), "busy" (the stream
+ * answers 429 too_many_live_streams: the instance's live streams are used up; tried again later) or "retry".
+ */
+export async function logProbe(id: string, instance: InstanceRef): Promise<"refused" | "busy" | "retry"> {
+  const { response } = await clientFor(instance).GET("/api/v1/builds/{id}/log", {
     params: { path: { id }, query: { tail: 1 } },
   });
-  return response.status === 401 || response.status === 403;
+  if (response.status === 401 || response.status === 403) return "refused";
+  if (!response.ok) return "retry";
+  const probe = new AbortController();
+  try {
+    const res = await fetch(instanceUrl(instance, `/api/v1/builds/${encodeURIComponent(id)}/log/stream`), {
+      signal: probe.signal,
+      credentials: "same-origin",
+      headers: { Accept: "text/event-stream" },
+    });
+    return res.status === 429 ? "busy" : "retry";
+  } finally {
+    probe.abort();
+  }
 }
 
 /** The log as plain text (the newest 5000 lines). */
 export async function fetchLogText(
   id: string,
+  instance: InstanceRef = null,
 ): Promise<{ log: string; truncated: boolean }> {
   return unwrap(
-    await api.GET("/api/v1/builds/{id}/log", {
+    await clientFor(instance).GET("/api/v1/builds/{id}/log", {
       params: { path: { id }, query: { tail: 5000 } },
     }),
   );
 }
 
 export function useBuildSettings(enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.buildsSettings,
+    queryKey: ikey(inst, qk.buildsSettings),
     enabled,
     queryFn: async (): Promise<BuildSettings> =>
-      unwrap(await api.GET("/api/v1/settings/builds")),
+      unwrap(await clientFor(inst).GET("/api/v1/settings/builds")),
   });
 }
 
 export async function saveBuildSettings(
   body: BuildSettingsInput,
+  instance: InstanceRef = null,
 ): Promise<void> {
   try {
-    unwrap(await api.PUT("/api/v1/settings/builds", { body }));
+    unwrap(await clientFor(instance).PUT("/api/v1/settings/builds", { body }));
   } finally {
-    await queryClient.invalidateQueries({ queryKey: qk.buildsSettings });
+    await queryClient.invalidateQueries({ queryKey: ikey(instance, qk.buildsSettings) });
   }
 }
+
+/** The newest 200 builds of this instance: the local part of the merged builds list (the cached list-builds). */
+export const buildsMergedQuery = queryOptions({
+  queryKey: qk.builds({ limit: "200" }),
+  queryFn: async (): Promise<Build[]> =>
+    unwrap(await clientFor(null).GET("/api/v1/builds", { params: { query: { limit: 200 } } })).builds ?? [],
+  refetchInterval: 30_000,
+});

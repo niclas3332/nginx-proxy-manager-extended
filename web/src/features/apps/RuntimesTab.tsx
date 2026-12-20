@@ -13,6 +13,7 @@ import { toast } from "../../components/ui/toast";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { useInstancePath } from "../fleet/instance";
 import { useDeleteRuntime, useInstallRuntime, useRuntimes, type AvailableRuntime, type Runtime } from "./api";
 import { formatBytes, runtimeLabel } from "./model";
 
@@ -59,11 +60,12 @@ function StatusBadge({ r }: { r: Runtime }) {
 
 /** The apps that use a runtime, as links. */
 function UsedBy({ names }: { names: string[] }) {
+  const path = useInstancePath();
   if (names.length === 0) return <span className="text-[13px] text-muted">No app</span>;
   return (
     <span className="flex flex-wrap gap-x-2 gap-y-0.5">
       {names.map((n) => (
-        <Link key={n} to={`/apps/${encodeURIComponent(n)}`} className="text-[13px] text-accent underline-offset-2 hover:underline">
+        <Link key={n} to={path(`/apps/${encodeURIComponent(n)}`)} className="text-[13px] text-accent underline-offset-2 hover:underline">
           {n}
         </Link>
       ))}

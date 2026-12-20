@@ -8,7 +8,8 @@ import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { cn } from "../../lib/cn";
 import { toProblem } from "../../lib/problem";
-import { fetchLogText, logRefused } from "./api";
+import { instanceUrl, useInstance } from "../fleet/instance";
+import { fetchLogText, logProbe } from "./api";
 import { appendLines, type Line } from "./log";
 
 /** Lines the page keeps. */
@@ -39,9 +40,10 @@ function parseLine(data: string): Line | null {
  */
 function useBuildLog(buildId: string) {
   const qc = useQueryClient();
+  const inst = useInstance();
   const [lines, setLines] = useState<Line[]>([]);
   const [state, setState] = useState<
-    "connecting" | "live" | "done" | "waiting" | "refused"
+    "connecting" | "live" | "done" | "waiting" | "refused" | "busy"
   >("connecting");
   const [dropped, setDropped] = useState(0);
   const incoming = useRef<Line[]>([]);
@@ -65,7 +67,8 @@ function useBuildLog(buildId: string) {
     let stopped = false;
     const connect = () => {
       const source = new EventSource(
-        `/api/v1/builds/${encodeURIComponent(buildId)}/log/stream`,
+        // Through the fleet proxy for another instance.
+        instanceUrl(inst, `/api/v1/builds/${encodeURIComponent(buildId)}/log/stream`),
         { withCredentials: true },
       );
       es = source;
@@ -104,15 +107,15 @@ function useBuildLog(buildId: string) {
         source.close();
         es = null;
         // Closed: a queued build has no log yet (404, try again); a refused one (401/403) is not tried again.
-        void logRefused(buildId)
-          .catch(() => false)
-          .then((refused) => {
+        void logProbe(buildId, inst)
+          .catch(() => "retry" as const)
+          .then((why) => {
             if (stopped) return;
-            if (refused) {
+            if (why === "refused") {
               setState("refused");
               return;
             }
-            setState("waiting");
+            setState(why === "busy" ? "busy" : "waiting");
             timer = window.setTimeout(() => !stopped && connect(), RETRY_MS);
           });
       };
@@ -123,7 +126,7 @@ function useBuildLog(buildId: string) {
       es?.close();
       window.clearTimeout(timer);
     };
-  }, [buildId, qc]);
+  }, [buildId, qc, inst]);
 
   return { lines, state, dropped };
 }
@@ -155,6 +158,7 @@ export function BuildLog({
   buildId: string;
   label: string;
 }) {
+  const inst = useInstance();
   const log = useBuildLog(buildId);
   const box = useRef<HTMLDivElement>(null);
   const [auto, setAuto] = useState(true);
@@ -168,7 +172,7 @@ export function BuildLog({
   const download = async () => {
     setDownloading(true);
     try {
-      const r = await fetchLogText(buildId);
+      const r = await fetchLogText(buildId, inst);
       const url = URL.createObjectURL(
         new Blob([r.log], { type: "text/plain" }),
       );
@@ -206,6 +210,8 @@ export function BuildLog({
             <Badge tone="neutral">Finished</Badge>
           ) : log.state === "waiting" ? (
             <Badge tone="warn">Waiting for the build to start</Badge>
+          ) : log.state === "busy" ? (
+            <Badge tone="warn">Too many live logs are open on this instance; trying again</Badge>
           ) : log.state === "refused" ? (
             <Badge tone="danger">No access to this log</Badge>
           ) : (

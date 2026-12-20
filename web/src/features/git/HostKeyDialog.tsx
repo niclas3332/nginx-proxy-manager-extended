@@ -3,6 +3,8 @@ import type { Problem } from "../../api/client";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Button } from "../../components/ui/button";
 import { Dialog, DialogClose, DialogContent, DialogFooter } from "../../components/ui/dialog";
+import { useInstance } from "../fleet/instance";
+import { RemoteOnly } from "../fleet/RunsOn";
 import { hostOf } from "./model";
 
 /**
@@ -28,6 +30,7 @@ export function HostKeyDialog({
   problem: Problem | null;
   onTrust: () => void;
 }) {
+  const inst = useInstance();
   const mismatch = status === "mismatch";
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -55,13 +58,17 @@ export function HostKeyDialog({
           </p>
         )}
         <ProblemAlert problem={problem} className="mt-3" />
+        {/* Trusting a key is session-only: it cannot go through the fleet proxy. */}
+        {inst !== null && <div className="mt-3"><RemoteOnly instance={inst} page="Trusting a git host key" /></div>}
         <DialogFooter>
           <DialogClose asChild>
             <Button variant="secondary">Cancel</Button>
           </DialogClose>
-          <Button variant={mismatch ? "destructive" : "primary"} pending={pending} onClick={onTrust}>
-            {mismatch ? "Trust the new key" : "Trust this key"}
-          </Button>
+          {inst === null && (
+            <Button variant={mismatch ? "destructive" : "primary"} pending={pending} onClick={onTrust}>
+              {mismatch ? "Trust the new key" : "Trust this key"}
+            </Button>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

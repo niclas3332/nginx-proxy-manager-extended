@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatRelative } from "../../lib/format";
 import { useCan } from "../auth/useMe";
+import { useInstancePath, useListPath } from "../fleet/instance";
 import { familyOf, usePreviews, useSourceBuilds, useTargetSource, type GitSource, type TargetKind } from "./api";
 import { ConnectWizard } from "./ConnectWizard";
 import { PreviewsTable } from "./PreviewsTable";
@@ -16,10 +17,12 @@ import { SourceCard, SourceEditForm } from "./SourceCard";
 const buildTones: Record<string, BadgeTone> = { succeeded: "ok", failed: "danger", running: "accent", queued: "accent", cancelled: "neutral", superseded: "neutral" };
 
 function LatestBuilds({ source }: { source: GitSource }) {
+  const path = useInstancePath();
+  const listPath = useListPath();
   const builds = useSourceBuilds(source.id);
   return (
     <Card>
-      <CardHeader title="Latest builds" actions={<Link to="/builds" className="text-sm text-accent hover:underline">All builds</Link>} />
+      <CardHeader title="Latest builds" actions={<Link to={listPath("/builds")} className="text-sm text-accent hover:underline">All builds</Link>} />
       <CardContent>
         <QueryState query={builds}>
           {(list) =>
@@ -53,7 +56,7 @@ function LatestBuilds({ source }: { source: GitSource }) {
                       </TD>
                       <TD>{b.queued_at ? formatRelative(b.queued_at) : "–"}</TD>
                       <TD>
-                        <Link to={`/builds/${b.id}`} className="text-accent hover:underline" aria-label={`Open build ${b.number}`}>
+                        <Link to={path(`/builds/${b.id}`)} className="text-accent hover:underline" aria-label={`Open build ${b.number}`}>
                           <ExternalLink className="size-4" aria-hidden />
                         </Link>
                       </TD>
@@ -70,6 +73,7 @@ function LatestBuilds({ source }: { source: GitSource }) {
 }
 
 function Previews({ source, kind }: { source: GitSource; kind: TargetKind }) {
+  const path = useInstancePath();
   const can = useCan();
   const previews = usePreviews(source.id);
   const write = can(`${familyOf(kind)}:write`, kind, source.target_id);
@@ -84,7 +88,7 @@ function Previews({ source, kind }: { source: GitSource; kind: TargetKind }) {
         actions={
           write && (
             <Button asChild variant="secondary" size="sm">
-              <Link to={`/hosts/new?kind=${kind}&${kind}=${encodeURIComponent(source.target_id)}&previews=1`}>Create preview host</Link>
+              <Link to={path(`/hosts/new?kind=${kind}&${kind}=${encodeURIComponent(source.target_id)}&previews=1`)}>Create preview host</Link>
             </Button>
           )
         }

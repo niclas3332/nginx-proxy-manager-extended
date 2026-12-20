@@ -11,8 +11,12 @@ import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { useCan } from "../auth/useMe";
+import { InstanceBanners } from "../fleet/InstanceBanners";
+import { InstanceProvider, instancePath } from "../fleet/instance";
+import { InstanceGroupSelect, InstanceRows, useGroupedByInstance } from "../fleet/listUtil";
+import { rowKey, selectionRef, useFleetInstances, useMergedList, useSelection, type Tagged } from "../fleet/lists";
 import { SecurityBadge } from "../security/SecurityBadge";
-import { useApps, useAppsSystem, type App } from "./api";
+import { appsQuery, useAppsSystem, type App } from "./api";
 import { AppsDisabled } from "./AppsDisabled";
 import { badgeTone, formatBytes, runtimeLabel, stateLabel, stateTone } from "./model";
 import { NewAppDialog } from "./NewAppDialog";
@@ -50,12 +54,13 @@ function Domains({ app }: { app: App }) {
   );
 }
 
-function AppsTable({ apps }: { apps: App[] }) {
+function AppsTable({ apps, showInstance, grouped }: { apps: Tagged<App>[]; showInstance: boolean; grouped: boolean }) {
   return (
     <Table>
       <THead>
         <tr>
           <TH>Name</TH>
+          {showInstance && <TH>Instance</TH>}
           <TH>State</TH>
           <TH className="hidden sm:table-cell">Live version</TH>
           <TH className="hidden lg:table-cell">Memory</TH>
@@ -63,19 +68,28 @@ function AppsTable({ apps }: { apps: App[] }) {
         </tr>
       </THead>
       <TBody>
-        {[...apps]
-          .sort((a, b) => a.name.localeCompare(b.name))
-          .map((a) => {
+        <InstanceRows
+          items={[...apps].sort((a, b) => a.name.localeCompare(b.name) || a._instanceName.localeCompare(b._instanceName))}
+          grouped={grouped}
+          colSpan={5 + (showInstance ? 1 : 0)}
+          row={(a) => {
             const v = a.active_version;
             return (
-              <TR key={a.id} className="relative">
+              <TR key={rowKey(a)} className="relative">
                 <TD className="max-w-40 sm:max-w-56">
-                  <Link to={`/apps/${a.id}`} className="block truncate font-medium after:absolute after:inset-0 hover:underline">
+                  <Link to={instancePath(a._instance, `/apps/${a.id}`)} className="block truncate font-medium after:absolute after:inset-0 hover:underline">
                     {a.name}
                   </Link>
                   <span className="block text-xs text-muted">{runtimeLabel(a.runtime)}</span>
-                  <SecurityBadge kind="app" id={a.id} />
+                  <InstanceProvider value={a._instance}>
+                    <SecurityBadge kind="app" id={a.id} />
+                  </InstanceProvider>
                 </TD>
+                {showInstance && (
+                  <TD className="max-w-28 sm:max-w-40">
+                    <span className="block truncate text-[13px]">{a._instanceName}</span>
+                  </TD>
+                )}
                 <TD>
                   <StateBadge app={a} />
                   {a.state_since && (
@@ -102,7 +116,8 @@ function AppsTable({ apps }: { apps: App[] }) {
                 </TD>
               </TR>
             );
-          })}
+          }}
+        />
       </TBody>
     </Table>
   );
@@ -113,13 +128,34 @@ function AppsTable({ apps }: { apps: App[] }) {
  * reason and the steps to turn them on; stored apps stay listed below.
  */
 export function AppsPage() {
+  // One selected instance (A19): the system status, tabs and "New app" work on it; with All the tabs are this instance's.
+  const selection = useSelection();
+  return (
+    <InstanceProvider value={selectionRef(selection.value) ?? null}>
+      <AppsPageBody />
+    </InstanceProvider>
+  );
+}
+
+const pollMs = 10_000;
+
+function AppsPageBody() {
   const can = useCan();
-  const { pathname } = useLocation();
+  const fleet = useFleetInstances();
+  const selection = useSelection();
+  const { pathname, search } = useLocation();
+  const showInstance = fleet.isController && selection.value === "all";
+  const grouped = useGroupedByInstance();
   const current = pathname.endsWith("/runtimes") ? "runtimes" : pathname.endsWith("/protections") ? "protections" : "apps";
   // A token with grants for some apps only cannot read the system status; the list still works.
   const system = useAppsSystem();
-  const unavailable = system.data && !system.data.available ? system.data : null;
-  const apps = useApps(true, { poll: true });
+  // With All, apps can be off on one instance and on on another: the steps show for one selected instance only.
+  const unavailable = !showInstance && system.data && !system.data.available ? system.data : null;
+  const { query: apps, instances } = useMergedList({
+    op: "list-apps",
+    local: { ...appsQuery, refetchInterval: pollMs },
+    pick: (b) => (b as { apps?: App[] | null }).apps ?? [],
+  });
   const [creating, setCreating] = useState(false);
   const addButton = !unavailable && can("apps:write", "app") && (
     <Button onClick={() => setCreating(true)}>
@@ -127,6 +163,9 @@ export function AppsPage() {
       New app
     </Button>
   );
+  // Tabs and the list keep the selected instance in the URL.
+  const keep = new URLSearchParams(search).get("instance");
+  const suffix = keep ? `?instance=${encodeURIComponent(keep)}` : "";
   return (
     <>
       <PageHeader
@@ -134,16 +173,25 @@ export function AppsPage() {
         description="Node.js and PHP apps that npme runs in its own container, each as its own user in a sandbox. Upload a version, and a host of kind App puts the app on a domain."
         actions={current === "apps" && addButton}
       />
+      {current === "apps" && <InstanceBanners instances={instances} what="apps" />}
+      {fleet.isController && current === "apps" && (
+        <div className="mb-4 flex justify-end">
+          <InstanceGroupSelect />
+        </div>
+      )}
       <Tabs value={current} className="mb-5">
         <TabsList aria-label="Apps">
           {tabs.map((t) => (
             <TabsTrigger key={t.value} value={t.value} asChild>
-              <Link to={t.to}>{t.label}</Link>
+              <Link to={`${t.to}${suffix}`}>{t.label}</Link>
             </TabsTrigger>
           ))}
         </TabsList>
       </Tabs>
       <div className="space-y-6">
+        {showInstance && current !== "apps" && (
+          <p className="text-[13px] text-muted">This is {fleet.localName}. Pick an instance in the selector to see the {current} of another one.</p>
+        )}
         {unavailable && <AppsDisabled system={unavailable} />}
         {current === "apps" && (
           <QueryState
@@ -162,7 +210,7 @@ export function AppsPage() {
               )
             }
           >
-            {(list) => <AppsTable apps={list} />}
+            {(list) => <AppsTable apps={list} showInstance={showInstance} grouped={grouped} />}
           </QueryState>
         )}
         {/* list-runtimes answers 409 apps_disabled while apps cannot run: the steps above say why. */}

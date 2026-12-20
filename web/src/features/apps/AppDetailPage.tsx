@@ -6,7 +6,9 @@ import { PageHeader } from "../../components/PageHeader";
 import { QueryState } from "../../components/QueryState";
 import { Button } from "../../components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "../../components/ui/tabs";
+import { useInstance, useInstancePath, useListPath } from "../fleet/instance";
 import { GitTab } from "../git/GitTab";
+import { UploadsLaterNote } from "../fleet/listUtil";
 import { SecurityBadge } from "../security/SecurityBadge";
 import { useApp, useAppsSystem, type App } from "./api";
 import { StateBadge } from "./AppsPage";
@@ -32,8 +34,9 @@ const tabs = [
 type Tab = (typeof tabs)[number]["value"];
 
 function BackLink() {
+  const listPath = useListPath();
   return (
-    <Link to="/apps" className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink">
+    <Link to={listPath("/apps")} className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink">
       <ArrowLeft className="size-4" aria-hidden />
       Apps
     </Link>
@@ -43,6 +46,7 @@ function BackLink() {
 /** Short note while apps cannot run; /apps shows the steps. */
 function Unavailable() {
   const system = useAppsSystem();
+  const listPath = useListPath();
   if (!system.data || system.data.available) return null;
   return (
     <div role="status" className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-warn/40 bg-warn-soft px-3.5 py-2.5 text-[13px]">
@@ -51,7 +55,7 @@ function Unavailable() {
         {system.data.enabled ? `Apps cannot run on this instance: ${system.data.reason}` : "Apps are turned off on this instance: the app does not run."}
       </span>
       <Button asChild variant="secondary" size="sm">
-        <Link to="/apps">How to turn them on</Link>
+        <Link to={listPath("/apps")}>How to turn them on</Link>
       </Button>
     </div>
   );
@@ -59,6 +63,8 @@ function Unavailable() {
 
 function Details({ app }: { app: App }) {
   const { pathname } = useLocation();
+  const path = useInstancePath();
+  const remote = useInstance() !== null;
   const current: Tab = tabs.find((t) => t.path !== "" && pathname.endsWith(t.path))?.value ?? "overview";
   return (
     <>
@@ -78,7 +84,7 @@ function Details({ app }: { app: App }) {
         <TabsList aria-label="App">
           {tabs.map((t) => (
             <TabsTrigger key={t.value} value={t.value} asChild>
-              <Link to={`/apps/${app.id}${t.path}`}>{t.label}</Link>
+              <Link to={path(`/apps/${app.id}${t.path}`)}>{t.label}</Link>
             </TabsTrigger>
           ))}
         </TabsList>
@@ -90,7 +96,7 @@ function Details({ app }: { app: App }) {
       ) : current === "versions" ? (
         <div className="space-y-5">
           <VersionsTab app={app} />
-          <AppWorkflowCard key={app.id} app={app} />
+          {remote ? <UploadsLaterNote what="Workflows" /> : <AppWorkflowCard key={app.id} app={app} />}
         </div>
       ) : current === "env" ? (
         <EnvTab key={app.id} app={app} />
@@ -108,6 +114,7 @@ function Details({ app }: { app: App }) {
 /** /apps/:id and its tabs (logs, versions, env, resources, settings; the tab follows the URL); refetched every 10 s. */
 export function AppDetailPage() {
   const { id = "" } = useParams();
+  const listPath = useListPath();
   const app = useApp(id);
   if (app.error instanceof ApiError && app.error.status === 404) {
     return (
@@ -119,7 +126,7 @@ export function AppDetailPage() {
           description="It may have been deleted. The apps page shows all apps."
           action={
             <Button asChild variant="secondary">
-              <Link to="/apps">Back to apps</Link>
+              <Link to={listPath("/apps")}>Back to apps</Link>
             </Button>
           }
         />

@@ -2,6 +2,7 @@ import { ArrowLeft, ArrowRight, CircleCheck, CircleX, PlugZap, TriangleAlert } f
 import { useEffect, useRef, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { Link } from "react-router";
+import { useInstance, useListPath } from "../fleet/instance";
 import type { Problem } from "../../api/client";
 import { CodeBlock } from "../../components/CodeBlock";
 import { FormField } from "../../components/FormField";
@@ -74,6 +75,7 @@ export function ConnectWizard({
   onStarted: () => void;
   onClose: () => void;
 }) {
+  const inst = useInstance();
   const [source, setSource] = useState<GitSource | null>(resume ?? null);
   const [step, setStep] = useState(resume ? 2 : 0);
   const [url, setUrl] = useState(resume?.repo_url ?? "");
@@ -113,7 +115,8 @@ export function ConnectWizard({
         ...(authKind === "token" ? { token: token.trim() || undefined, token_username: tokenUser.trim() || undefined } : {}),
       };
       if (!source) {
-        const r = await createGitSource({
+        const r = await createGitSource(
+          {
           target_kind: kind,
           target_id: target.id,
           repo_url: url.trim(),
@@ -125,14 +128,16 @@ export function ConnectWizard({
           poll_interval_seconds: 120,
           submodules: true,
           lfs: true,
-        });
+          },
+          inst,
+        );
         onStarted();
         setSource(r.source);
         setPublicKey(r.public_key ?? r.source.public_key);
         setToken("");
         setStep(authKind === "ssh_key" ? 1 : 2);
       } else {
-        const r = await updateGitSource(source.id, { ...updateBody(source, toValues(source)), repo_url: url.trim(), auth });
+        const r = await updateGitSource(source.id, { ...updateBody(source, toValues(source)), repo_url: url.trim(), auth }, inst);
         setSource(r.source);
         setPublicKey(r.source.public_key);
         setToken("");
@@ -389,6 +394,8 @@ function SettingsSteps({
   onFinished: () => void;
   onClose: () => void;
 }) {
+  const inst = useInstance();
+  const listPath = useListPath();
   const form = useForm<SettingsValues>({ defaultValues: { ...toValues(source), branch: pickBranch(branches, source.branch) } });
   const detect = useDetectSource();
   const trigger = useTriggerBuild();
@@ -418,7 +425,7 @@ function SettingsSteps({
     setProblem(null);
     setBusy(true);
     try {
-      const r = await updateGitSource(source.id, updateBody(source, v, { enabled: true }));
+      const r = await updateGitSource(source.id, updateBody(source, v, { enabled: true }), inst);
       let buildError: Problem | null = null;
       try {
         await trigger.mutateAsync({ id: source.id, branch: v.branch });
@@ -445,7 +452,7 @@ function SettingsSteps({
         {done.webhookOn && <WebhookCard repoUrl={source.repo_url} urls={done.urls} secret={done.webhook?.secret} urlPath={done.webhook?.url_path} />}
         <div className="flex flex-wrap justify-end gap-2">
           <Button asChild variant="secondary">
-            <Link to="/builds">Show builds</Link>
+            <Link to={listPath("/builds")}>Show builds</Link>
           </Button>
           <Button onClick={onClose}>Done</Button>
         </div>

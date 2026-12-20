@@ -11,6 +11,7 @@ import { toast } from "../../components/ui/toast";
 import { toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
 import { putAppEnv, useLifecycle, type App } from "./api";
 import { envRows, envValueError, markStored, type EnvRow } from "./model";
 
@@ -125,6 +126,7 @@ function EnvRowFields({
  */
 export function EnvTab({ app }: { app: App }) {
   const can = useCan();
+  const inst = useInstance();
   const write = can("apps:write", "app", app.id);
   const life = useLifecycle();
   const latest = (): Values => ({ rows: envRows(app.env ?? []) });
@@ -141,7 +143,7 @@ export function EnvTab({ app }: { app: App }) {
     setProblem(null);
     setPending(true);
     try {
-      const res = await putAppEnv(app.id, markStored(v.rows, storedSecrets));
+      const res = await putAppEnv(app.id, markStored(v.rows, storedSecrets), inst);
       form.reset({ rows: envRows(res.vars ?? []) });
       setRestart(res.restart_required);
       toast({ title: "Environment saved", description: res.restart_required ? `${app.name} gets it with the next restart.` : app.name });

@@ -11,6 +11,7 @@ import { toast } from "../../components/ui/toast";
 import { formatDateTime } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { useInstancePath, useListPath } from "../fleet/instance";
 import { isActive, useBuild, useCancelBuild, type Build } from "./api";
 import { BuildLog } from "./BuildLog";
 import { BuildStatusBadge } from "./BuildStatusBadge";
@@ -33,6 +34,7 @@ function Fact({
 
 function Detail({ b }: { b: Build }) {
   const can = useCan();
+  const path = useInstancePath();
   const cancel = useCancelBuild();
   const family = b.target.kind === "app" ? "apps" : "sites";
   const canCancel =
@@ -99,7 +101,7 @@ function Detail({ b }: { b: Build }) {
         </Fact>
         <Fact label="Target">
           {b.target.name ? (
-            <Link to={targetPath(b)} className="text-accent hover:underline">
+            <Link to={path(targetPath(b))} className="text-accent hover:underline">
               {b.target.name}
             </Link>
           ) : (
@@ -120,6 +122,7 @@ function Detail({ b }: { b: Build }) {
 /** One build: facts and the live log. */
 export function BuildDetailPage() {
   const { id = "" } = useParams();
+  const listPath = useListPath();
   const build = useBuild(id);
   if (build.error instanceof ApiError && build.error.status === 404) {
     return (
@@ -129,7 +132,7 @@ export function BuildDetailPage() {
         description="It may have been deleted with its source."
         action={
           <Button asChild variant="secondary">
-            <Link to="/builds">Back to builds</Link>
+            <Link to={listPath("/builds")}>Back to builds</Link>
           </Button>
         }
       />
@@ -138,7 +141,7 @@ export function BuildDetailPage() {
   return (
     <>
       <Link
-        to="/builds"
+        to={listPath("/builds")}
         className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink"
       >
         <ArrowLeft className="size-4" aria-hidden />

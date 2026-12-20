@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { History, Pause, Play, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { Problem } from "../../api/client";
+import { fleetForwardedHeader, type Problem } from "../../api/client";
 import { qk } from "../../api/keys";
 import { ProblemAlert } from "../../components/ProblemAlert";
 import { Badge } from "../../components/ui/badge";
@@ -10,6 +10,7 @@ import { toast } from "../../components/ui/toast";
 import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
+import { instanceUrl, useInstance } from "../fleet/instance";
 import { fetchAppLogs, type App } from "./api";
 import { mergeLines, type LogLine } from "./model";
 
@@ -52,6 +53,7 @@ async function readProblem(res: Response): Promise<Problem> {
  */
 function useAppLog(appId: string) {
   const qc = useQueryClient();
+  const inst = useInstance();
   const [lines, setLines] = useState<LogLine[]>([]);
   const [status, setStatus] = useState<Status>("connecting");
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -84,7 +86,8 @@ function useAppLog(appId: string) {
   }, [show]);
 
   useEffect(() => {
-    const url = `/api/v1/apps/${encodeURIComponent(appId)}/logs/stream`;
+    // Through the fleet proxy for another instance (it shares that instance's live streams per root token).
+    const url = instanceUrl(inst, `/api/v1/apps/${encodeURIComponent(appId)}/logs/stream`);
     let es: EventSource | null = null;
     let probe: AbortController | null = null;
     let timer: number | undefined;
@@ -94,7 +97,7 @@ function useAppLog(appId: string) {
     // Lines between a known time and now (first load: the newest lines; after a reconnect: the gap).
     const fill = async (since: string) => {
       try {
-        const got = await fetchAppLogs(appId, since ? { lines: MAX_LINES, since } : { lines: FIRST_LINES });
+        const got = await fetchAppLogs(appId, since ? { lines: MAX_LINES, since } : { lines: FIRST_LINES }, inst);
         if (!stopped) show(mergeLines(all.current, got, MAX_LINES));
       } catch (e) {
         if (!stopped) setProblem(toProblem(e));
@@ -129,7 +132,7 @@ function useAppLog(appId: string) {
       const p = await readProblem(res);
       if (stopped) return;
       setProblem(p);
-      if (res.status === 401) {
+      if (res.status === 401 && res.headers.get(fleetForwardedHeader) !== "1") {
         setStatus("closed");
         void qc.refetchQueries({ queryKey: qk.me });
       } else if (res.status >= 500) {
@@ -189,18 +192,18 @@ function useAppLog(appId: string) {
       probe?.abort();
       window.clearTimeout(timer);
     };
-  }, [appId, attempt, qc, show]);
+  }, [appId, attempt, qc, show, inst]);
 
   /** Loads the lines before the oldest shown one (up to the 2000 the server keeps). */
   const loadOlder = useCallback(async () => {
-    const got = await fetchAppLogs(appId, { lines: MAX_LINES });
+    const got = await fetchAppLogs(appId, { lines: MAX_LINES }, inst);
     const before = all.current.length;
     show(mergeLines(all.current, got, MAX_LINES));
     const added = all.current.length - before;
     // While paused the view keeps its lines: the older ones show on resume.
     if (pausedRef.current) setPending((p) => p + added);
     return added;
-  }, [appId, show]);
+  }, [appId, show, inst]);
 
   return {
     lines,

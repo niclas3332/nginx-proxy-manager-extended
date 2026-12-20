@@ -2,6 +2,8 @@ import { Link } from "react-router";
 import { CodeBlock } from "../../components/CodeBlock";
 import { Card, CardContent, CardHeader } from "../../components/ui/card";
 import { useCan } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
+import { UploadsLaterNote } from "../fleet/listUtil";
 import type { Site } from "./api";
 import { WorkflowCard } from "./WorkflowCard";
 
@@ -39,6 +41,8 @@ function CommandCard({ site }: { site: Site }) {
 
 /** Deploy tab: the CLI command and the GitHub Actions workflow (push or pull). */
 export function DeployTab({ site }: { site: Site }) {
+  // The command and the workflow are written for this instance (F4).
+  if (useInstance() !== null) return <UploadsLaterNote what="Deploy commands and workflows" />;
   return (
     <div className="space-y-6">
       <CommandCard site={site} />

@@ -12,6 +12,7 @@ import { toast } from "../../components/ui/toast";
 import { formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { useInstancePath, useListPath } from "../fleet/instance";
 import { useRollbackSite, useSite, useSiteVersions, type Site } from "./api";
 import { GitTab } from "../git/GitTab";
 import { SecurityBadge } from "../security/SecurityBadge";
@@ -20,8 +21,9 @@ import { SiteSettingsTab } from "./SiteSettingsTab";
 import { VersionsTab } from "./VersionsTab";
 
 function BackLink() {
+  const listPath = useListPath();
   return (
-    <Link to="/sites" className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink">
+    <Link to={listPath("/sites")} className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink">
       <ArrowLeft className="size-4" aria-hidden />
       Sites
     </Link>
@@ -101,6 +103,7 @@ const tabs = [
 
 function Details({ site }: { site: Site }) {
   const can = useCan();
+  const path = useInstancePath();
   const { pathname } = useLocation();
   const current = pathname.endsWith("/deploy") ? "deploy" : pathname.endsWith("/git") ? "git" : pathname.endsWith("/settings") ? "settings" : "versions";
   const noHost = (site.host_ids ?? []).length === 0 && (site.domains ?? []).length === 0;
@@ -116,7 +119,7 @@ function Details({ site }: { site: Site }) {
           <span className="min-w-0 flex-1 text-muted">No host serves this site yet. Add a host of kind Static site to make it reachable under a domain.</span>
           {can("hosts:write") && (
             <Button asChild variant="secondary" size="sm">
-              <Link to={`/hosts/new?kind=site&site=${encodeURIComponent(site.id)}`}>
+              <Link to={path(`/hosts/new?kind=site&site=${encodeURIComponent(site.id)}`)}>
                 <Plus aria-hidden />
                 Add host
               </Link>
@@ -128,7 +131,7 @@ function Details({ site }: { site: Site }) {
         <TabsList aria-label="Site">
           {tabs.map((t) => (
             <TabsTrigger key={t.value} value={t.value} asChild>
-              <Link to={`/sites/${site.id}${t.path}`}>{t.label}</Link>
+              <Link to={path(`/sites/${site.id}${t.path}`)}>{t.label}</Link>
             </TabsTrigger>
           ))}
         </TabsList>
@@ -141,6 +144,7 @@ function Details({ site }: { site: Site }) {
 /** /sites/:id, /sites/:id/deploy, /sites/:id/git and /sites/:id/settings (the tab follows the URL); refetched every 30 s. */
 export function SiteDetailPage() {
   const { id = "" } = useParams();
+  const listPath = useListPath();
   const site = useSite(id);
   if (site.error instanceof ApiError && site.error.status === 404) {
     return (
@@ -152,7 +156,7 @@ export function SiteDetailPage() {
           description="It may have been deleted. The sites page shows all sites."
           action={
             <Button asChild variant="secondary">
-              <Link to="/sites">Back to sites</Link>
+              <Link to={listPath("/sites")}>Back to sites</Link>
             </Button>
           }
         />

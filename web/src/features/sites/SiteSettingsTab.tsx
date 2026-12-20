@@ -14,6 +14,7 @@ import { formatBytes } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { listPath, useInstance } from "../fleet/instance";
 import { updateSite, useDeleteSite, type Site } from "./api";
 import { keepRules, nameRules, placeSiteErrors, type SiteValues } from "./NewSiteDialog";
 
@@ -23,6 +24,7 @@ const toValues = (s: Site): SiteValues => ({ name: s.name, keepVersions: String(
 export function SiteSettingsTab({ site }: { site: Site }) {
   const can = useCan();
   const navigate = useNavigate();
+  const inst = useInstance();
   const write = can("sites:write", "site", site.id);
   const form = useForm<SiteValues>({ defaultValues: toValues(site) });
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -36,7 +38,7 @@ export function SiteSettingsTab({ site }: { site: Site }) {
     setProblem(null);
     setPending(true);
     try {
-      const saved = await updateSite(site.id, { name: v.name.trim(), keep_versions: Number(v.keepVersions) });
+      const saved = await updateSite(site.id, { name: v.name.trim(), keep_versions: Number(v.keepVersions) }, inst);
       form.reset(toValues(saved));
       toast({ title: "Site saved", description: saved.name });
     } catch (e) {
@@ -109,7 +111,7 @@ export function SiteSettingsTab({ site }: { site: Site }) {
                 await del.mutateAsync(site.id);
                 toast({ title: "Site deleted", description: site.name });
                 // replace: Back must not open the deleted site.
-                navigate("/sites", { replace: true });
+                navigate(listPath(inst, "/sites"), { replace: true });
               }}
             />
           </CardContent>

@@ -9,6 +9,8 @@ import { Dialog, DialogClose, DialogContent, DialogFooter } from "../../componen
 import { Input } from "../../components/ui/input";
 import { toast } from "../../components/ui/toast";
 import { fieldErrors, toProblem } from "../../lib/problem";
+import { instancePath, useInstance } from "../fleet/instance";
+import { RunsOnBody } from "../fleet/listUtil";
 import { createSite } from "./api";
 
 export type SiteValues = { name: string; keepVersions: string };
@@ -38,16 +40,17 @@ export function placeSiteErrors(p: Problem): { name?: string; keepVersions?: str
 
 function NewSiteForm({ onDone }: { onDone: () => void }) {
   const navigate = useNavigate();
+  const inst = useInstance();
   const form = useForm<SiteValues>({ defaultValues: { name: "", keepVersions: "10" } });
   const [problem, setProblem] = useState<Problem | null>(null);
   const placed = useMemo(() => (problem ? placeSiteErrors(problem) : null), [problem]);
   const save = form.handleSubmit(async (v) => {
     setProblem(null);
     try {
-      const site = await createSite({ name: v.name.trim(), keep_versions: Number(v.keepVersions) });
+      const site = await createSite({ name: v.name.trim(), keep_versions: Number(v.keepVersions) }, inst);
       toast({ title: "Site created", description: site.name });
       onDone();
-      navigate(`/sites/${site.id}`);
+      navigate(instancePath(inst, `/sites/${site.id}`));
     } catch (e) {
       setProblem(toProblem(e));
     }
@@ -91,7 +94,11 @@ export function NewSiteDialog({ open, onOpenChange }: { open: boolean; onOpenCha
         title="New site"
         description="A site holds the versions of one static website. After creating it, upload a build and add a host of kind Static site to serve it."
       >
-        {open && <NewSiteForm onDone={() => onOpenChange(false)} />}
+        {open && (
+          <RunsOnBody create>
+            <NewSiteForm onDone={() => onOpenChange(false)} />
+          </RunsOnBody>
+        )}
       </DialogContent>
     </Dialog>
   );

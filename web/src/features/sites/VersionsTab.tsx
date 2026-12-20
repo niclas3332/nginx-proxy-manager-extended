@@ -10,6 +10,8 @@ import { toast } from "../../components/ui/toast";
 import { formatBytes, formatDateTime, formatNumber, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
+import { UploadsLaterNote } from "../fleet/listUtil";
 import { uploadSiteVersion, useActivateVersion, useDeleteVersion, useSiteVersions, type Site, type SiteVersion } from "./api";
 import { UploadDropZone, type UploadFn } from "./UploadDropZone";
 
@@ -144,6 +146,7 @@ function VersionsTable({ site, versions }: { site: Site; versions: SiteVersion[]
 /** Upload drop zone and the stored versions, newest first. */
 export function VersionsTab({ site }: { site: Site }) {
   const can = useCan();
+  const remote = useInstance() !== null;
   const versions = useSiteVersions(site.id);
   const upload: UploadFn = async (archive, opts, onProgress, signal) => {
     const res = await uploadSiteVersion(site.id, archive, opts, onProgress, signal);
@@ -151,7 +154,8 @@ export function VersionsTab({ site }: { site: Site }) {
   };
   return (
     <div className="space-y-6">
-      {can("sites:deploy", "site", site.id) && (
+      {remote && can("sites:deploy", "site", site.id) && <UploadsLaterNote />}
+      {!remote && can("sites:deploy", "site", site.id) && (
         <div className="space-y-2">
           <UploadDropZone name={site.name} upload={upload} />
           <p className="text-[13px] text-muted">Add your lockfile in a .npme folder to get security scans; see README → Security scanning.</p>

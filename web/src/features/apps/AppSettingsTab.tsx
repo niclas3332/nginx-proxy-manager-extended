@@ -15,6 +15,7 @@ import { toast } from "../../components/ui/toast";
 import { fieldErrors, problemCode, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { useInstance, useInstancePath, useListPath } from "../fleet/instance";
 import { nameRules } from "../sites/NewSiteDialog";
 import { updateApp, useDeleteApp, useLifecycle, useRuntimes, type App, type AppInput } from "./api";
 import { runtimeLabel } from "./model";
@@ -158,6 +159,8 @@ function Section({ title, description, children }: { title: string; description?
 
 function SettingsForm({ app }: { app: App }) {
   const can = useCan();
+  const inst = useInstance();
+  const listPath = useListPath();
   const write = can("apps:write", "app", app.id);
   const php = app.runtime.kind === "php";
   const life = useLifecycle();
@@ -209,7 +212,7 @@ function SettingsForm({ app }: { app: App }) {
     setProblem(null);
     setPending(true);
     try {
-      const res = await updateApp(app.id, toBody(app, v));
+      const res = await updateApp(app.id, toBody(app, v), inst);
       form.reset(toValues(res.app));
       setRestart(res.restart_required);
       toast({ title: "App settings saved", description: res.restart_required ? `${res.app.name} uses some of them after the next restart.` : res.app.name });
@@ -263,7 +266,7 @@ function SettingsForm({ app }: { app: App }) {
             help={
               <>
                 Installed {php ? "PHP" : "Node.js"} versions. Install others on the{" "}
-                <Link to="/apps/runtimes" className="text-accent underline-offset-2 hover:underline">
+                <Link to={listPath("/apps/runtimes")} className="text-accent underline-offset-2 hover:underline">
                   Runtimes
                 </Link>{" "}
                 tab.
@@ -461,6 +464,8 @@ function SettingsForm({ app }: { app: App }) {
 /** Danger zone: delete the app. A host that serves it gives 409 in_use; the dialog then lists the hosts. */
 function DangerZone({ app }: { app: App }) {
   const navigate = useNavigate();
+  const listPath = useListPath();
+  const path = useInstancePath();
   const can = useCan();
   const del = useDeleteApp();
   const problem = del.error ? toProblem(del.error) : null;
@@ -493,7 +498,7 @@ function DangerZone({ app }: { app: App }) {
           onConfirm={async () => {
             await del.mutateAsync(app.id);
             toast({ title: "App deleted", description: app.name });
-            navigate("/apps");
+            navigate(listPath("/apps"));
           }}
         >
           {problemCode(del.error) === "in_use" && hosts.length > 0 && (
@@ -502,7 +507,7 @@ function DangerZone({ app }: { app: App }) {
               <ul className="space-y-1">
                 {hosts.map((h) => (
                   <li key={h.id}>
-                    <Link to={`/hosts/${h.id}`} className="font-mono text-accent underline-offset-2 hover:underline">
+                    <Link to={path(`/hosts/${h.id}`)} className="font-mono text-accent underline-offset-2 hover:underline">
                       {(h.domains ?? []).join(", ") || h.id}
                     </Link>
                   </li>

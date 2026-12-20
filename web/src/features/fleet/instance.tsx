@@ -135,7 +135,7 @@ export function InstanceScope() {
   return (
     <InstanceProvider value={inst.id}>
       <InstanceHeader inst={inst} uiURL={inst.ui_url} />
-      <Outlet />
+      <Outlet key={inst.id} />
     </InstanceProvider>
   );
 }

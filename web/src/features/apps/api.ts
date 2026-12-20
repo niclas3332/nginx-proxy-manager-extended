@@ -3,7 +3,7 @@ import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components, operations } from "../../api/schema";
-import { ikey, useInstance } from "../fleet/instance";
+import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 import { postArchive, uploadQuery } from "../sites/api";
 import type { EnvRow } from "./model";
 import { envBody } from "./model";
@@ -29,16 +29,17 @@ const refetchInterval = 10_000;
 const busyInterval = 2_000;
 
 /** Every change touches the list, the app, its versions and resources: refetch all app queries. */
-export const invalidateApps = () => queryClient.invalidateQueries({ queryKey: qk.apps });
+export const invalidateApps = (instance: InstanceRef = null) => invalidateFor(instance, qk.apps);
 
 /** A deploy runs (it has no finished_at yet). */
 export const deployRunning = (a: App | undefined) => !!a?.deploy && !a.deploy.finished_at;
 
 /** Whether apps are enabled and can run, the protections and the ranges (needs apps:read on all apps). */
 export function useAppsSystem() {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.appsSystem,
-    queryFn: async (): Promise<AppsSystem> => unwrap(await api.GET("/api/v1/system/apps")),
+    queryKey: ikey(inst, qk.appsSystem),
+    queryFn: async (): Promise<AppsSystem> => unwrap(await clientFor(inst).GET("/api/v1/system/apps")),
     refetchInterval: 60_000,
   });
 }
@@ -64,21 +65,23 @@ export function useApps(enabled = true, { poll = false }: { poll?: boolean } = {
 }
 
 export function useApp(id: string) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.app(id),
-    queryFn: async () => unwrap(await api.GET("/api/v1/apps/{id}", { params: { path: { id } } })).app,
+    queryKey: ikey(inst, qk.app(id)),
+    queryFn: async () => unwrap(await clientFor(inst).GET("/api/v1/apps/{id}", { params: { path: { id } } })).app,
     refetchInterval: (q) => (deployRunning(q.state.data) ? busyInterval : refetchInterval),
   });
 }
 
 /** The generated GitHub Actions workflow; keeps the last answer while new inputs load, so the YAML does not flicker. */
 export function useAppWorkflow(id: string, params: AppWorkflowParams, enabled: boolean) {
+  const inst = useInstance();
   // Empty inputs are left out: the server fills in its defaults.
   const query = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== "")) as AppWorkflowParams;
   return useQuery({
-    queryKey: [...qk.app(id), "workflow", query],
+    queryKey: ikey(inst, [...qk.app(id), "workflow", query]),
     enabled,
-    queryFn: async () => unwrap(await api.GET("/api/v1/apps/{id}/workflow", { params: { path: { id }, query } })),
+    queryFn: async () => unwrap(await clientFor(inst).GET("/api/v1/apps/{id}/workflow", { params: { path: { id }, query } })),
     placeholderData: keepPreviousData,
     staleTime: 5 * 60_000,
   });
@@ -86,110 +89,118 @@ export function useAppWorkflow(id: string, params: AppWorkflowParams, enabled: b
 
 /** Newest first; refetched every 2 s while a version is extracting or building. */
 export function useAppVersions(id: string) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.appVersions(id),
-    queryFn: async (): Promise<AppVersion[]> => unwrap(await api.GET("/api/v1/apps/{id}/versions", { params: { path: { id } } })).versions ?? [],
+    queryKey: ikey(inst, qk.appVersions(id)),
+    queryFn: async (): Promise<AppVersion[]> => unwrap(await clientFor(inst).GET("/api/v1/apps/{id}/versions", { params: { path: { id } } })).versions ?? [],
     refetchInterval: (q) => (q.state.data?.some((v) => v.status === "extracting" || v.status === "building") ? busyInterval : refetchInterval),
   });
 }
 
 /** Installed runtimes (status installed, installing, failed, wrong_arch) and the available ones; every 5 s while one installs. */
 export function useRuntimes(enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.runtimes,
+    queryKey: ikey(inst, qk.runtimes),
     enabled,
-    queryFn: async () => unwrap(await api.GET("/api/v1/runtimes")),
+    queryFn: async () => unwrap(await clientFor(inst).GET("/api/v1/runtimes")),
     refetchInterval: (q) => (q.state.data?.installed?.some((r) => r.status === "installing") ? 5_000 : false),
   });
 }
 
-const invalidateRuntimes = () => queryClient.invalidateQueries({ queryKey: qk.runtimes });
+const invalidateRuntimes = (instance: InstanceRef = null) => invalidateFor(instance, qk.runtimes);
 
 /** Starts an install in the background (202, status installing); 409 runtime_busy, 404 runtime_not_found. */
 export function useInstallRuntime() {
+  const inst = useInstance();
   return useMutation({
-    mutationFn: async (body: { kind: "node" | "php"; version: string }) => unwrap(await api.POST("/api/v1/runtimes", { body })).runtime,
-    onSettled: invalidateRuntimes,
+    mutationFn: async (body: { kind: "node" | "php"; version: string }) => unwrap(await clientFor(inst).POST("/api/v1/runtimes", { body })).runtime,
+    onSettled: () => invalidateRuntimes(inst),
   });
 }
 
 /** 409 in_use while an app uses the version (the detail names the apps), 409 runtime_busy. */
 export function useDeleteRuntime() {
+  const inst = useInstance();
   return useMutation({
     mutationFn: async ({ kind, version }: { kind: "node" | "php"; version: string }) =>
-      unwrap(await api.DELETE("/api/v1/runtimes/{kind}/{version}", { params: { path: { kind, version } } })),
-    onSettled: invalidateRuntimes,
+      unwrap(await clientFor(inst).DELETE("/api/v1/runtimes/{kind}/{version}", { params: { path: { kind, version } } })),
+    onSettled: () => invalidateRuntimes(inst),
   });
 }
 
 /** Memory and CPU history of the range, the last samples and the container memory; refetched every 10 s. */
 export function useAppResources(id: string, range: ResourceRange) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.appResources(id, range),
+    queryKey: ikey(inst, qk.appResources(id, range)),
     queryFn: async (): Promise<AppResources> =>
-      unwrap(await api.GET("/api/v1/apps/{id}/resources", { params: { path: { id }, query: { range } } })),
+      unwrap(await clientFor(inst).GET("/api/v1/apps/{id}/resources", { params: { path: { id }, query: { range } } })),
     refetchInterval,
   });
 }
 
 /** Replaces name, runtime and config; restart_required when a running instance still uses the old values. */
-export async function updateApp(id: string, body: AppInput) {
+export async function updateApp(id: string, body: AppInput, instance: InstanceRef = null) {
   try {
-    return unwrap(await api.PUT("/api/v1/apps/{id}", { params: { path: { id } }, body }));
+    return unwrap(await clientFor(instance).PUT("/api/v1/apps/{id}", { params: { path: { id } }, body }));
   } finally {
-    await Promise.all([invalidateApps(), invalidateRuntimes()]);
+    await Promise.all([invalidateApps(instance), invalidateRuntimes(instance)]);
   }
 }
 
 /** Stops and deletes the app with all versions; 409 in_use while a host serves it, 409 app_busy during a deploy. */
 export function useDeleteApp() {
+  const inst = useInstance();
   return useMutation({
-    mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/apps/{id}", { params: { path: { id } } })).app,
+    mutationFn: async (id: string) => unwrap(await clientFor(inst).DELETE("/api/v1/apps/{id}", { params: { path: { id } } })).app,
     // Not awaited: the caller leaves the app page first, so the refetch of the deleted app shows no "not found".
     onSettled: () => {
-      void invalidateApps();
-      void invalidateRuntimes();
+      void invalidateApps(inst);
+      void invalidateRuntimes(inst);
     },
   });
 }
 
 /** Container memory guard and build timeout (needs apps:read on all apps). */
 export function useAppsSettings(enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.appsSettings,
+    queryKey: ikey(inst, qk.appsSettings),
     enabled,
-    queryFn: async (): Promise<AppsSettings> => unwrap(await api.GET("/api/v1/settings/apps")),
+    queryFn: async (): Promise<AppsSettings> => unwrap(await clientFor(inst).GET("/api/v1/settings/apps")),
   });
 }
 
 /** Replaces the apps settings (settings:write); 409 apps_disabled while apps cannot run. */
-export async function saveAppsSettings(body: Omit<AppsSettings, "$schema">): Promise<void> {
+export async function saveAppsSettings(body: Omit<AppsSettings, "$schema">, instance: InstanceRef = null): Promise<void> {
   try {
-    unwrap(await api.PUT("/api/v1/settings/apps", { body }));
+    unwrap(await clientFor(instance).PUT("/api/v1/settings/apps", { body }));
   } finally {
-    await queryClient.invalidateQueries({ queryKey: qk.appsSettings });
+    await queryClient.invalidateQueries({ queryKey: ikey(instance, qk.appsSettings) });
   }
 }
 
 /** The newest lines (oldest first); since = only lines at or after this time. */
-export async function fetchAppLogs(id: string, query: { lines?: number; since?: string }): Promise<AppLogLineBody[]> {
-  return unwrap(await api.GET("/api/v1/apps/{id}/logs", { params: { path: { id }, query } })).lines ?? [];
+export async function fetchAppLogs(id: string, query: { lines?: number; since?: string }, instance: InstanceRef = null): Promise<AppLogLineBody[]> {
+  return unwrap(await clientFor(instance).GET("/api/v1/apps/{id}/logs", { params: { path: { id }, query } })).lines ?? [];
 }
 
 /** Build output of a version; refetched every 2 s while building. */
 export function useBuildLog(appId: string, versionId: string, building: boolean) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.appBuildLog(appId, versionId),
-    queryFn: async () => unwrap(await api.GET("/api/v1/apps/{id}/versions/{version}/build-log", { params: { path: { id: appId, version: versionId } } })),
+    queryKey: ikey(inst, qk.appBuildLog(appId, versionId)),
+    queryFn: async () => unwrap(await clientFor(inst).GET("/api/v1/apps/{id}/versions/{version}/build-log", { params: { path: { id: appId, version: versionId } } })),
     refetchInterval: building ? busyInterval : false,
   });
 }
 
-export async function createApp(body: AppInput): Promise<App> {
+export async function createApp(body: AppInput, instance: InstanceRef = null): Promise<App> {
   try {
-    return unwrap(await api.POST("/api/v1/apps", { body })).app;
+    return unwrap(await clientFor(instance).POST("/api/v1/apps", { body })).app;
   } finally {
-    await invalidateApps();
+    await invalidateApps(instance);
   }
 }
 
@@ -197,62 +208,67 @@ type Lifecycle = "start" | "stop" | "restart";
 
 /** Start, stop or restart: 202, the state changes in the background. */
 export function useLifecycle() {
+  const inst = useInstance();
   return useMutation({
     mutationFn: async ({ id, action }: { id: string; action: Lifecycle }) => {
       const opts = { params: { path: { id } } };
       const res =
         action === "start"
-          ? await api.POST("/api/v1/apps/{id}/start", opts)
+          ? await clientFor(inst).POST("/api/v1/apps/{id}/start", opts)
           : action === "stop"
-            ? await api.POST("/api/v1/apps/{id}/stop", opts)
-            : await api.POST("/api/v1/apps/{id}/restart", opts);
+            ? await clientFor(inst).POST("/api/v1/apps/{id}/stop", opts)
+            : await clientFor(inst).POST("/api/v1/apps/{id}/restart", opts);
       return unwrap(res).app;
     },
-    onSettled: invalidateApps,
+    onSettled: () => invalidateApps(inst),
   });
 }
 
 /** Replaces the environment (envBody: a stored secret without a new value keeps its value). */
-export async function putAppEnv(id: string, rows: EnvRow[]) {
+export async function putAppEnv(id: string, rows: EnvRow[], instance: InstanceRef = null) {
   try {
-    return unwrap(await api.PUT("/api/v1/apps/{id}/env", { params: { path: { id } }, body: envBody(rows) }));
+    return unwrap(await clientFor(instance).PUT("/api/v1/apps/{id}/env", { params: { path: { id } }, body: envBody(rows) }));
   } finally {
-    await invalidateApps();
+    await invalidateApps(instance);
   }
 }
 
 /** 409 version_not_ready for a version that is not ready. */
 export function useActivateAppVersion() {
+  const inst = useInstance();
   return useMutation({
     mutationFn: async ({ appId, versionId }: { appId: string; versionId: string }) =>
-      unwrap(await api.POST("/api/v1/apps/{id}/versions/{version}/activate", { params: { path: { id: appId, version: versionId } } })).app,
-    onSettled: invalidateApps,
+      unwrap(await clientFor(inst).POST("/api/v1/apps/{id}/versions/{version}/activate", { params: { path: { id: appId, version: versionId } } })).app,
+    onSettled: () => invalidateApps(inst),
   });
 }
 
 /** Runs the build command again; 409 version_active for the live version, 503 build_busy. */
 export function useRebuildAppVersion() {
+  const inst = useInstance();
   return useMutation({
     mutationFn: async ({ appId, versionId }: { appId: string; versionId: string }) =>
-      unwrap(await api.POST("/api/v1/apps/{id}/versions/{version}/build", { params: { path: { id: appId, version: versionId } } })).version,
-    onSettled: invalidateApps,
+      unwrap(await clientFor(inst).POST("/api/v1/apps/{id}/versions/{version}/build", { params: { path: { id: appId, version: versionId } } })).version,
+    onSettled: () => invalidateApps(inst),
   });
 }
 
 /** 409 no_previous_version without a previous version. */
 export function useRollbackApp() {
+  const inst = useInstance();
   return useMutation({
-    mutationFn: async (appId: string) => unwrap(await api.POST("/api/v1/apps/{id}/rollback", { params: { path: { id: appId } } })).app,
-    onSettled: invalidateApps,
+    mutationFn: async (appId: string) => unwrap(await clientFor(inst).POST("/api/v1/apps/{id}/rollback", { params: { path: { id: appId } } })).app,
+    onSettled: () => invalidateApps(inst),
   });
 }
 
 /** 409 version_active for the live version. */
 export function useDeleteAppVersion() {
+  const inst = useInstance();
   return useMutation({
     mutationFn: async ({ appId, versionId }: { appId: string; versionId: string }) =>
-      unwrap(await api.DELETE("/api/v1/apps/{id}/versions/{version}", { params: { path: { id: appId, version: versionId } } })),
-    onSettled: invalidateApps,
+      unwrap(await clientFor(inst).DELETE("/api/v1/apps/{id}/versions/{version}", { params: { path: { id: appId, version: versionId } } })),
+    onSettled: () => invalidateApps(inst),
   });
 }
 
@@ -264,5 +280,5 @@ export function uploadAppVersion(
   onProgress: (loaded: number, total: number) => void,
   signal: AbortSignal,
 ): Promise<AppUpload> {
-  return postArchive<AppUpload>(`/api/v1/apps/${encodeURIComponent(appId)}/versions?${uploadQuery(opts)}`, archive, onProgress, signal, invalidateApps, "Leave node_modules, build output and large media out of the archive; the build command installs and builds.");
+  return postArchive<AppUpload>(`/api/v1/apps/${encodeURIComponent(appId)}/versions?${uploadQuery(opts)}`, archive, onProgress, signal, () => invalidateApps(null), "Leave node_modules, build output and large media out of the archive; the build command installs and builds.");
 }

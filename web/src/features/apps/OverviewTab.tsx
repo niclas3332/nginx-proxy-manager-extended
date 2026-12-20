@@ -10,6 +10,7 @@ import { cn } from "../../lib/cn";
 import { formatDateTime, formatNumber, formatRelative } from "../../lib/format";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { useInstancePath } from "../fleet/instance";
 import { useAppVersions, useLifecycle, type App } from "./api";
 import { StateBadge } from "./AppsPage";
 import { deploySteps, formatBytes, runtimeLabel } from "./model";
@@ -246,10 +247,11 @@ function DeployCard({ app }: { app: App }) {
 
 function HostsCard({ app }: { app: App }) {
   const can = useCan();
+  const path = useInstancePath();
   const hosts = app.hosts ?? [];
   const add = can("hosts:write") && (
     <Button asChild variant="secondary" size="sm">
-      <Link to={`/hosts/new?kind=app&app=${encodeURIComponent(app.id)}`}>
+      <Link to={path(`/hosts/new?kind=app&app=${encodeURIComponent(app.id)}`)}>
         <Plus aria-hidden />
         Create host for this app
       </Link>
@@ -285,7 +287,7 @@ function HostsCard({ app }: { app: App }) {
                   ),
                 )}
                 {can("hosts:read", "host", h.id) && (
-                  <Link to={`/hosts/${h.id}`} className="text-[13px] text-muted underline-offset-2 hover:text-ink hover:underline">
+                  <Link to={path(`/hosts/${h.id}`)} className="text-[13px] text-muted underline-offset-2 hover:text-ink hover:underline">
                     Edit host
                   </Link>
                 )}

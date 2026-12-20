@@ -17,6 +17,7 @@ import { formatDateTime, formatRelative } from "../../lib/format";
 import { fieldErrors, toProblem } from "../../lib/problem";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useCan } from "../auth/useMe";
+import { useInstance } from "../fleet/instance";
 import { saveReleaseSource, useCheckRelease, useDeleteReleaseSource, useReleaseSource, type ReleaseSource, type ReleaseSourceInput, type Site } from "./api";
 
 const results: Record<string, { label: string; tone: BadgeTone }> = {
@@ -184,6 +185,7 @@ function SourceForm({ site, rs }: { site: Site; rs: ReleaseSource | null }) {
   const [problem, setProblem] = useState<Problem | null>(null);
   const [pending, setPending] = useState(false);
   const guard = useStaleGuard(form, configKey(rs), () => toValues(rs), pending);
+  const inst = useInstance();
   const del = useDeleteReleaseSource();
   const tokenAction = useWatch({ control: form.control, name: "tokenAction" });
   const placed = useMemo(() => (problem ? placeErrors(problem) : null), [problem]);
@@ -193,7 +195,7 @@ function SourceForm({ site, rs }: { site: Site; rs: ReleaseSource | null }) {
     setProblem(null);
     setPending(true);
     try {
-      const saved = await saveReleaseSource(site.id, toBody(v));
+      const saved = await saveReleaseSource(site.id, toBody(v), inst);
       form.reset(toValues(saved));
       toast({ title: rs ? "Release source saved" : "Release source set", description: saved.repo });
     } catch (e) {

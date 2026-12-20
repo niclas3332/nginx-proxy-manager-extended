@@ -3,7 +3,7 @@ import { api, ApiError, clientFor, fleetForwardedHeader, unwrap, type Problem } 
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components, operations } from "../../api/schema";
-import { ikey, useInstance } from "../fleet/instance";
+import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 
 export type Site = components["schemas"]["SiteBody"];
 export type SiteVersion = components["schemas"]["VersionBody"];
@@ -22,7 +22,7 @@ export const maxUploadBytes = 256 * 1024 * 1024;
 const refetchInterval = 30_000;
 
 /** A deploy, activation or settings change touches the list, the site, its versions and release status: refetch all. */
-const invalidateSites = () => queryClient.invalidateQueries({ queryKey: qk.sites });
+const invalidateSites = (instance: InstanceRef) => invalidateFor(instance, qk.sites);
 
 /** The site list of this instance (the local part of a merged list). */
 export const sitesQuery = queryOptions({
@@ -43,30 +43,33 @@ export function useSites(enabled = true) {
 }
 
 export function useSite(id: string) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.site(id),
-    queryFn: async () => unwrap(await api.GET("/api/v1/sites/{id}", { params: { path: { id } } })).site,
+    queryKey: ikey(inst, qk.site(id)),
+    queryFn: async () => unwrap(await clientFor(inst).GET("/api/v1/sites/{id}", { params: { path: { id } } })).site,
     refetchInterval,
   });
 }
 
 /** Newest first. */
 export function useSiteVersions(id: string) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.siteVersions(id),
+    queryKey: ikey(inst, qk.siteVersions(id)),
     queryFn: async (): Promise<SiteVersion[]> =>
-      unwrap(await api.GET("/api/v1/sites/{id}/versions", { params: { path: { id } } })).versions ?? [],
+      unwrap(await clientFor(inst).GET("/api/v1/sites/{id}/versions", { params: { path: { id } } })).versions ?? [],
     refetchInterval,
   });
 }
 
 /** The GitHub release source; null when the site has none (404 not_found). */
 export function useReleaseSource(id: string) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.siteRelease(id),
+    queryKey: ikey(inst, qk.siteRelease(id)),
     queryFn: async (): Promise<ReleaseSource | null> => {
       try {
-        return unwrap(await api.GET("/api/v1/sites/{id}/release-source", { params: { path: { id } } })).release_source;
+        return unwrap(await clientFor(inst).GET("/api/v1/sites/{id}/release-source", { params: { path: { id } } })).release_source;
       } catch (e) {
         if (e instanceof ApiError && e.problem.code === "not_found") return null;
         throw e;
@@ -78,19 +81,20 @@ export function useReleaseSource(id: string) {
 
 /** The sites quota and the storage in use (needs sites:read on all sites). */
 export function useSitesSettings(enabled: boolean) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.sitesSettings,
+    queryKey: ikey(inst, qk.sitesSettings),
     enabled,
-    queryFn: async (): Promise<SitesSettings> => unwrap(await api.GET("/api/v1/settings/sites")),
+    queryFn: async (): Promise<SitesSettings> => unwrap(await clientFor(inst).GET("/api/v1/settings/sites")),
     refetchInterval,
   });
 }
 
-export async function saveSitesSettings(quotaMB: number): Promise<void> {
+export async function saveSitesSettings(quotaMB: number, instance: InstanceRef = null): Promise<void> {
   try {
-    unwrap(await api.PUT("/api/v1/settings/sites", { body: { sites_quota_mb: quotaMB } }));
+    unwrap(await clientFor(instance).PUT("/api/v1/settings/sites", { body: { sites_quota_mb: quotaMB } }));
   } finally {
-    await queryClient.invalidateQueries({ queryKey: qk.sitesSettings });
+    await queryClient.invalidateQueries({ queryKey: ikey(instance, qk.sitesSettings) });
   }
 }
 
@@ -107,69 +111,74 @@ export function useSiteWorkflow(id: string, params: WorkflowParams, enabled: boo
   });
 }
 
-export async function createSite(body: { name: string; keep_versions: number }): Promise<Site> {
+export async function createSite(body: { name: string; keep_versions: number }, instance: InstanceRef = null): Promise<Site> {
   try {
-    return unwrap(await api.POST("/api/v1/sites", { body })).site;
+    return unwrap(await clientFor(instance).POST("/api/v1/sites", { body })).site;
   } finally {
-    await invalidateSites();
+    await invalidateSites(instance);
   }
 }
 
-export async function updateSite(id: string, body: { name: string; keep_versions: number }): Promise<Site> {
+export async function updateSite(id: string, body: { name: string; keep_versions: number }, instance: InstanceRef = null): Promise<Site> {
   try {
-    return unwrap(await api.PUT("/api/v1/sites/{id}", { params: { path: { id } }, body })).site;
+    return unwrap(await clientFor(instance).PUT("/api/v1/sites/{id}", { params: { path: { id } }, body })).site;
   } finally {
-    await invalidateSites();
+    await invalidateSites(instance);
   }
 }
 
 /** DELETE; 409 in_use while a host serves the site. The queries of the deleted site are dropped, not refetched (404). */
 export function useDeleteSite() {
+  const inst = useInstance();
   return useMutation({
-    mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/sites/{id}", { params: { path: { id } } })),
-    onSuccess: (_data, id) => queryClient.removeQueries({ queryKey: qk.site(id) }),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: qk.sites, exact: true }),
+    mutationFn: async (id: string) => unwrap(await clientFor(inst).DELETE("/api/v1/sites/{id}", { params: { path: { id } } })),
+    onSuccess: (_data, id) => queryClient.removeQueries({ queryKey: ikey(inst, qk.site(id)) }),
+    onSettled: () => invalidateFor(inst, qk.sites),
   });
 }
 
 export function useActivateVersion() {
+  const inst = useInstance();
   return useMutation({
     mutationFn: async ({ siteId, versionId }: { siteId: string; versionId: string }) =>
-      unwrap(await api.POST("/api/v1/sites/{id}/versions/{version}/activate", { params: { path: { id: siteId, version: versionId } } })).version,
-    onSettled: invalidateSites,
+      unwrap(await clientFor(inst).POST("/api/v1/sites/{id}/versions/{version}/activate", { params: { path: { id: siteId, version: versionId } } })).version,
+    onSettled: () => invalidateSites(inst),
   });
 }
 
 /** 409 no_previous_version without a previous version. */
 export function useRollbackSite() {
+  const inst = useInstance();
   return useMutation({
-    mutationFn: async (siteId: string) => unwrap(await api.POST("/api/v1/sites/{id}/rollback", { params: { path: { id: siteId } } })).version,
-    onSettled: invalidateSites,
+    mutationFn: async (siteId: string) => unwrap(await clientFor(inst).POST("/api/v1/sites/{id}/rollback", { params: { path: { id: siteId } } })).version,
+    onSettled: () => invalidateSites(inst),
   });
 }
 
 /** 409 version_active for the live version. */
 export function useDeleteVersion() {
+  const inst = useInstance();
   return useMutation({
     mutationFn: async ({ siteId, versionId }: { siteId: string; versionId: string }) =>
-      unwrap(await api.DELETE("/api/v1/sites/{id}/versions/{version}", { params: { path: { id: siteId, version: versionId } } })),
-    onSettled: invalidateSites,
+      unwrap(await clientFor(inst).DELETE("/api/v1/sites/{id}/versions/{version}", { params: { path: { id: siteId, version: versionId } } })),
+    onSettled: () => invalidateSites(inst),
   });
 }
 
 /** Replaces the release source; token omitted keeps the stored token, "" removes it. */
-export async function saveReleaseSource(id: string, body: ReleaseSourceInput): Promise<ReleaseSource> {
+export async function saveReleaseSource(id: string, body: ReleaseSourceInput, instance: InstanceRef = null): Promise<ReleaseSource> {
   try {
-    return unwrap(await api.PUT("/api/v1/sites/{id}/release-source", { params: { path: { id } }, body })).release_source;
+    return unwrap(await clientFor(instance).PUT("/api/v1/sites/{id}/release-source", { params: { path: { id } }, body })).release_source;
   } finally {
-    await invalidateSites();
+    await invalidateSites(instance);
   }
 }
 
 export function useDeleteReleaseSource() {
+  const inst = useInstance();
   return useMutation({
-    mutationFn: async (id: string) => unwrap(await api.DELETE("/api/v1/sites/{id}/release-source", { params: { path: { id } } })),
-    onSettled: invalidateSites,
+    mutationFn: async (id: string) => unwrap(await clientFor(inst).DELETE("/api/v1/sites/{id}/release-source", { params: { path: { id } } })),
+    onSettled: () => invalidateSites(inst),
   });
 }
 
@@ -178,16 +187,18 @@ export function useDeleteReleaseSource() {
  * server (a large asset may take minutes): it starts with async=true and polls the check every 2 s until it ended.
  */
 export function useCheckRelease() {
+  const inst = useInstance();
   return useMutation({
     mutationFn: async (id: string): Promise<CheckResult> => {
-      let r = unwrap(await api.POST("/api/v1/sites/{id}/release-source/check", { params: { path: { id }, query: { async: true } } }));
+      const client = clientFor(inst);
+      let r = unwrap(await client.POST("/api/v1/sites/{id}/release-source/check", { params: { path: { id }, query: { async: true } } }));
       while (r.running) {
         await new Promise((resolve) => setTimeout(resolve, 2000));
-        r = unwrap(await api.GET("/api/v1/sites/{id}/release-source/checks/{check}", { params: { path: { id, check: r.check_id } } }));
+        r = unwrap(await client.GET("/api/v1/sites/{id}/release-source/checks/{check}", { params: { path: { id, check: r.check_id } } }));
       }
       return r;
     },
-    onSettled: invalidateSites,
+    onSettled: () => invalidateSites(inst),
   });
 }
 
@@ -228,7 +239,7 @@ export function uploadSiteVersion(
   onProgress: (loaded: number, total: number) => void,
   signal: AbortSignal,
 ): Promise<UploadResult> {
-  return postArchive<UploadResult>(`/api/v1/sites/${encodeURIComponent(siteId)}/versions?${uploadQuery(opts)}`, archive, onProgress, signal, invalidateSites);
+  return postArchive<UploadResult>(`/api/v1/sites/${encodeURIComponent(siteId)}/versions?${uploadQuery(opts)}`, archive, onProgress, signal, () => invalidateSites(null));
 }
 
 /**
