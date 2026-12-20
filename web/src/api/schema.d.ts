@@ -4109,6 +4109,8 @@ export interface components {
         AccessListBody: {
             /** Format: date-time */
             created_at: string;
+            /** @description true for a copy shared by the fleet controller: change it there (else 409 fleet_managed) */
+            fleet_managed?: boolean;
             id: string;
             name: string;
             pass_auth: boolean;
@@ -5713,6 +5715,8 @@ export interface components {
              * @description Consecutive failed orders
              */
             failures: number;
+            /** @description true for a copy shared by the fleet controller: change it there (else 409 fleet_managed) */
+            fleet_managed?: boolean;
             id: string;
             /** @description Common name of the issuer of the leaf certificate; empty until a certificate exists */
             issuer?: string;
@@ -6409,6 +6413,8 @@ export interface components {
             created_at: string;
             /** @description Names of the settings that are set; the values are never returned */
             fields: string[] | null;
+            /** @description true for a copy shared by the fleet controller: change it there (else 409 fleet_managed) */
+            fleet_managed?: boolean;
             id: string;
             name: string;
             provider: string;

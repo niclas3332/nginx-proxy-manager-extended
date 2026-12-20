@@ -8,6 +8,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleetapply"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 )
@@ -43,6 +44,8 @@ type accessListBody struct {
 	Rules     []ipRuleBody     `json:"rules"`
 	CreatedAt time.Time        `json:"created_at"`
 	UpdatedAt time.Time        `json:"updated_at"`
+	// FleetManaged is set on list and get answers only.
+	FleetManaged bool `json:"fleet_managed,omitempty" doc:"true for a copy shared by the fleet controller: change it there (else 409 fleet_managed)"`
 }
 
 type accessListChangeOutput struct {
@@ -134,7 +137,9 @@ func registerAccessLists(h huma.API, d Deps) {
 		out := &listAccessListsOutput{}
 		out.Body.AccessLists = make([]accessListBody, 0, len(all))
 		for _, a := range all {
-			out.Body.AccessLists = append(out.Body.AccessLists, accessListResponse(a))
+			b := accessListResponse(a)
+			b.FleetManaged = d.Proxy.FleetManaged(ctx, fleetapply.KindAccessList, a.ID)
+			out.Body.AccessLists = append(out.Body.AccessLists, b)
 		}
 		return out, nil
 	})
@@ -149,6 +154,7 @@ func registerAccessLists(h huma.API, d Deps) {
 		}
 		out := &getAccessListOutput{}
 		out.Body.AccessList = accessListResponse(a)
+		out.Body.AccessList.FleetManaged = d.Proxy.FleetManaged(ctx, fleetapply.KindAccessList, a.ID)
 		return out, nil
 	})
 

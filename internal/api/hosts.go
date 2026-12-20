@@ -14,6 +14,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleetapply"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
@@ -409,6 +410,8 @@ func proxyError(ctx context.Context, log *slog.Logger, err error, notFoundCode s
 	var portTaken *hosts.PortTakenError
 	var portUnavailable *proxy.PortUnavailableError
 	switch {
+	case errors.Is(err, fleetapply.ErrManaged):
+		return fleetManagedProblem()
 	case errors.As(err, &testErr):
 		return nginxConfigInvalid(ctx, testErr.Output,
 			"nginx rejected the new configuration. Check custom snippets and upstream names. The previous configuration is still active.")
@@ -447,6 +450,12 @@ func proxyError(ctx context.Context, log *slog.Logger, err error, notFoundCode s
 	}
 	log.Error("proxy service", "error", err)
 	return internalError()
+}
+
+// fleetManagedProblem is the 409 fleet_managed problem of a change of a copy shared by the fleet controller
+// (fleetapply.ErrManaged).
+func fleetManagedProblem() error {
+	return Err(http.StatusConflict, "fleet_managed", "Shared by the fleet controller.", "Change it on the controller.")
 }
 
 // nginxConfigInvalid is the 422 nginx_config_invalid problem. nginx -t output can quote snippet text: callers

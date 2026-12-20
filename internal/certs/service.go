@@ -23,6 +23,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleetapply"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -108,6 +109,10 @@ type Service struct {
 	tests  []time.Time // manual tests of the last minute
 	// onChange is called after an order or renewal ended (SetOnChange)
 	onChange atomic.Pointer[func()]
+	// fleet hooks (fleet.go)
+	fleetMu     sync.RWMutex
+	managed     func(ctx context.Context, kind, id string) bool
+	deleteGuard func(ctx context.Context, kind, id string) error
 }
 
 func NewService(s *store.Store, repo *Repo, iss Issuer, certsDir string, rl Reloader, a *audit.Logger, now func() time.Time) *Service {
@@ -365,7 +370,10 @@ func (s *Service) CreateCertificate(ctx context.Context, a proxy.Actor, in Certi
 			if err := s.checkCredential(ctx, tx, c); err != nil {
 				return err
 			}
-			return s.repo.CreateCertificate(ctx, tx, &c)
+			if err := s.repo.CreateCertificate(ctx, tx, &c); err != nil {
+				return err
+			}
+			return fleetapply.Commit(ctx, tx, c.ID)
 		})
 		if err != nil && newPEM && !dryRun {
 			s.removeFiles(c.ID)
@@ -390,6 +398,9 @@ func (s *Service) CreateCertificate(ctx context.Context, a proxy.Actor, in Certi
 // row is saved: files are written, then nginx is reloaded. If that fails, the old files are put back and
 // ErrNginxRejected is returned; nothing is saved.
 func (s *Service) UpdateCertificate(ctx context.Context, a proxy.Actor, id string, in Certificate, dryRun bool) (Certificate, error) {
+	if err := s.guardFleet(ctx, fleetapply.KindCertificate, id); err != nil {
+		return Certificate{}, err
+	}
 	var (
 		old, c                  Certificate
 		reorder, newPEM, tested bool
@@ -440,7 +451,12 @@ func (s *Service) UpdateCertificate(ctx context.Context, a proxy.Actor, id strin
 				return fmt.Errorf("%w: %w", ErrNginxRejected, err)
 			}
 		}
-		err = s.write(ctx, false, func(tx *sql.Tx) error { return s.repo.UpdateCertificate(ctx, tx, &c) })
+		err = s.write(ctx, false, func(tx *sql.Tx) error {
+			if err := s.repo.UpdateCertificate(ctx, tx, &c); err != nil {
+				return err
+			}
+			return fleetapply.Commit(ctx, tx, id)
+		})
 		if err != nil && newPEM {
 			s.restoreFiles(old)
 			if tested {
@@ -491,6 +507,9 @@ var _ HostGuard = (*proxy.Service)(nil)
 // under the proxy service mutex (lock order certs.mu → proxy mutex), so no host save can start to reference the
 // certificate between the in-use check and the delete.
 func (s *Service) DeleteCertificate(ctx context.Context, a proxy.Actor, id string, dryRun bool) (Certificate, error) {
+	if err := s.guardDelete(ctx, fleetapply.KindCertificate, id); err != nil {
+		return Certificate{}, err
+	}
 	var old Certificate
 	err := s.locked(func() error {
 		del := func(tx *sql.Tx) error {
@@ -498,7 +517,10 @@ func (s *Service) DeleteCertificate(ctx context.Context, a proxy.Actor, id strin
 			if old, err = s.repo.GetCertificate(ctx, tx, id); err != nil {
 				return err
 			}
-			return s.repo.DeleteCertificate(ctx, tx, id)
+			if err := s.repo.DeleteCertificate(ctx, tx, id); err != nil {
+				return err
+			}
+			return fleetapply.Commit(ctx, tx, id)
 		}
 		var err error
 		if g, ok := s.rl.(HostGuard); ok && !dryRun {
@@ -525,6 +547,9 @@ func (s *Service) DeleteCertificate(ctx context.Context, a proxy.Actor, id strin
 // ErrNotRenewable for custom certificates. With dryRun it returns the certificate as it would be after the call
 // and changes nothing (no write, no audit entry, no worker kick).
 func (s *Service) RenewCertificate(ctx context.Context, a proxy.Actor, id string, dryRun bool) (Certificate, error) {
+	if err := s.guardFleet(ctx, fleetapply.KindCertificate, id); err != nil {
+		return Certificate{}, err
+	}
 	var c Certificate
 	err := s.locked(func() error {
 		return s.write(ctx, dryRun, func(tx *sql.Tx) error {
@@ -830,7 +855,12 @@ func (s *Service) CreateDNSCredential(ctx context.Context, a proxy.Actor, d DNSC
 		return DNSCredential{}, err
 	}
 	err := s.locked(func() error {
-		return s.write(ctx, dryRun, func(tx *sql.Tx) error { return s.repo.CreateDNSCredential(ctx, tx, &d) })
+		return s.write(ctx, dryRun, func(tx *sql.Tx) error {
+			if err := s.repo.CreateDNSCredential(ctx, tx, &d); err != nil {
+				return err
+			}
+			return fleetapply.Commit(ctx, tx, d.ID)
+		})
 	})
 	if err != nil {
 		return DNSCredential{}, err
@@ -847,6 +877,9 @@ func (s *Service) CreateDNSCredential(ctx context.Context, a proxy.Actor, d DNSC
 // A merge is not offered on purpose: it would let a caller point a stored token at another endpoint
 // (e.g. CLOUDFLARE_BASE_URL) without knowing the token. dryRun validates and checks only.
 func (s *Service) UpdateDNSCredential(ctx context.Context, a proxy.Actor, id string, in DNSCredential, dryRun bool) (DNSCredential, error) {
+	if err := s.guardFleet(ctx, fleetapply.KindDNSCredential, id); err != nil {
+		return DNSCredential{}, err
+	}
 	old, err := s.repo.GetDNSCredential(ctx, s.s.DB, id)
 	if err != nil {
 		return DNSCredential{}, err
@@ -876,7 +909,10 @@ func (s *Service) UpdateDNSCredential(ctx context.Context, a proxy.Actor, id str
 			if cur.Name != old.Name || cur.Provider != old.Provider || !maps.Equal(cur.Values, old.Values) {
 				return fmt.Errorf("dns credential was changed meanwhile, try again: %w", hosts.ErrConflict)
 			}
-			return s.repo.UpdateDNSCredential(ctx, tx, &d)
+			if err := s.repo.UpdateDNSCredential(ctx, tx, &d); err != nil {
+				return err
+			}
+			return fleetapply.Commit(ctx, tx, id)
 		})
 	})
 	if err != nil {
@@ -903,6 +939,9 @@ func (s *Service) valuesChanged(before, after DNSCredential) {
 
 // DeleteDNSCredential deletes the credential. ErrInUse while a certificate references it.
 func (s *Service) DeleteDNSCredential(ctx context.Context, a proxy.Actor, id string, dryRun bool) (DNSCredential, error) {
+	if err := s.guardDelete(ctx, fleetapply.KindDNSCredential, id); err != nil {
+		return DNSCredential{}, err
+	}
 	var old DNSCredential
 	err := s.locked(func() error {
 		return s.write(ctx, dryRun, func(tx *sql.Tx) error {
@@ -910,7 +949,10 @@ func (s *Service) DeleteDNSCredential(ctx context.Context, a proxy.Actor, id str
 			if old, err = s.repo.GetDNSCredential(ctx, tx, id); err != nil {
 				return err
 			}
-			return s.repo.DeleteDNSCredential(ctx, tx, id)
+			if err := s.repo.DeleteDNSCredential(ctx, tx, id); err != nil {
+				return err
+			}
+			return fleetapply.Commit(ctx, tx, id)
 		})
 	})
 	if err != nil {
@@ -1047,6 +1089,9 @@ func (s *Service) Import(ctx context.Context, a proxy.Actor, set ImportSet, dryR
 	updates := make([]DNSCredential, len(set.UpdateCredentials))
 	for i, d := range set.UpdateCredentials {
 		if err := importID(d.ID); err != nil {
+			return &ItemError{Kind: "dns_credential", Index: i, Update: true, Err: err}
+		}
+		if err := s.guardFleet(ctx, fleetapply.KindDNSCredential, d.ID); err != nil {
 			return &ItemError{Kind: "dns_credential", Index: i, Update: true, Err: err}
 		}
 		if err := s.checkNewCredential(ctx, &d); err != nil {

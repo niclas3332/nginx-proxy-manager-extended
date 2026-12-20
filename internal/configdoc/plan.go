@@ -15,6 +15,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleetapply"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 )
@@ -100,6 +101,10 @@ type Current struct {
 	// Names resolves the sites and apps of site and app hosts (YAML v2). nil: only the host kinds of YAML v1 (proxy,
 	// redirect, dead, stream) are planned, the others are blocked kind_not_supported.
 	Names *Names
+	// Managed reports whether a stored access list or DNS credential (kind fleetapply.KindAccessList or
+	// KindDNSCredential) is a copy shared by the fleet controller; an update of one is blocked fleet_managed. nil:
+	// nothing is a copy.
+	Managed func(kind, id string) bool
 }
 
 // Changes is what applying the plan writes: new credentials and certificates, credentials whose values the document
@@ -295,6 +300,15 @@ func (p *planner) invalid(it *Item, err error) {
 	it.add(SeverityBlocking, "invalid", "%s", err.Error())
 }
 
+// fleetCheck blocks a change of a copy shared by the fleet controller (an unchanged copy is not blocked: nothing is
+// written).
+func (p *planner) fleetCheck(it *Item, kind, id string) {
+	if p.cur.Managed != nil && p.cur.Managed(kind, id) {
+		it.add(SeverityBlocking, "fleet_managed",
+			"The fleet controller shares this %s; change it on the controller (an import never changes a shared copy).", Label(it.Kind))
+	}
+}
+
 // adminCheck blocks a change of an object an admin host uses.
 func (p *planner) adminCheck(it *Item, id string) {
 	if p.admin[id] {
@@ -460,6 +474,7 @@ func (p *planner) accessList(da AccessList) {
 		if !sameAccessList(old, al, hashes) {
 			status = StatusUpdate
 			p.adminCheck(it, old.ID)
+			p.fleetCheck(it, fleetapply.KindAccessList, old.ID)
 		}
 	} else {
 		al.ID = p.newID()
@@ -528,6 +543,9 @@ func (p *planner) credential(dc DNSCredential) {
 			case maps.Equal(stored, c.Values):
 				status = StatusUnchanged
 			}
+		}
+		if status == StatusUpdate {
+			p.fleetCheck(it, fleetapply.KindDNSCredential, old.ID)
 		}
 		if p.finish(it, status, old.ID, dup) && status == StatusUpdate {
 			p.ch.UpdateCredentials = append(p.ch.UpdateCredentials, c)

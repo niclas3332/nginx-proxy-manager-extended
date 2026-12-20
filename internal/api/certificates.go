@@ -12,6 +12,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleetapply"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 )
 
@@ -48,6 +49,8 @@ type certificateBody struct {
 	NextAttemptAt   time.Time `json:"next_attempt_at,omitzero" doc:"When the next order is tried"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
+	// FleetManaged is set on list and get answers only.
+	FleetManaged bool `json:"fleet_managed,omitempty" doc:"true for a copy shared by the fleet controller: change it there (else 409 fleet_managed)"`
 }
 
 type certificateChangeOutput struct {
@@ -157,7 +160,9 @@ func registerCertificates(h huma.API, d Deps) {
 		out.Body.Certificates = make([]certificateBody, 0, len(all))
 		now := d.Now()
 		for _, c := range all {
-			out.Body.Certificates = append(out.Body.Certificates, certificateResponse(c, now))
+			b := certificateResponse(c, now)
+			b.FleetManaged = d.Certs.FleetManaged(ctx, fleetapply.KindCertificate, c.ID)
+			out.Body.Certificates = append(out.Body.Certificates, b)
 		}
 		return out, nil
 	})
@@ -175,6 +180,7 @@ func registerCertificates(h huma.API, d Deps) {
 		}
 		out := &getCertificateOutput{}
 		out.Body.Certificate = certificateResponse(c, d.Now())
+		out.Body.Certificate.FleetManaged = d.Certs.FleetManaged(ctx, fleetapply.KindCertificate, c.ID)
 		return out, nil
 	})
 

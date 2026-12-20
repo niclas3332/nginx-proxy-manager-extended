@@ -6,6 +6,9 @@ components:
         created_at:
           format: date-time
           type: string
+        fleet_managed:
+          description: "true for a copy shared by the fleet controller: change it there (else 409 fleet_managed)"
+          type: boolean
         id:
           type: string
         name:
@@ -2727,6 +2730,9 @@ components:
           description: Consecutive failed orders
           format: int64
           type: integer
+        fleet_managed:
+          description: "true for a copy shared by the fleet controller: change it there (else 409 fleet_managed)"
+          type: boolean
         id:
           type: string
         issuer:
@@ -3891,6 +3897,9 @@ components:
           type:
             - array
             - "null"
+        fleet_managed:
+          description: "true for a copy shared by the fleet controller: change it there (else 409 fleet_managed)"
+          type: boolean
         id:
           type: string
         name:

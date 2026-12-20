@@ -14,6 +14,7 @@ import (
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleetapply"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
@@ -32,6 +33,8 @@ func requireGlobal(ctx context.Context, scope authz.Scope) error {
 func certsError(ctx context.Context, log *slog.Logger, err error) error {
 	var verr *hosts.ValidationError
 	switch {
+	case errors.Is(err, fleetapply.ErrManaged):
+		return fleetManagedProblem()
 	case errors.Is(err, certs.ErrReloadFailed):
 		return nginxReloadFailed()
 	case errors.Is(err, certs.ErrNginxRejected):
@@ -96,6 +99,8 @@ type dnsCredentialBody struct {
 	Check     dnsCredentialCheckBody `json:"check" doc:"Result of the last real test: a manual test, the background test after a save, the daily test, or a certificate order with this credential"`
 	CreatedAt time.Time              `json:"created_at"`
 	UpdatedAt time.Time              `json:"updated_at"`
+	// FleetManaged is set on list and get answers only.
+	FleetManaged bool `json:"fleet_managed,omitempty" doc:"true for a copy shared by the fleet controller: change it there (else 409 fleet_managed)"`
 }
 
 type testDNSCredentialInput struct {
@@ -183,7 +188,9 @@ func registerDNSCredentials(h huma.API, d Deps) {
 		out := &listDNSCredentialsOutput{}
 		out.Body.DNSCredentials = make([]dnsCredentialBody, 0, len(all))
 		for _, c := range all {
-			out.Body.DNSCredentials = append(out.Body.DNSCredentials, dnsCredentialResponse(c))
+			b := dnsCredentialResponse(c)
+			b.FleetManaged = d.Certs.FleetManaged(ctx, fleetapply.KindDNSCredential, c.ID)
+			out.Body.DNSCredentials = append(out.Body.DNSCredentials, b)
 		}
 		return out, nil
 	})
@@ -201,6 +208,7 @@ func registerDNSCredentials(h huma.API, d Deps) {
 		}
 		out := &getDNSCredentialOutput{}
 		out.Body.DNSCredential = dnsCredentialResponse(c)
+		out.Body.DNSCredential.FleetManaged = d.Certs.FleetManaged(ctx, fleetapply.KindDNSCredential, c.ID)
 		return out, nil
 	})
 

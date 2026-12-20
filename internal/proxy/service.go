@@ -22,6 +22,7 @@ import (
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/audit"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/authz"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/events"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleetapply"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/nginx"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/store"
@@ -126,6 +127,10 @@ type Service struct {
 	listening map[string]bool // stream listens ("tcp/53") of the last config that was activated; guarded by mu
 	onApplied func(hosts.State)
 	ev        events.Publisher
+	// fleet hooks (fleet.go)
+	fleetMu     sync.RWMutex
+	managed     func(ctx context.Context, kind, id string) bool
+	deleteGuard func(ctx context.Context, kind, id string) error
 }
 
 // NewService: reserved are ports a stream host may not listen on, nor forward to on this machine (HTTP, HTTPS
@@ -797,12 +802,18 @@ func (s *Service) CreateAccessList(ctx context.Context, a Actor, al hosts.Access
 		if err := s.repo.CreateAccessList(ctx, tx, &al); err != nil {
 			return change{}, err
 		}
+		if err := fleetapply.Commit(ctx, tx, al.ID); err != nil {
+			return change{}, err
+		}
 		return change{action: "access_list.created", kind: "access_list", id: al.ID, after: scrub(al)}, nil
 	})
 	return result(scrub(al), diff, dryRun, err)
 }
 
 func (s *Service) UpdateAccessList(ctx context.Context, a Actor, id string, al hosts.AccessList, dryRun bool) (Result[hosts.AccessList], error) {
+	if err := s.guardFleet(ctx, fleetapply.KindAccessList, id); err != nil {
+		return Result[hosts.AccessList]{}, err
+	}
 	al.ID = id
 	if err := hashUsers(&al); err != nil {
 		return Result[hosts.AccessList]{}, err
@@ -818,12 +829,18 @@ func (s *Service) UpdateAccessList(ctx context.Context, a Actor, id string, al h
 		if err := s.repo.UpdateAccessList(ctx, tx, &al); err != nil {
 			return change{}, err
 		}
+		if err := fleetapply.Commit(ctx, tx, id); err != nil {
+			return change{}, err
+		}
 		return change{action: "access_list.updated", kind: "access_list", id: id, before: scrub(old), after: scrub(al)}, nil
 	})
 	return result(scrub(al), diff, dryRun, err)
 }
 
 func (s *Service) DeleteAccessList(ctx context.Context, a Actor, id string, dryRun bool) (Result[hosts.AccessList], error) {
+	if err := s.guardDelete(ctx, fleetapply.KindAccessList, id); err != nil {
+		return Result[hosts.AccessList]{}, err
+	}
 	var old hosts.AccessList
 	diff, err := s.run(ctx, a, dryRun, func(tx *sql.Tx) (change, error) {
 		var err error
@@ -831,6 +848,9 @@ func (s *Service) DeleteAccessList(ctx context.Context, a Actor, id string, dryR
 			return change{}, err
 		}
 		if err := s.repo.DeleteAccessList(ctx, tx, id); err != nil {
+			return change{}, err
+		}
+		if err := fleetapply.Commit(ctx, tx, id); err != nil {
 			return change{}, err
 		}
 		return change{action: "access_list.deleted", kind: "access_list", id: id, before: scrub(old)}, nil
@@ -1179,6 +1199,12 @@ func (s *Service) ImportBatch(ctx context.Context, a Actor, b Batch, dryRun bool
 			return hosts.Host{}, err
 		}
 		return h, s.checkReserved(ctx, &h)
+	}
+	// before the transaction (SQLite has one connection): a copy of the fleet controller is never updated by an import
+	for i, l := range b.Update.AccessLists {
+		if err := s.guardFleet(ctx, fleetapply.KindAccessList, l.ID); err != nil {
+			return BatchResult{}, &ItemError{Kind: "access_list", Index: i, Update: true, Err: err}
+		}
 	}
 
 	nets, err := batchItems(b.Networks, "network", false, netID, checkNet)

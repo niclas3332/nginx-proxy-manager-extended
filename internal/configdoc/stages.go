@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/certs"
+	"github.com/niclas3332/nginx-proxy-manager-extended/internal/fleetapply"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/hosts"
 	"github.com/niclas3332/nginx-proxy-manager-extended/internal/proxy"
 )
@@ -288,6 +289,12 @@ func planV1(ctx context.Context, p *proxy.Service, c *certs.Service, names *Name
 	}
 	cur.CheckHost = func(h hosts.Host) error { _, err := p.CheckHost(ctx, h); return err }
 	cur.Names = names
+	cur.Managed = func(kind, id string) bool {
+		if kind == fleetapply.KindAccessList {
+			return p.FleetManaged(ctx, kind, id)
+		}
+		return c.FleetManaged(ctx, kind, id)
+	}
 	return BuildPlan(d, cur)
 }
 
