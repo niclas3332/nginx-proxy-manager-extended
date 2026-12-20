@@ -1,5 +1,6 @@
 import { Controller } from "react-hook-form";
 import { Link } from "react-router";
+import { useListPath } from "../../fleet/instance";
 import { FormField } from "../../../components/FormField";
 import { Select, type SelectOption } from "../../../components/ui/select";
 import type { Site } from "../../sites/api";
@@ -37,6 +38,7 @@ export function SiteSection({
   sites: Site[] | undefined;
   sitesError: boolean;
 }) {
+  const listPath = useListPath();
   const siteId = form.watch("site.site_id");
   const error = errorOf(form, "site.site_id");
   const options = siteOptions(sites ?? []);
@@ -67,7 +69,7 @@ export function SiteSection({
               <p className="text-muted">
                 There are no sites yet.{" "}
                 <Link
-                  to="/sites"
+                  to={listPath("/sites")}
                   className="font-medium text-accent hover:underline"
                 >
                   Create a site first
@@ -88,7 +90,7 @@ export function SiteSection({
                   <>
                     Upload versions and set up deploys on the{" "}
                     <Link
-                      to="/sites"
+                      to={listPath("/sites")}
                       className="text-accent underline-offset-2 hover:underline"
                     >
                       Sites

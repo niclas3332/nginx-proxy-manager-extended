@@ -1,8 +1,9 @@
-import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
-import { api, ApiError, fleetForwardedHeader, unwrap, type Problem } from "../../api/client";
+import { keepPreviousData, queryOptions, useMutation, useQuery } from "@tanstack/react-query";
+import { api, ApiError, clientFor, fleetForwardedHeader, unwrap, type Problem } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components, operations } from "../../api/schema";
+import { ikey, useInstance } from "../fleet/instance";
 
 export type Site = components["schemas"]["SiteBody"];
 export type SiteVersion = components["schemas"]["VersionBody"];
@@ -23,11 +24,20 @@ const refetchInterval = 30_000;
 /** A deploy, activation or settings change touches the list, the site, its versions and release status: refetch all. */
 const invalidateSites = () => queryClient.invalidateQueries({ queryKey: qk.sites });
 
+/** The site list of this instance (the local part of a merged list). */
+export const sitesQuery = queryOptions({
+  queryKey: qk.sites,
+  queryFn: async (): Promise<Site[]> => unwrap(await api.GET("/api/v1/sites")).sites ?? [],
+  refetchInterval,
+});
+
+/** The sites of the current instance (InstanceProvider; this instance without one). */
 export function useSites(enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.sites,
+    queryKey: ikey(inst, qk.sites),
     enabled,
-    queryFn: async (): Promise<Site[]> => unwrap(await api.GET("/api/v1/sites")).sites ?? [],
+    queryFn: async (): Promise<Site[]> => unwrap(await clientFor(inst).GET("/api/v1/sites")).sites ?? [],
     refetchInterval,
   });
 }

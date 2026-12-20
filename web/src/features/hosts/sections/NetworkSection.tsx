@@ -1,5 +1,6 @@
 import { Controller } from "react-hook-form";
 import { Link } from "react-router";
+import { useListPath } from "../../fleet/instance";
 import { FormField } from "../../../components/FormField";
 import { ListInput } from "../../../components/ListInput";
 import { RadioCards } from "../../../components/ui/radio-cards";
@@ -63,6 +64,7 @@ export function NetworkSection({
   form: HostFormApi;
   networks: Network[];
 }) {
+  const listPath = useListPath();
   const kind = form.watch("kind");
   const mode = form.watch("network.mode");
   return (
@@ -127,7 +129,7 @@ export function NetworkSection({
                   Saved address ranges like "Office" that several hosts can
                   share. Manage them on the{" "}
                   <Link
-                    to="/networks"
+                    to={listPath("/networks")}
                     className="text-accent underline-offset-2 hover:underline"
                   >
                     Networks

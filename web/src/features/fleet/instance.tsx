@@ -55,6 +55,19 @@ export function useInstancePath(): (path: string) => string {
   return useCallback((path: string) => instancePath(instance, path), [instance]);
 }
 
+/** Link to a list page of an instance: this instance keeps the path, another one gets ?instance=<id> (before a #hash). */
+export function listPath(instance: InstanceRef, path: string): string {
+  if (instance === null) return path;
+  const [base, hash] = path.split("#");
+  return `${base}${base.includes("?") ? "&" : "?"}instance=${encodeURIComponent(instance)}${hash === undefined ? "" : `#${hash}`}`;
+}
+
+/** listPath on the current instance. */
+export function useListPath(): (path: string) => string {
+  const instance = useInstance();
+  return useCallback((path: string) => listPath(instance, path), [instance]);
+}
+
 /** URL of an API path on an instance, for requests outside the client (EventSource, downloads). */
 export function instanceUrl(instance: InstanceRef, apiPath: string): string {
   return instance === null ? apiPath : instanceBase(instance) + apiPath;

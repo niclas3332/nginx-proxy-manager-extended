@@ -1,8 +1,9 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, unwrap } from "../../api/client";
+import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
+import { ikey, useInstance } from "../fleet/instance";
 
 export type DNSCredential = components["schemas"]["DnsCredentialBody"];
 export type DNSCredentialInput = components["schemas"]["DnsCredentialInputBody"];
@@ -22,10 +23,12 @@ function testPending(list: DNSCredential[] | undefined): boolean {
   return (list ?? []).some((c) => c.check.state === "untested" && !c.check.error && Date.parse(c.updated_at) > recent);
 }
 
+/** The DNS credentials of the current instance (InstanceProvider; this instance without one). */
 export function useDNSCredentials() {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.dnsCredentials,
-    queryFn: async (): Promise<DNSCredential[]> => unwrap(await api.GET("/api/v1/dns-credentials")).dns_credentials ?? [],
+    queryKey: ikey(inst, qk.dnsCredentials),
+    queryFn: async (): Promise<DNSCredential[]> => unwrap(await clientFor(inst).GET("/api/v1/dns-credentials")).dns_credentials ?? [],
     refetchInterval: (q) => (testPending(q.state.data) ? 5000 : false),
   });
 }
@@ -46,9 +49,10 @@ export function useTestDNSCredential() {
 
 /** The provider catalog is part of the binary: it changes only with an update, so it is loaded once per session. */
 export function useDNSProviders() {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.dnsProviders,
-    queryFn: async (): Promise<DNSProvider[]> => unwrap(await api.GET("/api/v1/dns-providers")).providers ?? [],
+    queryKey: ikey(inst, qk.dnsProviders),
+    queryFn: async (): Promise<DNSProvider[]> => unwrap(await clientFor(inst).GET("/api/v1/dns-providers")).providers ?? [],
     staleTime: Infinity,
   });
 }

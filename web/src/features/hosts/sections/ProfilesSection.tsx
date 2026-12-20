@@ -1,5 +1,6 @@
 import { Controller } from "react-hook-form";
 import { Link } from "react-router";
+import { useListPath } from "../../fleet/instance";
 import { RadioCards } from "../../../components/ui/radio-cards";
 import type { ProxyProfile } from "../api";
 import {
@@ -37,6 +38,7 @@ export function ProfilesSection({
   form: HostFormApi;
   profiles: ProxyProfile[];
 }) {
+  const listPath = useListPath();
   const mode = form.watch("profiles");
   return (
     <Section
@@ -46,7 +48,7 @@ export function ProfilesSection({
           If requests come through Cloudflare or another proxy, a profile lets
           npme read the visitor's real address. Manage them on the{" "}
           <Link
-            to="/proxy-profiles"
+            to={listPath("/proxy-profiles")}
             className="text-accent underline-offset-2 hover:underline"
           >
             Proxy profiles

@@ -1,8 +1,9 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, unwrap } from "../../api/client";
+import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
+import { ikey, useInstance } from "../fleet/instance";
 
 export type ProxyProfile = components["schemas"]["ProxyProfileBody"];
 export type ProxyProfileInput = components["schemas"]["ProxyProfileInputBody"];
@@ -12,10 +13,12 @@ function invalidate() {
   return queryClient.invalidateQueries({ queryKey: qk.proxyProfiles });
 }
 
+/** The proxy profiles of the current instance (InstanceProvider; this instance without one). */
 export function useProxyProfiles() {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.proxyProfiles,
-    queryFn: async (): Promise<ProxyProfile[]> => unwrap(await api.GET("/api/v1/proxy-profiles")).proxy_profiles ?? [],
+    queryKey: ikey(inst, qk.proxyProfiles),
+    queryFn: async (): Promise<ProxyProfile[]> => unwrap(await clientFor(inst).GET("/api/v1/proxy-profiles")).proxy_profiles ?? [],
   });
 }
 

@@ -29,7 +29,7 @@ export function StepAdminHost({ wizard, onUseDNS, onChangeDomain }: { wizard: Wi
 
   const create = useMutation({
     mutationFn: async () =>
-      saveHost({ name: "Admin", kind: "admin", domains: [domain], certificate_id: cert?.id ?? "", network: { mode: "local" } }, undefined, false),
+      saveHost({ name: "Admin", kind: "admin", domains: [domain], certificate_id: cert?.id ?? "", network: { mode: "local" } }, undefined, false, null),
     onError: (e) => savedButNotLoaded(e, "admin host"),
     onSettled: () => invalidateWizard(),
   });
@@ -38,7 +38,7 @@ export function StepAdminHost({ wizard, onUseDNS, onChangeDomain }: { wizard: Wi
     mutationFn: async () => {
       if (!host || !cert) return;
       const h = unwrap(await api.GET("/api/v1/hosts/{id}", { params: { path: { id: host.id } } })).host;
-      await saveHost(toBody({ ...toForm(h), certificate_id: cert.id }, can("hosts:snippets")), h.id, false);
+      await saveHost(toBody({ ...toForm(h), certificate_id: cert.id }, can("hosts:snippets")), h.id, false, null);
     },
     onError: (e) => savedButNotLoaded(e, "admin host"),
     onSettled: () => invalidateWizard(),

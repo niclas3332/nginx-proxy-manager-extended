@@ -1,8 +1,9 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, unwrap } from "../../api/client";
+import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
+import { ikey, useInstance } from "../fleet/instance";
 
 export type Network = components["schemas"]["NetworkEntityBody"];
 export type NetworkInput = components["schemas"]["NetworkInputBody"];
@@ -12,10 +13,12 @@ function invalidate() {
   return queryClient.invalidateQueries({ queryKey: qk.networks });
 }
 
+/** The networks of the current instance (InstanceProvider; this instance without one). */
 export function useNetworks() {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.networks,
-    queryFn: async (): Promise<Network[]> => unwrap(await api.GET("/api/v1/networks")).networks ?? [],
+    queryKey: ikey(inst, qk.networks),
+    queryFn: async (): Promise<Network[]> => unwrap(await clientFor(inst).GET("/api/v1/networks")).networks ?? [],
   });
 }
 

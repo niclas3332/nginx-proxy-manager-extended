@@ -1,8 +1,9 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, unwrap } from "../../api/client";
+import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
+import { ikey, useInstance } from "../fleet/instance";
 
 export type AccessList = components["schemas"]["AccessListBody"];
 export type AccessListInput = components["schemas"]["AccessListInputBody"];
@@ -12,10 +13,12 @@ function invalidate() {
   return queryClient.invalidateQueries({ queryKey: qk.accessLists });
 }
 
+/** The access lists of the current instance (InstanceProvider; this instance without one). */
 export function useAccessLists() {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.accessLists,
-    queryFn: async (): Promise<AccessList[]> => unwrap(await api.GET("/api/v1/access-lists")).access_lists ?? [],
+    queryKey: ikey(inst, qk.accessLists),
+    queryFn: async (): Promise<AccessList[]> => unwrap(await clientFor(inst).GET("/api/v1/access-lists")).access_lists ?? [],
   });
 }
 

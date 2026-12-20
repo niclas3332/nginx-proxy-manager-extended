@@ -1,4 +1,5 @@
 import type { CertificateInput } from "../certificates/api";
+import { domainGroup, otherGroup, splitGroupBy, streamsGroup, type GroupBy } from "../../lib/domainGroup";
 import type { Host, HostInput } from "./api";
 
 export const kinds = [
@@ -498,4 +499,23 @@ export function hasField(
     return m !== null && (m[1] !== "snippet" || canSnippets);
   }
   return false;
+}
+
+/** Domain group of a host by its first domain; streams and hosts without a domain name get their own groups. */
+export function hostDomainGroup(h: Host, by: "domain" | "parent"): string {
+  if (h.kind === "stream") return streamsGroup;
+  const first = h.domains?.[0];
+  return (first && domainGroup(first, by)) || otherGroup;
+}
+
+/**
+ * Group names of a host for a grouping: the instance name first (host of a fleet list, `_instanceName`), then the
+ * domain group. The names only; keys that stay unique per instance come from groupNested.
+ */
+export function hostGroups(h: Host & { _instanceName?: string }, group: GroupBy): string[] {
+  const parts = splitGroupBy(group);
+  const out: string[] = [];
+  if (parts.instance) out.push(h._instanceName ?? "");
+  if (parts.domain) out.push(hostDomainGroup(h, parts.domain));
+  return out;
 }

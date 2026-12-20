@@ -1,8 +1,9 @@
-import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
-import { api, unwrap } from "../../api/client";
+import { keepPreviousData, queryOptions, useMutation, useQuery } from "@tanstack/react-query";
+import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components, operations } from "../../api/schema";
+import { ikey, useInstance } from "../fleet/instance";
 import { postArchive, uploadQuery } from "../sites/api";
 import type { EnvRow } from "./model";
 import { envBody } from "./model";
@@ -42,12 +43,22 @@ export function useAppsSystem() {
   });
 }
 
-/** poll: refetch every 10 s (only the app pages and the dashboard card; other pages load the list once). */
+/** The app list of this instance (the local part of a merged list). */
+export const appsQuery = queryOptions({
+  queryKey: qk.apps,
+  queryFn: async (): Promise<App[]> => unwrap(await api.GET("/api/v1/apps")).apps ?? [],
+});
+
+/**
+ * The apps of the current instance (InstanceProvider; this instance without one).
+ * poll: refetch every 10 s (only the app pages and the dashboard card; other pages load the list once).
+ */
 export function useApps(enabled = true, { poll = false }: { poll?: boolean } = {}) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.apps,
+    queryKey: ikey(inst, qk.apps),
     enabled,
-    queryFn: async (): Promise<App[]> => unwrap(await api.GET("/api/v1/apps")).apps ?? [],
+    queryFn: async (): Promise<App[]> => unwrap(await clientFor(inst).GET("/api/v1/apps")).apps ?? [],
     refetchInterval: poll ? refetchInterval : false,
   });
 }

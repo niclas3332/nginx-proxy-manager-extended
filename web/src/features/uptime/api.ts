@@ -1,9 +1,10 @@
-import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
-import { api, unwrap } from "../../api/client";
+import { queryOptions, useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
+import { api, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
 import { useCan } from "../auth/useMe";
+import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 import { useHosts } from "../hosts/api";
 import type { Monitor, MonitorInput } from "./model";
 
@@ -22,33 +23,42 @@ export type HistoryRange = "24h" | "7d" | "30d" | "90d" | "365d";
 const refetchInterval = 30_000;
 
 /** A check, save, pause or delete changes the monitor, its results, history and incidents: refetch all uptime data. */
-const invalidateUptime = () => queryClient.invalidateQueries({ queryKey: qk.uptime });
+const invalidateUptime = (inst: InstanceRef = null) => invalidateFor(inst, qk.uptime);
 
 /**
  * Checks and pauses reach the database through the uptime writer, which flushes every 2 s (Ruling 16): refetch now
  * (the monitor state is current at once) and again after the flush (results, history, incidents).
  */
-const invalidateAfterWriter = async () => {
-  setTimeout(() => void invalidateUptime(), 2500);
-  await invalidateUptime();
+const invalidateAfterWriter = async (inst: InstanceRef = null) => {
+  setTimeout(() => void invalidateUptime(inst), 2500);
+  await invalidateUptime(inst);
 };
 
-/** All monitors the caller can read; enabled false skips the request (no uptime:read). */
+/** The monitor list of this instance (the local part of a merged list). */
+export const monitorsQuery = queryOptions({
+  queryKey: qk.uptimeMonitors,
+  queryFn: async (): Promise<Monitor[]> => unwrap(await api.GET("/api/v1/uptime/monitors")).monitors ?? [],
+  refetchInterval,
+});
+
+/** All monitors the caller can read on the current instance; enabled false skips the request (no uptime:read). */
 export function useMonitors(enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.uptimeMonitors,
+    queryKey: ikey(inst, qk.uptimeMonitors),
     enabled,
-    queryFn: async (): Promise<Monitor[]> => unwrap(await api.GET("/api/v1/uptime/monitors")).monitors ?? [],
+    queryFn: async (): Promise<Monitor[]> => unwrap(await clientFor(inst).GET("/api/v1/uptime/monitors")).monitors ?? [],
     refetchInterval,
   });
 }
 
-/** Monitors of one host (also the user monitors bound to it). */
+/** Monitors of one host (also the user monitors bound to it) on the current instance. */
 export function useHostMonitors(hostId: string) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.uptimeHostMonitors(hostId),
+    queryKey: ikey(inst, qk.uptimeHostMonitors(hostId)),
     queryFn: async (): Promise<Monitor[]> =>
-      unwrap(await api.GET("/api/v1/uptime/monitors", { params: { query: { host_id: hostId } } })).monitors ?? [],
+      unwrap(await clientFor(inst).GET("/api/v1/uptime/monitors", { params: { query: { host_id: hostId } } })).monitors ?? [],
     refetchInterval,
   });
 }
@@ -102,16 +112,18 @@ export function invalidateAfterMonitorDeleted(id: string) {
 
 /** Pauses (enabled false) or resumes a monitor. Pausing closes an open incident. */
 export function useSetMonitorEnabled() {
+  const inst = useInstance();
   return useMutation({
     mutationFn: async ({ id, enabled }: { id: string; enabled: boolean }) => {
       const params = { path: { id } };
+      const client = clientFor(inst);
       return unwrap(
         enabled
-          ? await api.POST("/api/v1/uptime/monitors/{id}/resume", { params })
-          : await api.POST("/api/v1/uptime/monitors/{id}/pause", { params }),
+          ? await client.POST("/api/v1/uptime/monitors/{id}/resume", { params })
+          : await client.POST("/api/v1/uptime/monitors/{id}/pause", { params }),
       ).monitor;
     },
-    onSettled: invalidateAfterWriter,
+    onSettled: () => invalidateAfterWriter(inst),
   });
 }
 
@@ -119,7 +131,7 @@ export function useSetMonitorEnabled() {
 export function useCheckMonitor() {
   return useMutation({
     mutationFn: async (id: string) => unwrap(await api.POST("/api/v1/uptime/monitors/{id}/check", { params: { path: { id } } })).result,
-    onSettled: invalidateAfterWriter,
+    onSettled: () => invalidateAfterWriter(),
   });
 }
 
@@ -166,10 +178,11 @@ export function useIncidents({ open = false, monitorId = "" }: { open?: boolean;
 
 /** Needs uptime:read on all resources; enabled false skips the request (host-limited tokens). */
 export function useUptimeSettings(enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.uptimeSettings,
+    queryKey: ikey(inst, qk.uptimeSettings),
     enabled,
-    queryFn: async (): Promise<UptimeSettings> => unwrap(await api.GET("/api/v1/settings/uptime")),
+    queryFn: async (): Promise<UptimeSettings> => unwrap(await clientFor(inst).GET("/api/v1/settings/uptime")),
     staleTime: 5 * 60_000,
   });
 }

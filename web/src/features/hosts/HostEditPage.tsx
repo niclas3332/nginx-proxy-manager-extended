@@ -9,6 +9,7 @@ import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/cn";
 import { useCan } from "../auth/useMe";
+import { useInstance, useInstancePath, useListPath } from "../fleet/instance";
 import { downloadYaml, exportConfig, safeFileName } from "../config/api";
 import { toProblem } from "../../lib/problem";
 import { ProblemAlert } from "../../components/ProblemAlert";
@@ -19,9 +20,10 @@ import { kindMeta } from "./kinds";
 import { isKind, kinds, type Kind } from "./model";
 
 function BackLink() {
+  const listPath = useListPath();
   return (
     <Link
-      to="/hosts"
+      to={listPath("/hosts")}
       className="mb-3 inline-flex items-center gap-1.5 rounded text-sm text-muted hover:text-ink"
     >
       <ArrowLeft className="size-4" aria-hidden />
@@ -58,6 +60,7 @@ function ExportYamlButton({ host }: { host: { id: string; name: string; domains?
 }
 
 function NeedsSettingsWrite() {
+  const listPath = useListPath();
   return (
     <EmptyState
       icon={<Lock />}
@@ -65,7 +68,7 @@ function NeedsSettingsWrite() {
       description="Serving the admin UI through nginx needs the settings:write permission."
       action={
         <Button asChild variant="secondary">
-          <Link to="/hosts">Back to hosts</Link>
+          <Link to={listPath("/hosts")}>Back to hosts</Link>
         </Button>
       }
     />
@@ -75,6 +78,7 @@ function NeedsSettingsWrite() {
 /** Kind picker of /hosts/new without a valid ?kind=. */
 function KindPicker() {
   const can = useCan();
+  const instancePath = useInstancePath();
   const hosts = useHosts();
   const adminExists = hosts.data?.some((h) => h.kind === "admin") ?? false;
   const shown = kinds.filter(
@@ -117,7 +121,7 @@ function KindPicker() {
                 </div>
               ) : (
                 <Link
-                  to={`/hosts/new?kind=${k}`}
+                  to={instancePath(`/hosts/new?kind=${k}`)}
                   className={cn(
                     cls,
                     "transition-colors hover:border-accent hover:bg-accent-soft/40",
@@ -184,6 +188,9 @@ function NewHost({
 function EditHost({ id }: { id: string }) {
   const host = useHost(id);
   const can = useCan();
+  const listPath = useListPath();
+  // Export / import is local only (Fleet F2): no YAML export of a host of another instance.
+  const remote = useInstance() !== null;
   if (host.error instanceof ApiError && host.error.status === 404) {
     return (
       <>
@@ -194,7 +201,7 @@ function EditHost({ id }: { id: string }) {
           description="It may have been deleted. The hosts list shows all hosts."
           action={
             <Button asChild variant="secondary">
-              <Link to="/hosts">Back to hosts</Link>
+              <Link to={listPath("/hosts")}>Back to hosts</Link>
             </Button>
           }
         />
@@ -215,7 +222,7 @@ function EditHost({ id }: { id: string }) {
                 description={meta.description}
                 actions={
                   <>
-                    {(kind === "proxy" || kind === "redirect" || kind === "dead" || kind === "stream") && can("config:export", "*") && (
+                    {(kind === "proxy" || kind === "redirect" || kind === "dead" || kind === "stream") && !remote && can("config:export", "*") && (
                       <ExportYamlButton host={h} />
                     )}
                     <Badge tone="accent">{meta.label}</Badge>

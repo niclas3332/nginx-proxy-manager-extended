@@ -1,5 +1,6 @@
 import { Controller } from "react-hook-form";
 import { Link } from "react-router";
+import { useListPath } from "../../fleet/instance";
 import { FormField } from "../../../components/FormField";
 import { Select, type SelectOption } from "../../../components/ui/select";
 import type { App } from "../../apps/api";
@@ -36,6 +37,7 @@ export function AppSection({
   apps: App[] | undefined;
   appsError: boolean;
 }) {
+  const listPath = useListPath();
   const appId = form.watch("app.app_id");
   const error = errorOf(form, "app.app_id");
   const options = appOptions(apps ?? []);
@@ -67,7 +69,7 @@ export function AppSection({
               <p className="text-muted">
                 There are no apps yet.{" "}
                 <Link
-                  to="/apps"
+                  to={listPath("/apps")}
                   className="font-medium text-accent hover:underline"
                 >
                   Create an app first
@@ -88,7 +90,7 @@ export function AppSection({
                   <>
                     Upload versions and change the app on the{" "}
                     <Link
-                      to="/apps"
+                      to={listPath("/apps")}
                       className="text-accent underline-offset-2 hover:underline"
                     >
                       Apps

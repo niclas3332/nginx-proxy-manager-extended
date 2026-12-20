@@ -1,5 +1,6 @@
 import { Controller } from "react-hook-form";
 import { Link } from "react-router";
+import { useListPath } from "../../fleet/instance";
 import { FormField } from "../../../components/FormField";
 import { Select, type SelectOption } from "../../../components/ui/select";
 import type { AccessList } from "../api";
@@ -21,6 +22,7 @@ export function AccessSection({
   form: HostFormApi;
   accessLists: AccessList[];
 }) {
+  const listPath = useListPath();
   const current = form.watch("access_list_id");
   const kind = form.watch("kind");
   const options: SelectOption[] = [
@@ -58,7 +60,7 @@ export function AccessSection({
                 Applies together with the network rule: a visitor must pass
                 both. Manage lists on the{" "}
                 <Link
-                  to="/access-lists"
+                  to={listPath("/access-lists")}
                   className="text-accent underline-offset-2 hover:underline"
                 >
                   Access lists
@@ -89,7 +91,7 @@ export function AccessSection({
                 rejects get 403. If the check fails or takes longer than 500 ms,
                 the request is allowed. Set the AppSec URL in{" "}
                 <Link
-                  to="/settings#crowdsec"
+                  to={listPath("/settings#crowdsec")}
                   className="text-accent underline-offset-2 hover:underline"
                 >
                   Settings → CrowdSec

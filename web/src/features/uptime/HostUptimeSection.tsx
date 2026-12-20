@@ -8,6 +8,7 @@ import { Switch } from "../../components/ui/switch";
 import { toast } from "../../components/ui/toast";
 import { toProblem } from "../../lib/problem";
 import { useCan } from "../auth/useMe";
+import { useInstancePath, useListPath } from "../fleet/instance";
 import { useHostMonitors, useSetMonitorEnabled, useUptimeSettings } from "./api";
 import { formatUptime, type Monitor } from "./model";
 import { StateBadge } from "./StateBadge";
@@ -20,6 +21,7 @@ const what: Record<string, string> = {
 
 function MonitorRow({ m, canWrite }: { m: Monitor; canWrite: boolean }) {
   const id = useId();
+  const instancePath = useInstancePath();
   const toggle = useSetMonitorEnabled();
   // Shows the requested state while the request runs.
   const checked = toggle.isPending ? toggle.variables.enabled : m.enabled;
@@ -65,7 +67,7 @@ function MonitorRow({ m, canWrite }: { m: Monitor; canWrite: boolean }) {
         )}
       </div>
       <Link
-        to={`/uptime/monitors/${m.id}`}
+        to={instancePath(`/uptime/monitors/${m.id}`)}
         className="inline-flex items-center gap-0.5 text-[13px] font-medium text-accent hover:underline"
         aria-label={`Details of ${m.name}`}
       >
@@ -82,6 +84,7 @@ function MonitorRow({ m, canWrite }: { m: Monitor; canWrite: boolean }) {
  */
 export function HostUptimeSection({ hostId }: { hostId: string }) {
   const can = useCan();
+  const listPath = useListPath();
   const monitors = useHostMonitors(hostId);
   const settings = useUptimeSettings(can("uptime:read", "*"));
   const canWrite = can("uptime:write", "host", hostId);
@@ -103,7 +106,7 @@ export function HostUptimeSection({ hostId }: { hostId: string }) {
                   {off ? (
                     <>
                       Default checks are off (
-                      <Link to="/settings" className="text-accent hover:underline">
+                      <Link to={listPath("/settings")} className="text-accent hover:underline">
                         Settings → Uptime
                       </Link>
                       ).

@@ -1,6 +1,7 @@
 import { Plus, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
+import { useListPath } from "../../fleet/instance";
 import { Controller } from "react-hook-form";
 import { FormField } from "../../../components/FormField";
 import { Button } from "../../../components/ui/button";
@@ -233,6 +234,7 @@ export function TLSSection({
   certificates: Certificate[];
   certsError: boolean;
 }) {
+  const listPath = useListPath();
   const can = useCan();
   const kind = form.watch("kind");
   const admin = kind === "admin";
@@ -296,7 +298,7 @@ export function TLSSection({
                     ? "Choose \u201cNew Let's Encrypt certificate\u201d to order one here, or manage certificates on the "
                     : "Add certificates on the "}
                   <Link
-                    to="/certificates"
+                    to={listPath("/certificates")}
                     className="text-accent underline-offset-2 hover:underline"
                   >
                     Certificates

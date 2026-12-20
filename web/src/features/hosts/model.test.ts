@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Host, HostInput } from "./api";
-import { toBody, toForm, withPreviews } from "./model";
+import { hostGroups, toBody, toForm, withPreviews } from "./model";
 
 const meta = {
   id: "h1",
@@ -247,5 +247,18 @@ describe("preview hosts", () => {
     expect(
       withPreviews({ ...v, network: { ...v.network, mode: "vpn" } }, true).mode,
     ).toBe("vpn");
+  });
+});
+
+describe("hostGroups", () => {
+  const tagged = (h: Host, name: string) => ({ ...h, _instance: "i1", _instanceName: name });
+  it("returns the instance name, then the domain group", () => {
+    expect(hostGroups(tagged(hosts.proxy, "edge"), "instance-domain")).toEqual(["edge", "example.com"]);
+    expect(hostGroups(tagged(hosts.proxy, "edge"), "instance-parent")).toEqual(["edge", "example.com"]);
+  });
+  it("returns only the part the grouping asks for", () => {
+    expect(hostGroups(tagged(hosts.proxy, "edge"), "instance")).toEqual(["edge"]);
+    expect(hostGroups(tagged(hosts.proxy, "edge"), "domain")).toEqual(["example.com"]);
+    expect(hostGroups(tagged(hosts.proxy, "edge"), "none")).toEqual([]);
   });
 });

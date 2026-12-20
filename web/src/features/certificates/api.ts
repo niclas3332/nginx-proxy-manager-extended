@@ -1,9 +1,10 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, ApiError, unwrap } from "../../api/client";
+import { queryOptions, useMutation, useQuery } from "@tanstack/react-query";
+import { api, ApiError, clientFor, unwrap } from "../../api/client";
 import { qk } from "../../api/keys";
 import { queryClient } from "../../api/queryClient";
 import type { components } from "../../api/schema";
 import type { Certificate } from "../../lib/certs";
+import { ikey, invalidateFor, useInstance, type InstanceRef } from "../fleet/instance";
 
 export type { Certificate };
 export type CertificateInput = components["schemas"]["CertificateInputBody"];
@@ -16,13 +17,26 @@ function invalidate() {
   return queryClient.invalidateQueries({ queryKey: qk.certificates });
 }
 
-/** All certificates; polls every 5 s while any is pending. Same key and data as the host form's list. */
+const pendingPoll = (q: { state: { data?: Certificate[] } }) => (q.state.data?.some((c) => c.status === "pending") ? pollMs : false);
+
+/** The certificate list of this instance (the local part of a merged list). */
+export const certificatesQuery = queryOptions({
+  queryKey: qk.certificates,
+  queryFn: async (): Promise<Certificate[]> => unwrap(await api.GET("/api/v1/certificates")).certificates ?? [],
+  refetchInterval: pendingPoll,
+});
+
+/**
+ * The certificates of the current instance (InstanceProvider; this instance without one); polls every 5 s while any
+ * is pending. Same key and data as the host form's list.
+ */
 export function useCertificateList(enabled = true) {
+  const inst = useInstance();
   return useQuery({
-    queryKey: qk.certificates,
+    queryKey: ikey(inst, qk.certificates),
     enabled,
-    queryFn: async (): Promise<Certificate[]> => unwrap(await api.GET("/api/v1/certificates")).certificates ?? [],
-    refetchInterval: (q) => (q.state.data?.some((c) => c.status === "pending") ? pollMs : false),
+    queryFn: async (): Promise<Certificate[]> => unwrap(await clientFor(inst).GET("/api/v1/certificates")).certificates ?? [],
+    refetchInterval: pendingPoll,
   });
 }
 
@@ -42,12 +56,18 @@ export function useCertificate(id: string) {
  * Creates (id undefined) or replaces a certificate. dryRun only validates (and, for a new upload of a certificate in
  * use, tests it with nginx); nothing is saved. The request body (it may hold a private key) is never cached.
  */
-export async function saveCertificate(body: CertificateInput, id: string | undefined, dryRun: boolean): Promise<CertificateChange> {
+export async function saveCertificate(
+  body: CertificateInput,
+  id: string | undefined,
+  dryRun: boolean,
+  instance: InstanceRef = null,
+): Promise<CertificateChange> {
   const query = { dry_run: dryRun };
+  const client = clientFor(instance);
   const res = id
-    ? unwrap(await api.PUT("/api/v1/certificates/{id}", { params: { path: { id }, query }, body }))
-    : unwrap(await api.POST("/api/v1/certificates", { params: { query }, body }));
-  if (!dryRun) await invalidate();
+    ? unwrap(await client.PUT("/api/v1/certificates/{id}", { params: { path: { id }, query }, body }))
+    : unwrap(await client.POST("/api/v1/certificates", { params: { query }, body }));
+  if (!dryRun) await invalidateFor(instance, qk.certificates);
   return res;
 }
 

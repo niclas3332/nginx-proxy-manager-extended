@@ -17,6 +17,7 @@ import { savedButNotLoaded, useDryRunSave } from "../../lib/useDryRunSave";
 import { StaleNote, useStaleGuard } from "../../lib/useStaleGuard";
 import { useApps } from "../apps/api";
 import { useCan, useMe } from "../auth/useMe";
+import { useInstance, useListPath } from "../fleet/instance";
 import { saveCertificate, type CertificateInput } from "../certificates/api";
 import { useSites } from "../sites/api";
 import {
@@ -215,6 +216,8 @@ export function HostForm({
 }) {
   const navigate = useNavigate();
   const can = useCan();
+  const instance = useInstance();
+  const listPath = useListPath();
   const id = host?.id;
   const canSnippets = can("hosts:snippets", "host", id ?? "*");
   const canWrite = can("hosts:write", "host", id ?? "*");
@@ -249,18 +252,18 @@ export function HostForm({
   // certificate first, then saves the host with it.
   const send = useCallback(
     async (b: SaveBody, dryRun: boolean) => {
-      if (!b.cert) return saveHost(b.host, id, dryRun);
+      if (!b.cert) return saveHost(b.host, id, dryRun, instance);
       if (dryRun) {
-        const r = await saveHost(withoutCertificate(b.host), id, true);
-        await saveCertificate(b.cert, undefined, true).catch(certProblem);
+        const r = await saveHost(withoutCertificate(b.host), id, true, instance);
+        await saveCertificate(b.cert, undefined, true, instance).catch(certProblem);
         return r;
       }
-      const c = (await saveCertificate(b.cert, undefined, false).catch(certProblem)).certificate;
+      const c = (await saveCertificate(b.cert, undefined, false, instance).catch(certProblem)).certificate;
       // From here on the form uses the new certificate, so saving again after a failed host save orders no second one.
       form.setValue("new_cert.on", false);
       form.setValue("certificate_id", c.id, { shouldDirty: true });
       try {
-        return await saveHost({ ...b.host, certificate_id: c.id }, id, false);
+        return await saveHost({ ...b.host, certificate_id: c.id }, id, false, instance);
       } catch (e) {
         if (problemCode(e) !== "nginx_reload_failed")
           toast({
@@ -271,7 +274,7 @@ export function HostForm({
         throw e;
       }
     },
-    [id, form],
+    [id, form, instance],
   );
   const save = useDryRunSave(send);
   // The order of the open preview, shown in the dialog.
@@ -344,10 +347,10 @@ export function HostForm({
         // certificate_mismatch: saved, but browsers will show a certificate error for some domains
         for (const w of r.warnings ?? [])
           toast({ title: "Check the certificate", description: w.message, tone: "danger" });
-        navigate("/hosts");
+        navigate(listPath("/hosts"));
       },
       (e) => {
-        if (savedButNotLoaded(e, "host")) navigate("/hosts");
+        if (savedButNotLoaded(e, "host")) navigate(listPath("/hosts"));
       },
     );
 
@@ -386,7 +389,7 @@ export function HostForm({
         <p className="rounded-lg border border-line bg-raised/50 px-3.5 py-2.5 text-[13px] text-muted">
           Choose the monitors under{" "}
           <Link
-            to="/uptime/status-pages"
+            to={listPath("/uptime/status-pages")}
             className="font-medium text-accent hover:underline"
           >
             Uptime → Status pages
@@ -447,7 +450,7 @@ export function HostForm({
             You see the nginx changes before anything is saved.
           </p>
           <Button asChild variant="secondary">
-            <Link to="/hosts">Cancel</Link>
+            <Link to={listPath("/hosts")}>Cancel</Link>
           </Button>
           <Button type="submit" pending={save.pending && save.diff === null}>
             Preview changes
