@@ -751,9 +751,11 @@ test.describe.serial("smoke", () => {
   test("identity: OIDC, OAuth and CrowdSec cards", async ({ page }) => {
     await login(page);
     // Through the admin port there is no admin domain: the cards show, but OAuth and OIDC are unavailable.
-    await page.goto("/settings");
+    // Settings has tabs (2ba90d9): OIDC and OAuth are on "Access & login", CrowdSec on "Security".
+    await page.goto("/settings?tab=access");
     await expect(page.getByText("Single sign-on (OIDC)", { exact: true })).toBeVisible();
     await expect(page.getByText("MCP clients (OAuth)", { exact: true })).toBeVisible();
+    await page.goto("/settings?tab=security");
     await expect(page.getByText("CrowdSec", { exact: true }).first()).toBeVisible();
 
     await page.goto("/oauth/consent?request=x");
