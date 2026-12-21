@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New `check-ip-blocks` (`POST /api/v1/scanner/check`): block state of up to 500 addresses (blocked, was blocked in the last 30 days, none) and matching blocked user agents; in a fleet through the new `post-fleet-live`.
 - Requests refused by AppSec are now logged with `blk` `appsec`, captcha pages with `captcha`.
 - New page **Threats** (menu group Security): totals, refused requests over time by reason, detection by rule, block conversion, top countries (map), hosts, networks, paths and user agents and the addresses; every number opens the matching requests. New **Address profile** (`/threats/address/<address>`, also from the "Blocked" badges): timeline, blocks, CrowdSec decisions and rule hits. Under All the instances are summed.
+- New `get-honeypot-stats` (`GET /api/v1/honeypots/stats?range=24h|7d|30d`, `logs:read` and `analytics:read` on all resources, MCP `get_honeypot_stats`, fleet live operation): per honeypot host and in total the hits, caught addresses, honeypot blocks, blocked addresses seen on real hosts before the block, refused requests to real hosts after it, the first hit after creation and the top 5 countries; addresses as hashes so a fleet view counts each once. Shown as **How well your honeypots work** at the bottom of Rules → Honeypot (under All every instance, with a per-instance table). The MCP server now has 232 tools.
 
 ### Saved analytics filters
 
@@ -117,6 +118,7 @@ Only in the image `:fleet-test` (branch `fleet-test`); see [Fleet](README.md#fle
 ### Hosts
 
 - The host form shows **Point your domain to** with the public addresses of the instance the host is saved on (from the fleet: the address the instances see the controller connect from, the address of a managed instance's fleet URL, and on a controller the fleet's view of the instance; never an outside "what is my IP" service; "only reachable in your network" without a public address) and checks each domain on that instance while you type: points here, points elsewhere ("set an A record to …"), behind Cloudflare's proxy or no record. With the zone at Cloudflare and a linked Cloudflare DNS credential, the check reads the zone's records through the Cloudflare API (read-only) and sees the origin of a proxied record. New operations `check-host-dns`, `get-public-addresses`, `get-dns-check-settings`, `update-dns-check-settings` (MCP tools of the same names).
+- Hosts list, fleet rows, host page and the edit dialog: every domain opens its site in a new tab (https with a certificate, else http; wildcard domains, streams and honeypots stay plain text).
 
 ### System
 

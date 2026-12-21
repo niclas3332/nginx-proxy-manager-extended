@@ -31,6 +31,7 @@ import { useFleetRules, useScannerRules, type RulesView } from "./api";
 import { AppSecHosts } from "./AppSecHosts";
 import { ruleDefaults as defaults } from "./compare";
 import { HoneypotList } from "./HoneypotCard";
+import { HoneypotStatsCard } from "./HoneypotStatsCard";
 import { RulesInstances } from "./Instances";
 import { countParts, floodText, requestRateText, ruleHitCond, ruleSentence, ruleTitle, type RuleId } from "./model";
 import { FormSwitch, LimitsTable, OverrideButton, RuleCard, SwitchRow, type LimitRow } from "./RuleCard";
@@ -696,6 +697,7 @@ function Rules({ all }: { all: boolean }) {
           </div>
         )}
         <RulesEditor tab={tab} onTab={setTab} all={all} views={all ? views : undefined} scope={scope} />
+        {tab === "honeypot" && <HoneypotStatsCard showInstance={all} />}
         {tab === "appsec" && <AppSecHosts showInstance={all} />}
         {tab === "instances" && all && (
           <RulesInstances views={views} instances={fleetRules.instances} pending={fleetRules.query.isPending}>

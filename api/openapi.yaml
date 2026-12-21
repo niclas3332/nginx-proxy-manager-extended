@@ -7591,6 +7591,199 @@ components:
         - open_incidents
         - apps_mode
       type: object
+    HoneypotCountryBody:
+      additionalProperties: false
+      properties:
+        addresses:
+          description: Distinct caught addresses
+          format: int64
+          type: integer
+        country:
+          description: ISO 3166-1 alpha-2 code; empty when unknown
+          type: string
+      required:
+        - country
+        - addresses
+      type: object
+    HoneypotHashBody:
+      additionalProperties: false
+      properties:
+        blocked:
+          description: A honeypot block of this instance made in the range covers it
+          type: boolean
+        caught:
+          description: It hit a honeypot of this instance in the range
+          type: boolean
+        country:
+          description: Country of a caught address; empty when unknown or not caught here
+          type: string
+        fleet:
+          description: Only a copy of another instance's honeypot block (fleet:honeypot:<domain>) covers it
+          type: boolean
+        hash:
+          description: The first 8 bytes of SHA-256 of the address text (hex), the same on every instance
+          type: string
+        hit_real_before:
+          description: It sent a request to a real host of this instance before that block
+          type: boolean
+      required:
+        - hash
+        - country
+        - caught
+        - blocked
+        - fleet
+        - hit_real_before
+      type: object
+    HoneypotNumbersBody:
+      additionalProperties: false
+      properties:
+        addresses:
+          description: Distinct full addresses among the hits (caught)
+          format: int64
+          type: integer
+        blocked:
+          description: Addresses a block of this honeypot (reason honeypot:<domain>) covers that was made in the range
+          format: int64
+          type: integer
+        countries:
+          description: The countries with the most caught addresses (at most 5)
+          items:
+            $ref: "#/components/schemas/HoneypotCountryBody"
+          type:
+            - array
+            - "null"
+        hit_real_before:
+          description: Blocked addresses that sent a request to a real host of this instance (not a honeypot, not the default server) in the range before their block
+          format: int64
+          type: integer
+        hits:
+          description: Requests to the honeypot (not ACME challenges, not 421 answers), also of truncated addresses
+          format: int64
+          type: integer
+        saved_requests:
+          description: Refused requests of the blocked addresses to the real hosts of this instance at or after their block
+          format: int64
+          type: integer
+      required:
+        - hits
+        - addresses
+        - blocked
+        - hit_real_before
+        - saved_requests
+        - countries
+      type: object
+    HoneypotStatBody:
+      additionalProperties: false
+      properties:
+        created_at:
+          description: Unix ms
+          format: int64
+          type: integer
+        domains:
+          items:
+            type: string
+          type:
+            - array
+            - "null"
+        enabled:
+          type: boolean
+        first_hit_at:
+          description: First hit at or after the creation of the host (unix ms); 0 = none known
+          format: int64
+          type: integer
+        first_hit_hourly:
+          description: "true when first_hit_at comes from the hour rollups (the host is older than the raw retention): precision one hour, ACME challenges included"
+          type: boolean
+        host_id:
+          type: string
+        numbers:
+          $ref: "#/components/schemas/HoneypotNumbersBody"
+          description: The numbers of this honeypot
+      required:
+        - host_id
+        - domains
+        - enabled
+        - created_at
+        - first_hit_at
+        - first_hit_hourly
+        - numbers
+      type: object
+    HoneypotStatsOutputBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/v1/schemas/HoneypotStatsOutputBody.json
+          format: uri
+          readOnly: true
+          type: string
+        address_hashes:
+          description: "The caught and blocked addresses as hashes (caught ones with the most hits first, at most 10 000), so a fleet view counts an address seen on several instances once. A hash is no protection of the address: it only keeps the address text out of this answer"
+          items:
+            $ref: "#/components/schemas/HoneypotHashBody"
+          type:
+            - array
+            - "null"
+        address_hashes_more:
+          description: "More than 10 000 addresses: the rest is left out of address_hashes"
+          type: boolean
+        blocks_sampled:
+          description: "More than 10 000 blocks were made in the range: the newest 10 000 were used"
+          type: boolean
+        fleet_blocked:
+          description: Addresses without an own honeypot block that a copy of another instance's honeypot block made in the range covers
+          format: int64
+          type: integer
+        fleet_hit_real_before:
+          description: "Of fleet_blocked: addresses with a request to a real host of this instance before the copy"
+          format: int64
+          type: integer
+        fleet_saved_requests:
+          description: Refused requests of the fleet_blocked addresses to the real hosts of this instance at or after the copy
+          format: int64
+          type: integer
+        from:
+          description: "Start of the rows read (unix ms): the range start, or the start of the raw retention when that is later (partial)"
+          format: int64
+          type: integer
+        hosts:
+          description: Every honeypot host of this instance (enabled or not), most hits first
+          items:
+            $ref: "#/components/schemas/HoneypotStatBody"
+          type:
+            - array
+            - "null"
+        partial:
+          description: "true when the range starts before the raw retention: the numbers start at from"
+          type: boolean
+        range:
+          type: string
+        sampled:
+          description: "More than 100 000 (honeypot, address) pairs in the range: addresses, countries and address_hashes count the first 100 000"
+          type: boolean
+        to:
+          description: End of the range (unix ms)
+          format: int64
+          type: integer
+        total:
+          $ref: "#/components/schemas/HoneypotNumbersBody"
+          description: All honeypot hosts of this instance, every address counted once (blocked, hit_real_before and saved_requests include blocks of honeypot hosts that no longer exist)
+      required:
+        - range
+        - from
+        - to
+        - partial
+        - hosts
+        - total
+        - fleet_blocked
+        - fleet_hit_real_before
+        - fleet_saved_requests
+        - address_hashes
+        - address_hashes_more
+        - sampled
+        - blocks_sampled
+      type: object
     HostAppBody:
       additionalProperties: false
       properties:
@@ -24270,7 +24463,7 @@ paths:
         - fleet
   /api/v1/fleet/live/{operation}:
     get:
-      description: "Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, get-scanner-rules, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, list-broken-endpoints, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, get-backup-settings, list-orphaned-apps, get-notification-settings, list-proxy-profile-suggestions, list-domain-expiry, get-system-status, get-system-history, get-threats, list-threat-addresses, get-threat-address, nginx-status, list-analytics-segments, get-admin-port-settings, get-analytics-settings, get-apps-settings, get-build-settings, get-crowdsec-settings, get-domain-expiry-settings, get-error-settings, get-oauth-settings, get-oidc-settings, get-scanner-settings, get-security-settings, list-oauth-clients, list-dns-zones, list-dns-records) on this instance and, on a controller, on every selected online instance in parallel (errors instance_offline, instance_timeout, response_too_large). The controller keeps the instances' answers in its live cache (per instance, operation, query and the caller's rights): a fresh answer (15 s, slow-changing operations up to 10 min) is served without asking the instance, else the call waits at most 1.5 s: an instance that has not answered by then gets its last answer with stale true and as_of, or state pending without one (its fetch goes on, 5 s per instance, analytics 15 s; ask again in about 2 s). An offline instance gets its last answer with stale true. Writes through the controller and change notices of the instance end the fresh time early. On a controller the local entry goes through the same cache and budget (keyed by the caller's whole principal; writes and changes on the controller end its fresh time). Every query parameter except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated."
+      description: "Runs a live read operation (get-analytics-summary, get-analytics-timeseries, get-analytics-top, get-analytics-values, get-analytics-split, list-analytics-requests, list-audit, list-errors, list-error-groups, get-error-timeseries, list-notification-events, list-security-findings, list-uptime-incidents, get-uptime-overview, get-scanner-status, get-scanner-rules, list-scanner-blocks, check-ip-block, list-crowdsec-decisions, get-crowdsec-status, get-crowdsec-analytics, list-crowdsec-history, list-scanner-allow-list, list-tokens, list-builds, list-error-incidents, list-broken-endpoints, get-apps-system, list-runtimes, get-sites-settings, get-uptime-settings, list-backups, get-backup-settings, list-orphaned-apps, get-notification-settings, list-proxy-profile-suggestions, list-domain-expiry, get-system-status, get-system-history, get-threats, list-threat-addresses, get-threat-address, get-honeypot-stats, nginx-status, list-analytics-segments, get-admin-port-settings, get-analytics-settings, get-apps-settings, get-build-settings, get-crowdsec-settings, get-domain-expiry-settings, get-error-settings, get-oauth-settings, get-oidc-settings, get-scanner-settings, get-security-settings, list-oauth-clients, list-dns-zones, list-dns-records) on this instance and, on a controller, on every selected online instance in parallel (errors instance_offline, instance_timeout, response_too_large). The controller keeps the instances' answers in its live cache (per instance, operation, query and the caller's rights): a fresh answer (15 s, slow-changing operations up to 10 min) is served without asking the instance, else the call waits at most 1.5 s: an instance that has not answered by then gets its last answer with stale true and as_of, or state pending without one (its fetch goes on, 5 s per instance, analytics 15 s; ask again in about 2 s). An offline instance gets its last answer with stale true. Writes through the controller and change notices of the instance end the fresh time early. On a controller the local entry goes through the same cache and budget (keyed by the caller's whole principal; writes and changes on the controller end its fresh time). Every query parameter except instance, cursors and dimension (and ip for get-threat-address, its {ip} path parameter) is passed to the operation. Remote instances run it with the caller's scopes on all resources. An instance of another npme version is not asked when the query has filter conditions (filter) or a traffic class (traffic): its entry has error instance_outdated."
       operationId: get-fleet-live
       parameters:
         - description: A live operation, for example get-analytics-summary
@@ -25114,6 +25307,42 @@ paths:
       summary: Create a new webhook secret for a git source
       tags:
         - git
+  /api/v1/honeypots/stats:
+    get:
+      description: "How well the honeypot hosts of this instance work in the range: per honeypot and in total the hits, the distinct addresses caught, the addresses blocked because of a honeypot, how many of them had sent requests to real hosts before the block, the refused requests to real hosts after the block (requests saved), the first hit after the host was created and the top 5 countries; plus the same block numbers for copies of other instances' honeypot blocks and the addresses as hashes for a fleet view that counts each address once. Raw request rows only: a range that starts before the raw retention reads from its start (partial). Needs logs:read and analytics:read on all resources; 503 analytics_unavailable without analytics storage."
+      operationId: get-honeypot-stats
+      parameters:
+        - description: "Range ending now: 24h and 7d in hour buckets, 30d in day buckets (UTC)"
+          explode: false
+          in: query
+          name: range
+          schema:
+            default: 24h
+            description: "Range ending now: 24h and 7d in hour buckets, 30d in day buckets (UTC)"
+            enum:
+              - 24h
+              - 7d
+              - 30d
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HoneypotStatsOutputBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+          description: Error
+      security:
+        - bearer: []
+        - session: []
+      summary: Get the honeypot statistics
+      tags:
+        - threats
   /api/v1/hosts:
     get:
       description: API tokens only see hosts they have a hosts:read grant for.

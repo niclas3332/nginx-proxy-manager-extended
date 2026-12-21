@@ -201,6 +201,7 @@ var catalog = []catalogEntry{
 	{op: "check-ip-block"},
 	{op: "get-threats"},
 	{op: "get-threat-address"},
+	{op: "get-honeypot-stats"},
 	{op: "list-scanner-allow-list"},
 	{op: "add-scanner-allow-entry"},
 	{op: "remove-scanner-allow-entry"},

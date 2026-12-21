@@ -78,6 +78,7 @@ var LiveOps = []LiveOp{
 	{ID: "get-threats", Path: "/api/v1/threats", Timeout: liveAnalyticsTimeout},
 	{ID: "list-threat-addresses", Path: "/api/v1/threats/addresses", Timeout: liveAnalyticsTimeout},
 	{ID: "get-threat-address", Path: "/api/v1/threats/addresses/{ip}", Timeout: liveAnalyticsTimeout},
+	{ID: "get-honeypot-stats", Path: "/api/v1/honeypots/stats", Timeout: liveAnalyticsTimeout, TTL: time.Minute},
 	{ID: "nginx-status", Path: "/api/v1/nginx/status", Timeout: liveTimeout},
 	{ID: "list-analytics-segments", Path: "/api/v1/analytics/segments", Timeout: liveTimeout},
 	// The settings of every instance (Settings under All); these GETs never return a secret, only whether one is set.

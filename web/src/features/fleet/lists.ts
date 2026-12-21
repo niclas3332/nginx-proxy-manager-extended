@@ -87,6 +87,7 @@ const livePaths = {
   "get-threats": "/api/v1/threats",
   "list-threat-addresses": "/api/v1/threats/addresses",
   "get-threat-address": "/api/v1/threats/addresses/{ip}",
+  "get-honeypot-stats": "/api/v1/honeypots/stats",
   "nginx-status": "/api/v1/nginx/status",
   "list-analytics-segments": "/api/v1/analytics/segments",
   "get-admin-port-settings": "/api/v1/settings/admin-port",
