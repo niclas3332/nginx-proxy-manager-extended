@@ -6,10 +6,12 @@
 //   <DataTableToolbar table={table} label="Search blocks"><PerInstanceToggle grouping={g} /></DataTableToolbar>
 //   …<TD><InstancesCell entry={e} total={g.total} /></TD>
 import { useId, useState } from "react";
+import { Link } from "react-router";
 import { Badge } from "../../components/ui/badge";
 import { Switch } from "../../components/ui/switch";
 import type { FilterDef, GroupDef } from "../../lib/dataTable";
 import { answeredInstances, groupByFleet, instanceKeys, instancesLabel, instanceTotal, type FleetEntry } from "./fleetGroup";
+import type { InstanceRef } from "./context";
 import { useFleetInstances, type ListInstance, type Tagged } from "./lists";
 
 export type { FleetEntry } from "./fleetGroup";
@@ -72,17 +74,13 @@ export function PerInstanceToggle<T>({ grouping }: { grouping: FleetGrouping<T> 
   );
 }
 
-/** Instance cell of a fleet-grouped row: the instance's name, "All instances", or "2 of 4" with the names below. */
-export function InstancesCell({ entry, total }: { entry: Pick<FleetEntry<unknown>, "instances" | "all">; total: number }) {
+/**
+ * Instance cell of a fleet-grouped row: the instance's name, "All instances", or "2 of 4" with the names below.
+ * href = link of one instance's copy (its detail page): the names become links, so each copy can be opened and edited.
+ */
+export function InstancesCell({ entry, total, href }: { entry: Pick<FleetEntry<unknown>, "instances" | "all">; total: number; href?: (ref: InstanceRef) => string }) {
   const label = instancesLabel(entry, total);
   const names = entry.instances.map((i) => i.name).join(", ");
-  if (entry.all) {
-    return (
-      <Badge tone="accent" title={names}>
-        {label}
-      </Badge>
-    );
-  }
   if (entry.instances.length === 1) {
     return (
       <span className="block truncate text-[13px]" title={names}>
@@ -92,9 +90,20 @@ export function InstancesCell({ entry, total }: { entry: Pick<FleetEntry<unknown
   }
   return (
     <span className="block text-[13px]">
-      <Badge title={names}>{label}</Badge>
-      <span className="mt-0.5 block truncate text-xs text-muted" title={names}>
-        {names}
+      <Badge tone={entry.all ? "accent" : "neutral"} title={names}>
+        {label}
+      </Badge>
+      <span className="mt-0.5 block text-xs text-muted">
+        {href
+          ? entry.instances.map((i, n) => (
+              <span key={i.ref ?? "local"}>
+                {n > 0 && ", "}
+                <Link to={href(i.ref)} className="relative z-10 hover:text-ink hover:underline">
+                  {i.name}
+                </Link>
+              </span>
+            ))
+          : names}
       </span>
     </span>
   );
