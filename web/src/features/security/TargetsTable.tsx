@@ -2,10 +2,12 @@ import { ExternalLink } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 import { Badge } from "../../components/ui/badge";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { cn } from "../../lib/cn";
 import { formatDateTime, formatNumber, formatRelative } from "../../lib/format";
 import { InstanceProvider, instancePath } from "../fleet/instance";
+import { instanceFilterOf, instanceGroupOf } from "../fleet/FleetGrouping";
 import type { Tagged } from "../fleet/lists";
 import type { SecurityTarget } from "./api";
 import { PackagesDialog } from "./PackagesDialog";
@@ -47,21 +49,48 @@ export function TargetsTable({
 }) {
   const [packages, setPackages] = useState<Tagged<SecurityTarget> | null>(null);
   const sel = parseTarget(selected);
+  const worst = (t: SecurityTarget) => severities.map((s) => String(t.counts[s]).padStart(8, "0")).join("");
+  const table = useDataTable(targets, {
+    search: (t) => [targetLabel(t.name, t.preview), t.version_label, (t.lockfiles ?? []).map((l) => l.path), showInstance ? t._instanceName : null],
+    filters: [
+      { key: "kind", label: "Kind", value: (t) => t.kind, labelOf: (k) => (k === "app" ? "App" : "Site"), kind: "chips" },
+      { key: "status", label: "Status", value: (t) => t.status, labelOf: (s) => statusText({ status: s, last_error: "" }) },
+      { key: "findings", label: "Findings", value: (t) => (severities.some((s) => t.counts[s] > 0) ? "open" : "none"), options: [{ value: "open", label: "Has open findings" }, { value: "none", label: "None" }] },
+      ...(showInstance ? [instanceFilterOf(targets)] : []),
+    ],
+    sorts: {
+      target: (t) => targetLabel(t.name, t.preview),
+      instance: (t) => t._instanceName,
+      findings: { value: worst, desc: true },
+      status: (t) => statusText(t),
+    },
+    groups: [
+      { key: "status", label: "Group by status", value: (t) => statusText({ status: t.status, last_error: "" }) },
+      { key: "kind", label: "Group by kind", value: (t) => (t.kind === "app" ? "Apps" : "Sites") },
+      ...(showInstance ? [instanceGroupOf<SecurityTarget>()] : []),
+    ],
+    url: "t.",
+  });
   return (
     <>
+      <DataTableToolbar table={table} label="Search sites and apps" placeholder="Search name, version or lockfile" />
+      {table.empty ? <NoMatch table={table} what="sites or apps" /> : (
       <Table>
         <THead>
           <tr>
-            <TH>Target</TH>
-            {showInstance && <TH>Instance</TH>}
+            <SortTH table={table} sortKey="target">Target</SortTH>
+            {showInstance && <SortTH table={table} sortKey="instance">Instance</SortTH>}
             <TH className="hidden sm:table-cell">Live version</TH>
             <TH>Lockfiles</TH>
-            <TH>Open findings</TH>
-            <TH>Status</TH>
+            <SortTH table={table} sortKey="findings">Open findings</SortTH>
+            <SortTH table={table} sortKey="status">Status</SortTH>
           </tr>
         </THead>
         <TBody>
-          {targets.map((t) => {
+          <DataTableRows
+            table={table}
+            colSpan={5 + (showInstance ? 1 : 0)}
+            row={(t) => {
             // A preview row selects its site or app (with "Include previews" the findings list covers the previews then).
             const value = targetParam(t._instance, t.kind, t.id, showInstance);
             const lockfiles = t.lockfiles ?? [];
@@ -138,9 +167,11 @@ export function TargetsTable({
                 </TD>
               </TR>
             );
-          })}
+            }}
+          />
         </TBody>
       </Table>
+      )}
       {packages && (
         <InstanceProvider value={packages._instance}>
           <PackagesDialog target={{ kind: packages.kind as "site" | "app", id: packages.id, name: packages.name, preview: packages.preview }} onClose={() => setPackages(null)} />

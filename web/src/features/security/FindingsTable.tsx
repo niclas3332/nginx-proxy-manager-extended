@@ -1,36 +1,69 @@
 import { useState } from "react";
 import { Badge } from "../../components/ui/badge";
+import { DataTableRows, DataTableToolbar, NoMatch, SortTH, useDataTable } from "../../components/ui/data-table";
 import { Table, TBody, TD, TH, THead, TR } from "../../components/ui/table";
 import { formatDateTime, formatRelative } from "../../lib/format";
 import { InstanceProvider } from "../fleet/instance";
+import { instanceFilterOf, instanceGroupOf } from "../fleet/FleetGrouping";
 import type { Tagged } from "../fleet/lists";
 import type { SecurityFinding } from "./api";
 import { FindingDialog } from "./FindingDialog";
-import { targetLabel, usageHint } from "./model";
-import { SeverityBadge } from "./SeverityBadge";
+import { asSeverity, severityRank, targetLabel, usageHint } from "./model";
+import { SeverityBadge, severityLabel } from "./SeverityBadge";
 
 /** The CVE alias shown next to a GHSA/MAL ID (the first one that starts with CVE-). */
 const cveAlias = (f: SecurityFinding) => (f.aliases ?? []).find((a) => a.startsWith("CVE-"));
 
-/** Findings, worst first; the vulnerability ID opens the details. */
+const targetText = (f: SecurityFinding) => (f.target.name ? targetLabel(f.target.name, f.preview) : "deleted");
+
+/**
+ * Findings, worst first; the vulnerability ID opens the details. The filters above the table ask the server (package
+ * search included); sorting and grouping work on the loaded findings.
+ */
 export function FindingsTable({ findings, showInstance }: { findings: Tagged<SecurityFinding>[]; showInstance: boolean }) {
   const [open, setOpen] = useState<{ id: string; instance: Tagged<SecurityFinding>["_instance"] } | null>(null);
+  const table = useDataTable(findings, {
+    filters: [
+      { key: "fix", label: "Fix", value: (f) => (f.fixed_version ? "fix" : "none"), options: [{ value: "fix", label: "Fix available" }, { value: "none", label: "No fix yet" }] },
+      ...(showInstance ? [instanceFilterOf(findings)] : []),
+    ],
+    sorts: {
+      severity: (f) => severityRank(asSeverity(f.severity)),
+      package: (f) => f.package,
+      vuln: (f) => f.vulnerability_id,
+      seen: { value: (f) => Date.parse(f.first_seen_at), desc: true },
+      target: targetText,
+      instance: (f) => f._instanceName,
+    },
+    groups: [
+      { key: "package", label: "Group by package", value: (f) => f.package },
+      { key: "target", label: "Group by target", value: targetText },
+      { key: "severity", label: "Group by severity", value: (f) => ({ key: String(severityRank(asSeverity(f.severity))), name: severityLabel(asSeverity(f.severity)) }) },
+      ...(showInstance ? [instanceGroupOf<SecurityFinding>()] : []),
+    ],
+    url: "f.",
+  });
   return (
     <>
+      <DataTableToolbar table={table} label="Search findings" />
+      {table.empty ? <NoMatch table={table} what="findings" /> : (
       <Table>
         <THead>
           <tr>
-            <TH>Severity</TH>
-            <TH>Package</TH>
-            <TH>Vulnerability</TH>
+            <SortTH table={table} sortKey="severity">Severity</SortTH>
+            <SortTH table={table} sortKey="package">Package</SortTH>
+            <SortTH table={table} sortKey="vuln">Vulnerability</SortTH>
             <TH className="hidden lg:table-cell">Fixed in</TH>
-            <TH className="hidden md:table-cell">First seen</TH>
-            <TH className="hidden sm:table-cell">Target</TH>
-            {showInstance && <TH className="hidden sm:table-cell">Instance</TH>}
+            <SortTH table={table} sortKey="seen" className="hidden md:table-cell">First seen</SortTH>
+            <SortTH table={table} sortKey="target" className="hidden sm:table-cell">Target</SortTH>
+            {showInstance && <SortTH table={table} sortKey="instance" className="hidden sm:table-cell">Instance</SortTH>}
           </tr>
         </THead>
         <TBody>
-          {findings.map((f) => {
+          <DataTableRows
+            table={table}
+            colSpan={6 + (showInstance ? 1 : 0)}
+            row={(f) => {
             const cve = cveAlias(f);
             return (
               <TR key={`${f._instance ?? "local"}:${f.id}`} className={f.resolved_at ? "opacity-70" : undefined}>
@@ -70,9 +103,11 @@ export function FindingsTable({ findings, showInstance }: { findings: Tagged<Sec
                 {showInstance && <TD className="hidden max-w-32 align-top text-[13px] sm:table-cell">{f._instanceName}</TD>}
               </TR>
             );
-          })}
+            }}
+          />
         </TBody>
       </Table>
+      )}
       {open && (
         <InstanceProvider value={open.instance}>
           <FindingDialog id={open.id} onClose={() => setOpen(null)} />
