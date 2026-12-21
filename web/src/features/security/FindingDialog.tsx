@@ -1,13 +1,17 @@
 import { ExternalLink } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { Link } from "react-router";
 import { QueryState } from "../../components/QueryState";
 import { Badge } from "../../components/ui/badge";
 import { Dialog, DialogContent } from "../../components/ui/dialog";
 import { Skeleton } from "../../components/ui/skeleton";
 import { formatDateTime } from "../../lib/format";
+import { useInstancePath } from "../fleet/instance";
 import { useSecurityFinding } from "./api";
 import { fixHint, safeLink, targetLabel, usageHint } from "./model";
+import { PackagesDialog } from "./PackagesDialog";
 import { SeverityBadge } from "./SeverityBadge";
+import { targetPath } from "./TargetsTable";
 
 function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -34,6 +38,9 @@ function Ref({ url, label }: { url: string; label?: string }) {
 /** One finding: summary, details (plain text), the fix, installed versions, lockfiles, aliases and references. */
 export function FindingDialog({ id, onClose }: { id: string; onClose: () => void }) {
   const finding = useSecurityFinding(id);
+  // The packages of the finding's target, in place; the dialog runs on the finding's instance.
+  const [packages, setPackages] = useState(false);
+  const path = useInstancePath();
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent wide title={finding.data ? finding.data.finding.vulnerability_id : "Vulnerability"} description={finding.data?.finding.summary}>
@@ -57,6 +64,22 @@ export function FindingDialog({ id, onClose }: { id: string; onClose: () => void
                 </Row>
                 <Row label="Target">
                   {f.target.name ? targetLabel(f.target.name, f.preview) : "deleted"} <span className="text-muted">({f.target.kind})</span>
+                  {f.target.name && (f.target.kind === "site" || f.target.kind === "app") && (
+                    <span className="ml-2 inline-flex flex-wrap gap-x-3">
+                      <button type="button" className="text-[13px] font-medium text-accent hover:underline" onClick={() => setPackages(true)}>
+                        Show its packages
+                      </button>
+                      <Link to={path(targetPath(f.target))} className="text-[13px] font-medium text-accent hover:underline">
+                        Open {f.target.kind}
+                      </Link>
+                    </span>
+                  )}
+                  {packages && (f.target.kind === "site" || f.target.kind === "app") && (
+                    <PackagesDialog
+                      target={{ kind: f.target.kind, id: f.target.id, name: f.target.name, preview: f.preview ?? "" }}
+                      onClose={() => setPackages(false)}
+                    />
+                  )}
                 </Row>
                 <Row label="Usage">
                   {usageHint(f.usage) ?? "Unknown"} <span className="text-muted">(a hint from the import check, not proof)</span>
