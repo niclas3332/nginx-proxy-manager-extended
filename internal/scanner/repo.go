@@ -21,7 +21,7 @@ import (
 const (
 	pruneChunk   = 5000
 	maxListLimit = 500
-	blockCols    = "id, ip, reason, note, patterns_json, host_ids_json, hits, created_at, created_by, expires_at, released_at, released_by"
+	blockCols    = "id, ip, reason, note, patterns_json, host_ids_json, hits, created_at, created_by, expires_at, released_at, released_by, origin_json"
 )
 
 // Block is one blocked address (table scanner_blocks).
@@ -40,6 +40,44 @@ type Block struct {
 	// Net is the blocked range of a range block (a manual CIDR or the /64 of an IPv6 auto block); invalid for a
 	// single address. IP is then the first address of the range.
 	Net netip.Prefix
+	// Origin is the instance that made the fleet block of a fleet copy (nil: an own block, or a copy made before the
+	// origin was carried).
+	Origin *BlockOrigin
+}
+
+// BlockOrigin is the instance that made a fleet block, as the fleet controller knows it: InstanceID is the
+// controller's ID of the instance ("local" = the controller itself, "" = only the name is known), BlockedAt is when
+// the controller stored the fleet block.
+type BlockOrigin struct {
+	InstanceID, InstanceName string
+	BlockedAt                time.Time
+}
+
+type originJSON struct {
+	InstanceID   string `json:"instance_id"`
+	InstanceName string `json:"instance_name"`
+	BlockedAt    int64  `json:"blocked_at"`
+}
+
+// originText is the stored form of o (empty for nil).
+func originText(o *BlockOrigin) string {
+	if o == nil {
+		return ""
+	}
+	b, _ := json.Marshal(originJSON{InstanceID: o.InstanceID, InstanceName: o.InstanceName, BlockedAt: toMillis(o.BlockedAt)}) // always marshals
+	return string(b)
+}
+
+// parseOrigin reads the stored form (empty = nil).
+func parseOrigin(s string) (*BlockOrigin, error) {
+	if s == "" {
+		return nil, nil
+	}
+	var o originJSON
+	if err := json.Unmarshal([]byte(s), &o); err != nil {
+		return nil, err
+	}
+	return &BlockOrigin{InstanceID: o.InstanceID, InstanceName: o.InstanceName, BlockedAt: fromMillis(o.BlockedAt)}, nil
 }
 
 // Target is the stored form of the blocked addresses: the address, or the range in CIDR notation.
@@ -109,17 +147,17 @@ func (r *Repo) Insert(ctx context.Context, q hosts.DBTX, b *Block) error {
 	if b.CreatedAt.IsZero() {
 		b.CreatedAt = fromMillis(r.now().UnixMilli())
 	}
-	_, err := q.ExecContext(ctx, r.s.Rebind("INSERT INTO scanner_blocks ("+blockCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+	_, err := q.ExecContext(ctx, r.s.Rebind("INSERT INTO scanner_blocks ("+blockCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
 		b.ID, b.Target(), b.Reason, b.Note, jsonList(b.Patterns), jsonList(b.HostIDs), b.Hits,
-		b.CreatedAt.UnixMilli(), b.CreatedBy, toMillis(b.ExpiresAt), toMillis(b.ReleasedAt), b.ReleasedBy)
+		b.CreatedAt.UnixMilli(), b.CreatedBy, toMillis(b.ExpiresAt), toMillis(b.ReleasedAt), b.ReleasedBy, originText(b.Origin))
 	return err
 }
 
-// Update writes reason, note, patterns, host IDs, hits, created_by and expires_at of b.
+// Update writes reason, note, patterns, host IDs, hits, created_by, expires_at and origin of b.
 func (r *Repo) Update(ctx context.Context, q hosts.DBTX, b Block) error {
 	res, err := q.ExecContext(ctx, r.s.Rebind("UPDATE scanner_blocks SET reason = ?, note = ?, patterns_json = ?, host_ids_json = ?, hits = ?, "+
-		"created_by = ?, expires_at = ? WHERE id = ?"),
-		b.Reason, b.Note, jsonList(b.Patterns), jsonList(b.HostIDs), b.Hits, b.CreatedBy, toMillis(b.ExpiresAt), b.ID)
+		"created_by = ?, expires_at = ?, origin_json = ? WHERE id = ?"),
+		b.Reason, b.Note, jsonList(b.Patterns), jsonList(b.HostIDs), b.Hits, b.CreatedBy, toMillis(b.ExpiresAt), originText(b.Origin), b.ID)
 	return affected(res, err)
 }
 
@@ -128,9 +166,9 @@ func (r *Repo) Update(ctx context.Context, q hosts.DBTX, b Block) error {
 // copy keeps the ID of the fleet block.
 func (r *Repo) Reactivate(ctx context.Context, q hosts.DBTX, b Block) error {
 	res, err := q.ExecContext(ctx, r.s.Rebind("UPDATE scanner_blocks SET ip = ?, reason = ?, note = ?, patterns_json = ?, host_ids_json = ?, "+
-		"hits = ?, created_at = ?, created_by = ?, expires_at = ?, released_at = 0, released_by = '' WHERE id = ?"),
+		"hits = ?, created_at = ?, created_by = ?, expires_at = ?, origin_json = ?, released_at = 0, released_by = '' WHERE id = ?"),
 		b.Target(), b.Reason, b.Note, jsonList(b.Patterns), jsonList(b.HostIDs), b.Hits, b.CreatedAt.UnixMilli(), b.CreatedBy,
-		toMillis(b.ExpiresAt), b.ID)
+		toMillis(b.ExpiresAt), originText(b.Origin), b.ID)
 	return affected(res, err)
 }
 
@@ -263,10 +301,10 @@ func (r *Repo) query(ctx context.Context, q hosts.DBTX, query string, args ...an
 	for rows.Next() {
 		var (
 			b                          Block
-			ip, patterns, hostIDs      string
+			ip, patterns, hostIDs, org string
 			created, expires, released int64
 		)
-		if err := rows.Scan(&b.ID, &ip, &b.Reason, &b.Note, &patterns, &hostIDs, &b.Hits, &created, &b.CreatedBy, &expires, &released, &b.ReleasedBy); err != nil {
+		if err := rows.Scan(&b.ID, &ip, &b.Reason, &b.Note, &patterns, &hostIDs, &b.Hits, &created, &b.CreatedBy, &expires, &released, &b.ReleasedBy, &org); err != nil {
 			return nil, err
 		}
 		if strings.Contains(ip, "/") {
@@ -279,6 +317,9 @@ func (r *Repo) query(ctx context.Context, q hosts.DBTX, query string, args ...an
 		}
 		if err := errors.Join(json.Unmarshal([]byte(patterns), &b.Patterns), json.Unmarshal([]byte(hostIDs), &b.HostIDs)); err != nil {
 			return nil, fmt.Errorf("scanner block %s: %w", b.ID, err)
+		}
+		if b.Origin, err = parseOrigin(org); err != nil {
+			return nil, fmt.Errorf("scanner block %s: origin: %w", b.ID, err)
 		}
 		b.CreatedAt, b.ExpiresAt, b.ReleasedAt = fromMillis(created), fromMillis(expires), fromMillis(released)
 		out = append(out, b)

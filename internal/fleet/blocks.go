@@ -60,39 +60,58 @@ var (
 // SharedBlock is one fleet block as the controller shares it. Blocks carry no secret, so the hash is the decimal end
 // of the block (unix ms, 0 = until unblocked) and not keyed.
 type SharedBlock struct {
-	ID        string   `json:"id"`
-	Target    string   `json:"target"`
-	Rule      string   `json:"rule"`
-	Note      string   `json:"note,omitempty"`
-	Patterns  []string `json:"patterns,omitempty"`
-	Source    string   `json:"source,omitempty"`
-	CreatedAt int64    `json:"created_at"`
-	ExpiresAt int64    `json:"expires_at"`
-	Hash      string   `json:"hash"`
+	ID       string   `json:"id"`
+	Target   string   `json:"target"`
+	Rule     string   `json:"rule"`
+	Note     string   `json:"note,omitempty"`
+	Patterns []string `json:"patterns,omitempty"`
+	Source   string   `json:"source,omitempty"`
+	// SourceID is the controller's ID of the source instance ("local" = the controller); empty for a block an admin
+	// made and for blocks stored before this field (older controllers send none).
+	SourceID  string `json:"source_id,omitempty"`
+	CreatedAt int64  `json:"created_at"`
+	ExpiresAt int64  `json:"expires_at"`
+	Hash      string `json:"hash"`
 }
 
 // FleetBlockInput is a new fleet block: the address or range (scanner.ParseTarget), the rule (manual or the rule of a
-// reported block), a note, the instance that reported it (empty for a block an admin made), its patterns and its end
-// (zero = until unblocked).
+// reported block), a note, the instance that reported it (Source its name, SourceID its instance ID or LocalLiveID for
+// the controller; both empty for a block an admin made), its patterns and its end (zero = until unblocked).
 type FleetBlockInput struct {
-	Target, Rule, Note, Source string
-	Patterns                   []string
-	Until                      time.Time
+	Target, Rule, Note, Source, SourceID string
+	Patterns                             []string
+	Until                                time.Time
 }
 
 // sharedBlock is the shared form of b.
 func sharedBlock(b fleetstore.FleetBlock) SharedBlock {
 	return SharedBlock{ID: b.ID, Target: b.Target, Rule: b.Rule, Note: b.Note, Patterns: slices.Clone(b.Patterns), Source: b.Source,
-		CreatedAt: b.CreatedAt, ExpiresAt: b.ExpiresAt, Hash: strconv.FormatInt(b.ExpiresAt, 10)}
+		SourceID: b.SourceID, CreatedAt: b.CreatedAt, ExpiresAt: b.ExpiresAt, Hash: strconv.FormatInt(b.ExpiresAt, 10)}
 }
 
-// copyOf is the scanner copy of a shared block.
-func copyOf(b SharedBlock) scanner.FleetBlockCopy {
-	c := scanner.FleetBlockCopy{ID: b.ID, Target: b.Target, Rule: b.Rule, Note: b.Note, Patterns: slices.Clone(b.Patterns)}
+// copyOf is the scanner copy of a shared block; controller is the controller's name (the origin of a block an admin
+// made).
+func copyOf(b SharedBlock, controller string) scanner.FleetBlockCopy {
+	c := scanner.FleetBlockCopy{ID: b.ID, Target: b.Target, Rule: b.Rule, Note: b.Note, Patterns: slices.Clone(b.Patterns),
+		Origin: BlockOrigin(b.Source, b.SourceID, b.CreatedAt, controller)}
 	if b.ExpiresAt > 0 {
 		c.ExpiresAt = time.UnixMilli(b.ExpiresAt).UTC()
 	}
 	return c
+}
+
+// BlockOrigin is the instance that made a fleet block (source, sourceID and createdAt of the fleet block; controller
+// is the controller's name): a block an admin made (no source) comes from the controller (LocalLiveID); a block of an
+// older controller without a source ID carries only the name.
+func BlockOrigin(source, sourceID string, createdAt int64, controller string) *scanner.BlockOrigin {
+	o := &scanner.BlockOrigin{InstanceID: sourceID, InstanceName: source}
+	if source == "" {
+		o.InstanceID, o.InstanceName = LocalLiveID, controller
+	}
+	if createdAt > 0 {
+		o.BlockedAt = time.UnixMilli(createdAt).UTC()
+	}
+	return o
 }
 
 // cleanText cuts s to maxBlockText runes of valid text without NUL.
@@ -234,7 +253,7 @@ func (s *Service) CreateFleetBlock(ctx context.Context, actor authz.Principal, i
 		return fleetstore.FleetBlock{}, false, err
 	}
 	b := fleetstore.FleetBlock{ID: id.String(), Target: target, Rule: in.Rule, Note: in.Note, Source: cleanText(in.Source),
-		CreatedBy: cleanText(actorLabel(actor)), CreatedAt: now.UnixMilli()}
+		SourceID: in.SourceID, CreatedBy: cleanText(actorLabel(actor)), CreatedAt: now.UnixMilli()}
 	for _, p := range in.Patterns {
 		if len(b.Patterns) == maxBlockPatterns {
 			break
@@ -247,7 +266,7 @@ func (s *Service) CreateFleetBlock(ctx context.Context, actor authz.Principal, i
 	if err := s.o.Repo.InsertFleetBlock(ctx, b); err != nil {
 		return fleetstore.FleetBlock{}, false, err
 	}
-	s.applyHere(ctx, []scanner.FleetBlockCopy{copyOf(sharedBlock(b))}, nil)
+	s.applyHere(ctx, []scanner.FleetBlockCopy{copyOf(sharedBlock(b), s.Name(ctx))}, nil)
 	s.SharesChanged()
 	s.blockAudit(ctx, actor, "scanner.fleet_block_created", b.ID, map[string]any{
 		"target": b.Target, "rule": b.Rule, "source": b.Source, "expires_at": b.ExpiresAt,
@@ -370,7 +389,7 @@ func (s *Service) acceptLocal(ctx context.Context, q queuedReport) {
 		}
 		q.r.ExpiresInMS = left
 	}
-	s.acceptReports(ctx, s.Name(ctx), []scanner.BlockReport{q.r}, s.o.Now())
+	s.acceptReports(ctx, LocalLiveID, s.Name(ctx), []scanner.BlockReport{q.r}, s.o.Now())
 }
 
 // acceptBlocks is the controller's handler of a blocks notice of an instance (ControllerOptions.Blocks is set to it).
@@ -385,7 +404,7 @@ func (s *Service) acceptBlocks(ctx context.Context, instanceID string, reports [
 	if !s.takesBlocks(ctx, instanceID) {
 		return
 	}
-	s.acceptReports(ctx, inst.Name, reports, received)
+	s.acceptReports(ctx, instanceID, inst.Name, reports, received)
 }
 
 // takesBlocks reports whether reports of the instance may become fleet blocks: the fleet_blocks share includes it
@@ -409,11 +428,12 @@ func (s *Service) takesBlocks(ctx context.Context, instanceID string) bool {
 	})
 }
 
-// acceptReports makes a fleet block of every valid report (Ruling R3): the source is the instance name, the end is
+// acceptReports makes a fleet block of every valid report (Ruling R3): the source is the instance (sourceID its ID,
+// LocalLiveID for the controller; source its name), the end is
 // received + the time left (at most 30 days; none for a Forever report of a honeypot). Reports of an unknown rule
 // (a rule ID or honeypot:<domain>), a bad target or without time left are dropped; a never-blocked target is skipped
 // quietly.
-func (s *Service) acceptReports(ctx context.Context, source string, reports []scanner.BlockReport, received time.Time) {
+func (s *Service) acceptReports(ctx context.Context, sourceID, source string, reports []scanner.BlockReport, received time.Time) {
 	for _, r := range reports {
 		if !slices.Contains(scanner.RuleIDs, r.Rule) && !scanner.IsHoneypotRule(r.Rule) {
 			continue
@@ -424,7 +444,7 @@ func (s *Service) acceptReports(ctx context.Context, source string, reports []sc
 		if _, _, err := scanner.ParseTarget(r.Target); err != nil {
 			continue
 		}
-		in := FleetBlockInput{Target: r.Target, Rule: r.Rule, Source: source, Patterns: r.Patterns}
+		in := FleetBlockInput{Target: r.Target, Rule: r.Rule, Source: source, SourceID: sourceID, Patterns: r.Patterns}
 		if !r.Forever {
 			in.Until = received.Add(time.Duration(min(r.ExpiresInMS, maxReportMS)) * time.Millisecond)
 		}
@@ -749,8 +769,14 @@ func (a *ShareApplier) applyBlocks(ctx context.Context, blocks []SharedBlock, de
 			bad++
 			continue
 		}
-		c := copyOf(b)
+		c := copyOf(b, name)
 		c.Note = cleanText(c.Note)
+		if c.Origin != nil {
+			c.Origin.InstanceName = cleanText(c.Origin.InstanceName)
+			if len(c.Origin.InstanceID) > 64 {
+				c.Origin.InstanceID = ""
+			}
+		}
 		for i := range c.Patterns {
 			c.Patterns[i] = cleanText(c.Patterns[i])
 		}

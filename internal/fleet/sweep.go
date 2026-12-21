@@ -146,6 +146,6 @@ type sweepBlocker struct{ s *Service }
 
 func (b sweepBlocker) CreateFleetBlock(ctx context.Context, actor authz.Principal, in scanner.FleetBlockRequest) error {
 	_, _, err := b.s.CreateFleetBlock(ctx, actor, FleetBlockInput{Target: in.Target, Rule: in.Rule, Source: b.s.Name(ctx),
-		Patterns: in.Patterns, Until: in.Until})
+		SourceID: LocalLiveID, Patterns: in.Patterns, Until: in.Until})
 	return err
 }

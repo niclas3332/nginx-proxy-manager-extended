@@ -25,11 +25,12 @@ const (
 // IsFleetReason reports whether reason is the reason of a fleet copy (fleet:<…>).
 func IsFleetReason(reason string) bool { return strings.HasPrefix(reason, ReasonFleetPrefix) }
 
-// FleetBlockCopy is one fleet block as an instance applies it.
+// FleetBlockCopy is one fleet block as an instance applies it. Origin (nil = not known) is stored on the copy.
 type FleetBlockCopy struct {
 	ID, Target, Rule, Note string
 	Patterns               []string
 	ExpiresAt              time.Time // zero = until unblocked
+	Origin                 *BlockOrigin
 }
 
 // BlockReport is an automatic block of this instance as the fleet controller gets it (notice blocks): the blocked
@@ -187,6 +188,10 @@ func (s *Service) ApplyFleetBlocks(ctx context.Context, upserts []FleetBlockCopy
 		s.mu.Unlock()
 		b := Block{ID: u.ID, IP: addr, Net: net, Reason: ReasonFleetPrefix + u.Rule, Note: u.Note, Patterns: slices.Clone(u.Patterns),
 			HostIDs: []string{}, CreatedAt: now, CreatedBy: by, ExpiresAt: u.ExpiresAt}
+		if u.Origin != nil {
+			o := *u.Origin
+			b.Origin = &o
+		}
 		if b.Patterns == nil {
 			b.Patterns = []string{}
 		}

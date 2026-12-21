@@ -21,6 +21,7 @@ import { AllowAddressDialog } from "../scanner/AllowDialog";
 import { BlockDialog } from "../scanner/BlockDialog";
 import { invalidateBlockState } from "../scanner/invalidateBlockState";
 import { BlockEvidence } from "./BlockEvidence";
+import { originAt, originRef, originText, type OriginFleet } from "./fleetOrigin";
 import { blockReasonLabel } from "./labels";
 import type { MergedProfile, ProfileBlock } from "./merge";
 
@@ -34,12 +35,14 @@ type UnblockRow = { kind: "instance"; blocks: ScannerBlock[]; decisions: Decisio
 const refKey = (r: InstanceRef) => r ?? "local";
 
 /**
- * The instance a block was made on: a scanner block on its own instance; a fleet copy on the instance that holds the
- * same address as its own (non-fleet) block made within 2 minutes of it (the instance that reported it); else
- * undefined (All: a fleet block an admin made, or the origin is not known).
+ * The instance a block was made on: a scanner block on its own instance; a fleet copy on its origin (the instance that
+ * made the fleet block; All for a block an admin made, whose address may have hit any instance). A copy made before
+ * npme carried the origin: the instance that holds the same address as its own (non-fleet) block made within 2
+ * minutes of it; else undefined (All).
  */
-export function blockOrigin(blocks: readonly ProfileBlock[], b: ProfileBlock): InstanceRef | undefined {
+export function blockOrigin(blocks: readonly ProfileBlock[], b: ProfileBlock, fleet?: OriginFleet): InstanceRef | undefined {
   if (b.kind !== "fleet") return b.instance;
+  if (b.origin && fleet) return b.reason === "fleet:manual" ? undefined : originRef(b.origin, fleet);
   const own = blocks.find((x) => x.kind !== "fleet" && x.target === b.target && Math.abs(x.created_at - b.created_at) <= 120_000);
   return own ? own.instance : undefined;
 }
@@ -51,14 +54,14 @@ export function explainedBlock(blocks: readonly ProfileBlock[], ip: string): Pro
   return list.find((b) => b.active) ?? list[0];
 }
 
-function stateOf(c: Check): { text: string; tone: "danger" | "warn" | "ok" | "neutral" } {
+function stateOf(c: Check, fleet: OriginFleet): { text: string; tone: "danger" | "warn" | "ok" | "neutral" } {
   if (c.never_blocked) return { text: "Never blocked (allow list or protected)", tone: "ok" };
   const local = (c.scanner ?? []).filter((b) => !b.fleet);
-  const fleet = (c.scanner ?? []).filter((b) => b.fleet);
+  const copies = (c.scanner ?? []).filter((b) => b.fleet);
   const ban = (c.crowdsec ?? []).filter((d) => d.applied && d.type === "ban");
   const parts = [
     ...local.map((b) => `Blocked: ${blockReasonLabel(b.reason) || "manual"}`),
-    ...fleet.map((b) => `Fleet block: ${blockReasonLabel(b.reason)}`),
+    ...copies.map((b) => (b.origin ? `${originText(b.origin, fleet)}: ${blockReasonLabel(b.reason)}` : `Fleet block: ${blockReasonLabel(b.reason)}`)),
     ...ban.map((d) => `CrowdSec ban${d.scenario ? ` (${scenarioLabel(d.scenario)})` : ""}`),
   ];
   if (parts.length > 0) return { text: parts.join(" · "), tone: "danger" };
@@ -117,7 +120,9 @@ export function BlockStatePanel({ ip, selection, p }: { ip: string; selection: S
 
   const touched = rows.map((c) => c._instance);
   const block = p ? explainedBlock(p.blocks, ip) : undefined;
-  const origin = block && p ? blockOrigin(p.blocks, block) : undefined;
+  const origin = block && p ? blockOrigin(p.blocks, block, fleet) : undefined;
+  // a fleet copy: its origin's block start (the copy itself starts when this instance took it)
+  const at = block ? (block.kind === "fleet" && originAt(block.origin)) || block.created_at : 0;
 
   return (
     <Card>
@@ -154,7 +159,7 @@ export function BlockStatePanel({ ip, selection, p }: { ip: string; selection: S
             </THead>
             <TBody>
               {rows.map((c) => {
-                const s = stateOf(c);
+                const s = stateOf(c, fleet);
                 return (
                   <TR key={refKey(c._instance)}>
                     {several && <TD className="max-w-40 truncate text-[13px]">{c._instanceName}</TD>}
@@ -183,11 +188,11 @@ export function BlockStatePanel({ ip, selection, p }: { ip: string; selection: S
             <h3 className="text-sm font-medium">
               Why it was blocked
               <span className="ml-2 font-normal text-muted">
-                {blockReasonLabel(block.reason) || "Block"} at {formatDateTime(block.created_at)}
-                {origin !== undefined && several ? ` on ${fleet.nameOf(origin)}` : ""}
+                {blockReasonLabel(block.reason) || "Block"} at {formatDateTime(at)}
+                {block.kind === "fleet" && block.origin ? ` · ${originText(block.origin, fleet)}` : origin !== undefined && several ? ` on ${fleet.nameOf(origin)}` : ""}
               </span>
             </h3>
-            <BlockEvidence ip={ip} at={block.created_at} origin={origin} />
+            <BlockEvidence ip={ip} at={at} origin={origin} />
           </section>
         )}
       </CardContent>

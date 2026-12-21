@@ -20,12 +20,13 @@ import { DAY_MS } from "../analytics/state";
 import { useCan } from "../auth/useMe";
 import { originLabel } from "../crowdsec/merge";
 import { InstanceBanners } from "../fleet/InstanceBanners";
-import { selectionRef, useSelection, type Selection } from "../fleet/lists";
+import { selectionRef, useFleetInstances, useSelection, type Selection } from "../fleet/lists";
 import { scenarioLabel } from "../rules/model";
 import { AnalyticsOff } from "../settings/AnalyticsSettingsForm";
 import { THREAT_RANGES, threatRangeNames, useThreatProfile, type ThreatRange } from "./api";
 import { AddressLinks } from "./AddressLinks";
 import { BlockStatePanel } from "./BlockState";
+import { originText } from "./fleetOrigin";
 import { blockReasonLabel, refusedLabel, ruleLabel } from "./labels";
 import { mergeProfiles, type MergedProfile, type ThreatProfilePoint } from "./merge";
 import { bucketFormat } from "./RejectionsChart";
@@ -187,6 +188,7 @@ function RuleHits({ p }: { p: MergedProfile }) {
 }
 
 function Blocks({ p, now }: { p: MergedProfile; now: number }) {
+  const fleet = useFleetInstances();
   if (p.blocks.length === 0) return <p className="text-[13px] text-muted">npme never blocked this address.</p>;
   return (
     <Table>
@@ -214,6 +216,7 @@ function Blocks({ p, now }: { p: MergedProfile; now: number }) {
                   {b.kind === "fleet" && <Badge className="px-1.5">Fleet</Badge>}
                   {blockReasonLabel(b.reason) || "–"}
                 </span>
+                {b.kind === "fleet" && b.origin && <span className="block text-xs text-muted">{originText(b.origin, fleet)}</span>}
               </TD>
               <TD className="hidden text-[13px] whitespace-nowrap sm:table-cell">{formatDateTime(b.created_at)}</TD>
               <TD className="text-[13px] whitespace-nowrap">

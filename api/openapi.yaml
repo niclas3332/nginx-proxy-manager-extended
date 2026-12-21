@@ -11764,6 +11764,9 @@ components:
           type: string
         note:
           type: string
+        origin:
+          $ref: "#/components/schemas/ScannerBlockOriginBody"
+          description: "Fleet blocks only: the instance that made the fleet block. Absent on own blocks and on copies made before npme carried it"
         patterns:
           description: Patterns and rule hits (rule:<id>, ua:<user-agent pattern>) of the address, the most hits first (automatic blocks)
           items:
@@ -11794,6 +11797,23 @@ components:
         - released_by
         - active
         - fleet
+      type: object
+    ScannerBlockOriginBody:
+      additionalProperties: false
+      properties:
+        blocked_at:
+          description: When the fleet controller stored the fleet block (about when the instance blocked the address)
+          format: date-time
+          type: string
+        instance_id:
+          description: The fleet controller's ID of the instance; local = the fleet controller itself; empty when only the name is known (a fleet block stored before npme kept the ID)
+          type: string
+        instance_name:
+          description: Its name in the fleet
+          type: string
+      required:
+        - instance_id
+        - instance_name
       type: object
     ScannerHoneypotBody:
       additionalProperties: false
@@ -13849,6 +13869,24 @@ components:
         - to
         - items
       type: object
+    ThreatBlockOriginBody:
+      additionalProperties: false
+      properties:
+        blocked_at:
+          description: Unix ms when the fleet controller stored the fleet block (about when the instance blocked the address); 0 = not known
+          format: int64
+          type: integer
+        instance_id:
+          description: The fleet controller's ID of the instance; local = the fleet controller itself; empty when only the name is known (a fleet block stored before npme kept the ID)
+          type: string
+        instance_name:
+          description: Its name in the fleet
+          type: string
+      required:
+        - instance_id
+        - instance_name
+        - blocked_at
+      type: object
     ThreatProfileBlockBody:
       additionalProperties: false
       properties:
@@ -13870,6 +13908,9 @@ components:
             - scanner
             - fleet
           type: string
+        origin:
+          $ref: "#/components/schemas/ThreatBlockOriginBody"
+          description: "Fleet copies only: the instance that made the fleet block. Absent on own blocks and on copies made before npme carried it"
         reason:
           description: manual, auto, rule:<rule>, honeypot:<domain> or fleet:<…>
           type: string

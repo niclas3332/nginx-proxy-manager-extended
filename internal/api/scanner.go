@@ -41,6 +41,22 @@ type scannerBlockBody struct {
 	ReleasedBy string    `json:"released_by" doc:"expired, allow_list (the address became never-blocked: allow list, private networks or a trusted proxy), or the user or token that unblocked the address; empty while not released"`
 	Active     bool      `json:"active" doc:"Not released and not expired"`
 	Fleet      bool      `json:"fleet" doc:"A copy of a fleet block (reason fleet:<rule>): it applies on every instance of the fleet and ends on the fleet controller"`
+	// Origin is set only on fleet blocks.
+	Origin *scannerBlockOriginBody `json:"origin,omitempty" doc:"Fleet blocks only: the instance that made the fleet block. Absent on own blocks and on copies made before npme carried it"`
+}
+
+// scannerBlockOriginBody is the instance that made a fleet block, as the fleet controller knows it.
+type scannerBlockOriginBody struct {
+	InstanceID   string    `json:"instance_id" doc:"The fleet controller's ID of the instance; local = the fleet controller itself; empty when only the name is known (a fleet block stored before npme kept the ID)"`
+	InstanceName string    `json:"instance_name" doc:"Its name in the fleet"`
+	BlockedAt    time.Time `json:"blocked_at,omitzero" doc:"When the fleet controller stored the fleet block (about when the instance blocked the address)"`
+}
+
+func blockOriginBody(o *scanner.BlockOrigin) *scannerBlockOriginBody {
+	if o == nil {
+		return nil
+	}
+	return &scannerBlockOriginBody{InstanceID: o.InstanceID, InstanceName: o.InstanceName, BlockedAt: o.BlockedAt}
 }
 
 type scannerSuspectBody struct {
@@ -292,17 +308,23 @@ func (d Deps) unblockCrowdSecTarget(ctx context.Context, target netip.Prefix) *u
 }
 
 func blockResponse(b scanner.Block, now time.Time) scannerBlockBody {
-	return scannerBlockBody{
+	out := scannerBlockBody{
 		ID: b.ID, IP: b.Target(), Reason: b.Reason, Note: b.Note, Patterns: orEmpty(b.Patterns), HostIDs: orEmpty(b.HostIDs),
 		Hits: b.Hits, CreatedAt: b.CreatedAt, CreatedBy: b.CreatedBy, ExpiresAt: b.ExpiresAt, ReleasedAt: b.ReleasedAt,
 		ReleasedBy: b.ReleasedBy, Active: b.Active(now), Fleet: scanner.IsFleetReason(b.Reason),
 	}
+	if out.Fleet {
+		out.Origin = blockOriginBody(b.Origin)
+	}
+	return out
 }
 
-// fleetBlockResponse is the block body of a fleet block (a fleet answer of block-ip or unblock-ip).
-func fleetBlockResponse(b fleetstore.FleetBlock, active bool) scannerBlockBody {
+// fleetBlockResponse is the block body of a fleet block (a fleet answer of block-ip or unblock-ip); controller is the
+// controller's name (the origin of a block an admin made).
+func fleetBlockResponse(b fleetstore.FleetBlock, active bool, controller string) scannerBlockBody {
 	out := scannerBlockBody{ID: b.ID, IP: b.Target, Reason: scanner.ReasonFleetPrefix + b.Rule, Note: b.Note, Patterns: orEmpty(b.Patterns),
-		HostIDs: []string{}, CreatedAt: time.UnixMilli(b.CreatedAt).UTC(), CreatedBy: b.CreatedBy, Active: active, Fleet: true}
+		HostIDs: []string{}, CreatedAt: time.UnixMilli(b.CreatedAt).UTC(), CreatedBy: b.CreatedBy, Active: active, Fleet: true,
+		Origin: blockOriginBody(fleet.BlockOrigin(b.Source, b.SourceID, b.CreatedAt, controller))}
 	if b.ExpiresAt > 0 {
 		out.ExpiresAt = time.UnixMilli(b.ExpiresAt).UTC()
 	}
@@ -336,14 +358,14 @@ func blockFleet(ctx context.Context, d Deps, p authz.Principal, in *blockIPInput
 		if !fin.Until.IsZero() {
 			b.ExpiresAt = fin.Until.UnixMilli()
 		}
-		out.Body.Block, out.Body.DryRun = fleetBlockResponse(b, true), true
+		out.Body.Block, out.Body.DryRun = fleetBlockResponse(b, true, d.Fleet.Name(ctx)), true
 		return out, nil
 	}
 	b, created, err := d.Fleet.CreateFleetBlock(fleet.WithAuditIP(ctx, in.ip), p, fin)
 	if err != nil {
 		return nil, scannerError(ctx, d, err)
 	}
-	out.Body.Block, out.Body.Replaced = fleetBlockResponse(b, true), !created
+	out.Body.Block, out.Body.Replaced = fleetBlockResponse(b, true, d.Fleet.Name(ctx)), !created
 	return out, nil
 }
 
@@ -873,7 +895,7 @@ func unblockFleet(ctx context.Context, d Deps, p authz.Principal, in *unblockIPI
 	}
 	out := &unblockIPOutput{}
 	if in.DryRun {
-		out.Body.Block, out.Body.DryRun = fleetBlockResponse(fb, true), true
+		out.Body.Block, out.Body.DryRun = fleetBlockResponse(fb, true, d.Fleet.Name(ctx)), true
 		return out, true, nil
 	}
 	var cs *unblockCrowdSecBody
@@ -893,7 +915,7 @@ func unblockFleet(ctx context.Context, d Deps, p authz.Principal, in *unblockIPI
 	if err != nil {
 		return nil, true, scannerError(ctx, d, err)
 	}
-	out.Body.Block, out.Body.CrowdSec = fleetBlockResponse(fb, false), cs
+	out.Body.Block, out.Body.CrowdSec = fleetBlockResponse(fb, false, d.Fleet.Name(ctx)), cs
 	out.Body.Block.ReleasedAt, out.Body.Block.ReleasedBy = d.Now(), cmp.Or(p.Label, string(p.Kind))
 	return out, true, nil
 }

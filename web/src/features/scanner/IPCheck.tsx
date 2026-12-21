@@ -12,6 +12,7 @@ import type { InstanceRef } from "../fleet/instance";
 import { useFleetInstances, useLiveFleet, useSelection, type Tagged } from "../fleet/lists";
 import { BlockEvidence } from "../threats/BlockEvidence";
 import { BlockStatePanel } from "../threats/BlockState";
+import { originAt, originRef, type OriginFleet } from "../threats/fleetOrigin";
 import type { IPBlockCheck } from "./api";
 
 type Check = Tagged<IPBlockCheck>;
@@ -19,10 +20,11 @@ type Block = NonNullable<IPBlockCheck["scanner"]>[number] & { _instance: Instanc
 
 /**
  * The block whose requests explain the result: the newest active scanner block of the address on any instance, and
- * its origin: the row's instance for its own block; for a fleet copy the instance that holds the same address as its
- * own block made within 2 minutes (the one that reported it), else undefined (All).
+ * its origin: the row's instance for its own block; for a fleet copy the origin it carries (All for a block an admin
+ * made) and its start there; for a copy made before npme carried the origin the instance that holds the same address
+ * as its own block made within 2 minutes (the one that reported it), else undefined (All).
  */
-export function explainBlock(checks: readonly Check[]): { at: number; origin: InstanceRef | undefined } | null {
+export function explainBlock(checks: readonly Check[], fleet?: OriginFleet): { at: number; origin: InstanceRef | undefined } | null {
   const all: Block[] = checks.flatMap((c) => (c.scanner ?? []).map((b) => ({ ...b, _instance: c._instance })));
   const active = all.filter((b) => b.active);
   const list = active.length > 0 ? active : all;
@@ -30,6 +32,7 @@ export function explainBlock(checks: readonly Check[]): { at: number; origin: In
   const b = list.reduce((x, y) => (Date.parse(y.created_at) > Date.parse(x.created_at) ? y : x));
   const at = Date.parse(b.created_at);
   if (!b.fleet) return { at, origin: b._instance };
+  if (b.origin && fleet) return { at: originAt(b.origin) || at, origin: b.reason === "fleet:manual" ? undefined : originRef(b.origin, fleet) };
   const own = all.find((x) => !x.fleet && x.ip === b.ip && Math.abs(Date.parse(x.created_at) - at) <= 120_000);
   return { at, origin: own ? own._instance : undefined };
 }
@@ -50,7 +53,7 @@ function Result({ ip }: { ip: string }) {
     return <p className="text-[13px] text-danger">Enter one IPv4 or IPv6 address, for example 203.0.113.9.</p>;
   }
   const never = checks.query.data.filter((c) => c.never_blocked).map((c) => c._instanceName);
-  const why = explainBlock(checks.query.data);
+  const why = explainBlock(checks.query.data, fleet);
   return (
     <div className="space-y-3">
       <InstanceBanners instances={checks.instances} what="the address check" />

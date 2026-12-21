@@ -1189,7 +1189,7 @@ func (s *Service) Block(ctx context.Context, actor authz.Principal, ip string, i
 			s.opMu.Unlock()
 			return Block{}, false, err
 		}
-		b.Reason, b.Note, b.ExpiresAt, b.CreatedBy = "manual", in.Note, expires, by
+		b.Reason, b.Note, b.ExpiresAt, b.CreatedBy, b.Origin = "manual", in.Note, expires, by, nil
 		if !dryRun {
 			err = s.repo.Update(ctx, db, b)
 		}

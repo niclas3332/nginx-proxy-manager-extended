@@ -169,6 +169,15 @@ type threatProfileBlockBody struct {
 	ReleasedBy string `json:"released_by"`
 	Active     bool   `json:"active"`
 	Returns    *int64 `json:"returns" nullable:"true" doc:"Requests of the address after the block ended; null while it is active (and for blocks older than the newest 50 ended ones)"`
+	// Origin is set only on fleet copies.
+	Origin *threatBlockOriginBody `json:"origin,omitempty" doc:"Fleet copies only: the instance that made the fleet block. Absent on own blocks and on copies made before npme carried it"`
+}
+
+// threatBlockOriginBody is the instance that made a fleet block, as the fleet controller knows it.
+type threatBlockOriginBody struct {
+	InstanceID   string `json:"instance_id" doc:"The fleet controller's ID of the instance; local = the fleet controller itself; empty when only the name is known (a fleet block stored before npme kept the ID)"`
+	InstanceName string `json:"instance_name" doc:"Its name in the fleet"`
+	BlockedAt    int64  `json:"blocked_at" doc:"Unix ms when the fleet controller stored the fleet block (about when the instance blocked the address); 0 = not known"`
 }
 
 type threatProfileOutput struct {
@@ -385,6 +394,9 @@ func registerThreats(h huma.API, d Deps) {
 		for i, x := range p.Blocks {
 			b.Blocks[i] = threatProfileBlockBody{ID: x.ID, Kind: x.Kind, Target: x.Target(), Reason: x.Reason, CreatedAt: x.CreatedAt.UnixMilli(),
 				ExpiresAt: unixMS(x.ExpiresAt), ReleasedAt: unixMS(x.ReleasedAt), ReleasedBy: x.ReleasedBy, Active: x.Active(now), Returns: x.Returns}
+			if x.Kind == "fleet" && x.Origin != nil {
+				b.Blocks[i].Origin = &threatBlockOriginBody{InstanceID: x.Origin.InstanceID, InstanceName: x.Origin.InstanceName, BlockedAt: unixMS(x.Origin.BlockedAt)}
+			}
 		}
 		b.CrowdSec = make([]crowdsecHistoryItemBody, len(p.CrowdSec))
 		for i, x := range p.CrowdSec {

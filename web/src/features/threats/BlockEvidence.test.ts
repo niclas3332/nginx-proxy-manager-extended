@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { blockOrigin, explainedBlock } from "./BlockState";
 import { evidenceHref, evidenceOrder, evidenceRange } from "./BlockEvidence";
+import { originText } from "./fleetOrigin";
 import type { ProfileBlock } from "./merge";
 
 const at = Date.UTC(2026, 11, 21, 10, 0);
@@ -46,5 +47,17 @@ describe("blockOrigin", () => {
     const now = block({ id: "now", created_at: at });
     expect(explainedBlock([range, now, old], "203.0.113.9")?.id).toBe("now");
     expect(explainedBlock([range], "203.0.113.9")?.id).toBe("range");
+  });
+});
+
+describe("fleet origin", () => {
+  it("uses the origin a copy carries", () => {
+    const fleet = { isController: true, localName: "home", instances: [{ id: "a", name: "web" }], nameOf: (r: string | null) => (r === null ? "home" : r === "a" ? "web" : r) };
+    const copy = block({ kind: "fleet", reason: "fleet:attack_paths", origin: { instance_id: "a", instance_name: "web", blocked_at: at } });
+    expect(blockOrigin([copy], copy, fleet)).toBe("a");
+    expect(blockOrigin([copy], { ...copy, origin: { instance_id: "local", instance_name: "home", blocked_at: at } }, fleet)).toBeNull();
+    expect(blockOrigin([copy], { ...copy, origin: { instance_id: "", instance_name: "web", blocked_at: at } }, fleet)).toBe("a");
+    expect(blockOrigin([copy], { ...copy, reason: "fleet:manual" }, fleet)).toBeUndefined();
+    expect(originText({ instance_id: "a", instance_name: "web" }, fleet)).toBe("Blocked by web for the fleet");
   });
 });

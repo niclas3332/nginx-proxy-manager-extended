@@ -55,6 +55,7 @@ import { reasonLabel } from "../rules/model";
 import { ShareCard } from "../fleet/ShareCard";
 import { ProfileLink } from "../threats/ProfileLink";
 import { BlockEvidence } from "../threats/BlockEvidence";
+import { originAt, originRef, originText } from "../threats/fleetOrigin";
 
 type State = "active" | "released";
 type Tab = State | "crowdsec" | "allow";
@@ -363,6 +364,8 @@ function entryHosts(e: BlockEntry, hostNames: Map<string, string> | null): strin
 /** The row of an entry that was blocked first (its time is the entry's "Blocked"). */
 const firstBlocked = (e: BlockEntry) => e.rows.reduce((a, r) => (blockTime(r) < blockTime(a) ? r : a), e.row);
 const earliest = (e: BlockEntry) => blockTime(firstBlocked(e));
+/** The origin a fleet copy of the entry carries (the instance that made the fleet block); undefined for copies made before. */
+const copyOrigin = (e: BlockEntry) => (e.row.fleet ? e.rows.find((r) => r.origin)?.origin : undefined);
 
 /** Same block on several instances: the same address with the same reason. */
 const blockKey = (b: ScannerBlock) => `${b.ip}|${b.reason}`;
@@ -425,13 +428,16 @@ function BlocksTable({
       return n;
     });
   /**
-   * The instance whose traffic made the block (its requests are there): a block's own instance; for a fleet copy the
-   * instance that holds the same address as its own block made within 2 minutes (the one that reported it); else
-   * undefined = All (a fleet block an admin made, an entry of several instances).
+   * The instance whose traffic made the block (its requests are there): a block's own instance; for a fleet copy its
+   * origin (All for a block an admin made); for a copy made before npme carried the origin the instance that holds the
+   * same address as its own block made within 2 minutes (the one that reported it); else undefined = All (an entry of
+   * several instances).
    */
   const originOf = (e: BlockEntry): InstanceRef | undefined => {
     const b = e.row;
     if (!b.fleet) return e.rows.length === 1 ? b._instance : undefined;
+    const o = copyOrigin(e);
+    if (o) return b.reason === "fleet:manual" ? undefined : originRef(o, fleet);
     const at = earliest(e);
     const own = blocks.find((x) => !x.fleet && x.ip === b.ip && Math.abs(blockTime(x) - at) <= 120_000);
     return own ? own._instance : undefined;
@@ -441,6 +447,8 @@ function BlocksTable({
     const b = e.row;
     if (!b.fleet) return null;
     if (b.reason === "fleet:manual") return `Blocked for the fleet by ${b.created_by && b.created_by !== "auto" ? b.created_by : "an admin"} on the controller`;
+    const o = copyOrigin(e);
+    if (o) return originText(o, fleet);
     const origin = originOf(e);
     return origin === undefined ? "Reported for the fleet by an instance" : `Blocked by ${fleet.nameOf(origin)} for the fleet`;
   };
@@ -566,7 +574,7 @@ function BlocksTable({
                   {expanded && (
                     <tr id={evidenceId}>
                       <td colSpan={cols} className="bg-raised/30 px-3 py-3">
-                        <BlockEvidence ip={b.ip} at={earliest(e)} origin={origin} compact />
+                        <BlockEvidence ip={b.ip} at={originAt(copyOrigin(e)) || earliest(e)} origin={origin} compact />
                       </td>
                     </tr>
                   )}

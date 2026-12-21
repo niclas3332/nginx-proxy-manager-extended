@@ -807,16 +807,17 @@ WHERE NOT EXISTS (SELECT 1 FROM status_pages p WHERE p.id = fleet_status_entries
 
 // FleetBlock is one fleet block of the controller (F6): the blocked address or range applies on every instance the
 // fleet_blocks share includes. Rule is the part of the copies' reason after fleet: (manual, a rule ID or
-// honeypot:<domain>); Source names the instance that reported an automatic block ("" = the controller); times are
-// unix ms, ExpiresAt 0 = until unblocked.
+// honeypot:<domain>); Source names the instance that reported an automatic block ("" = the controller), SourceID is
+// its instance ID ("local" = the controller's own automatic block, "" = an admin made it on the controller, or the
+// block was stored before the column); times are unix ms, ExpiresAt 0 = until unblocked.
 type FleetBlock struct {
-	ID, Target, Rule, Note string
-	Patterns               []string
-	Source, CreatedBy      string
-	CreatedAt, ExpiresAt   int64
+	ID, Target, Rule, Note      string
+	Patterns                    []string
+	Source, SourceID, CreatedBy string
+	CreatedAt, ExpiresAt        int64
 }
 
-const fleetBlockCols = "id, target, rule, note, patterns, source, created_by, created_at, expires_at"
+const fleetBlockCols = "id, target, rule, note, patterns, source, source_id, created_by, created_at, expires_at"
 
 // FleetBlocks returns every fleet block ordered by created_at, id (none without the tables).
 func (r *Repo) FleetBlocks(ctx context.Context) ([]FleetBlock, error) {
@@ -832,7 +833,7 @@ func (r *Repo) FleetBlocks(ctx context.Context) ([]FleetBlock, error) {
 	for rows.Next() {
 		var b FleetBlock
 		var patterns string
-		if err := rows.Scan(&b.ID, &b.Target, &b.Rule, &b.Note, &patterns, &b.Source, &b.CreatedBy, &b.CreatedAt, &b.ExpiresAt); err != nil {
+		if err := rows.Scan(&b.ID, &b.Target, &b.Rule, &b.Note, &patterns, &b.Source, &b.SourceID, &b.CreatedBy, &b.CreatedAt, &b.ExpiresAt); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(patterns), &b.Patterns); err != nil {
@@ -857,8 +858,8 @@ func (r *Repo) InsertFleetBlock(ctx context.Context, b FleetBlock) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.s.DB.ExecContext(ctx, r.s.Rebind("INSERT INTO fleet_blocks ("+fleetBlockCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"),
-		b.ID, b.Target, b.Rule, b.Note, string(pj), b.Source, b.CreatedBy, b.CreatedAt, b.ExpiresAt)
+	_, err = r.s.DB.ExecContext(ctx, r.s.Rebind("INSERT INTO fleet_blocks ("+fleetBlockCols+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"),
+		b.ID, b.Target, b.Rule, b.Note, string(pj), b.Source, b.SourceID, b.CreatedBy, b.CreatedAt, b.ExpiresAt)
 	return err
 }
 

@@ -11150,6 +11150,8 @@ export interface components {
              */
             ip: string;
             note: string;
+            /** @description Fleet blocks only: the instance that made the fleet block. Absent on own blocks and on copies made before npme carried it */
+            origin?: components["schemas"]["ScannerBlockOriginBody"];
             /** @description Patterns and rule hits (rule:<id>, ua:<user-agent pattern>) of the address, the most hits first (automatic blocks) */
             patterns: string[] | null;
             /** @description manual, rule:<rule id> (an automatic block of the scanner blocker: attack_paths, many_404s, host_sweep, default_server, no_user_agent, user_agents or rate_limit), honeypot:<domain> (a request to a honeypot host; the first domain of the host), auto (automatic blocks made before the blocking rules) or fleet:<rule> (a copy of a fleet block: fleet:manual for a block an admin made for all instances, fleet:<rule id> or fleet:honeypot:<domain> for an automatic block an instance reported) */
@@ -11161,6 +11163,17 @@ export interface components {
             released_at?: string;
             /** @description expired, allow_list (the address became never-blocked: allow list, private networks or a trusted proxy), or the user or token that unblocked the address; empty while not released */
             released_by: string;
+        };
+        ScannerBlockOriginBody: {
+            /**
+             * Format: date-time
+             * @description When the fleet controller stored the fleet block (about when the instance blocked the address)
+             */
+            blocked_at?: string;
+            /** @description The fleet controller's ID of the instance; local = the fleet controller itself; empty when only the name is known (a fleet block stored before npme kept the ID) */
+            instance_id: string;
+            /** @description Its name in the fleet */
+            instance_name: string;
         };
         ScannerHoneypotBody: {
             domains: string[] | null;
@@ -12354,6 +12367,17 @@ export interface components {
             /** Format: int64 */
             to: number;
         };
+        ThreatBlockOriginBody: {
+            /**
+             * Format: int64
+             * @description Unix ms when the fleet controller stored the fleet block (about when the instance blocked the address); 0 = not known
+             */
+            blocked_at: number;
+            /** @description The fleet controller's ID of the instance; local = the fleet controller itself; empty when only the name is known (a fleet block stored before npme kept the ID) */
+            instance_id: string;
+            /** @description Its name in the fleet */
+            instance_name: string;
+        };
         ThreatProfileBlockBody: {
             active: boolean;
             /**
@@ -12372,6 +12396,8 @@ export interface components {
              * @enum {string}
              */
             kind: "scanner" | "fleet";
+            /** @description Fleet copies only: the instance that made the fleet block. Absent on own blocks and on copies made before npme carried it */
+            origin?: components["schemas"]["ThreatBlockOriginBody"];
             /** @description manual, auto, rule:<rule>, honeypot:<domain> or fleet:<…> */
             reason: string;
             /**
